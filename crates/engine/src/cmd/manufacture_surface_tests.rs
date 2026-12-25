@@ -1008,8 +1008,8 @@ fn first_entries_stand_beside_the_stock(t: &Toolpath) {
         last = Some(m.to);
     }
     assert!(!levels.is_empty());
-    let warned = t.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
-    assert_eq!(warned, 1, "{:?}", t.findings);
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!t.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", t.findings);
 }
 
 /// All the way round (George, 2026-12-09: "id like this to be able to go all the way around the

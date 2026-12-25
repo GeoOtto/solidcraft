@@ -1,7 +1,7 @@
 //! The fixture files read once, shared, and never by what only draws.
 
 use serde_json::json;
-use solidcraft_doc::manufacture::model::FixtureUse;
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse};
 
 use super::*;
 use crate::cmd::manufacture_fixture_solids::tests::{plain, soft, vise, vise_with_soft_jaws};
@@ -224,6 +224,86 @@ fn a_folder_out_of_reach_holds_live_updates_until_it_is_back() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A vise the library has newer numbers for, or no longer has: the toolpath keeps off it as it is
+/// drawn, in red, and a move into it is a hit (Verify Vera, 2026-12-24).
+#[test]
+fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
+    use crate::cmd::manufacture_fixture_keepout::{SAME_FRAME, fixture_keepout};
+    use solidcraft_doc::manufacture::model::{FindingKind, FixtureLibrary, LIBRARY_GONE, LIBRARY_NEWER, Move, MoveKind};
+    let (mut s, dir) = held_in_a_vise("newer");
+    let hash = crate::cmd::manufacture_fixture_solids::tests::write_vise(&dir);
+    let changes = std::cell::Cell::new(0);
+    let library = |s: &mut Session, def: Option<&FixtureDef>| {
+        changes.set(changes.get() + 1);
+        let kept = FixtureLibrary { name: "Shop".into(), fixtures: def.into_iter().cloned().collect(), default_fixture: None };
+        std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::write(&kept).unwrap()).unwrap();
+        edit(s, &format!("Change {}", changes.get()));
+    };
+    let hold = |s: &mut Session, def: &FixtureDef| Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].def = def.clone();
+    let as_added = vise(&hash);
+    let mut newer = as_added.clone();
+    if let Some(seat) = newer.seat.as_mut() {
+        seat.jaw_height -= 10.0;
+    }
+    hold(&mut s, &as_added);
+    library(&mut s, Some(&as_added));
+    let op = faces(&mut s, 1).remove(0);
+    let made = |s: &mut Session| {
+        s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+        current_toolpath(s, &op).unwrap()
+    };
+    let unsure = |t: &solidcraft_doc::manufacture::model::Toolpath| -> Vec<String> {
+        t.findings.iter().filter_map(|f| if let FindingKind::FixtureUnchecked { reason, .. } = &f.kind { Some(reason.clone()) } else { None }).collect()
+    };
+    let t = made(&mut s);
+    assert!(unsure(&t).is_empty(), "{:?}", t.findings);
+    for (now, says) in [(Some(&newer), LIBRARY_NEWER), (None, LIBRARY_GONE)] {
+        library(&mut s, now);
+        assert!(current_toolpath(&s, &op).is_none(), "out of date once the library changed");
+        let t = made(&mut s);
+        assert!(matches!(&unsure(&t)[..], [why] if why.starts_with(says)), "{:?}", t.findings);
+        let setup = s.doc.manufacture.setups[0].clone();
+        // Kept off is what the picture draws.
+        let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(&s, &setup);
+        let kept = fixture_keepout(&setup, &[], Some(&dir), stock_box, &SAME_FRAME, &|| false);
+        let drawn = crate::cmd::manufacture_fixture_view::shown_fixtures(&setup, Some(&dir), stock_box, &|| false).unwrap();
+        assert!(drawn.unchecked.is_empty() && kept.unchecked.is_empty(), "{:?} {:?}", drawn.unchecked, kept.unchecked);
+        assert_eq!(drawn.meshes.len(), 3);
+        let points = || drawn.meshes.iter().flat_map(|(_, m)| m.positions.iter());
+        let to_wcs = crate::cmd::manufacture_fixture_solids::design_to_wcs(&setup.wcs);
+        let seen = |k: usize| points().map(move |p| to_wcs[0][k] * p.x + to_wcs[1][k] * p.y + to_wcs[2][k] * p.z + to_wcs[3][k]);
+        for k in 0..3 {
+            let low = kept.boxes.iter().map(|b| b.min[k]).fold(f64::INFINITY, f64::min);
+            let high = kept.boxes.iter().map(|b| b.max[k]).fold(f64::NEG_INFINITY, f64::max);
+            assert!((seen(k).fold(f64::INFINITY, f64::min) - low).abs() < 1e-3 && (seen(k).fold(f64::NEG_INFINITY, f64::max) - high).abs() < 1e-3, "axis {k}");
+        }
+        // A move into it is a hit, and the check says it isn't sure of the numbers.
+        let jaw = kept.boxes.iter().max_by(|a, b| a.max[2].total_cmp(&b.max[2])).unwrap();
+        let mid = [0.5 * (jaw.min[0] + jaw.max[0]), 0.5 * (jaw.min[1] + jaw.max[1]), jaw.max[2]];
+        let mut into = (*t).clone();
+        let Some(last) = into.moves.last().cloned() else { panic!("no moves") };
+        into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] + 50.0], ..last.clone() });
+        into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] - 5.0], ..last });
+        let (o, tool) = (setup.operations.iter().find(|o| o.id == op).unwrap(), &s.doc.manufacture.tools[0]);
+        let (hits, _, unread) = crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, tool, &into, &|_| true, &|| false).unwrap();
+        assert!(!hits.is_empty(), "a move into the drawn vise is a hit");
+        assert!(matches!(&unread[..], [(_, why)] if why.starts_with(says)), "{unread:?}");
+    }
+    // What an older toolpath was saved with says it was made without the vise.
+    for old in ["it was changed in the fixture library since it was added: open the setup", "it was removed from the fixture library; pick a fixture again"] {
+        assert!(!solidcraft_doc::manufacture::model::kept_off_as_drawn(old));
+    }
+    // "Use the library's copy" is the setup holding the library's entry: made again, no red.
+    library(&mut s, Some(&newer));
+    made(&mut s);
+    hold(&mut s, &newer);
+    edit(&mut s, "After");
+    assert!(current_toolpath(&s, &op).is_none(), "out of date with the library's copy");
+    let t = made(&mut s);
+    assert!(unsure(&t).is_empty(), "{:?}", t.findings);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Before the first read is in (never, if the folder hangs) the keys are still worked out once.
 #[test]
 fn with_no_read_in_yet_the_keys_are_worked_out_once() {
@@ -252,5 +332,30 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     assert_eq!(read.model("gone.step"), MISSING);
     assert_eq!(read.model("folder.step"), UNREADABLE, "a folder is there and can't be read as a file");
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Naming a fixture leaves every toolpath held in it as it was; any other change to the library
+/// still puts them out of date.
+#[test]
+fn a_nickname_leaves_the_library_stamp_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-nickname-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let of = |library: &str| {
+        std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), library).unwrap();
+        Stamps::read(&dir, []).library
+    };
+    let plain = "{\n  \"id\": \"0\",\n  \"parts\": []\n}";
+    let was = of(plain);
+    assert_eq!(was, sha256_hex(plain.as_bytes()), "toolpaths made before there were nicknames stay current");
+    assert_eq!(of("{\n  \"id\": \"0\",\n  \"nickname\": \"Big, blue\",\n  \"parts\": []\n}"), was);
+    assert_eq!(of("{\n  \"id\": \"0\",\n  \"parts\": [],\n  \"nickname\": \"Big blue\"\n}"), was, "the last of its fixture");
+    assert_ne!(of("{\n  \"id\": \"1\",\n  \"nickname\": \"Big blue\",\n  \"parts\": []\n}"), was);
+    let mut library = solidcraft_doc::manufacture::model::FixtureLibrary { name: "test".into(), fixtures: vec![vise(&"0".repeat(64))], default_fixture: None };
+    let before = of(&solidcraft_cam_fixture::write(&library).unwrap());
+    library.fixtures[0].nickname = Some("Big blue".into());
+    let named = solidcraft_cam_fixture::write(&library).unwrap();
+    assert!(named.contains("Big blue"));
+    assert_eq!(of(&named), before, "as the app writes it");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -715,6 +715,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write)
         }
         FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
+        FindingKind::ProbeTurnedJaw { jaw } => tr!("ui.cam.finding.probe_turned_jaw", jaw = jaw).to_string(),
+        FindingKind::ProbeNearFixture { fixture, gap } => tr!("ui.cam.finding.probe_near_fixture", fixture = fixture, gap = &write(*gap)).to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &write(*width), model_width = &write(*modelled)).to_string()

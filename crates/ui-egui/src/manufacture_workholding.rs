@@ -19,8 +19,8 @@ use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
-    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat,
-    SetupFinding, WorkOffset,
+    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, JawsTurned, Mount, Opening, Parallels, QuarterTurn,
+    ReversedJaws, Seat, SetupFinding, WorkOffset,
 };
 use solidcraft_theme::Tokens;
 
@@ -62,6 +62,10 @@ pub struct UseFields {
     pub cut: bool,
     pub cut_into: String,
     pub cut_clearance: String,
+    /// Which jaws are turned end for end: 0 none, 1 both, 2 the fixed jaw, 3 the moving one.
+    pub reversed: usize,
+    /// What turning does to them, as the setup last drawn or saved read it off the model.
+    pub turns: Vec<JawsTurned>,
     /// An index into [`TURNS`].
     pub turn: usize,
     /// 0: closed on the stock; 1: the typed opening.
@@ -165,6 +169,14 @@ pub struct WorkholdingFields {
     pub stock_height: Option<f64>,
 }
 
+impl WorkholdingFields {
+    /// What the shop calls the fixture of `u`: by the library's nickname now, so one given after
+    /// the setup was made shows in it too.
+    pub(crate) fn called<'a>(&'a self, u: &'a UseFields) -> &'a str {
+        self.library.iter().find(|d| d.id == u.def.id && d.nickname.is_some()).unwrap_or(&u.def).called()
+    }
+}
+
 /// How far the part goes into each soft jaw until another depth is typed, mm (1/8 in).
 const CUT_INTO: f64 = 3.175;
 
@@ -181,6 +193,7 @@ pub(crate) fn plain_config() -> FixtureConfig {
         on: None,
         parallels: None,
         cut: None,
+        reversed: None,
     }
 }
 
@@ -212,6 +225,13 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         cut: config.cut.is_some(),
         cut_into: config.cut.map(|c| len(c.into)).unwrap_or_default(),
         cut_clearance: config.cut.map(|c| len(c.clearance)).unwrap_or_default(),
+        reversed: config.reversed.as_ref().map_or(0, |r| match (r.fixed, r.moving) {
+            (true, true) => 1,
+            (true, false) => 2,
+            (false, true) => 3,
+            (false, false) => 0,
+        }),
+        turns: config.reversed.as_ref().map(|r| r.turns.clone()).unwrap_or_default(),
         turn: turn_index(config.turn),
         opening: usize::from(matches!(config.opening, Opening::Value { .. })),
         opening_value: match config.opening {
@@ -469,6 +489,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         on,
         parallels,
         cut: if seat && u.cut { Some(JawCut { into: mm(&u.cut_into)?, clearance: opt(&u.cut_clearance)?.unwrap_or(0.0), to: None }) } else { None },
+        reversed: reversed_jaws(u),
     };
     // A saved setup left as it was keeps its name.
     if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {
@@ -644,9 +665,10 @@ pub fn workholding_param(doc: &Document, f: &WorkholdingFields) -> Result<Option
     })
 }
 
-/// The definition with its saved setups left out, to tell a changed fixture from a new setup saved.
+/// The definition with its saved setups and nickname left out, to tell a changed fixture from a
+/// new setup saved or a name given.
 fn without_configs(def: &FixtureDef) -> FixtureDef {
-    FixtureDef { configs: Vec::new(), ..def.clone() }
+    FixtureDef { configs: Vec::new(), nickname: None, ..def.clone() }
 }
 
 /// Ask for the library folder with the host's dialog; the form reads it on its next frame.
@@ -731,9 +753,67 @@ pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stoc
     }
 }
 
-/// The seat the stock stands in: the picked jaw set's, else the fixture's own.
-fn seat_of(u: &UseFields) -> Option<&Seat> {
-    u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k)).and_then(|j| j.seat.as_ref()).or(u.def.seat.as_ref())
+/// The jaws `u` turns end for end, as its setup holds them.
+fn reversed_jaws(u: &UseFields) -> Option<ReversedJaws> {
+    let (fixed, moving) = (matches!(u.reversed, 1 | 2), matches!(u.reversed, 1 | 3));
+    (u.def.slide.is_some() && (fixed || moving)).then(|| ReversedJaws { fixed, moving, turns: u.turns.clone() })
+}
+
+/// The jaws `u` holds with: the ones picked, or with "Gripper" ticked its gripper jaws. `None` for
+/// the jaws the model shows.
+fn set_of(u: &UseFields) -> Option<&JawSet> {
+    match u.jaw_set.checked_sub(1) {
+        Some(k) => u.def.jaw_sets.get(k),
+        None => u.def.jaw_sets.iter().find(|j| u.gripper && j.grips == JawGrip::Gripper && j.seat.is_some()),
+    }
+}
+
+/// The seat the stock stands in: the picked jaw set's, else the fixture's own; less high in jaws
+/// turned end for end that hold it higher.
+fn seat_of(u: &UseFields) -> Option<Seat> {
+    let set = set_of(u);
+    let seat = set.and_then(|j| j.seat).or(u.def.seat)?;
+    Some(Seat { jaw_height: seat.jaw_height - rise_of(u), ..seat })
+}
+
+/// How much higher the stock sits in `u`'s jaws as they are turned.
+fn rise_of(u: &UseFields) -> f64 {
+    let set = set_of(u);
+    let turned = reversed_jaws(u).map(|r| r.of(set.map(|s| s.name.as_str())).into_iter().flatten().fold(0.0_f64, |most, t| most.max(t.rise)));
+    let whole = set.and_then(|j| j.seat).or(u.def.seat).map_or(0.0, |s| s.jaw_height);
+    turned.filter(|r| r.is_finite() && *r < whole).unwrap_or(0.0)
+}
+
+/// Takes from the setup as drawn how each reversed jaw turns, for the grip its box shows.
+pub(crate) fn take_turns(f: &mut WorkholdingFields, made: &[FixtureUse]) {
+    for u in &mut f.uses {
+        let drawn = made.iter().find(|m| m.use_id() == u.use_id()).and_then(|m| m.config.reversed.as_ref());
+        if let Some(r) = drawn.filter(|r| r.turns != u.turns) {
+            u.turns.clone_from(&r.turns);
+        }
+    }
+}
+
+/// Which jaws are turned end for end: none, both, or the one on either side of the stock, by the
+/// axes the view shows.
+fn reversed_row(ui: &mut egui::Ui, u: &mut UseFields) {
+    let turn = TURNS.get(u.turn).copied().unwrap_or_default();
+    let Some([fixed, moving]) = solidcraft_engine::cmd::manufacture_reversed_jaws::sides(&u.def, turn) else { return };
+    let (one, two) = (tr!("ui.cam.fix_reversed_one", side = fixed), tr!("ui.cam.fix_reversed_one", side = moving));
+    let was = u.reversed;
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_reversed_tip"), |ui| {
+        ui_kit::choice_row(
+            ui,
+            tr!("ui.cam.fix_reversed"),
+            "cam_fix_reversed",
+            &mut u.reversed,
+            &[tr!("ui.cam.fix_reversed_none"), tr!("ui.cam.fix_reversed_both"), &one, &two],
+        );
+    });
+    // An opening typed for the jaws as they were holds nothing now: they close on the stock.
+    if u.reversed != was {
+        u.opening = 0;
+    }
 }
 
 /// A box left to its source shows the source's value and follows it when the source changes;
@@ -761,7 +841,7 @@ fn full_jaw(doc: &Document, u: &UseFields) -> String {
 /// but parallels that high (Verify Vera, 2026-12-23). `None` on the bed, on parallels, in jaws cut
 /// to the part, and while the grip doesn't read.
 fn above_bed(doc: &Document, u: &UseFields) -> Option<f64> {
-    let jaw = seat_of(u)?.jaw_height;
+    let jaw = seat_of(u)?.jaw_height + rise_of(u);
     let grip = length_input::eval(doc, &u.grip, Kind::Length).ok()?;
     (u.holds() && !u.parallels && !u.cut && jaw - grip > 0.01).then_some(jaw - grip)
 }
@@ -812,12 +892,12 @@ fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
 
 /// The top of a piece's card: its picture and name, where it stands, whether it holds the stock,
 /// and the button that takes it out. True when that was pressed.
-fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bool) -> bool {
+fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), on: Option<&str>, hidden: &mut bool) -> bool {
     let t = Tokens::get();
     let mut remove = false;
     let row = ui_kit::row_height();
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
-    let mut name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+    let mut name = stands.map_or_else(|| called.to_string(), |on| format!("{called} ({on})"));
     let holds = u.holds().then(|| {
         let words = tr!("ui.cam.fix_holds_stock").to_owned();
         ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
@@ -833,14 +913,15 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     let room = ui.available_width() - row * 3.3 - t.space_16 * 2.0;
     let mut long = width(&name);
     if long > room {
-        name.clone_from(&u.def.name);
+        name = called.to_string();
         long = width(&name);
     }
     let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
-        let (at, _) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
+        let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
         kind_art(&u.def)(ui.painter(), at);
+        crate::manufacture_fixture_hover::show(ui, &art, folder, &u.def);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
@@ -861,6 +942,9 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     });
     if let Some(words) = holds {
         badge(ui, words);
+    }
+    if called != u.def.name {
+        ui_kit::text(ui, &u.def.name, ui_kit::Text::Note("cam_fix_part_number"));
     }
     remove
 }
@@ -919,6 +1003,7 @@ fn jaw_rows(
         if u.opening == 1 {
             ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
         }
+        reversed_row(ui, u);
     }
     if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
         return None;
@@ -967,7 +1052,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let hold_note = f.hold_note.clone();
     let mut hold = None;
     let mut joints_were = None;
-    let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
+    let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| f.called(o).to_string());
     let stock_height = f.stock_height;
     let main = holder_of(f).map(|(id, _)| id);
     let was_joined = joint::holds(f);
@@ -980,9 +1065,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
+    let (called, folder) = (f.uses.get(i).map(|u| f.called(u).to_string()).unwrap_or_default(), f.folder.clone());
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
-    let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
+    let remove = card_head(ui, u, (&called, &folder), on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }
@@ -1320,14 +1406,39 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
 
 /// Vises that would have to open further than they can to hold the stock, in the setup as last
 /// drawn.
-pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding]) -> Vec<String> {
+pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding], reversed: &[(String, f64)]) -> Vec<String> {
     let line = |v: &SetupFinding| {
         let SetupFinding::OpeningOutOfRange { fixture, needed, max } = v else { return None };
         let u = f.uses.iter().find(|u| u.use_id() == fixture)?;
         let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
-        Some(tr!("ui.cam.fix_open_too_far", name = u.def.name.as_str(), needed = &shown(*needed), most = &shown(*max)).to_string())
+        let said = tr!("ui.cam.fix_open_too_far", name = u.def.name.as_str(), needed = &shown(*needed), most = &shown(*max)).to_string();
+        let wide = reversed.iter().find(|(id, _)| id == fixture).map(|(_, wide)| tr!("ui.cam.fix_open_reversed", wide = &shown(*wide)).to_string());
+        Some([Some(said), wide].into_iter().flatten().collect::<Vec<_>>().join(" "))
     };
     vises.iter().filter_map(line).collect()
+}
+
+/// Vises opened to a typed length below 0: the jaws stand past each other, which is how a wide part
+/// was held before jaws could be reversed. They stay so, and it is said.
+fn past_closed(doc: &Document, f: &WorkholdingFields) -> Vec<String> {
+    let below = |u: &&UseFields| {
+        u.def.slide.is_some() && u.opening == 1 && u.reversed == 0 && length_input::eval(doc, &u.opening_value, Kind::Length).is_ok_and(|mm| mm < 0.0)
+    };
+    f.uses.iter().filter(below).map(|u| tr!("ui.cam.fix_past_closed", name = u.def.name.as_str()).to_string()).collect()
+}
+
+/// What is wrong with the jaws the setup as last drawn reverses, and vises typed past closed.
+pub(crate) fn reversed_wrong(doc: &Document, f: &WorkholdingFields, found: &[SetupFinding]) -> Vec<String> {
+    let named = |id: &str| f.uses.iter().find(|u| u.use_id() == id).map(|u| u.def.name.clone());
+    let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
+    let line = |v: &SetupFinding| match v {
+        SetupFinding::JawsNotReversed { fixture } => Some(tr!("ui.cam.fix_reversed_not", name = &named(fixture)?).to_string()),
+        SetupFinding::OpeningTooSmall { fixture, needed, least } => {
+            Some(tr!("ui.cam.fix_reversed_small", name = &named(fixture)?, needed = &shown(*needed), least = &shown(*least)).to_string())
+        }
+        _ => None,
+    };
+    found.iter().filter_map(line).chain(past_closed(doc, f)).collect()
 }
 
 /// What to look at in the fixture before Save, for the line over it: nothing picked, a plate whose

@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam_op_no_hole_for_tool": "No hole here is {size}, this tool's size. Click the holes to drill."
+  },
+  "ar": {
+    "ui.cam_op_no_hole_for_tool": "لا يوجد ثقب بقياس هذه الأداة {size}. انقر على الثقوب المراد ثقبها."
+  },
+  "de": {
+    "ui.cam_op_no_hole_for_tool": "Keine Bohrung hat {size}, die Größe dieses Werkzeugs. Klicken Sie auf die Bohrungen, die gebohrt werden sollen."
+  },
+  "he": {
+    "ui.cam_op_no_hole_for_tool": "אין כאן חור בקוטר {size}, הקוטר של הכלי הזה. לחצו על החורים לקידוח."
+  },
+  "ja": {
+    "ui.cam_op_no_hole_for_tool": "この工具の径{size}に合う穴はありません。加工する穴をクリックしてください。"
+  },
+  "ko": {
+    "ui.cam_op_no_hole_for_tool": "이 공구의 지름 {size}에 맞는 구멍이 없습니다. 뚫을 구멍을 누르세요."
+  },
+  "vi": {
+    "ui.cam_op_no_hole_for_tool": "Không có lỗ nào cỡ {size} như dao này. Hãy nhấp vào các lỗ cần khoan."
+  },
+  "zh": {
+    "ui.cam_op_no_hole_for_tool": "没有与此刀具直径 {size} 相同的孔。请点击要钻的孔。"
+  }
+}

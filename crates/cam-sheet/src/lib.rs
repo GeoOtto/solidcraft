@@ -17,8 +17,10 @@
 pub mod features;
 pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
 pub mod naming;
+pub mod open;
 pub mod part_stock;
 pub mod pictures;
 pub mod tries;
@@ -32,7 +34,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_math::prelude::*;
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -703,6 +705,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::GripTooDeep { fixture, .. }
         | SetupFinding::ParallelsAboveJaws { fixture, .. }
         | SetupFinding::OpeningOutOfRange { fixture, .. }
+        | SetupFinding::OpeningTooSmall { fixture, .. }
+        | SetupFinding::JawsNotReversed { fixture }
         | SetupFinding::TenonDoesNotFit { fixture, .. }
         | SetupFinding::ModelMissing { fixture, .. }
         | SetupFinding::ModelChanged { fixture, .. }
@@ -767,6 +771,18 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",
             format!("{fixture}: opened to {}, more than the {} it is listed to open", length(*needed, units, true), length(*max, units, true)),
+        ),
+        SetupFinding::OpeningTooSmall { fixture, needed, least } => (
+            "opening_too_small",
+            format!(
+                "{fixture}: the stock is {} across the jaws, and with its jaws reversed it only closes to {}",
+                length(*needed, units, true),
+                length(*least, units, true)
+            ),
+        ),
+        SetupFinding::JawsNotReversed { fixture } => (
+            "jaws_not_reversed",
+            format!("{fixture}: its jaws are set to be reversed, but its model doesn't show how they go back on, so they are drawn as made"),
         ),
         SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
         SetupFinding::ModelMissing { fixture, path } => {
@@ -1064,6 +1080,12 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
+        FindingKind::ProbeTurnedJaw { jaw } => {
+            ("probe_turned_jaw", format!("Probes the back of {jaw}: that jaw is reversed, so another face holds the stock"))
+        }
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (

@@ -204,3 +204,58 @@ fn a_castings_vise_draws_with_any_jaws_and_nothing_typed() {
     assert!(near(grip(&mut h, 0), 40.0), "the plain jaws' full height");
     assert!(near(grip(&mut h, 1), 2.5));
 }
+
+/// Faces picked one by one: each click adds a face or lets go of it, and nothing goes until Remove.
+#[test]
+fn faces_picked_by_hand_go_together() {
+    let mut h = harness();
+    copy_part(&mut h, Tool::Fill);
+    change(&mut h, |f| f.stock.casting.by_hand = true);
+    let part = volume(&h, "Part casting");
+    let bore = round(0.5);
+    click(&mut h, "Part casting", &bore);
+    click(&mut h, "Part casting", round(0.125));
+    assert_eq!(form(&h).stock.casting.picked.len(), 2);
+    assert!(lights(&h.app) && highlighted(&h.app).len() == 2, "both stay lit");
+    click(&mut h, "Part casting", round(0.125));
+    let picked = form(&h).stock.casting;
+    assert!(picked.picked.len() == 1 && picked.changes.is_empty() && volume(&h, "Part casting") == part, "nothing gone yet");
+    let ctx = egui::Context::default();
+    remove_picked(&mut h.app, &ctx, &picked);
+    settle(&mut h);
+    let after = form(&h).stock.casting;
+    assert_eq!(after.error, None);
+    assert!(after.picked.is_empty() && after.changes.len() == 1, "{:?}", after.changes);
+    assert!((volume(&h, "Part casting") - part - std::f64::consts::PI * 0.25).abs() < 1e-6, "the bore only");
+}
+
+/// The whole feature under the pointer lights once the copy is read, off the window's thread; until
+/// then the face itself does.
+#[test]
+fn the_feature_under_the_pointer_lights_whole() {
+    let mut h = harness();
+    // A slot 2 in long, 0.5 in wide and 0.25 in deep: four walls and a floor.
+    let slot = json!({"length": "2 in", "width": "0.5 in", "height": "0.25 in", "corner": [IN, 2.25 * IN, 0.75 * IN], "operation": "cut", "targets": ["Part"]});
+    h.app.run("solid.box", slot).unwrap();
+    copy_part(&mut h, Tool::Fill);
+    let (index, point) = {
+        let st = h.app.session.model.state();
+        let b = &st.body("Part casting").unwrap().body;
+        let at = |i: usize| match face_surface(b, i) {
+            Some(FaceSurface::Plane { point, normal }) if normal.vec().z.abs() > 0.9 && (point.z - 0.75 * IN).abs() < 1e-6 => Some((i, point)),
+            _ => None,
+        };
+        (0..b.face_count()).find_map(at).expect("the slot's floor")
+    };
+    for k in 0..500 {
+        h.app.viewport.hover = Some(Hit::Face { body: "Part casting".into(), index, point });
+        let lit = highlighted(&h.app);
+        assert!(lights(&h.app) && lit.iter().any(|s| matches!(s, Sel::Face { index: i, .. } if *i == index)));
+        if lit.len() == 5 {
+            return;
+        }
+        assert!(lit.len() == 1 && k < 499, "{lit:?}");
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

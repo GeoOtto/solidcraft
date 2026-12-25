@@ -236,6 +236,7 @@ fn new_plate(_s: &mut Session, p: &Value) -> Result<Value> {
         configs: Vec::new(),
         proshop: None,
         datums: Vec::new(),
+        nickname: None,
     };
     // Before the file is written: a refused plate leaves nothing behind.
     fixture::check_fixture(&def).map_err(|e| bad(CMD, e.to_string()))?;

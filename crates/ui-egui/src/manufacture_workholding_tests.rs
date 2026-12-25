@@ -3,7 +3,7 @@
 //! setup starts with no fixture.
 
 use serde_json::json;
-use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, JawSet, ModelRef, PartRole, Seat, Slide};
+use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, ModelRef, PartRole, Seat, Slide};
 
 use super::*;
 use crate::scenario::Harness;
@@ -38,6 +38,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![FixtureConfig { name: "Turned".into(), turn: QuarterTurn::R90, ..plain_config() }],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -450,6 +451,11 @@ fn the_grip_follows_the_jaws_picked() {
         u.jaw_set = 0;
         follow_jaws(&doc, &mut u, thin);
         assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "and back");
+        u.gripper = true;
+        follow_jaws(&doc, &mut u, thin);
+        assert_eq!(u.grip, length_input::shown(&doc, 2.5), "Gripper ticked picks the same jaws");
+        u.gripper = false;
+        follow_jaws(&doc, &mut u, thin);
         u.grip = "0.25".into();
         u.jaw_set = 1;
         follow_jaws(&doc, &mut u, height);
@@ -535,4 +541,44 @@ fn a_saved_setup_keeps_the_components_its_fixtures_are() {
     assert_eq!((&now[0].piece, &now[0].jaws), (&one.piece, &one.jaws));
     f.uses[0].jaws = None;
     assert_eq!(sent(&f)[0].jaws, None);
+}
+
+/// Both jaws, or either one, are sent turned end for end and come back so; turning them lets go of
+/// a typed opening. A setup whose opening was typed below 0 keeps it, and it is said.
+#[test]
+fn reversed_jaws_are_sent_and_an_opening_below_zero_stays_and_is_said() {
+    let doc = inch_doc();
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    assert_eq!(config_of(&doc, &u).unwrap().reversed, None, "as made");
+    for (pick, want) in [(1, (true, true)), (2, (true, false)), (3, (false, true))] {
+        u.reversed = pick;
+        let c = config_of(&doc, &u).unwrap();
+        let r = c.reversed.as_ref().unwrap();
+        assert_eq!((r.fixed, r.moving), want);
+        assert_eq!(use_fields(&doc, u.def.clone(), &c, None).reversed, pick);
+    }
+    u.reversed = 0;
+    u.opening = 1;
+    u.opening_value = "-5.76".into();
+    let c = config_of(&doc, &u).unwrap();
+    assert_eq!(c.opening, Opening::Value { mm: -5.76 * 25.4 });
+    let mut f = WorkholdingFields { uses: vec![use_fields(&doc, u.def.clone(), &c, None)], ..Default::default() };
+    assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, c.opening, "the jaws stay where they were");
+    let said = reversed_wrong(&doc, &f, &[]);
+    assert!(said.len() == 1 && said[0].contains("below 0") && said[0].contains("Reverse the jaws"), "{said:?}");
+    f.uses[0].opening_value = "5.76".into();
+    assert!(reversed_wrong(&doc, &f, &[]).is_empty());
+}
+
+/// Stock too wide for the jaws as made is told how far they open turned end for end.
+#[test]
+fn stock_too_wide_for_the_jaws_is_told_how_far_they_open_reversed() {
+    let doc = inch_doc();
+    let f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    let id = f.uses[0].use_id().to_string();
+    let found = [SetupFinding::OpeningOutOfRange { fixture: id.clone(), needed: 254.0, max: 200.0 }];
+    let plain = open_too_far(&doc, &f, &found, &[]);
+    let wide = open_too_far(&doc, &f, &found, &[(id, 279.4)]);
+    assert!(plain.len() == 1 && !plain[0].contains("11"), "{plain:?}");
+    assert!(wide.len() == 1 && wide[0].starts_with(&plain[0]) && wide[0].contains("11"), "{wide:?}");
 }

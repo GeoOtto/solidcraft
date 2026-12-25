@@ -17,8 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use solidcraft_cam_fixture::StockBox;
 pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
+use solidcraft_cam_sheet::job_file::JobOp;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
@@ -30,6 +32,7 @@ use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
 use super::manufacture_pictures::Pictures;
+use super::manufacture_toolpath::fixture_stock_box;
 use crate::params::bad;
 use crate::schema::manufacture_output::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -93,9 +96,9 @@ pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
 
 /// The setup's control, when it takes only so many characters in a program's name. A short part
 /// name a design file holds that the control would not take counts as none.
-fn name_limit<'a>(m: &'a Manufacture, setup: &Setup) -> Option<Control<'a>> {
+fn name_limit<'a>(m: &'a Manufacture, setup: &Setup, letter: Option<&'a str>) -> Option<Control<'a>> {
     let short_part = m.short_part.as_deref().filter(|n| check_short_part(n).is_ok());
-    (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part })
+    (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part, letter })
 }
 
 /// What `post_as` asks for, as the naming rules take it.
@@ -258,7 +261,7 @@ struct PartIssues {
 
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
 /// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
-const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
+const PROBE_CHECKED: &str = "checked against the part and the fixtures when generated, not against the stock left";
 
 /// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
 /// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
@@ -606,7 +609,7 @@ fn build_sheet_with(
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup, fixture_stock_box(s, setup)) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -636,22 +639,29 @@ fn build_sheet_with(
 }
 
 /// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
-/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
-/// box; the setup's own findings and the part check say the rest).
-fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
-    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold).
+/// `stock_box` as [`fixture_stock_box`] has it. One that can't be placed is listed all the same,
+/// with the jaws picked for it: the machinist loads it either way.
+pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> sheet::SetupExtras {
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok();
     let workholding = setup
         .workholding
         .iter()
-        .zip(&placed.fixtures)
-        .map(|(u, f)| sheet::SheetFixture {
-            id: f.id.clone(),
-            name: u.def.name.clone(),
-            jaws: f.jaw_set.clone(),
-            offset: u.offset.and_then(sheet::work_offset_code),
+        .enumerate()
+        .map(|(i, u)| {
+            let fitted = placed.as_ref().map_or_else(|| u.config.jaw_set.clone(), |p| p.fixtures.get(i).and_then(|f| f.jaw_set.clone()));
+            let set = fitted.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
+            let how = [fitted.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
+            let how: Vec<String> = how.into_iter().flatten().collect();
+            sheet::SheetFixture {
+                id: u.use_id().to_string(),
+                name: u.def.name.clone(),
+                jaws: (!how.is_empty()).then(|| how.join(", ")),
+                offset: u.offset.and_then(sheet::work_offset_code),
+            }
         })
         .collect();
-    sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
+    sheet::SetupExtras { workholding, placement_findings: placed.map(|p| p.findings).unwrap_or_default(), ..sheet::SetupExtras::default() }
 }
 
 /// The simulation report from the setup's sheet numbers and the stock check.
@@ -776,11 +786,6 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
             let op = name_of(id);
             let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. } | FindingKind::StockChangeBroken { .. })).then(|| id.clone());
             let line = match &f.kind {
-                // No vise or fixture in the setup at all (George's card, 2026-12-09: entered from
-                // outside anyway, with a red warning): said as that, not as a fixture left out.
-                FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
-                    format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
-                }
                 // The setup's own line says it once, for every operation.
                 FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
                 FindingKind::FixtureUnchecked { fixture, reason } if model::kept_off_as_drawn(reason) => {
@@ -860,6 +865,15 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ProbeEmptyFixture => {
                     format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
                 }
+                FindingKind::ProbeTurnedJaw { jaw } => {
+                    format!("{op} probes the back of {jaw}: that jaw is reversed, so pick the face that holds the stock")
+                }
+                FindingKind::ProbeNearFixture { fixture, gap } => {
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
@@ -899,11 +913,11 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
 /// does not hold the stock), each fixture by its own name. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
-/// stock is a plain sheet line, never red on every post.
-pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+/// stock is a plain sheet line, never red on every post. `stock_box` as [`fixture_stock_box`] has it.
+pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<StockBox>, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
     for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
         let line = sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text;
         if !line.is_empty() && !out.contains(&line) {
@@ -1155,7 +1169,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
-    let setup_own = setup_lines(&setup, units);
+    let setup_own = setup_lines(&setup, fixture_stock_box(s, &setup), units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
     let holds = finding_holds_of(&setup, &shared, units);
@@ -1218,17 +1232,16 @@ pub fn next_op_number(s: &Session) -> u32 {
 /// `OP<n>` ones.
 const NO_OP_FOLDER: &str = "No op number";
 
-/// The op's folder in the job's sheet folder ([`NO_OP_FOLDER`] with no op number); `None` when the
-/// job has no sheet folder.
-fn op_folder(job: &JobContext, op: Option<u32>) -> Option<PathBuf> {
-    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}"));
+/// The op's folder in the job's sheet folder (`OP50`, `OP50.a` for a `lettered` op, or
+/// [`NO_OP_FOLDER`] with no op number); `None` when the job has no sheet folder.
+fn op_folder(job: &JobContext, op: Option<u32>, lettered: Option<&JobOp>) -> Option<PathBuf> {
+    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| naming::op_folder_name(op, lettered));
     job.sheet_folder.as_deref().map(|base| Path::new(base).join(name))
 }
 
-/// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
-/// sheet folder's `OP<n>` folder ([`NO_OP_FOLDER`] when the setup has no op number), with the
-/// file named like the sheet.
-pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
+/// Where a post writes: the program file and the folder it is in. `path` wins; else `folder`, the
+/// op's in the job's sheet folder ([`op_folder`]), with the file named like the sheet.
+pub(crate) fn destination(cmd: &str, path: Option<&str>, folder: Option<PathBuf>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
     if let Some(path) = path {
         let path = path.trim();
         if path.is_empty() || path.len() > MAX_PATH_BYTES || path.chars().any(char::is_control) {
@@ -1242,8 +1255,8 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
         return Ok((folder, file));
     }
-    let folder = op_folder(job, op)
-        .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
+    let folder =
+        folder.ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
     let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
@@ -1326,6 +1339,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
+    let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
+    let ops_folder = op_folder(&s.cam_job, op, lettered.as_ref());
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let names = super::manufacture_program_names::program_names(s, &setup, r.program_number).map_err(|e| bad(CMD, e))?;
@@ -1336,10 +1351,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // The files' stem: the shop's program name when the part and op are known, else the sheet's
     // own name (`OP50 ACME-1234 26-1177`).
     let program = s.doc.manufacture.clone();
-    let limit = name_limit(&program, &setup);
+    let limit = name_limit(&program, &setup, lettered.as_ref().and_then(|o| o.letter.as_deref()));
     let post_as = post_as_of(&r);
     let mut named = None;
-    match (&names.name, op_folder(&s.cam_job, op).filter(|_| r.path.is_none())) {
+    match (&names.name, ops_folder.clone().filter(|_| r.path.is_none())) {
         (Some(own), Some(folder)) => {
             let there = super::manufacture_filing::listing(&folder)?;
             let archived = super::manufacture_filing::archived_names(&folder)?;
@@ -1380,7 +1395,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             "the control takes {max} characters in a program's name, so {full} is filed as {stem}; the whole name is in its first line"
         ));
     }
-    let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
+    let (folder, file) = destination(CMD, r.path.as_deref(), ops_folder, &stem, program_ext(&s.doc.manufacture, &setup))?;
     // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
@@ -1447,7 +1462,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, units));
+    unchecked.extend(setup_lines(&setup, fixture_stock_box(s, &setup), units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))

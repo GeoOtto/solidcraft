@@ -6,6 +6,8 @@
 //! - A row outside its limits is accepted only alone and only when the person says so
 //!   (`outside_ok`); a row more than one size fits needs a `pick`. "Accept all" (`confirmed`)
 //!   takes neither, nor a row with no tolerance.
+//! - A size in several places on the part goes where its callout points on the laid print; not
+//!   told, it is accepted only alone, and the reply and the row say it is on one of them (`one_of`).
 //! - A row read from a scan is accepted only alone (a person looks at its picture), and never
 //!   with no picture.
 //! - The tolerance is the print's, else the title block's (picked by the places as printed), else
@@ -58,7 +60,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Accept Print Call
          [{number, plane, dimension, tolerance_from, model_mm, print_mm}], left: [{number, why}]. Each accepted row's note is replaced \
          by a driven dimension with the print's tolerance (else the title block's, else the typed one) on an annotation plane, which \
          file.export_step with pmi:true writes. A row outside its limits is accepted only alone with outside_ok; a row more than one \
-         size fits needs pick; a row read from a scan only alone, with its picture; confirmed (Accept all) takes none of these. One undo step.",
+         size fits needs pick; one whose size is in several places, with the print not laid to tell which, only alone (one_of: how many places); a row read from a scan only alone, with its picture; confirmed (Accept all) takes none of these. One undo step.",
     )];
 
 fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
@@ -97,8 +99,12 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     let mut accepted = Vec::new();
     let mut left = Vec::new();
     let mut record = record;
+    // The same size at several places on the part goes on where its callout points, when the print is
+    // laid on the part to tell.
+    let picks: Vec<(u32, Option<usize>)> = asked.iter().map(|a| (a.number, a.pick)).collect();
+    let mut standing = super::print_views::standing_at(s, &record, &picks);
     for ask in &asked {
-        match accept_one(s, &mut record, ask, alone) {
+        match accept_one(s, &mut record, ask, standing.remove(&ask.number).unwrap_or_default(), alone) {
             Ok(done) => accepted.push(done),
             Err(why) => left.push(PrintLeftOff { number: ask.number, why }),
         }
@@ -108,8 +114,15 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// Accepts one row, or says why not (nothing changed then).
-fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone: bool) -> std::result::Result<AcceptedRow, String> {
+/// Accepts one row, or says why not (nothing changed then). `stands` is where its callout stands on
+/// the part.
+fn accept_one(
+    s: &mut Session,
+    record: &mut PrintRecord,
+    ask: &AcceptRow,
+    stands: super::print_views::Standing,
+    alone: bool,
+) -> std::result::Result<AcceptedRow, String> {
     let i = record.rows.iter().position(|r| r.number == ask.number).ok_or("not a row of this print")?;
     let row = record.rows[i].clone();
     if row.accepted && standing(s, &row) {
@@ -135,14 +148,23 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
-        _ => 0,
+        _ => stands.spot.as_ref().map_or(0, |at| at.index),
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
-    // Whatever is picked, a size outside the print's limits is accepted only alone.
-    let outside = size.status == "outside" || !within(&cand, &size);
-    if outside && !(alone && ask.outside_ok) {
+    // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
+    // outside the tolerance typed for it. Where the print gives none, the typed one is the limit,
+    // not the places the number is written to.
+    let typed = match (ask.plus_mm, ask.minus_mm) {
+        (Some(plus), Some(minus)) => Some(solidcraft_doc::manufacture_print::PrintSize { upper: Some(plus), lower: Some(-minus), ..size.clone() }),
+        _ => None,
+    };
+    let only_as_written = typed.is_some() && row.tolerance_from.is_none() && !within(&cand, &size);
+    let outside = !only_as_written && (size.status == "outside" || !within(&cand, &size));
+    let outside_typed = typed.is_some_and(|t| !within(&cand, &t));
+    if (outside || outside_typed) && !(alone && ask.outside_ok) {
         let model = if cand.what == "angle" { format!("{:.3}°", cand.size) } else { super::print_match::length_said(cand.size, &s.doc.units) };
-        return Err(format!("the model is {model}, outside the print's limits: accept it by itself to keep it"));
+        let of = if outside { "the print's limits" } else { "the tolerance typed for it" };
+        return Err(format!("the model is {model}, outside {of}: accept it by itself to keep it"));
     }
 
     // The tolerance: typed, else the print's or the title block's.
@@ -170,8 +192,17 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     let count = (size.count >= 2 && cand.what != "bolt_circle").then_some(size.count);
     solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
 
-    // Where it goes on the model, from the exact faces it was measured on.
-    let placed = match place(s, &size.kind, &cand) {
+    // Where it goes on the model, from the exact faces it was measured on: the ones the callout
+    // stands at, else any of the same size a view can show.
+    let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here).ok());
+    // On one of several places and nothing said which: told, so a person looks.
+    let one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > size.count.max(1));
+    if let Some(places) = one_of.filter(|_| !alone) {
+        return Err(format!(
+            "its size is in {places} places on the part and the print doesn't tell which: lay the print on the part, or accept it by itself"
+        ));
+    }
+    let placed = match there.map_or_else(|| place(s, &size.kind, &cand), Ok) {
         Ok(placed) => placed,
         Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
     };
@@ -195,6 +226,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
+    kept.one_of = one_of;
     first_goes(kept, &cand);
     kept.accepted = true;
     super::print_places::settle(kept, &[]);
@@ -206,6 +238,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         tolerance_from: word(from).into(),
         model_mm: cand.size,
         print_mm: size.nominal,
+        one_of,
         kept_as_note: None,
     })
 }
@@ -254,6 +287,7 @@ fn as_note(
     let kept = &mut record.rows[i];
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Note { id });
+    kept.one_of = None;
     if let Some(cand) = cand {
         first_goes(kept, cand);
     }
@@ -267,6 +301,7 @@ fn as_note(
         tolerance_from,
         model_mm: cand.map_or(0.0, |c| c.size),
         print_mm,
+        one_of: None,
         kept_as_note: Some(format!("kept as an OK'd note, not a dimension: {why}")),
     })
 }
@@ -813,11 +848,11 @@ fn side_edge(st: &solidcraft_doc::ModelState, face: &PrintFace, view: View) -> O
             continue;
         }
         let [t0, t1] = curve.interval();
-        let (Some(p), Some(q)) = (curve.point(t0), curve.point(t1)) else { continue };
+        let (Some(p), Some(q), Some(middle)) = (curve.point(t0), curve.point(t1), curve.point(0.5 * (t0 + t1))) else { continue };
         let d = sub(arr(q), arr(p));
         let len_sq = dot(d, d);
         if len_sq > 1e-12 && dot(d, view.normal()) * dot(d, view.normal()) <= 1e-18 * len_sq.max(1.0) {
-            return Some([0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z)]);
+            return Some(arr(middle));
         }
     }
     round
@@ -839,18 +874,23 @@ fn check_face(s: &Session, f: &PrintFace) -> std::result::Result<(), String> {
 }
 
 /// The print's plane facing `view`: its own for front, else one kept in the record (made the
-/// first time, named after the print's).
+/// first time, named after the print's). With nothing on it yet it stands at the part's face
+/// nearest that view's reader, so a through hole's size isn't drawn at the far side of the part.
 fn view_plane(s: &mut Session, record: &mut PrintRecord, view: View) -> std::result::Result<u64, String> {
-    if view == View::Front {
-        return Ok(record.plane);
-    }
-    if let Some(v) = record.views.iter().find(|v| v.view == view.word() && s.doc.annotations.plane(v.plane).is_some()) {
-        return Ok(v.plane);
+    let own = record.views.iter().find(|v| v.view == view.word() && s.doc.annotations.plane(v.plane).is_some()).map(|v| v.plane);
+    if let Some(id) = if view == View::Front { Some(record.plane) } else { own } {
+        if s.doc.annotations.plane(id).is_some_and(bare) {
+            let at = reader_side(s, record, view)?;
+            if let Some(plane) = s.doc_mut().annotations.plane_mut(id) {
+                plane.on = PlaneSource::Plane { plane: PlaneRef::Custom { plane: at } };
+            }
+        }
+        return Ok(id);
     }
     let base = s.doc.annotations.plane(record.plane).map(|p| p.name.clone()).unwrap_or_default();
     let name = format!("{base} {}", view.word());
     check_name(&name).map_err(|e| e.to_string())?;
-    let at = super::annotation::view_plane(view.word()).ok_or("no such view")?;
+    let at = reader_side(s, record, view)?;
     let id = s.doc_mut().allocate_id().map_err(|e| e.to_string())?;
     let plane = AnnotationPlane {
         id,
@@ -869,6 +909,39 @@ fn view_plane(s: &mut Session, record: &mut PrintRecord, view: View) -> std::res
     record.views.retain(|v| v.view != view.word());
     record.views.push(PrintView { view: view.word().into(), plane: id });
     Ok(id)
+}
+
+/// Whether nothing is drawn or dimensioned on an annotation plane.
+fn bare(p: &AnnotationPlane) -> bool {
+    p.sketch.curves.is_empty() && p.sketch.constraints.is_empty() && p.frames.is_empty() && p.datums.is_empty()
+}
+
+/// Standard view `view`'s plane at the outermost point, toward its reader, of the bodies the print's
+/// sizes were found on (all of them when no row names one).
+fn reader_side(s: &Session, record: &PrintRecord, view: View) -> std::result::Result<solidcraft_kernel::api::record::Plane, String> {
+    let mut plane = super::annotation::view_plane(view.word()).ok_or("no such view")?;
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let sizes = record.rows.iter().filter_map(|r| r.size.as_ref());
+    let named: std::collections::HashSet<&str> = sizes.flat_map(|z| &z.candidates).flat_map(|c| &c.faces).map(|f| f.body.as_str()).collect();
+    let of_print = st.bodies.iter().any(|b| named.contains(b.name.as_str()));
+    let mut out: Option<f64> = None;
+    for b in st.bodies.iter().filter(|b| !of_print || named.contains(b.name.as_str())) {
+        let Ok(within) = b.body.exact_bounds() else { continue };
+        let far = match view {
+            View::Front => within.min.y,
+            View::Top => within.max.z,
+            View::Right => within.max.x,
+        };
+        out = Some(out.map_or(far, |o| if view == View::Front { o.min(far) } else { o.max(far) }));
+    }
+    if let Some(out) = out.filter(|o| o.is_finite()) {
+        match view {
+            View::Front => plane.origin.y = out,
+            View::Top => plane.origin.z = out,
+            View::Right => plane.origin.x = out,
+        }
+    }
+    Ok(plane)
 }
 
 fn arr(v: solidcraft_kernel::api::record::Vec3) -> [f64; 3] {

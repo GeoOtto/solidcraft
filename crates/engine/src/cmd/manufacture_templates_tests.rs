@@ -55,6 +55,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 

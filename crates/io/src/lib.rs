@@ -164,6 +164,7 @@ pub mod print_render;
 pub mod print_scan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_tags;
+pub mod print_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_views;
 pub use ply::ply_counts;

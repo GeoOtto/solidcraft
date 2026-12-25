@@ -216,11 +216,11 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
-    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    let gcode = scratch("ending").join("1234-501.a").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    let program = gcode.join("OP50").join("1234-501.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
@@ -276,6 +276,32 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     let r = run(&mut s, "cam.post", json!({"setup": second}));
     assert!(!r["alerts"].to_string().contains("same program name"), "{r}");
     assert!(r["program"].as_str().unwrap().ends_with("102936_OP50-2A.nc"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// OP50.a is another piece of the part: the letter on the part, its own folder spelled as the shop
+/// has it, and the same O number as OP50 (George, 2026-12-24, proshop-project #27).
+#[test]
+fn an_op_with_a_letter_posts_as_its_own_piece() {
+    use solidcraft_cam_sheet::job_file::JobOp;
+    let (mut s, setup, _) = session_with_setup("102936_OP50-1A");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "102936.a_OP50-1A");
+    let gcode = job_folder(&mut s, "lettered-op");
+    s.cam_job.ops = [None, Some("A")].map(|l| JobOp { op: 50, letter: l.map(String::from), ..JobOp::default() }).to_vec();
+    for (setup, folder, name) in [(&setup, "OP50", "102936_OP50-1A"), (&second, "OP50.A", "102936.a_OP50-1A")] {
+        let r = run(&mut s, "cam.post", json!({"setup": setup}));
+        let program = gcode.join(folder).join(format!("{name}.nc"));
+        assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
+        let text = std::fs::read_to_string(&program).unwrap();
+        // The control reads capitals only, so the first line is in them.
+        assert!(text.contains("O05001") && text.contains(&name.to_ascii_uppercase()), "{text}");
+        assert!(!r["warnings"].to_string().contains("O05001") && !r["alerts"].to_string().contains("same program name"), "{r}");
+    }
+    // With only OP50.A on the Work Order, a setup that doesn't say so is filed as OP50, and that is said.
+    s.cam_job.ops.remove(0);
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(r["warnings"].to_string().contains("has OP50.A but no plain OP50"), "{r}");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
@@ -466,7 +492,7 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
     // A jaw set picked for the stock is a plain sheet line, never red.
     su.findings.push(SetupFinding::JawSetPicked { fixture: "vise-1".into(), set: "gripper".into() });
-    let lines = super::setup_lines(su, solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = super::setup_lines(su, None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let picked = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("gripper jaws"));
     let said =
@@ -1232,6 +1258,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let config = FixtureConfig {
         name: "as is".into(),
@@ -1244,6 +1271,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         gripper: false,
         plain_jaws: false,
         cut: None,
+        reversed: None,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
@@ -2176,7 +2204,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         went_in: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert!(one.rapid && one.message.starts_with("RAPID Slot: the tool may touch the stock on 3 rapid moves, from move 4"), "{}", one.message);
 }
 
@@ -2191,7 +2219,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert_eq!(one.move_index, Some(10));
     assert_eq!(one.also_at.len(), 1199);
     assert_eq!(one.also_at.last(), Some(&1209));
@@ -2206,9 +2234,9 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // A lone one stays as it was.
     let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
-    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
+    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], false, 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
-    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
+    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), false, 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
     // Within the cells' margin only: said as the margin, with a real depth.
@@ -2218,7 +2246,9 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();
-    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, 0.21, DisplayUnits::Millimetres).unwrap();
+    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin.clone(), false, 0.21, DisplayUnits::Millimetres).unwrap();
+    let full = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, true, 0.21, DisplayUnits::Millimetres).unwrap();
+    assert_eq!(full.message, m.message.replace(" on ", " on at least "), "with the check's list full there may be more");
     assert!(m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"), "{}", m.message);
     assert_eq!(m.depth, Some(0.1));
 }
@@ -2436,15 +2466,21 @@ fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
     // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That
     // layer is the check's own extra material: one plain note per operation, not a warning.
     use crate::cmd::manufacture_stock_check::thin_layer_note;
-    let moves: Vec<usize> = (14..1014).collect();
-    let note = thin_layer_note("BM 3.175 S&S", &moves, 0.333, DisplayUnits::Millimetres).unwrap();
+    let moves: Vec<(usize, bool)> = (14..1014).map(|m| (m, false)).collect();
+    let note = thin_layer_note("BM 3.175 S&S", &moves, false, 0.333, DisplayUnits::Millimetres).unwrap();
     assert!(note.starts_with("BM 3.175 S&S: on 1000 moves, from move 15, the tool runs along a wall or floor already cut"), "{note}");
     // How close it can tell, and never a wall's height as a depth (Bill, 2026-12-24: "at most
     // 1.0000 in deep, not counted" read as a real hit passed over).
     assert!(note.contains("(about 0.333 mm)") && note.ends_with("a rub there could be no deeper than that"), "{note}");
-    let one = thin_layer_note("F", &[2], 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(one.contains("on 1 move, from move 3"), "{one}");
-    assert!(thin_layer_note("F", &[], 0.333, DisplayUnits::Millimetres).is_none());
+    let one = thin_layer_note("F", &[(2, false)], false, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(one.contains("on 1 move, from move 3, the tool"), "{one}");
+    assert!(thin_layer_note("F", &[], false, 0.333, DisplayUnits::Millimetres).is_none());
+    // A rapid is named (Verify Vera, 2026-12-24), and with the check's list full it leaves these out
+    // first: 55 rapids read as part of "3 moves".
+    let mixed = [(2, false), (5, true), (8, true)];
+    let said = |more| thin_layer_note("F", &mixed, more, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(said(false).contains("on 3 moves, from move 3 (2 of them rapid, from move 6), the tool"), "{}", said(false));
+    assert!(said(true).contains("on at least 3 moves, from move 3 (at least 2 of them rapid, from move 6), the tool"), "{}", said(true));
 }
 
 /// Plan "Manual NC finish": Simulate passes over a Manual NC entry and says so in plain words;

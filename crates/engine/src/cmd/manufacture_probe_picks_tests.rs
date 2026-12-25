@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, Move, MoveKind, Parallels, Toolpath};
+use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, JawTurn, JawsTurned, Move, MoveKind, Parallels, ReversedJaws, Toolpath};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
 use super::*;
@@ -89,7 +89,7 @@ fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
-    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|| false).unwrap();
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|_| true, &|| false).unwrap();
     assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
     t
 }
@@ -207,6 +207,70 @@ fn a_vise_is_measured_where_its_jaws_are() {
     let gone = ZeroPick::Fixture { fixture: "vise".into(), body: "Riser".into(), geometry: face("Riser:face:0") };
     let t = probed(&mut s, "surface_y", &[gone, fixed]);
     assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
+}
+
+/// A web across the vise's own jaws keeps the ball's tip a millimetre over them, and one that
+/// can't is made and named in red (the shop's bar, .003 in over the jaws, 2026-12-25).
+#[test]
+fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
+    let web = |parallels: f64| {
+        let dir = folder();
+        let config =
+            FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
+        let mut s = job(blank(), Some(config), dir.path());
+        let id = setup(&s).id.clone();
+        let made = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_y", "target": [], "from_stock": true},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        );
+        run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
+        let t: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": made["operation"]}))["toolpath"].clone()).unwrap();
+        let tip = t.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { z, .. }, .. } => Some(*z),
+            _ => None,
+        });
+        let close = t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeNearFixture { gap, .. } if f.kind.holds_post() => Some(*gap),
+            _ => None,
+        });
+        (tip, close, t)
+    };
+    // Jaws 40 tall, the blank's bottom at -30 on the parallels: their tops are at 10 - parallels.
+    // On 25 (-15) the tip is 7 under the top. On 16.5 (-6.5) that is .5 over them: lifted to 1.
+    let (tip, close, t) = web(25.0);
+    assert!((tip.unwrap() + 7.0).abs() < NEAR && close.is_none(), "{t:?}");
+    let (tip, close, t) = web(16.5);
+    assert!((tip.unwrap() + 5.5).abs() < NEAR && close.is_none(), "{t:?}");
+    // On 14.5 (-4.5) the wall's top lets the tip go no higher than -4: .5 over them, in red.
+    let (tip, close, t) = web(14.5);
+    assert!((tip.unwrap() + 4.0).abs() < NEAR && (close.unwrap() - 0.5).abs() < NEAR, "{t:?}");
+}
+
+/// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
+/// there and says so; the face that holds the stock now is not said (Verify Vera, 2026-12-24).
+#[test]
+fn a_probing_on_the_back_of_a_reversed_jaw_says_so() {
+    let dir = folder();
+    let s = job(blank(), Some(on_parallels()), dir.path());
+    let inside = |s: &Session| clicked(s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, -1.0, 0.0]);
+    let was = inside(&s);
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
+    let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
+    for (fixed, back) in [(true, true), (false, false)] {
+        let config = FixtureConfig { reversed: Some(ReversedJaws { fixed, moving: true, turns: turns.clone() }), ..on_parallels() };
+        let mut s = job(blank(), Some(config), dir.path());
+        let says = |t: &Toolpath| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::ProbeTurnedJaw { jaw } if jaw.ends_with("Fixed")));
+        let t = probed(&mut s, "surface_y", std::slice::from_ref(&was));
+        assert_eq!(says(&t), back, "{t:?}");
+        let y = if back { -28.08 } else { 8.08 };
+        assert!(cycles(&t).iter().all(|m| (m.to[1] - y).abs() < NEAR), "{t:?}");
+        let now = inside(&s);
+        assert_eq!(now != was, back);
+        let t = probed(&mut s, "surface_y", &[now]);
+        assert!(!says(&t), "{t:?}");
+    }
 }
 
 #[test]

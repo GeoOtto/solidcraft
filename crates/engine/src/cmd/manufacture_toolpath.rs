@@ -34,7 +34,7 @@ use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
-use solidcraft_cam_toolpath::fit::tool_fit;
+use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -42,9 +42,9 @@ use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
 pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::ProbeAxis;
+use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeKind};
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -279,7 +279,7 @@ impl Frame {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
 
-    fn height(&self, p: Vec3) -> f64 {
+    pub(super) fn height(&self, p: Vec3) -> f64 {
         self.point_in(arr(p))[2]
     }
 
@@ -690,10 +690,20 @@ pub(crate) fn floor_picks(
 
 /// How tool `tool` goes with the picks of `kind` in setup `setup`, for an operation that may not be
 /// saved yet: the inside corners it can't reach into, and the places too narrow for it (2D
-/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them). Generates nothing.
+/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them), and the tabs a
+/// contour round them starts with. Generates nothing.
 /// `None`: another operation, an open contour, or picks that can't be read.
-pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<ToolFit> {
+pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<PicksRead> {
     begin_picks_fit(s, setup, editing, tool, kind)?.run(&AtomicBool::new(false))
+}
+
+/// What [`picks_fit`] reads off the picks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicksRead {
+    pub fit: ToolFit,
+    /// The tabs a 2D Contour round these picks starts with ([`Tabs::starting`]): by the height of
+    /// the tallest part body picked on, and the longest outline picked. `None`: another operation.
+    pub tabs: Option<Tabs>,
 }
 
 /// What [`picks_fit`] reads, taken off the design so it can be worked out away from the window's
@@ -725,15 +735,23 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
 
 impl PicksFitJob {
     /// The answer; `None` as [`picks_fit`] says, or once `stop` is set.
-    pub fn run(&self, stop: &AtomicBool) -> Option<ToolFit> {
+    pub fn run(&self, stop: &AtomicBool) -> Option<PicksRead> {
         fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, stop)
     }
 }
 
-fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<ToolFit> {
-    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else { return None };
+fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<PicksRead> {
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
+        return None;
+    };
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
+    let mut tabs = None;
+    let starting_tabs = |used: &[String], loops: &mut dyn Iterator<Item = &Region2>| {
+        let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
+        let plate = used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+        Tabs::starting(plate, loops.map(|r| outline_length(&r.outer)).fold(0.0, f64::max))
+    };
     match strategy {
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
@@ -746,11 +764,15 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         }
         Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+            tabs = Some(starting_tabs(&read.used, &mut read.loops.iter().map(|(r, _, _)| r)));
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         // Whole loops picked with Open chain on are cut round, each on its own air side.
         Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
             let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+            if !(read.closed.is_empty() && read.closed_openings.is_empty()) {
+                tabs = Some(starting_tabs(&read.used, &mut read.closed.iter().chain(&read.closed_openings)));
+            }
             let round = if *side == Side::On { Side::On } else { Side::Outside };
             areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
             areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
@@ -771,7 +793,7 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, quit).ok()?;
         fit = fit.with(one);
     }
-    (fit.pockets > 0).then_some(fit)
+    (fit.pockets > 0 || tabs.is_some()).then_some(PicksRead { fit, tabs })
 }
 
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
@@ -1788,6 +1810,37 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
 }
 
+/// The probing that measures the one face `reference` names (in `setup`; `plane` `None` = its
+/// WCS): a bore or a boss for a round wall, a surface for a flat one. `None` for a face no probe
+/// measures on its own.
+pub fn probe_kind_of(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> Option<ProbeKind> {
+    let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+    Some(match probe_target(&frame, b, face, reference).ok()? {
+        ProbeFeature::Top { .. } => ProbeKind::SurfaceZ,
+        ProbeFeature::Side { axis: ProbeAxis::X, .. } => ProbeKind::SurfaceX,
+        ProbeFeature::Side { .. } => ProbeKind::SurfaceY,
+        ProbeFeature::Cylinder { internal: true, .. } => ProbeKind::Bore,
+        ProbeFeature::Cylinder { .. } => ProbeKind::Boss,
+    })
+}
+
+/// How far (mm) a drill can go on past the floor of every one of `holes` before the part is under
+/// it: 0 as soon as one is blind. `None` with no hole, or one that can't be read.
+pub fn open_under(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, holes: &[String]) -> Option<f64> {
+    let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let mut least = None;
+    for reference in holes {
+        let (h, ..) = drill_hole(st, &setup.part_bodies, &frame, reference, false).ok()?;
+        let open = open_to_the_bottom(st, &setup.part_bodies, &frame, &h);
+        if open <= 0.0 {
+            return Some(0.0);
+        }
+        least = Some(least.map_or(open, |l: f64| l.min(open)));
+    }
+    least
+}
+
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
 fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<(Hole, f64), String> {
     let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, face) else {
@@ -1963,7 +2016,7 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 /// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
 /// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
 /// body it is on.
-fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+pub(super) fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
     if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
         let (mut h, d) = hole(frame, b, face, reference)?;
         if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {
@@ -2077,10 +2130,103 @@ pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference:
             let q = frame.point_in(arr(p));
             let n = frame.point_in(add(frame.origin, arr(normal)));
             let internal = (q[0] - c[0]) * n[0] + (q[1] - c[1]) * n[1] < 0.0;
-            Ok(ProbeFeature::Cylinder { center: Vec2::new(c[0], c[1]), diameter: 2.0 * radius, internal, bottom, top })
+            let center = Vec2::new(c[0], c[1]);
+            let (bottom, top) = if internal { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
+            Ok(ProbeFeature::Cylinder { center, diameter: 2.0 * radius, internal, bottom, top })
         }
         _ => Err(format!("`{reference}` is neither flat nor a cylinder: a probe measures those")),
     }
+}
+
+/// The part of a bore's wall a probe can touch on all four sides: the heights in `frame` where the
+/// wall stands at X+, X-, Y+ and Y- of `center` alike. Read on the exact faces, so a chamfer, a
+/// round or a cross hole on one side is not counted as wall. `face` (of the edges' heights
+/// `whole`) is taken with the bore's other half. Where the four sides leave it in pieces, the
+/// highest at least [`TOUCHED_LEAST`] tall, else the tallest; nothing left is a wall of no height
+/// at the top. The face's own heights come back unchanged when the four sides reach them.
+fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius: f64, whole: (f64, f64)) -> (f64, f64) {
+    /// How near (mm) a point counts as on the wall, and a height as the face's own.
+    const ON_WALL: f64 = 1e-5;
+    const TOUCHED_LEAST: f64 = 1.0;
+    // A free-form bore's faces are fitted: its own tolerance is as near as they are true.
+    let accept = ON_WALL.max(b.body.tolerance().min(resolve::TRUE_SHAPE));
+    // The bore's faces: the picked one, and those of the same cylinder that share its heights.
+    let mut walls = vec![(face, face_edge_points(b, face))];
+    for f in (0..b.body.face_count()).filter(|f| *f != face) {
+        let Some(FaceSurface::Cylinder { radius: r, .. }) = true_shape::face_surface(&b.body, f) else { continue };
+        if (r - radius).abs() > resolve::TRUE_SHAPE || round_about(frame, b, f, center) != Some(true) {
+            continue;
+        }
+        let points = face_edge_points(b, f);
+        if span(points.iter().map(|p| frame.height(*p))).is_some_and(|(lo, hi)| lo < whole.1 && hi > whole.0) {
+            walls.push((f, points));
+        }
+    }
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    let mut common = vec![whole];
+    for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+        let at = |z: f64| {
+            let [x, y, z] = frame.point_out([center.x + radius * x, center.y + radius * y, z]);
+            Vec3::new(x, y, z)
+        };
+        let on = |z: f64| walls.iter().any(|(f, _)| q.face_contains(*f, at(z), accept));
+        // The heights where an edge of the wall crosses this side, near enough to bisect from.
+        let mut marks = vec![whole.0, whole.1];
+        for (_, points) in &walls {
+            for pair in points.windows(2) {
+                let [p, n] = [pair[0], pair[1]].map(|p| frame.point_in(arr(p)));
+                let side = |p: [f64; 3]| (p[1] - center.y) * x - (p[0] - center.x) * y;
+                let ahead = |p: [f64; 3]| (p[0] - center.x) * x + (p[1] - center.y) * y > 0.0;
+                let (sp, sn) = (side(p), side(n));
+                if !(ahead(p) && ahead(n)) || (sp > accept && sn > accept) || (sp < -accept && sn < -accept) {
+                    continue;
+                }
+                let along = if (sp - sn).abs() > accept { (sp / (sp - sn)).clamp(0.0, 1.0) } else { 0.5 };
+                marks.extend([p[2], p[2] + (n[2] - p[2]) * along, n[2]]);
+            }
+        }
+        marks.retain(|z| z.is_finite() && (whole.0..=whole.1).contains(z));
+        marks.sort_by(f64::total_cmp);
+        marks.dedup_by(|a, b| (*a - *b).abs() < ON_WALL);
+        // Between two marks the wall stands all the way or not at all, but for the little an edge's
+        // points lie off its curve: the end of a stretch is found between its marks' middles.
+        let middles: Vec<(f64, bool)> = marks.windows(2).map(|w| (w[0] + w[1]) / 2.0).map(|z| (z, on(z))).collect();
+        let end = |mut stands: f64, mut open: f64| {
+            for _ in 0..40 {
+                let z = (stands + open) / 2.0;
+                if on(z) { stands = z } else { open = z }
+            }
+            stands
+        };
+        let mut stretches: Vec<(f64, f64)> = Vec::new();
+        let mut from: Option<f64> = None;
+        for (i, &(z, stands)) in middles.iter().enumerate() {
+            let before = i.checked_sub(1).and_then(|i| middles.get(i));
+            match (stands, from) {
+                (true, None) => from = Some(before.map_or(whole.0, |b| end(z, b.0))),
+                (false, Some(lo)) => {
+                    stretches.push((lo, before.map_or(z, |b| end(b.0, z))));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(lo) = from {
+            stretches.push((lo, whole.1));
+        }
+        common = common
+            .iter()
+            .flat_map(|(lo, hi)| stretches.iter().map(move |(a, z)| (lo.max(*a), hi.min(*z))))
+            .filter(|(lo, hi)| hi - lo > ON_WALL)
+            .collect();
+    }
+    let tall = |s: &(f64, f64)| s.1 - s.0;
+    let highest = common.iter().filter(|s| tall(s) >= TOUCHED_LEAST - ON_WALL).max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some(&(lo, hi)) = highest.or_else(|| common.iter().max_by(|a, b| tall(a).total_cmp(&tall(b)))) else {
+        return (whole.1, whole.1);
+    };
+    let same = |a: f64, own: f64| if (a - own).abs() <= 10.0 * accept { own } else { a };
+    (same(lo, whole.0), same(hi, whole.1))
 }
 
 /// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
@@ -2225,11 +2371,13 @@ fn prisms_read(
     let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
-    // each one's box in the frame, as a rectangle over its heights.
+    // each one's box in the frame, as a rectangle over its heights, and the way it looks.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
+    let mut looks: Vec<(Looks, [f64; 3], [f64; 3])> = Vec::new();
     let mut flat: Vec<(f64, usize)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match true_shape::face_surface(&b.body, face) {
+        let surface = true_shape::face_surface(&b.body, face);
+        match surface {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 if dot(arr(normal.vec()), frame.z) > 0.0 {
@@ -2246,6 +2394,7 @@ fn prisms_read(
         let (z0, z1) = (min[2].max(lo), max[2].min(hi));
         levels.extend([z0, z1]);
         sloped.push((z0, z1, rectangle(min, max)));
+        looks.push((Looks::of(&b.body, face, surface.as_ref(), frame.z), min, max));
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
@@ -2297,7 +2446,24 @@ fn prisms_read(
                 Err(_) => return Ok(Some((bottom, top, None))),
             }
         }
-        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
+        // What stands inside the slab and at neither end lies between a face that looks down and
+        // one that looks up. So with both ends read, a countersink's cone on its own is held by
+        // them, and its box is not: that box closed an open slot beside it (2026-12-25).
+        let here = |k: usize| sloped.get(k).is_some_and(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9);
+        let over = |min: &[f64; 3], max: &[f64; 3]| {
+            let apart = |a: &[f64; 3], b: &[f64; 3]| (0..2).any(|i| min[i] > b[i] || max[i] < a[i]);
+            looks.iter().enumerate().any(|(k, (l, a, b))| *l == Looks::Up && !apart(a, b) && here(k))
+        };
+        for (k, (_, _, r)) in sloped.iter().enumerate().filter(|(k, _)| here(*k)) {
+            let held = match looks.get(k) {
+                Some((Looks::Up, ..)) => !refused,
+                Some((Looks::Down, min, max)) => !refused && !over(min, max),
+                _ => false,
+            };
+            if !held {
+                regions.push(r.clone());
+            }
+        }
         Ok(Some((bottom, top, Some(regions))))
     })?;
     // From the top down, so the slab over an unread one is known; nothing stands over the top one.
@@ -2330,6 +2496,38 @@ fn prisms_read(
     }
     out.reverse();
     Ok(out)
+}
+
+/// Which way a slanted face looks along the tool axis, all over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looks {
+    Up,
+    Down,
+    /// Both ways (a round face), or it can't be told.
+    Either,
+}
+
+impl Looks {
+    /// How `face` of `body`, lying on `surface`, looks along `up`.
+    fn of(body: &solidcraft_kernel::Body, face: usize, surface: Option<&FaceSurface>, up: [f64; 3]) -> Looks {
+        let along = match surface {
+            Some(FaceSurface::Plane { normal, .. }) => Some(dot(arr(normal.vec()), up)),
+            // A cone's own normal leans back from the way it opens, all round by its half angle:
+            // one way along `up` while its axis leans less than that. A free-form face that is only
+            // nearly a cone has no side of its own to go by.
+            Some(FaceSurface::Cone { axis, half_angle, .. }) if solidcraft_kernel::face_surface(body, face).is_some() => {
+                let opens = dot(arr(axis.vec()), up);
+                let steady = opens.abs() > half_angle.det_cos() + 1e-6;
+                body.face_sense(face).filter(|_| steady).map(|out| if out { -opens } else { opens })
+            }
+            _ => None,
+        };
+        match along {
+            Some(a) if a > 1e-9 => Looks::Up,
+            Some(a) if a < -1e-9 => Looks::Down,
+            _ => Looks::Either,
+        }
+    }
 }
 
 /// The lowest and highest corner in `frame` of a box in the world.
@@ -3878,11 +4076,15 @@ fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> 
 const FREE_FORM_POINTS: usize = 96;
 
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
-/// asks whether they opened its holes ([`opened_before`]), and an inside bore starts
+/// asks whether they opened its holes ([`opened_before`]), an inside bore starts
 /// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
-/// ([`bore_starts`]).
+/// ([`bore_starts`]), and a probed bore may put its ball past the wall's foot, where they may have
+/// left stock ([`under_short_walls`]).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
-    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. }))
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| {
+        matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
+            || matches!(s, Strategy::Probe(p) if p.probe == solidcraft_doc::manufacture::model::ProbeKind::Bore)
+    })
 }
 
 /// How far (mm) above a drill's or reamer's tip it first cuts its whole diameter (90° assumed when
@@ -6156,6 +6358,9 @@ fn strategy_toolpath(
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
                 raw.findings.extend(probed);
+                if let Strategy::Probe(p) = strategy {
+                    raw.findings.extend(under_short_walls(s, st, setup, oi, work_plane, p, tool, &geometry.probe_targets, &raw.moves, stop)?);
+                }
                 raw.findings.extend(not_kept);
                 raw.findings.extend(lift_notes);
                 // Before the ways down are fed: a lifted move down starts from the new height.
@@ -6423,6 +6628,69 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
     false
 }
 
+/// The orange line on each bore a probe measures with its tip past the wall's foot
+/// ([`solidcraft_cam_toolpath::probe::past_the_foot`]) while the stock before this toolpath may
+/// still stand there, or can't be read. The ball touches it before the wall. The stock is the
+/// conservative copy: its own skin round the wall and off the foot is not counted. A bore whose
+/// wall reaches the tip reads no stock at all. Errs only when `stop` stopped it.
+#[allow(clippy::too_many_arguments)]
+fn under_short_walls(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    probe: &solidcraft_doc::manufacture::model::Probe,
+    tool: &Tool,
+    targets: &[ProbeTarget],
+    moves: &[solidcraft_doc::manufacture::model::Move],
+    stop: Stop<'_>,
+) -> std::result::Result<Vec<Finding>, String> {
+    use solidcraft_cam_toolpath::probe::{WALL_MARGIN, past_the_foot, tool_bands};
+    /// The squares (mm) the stock's section is read in.
+    const SQUARE: f64 = 0.1;
+    let Ok(bands) = tool_bands(tool) else { return Ok(Vec::new()) };
+    let past = past_the_foot(&Solidcore, probe, targets, &bands, moves);
+    if past.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mfg = &s.doc.manufacture;
+    let ends = match mfg.setups.iter().position(|x| x.id == setup.id) {
+        Some(si) => stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop)),
+        None => Err("the setup is not in the program".into()),
+    };
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    let left = ends
+        .as_ref()
+        .ok()
+        .and_then(|(ends, _)| ends.after_setup(&setup.id))
+        .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
+    let stands = |p: &solidcraft_cam_toolpath::probe::PastFoot| -> Option<bool> {
+        let left = left.as_ref()?;
+        let (low, high) = (p.tip - WALL_MARGIN + left.floor_skin().min(WALL_MARGIN / 2.0), p.foot - left.floor_skin());
+        let radius = p.radius - left.wall_skin() - left.section_spread(SQUARE);
+        if !(high > low && radius > 0.0) {
+            return None;
+        }
+        let there = Remaining::section(left, low, high, SQUARE).ok()?;
+        let hole = Region2 { outer: Loop2::circle(p.center, radius), holes: Vec::new() };
+        // One the kernel can't tell apart counts as there.
+        Some(there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false)))
+    };
+    let mut said = Vec::new();
+    for p in &past {
+        let text = match stands(p) {
+            Some(false) => continue,
+            Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
+            None => "Couldn't check for stock still standing under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
+        };
+        said.push(Finding { at: [p.center.x, p.center.y, p.tip], kind: FindingKind::note(text, &[p.foot - p.tip]) });
+    }
+    if stopped(stop) { Err(STOPPED.into()) } else { Ok(said) }
+}
+
 /// What to say where an outside thread mill or bore comes down at a rapid `through` stock that may
 /// still stand beside the boss (point, how much): an orange note at the first place, for it only
 /// cuts more than it should. Nothing when the stock itself could not be read (its own note says
@@ -6551,7 +6819,9 @@ fn fixtures_of(
 
 /// Where `t` (`op`'s toolpath, in its own frame) meets the setup's library fixtures, with no
 /// avoid distance: real contact only. The design's fixture bodies are left out (the part check
-/// measures them itself). With them, the library fixtures that could not be read.
+/// measures them itself). With them, the library fixtures that could not be read, and those
+/// checked as they are drawn whose numbers are not sure (`kept_off_as_drawn`). Nothing is looked
+/// for where `reached` says no to the box they stand in, in the operation's frame.
 ///
 /// # Errors
 /// The operation's frame, a fixture section or the kernel refused, in words.
@@ -6561,6 +6831,7 @@ pub(crate) fn library_fixture_hits(
     op: &Operation,
     tool: &Tool,
     t: &Toolpath,
+    reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
     use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
@@ -6572,8 +6843,13 @@ pub(crate) fn library_fixture_hits(
     let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
     let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
+    let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
+    let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
+    if !keepout.extent().is_some_and(reached) {
+        return Ok((Vec::new(), false, unread));
+    }
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
-    Ok((hits, more, keepout.unchecked.clone()))
+    Ok((hits, more, unread))
 }
 
 /// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`
@@ -6587,8 +6863,9 @@ pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) ->
     Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
 }
 
-/// The most fixture contacts [`library_fixture_hits`] names for one operation.
-const LIBRARY_HITS: usize = 200;
+/// The most fixture contacts [`library_fixture_hits`] names for one operation (each part of the
+/// tool by itself, so up to three a move).
+const LIBRARY_HITS: usize = 600;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).

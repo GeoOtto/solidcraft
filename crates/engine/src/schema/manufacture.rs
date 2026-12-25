@@ -497,6 +497,14 @@ pub struct OperationDeleteParams {
     pub also: Vec<String>,
 }
 
+/// Copy an operation, with everything set on it, to right after it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OperationDuplicateParams {
+    /// The operation's id.
+    pub operation: String,
+}
+
 /// Move an operation within its setup or to another setup.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]

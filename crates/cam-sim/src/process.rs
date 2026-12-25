@@ -22,7 +22,7 @@ use crate::cutter::{Cutter, SpindleRing};
 use crate::head::{Head, SpindleLow, SpindleShape};
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
-use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked};
+use crate::sim::{Asked, Erosion, PartCheckOptions, SimEvent, SimOptions, SimReport, simulate_asked};
 use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -1134,6 +1134,30 @@ pub fn spindle_comes_below(
     let Some(stands) = first else { return Ok(SpindleLow { below: false, square: true }) };
     Ok(SpindleLow { below: spans.iter().any(|s| head.reaches(s, stands)), square: spans.iter().all(|s| head.sweeps(s).is_some()) })
 }
+
+/// Whether any of a spindle's `rings` over `tool` may come down to a solid within the box `stands`
+/// (in the toolpath's own frame) on `toolpath`: whether, along the tool's axis, the lowest of them
+/// comes below the box's farthest corner, or within [`NEARLY_DOWN`] of it. Never `false` where the
+/// tool turns on a move.
+///
+/// # Errors
+/// A tool that is not simulated, or a toolpath that cannot be followed.
+pub fn spindle_comes_down_to(
+    stands: (Vec3, Vec3),
+    toolpath: &Toolpath,
+    tool: &Tool,
+    rings: &[SpindleRing],
+    options: &PartCheckOptions,
+) -> Result<bool, SimError> {
+    let more = Vec3::new(NEARLY_DOWN, NEARLY_DOWN, NEARLY_DOWN);
+    let head = Head::over(tool, &SpindleShape { rings: rings.to_vec(), boxes: Vec::new() }, toolpath, toolpath)?;
+    let (spans, _) = spans_through(toolpath, options.start, options.chord_tol)?;
+    Ok(spans.iter().any(|s| head.reaches(s, (stands.0 - more, stands.1 + more))))
+}
+
+/// More than a check lets a tool come to a solid before it says so, and than an arc is off its
+/// chords, mm.
+const NEARLY_DOWN: f64 = 1.0;
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
 /// `bodies` gives a solid (in the design's coordinates) for each [`Stock::Body`], under its

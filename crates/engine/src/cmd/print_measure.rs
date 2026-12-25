@@ -5,19 +5,19 @@
 //! size, so accepting it makes the same dimension (George, 2026-12-24: "What do I point to on a
 //! distance measurement when it's a measurement between two faces?").
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{Feature, FeatureKind, PrintUnits};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintFace, PrintSize};
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintFace, PrintRow, PrintSize};
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_kernel::{FaceSurface, affine};
 
 use super::CommandSpec;
 use super::print_accept::{limits_hold, makes_dimension, only_a_note, standing};
-use super::print_match::{MM_PER_INCH, chamfer_of};
+use super::print_match::{MM_PER_INCH, as_written, chamfer_of, said_scale};
 use super::print_to_model::{NOT_FOUND_WORDS, NOT_OKD, face_point, tolerance_from};
 use crate::params::bad;
-use crate::schema::print_features::{PrintMeasureFacesParams, PrintMeasuredFaces};
+use crate::schema::print_features::{PrintAlsoFits, PrintMeasureFacesParams, PrintMeasuredFaces};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
 
@@ -29,6 +29,8 @@ const PARALLEL: f64 = 1.0 - 1e-9;
 const ACROSS: f64 = 1e-6;
 /// A size smaller than this is none, model mm.
 const LEAST_MM: f64 = 1e-6;
+/// Two sizes this close are one, model mm.
+const SAME_MM: f64 = 1e-3;
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Measure Print Callout", crate::checked!("print.measure_faces", measure_faces))
     .begins_edit()
@@ -65,7 +67,18 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let listed = row.listed.as_deref().ok_or_else(|| bad(CMD, "that row was put on by an older version: read the print again first"))?;
     let scale = if row.listed_units.unwrap_or(units) == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
-    let mut size = PrintSize { count: row.count_said.unwrap_or(listed.count).max(1), ..asked_for(listed, scale) };
+    // The value and limits the match worked with, where the row kept them.
+    let kept = row.size.as_ref().filter(|z| z.nominal.is_some());
+    let mut size = asked_for(listed, scale);
+    if let Some(z) = kept {
+        size.nominal = z.nominal;
+        // A row saved with a value and no limits keeps the ones just worked out: with none, any two
+        // faces would match.
+        if z.upper.is_some() || z.lower.is_some() {
+            (size.upper, size.lower) = (z.upper, z.lower);
+        }
+    }
+    (size.count, size.by_hand) = (row.count_said.unwrap_or(listed.count).max(1), true);
 
     let faces: Vec<PrintFace> = {
         let st = s.world_state()?;
@@ -87,10 +100,18 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     // One round face on a plain length is a diameter whose sign the print drew as lines.
     if size.kind == "linear" && measured.what == "diameter" {
         size.kind = "diameter".into();
+    } else if size.kind == "diameter" && row.diameter_sign == Some(false) && measured.what != "diameter" {
+        // Taken for a diameter with no sign on the print: two faces say it is a distance.
+        size.kind = "linear".into();
     }
     let candidate = PrintCandidate { note_only: makes_dimension(&size.kind, &measured.what) && only_a_note(s, &size.kind, &measured), ..measured };
     size.status = if limits_hold(&candidate, &size) == Some(false) { "outside" } else { "matched" }.into();
     size.candidates = vec![candidate.clone()];
+    let (how, also) = {
+        let st = s.world_state()?;
+        let (how, also) = ways(&st, &candidate, &size);
+        (how.map(str::to_owned), also)
+    };
     let reply = PrintMeasuredFaces {
         number: row.number,
         what: candidate.what.clone(),
@@ -98,9 +119,12 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
         print_mm: size.nominal,
         status: size.status.clone(),
         makes_dimension: !candidate.note_only && makes_dimension(&size.kind, &candidate.what),
+        how,
+        also,
     };
     row.tolerance_from = tolerance_from(listed);
     row.size = Some(size);
+    row.one_of = None;
     row.why = None;
     row.left_off = false;
     super::print_places::settle(row, &[]);
@@ -120,14 +144,93 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// What the print asks of a row's size, in model mm (degrees for an angle): its kind, value and
-/// limits, the print's own or the title block's.
+/// limits, the print's own, the title block's, or with neither the places the number is written
+/// to (as the match reads it), so two wrong faces never read as inside.
 fn asked_for(f: &Feature, scale: f64) -> PrintSize {
     let per = if f.kind == FeatureKind::Angle { 1.0 } else { scale };
     let kind = serde_json::to_value(f.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let own = f.upper.is_some() || f.lower.is_some();
     let (upper, lower) = if own { (f.upper, f.lower) } else { (f.default_upper, f.default_lower) };
     let mm = |v: Option<f64>| v.map(|v| v * per);
-    PrintSize { kind, nominal: mm(f.nominal), upper: mm(upper), lower: mm(lower), ..PrintSize::default() }
+    let (mut upper, mut lower) = (mm(upper), mm(lower));
+    if upper.is_none() && lower.is_none() {
+        let angle = f.kind == FeatureKind::Angle;
+        // A callout in the other unit has its places in that unit ("6.0 MM" on an inch print).
+        let unit = if angle { 1.0 } else { said_scale(std::slice::from_ref(&f.nominal_text), f.nominal_text.contains('['), scale) };
+        let half = as_written(f.places.and_then(|p| i32::try_from(p).ok()), angle) * unit;
+        (upper, lower) = (Some(half), Some(-half));
+    }
+    PrintSize { kind, nominal: mm(f.nominal), upper, lower, ..PrintSize::default() }
+}
+
+/// Measures a row read again on the faces a person picked for it before, against its new limits.
+/// Why not, when it can't: the callout is another one now, or a face is gone.
+pub(super) fn again(s: &mut Session, print: usize, old: &PrintRow) -> std::result::Result<(), String> {
+    let record = s.doc.manufacture.prints.get(print).ok_or("the print is gone")?;
+    let plane = record.plane;
+    if !record.rows.iter().any(|r| r.number == old.number && r.text == old.text && !r.accepted && !r.left_off) {
+        return Err("the print says something else there now".into());
+    }
+    let faces = old.size.as_ref().and_then(|z| z.candidates.first()).map(|c| c.faces.clone()).unwrap_or_default();
+    let mut picked = Vec::new();
+    {
+        let st = s.world_state().map_err(|e| e.to_string())?;
+        for f in &faces {
+            let body = st.body(&f.body).ok_or_else(|| format!("{} is gone", f.body))?;
+            let index = match &f.name {
+                Some(name) => solidcraft_doc::naming::face_names(body).iter().position(|n| n == name),
+                None => (f.index < body.body.face_count()).then_some(f.index),
+            };
+            picked.push(json!({"body": f.body, "index": index.ok_or("a face it was measured on is gone")?}));
+        }
+    }
+    measure_faces(s, &json!({"plane": plane, "row": old.number, "faces": picked})).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The distances between two round faces that run the same way, with which each is: straight
+/// between their centres, or along a model axis across them.
+fn round_readings(axis: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Vec<(&'static str, f64)> {
+    let v = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
+    let run = dot(axis, v);
+    let flat = [v[0] - axis[0] * run, v[1] - axis[1] * run, v[2] - axis[2] * run];
+    let straight = affine::unit_axis_direction(flat, 0.0).map_or(0.0, |u| dot(u, flat).abs());
+    let along = ["x", "y", "z"].into_iter().zip(flat.map(f64::abs));
+    std::iter::once(("straight", straight)).chain(along).filter(|(_, v)| *v > LEAST_MM).collect()
+}
+
+/// Every way a size's faces can be read, where there is more than one: two round faces', or a
+/// chamfer's two legs.
+fn readings(st: &ModelState, c: &PrintCandidate) -> Vec<(&'static str, f64)> {
+    match (c.what.as_str(), &c.faces[..]) {
+        ("hole_spacing", [a, b]) => match (picked(st, a), picked(st, b)) {
+            (Some(Picked::Round(axis, p, _)), Some(Picked::Round(_, q, _))) => round_readings(axis, p, q),
+            _ => Vec::new(),
+        },
+        ("chamfer", [f, ..]) => {
+            let legs = st.body(&f.body).and_then(|b| chamfer_of(&b.body, f.index)).map(|c| c.legs);
+            legs.into_iter().flatten().map(|(leg, _)| ("leg", leg)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Which way a distance between two round faces was measured (none where they all give one size),
+/// and another way to read the same faces whose size is inside the row's limits too, nearest first.
+pub(super) fn ways(st: &ModelState, c: &PrintCandidate, size: &PrintSize) -> (Option<&'static str>, Option<PrintAlsoFits>) {
+    let all = readings(st, c);
+    let same = |v: f64| (v - c.size).abs() <= SAME_MM;
+    if all.iter().all(|(_, v)| same(*v)) {
+        return (None, None);
+    }
+    let how = all.iter().find(|(how, v)| *how != "leg" && same(*v)).map(|(how, _)| *how);
+    let inside = |v: f64| limits_hold(&PrintCandidate { size: v, ..PrintCandidate::default() }, size) == Some(true);
+    if !inside(c.size) {
+        return (how, None);
+    }
+    let off = |v: f64| size.nominal.map_or(0.0, |n| (v - n).abs());
+    let others = all.iter().filter(|(_, v)| !same(*v) && inside(*v));
+    let also = others.min_by(|(_, a), (_, b)| off(*a).total_cmp(&off(*b)));
+    (how, also.map(|(how, v)| PrintAlsoFits { how: (*how).into(), model_mm: *v }))
 }
 
 fn arr(v: Vec3) -> [f64; 3] {
@@ -204,13 +307,7 @@ fn measure(st: &ModelState, asked: &PrintSize, faces: &[PrintFace]) -> std::resu
                 if dot(axis, other).abs() < PARALLEL {
                     return Err("those two round faces don't run the same way, so there is no one distance between them".into());
                 }
-                // Straight between the centre lines, or along one of the model's axes across them.
-                let v = [d[0] - c[0], d[1] - c[1], d[2] - c[2]];
-                let run = dot(axis, v);
-                let flat = [v[0] - axis[0] * run, v[1] - axis[1] * run, v[2] - axis[2] * run];
-                let straight = affine::unit_axis_direction(flat, 0.0).map_or(0.0, |u| dot(u, flat).abs());
-                let mut sizes = vec![straight];
-                sizes.extend(flat.iter().map(|x| x.abs()).filter(|x| *x > LEAST_MM));
+                let sizes: Vec<f64> = round_readings(axis, c, d).into_iter().map(|(_, v)| v).collect();
                 made("hole_spacing", nearest(&sizes), vec![c, d])
             }
             _ => Err("a tapered face has no one distance to another: pick flat or round faces".into()),

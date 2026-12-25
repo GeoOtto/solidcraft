@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
-use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{Obstacle, ObstacleError, PartCheckOptions, check_part};
 use solidcraft_doc::manufacture::model::{MoveKind, Operation, Tool, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
-use super::manufacture_part_check::{Framed, stock_to_leave};
+use super::manufacture_part_check::{FACET_SHARE, Framed, stock_to_leave};
 use super::manufacture_toolpath::{Frame, current_toolpath, toolpath_frame};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath_edit::{InspectParams, InspectResult, PartDistance};
@@ -155,8 +155,21 @@ fn clearance_of(
     if stop.load(Ordering::Relaxed) {
         return Err("stopped: the pick was replaced".into());
     }
-    let part = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
-    let framed = Framed { inner: &part, frame };
+    let (radial, axial) = stock_to_leave(op);
+    let options = PartCheckOptions {
+        radial_stock_to_leave: radial,
+        axial_stock_to_leave: axial,
+        clearance_limit: CLEARANCE_LIMIT,
+        ..PartCheckOptions::default()
+    };
+    // On the part's facets, as Simulate reads it, the exact faces asked only at a touch: on the
+    // exact faces alone a tool along a 40 x 20 mm pocket's wall was minutes to measure.
+    let exact = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
+    let part: Box<dyn Obstacle + Sync> = match FacetSolid::from_part(exact, options.tolerance * FACET_SHARE, options.tolerance) {
+        Ok(facets) => Box::new(facets),
+        Err((exact, _why)) => exact,
+    };
+    let framed = Framed { inner: &*part, frame };
     let placed = Stoppable { inner: &framed, stop };
     // The move alone, from where the tool was before it. A straight move that goes nowhere (the
     // toolpath's first, say) is the tool standing at its end: measured from a micron along its
@@ -174,14 +187,7 @@ fn clearance_of(
         other => other,
     };
     let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..t.clone() };
-    let (radial, axial) = stock_to_leave(op);
-    let options = PartCheckOptions {
-        radial_stock_to_leave: radial,
-        axial_stock_to_leave: axial,
-        clearance_limit: CLEARANCE_LIMIT,
-        start: before,
-        ..PartCheckOptions::default()
-    };
+    let options = PartCheckOptions { start: before, ..options };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
     // A move the check could not follow, or where the part could not answer, has no clearance
     // to give: the poses that were measured would read as the whole move's.

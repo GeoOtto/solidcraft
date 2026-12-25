@@ -35,7 +35,7 @@ pub mod zero;
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
     DesignPiece, DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, HeldShape,
-    JawCut, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount, Opening, Parallels, PartRole, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
+    JawCut, JawTurn, JawsTurned, ReversedJaws, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount, Opening, Parallels, PartRole, PieceRead, QuarterTurn, Seat, SetupFinding, Slide, SoftJawNote, StockAxis, StockJoint, Tenon,
     holding_use,
 };
 pub use machine::{Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop, check_bodies};
@@ -59,8 +59,9 @@ pub use probe::{
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
-    CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
-    STOCK_STANDS_IN, comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, kept_off_as_drawn, note_text, stock_change_broken_text,
+    CompSide, CompSpan, Coolant, Finding, FindingKind, JAWS_IN_DOUBT, LIBRARY_GONE, LIBRARY_NEWER, LeftOutChar, Move, MoveKind, MoveRole, STOCK_STANDS_IN, ShownMove, Toolpath,
+    check_control_profile, comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, kept_off_as_drawn, note_text,
+    stock_change_broken_text,
 };
 pub use zero::{
     BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,

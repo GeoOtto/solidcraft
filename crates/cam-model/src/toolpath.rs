@@ -111,6 +111,14 @@ pub enum FindingKind {
     /// made for the empty fixture, and run with the stock in the probe comes down on the stock. Red.
     /// Decided 2026-12-23 (Verify Vera).
     ProbeEmptyFixture,
+    /// A probing's picked face is on a vise jaw (`jaw`, the fixture and its body) that the setup
+    /// turns end for end, and looks away from the stock now: another face holds it. The probing is
+    /// made on the picked face where it stands. Decided 2026-12-24 (Verify Vera).
+    ProbeTurnedJaw { jaw: String },
+    /// A probe's tip passes `gap` mm over a fixture (`fixture`, the body) while it measures: less
+    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
+    /// 2026-12-25 (George's trial part: .003 in over the jaws, with nothing said).
+    ProbeNearFixture { fixture: String, gap: f64 },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -358,6 +366,8 @@ impl FindingKind {
             | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ProbeEmptyFixture
+            | Self::ProbeTurnedJaw { .. }
+            | Self::ProbeNearFixture { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
@@ -401,11 +411,20 @@ impl FindingKind {
 /// off, where it is drawn: only its place is in doubt.
 pub const STOCK_STANDS_IN: &str = "the stock stands inside its ";
 
+/// As [`STOCK_STANDS_IN`], for a fixture kept off with the numbers the setup has.
+pub const LIBRARY_NEWER: &str = "the fixture library has newer numbers for it";
+
+/// As [`LIBRARY_NEWER`], for a fixture taken out of the library.
+pub const LIBRARY_GONE: &str = "it is no longer in the fixture library";
+
+/// As [`LIBRARY_NEWER`], for a jaw version that does not go on its vise as the library has it.
+pub const JAWS_IN_DOUBT: &str = "its jaws may not sit where they are drawn";
+
 /// Whether a [`FindingKind::FixtureUnchecked`] of this `reason` is for a fixture the toolpath keeps
-/// off all the same ([`STOCK_STANDS_IN`]).
+/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`], [`LIBRARY_GONE`], [`JAWS_IN_DOUBT`]).
 #[must_use]
 pub fn kept_off_as_drawn(reason: &str) -> bool {
-    reason.starts_with(STOCK_STANDS_IN)
+    [STOCK_STANDS_IN, LIBRARY_NEWER, LIBRARY_GONE, JAWS_IN_DOUBT].iter().any(|start| reason.starts_with(start))
 }
 
 /// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,

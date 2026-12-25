@@ -315,3 +315,39 @@ fn a_kept_hover_follows_the_pointer_the_view_and_the_toolpath() {
     proj.rect = proj.rect.translate(vec2(5000.0, 0.0));
     assert!(hover_pick(one, &proj, b).is_none());
 }
+
+/// With a form open a click on a drawn toolpath is the part's: a line in front of a bore's rim took
+/// the click meant for the setup's zero, which stayed on the corner without a word. Delete leaves a
+/// pick made before the form opened alone.
+#[test]
+fn an_open_form_gets_the_click_a_drawn_toolpath_would_take() {
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    let proj = proj();
+    let ctx = h.ctx.clone();
+    let (p, _) = on_a_cut(&h, &proj);
+    crate::manufacture_toolpath_view::set_selected(&ctx, std::slice::from_ref(&op));
+    let click = |ctx: &egui::Context| {
+        let mut resp = None;
+        let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(p)], vec![button(true)], vec![button(false)]] {
+            let input = egui::RawInput { screen_rect: Some(proj.rect), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| resp = Some(ui.interact(proj.rect, egui::Id::unique("view"), egui::Sense::click())));
+            out.textures_delta.clear();
+        }
+        resp.expect("a response")
+    };
+    crate::manufacture_window::open(&mut h.app);
+    // No form: the toolpath takes it.
+    let resp = click(&ctx);
+    assert!(!take_click(&mut h.app, &proj, p, resp).flags.contains(egui::response::Flags::CLICKED));
+    assert!(picked(&ctx).is_some());
+    let program = h.app.session.execute("cam.program", &json!({})).unwrap()["program"].clone();
+    let form = crate::manufacture_operation_form::OperationForm::edit(&h.app.session.doc, &program, &op).expect("the form");
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    assert!(!delete(&mut h.app, &ctx), "the pick is not the form's");
+    assert!(h.app.session.doc.manufacture.find_operation(&op).is_some());
+    let resp = click(&ctx);
+    assert!(take_click(&mut h.app, &proj, p, resp).flags.contains(egui::response::Flags::CLICKED), "left for the part");
+    assert!(picked(&ctx).is_none(), "the old pick goes");
+}

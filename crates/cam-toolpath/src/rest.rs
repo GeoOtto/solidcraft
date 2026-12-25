@@ -310,7 +310,11 @@ mod tests {
     fn the_reach_at_the_stock_top_is_the_flutes() {
         // Flutes radius 5 up to 10, a shank radius 8 above (Verify Vera on #387: a level at the
         // stock top read no reach at all).
-        let column = Column { bands: vec![Band { low: 0.0, high: 10.0, radius: 5.0 }, Band { low: 10.0, high: 40.0, radius: 8.0 }], holder: false };
+        let column = Column {
+            bands: vec![Band { low: 0.0, high: 10.0, radius: 5.0 }, Band { low: 10.0, high: 40.0, radius: 8.0 }],
+            shank_to: 40.0,
+            holder: false,
+        };
         let beside = Beside { outline: &[], top: 1.0, column };
         assert_eq!(beside.reach(1.0), 5.0);
         assert_eq!(beside.reach(-5.0), 5.0);

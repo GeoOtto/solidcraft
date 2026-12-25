@@ -383,6 +383,12 @@ pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
 }
 
+/// The place picked of a callout with several: its callout and sub-number.
+pub(crate) fn place_open(app: &SolveApp) -> Option<((u64, u64), u32)> {
+    let place = CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.place));
+    place.and_then(|(row, sub)| Some((row, u32::try_from(sub).ok()?)))
+}
+
 /// Reads a print in the unit a person picked.
 fn read_in(app: &mut SolveApp, path: String, units: &'static str) {
     if !reading() {
@@ -765,10 +771,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.row = None;
     }
     // The callouts on the part, linked both ways with the rows, then the print beside the list.
-    let mut linked = crate::manufacture_print_dims::hovered();
-    if let Some(row) = crate::manufacture_print_dims::clicked() {
+    let mut linked = crate::manufacture_print_dims::hovered().map(|(row, _)| row);
+    if let Some((row, sub)) = crate::manufacture_print_dims::clicked() {
         card.print = Some(row.0);
         card.scroll_to = Some(row);
+        // One place's tag lights that place; the callout itself, all of them.
+        card.place = sub.map(|sub| (row, u64::from(sub)));
         crate::panel_runtime::bring_to_front(app, "print-callouts");
         ctx.request_repaint();
     }
@@ -1001,6 +1009,12 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
                 let text =
                     tr!("ui.print_rows.kept_as_note", number = &kept["number"].to_string(), why = kept["kept_as_note"].as_str().unwrap_or_default());
                 app.set_status(text, true);
+            } else {
+                let unsure = v["accepted"].as_array().into_iter().flatten().filter(|r| r["one_of"].is_u64());
+                let numbers: Vec<String> = unsure.map(|r| r["number"].to_string()).collect();
+                if !numbers.is_empty() {
+                    app.set_status(tr!("ui.print_rows.one_of_said", numbers = &numbers.join(", ")), true);
+                }
             }
         }
     }
@@ -1137,7 +1151,9 @@ fn measure_now(app: &mut SolveApp, card: &mut Card) {
             } else {
                 tr!("ui.print_rows.measured", number = &number, size = &size)
             };
-            app.set_localized_status(text.to_string(), false);
+            let (how, also) = list::ways(&v, &|mm| format_length(mm, &unit, PLACES));
+            let text: Vec<String> = [Some(text.to_string()), how, also].into_iter().flatten().collect();
+            app.set_localized_status(text.join(" "), false);
         }
         Err(e) => {
             measuring.faces.clear();

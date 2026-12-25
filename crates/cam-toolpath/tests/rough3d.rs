@@ -925,11 +925,8 @@ fn an_open_level_is_entered_from_outside_the_stock_straight_down_in_the_air() {
     for z in [12.0, 8.0, 4.0] {
         assert!(cuts.iter().any(|(_, q)| (q[2] - z).abs() < 1e-9 && q[0].abs() < 25.0 && q[1].abs() < 25.0), "the level at {z} cuts into the stock");
     }
-    // With no fixture modeled, one red warning for the whole toolpath.
-    let warned: Vec<_> =
-        got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == NO_WORKHOLDING)).collect();
-    assert_eq!(warned.len(), 1, "{:?}", got.findings);
-    assert!(warned[0].kind.holds_post());
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", got.findings);
     // Every move is clear of the part.
     let tool = flat_tool(10.0);
     let stack = Stack::of(&tool, 0.0).unwrap();
@@ -1960,6 +1957,7 @@ fn a_move_through_a_vise_jaw_is_a_fixture_hit_and_one_beside_it_is_not() {
     // With no avoid distance: the tool (radius 5) touching the jaw at y -25 is a hit, at its
     // section's widening plus a hair off is not; above the jaws' top nothing is.
     use solidcraft_cam_model::{Move, MoveRole};
+    use solidcraft_cam_toolpath::fixtures::ToolBody;
     struct Touching(Jaws);
     impl solidcraft_cam_toolpath::fixtures::Fixtures for Touching {
         fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
@@ -1996,9 +1994,34 @@ fn a_move_through_a_vise_jaw_is_a_fixture_hit_and_one_beside_it_is_not() {
     assert!(!more);
     // The cut into the jaw and the climb out of it; the rapids over it are clear.
     assert_eq!(hits.iter().map(|h| h.move_index).collect::<Vec<_>>(), vec![3, 4], "{hits:?}");
-    assert!(hits.iter().all(|h| h.fixture == "vise" && h.low), "{hits:?}");
+    assert!(hits.iter().all(|h| h.fixture == "vise" && h.body == ToolBody::Flutes), "{hits:?}");
     // How far the tool's centre went into the jaw grown by the radius: 2 mm and the widening.
     assert!((hits[0].depth - (2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL)).abs() < 1e-6, "{hits:?}");
+
+    // In a pocket well off the jaw, under its top: only a wide holder reaches over it, and then
+    // it is the holder that is named, in by no more than it is under the jaw's top.
+    let mut tool = tool;
+    tool.body_length = 9.0;
+    tool.flute_length = 6.0;
+    tool.holder = Some(solidcraft_cam_model::Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 66.0, upper_diameter: 66.0 }],
+    });
+    let moves = [
+        Move::rapid([0.0, 0.0, 30.0]),
+        Move::linear([0.0, 0.0, 0.0], 300.0, MoveRole::Plunge),
+        Move::linear([20.0, 0.0, 0.0], 1000.0, MoveRole::Cut),
+    ];
+    let hits_of = |tool: &Tool| match solidcraft_cam_toolpath::keep_clear::fixture_hits(&K, &jaws, tool, &moves, 10) {
+        Ok(h) => h.0,
+        Err(e) => panic!("{e}"),
+    };
+    let hits = hits_of(&tool);
+    assert_eq!(hits.iter().map(|h| (h.move_index, h.body)).collect::<Vec<_>>(), vec![(1, ToolBody::Holder), (2, ToolBody::Holder)], "{hits:?}");
+    assert!(hits.iter().all(|h| (h.depth - 1.0).abs() < 1e-6), "{hits:?}");
+    tool.body_length = 11.0;
+    assert_eq!(hits_of(&tool), vec![]);
 }
 
 /// Round bar stock (`radius` about the axis) as the simulation leaves it: its section is made of

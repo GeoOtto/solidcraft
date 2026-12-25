@@ -36,6 +36,8 @@ struct Laying {
 }
 
 thread_local! {
+    /// "Along the tool" is on: how the view is looked at, so not saved in the design.
+    static ALONG_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     /// A print picked to lay, waiting for the file dialog to close: its plane and PDF.
     static PICKED: RefCell<Option<(String, u64, String)>> = const { RefCell::new(None) };
@@ -46,6 +48,19 @@ thread_local! {
 
 fn record(app: &SolveApp, plane: u64) -> Option<&PrintRecord> {
     app.session.doc.manufacture.prints.iter().find(|p| p.plane == plane)
+}
+
+/// Whether the print is switched off in the Manufacture panel (its plane is hidden): nothing of it shows.
+pub(crate) fn switched_off(app: &SolveApp, print: &PrintRecord) -> bool {
+    app.session.doc.annotations.plane(print.plane).is_some_and(|p| p.hidden)
+}
+
+/// The steps that switch the print back on, for work that is to show some of it; none when it is on.
+fn switch_on(app: &SolveApp, plane: u64) -> Vec<(&'static str, Value)> {
+    let Some(print) = record(app, plane).filter(|r| switched_off(app, r)) else { return Vec::new() };
+    let planes = std::iter::once(print.plane).chain(print.views.iter().map(|v| v.plane));
+    let there = planes.filter(|id| app.session.doc.annotations.plane(*id).is_some());
+    there.map(|id| ("annotation.plane.edit", json!({"plane": id, "set": {"hidden": false}}))).collect()
 }
 
 /// The print's laid views the design still has: side, whether it shows, and its canvas.
@@ -97,6 +112,7 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         }
         return;
     }
+    let off = record(app, plane).is_some_and(|r| switched_off(app, r));
     let several = views.iter().any(|(_, page, _)| *page != views[0].1);
     ui.horizontal_wrapped(|ui| {
         for (side, page, canvas) in &views {
@@ -106,10 +122,11 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
             }
             let key = format!("print_on_part:{}", canvas.id);
             let hint = if side.starts_with("section ") { tr!("ui.print_on_part.section_tip") } else { tr!("ui.print_on_part.view_tip") };
-            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), hint).clicked()
+            let shown = canvas.visible && !off;
+            if tip(ui_kit::choice_chip(ui, &key, &label, shown), hint).clicked()
                 && let Some(id) = canvas.id.number()
             {
-                ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !canvas.visible}) });
+                ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !shown}) });
             }
         }
         if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), when_free(tr!("ui.print_on_part.again_tip")))
@@ -120,6 +137,27 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         let remove = ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false);
         if (if busy { tip(remove, tr!("ui.print_on_part.wait")) } else { remove }).clicked() {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
+        }
+    });
+    let print = record(app, plane);
+    ui.horizontal_wrapped(|ui| {
+        // Laid by an earlier build, the views only show whole.
+        if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
+            let on = print.is_some_and(|r| r.print_lines);
+            let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
+            if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
+                ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+            }
+        }
+        // Only for a design being programmed; with several setups, one is picked first.
+        if !app.session.doc.manufacture.setups.is_empty() {
+            let known = crate::manufacture_print_dims::tool_axis(app).is_some();
+            let chip = ui_kit::choice_chip(ui, "print_on_part:along_tool", tr!("ui.print_on_part.along_tool"), along_tool());
+            let hint = if known { tr!("ui.print_on_part.along_tool_tip") } else { tr!("ui.print_on_part.along_tool_pick") };
+            if tip(chip, hint).clicked() {
+                ALONG_TOOL.with(|a| a.set(!a.get()));
+                ui.ctx().request_repaint();
+            }
         }
     });
     // Out to the biggest view's width: far enough to see round the part.
@@ -145,6 +183,11 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         ask(Ask::Edit { params: json!({"plane": plane, "stand_off_mm": mm}) });
     }
     tip(slider, tr!("ui.print_on_part.slide_tip"));
+}
+
+/// Whether only the dimensions in line with the tool show ("Along the tool").
+pub(crate) fn along_tool() -> bool {
+    ALONG_TOOL.with(std::cell::Cell::get)
 }
 
 /// The canvas's corners while the slider that moves it is dragged.
@@ -184,7 +227,11 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     match ASK.with(|a| a.borrow_mut().take()) {
         Some(Ask::Lay { plane }) => lay(app, plane),
         Some(Ask::Edit { params }) => {
-            if let Err(e) = app.run(EDIT, params) {
+            // A view asked for shows, so the print it is of is on again.
+            let plane = params["plane"].as_u64().filter(|_| params["visible"] == true);
+            let mut steps = plane.map(|plane| switch_on(app, plane)).unwrap_or_default();
+            steps.push((EDIT, params));
+            if let Err(e) = app.run_as_one(&steps) {
                 app.set_status(e, true);
             }
             SLIDING.with(|s| *s.borrow_mut() = None);
@@ -285,6 +332,10 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
                 text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
             }
             app.set_localized_status(text, !left.is_empty());
+            let steps = switch_on(app, was.plane);
+            if let Err(e) = app.run_as_one(&steps) {
+                app.set_status(e, true);
+            }
         }
     }
 }

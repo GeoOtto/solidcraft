@@ -430,7 +430,9 @@ pub(crate) fn picked_moves(info: &Value, index: usize, double: bool) -> (Range<u
 /// The viewport's click, taken when it lands on a drawn toolpath (with no tool or dialog
 /// running): the pick is made and the click is cleared from `resp`, so nothing under the line is
 /// picked too. A right-click picks the same way and leaves the click for the view's menu. A
-/// click anywhere else drops the pick and goes on as usual.
+/// click anywhere else drops the pick and goes on as usual, and so does any click while a setup or
+/// toolpath form is open: it is meant for the part, and a line drawn in front of it took the
+/// setup's zero or the hole being picked without a word.
 pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egui::Response) -> egui::Response {
     let primary = resp.clicked_by(egui::PointerButton::Primary);
     let secondary = resp.clicked_by(egui::PointerButton::Secondary);
@@ -449,6 +451,12 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         return resp;
     }
     let ctx = resp.ctx.clone();
+    if crate::manufacture_window::form_open(app) {
+        if primary {
+            clear(&ctx);
+        }
+        return resp;
+    }
     if !pick_at(app, &ctx, proj, p, primary && resp.double_clicked()) {
         if primary {
             clear(&ctx);
@@ -535,8 +543,12 @@ pub(crate) fn slot_value(c: solidcraft_engine::cmd::manufacture_toolpath_inspect
 
 /// Delete pressed: removes what is picked (true), or leaves the key to the design (false). A
 /// pass becomes a `delete_passes` edit and the toolpath is made again; the whole toolpath
-/// deletes its operation. A link between passes is not removed (say so in the note).
+/// deletes its operation. A link between passes is not removed (say so in the note). With a setup
+/// or toolpath form open nothing is: a pick made before it opened is not what Delete means there.
 pub(crate) fn delete(app: &mut SolveApp, ctx: &egui::Context) -> bool {
+    if crate::manufacture_window::form_open(app) {
+        return false;
+    }
     let Some(p) = picked(ctx) else { return false };
     if p.whole {
         let result = app.run("cam.operation.delete", json!({"operation": p.operation}));

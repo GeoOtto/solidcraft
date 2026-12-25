@@ -43,6 +43,10 @@ pub struct PrintRecord {
     /// The print's views laid over the model (`print.lay_views`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub laid: Vec<LaidView>,
+    /// Those views show all of the print's lines, as flat pictures. Off, each matched callout is
+    /// drawn on the face it is for, and only what the match does not cover is shown of the picture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub print_lines: bool,
     /// How those units were told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units_from: Option<UnitsFrom>,
@@ -97,10 +101,29 @@ pub struct LaidView {
     pub page: u32,
     /// The piece cut from it, as page fractions from the top-left (as [`PrintRow::area`] is).
     pub area: [f64; 4],
+    /// The texts on it and their leaders, so the picture can show some of them without the rest of
+    /// the view's lines. None: laid before these were kept, and shown whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texts: Option<Vec<LaidText>>,
 }
 
 /// Most views of one print laid over the model.
 pub const MAX_LAID: usize = 24;
+
+/// A text on a laid view, with its leader and frame.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LaidText {
+    /// The balloon it belongs to; none for a word that is no callout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The strips of the picture it covers: `[x0, y0, x1, y1, reach]`, the ends as fractions of the
+    /// picture from its top-left and the reach to each side as one of its width.
+    pub strips: Vec<[f64; 5]>,
+}
+
+/// Most texts kept of one laid view, and strips of one text.
+pub const MAX_LAID_TEXTS: usize = 1_000;
+pub const MAX_TEXT_STRIPS: usize = 48;
 
 /// One balloon of a print, as it stands on the model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -166,6 +189,11 @@ pub struct PrintRow {
     /// the print was read again in the other unit (Verify Vera, 2026-12-23).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_units: Option<PrintUnits>,
+    /// Whether the print shows a diameter sign on it (a hole callout counts as one). `false`: a plain
+    /// number taken for a diameter because a round size is what it is nearest, so it may be a
+    /// distance. None on a row read before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_sign: Option<bool>,
     /// How many places a person said it covers, where the print says TYP and gives no number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_said: Option<u32>,
@@ -174,6 +202,10 @@ pub struct PrintRow {
     /// has more or fewer than the print calls out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<PrintPlace>,
+    /// An accepted dimension that went on one of this many places with its size, when neither the
+    /// print nor a person said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<u32>,
 }
 
 /// One place of a callout that covers several.
@@ -192,6 +224,11 @@ pub struct PrintPlace {
     pub faces: Vec<PrintFace>,
 }
 
+/// Whether a callout says TYP or TYPICAL.
+pub fn says_typical(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL"))
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -208,9 +245,15 @@ impl PrintRow {
 
     /// The print says TYP and gives no number of places, and nobody has said it.
     pub fn count_unknown(&self) -> bool {
-        let typical = |w: &str| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL");
         let one = self.listed.as_ref().map_or(1, |f| f.count).max(self.size.as_ref().map_or(1, |z| z.count)) <= 1;
-        self.count_said.is_none() && one && !self.never_looked_for() && self.text.split(|c: char| !c.is_alphanumeric()).any(typical)
+        self.count_said.is_none() && one && !self.never_looked_for() && says_typical(&self.text)
+    }
+
+    /// A place's number as it is shown everywhere: 24.3, and in two digits from ten places on
+    /// (24.03 to 24.16), so a list sorted by number keeps them in order (ProShop's does).
+    pub fn place_label(&self, sub: u32) -> String {
+        let two = self.places.len() >= 10 || self.places.iter().any(|p| p.sub >= 10);
+        if two { format!("{}.{sub:02}", self.number) } else { format!("{}.{sub}", self.number) }
     }
 
     /// Nothing was found for it because nothing on the model is ever looked for: a note, a GD&T
@@ -274,6 +317,9 @@ pub struct PrintSize {
     /// How many places it applies to (2 for "2X").
     #[serde(default = "one")]
     pub count: u32,
+    /// Measured between faces a person picked: reading the print again measures the same faces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     /// The sizes of the model it could be, best first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<PrintCandidate>,
@@ -374,7 +420,16 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
         p.views.truncate(4);
         p.laid.truncate(MAX_LAID);
         p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
-        p.laid.iter_mut().for_each(|v| cut(&mut v.side, &mut changed));
+        for v in &mut p.laid {
+            cut(&mut v.side, &mut changed);
+            for t in v.texts.iter_mut().flat_map(|t| {
+                t.truncate(MAX_LAID_TEXTS);
+                t
+            }) {
+                t.strips.truncate(MAX_TEXT_STRIPS);
+                t.strips.retain(|s| s.iter().all(|x| (-1.0..=2.0).contains(x)));
+            }
+        }
         p.ordinates.truncate(MAX_ORDINATES);
         for line in &mut p.ordinates {
             line.before.truncate(MAX_PRINT_ROWS);

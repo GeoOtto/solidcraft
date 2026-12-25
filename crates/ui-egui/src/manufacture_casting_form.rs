@@ -11,22 +11,25 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
-use solidcraft_engine::cmd::manufacture_casting::{casting_changes, short_of_part};
+use solidcraft_engine::cmd::manufacture_casting::{casting_changes, feature_faces, feature_map, short_of_part};
+use solidcraft_engine::cmd::manufacture_casting_feature::FeatureMap;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::kernel::query::Query;
 use solidcraft_engine::kernel::{FaceSurface, face_surface};
 use solidcraft_engine::schema::manufacture_casting::{CastingChange, ShortFace};
+use solidcraft_kernel::api::record::Vec3;
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_operation_form::format_geometry_ref;
 use crate::manufacture_window::{Form, shop_error};
 use crate::ui_kit;
+use crate::viewport::Hit;
 
 /// What the next click in the view does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
-    /// Fills the hole clicked.
+    /// Closes the hole, slot, pocket or notch clicked.
     Fill,
     /// Picks the face, hole or boss to move.
     Face,
@@ -58,6 +61,10 @@ pub struct CastingFields {
     pub copies: Vec<String>,
     pub tool: Option<Tool>,
     pub same_size: bool,
+    /// Faces are picked one by one, for a feature that can't be told apart.
+    pub by_hand: bool,
+    /// The faces picked so far, by name and as the view lights them.
+    pub picked: Vec<(String, Sel)>,
     pub moving: Option<Moving>,
     /// The face being moved, kept selected so it stays lit in the view.
     lit: Option<Sel>,
@@ -88,6 +95,9 @@ impl CastingFields {
         self.error = None;
         if !matches!(tool, Some(Tool::Face | Tool::From)) {
             self.moving = None;
+        }
+        if tool != Some(Tool::Fill) {
+            self.picked.clear();
         }
     }
 
@@ -286,6 +296,11 @@ pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut Castin
     };
     let Some(face) = face else { return };
     match tool {
+        // A second click on a face lets go of it.
+        Tool::Fill if f.by_hand => match f.picked.iter().position(|(name, _)| *name == face) {
+            Some(i) => drop(f.picked.remove(i)),
+            None => f.picked.extend(clicked.map(|c| (face, c))),
+        },
         Tool::Fill => {
             let units = length_input::unit(&app.session.doc).to_string();
             start(app, ctx, "cam.stock.fill_holes", json!({ "faces": [face], "same_size": f.same_size, "units": units }), Doing::Change);
@@ -306,6 +321,123 @@ pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut Castin
             }
         }
     }
+}
+
+/// Takes out the faces picked one by one, together, and closes the gap.
+fn remove_picked(app: &mut SolveApp, ctx: &egui::Context, f: &CastingFields) {
+    let faces: Vec<&str> = f.picked.iter().map(|(name, _)| name.as_str()).collect();
+    let units = length_input::unit(&app.session.doc).to_string();
+    start(app, ctx, "cam.stock.fill_holes", json!({ "faces": faces, "just_these": true, "units": units }), Doing::Change);
+}
+
+/// How the faces of one copy join up, and the feature last pointed at on it.
+struct Joined {
+    body: String,
+    map: Reading,
+    pointed: Option<(usize, Vec<usize>)>,
+}
+
+/// A copy's [`FeatureMap`]: on a big casting it takes tenths of a second to read, so it is read off
+/// the window's thread.
+enum Reading {
+    #[cfg(not(target_arch = "wasm32"))]
+    Running(crate::starting::Worker<FeatureMap>),
+    Read(FeatureMap),
+    /// The copy is gone, or reading it failed: only the face under the pointer lights.
+    None,
+}
+
+/// The copies as they were read, for one state of one design.
+struct Maps {
+    document: String,
+    revision: u64,
+    of: Vec<Joined>,
+}
+
+thread_local! {
+    static MAPS: RefCell<Option<Maps>> = const { RefCell::new(None) };
+}
+
+/// Has the features of `copies` read, so they light under the pointer. Every frame the tool is on.
+fn read_maps(app: &SolveApp, ctx: &egui::Context, copies: &[String]) {
+    let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
+    MAPS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let same = |k: &Maps| k.document == document && k.revision == revision && k.of.iter().map(|j| &j.body).eq(copies);
+        if !kept.as_ref().is_some_and(same) {
+            let of = copies.iter().map(|b| Joined { body: b.clone(), map: start_reading(app, ctx, b), pointed: None }).collect();
+            *kept = Some(Maps { document, revision, of });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for j in kept.iter_mut().flat_map(|k| &mut k.of) {
+            if let Reading::Running(worker) = &j.map {
+                match worker.poll() {
+                    crate::starting::Poll::Running => {}
+                    crate::starting::Poll::Done(map) => j.map = Reading::Read(map),
+                    crate::starting::Poll::Failed => j.map = Reading::None,
+                }
+            }
+        }
+    });
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+fn start_reading(app: &SolveApp, ctx: &egui::Context, body: &str) -> Reading {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(read) = feature_map(&app.session, body)
+        && let Ok(worker) = crate::starting::Worker::spawn("cam-casting-features", ctx.clone(), read)
+    {
+        return Reading::Running(worker);
+    }
+    feature_map(&app.session, body).map_or(Reading::None, |read| Reading::Read(read()))
+}
+
+/// The face of a copy under the pointer while "Remove a Feature" is on.
+fn pointed_at(app: &SolveApp) -> Option<(&str, usize, Vec3)> {
+    let Form::Setup(f) = app.manufacture.as_ref()?.form.as_ref()? else { return None };
+    let casting = &f.stock.casting;
+    if casting.tool != Some(Tool::Fill) || busy() {
+        return None;
+    }
+    match app.viewport.hover.as_ref()? {
+        Hit::Face { body, index, point, .. } if casting.copies.contains(body) => Some((body, *index, *point)),
+        _ => None,
+    }
+}
+
+/// The faces picked one by one so far, and whether they are picked that way.
+fn by_hand(app: &SolveApp) -> Option<&[(String, Sel)]> {
+    let Form::Setup(f) = app.manufacture.as_ref()?.form.as_ref()? else { return None };
+    let casting = &f.stock.casting;
+    (casting.tool == Some(Tool::Fill) && casting.by_hand).then_some(casting.picked.as_slice())
+}
+
+/// Does pointing at a face light its feature now, or are faces picked? Cheap: the view asks it
+/// every frame.
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    pointed_at(app).is_some() || by_hand(app).is_some_and(|p| !p.is_empty())
+}
+
+/// Every face of the hole, slot, pocket or notch under the pointer: what a click would close. With
+/// faces picked one by one, those picked and the one under the pointer.
+pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    if let Some(picked) = by_hand(app) {
+        let under = pointed_at(app).map(|(body, index, point)| Sel::Face { body: body.to_string(), index, point });
+        return picked.iter().map(|(_, sel)| sel.clone()).chain(under).collect();
+    }
+    let Some((body, face, point)) = pointed_at(app) else { return Vec::new() };
+    let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
+    let feature = MAPS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let j = kept.as_mut().filter(|k| k.document == document && k.revision == revision)?.of.iter_mut().find(|j| j.body == body)?;
+        let Reading::Read(map) = &j.map else { return None };
+        if j.pointed.as_ref().is_none_or(|(f, _)| *f != face) {
+            j.pointed = Some((face, feature_faces(&app.session, map, body, face)));
+        }
+        j.pointed.as_ref().map(|(_, faces)| faces.clone())
+    });
+    // Until the copy is read, the face itself.
+    feature.unwrap_or_else(|| vec![face]).into_iter().map(|index| Sel::Face { body: body.to_string(), index, point }).collect()
 }
 
 /// Lights the face being moved, and nothing once there is none.
@@ -387,14 +519,32 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     } else if f.tool == Some(Tool::Fill) {
-        ui_kit::text(ui, tr!("ui.cam.casting_click_hole"), ui_kit::Text::Note("cam_casting_click"));
+        let click = if f.by_hand { tr!("ui.cam.casting_click_faces") } else { tr!("ui.cam.casting_click_hole") };
+        ui_kit::text(ui, click, ui_kit::Text::Note("cam_casting_click"));
     } else if f.tool == Some(Tool::Face) && f.moving.is_none() {
         ui_kit::text(ui, tr!("ui.cam.casting_click_face"), ui_kit::Text::Note("cam_casting_click"));
     } else if f.tool == Some(Tool::From) {
         ui_kit::text(ui, tr!("ui.cam.casting_click_from"), ui_kit::Text::Note("cam_casting_click"));
     }
     if f.tool == Some(Tool::Fill) {
-        ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
+        if !f.by_hand && !busy() {
+            read_maps(app, &ctx, &f.copies);
+        }
+        if !f.by_hand {
+            ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
+        }
+        if ui_kit::checkbox(ui, tr!("ui.cam.casting_by_hand"), &mut f.by_hand).on_hover_text(tr!("ui.cam.casting_by_hand_tip")).changed() {
+            f.picked.clear();
+        }
+        if f.by_hand {
+            let ready = !f.picked.is_empty() && !busy();
+            let count = f.picked.len().to_string();
+            let button = ui_kit::icon_label_action(ui, &tr!("ui.cam.casting_remove_picked", count = &count), Some("delete_face"), ready, true);
+            crate::scenario::publish_target("cam:casting:remove_picked", button.rect);
+            if button.on_hover_text(tr!("ui.cam.casting_remove_picked_tip")).clicked() {
+                remove_picked(app, &ctx, f);
+            }
+        }
     }
     if f.moving.is_some() {
         move_rows(app, ui, &ctx, f);
@@ -452,6 +602,7 @@ fn refresh(app: &SolveApp, f: &mut CastingFields) {
     let (short, unchecked) = short_of_part(&app.session, &f.copies);
     (f.short, f.unchecked) = (short, !unchecked.is_empty());
     // A face picked before the change may be gone or somewhere else.
+    f.picked.clear();
     if f.copies.is_empty() {
         f.arm(None);
     }

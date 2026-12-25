@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
 use solidcraft_cam_toolpath::probe::{
-    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, onto_stock, probe, tool_bands,
+    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, lowest_tip, onto_stock, past_the_foot, probe, tool_bands,
 };
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
@@ -40,6 +40,7 @@ fn settings(kind: ProbeKind) -> Probe {
         update: Default::default(),
         angle: Default::default(),
         print: Default::default(),
+        depth: None,
     }
 }
 
@@ -143,8 +144,8 @@ fn a_wall_shorter_than_the_ball_plus_two_millimetres_is_left_out() {
 }
 
 /// A 40 x 40 block (Z -20 to 0) between vise jaws on its X sides: jaws X -10..0 and 40..50,
-/// Y -20..60, up to Z -5 (5 mm of the block above them).
-fn boss_in_vise() -> (Vec<ProbeTarget>, Vec<Obstacle>) {
+/// Y -20..60, up to `jaw_top`.
+fn boss_in_vise(jaw_top: f64) -> (Vec<ProbeTarget>, Vec<Obstacle>) {
     let walls = vec![
         target("part::west", side(ProbeAxis::X, -1.0, 0.0, (0.0, 40.0), -20.0, 0.0)),
         target("part::east", side(ProbeAxis::X, 1.0, 40.0, (0.0, 40.0), -20.0, 0.0)),
@@ -153,18 +154,25 @@ fn boss_in_vise() -> (Vec<ProbeTarget>, Vec<Obstacle>) {
     ];
     let obstacles = vec![
         prism(ObstacleKind::Part, "part", vec![rect(0.0, 0.0, 40.0, 40.0)], -20.0, 0.0),
-        prism(ObstacleKind::Fixture, "jaw", vec![rect(-10.0, -20.0, 0.0, 60.0), rect(40.0, -20.0, 50.0, 60.0)], -30.0, -5.0),
+        prism(ObstacleKind::Fixture, "jaw", vec![rect(-10.0, -20.0, 0.0, 60.0), rect(40.0, -20.0, 50.0, 60.0)], -30.0, jaw_top),
     ];
     (walls, obstacles)
 }
 
 #[test]
 fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
-    // X web: centre 20, width 40; the drop is at 20 -/+ (20 + R + r) = -8.08 and 48.08, down to the
-    // tip at -7 (equator -4), and the jaws reach up to -5 there: a collision, left out. Y web: the
+    // X web: centre 20, width 40; the drop is at 20 -/+ (20 + R + r) = -8.08 and 48.08. The jaws
+    // reach up to -3 there, over the highest the tip can go (-4, the ball's middle 1 mm down the
+    // wall), so it stays at its own depth (equator -4): a collision, left out. Y web: the
     // drops at Y -8.08 and 48.08 over X 20, clear of the jaws (X -10..0 and 40..50 are 17 mm away
     // past the ball's 3): measured, starting R above the top at (20, 20, 5.08).
-    let (walls, obstacles) = boss_in_vise();
+    // Jaws up to -5: the X web at the default -7 would hit them, and goes 1 mm over them instead.
+    let (walls, obstacles) = boss_in_vise(-5.0);
+    let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &obstacles, &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(moves.iter().filter(|m| matches!(m.kind, MoveKind::Probe { .. })).count(), 2);
+    assert!((web_tip(&moves) + 4.0).abs() < 1e-9);
+    let (walls, obstacles) = boss_in_vise(-3.0);
     let (moves, findings) = probe(&K, &settings(ProbeKind::RectBoss), &walls, &obstacles, &ball(), SAFE).unwrap();
     assert_eq!(left_out(&findings), vec![("part::west, part::east".to_string(), ProbeLeftOut::Collision)]);
     close(findings[0].at, [20.0, 20.0, -4.0]);
@@ -174,7 +182,7 @@ fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
         .into_iter()
         .map(|o| {
             if o.kind == ObstacleKind::Fixture {
-                prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, -10.0, 60.0, 0.0), rect(-20.0, 40.0, 60.0, 50.0)], -30.0, -5.0)
+                prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, -10.0, 60.0, 0.0), rect(-20.0, 40.0, 60.0, 50.0)], -30.0, -3.0)
             } else {
                 o
             }
@@ -184,7 +192,7 @@ fn a_rectangular_boss_across_the_vise_jaws_leaves_out_the_drop_onto_a_jaw() {
     assert_eq!(left_out(&findings), vec![("part::south, part::north".to_string(), ProbeLeftOut::Collision)]);
     assert_cycle(&moves, [20.0, 20.0, 5.08], &ProbeCycle::Web { axis: ProbeAxis::X, width: 40.0, z: -7.0 });
     // With jaws gripping only below Z -8 (1 mm under the tip), both webs are measured.
-    let low: Vec<Obstacle> = boss_in_vise()
+    let low: Vec<Obstacle> = boss_in_vise(-5.0)
         .1
         .into_iter()
         .map(|mut o| {
@@ -367,9 +375,10 @@ fn an_external_corner_starts_r_plus_r_off_both_walls_on_the_diagonal_at_the_meas
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::stub, part::south".to_string(), ProbeLeftOut::TooNarrow)]);
     close(findings[0].at, [0.0, 0.0, -4.0]);
-    // A vise jaw along the -Y wall where the probe would come down: the cycle is left out.
+    // A vise jaw along the -Y wall where the probe would come down, 2 mm higher than the tip can
+    // be with the ball on the wall (-4): the cycle is left out.
     let mut held = block();
-    held.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, -20.0, 120.0, 0.0)], -20.0, -5.0));
+    held.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, -20.0, 120.0, 0.0)], -20.0, -2.0));
     let (moves, findings) = probe(&K, &settings(ProbeKind::CornerExternal), &[west.clone(), south.clone()], &held, &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("part::west, part::south".to_string(), ProbeLeftOut::NoClearApproach)]);
@@ -780,6 +789,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let config = FixtureConfig {
         name: String::new(),
@@ -792,6 +802,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         on: None,
         parallels: None,
         cut: None,
+        reversed: None,
     };
     let mut held = probe_setup();
     held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
@@ -840,4 +851,156 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
+}
+
+/// A round hole `d` across at the origin through a 60 x 60 plate, `bottom` to `top`.
+fn holed(d: f64, bottom: f64, top: f64) -> Obstacle {
+    let mut plate = rect(-30.0, -30.0, 30.0, 30.0);
+    plate.holes.push(Loop2::circle(Vec2::new(0.0, 0.0), d / 2.0));
+    prism(ObstacleKind::Part, "part", vec![plate], bottom, top)
+}
+
+fn hole(d: f64, bottom: f64) -> [ProbeTarget; 1] {
+    [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: d, internal: true, bottom, top: 0.0 })]
+}
+
+#[test]
+fn a_bore_with_a_short_wall_is_touched_halfway_down_it() {
+    // The shop's trial part turned over: a .5 in bore, .075 in (1.905 mm) of wall, a slot 1.0625 in
+    // (26.9875 mm) wide under it. The ball's middle is at -0.9525, the tip r lower, 2.0475 past the
+    // wall's foot in the open slot. Its touch runs on into the slot's own wall only past the bore's.
+    let (d, foot) = (12.7, -1.905);
+    let slot = 13.49375;
+    let under = prism(ObstacleKind::Part, "part", vec![rect(-30.0, -30.0, -slot, 30.0), rect(slot, -30.0, 30.0, 30.0)], -6.35, foot);
+    let part = [holed(d, foot, 0.0), under];
+    let bore = settings(ProbeKind::Bore);
+    let (moves, findings) = probe(&K, &bore, &hole(d, foot), &part, &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [0.0, 0.0, -3.9525], &ProbeCycle::Bore { diameter: d });
+    // What the stock is looked at for: the hole's circle from the wall's foot to the tip.
+    let past = past_the_foot(&K, &bore, &hole(d, foot), &ball(), &moves);
+    assert_eq!(past.len(), 1);
+    assert!((past[0].radius - 6.35).abs() < 1e-9 && past[0].foot == foot && (past[0].tip + 3.9525).abs() < 1e-9, "{past:?}");
+    // .125 in of wall, as the print has it: halfway down too, or as deep as typed on it.
+    let wall = -3.175;
+    for (depth, tip) in [(None, -4.5875), (Some(4.0), -4.0), (Some(5.5), -5.5)] {
+        let typed = Probe { depth, ..bore.clone() };
+        let (moves, findings) = probe(&K, &typed, &hole(d, wall), &[holed(d, wall, 0.0)], &ball(), SAFE).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_cycle(&moves, [0.0, 0.0, tip], &ProbeCycle::Bore { diameter: d });
+    }
+    // Seen from below, everything 1 mm under the tip still counts.
+    assert!((lowest_tip(&K, &bore, &hole(d, foot), &ball()).unwrap() + 4.9525).abs() < 1e-9);
+    // A vise's jaw or a parallel standing under the hole, .9 mm below the tip: left out; 1.1: made.
+    for (gap, made) in [(0.9, false), (1.1, true)] {
+        let mut with = part.to_vec();
+        with.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-5.0, -5.0, 5.0, 5.0)], -20.0, -3.9525 - gap));
+        let (moves, findings) = probe(&K, &bore, &hole(d, foot), &with, &ball(), SAFE).unwrap();
+        assert_eq!(!moves.is_empty(), made, "{gap}: {findings:?}");
+        assert_eq!(left_out(&findings).first().map(|f| f.1), (!made).then_some(ProbeLeftOut::WallTooShort));
+    }
+}
+
+#[test]
+fn a_short_bore_needs_a_millimetre_of_wall_and_of_room_under_the_ball() {
+    let bore = settings(ProbeKind::Bore);
+    let run = |foot: f64, floor: f64| {
+        let part = [holed(12.7, foot, 0.0), prism(ObstacleKind::Part, "part", vec![rect(-30.0, -30.0, 30.0, 30.0)], -30.0, floor)];
+        let (moves, findings) = probe(&K, &bore, &hole(12.7, foot), &part, &ball(), SAFE).unwrap();
+        (!moves.is_empty(), left_out(&findings).first().map(|f| f.1))
+    };
+    let short = (false, Some(ProbeLeftOut::WallTooShort));
+    // .9 mm of wall leaves less than .5 over and under the touch.
+    assert_eq!(run(-0.9, -30.0), short);
+    assert_eq!(run(-1.0, -30.0), (true, None));
+    // A blind hole 2 mm deep in an undercut: the tip is at -4, its floor .9 and 1.1 lower.
+    assert_eq!(run(-2.0, -4.9), short);
+    assert_eq!(run(-2.0, -5.1), (true, None));
+    // A plain blind hole: the floor is in the ball's way.
+    assert_eq!(run(-2.0, -2.0), short);
+    // A smaller hole under the wall: the ball's lower half would touch it first.
+    let part = [holed(12.7, -2.0, 0.0), holed(11.0, -30.0, -2.0)];
+    let (moves, findings) = probe(&K, &bore, &hole(12.7, -2.0), &part, &ball(), SAFE).unwrap();
+    assert!(moves.is_empty());
+    assert_eq!(left_out(&findings)[0].1, ProbeLeftOut::WallTooShort);
+}
+
+/// The trial part's bar in the vise: 2.25 x 1.25 x .375 in, its bottom at Z0, the jaws .0964 up
+/// both long sides.
+fn bar_in_jaws(jaw_top: f64) -> (Vec<ProbeTarget>, Vec<Obstacle>) {
+    let (x, y, z) = (28.575, 15.875, 9.525);
+    let walls = [(-1.0, -y), (1.0, y)].map(|(o, at)| target(&format!("stock {at}"), side(ProbeAxis::Y, o, at, (-x, x), 0.0, z)));
+    let obstacles = vec![
+        prism(ObstacleKind::Part, "stock", vec![rect(-x, -y, x, y)], 0.0, z),
+        prism(ObstacleKind::Fixture, "fixed jaw", vec![rect(-50.0, y, 50.0, y + 30.0)], -30.0, jaw_top),
+        prism(ObstacleKind::Fixture, "moving jaw", vec![rect(-50.0, -y - 30.0, 50.0, -y)], -30.0, jaw_top),
+    ];
+    (walls.to_vec(), obstacles)
+}
+
+fn web_tip(moves: &[Move]) -> f64 {
+    moves
+        .iter()
+        .find_map(|m| if let MoveKind::Probe { cycle: ProbeCycle::Web { z, .. }, .. } = &m.kind { Some(*z) } else { None })
+        .unwrap_or_else(|| panic!("no web: {moves:?}"))
+}
+
+fn near_fixture(f: &[Finding]) -> Option<(String, f64)> {
+    f.iter().find_map(|f| if let FindingKind::ProbeNearFixture { fixture, gap } = &f.kind { Some((fixture.clone(), *gap)) } else { None })
+}
+
+#[test]
+fn a_probe_beside_the_bar_stays_a_millimetre_over_the_jaws() {
+    let web = settings(ProbeKind::WebY);
+    let run = |s: &Probe, jaw_top: f64| {
+        let (walls, obstacles) = bar_in_jaws(jaw_top);
+        probe(&K, s, &walls, &obstacles, &ball(), 25.0).unwrap()
+    };
+    // Jaws well under: 9.525 - 7 = 2.525, as with no vise.
+    let (moves, findings) = run(&web, 1.0);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+    // The trial part's: .0964 in (2.44856 mm), .003 in under that. The tip goes to 3.44856.
+    let (moves, findings) = run(&web, 2.44856);
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!((web_tip(&moves) - 3.44856).abs() < 1e-9);
+    // Jaws the default would have hit are cleared too, up to the ball's middle 1 mm down the wall:
+    // the tip at 9.525 - 4 = 5.525 is the highest, .525 over jaws at 5, and red.
+    let (moves, findings) = run(&web, 5.0);
+    assert!((web_tip(&moves) - 5.525).abs() < 1e-9);
+    let (jaw, gap) = near_fixture(&findings).unwrap();
+    assert!(jaw.ends_with("jaw") && (gap - 0.525).abs() < 1e-9, "{jaw} {gap}");
+    // Higher than that there is no room: left out.
+    let (moves, findings) = run(&web, 6.0);
+    assert!(moves.is_empty() && left_out(&findings).len() == 1, "{findings:?}");
+    // A web across the bar's ends has no jaw under it: not lifted.
+    let ends = [(-1.0, -28.575), (1.0, 28.575)].map(|(o, at)| target("stock end", side(ProbeAxis::X, o, at, (-15.875, 15.875), 0.0, 9.525)));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::WebX), &ends, &bar_in_jaws(2.44856).1, &ball(), 25.0).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+}
+
+#[test]
+fn a_typed_depth_is_where_the_tip_goes() {
+    let typed = |depth: f64| Probe { depth: Some(depth), ..settings(ProbeKind::WebY) };
+    let run = |depth: f64, jaw_top: f64| {
+        let (walls, obstacles) = bar_in_jaws(jaw_top);
+        probe(&K, &typed(depth), &walls, &obstacles, &ball(), 25.0)
+    };
+    // The shop's own: .25 in under the bar's top, .029 in over the jaws: as typed, and named close.
+    let (moves, findings) = run(6.35, 2.44856).unwrap();
+    assert!((web_tip(&moves) - 3.175).abs() < 1e-9);
+    assert!((near_fixture(&findings).unwrap().1 - 0.72644).abs() < 1e-9, "{findings:?}");
+    let (moves, findings) = run(6.35, 1.0).unwrap();
+    assert!((web_tip(&moves) - 3.175).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
+    // Into the jaws, or past the bar's bottom edge: left out.
+    assert!(run(8.0, 2.44856).unwrap().0.is_empty());
+    assert_eq!(left_out(&run(12.1, -20.0).unwrap().1)[0].1, ProbeLeftOut::WallTooShort);
+    // The ball's widest point over the wall's edge touches nothing.
+    assert!(matches!(run(3.4, 1.0), Err(ToolpathError::Probe(_))));
+    // A bore too: 5 mm down one 20 deep, its middle at -2.
+    let bore = Probe { depth: Some(5.0), ..settings(ProbeKind::Bore) };
+    let (moves, findings) = probe(&K, &bore, &hole(30.0, -20.0), &[holed(30.0, -20.0, 0.0)], &ball(), SAFE).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [0.0, 0.0, -5.0], &ProbeCycle::Bore { diameter: 30.0 });
 }

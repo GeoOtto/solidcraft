@@ -60,8 +60,10 @@ fn vise() -> FixtureDef {
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
             cut: None,
+            reversed: None,
         }],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -97,6 +99,7 @@ fn workholding_and_a_tenon_round_trip() {
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let mut config = vise().configs[0].clone();
     config.on = Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R270, at: None });
@@ -116,6 +119,7 @@ fn workholding_and_a_tenon_round_trip() {
                     on: None,
                     parallels: None,
                     cut: None,
+                    reversed: None,
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
@@ -150,6 +154,7 @@ fn a_config_with_only_a_name_takes_the_defaults() {
             on: None,
             parallels: None,
             cut: None,
+            reversed: None,
         }
     );
 }
@@ -820,4 +825,21 @@ fn an_operation_keeps_its_own_fixture_avoid_and_the_fixtures_it_ignores() {
     assert!(!text.contains("fixture_avoid") && !text.contains("fixtures_ignored"), "{text}");
     let back: solidcraft_cam_model::Operation = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
     assert_eq!(back, op);
+}
+
+/// George, 2026-12-24: "I'd like to be able to add nicknames to fixtures." An older app reads past
+/// one, as this reads past a field it doesn't know; a library without any is written as before.
+#[test]
+fn a_nickname_comes_first_and_is_left_out_where_there_is_none() {
+    let mut def = vise();
+    assert_eq!(def.called(), "6 in vise");
+    assert!(!serde_json::to_string(&def).unwrap().contains("nickname"));
+    def.nickname = Some("Big blue".into());
+    assert_eq!(def.called(), "Big blue");
+    let mut value = serde_json::to_value(&def).unwrap();
+    value["a_later_field"] = serde_json::json!("x");
+    let back: FixtureDef = serde_json::from_value(value).unwrap();
+    assert_eq!(back, def);
+    def.nickname = Some("  ".into());
+    assert_eq!(def.called(), "6 in vise");
 }

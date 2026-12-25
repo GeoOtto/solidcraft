@@ -24,6 +24,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
+use crate::reversed;
+
 /// How far a frame's axes may be from unit length and square to each other.
 pub const FRAME_TOL: f64 = 1e-6;
 /// How far a tenon's height may differ from the dovetail fixture's, mm.
@@ -118,6 +120,10 @@ pub type StockBox = ([f64; 3], [f64; 3]);
 /// square, a reference to a jaw set, fixture or station that does not exist, a fixture nothing
 /// places, or one placed two different ways.
 pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockBox>) -> Result<Placement, PlaceError> {
+    // Vises with jaws turned end for end, by the seat and opening they have so; `made` as drawn.
+    let made = workholding;
+    let turned = turned_jaws(workholding, stock)?;
+    let workholding = turned.as_deref().unwrap_or(workholding);
     let mut placed: Vec<Option<Rigid3>> = vec![None; workholding.len()];
     let mut moving: Vec<Option<Rigid3>> = vec![None; workholding.len()];
     // Where the fixed jaw's bodies go when it moves too (a centering vise).
@@ -320,10 +326,23 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         let Some(f) = placed[i] else { return bad(format!("`{}` could not be placed", u.use_id())) };
         let mv = moving[i].unwrap_or(f);
         let fx = fixed_jaw[i].unwrap_or(f);
+        // A jaw turned end for end turns where it is drawn, then slides.
+        let drawn = made.get(i).unwrap_or(u);
+        let fitted = sets[i].and_then(|s| drawn.def.jaw_sets.iter().find(|j| j.name == s.name));
+        findings.extend(reversed::not_turned(drawn, fitted));
+        // Turned jaws meet by the backs of their nuts before their grip faces do.
+        let least = reversed::least_opening(drawn, fitted);
+        if let (Some(needed), Some(_)) = info[i]
+            && least > 0.0
+            && needed < least - FRAME_TOL
+        {
+            findings.push(SetupFinding::OpeningTooSmall { fixture: u.use_id().to_string(), needed, least });
+        }
+        let turn = |moving: bool, body: &str, at: Rigid3| reversed::body_turn(drawn, fitted, moving, body).map_or(at, |t| t.then(&at));
         for part in &u.def.parts {
-            let at = match part.role {
-                PartRole::MovingJaw => mv,
-                PartRole::FixedJaw => fx,
+            let at = |b: &str| match part.role {
+                PartRole::MovingJaw => turn(true, b, mv),
+                PartRole::FixedJaw => turn(false, b, fx),
                 PartRole::Base => f,
             };
             // A fitted set from its own file stands in for the bodies it replaces.
@@ -331,7 +350,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             bodies.extend(part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody {
                 fixture: u.use_id().to_string(),
                 body: b.clone(),
-                frame: frame_of(&at),
+                frame: frame_of(&at(b)),
                 model: None,
             }));
         }
@@ -342,15 +361,14 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
                 _ => None,
             };
             let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
-            let (fx_set, mv_set) = (at(&fx), at(&mv));
-            let body = |b: &String, frame: &Rigid3| PlacedBody {
+            let body = |b: &String, moving: bool| PlacedBody {
                 fixture: u.use_id().to_string(),
                 body: b.clone(),
-                frame: frame_of(frame),
+                frame: frame_of(&at(&turn(moving, b, if moving { mv } else { fx }))),
                 model: set.model.clone(),
             };
-            bodies.extend(set.fixed_bodies.iter().map(|b| body(b, &fx_set)));
-            bodies.extend(set.moving_bodies.iter().map(|b| body(b, &mv_set)));
+            bodies.extend(set.fixed_bodies.iter().map(|b| body(b, false)));
+            bodies.extend(set.moving_bodies.iter().map(|b| body(b, true)));
         }
         fixtures.push(PlacedFixture {
             id: u.use_id().to_string(),
@@ -361,6 +379,20 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         });
     }
     Ok(Placement { fixtures, bodies, parallels, findings })
+}
+
+/// `workholding` with every vise whose jaws are turned end for end as it stands so
+/// ([`reversed::as_turned`]), for the jaws fitted to `stock`; `None` when no vise has any.
+fn turned_jaws(workholding: &[FixtureUse], stock: &Stock) -> Result<Option<Vec<FixtureUse>>, PlaceError> {
+    if workholding.iter().all(|u| u.config.reversed.is_none()) {
+        return Ok(None);
+    }
+    let one = |u: &FixtureUse| {
+        let holds = seat_of(u)?.is_some() && u.at.is_none() && !u.idle;
+        let set = if holds { pick_jaws(u, stock, &mut Vec::new())?.0 } else { jaw_set(u)? };
+        Ok(reversed::as_turned(u, set).into_owned())
+    };
+    workholding.iter().map(one).collect::<Result<_, _>>().map(Some)
 }
 
 /// How far past a plate's outer joint points another is stood clear of it, mm (5 in on each): the
@@ -760,8 +792,9 @@ fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
 fn seat_now(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<(solidcraft_cam_model::Seat, Rigid3)> {
     let u = workholding.iter().find(|u| u.use_id() == use_id)?;
     let placed = placement.fixtures.iter().find(|f| f.id == use_id)?;
-    let set = placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
-    let seat = set.and_then(|s| s.seat).or(u.def.seat)?;
+    let set = |u: &FixtureUse| placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n)).cloned();
+    let u = reversed::as_turned(u, set(u).as_ref());
+    let seat = set(&u).and_then(|s| s.seat).or(u.def.seat)?;
     let at = rigid(&seat.frame, "seat").ok()?.then(&rigid(&placed.frame, "place").ok()?);
     Some((seat, at))
 }

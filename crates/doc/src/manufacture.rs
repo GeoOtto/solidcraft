@@ -926,6 +926,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             p.update.check(p.probe)?;
             p.angle.check()?;
             non_negative_length("stock_left", p.stock_left)?;
+            if let Some(depth) = p.depth {
+                length("depth", depth)?;
+                if depth <= 0.0 {
+                    return Err("`depth` must be above zero".into());
+                }
+            }
             match &p.update {
                 solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
                 solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
@@ -1635,6 +1641,7 @@ mod tests {
                 update: Default::default(),
                 angle: Default::default(),
                 print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1681,6 +1688,7 @@ mod tests {
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
                 print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -2117,6 +2125,7 @@ mod tests {
             dovetail: None,
             configs: vec![],
             datums: vec![],
+            nickname: None,
         };
         let plain = || FixtureConfig {
             name: String::new(),
@@ -2129,6 +2138,7 @@ mod tests {
             on: None,
             parallels: None,
             cut: None,
+            reversed: None,
         };
         let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
