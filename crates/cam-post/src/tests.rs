@@ -784,6 +784,8 @@ fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
     );
     assert!(!text.contains("G01"), "the strokes must not be posted:\n{text}");
     assert!(!text.contains("G187"), "{text}");
+    // The tool list gives the G47 line's Z as the tool's lowest, as for any other cut.
+    assert_block(&text, &["(T1 D=0.5 CR=0. - ZMIN=-0.005 - 1/2 FLAT EM)"]);
 }
 
 #[test]
