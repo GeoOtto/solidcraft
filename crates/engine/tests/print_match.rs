@@ -3350,6 +3350,27 @@ fn a_printed_tolerance_left_out_of_the_limits_is_said() {
     assert_eq!((status(0), status(1)), (json!("needs_review"), json!("confirmed")), "{list}");
 }
 
+/// A callout for two bores with a tolerance frame in it is found at both, 1.1 and 1.2, and waits for a
+/// person to check what the frame asks.
+#[test]
+fn two_bores_called_out_with_a_frame_are_numbered_and_wait() {
+    let mut s = drilled_block();
+    let callouts = json!([{
+        "number": 1, "page": 1, "kind": "hole", "count": 2, "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1],
+        "tolerances_left": ["\u{27C2} 0.03 -A-"], "lines": ["\u{2300}10.0 (2) HOLES", "\u{27C2} 0.03 -A-"],
+    }]);
+    let plane = run(&mut s, "print.to_model", print_of(callouts, "mm"))["plane"].as_u64().unwrap();
+    let row = |s: &mut Session| run(s, "print.rows", json!({}))["prints"][0]["rows"][0].clone();
+    let labels =
+        |r: &Value| -> Vec<String> { r["places_listed"].as_array().into_iter().flatten().map(|p| p["label"].as_str().unwrap().to_owned()).collect() };
+    let waits = row(&mut s);
+    assert!(waits["looked"] == "found" && waits["state"] != "accepted" && waits.to_string().contains("the print also gives"), "{waits}");
+    assert_eq!(labels(&waits), ["1.1", "1.2"], "{waits}");
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let done = row(&mut s);
+    assert_eq!((&done["state"], labels(&done)), (&json!("accepted"), vec!["1.1".to_owned(), "1.2".to_owned()]), "{done}");
+}
+
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
 /// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
 #[test]
