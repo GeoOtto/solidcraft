@@ -328,6 +328,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
             };
             // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
             // and another run's stock said as such, never as the part.

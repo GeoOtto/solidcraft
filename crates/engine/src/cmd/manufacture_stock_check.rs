@@ -213,6 +213,39 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
     Ok(out)
 }
 
+/// Whether a toolpath is a Manual NC entry (a stop, a note): it runs with no tool and cuts nothing;
+/// `manual_note` says what it does.
+fn is_manual(t: &Toolpath) -> bool {
+    t.tool.is_empty() && t.moves.iter().all(|mv| matches!(mv.kind, MoveKind::Manual { .. }))
+}
+
+/// The setups before the last of `runs` (those of `chain`, in its order) as they ran, or `None`
+/// when anything of theirs that cuts, or might, was not simulated: a toolpath left out, suppressed
+/// or failed, or one with a move that could not be followed.
+fn earlier_runs<'r, 'a>(
+    chain: &[(String, Vec<(String, Arc<Toolpath>)>)],
+    runs: &'r [SetupRun<'a>],
+    stock: &cam_sim::ProcessEnds,
+) -> Option<&'r [SetupRun<'a>]> {
+    let (_, earlier) = runs.split_last()?;
+    for run in earlier {
+        let done = stock.setups.iter().find(|x| x.setup == run.setup.id)?;
+        let (_, paths) = chain.iter().find(|(id, _)| *id == run.setup.id)?;
+        // A probe takes nothing off.
+        for o in run.setup.operations.iter().filter(|o| !super::manufacture_toolpath::is_probing(o)) {
+            let (_, toolpath) = paths.iter().find(|(id, _)| *id == o.id)?;
+            if is_manual(toolpath) {
+                continue;
+            }
+            let report = done.operations.iter().find(|r| r.operation == o.id)?.report.as_ref().ok()?;
+            if !report.left_out.is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(earlier)
+}
+
 /// The stock check of the last setup in `chain` (each setup's id and toolpaths, earlier setups
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
 pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool, units: SheetUnits) -> StockCheck {
@@ -246,9 +279,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let Some(su) = m.setup(id) else { continue };
         let mut ops = Vec::new();
         for (_, t) in paths {
-            // A Manual NC entry (a stop, a note) runs with no tool and cuts nothing; `manual_note`
-            // says what it does.
-            if t.tool.is_empty() && t.moves.iter().all(|mv| matches!(mv.kind, MoveKind::Manual { .. })) {
+            if is_manual(t) {
                 continue;
             }
             match m.tool(&t.tool) {
@@ -281,15 +312,20 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     let own_not_run = stock.not_run.iter().any(|n| n.setup == setup.id);
     let done = stock.setups.iter().find(|x| x.setup == setup.id);
     let doubtful = done.map(doubtful_moves).unwrap_or_default();
+    // The setups its stock comes from, when all that cuts in them was simulated: else what they
+    // left is not known, a wall one of them cut is said as uncut stock is, and only the lines "may
+    // touch" are sure.
+    let earlier = earlier_runs(chain, &runs, &stock);
     let sure = match (runs.last(), done) {
         (Some(run), Some(d)) if !doubtful.is_empty() => {
+            let mut before = cam_sim::Earlier::new(earlier.unwrap_or_default());
             let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
             let cell = d.end.dexels.cell();
             // A body stock's columns end within a hundredth of a cell of its solid.
             let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
             // Stopped or not made: the lines stay "may touch", the safe side.
             let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
-            let mut hits = seen(cam_sim::sure_hits(run, &bodies, cell, inside, &doubtful, cancel));
+            let mut hits = seen(cam_sim::sure_hits(&mut before, run, &bodies, cell, inside, &doubtful, cancel));
             // The moves it is not certain of, with smaller cells just where they pass: a tool .030
             // in into a side can stand between two rows of a big plate's cells (Verify Vera,
             // 2026-12-24).
@@ -301,7 +337,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             left.retain(|_, moves| !moves.is_empty());
             if !left.is_empty() && !cancel() {
-                for (op, events) in seen(cam_sim::sure_hits_closer(run, &bodies, cell, inside, &left, cancel)) {
+                for (op, events) in seen(cam_sim::sure_hits_closer(&mut before, run, &bodies, cell, inside, &left, cancel)) {
                     match hits.iter_mut().find(|(o, _)| *o == op) {
                         Some((_, all)) => all.extend(events),
                         None => hits.push((op, events)),
@@ -351,7 +387,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 continue;
             }
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
+            if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier.is_some() && e.in_earlier_cut_skin)) {
                 thin.push(e.move_index);
             } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
