@@ -3998,8 +3998,10 @@ const FREE_FORM_POINTS: usize = 96;
 /// ([`bore_starts`]), and a probed bore may put its ball past the wall's foot, where they may have
 /// left stock ([`under_short_walls`]).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
-    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
-            || matches!(s, Strategy::Probe(p) if p.probe == solidcraft_doc::manufacture::model::ProbeKind::Bore))
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| {
+        matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
+            || matches!(s, Strategy::Probe(p) if p.probe == solidcraft_doc::manufacture::model::ProbeKind::Bore)
+    })
 }
 
 /// How far (mm) above a drill's or reamer's tip it first cuts its whole diameter (90° assumed when
@@ -6577,7 +6579,11 @@ fn under_short_walls(
     if stopped(stop) {
         return Err(STOPPED.into());
     }
-    let left = ends.as_ref().ok().and_then(|(ends, _)| ends.after_setup(&setup.id)).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
+    let left = ends
+        .as_ref()
+        .ok()
+        .and_then(|(ends, _)| ends.after_setup(&setup.id))
+        .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
     let stands = |p: &solidcraft_cam_toolpath::probe::PastFoot| -> Option<bool> {
         let left = left.as_ref()?;
         let (low, high) = (p.tip - WALL_MARGIN + left.floor_skin().min(WALL_MARGIN / 2.0), p.foot - left.floor_skin());

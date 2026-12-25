@@ -874,7 +874,10 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     format!("{op} probes the back of {jaw}: that jaw is reversed, so pick the face that holds the stock")
                 }
                 FindingKind::ProbeNearFixture { fixture, gap } => {
-                    format!("{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher", length_in(*gap, units))
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
                 }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {

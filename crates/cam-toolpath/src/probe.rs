@@ -824,7 +824,12 @@ fn as_left(settings: &Probe, targets: &[ProbeTarget]) -> Vec<ProbeTarget> {
 /// Lifts `p` to [`FIXTURE_GAP`] over the fixtures its ball passes over while it measures, where
 /// its depth is worked out and the wall's top allows. Gives the fixture the tip still comes closer
 /// to than that and how close, mm.
-fn clear_fixtures<K: Regions>(around: &Surroundings<'_, K>, p: &mut Planned, settings: &Probe, r: f64) -> Result<Option<(String, f64)>, ToolpathError> {
+fn clear_fixtures<K: Regions>(
+    around: &Surroundings<'_, K>,
+    p: &mut Planned,
+    settings: &Probe,
+    r: f64,
+) -> Result<Option<(String, f64)>, ToolpathError> {
     let Some(level) = p.level else { return Ok(None) };
     let tip = level.equator - r;
     let expanded = p.cycle.expanded(p.start, r, settings.overtravel, settings.clearance, settings.feed).map_err(ToolpathError::Probe)?;

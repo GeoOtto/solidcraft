@@ -4447,7 +4447,11 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
 fn holed_plate(cuts: &[(&str, Value)]) -> (Session, String) {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "body_name": "Part"}));
-    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 40, "base": [30, 30, -10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 10, "height": 40, "base": [30, 30, -10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
     for (command, cut) in cuts {
         let mut cut = cut.clone();
         cut["operation"] = json!("cut");
@@ -4503,7 +4507,11 @@ fn a_bores_wall_is_measured_where_the_probe_touches_it() {
 fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
     let said = |g: &Value| -> Vec<String> {
         let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
-        findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None }).filter(|t| t.contains("under this hole's wall")).collect()
+        findings
+            .iter()
+            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter(|t| t.contains("under this hole's wall"))
+            .collect()
     };
     // Turned over: the 30 wide slot is under the top 2 mm, its floor at Z8, open at both ends.
     let slot = ("solid.box", json!({"length": 80, "width": 30, "height": 10, "corner": [-10, 15, 8]}));

@@ -215,7 +215,8 @@ fn a_vise_is_measured_where_its_jaws_are() {
 fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
     let web = |parallels: f64| {
         let dir = folder();
-        let config = FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
+        let config =
+            FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
         let mut s = job(blank(), Some(config), dir.path());
         let made = run(
             &mut s,
