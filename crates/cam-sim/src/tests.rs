@@ -1776,7 +1776,7 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     // 60 tall): the column 40..60 is in it, 20 deep. The tool has no holder, so it is its shank.
     let r = cut_then(vec![rapid([50.0, 20.0, 80.0])], 60.0);
     let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { .. })).unwrap();
-    assert_eq!((e.move_index, e.kind.clone(), e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
+    assert_eq!((e.move_index, e.kind, e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
     assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
     // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
     // second (after a rapid) meets the skin.
@@ -4563,7 +4563,7 @@ fn what_the_setup_before_left_for_certain_is_sure_and_all_it_may_have_taken_is_n
 /// Tilted work planes on the plate, each with a slot along X its tool can cut: leaning 30° each
 /// way, in at the front side, and from below.
 fn tilted_planes() -> [(&'static str, ([f64; 3], [f64; 3], [f64; 3])); 4] {
-    let (s, c) = (PI / 6.0).sin_cos();
+    let (s, c) = cad_geom::det::sin_cos(PI / 6.0);
     [
         ("30 forward", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, -s, c])),
         ("30 back", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, s, c])),
