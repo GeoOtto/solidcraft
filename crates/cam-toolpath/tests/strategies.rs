@@ -2269,8 +2269,16 @@ fn the_free_feed_is_typed_or_worked_out_and_waits_for_the_holder() {
 #[test]
 fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
     let (r, ae, z) = (3.0, 1.2, -2.0);
-    let feeds =
-        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // The circles, the feed time, and the cutting along and across, of a floor `long` x `wide`
     // between walls, the air off both ends; or off every side of the stock, two blocks standing in
@@ -2361,8 +2369,16 @@ fn on_own_threads(n: usize, job: &(dyn Fn(usize) + Sync)) {
 #[test]
 fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
     let (r, ae, z) = (3.0, 1.2, -2.0);
-    let feeds =
-        Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    };
     let ramp_angle = Some(3f64.to_radians());
     let entry = adaptive::Entry { from: 0.0, ramp_angle, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let edge = r + 0.01;
