@@ -250,7 +250,32 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         spring_pass: false,
         direction: Default::default(),
     });
-    s.operations = vec![op, bore];
+    // Flow and Blend keep their heights over the part too.
+    let faces = vec!["Part::F3".to_string()];
+    let (mut flow, mut blend) = (op.clone(), op.clone());
+    flow.id = "op3".into();
+    blend.id = "op4".into();
+    flow.kind = solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Flow3d {
+        faces: faces.clone(),
+        passes: p.clone(),
+        along: Default::default(),
+        cusp: None,
+        tolerance: 0.01,
+        surfaces: Vec::new(),
+        direction: Default::default(),
+    });
+    blend.kind = solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Blend3d {
+        faces,
+        passes: p.clone(),
+        extension: 0.0,
+        curves: None,
+        order: Default::default(),
+        cusp: None,
+        tolerance: 0.01,
+        surfaces: Vec::new(),
+        direction: Default::default(),
+    });
+    s.operations = vec![op, bore, flow, blend];
     let old = s.wcs.clone();
     s.wcs.origin = [0.0, 0.0, 0.0];
     s.follow_moved_zero(&old).unwrap();
@@ -258,6 +283,15 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         panic!()
     };
     assert!((bp.top - 25.4).abs() < 1e-9 && (bp.bottom - 20.32).abs() < 1e-9, "{bp:?}");
+    for o in &s.operations[2..] {
+        let solidcraft_cam_model::OperationKind::ThreeAxis(
+            solidcraft_cam_model::Strategy::Flow3d { passes, .. } | solidcraft_cam_model::Strategy::Blend3d { passes, .. },
+        ) = &o.kind
+        else {
+            panic!("{:?}", o.kind)
+        };
+        assert!((passes.top - 25.4).abs() < 1e-9 && (passes.bottom - 20.32).abs() < 1e-9, "{}: {passes:?}", o.id);
+    }
     let solidcraft_cam_model::OperationKind::ThreeAxis(solidcraft_cam_model::Strategy::Pocket2d { passes, .. }) = &s.operations[0].kind else {
         panic!("{:?}", s.operations[0].kind)
     };

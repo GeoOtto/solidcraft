@@ -82,6 +82,8 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
         st,
         Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }
@@ -172,6 +174,8 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Slot { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -214,6 +218,8 @@ fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::Surfa
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Adaptive3d { surfaces, .. }
             | Strategy::Parallel3d { surfaces, .. }
+            | Strategy::Flow3d { surfaces, .. }
+            | Strategy::Blend3d { surfaces, .. }
             | Strategy::Scallop3d { surfaces, .. }
             | Strategy::Pencil3d { surfaces, .. }
             | Strategy::Contour3d { surfaces, .. }
@@ -963,7 +969,7 @@ fn chained(g: &Frame, f: impl Fn([f64; 3]) -> [f64; 3]) -> Frame {
 
 /// The stock's box in the WCS before anything is cut: a box stock's own, a cylinder's or a
 /// tube's box, a body's or an earlier setup's measured box; `None` when it can't be measured.
-fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
     use solidcraft_doc::manufacture::model::Stock;
     match &su.stock {
         Stock::Box { min, max, .. } => Some((*min, *max)),

@@ -125,6 +125,9 @@ pub struct Geometry {
     /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
     /// checked against.
     pub obstacles: Vec<probe::Obstacle>,
+    /// The fixtures (a library one by use id, a body of the design by name) that are among a
+    /// probing's `obstacles`: checked, so not named as unchecked.
+    pub probe_checked: Vec<String>,
     /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the
     /// other way round: material inside, chamfered from outside. For a 2D contour with Open chain
@@ -432,6 +435,9 @@ fn nothing_probed(why: ProbeLeftOut) -> &'static str {
         ProbeLeftOut::NoClearApproach => "Nothing probed: something is in the way where the probe comes down. Move what it measures, or the fixture",
         ProbeLeftOut::WallTooShort => {
             "Nothing probed: the wall is too short for the probe at this depth. Measure nearer its top, or use a smaller ball"
+        }
+        ProbeLeftOut::FixtureUnder => {
+            "Nothing probed: a fixture is too close under the ball. Move the fixture, hold the part higher, or type a smaller depth"
         }
         ProbeLeftOut::Collision => "Nothing probed: the probe would touch something besides what it measures, a jaw or another wall",
         ProbeLeftOut::TooNarrow => "Nothing probed: the picked feature is too narrow for the probe. Use a smaller ball",
@@ -756,7 +762,9 @@ fn made<K: Regions>(
         if tool.kind != solidcraft_cam_model::ToolKind::Probe {
             return Err(ToolpathError::Probe(format!("tool {} ({}) is not a probe", tool.number, tool.id)));
         }
-        let (targets, obstacles) = if settings.from_stock {
+        // Picks on the stock or the workholding come with what stands round them (the engine reads
+        // both from exact faces); only the stock asked for as a whole is worked out here.
+        let (targets, obstacles) = if settings.from_stock && settings.picks.is_empty() {
             if work_plane.is_some() {
                 return Err(ToolpathError::Unsupported("probing from the stock on a tilted work plane"));
             }
@@ -765,22 +773,43 @@ fn made<K: Regions>(
             (geometry.probe_targets.clone(), geometry.obstacles.clone())
         };
         let highest = targets.iter().map(|t| probe::top_of(&t.feature)).fold(f64::NEG_INFINITY, f64::max);
+        // Over the tallest fixture too: a jaw may stand higher than the stock in it.
+        let highest =
+            obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).map(|o| o.top).filter(|t| t.is_finite()).fold(highest, f64::max);
         let clearance = face::stock_top(&setup.stock, work_plane.as_ref()).map_or(highest, |t| t.max(highest)) + drill::DEFAULT_CLEARANCE_ABOVE;
         let bands = probe::tool_bands(tool)?;
-        let (moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
-        // Library workholding is not among the obstacles yet (its models are read only where a
-        // fixture library folder is given): each fixture is named as unchecked, which holds Post,
-        // never passed over in silence.
+        let (mut moves, mut findings) = probe::probe(kernel, settings, &targets, &obstacles, &bands, clearance)?;
+        // Only the fixture is measured and the stock in it is in the way: made for the empty
+        // fixture, and said.
+        if settings.only_workholding() && findings.iter().any(|f| matches!(f.kind, FindingKind::ProbeCycleLeftOut { .. })) {
+            let empty: Vec<probe::Obstacle> = obstacles.iter().filter(|o| o.kind != probe::ObstacleKind::Part).cloned().collect();
+            let (more, left) = probe::probe(kernel, settings, &targets, &empty, &bands, clearance)?;
+            if more.len() > moves.len() {
+                let at = more.iter().find(|m| m.kind != MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
+                (moves, findings) = (more, left);
+                findings.insert(0, solidcraft_cam_model::Finding { at, kind: FindingKind::ProbeEmptyFixture });
+            }
+        }
+        // A library fixture that is not among the obstacles is named as unchecked, never passed
+        // over in silence.
         if !setup.workholding.is_empty() {
             let at = moves.iter().find(|m| m.kind != solidcraft_cam_model::MoveKind::Rapid).map_or([0.0, 0.0, clearance], |m| m.to);
-            findings.extend(probe::workholding_unchecked(&setup.workholding).into_iter().map(|kind| solidcraft_cam_model::Finding { at, kind }));
+            let checked = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if geometry.probe_checked.contains(fixture));
+            findings.extend(
+                probe::workholding_unchecked(&setup.workholding)
+                    .into_iter()
+                    .filter(|k| !checked(k))
+                    .map(|kind| solidcraft_cam_model::Finding { at, kind }),
+            );
         }
-        // The setup's fixtures given for the keep-out are not among a probe's obstacles yet
-        // either: each is named as not checked by this strategy, so Post warns about it.
+        // The setup's fixtures given for the keep-out are not among a probe's obstacles either,
+        // but for those the engine read: each is named as not checked by this strategy, so Post
+        // warns about it.
         if let Some(fx) = fixtures {
             let at = moves.iter().find(|m| m.kind != MoveKind::Rapid).or(moves.first()).map_or([0.0, 0.0, clearance], |m| m.to);
             findings.extend(fixtures::unchecked_findings(fx, at));
-            findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
+            let checked = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if geometry.probe_checked.contains(fixture));
+            findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at).into_iter().filter(|f| !checked(&f.kind)));
         }
         return Ok(Toolpath {
             operation: op.id.clone(),
@@ -1712,6 +1741,8 @@ fn made<K: Regions>(
         Strategy::Locked(_) => return Err(ToolpathError::Unsupported("an imported toolpath here (its moves are stored in the design, never made)")),
         Strategy::Adaptive3d { .. }
         | Strategy::Parallel3d { .. }
+        | Strategy::Flow3d { .. }
+        | Strategy::Blend3d { .. }
         | Strategy::Scallop3d { .. }
         | Strategy::Pencil3d { .. }
         | Strategy::Contour3d { .. }

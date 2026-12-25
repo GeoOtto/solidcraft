@@ -1097,6 +1097,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Trace { .. } => "Trace",
         S::Adaptive3d { .. } => "Adaptive Clearing",
         S::Parallel3d { .. } => "Parallel",
+        S::Flow3d { .. } => "Flow",
+        S::Blend3d { .. } => "Blend",
         S::Scallop3d { .. } => "Scallop",
         S::Pencil3d { .. } => "Pencil",
         S::Contour3d { .. } => "Contour",

@@ -45,6 +45,8 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -77,6 +79,8 @@ pub(crate) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Flow3d { passes, .. }
+            | Strategy::Blend3d { passes, .. }
             | Strategy::Scallop3d { passes, .. }
             | Strategy::Pencil3d { passes, .. }
             | Strategy::Contour3d { passes, .. }
@@ -361,6 +365,8 @@ fn starts_on_stock(kind: &Strategy) -> bool {
         Strategy::Face { .. }
             | Strategy::Adaptive3d { .. }
             | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }

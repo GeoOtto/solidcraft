@@ -1682,7 +1682,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert_eq!(super::offset_name(solidcraft_engine::doc::manufacture::model::WorkOffset::Extended { p: 3 }), "G154 P3");
 
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
-    form.from_stock = true;
+    form.probe_on.choose(1);
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
     let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
     form.probe_kind = kind(ProbeKind::WebX);
@@ -1690,7 +1690,7 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     form.probe_kind = kind(ProbeKind::SurfaceX);
     assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
     form.probe_kind = kind(ProbeKind::SurfaceZ);
-    form.from_stock = false;
+    form.probe_on.choose(0);
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
     form.spindle_rpm = "5000".into();
@@ -1713,6 +1713,19 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert_eq!(params["kind"]["probe"], "bore");
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
     assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
+    // The depth is worked out until one is typed, and a typed one comes back.
+    assert!(params["kind"].get("depth").is_none(), "{params}");
+    back.probe_depth_typed = true;
+    back.probe_depth = "0.25".into();
+    let (id, typed) = back.command(&app.session.doc).unwrap();
+    assert!((typed["kind"]["depth"].as_f64().unwrap() - 6.35).abs() < 1e-9);
+    run(&mut app, id, typed);
+    let p = program(&mut app);
+    let mut again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(again.probe_depth_typed && again.probe_depth.starts_with("0.25"), "{}", again.probe_depth);
+    // A face is touched from above: it has no depth, whatever was typed before.
+    again.probe_kind = 0;
+    assert!(again.command(&app.session.doc).unwrap().1["kind"].get("depth").is_none());
 
     // Probe Geometry on the same bore checks its size (George, 2026-12-22: the plain use), and
     // changes nothing on the control.
@@ -2301,7 +2314,19 @@ fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
     for row in rare {
         assert!(h.widget(row).is_none(), "{row} waits in the closed fold");
     }
-    assert!(h.widget(tr!("ui.cam_op_probe_from_stock")).is_none(), "a size is measured on the part");
+    assert!(h.widget(tr!("ui.cam_op_probe_on")).is_none(), "a size is measured on the part");
+    // How deep it goes is on the page too: Automatic, and a box that is never blank once typed.
+    assert!(h.widget(tr!("ui.cam_op_probe_depth")).is_some() && h.widget(tr!("ui.cam_op_probe_depth_value")).is_none());
+    let form = |h: &mut crate::scenario::Harness| match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => {
+            f.probe_depth_typed = true;
+            f.probe_depth.clone()
+        }
+        _ => panic!("no form"),
+    };
+    form(&mut h);
+    h.settle();
+    assert!(h.widget(tr!("ui.cam_op_probe_depth_value")).is_some() && !form(&mut h).is_empty());
     h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
     for row in rare {
         assert!(h.widget(row).is_some(), "{row} is in the open fold");
