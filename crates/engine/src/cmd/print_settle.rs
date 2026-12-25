@@ -25,9 +25,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Compare Print Pla
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintSettled>)
     .params(
-        "plane (the print's) → rows: [{number, text, status, today?, together?, why, left?, with?}], places: [{number, what (length|round), size, from?, \
+        "plane (the print's) → rows: [{number, text, status, today?, together?, why, person?, left?, with?}], places: [{number, what (length|round), size, from?, \
          to?, along?, center?}], mm: the places on the part each callout goes to by today's matching and by settling a view's dimensions together, \
-         by their numbers in `places`; none where it waits for a person. Only a list: nothing changes.",
+         by their numbers in `places`; none where it waits for a person; `person` is what they check whatever its place. Only a list: nothing changes.",
     )];
 
 fn compare_places(s: &mut Session, p: &Value) -> Result<Value> {
@@ -94,7 +94,8 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
             }
         };
         let status = row.size.as_ref().map(|z| z.status.clone()).unwrap_or_default();
-        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, together, why: why.to_owned(), left, with }
+        let person = for_a_person(row).map(str::to_owned);
+        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, together, why: why.to_owned(), person, left, with }
     });
     let rows = rows.collect();
     PrintSettled { rows, places: numbered.places.iter().zip(0..).map(|(p, n)| said(p, n)).collect() }
@@ -102,6 +103,9 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
 
 /// The places today's matching accepts a row at by itself; none where it waits.
 fn goes_today(row: &PrintRow, could: &Could, ids: &[Option<u32>]) -> Vec<u32> {
+    if row.size.as_ref().is_some_and(|z| z.status == "several" && !z.picked) {
+        return Vec::new();
+    }
     if let Some(told) = could.told {
         return ids.get(told).copied().flatten().into_iter().collect();
     }
@@ -111,6 +115,18 @@ fn goes_today(row: &PrintRow, could: &Could, ids: &[Option<u32>]) -> Vec<u32> {
         return Vec::new();
     }
     ids.iter().copied().flatten().collect()
+}
+
+/// What a person checks on a row whatever its place is: Accept all leaves it for them.
+fn for_a_person(row: &PrintRow) -> Option<&'static str> {
+    let outside = row.size.as_ref().is_some_and(|z| z.status == "outside");
+    let checks = [
+        (row.scan, "read from a scan"),
+        (outside, "outside the print's limits"),
+        (row.asks_count(), "TYP with no count"),
+        (row.tolerance_left().is_some(), "another tolerance on the print"),
+    ];
+    checks.into_iter().find_map(|(is, what)| is.then_some(what))
 }
 
 fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) -> Dim {
@@ -133,7 +149,12 @@ fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) ->
         view,
         size: size.and_then(|z| z.nominal.or_else(|| z.candidates.first().map(|c| c.size))).unwrap_or_default(),
         count: usize::try_from(count).unwrap_or(1),
-        again: count > 1 || row.text.trim_start().starts_with('(') || words().any(|w| w.eq_ignore_ascii_case("REF")),
+        // One off its size, or read from a picture, may be misread: it tells nothing of others.
+        again: count > 1
+            || row.scan
+            || size.is_some_and(|z| z.status == "outside")
+            || row.text.trim_start().starts_with('(')
+            || words().any(|w| w.eq_ignore_ascii_case("REF")),
         typical: says_typical(&row.text),
         cut: could.cut,
         picked,

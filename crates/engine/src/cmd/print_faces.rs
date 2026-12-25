@@ -245,6 +245,17 @@ impl Alike {
         Self { sizes, cut }
     }
 
+    /// Every size the row could be for: where several fit the print's limits, all of those.
+    fn fitting(row: &PrintRow) -> Self {
+        let several = row.size.as_ref().filter(|z| z.status == "several" && !z.by_hand && !z.picked);
+        let Some(size) = several else { return Self::as_printed(row, None) };
+        let sizes = numbers(size, |c| limits_hold(c, size).unwrap_or(true));
+        // Rounds are looked at as rounds only where the first is one; a full list may lack some.
+        let kinds = |of: fn(&PrintCandidate) -> bool| size.candidates.iter().any(of);
+        let mixed = kinds(|c| radius_of(c).is_some()) && kinds(|c| radius_of(c).is_none());
+        Self { sizes, cut: mixed || size.candidates.len() >= MAX_ROW_CANDIDATES }
+    }
+
     /// These, a list a size, the one the row is matched to first.
     fn by_size(&self, size: &PrintSize) -> Vec<Self> {
         let mut lists: Vec<(f64, Self)> = Vec::new();
@@ -402,7 +413,7 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
     if !round && !is_linear(&cand.what) {
         return None;
     }
-    let mut alike = Alike::as_printed(row, None);
+    let mut alike = Alike::fitting(row);
     // "2X" says which of the sizes is meant, when the part has only that one twice.
     let said = usize::try_from(size.count).unwrap_or(0);
     if said > 1

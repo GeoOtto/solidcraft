@@ -846,6 +846,9 @@ pub struct PrintSettledRow {
     pub together: Vec<u32>,
     /// Why it is there, or why it waits.
     pub why: String,
+    /// What a person checks on it whatever its place is, so Accept all leaves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
     /// Where it waits: the places it could be for, a likely one first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<u32>,

@@ -3214,22 +3214,26 @@ fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() 
 fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
     const IN: f64 = 25.4;
     let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
-    for (line, step, wants) in [(true, 0.0, true), (false, 0.0, false), (true, 0.0004, false)] {
+    // The last has two sizes as near to 1.00, .995 and 1.005, one from each edge: a person picks today.
+    let cases = [(true, 18, 0.0, 2.0, true), (false, 18, 0.0, 2.0, false), (true, 18, 0.0004, 2.0, false), (true, 1, 0.0, 1.995, true)];
+    for (line, many, step, far, wants) in cases {
+        let low = if many > 1 { 1.0 } else { 0.995 };
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 3.0 * IN, "height": 0.5 * IN}));
         let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 3.0 * 72.0);
-        let row = (1..=18).map(|k| (0.42 * f64::from(k), 1.0 + step * f64::from(k - 1)));
-        // The hole at 2.000 is 1.000 from the far edge as well.
-        for (at, up) in row.chain([(0.7, 0.6), (0.7, 1.7), (0.7, 2.0)]) {
+        let row = (1..=many).map(|k| (0.42 * f64::from(k), low + step * f64::from(k - 1)));
+        // The highest hole is as far from the other edge as well.
+        for (at, up) in row.chain([(0.7, 0.6), (0.7, 1.7), (0.7, far)]) {
             let hole = json!({"radius": 0.1 * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"});
             run(&mut s, "solid.cylinder", hole);
             drawn += &circle([x(at), y(up)], 7.2);
         }
-        let text = if step > 0.0 { "1.00" } else { "1.000" };
+        let text = if step > 0.0 || far < 2.0 { "1.00" } else { "1.000" };
+        let high = format!("{far:.3}");
         let mut words = Vec::new();
-        for (up, text, to) in [(0.0, ".000", 0.0), (0.6, ".600", 0.7), (1.0, text, 0.42), (1.7, "1.700", 0.7), (2.0, "2.000", 0.7)] {
+        for (up, text, to) in [(0.0, ".000", 0.0), (0.6, ".600", 0.7), (low, text, 0.42), (1.7, "1.700", 0.7), (far, high.as_str(), 0.7)] {
             words.push(((x(0.0) - 60.0) as f32, (y(up) - 3.5) as f32, text));
-            if line || up != 1.0 {
+            if line || up != low {
                 drawn += &format!("0.5 w {} {2} m {} {2} l S ", x(0.0) - 34.0, x(to), y(up));
             }
         }
@@ -3244,12 +3248,12 @@ fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
             |text: &str| settled["rows"].as_array().unwrap().iter().find(|r| r["text"] == text).unwrap_or_else(|| panic!("no {text}: {settled}"));
         assert!(of("1.700")["together"].is_array(), "{settled}");
         let ours = of(text);
-        assert!(ours["today"].is_null(), "line {line}, step {step}: {ours}");
-        assert_eq!(ours["together"].is_array(), wants, "line {line}, step {step}: {ours}");
+        assert!(ours["today"].is_null(), "line {line}, {many} holes, step {step}: {ours}");
+        assert_eq!(ours["together"].is_array(), wants, "line {line}, {many} holes, step {step}: {ours}");
         if let Some(id) = ours["together"][0].as_u64() {
             let place = settled["places"].as_array().unwrap().iter().find(|p| p["number"] == id).unwrap();
             let at = ["from", "to"].map(|end| place[end].as_f64().unwrap());
-            assert!(at[0].abs() < 1e-6 && (at[1] - IN).abs() < 1e-6 && place["along"][1].as_f64().unwrap().abs() > 0.99, "{place}");
+            assert!(at[0].abs() < 1e-6 && (at[1] - low * IN).abs() < 1e-6 && place["along"][1].as_f64().unwrap().abs() > 0.99, "{place}");
         }
     }
 }
