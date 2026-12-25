@@ -4939,8 +4939,11 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
             Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } => true,
             // Rest roughing first in a setup that starts from its own stock clears that stock
             // as ordinary roughing: the raw stock read as a rest area only adds little circles
-            // round its edge skin.
-            Strategy::Adaptive3d { rest, .. } => *rest && (oi > 0 || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. }))),
+            // round its edge skin. One whose stock is a body reads it: a predrilled block or a cored
+            // casting has holes in it already (a plain box is roughed as a box, see [`box_body`]).
+            Strategy::Adaptive3d { rest, .. } => {
+                *rest && (oi > 0 || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })))
+            }
             _ => starts_over_stock(st),
         },
         OperationKind::MultiAxis(_) => false,
@@ -4949,6 +4952,28 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         return None;
     }
     Some(stock_chain(mfg, si))
+}
+
+/// Whether the setup's stock is one body that is a plain box square to the setup's axes: every
+/// face of it is flat and lies on a side of the box around it. Judged on the exact faces; a mesh,
+/// or a body that can't be measured, is not one.
+fn box_body(st: &ModelState, setup: &Setup) -> bool {
+    if !matches!(setup.stock, Stock::Body { .. }) {
+        return false;
+    }
+    let bodies = setup.stock.bodies();
+    let [name] = bodies.as_slice() else { return false };
+    let (Some(b), Ok(frame)) = (st.body(name), Frame::of_wcs(&setup.wcs)) else { return false };
+    let Ok((lo, hi)) = super::manufacture::body_box_in_wcs(&b.body, &setup.wcs) else { return false };
+    let axes = [frame.x, frame.y, frame.z];
+    let near = b.body.tolerance().max(1e-6);
+    let on_a_side = |face: usize| {
+        let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, face) else { return false };
+        let (n, p) = (arr(normal.vec()), frame.point_in(arr(point)));
+        (0..3).any(|k| dot(n, axes[k]).abs() > 1.0 - 1e-9 && ((p[k] - lo[k]).abs() <= near || (p[k] - hi[k]).abs() <= near))
+    };
+    let faces = b.body.face_count();
+    !b.body.is_mesh() && faces > 0 && (0..faces).all(on_a_side)
 }
 
 /// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
@@ -6064,6 +6089,10 @@ fn surface_toolpath(
     // Hole work reads it for itself ([`holes_over_stock`]).
     let chain =
         mfg.find_operation(&op.id).filter(|_| !strategy.is_some_and(starts_over_stock)).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
+    // The first roughing in a setup whose stock is a body reads that body's own shape; a body that is
+    // a plain box is roughed as any box stock is.
+    let first_from_body = |oi: usize| oi == 0 && matches!(strategy, Some(Strategy::Adaptive3d { .. })) && matches!(setup.stock, Stock::Body { .. });
+    let chain = chain.filter(|(_, oi, _)| !(first_from_body(*oi) && box_body(st, setup)));
     let before = match &chain {
         Some((si, oi, chain)) => match stock_before(s, st, chain, *si, *oi, stop) {
             Ok(made) => Ok(made),
@@ -6119,7 +6148,12 @@ fn surface_toolpath(
             toolpath.findings.push(Finding {
                 at,
                 kind: FindingKind::note(
-                    format!("Rest roughing could not read the stock left before it, so it clears everything inside the boundary ({why})"),
+                    match &chain {
+                        Some((_, oi, _)) if first_from_body(*oi) => {
+                            format!("The box around the stock body was roughed: its own shape could not be read ({why})")
+                        }
+                        _ => format!("Rest roughing could not read the stock left before it, so it clears everything inside the boundary ({why})"),
+                    },
                     &[],
                 ),
             });
