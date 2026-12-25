@@ -1997,7 +1997,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     assert_eq!(one.also_at.last(), Some(&1209));
     // In stock no cut has reached: never called the check's own material, and the length is
     // said as how far along the move, not how deep (Iggy, 2026-12-20).
-    assert!(one.message.contains("may touch stock no cut has reached on 1200 moves, from move 11"), "{}", one.message);
+    assert!(one.message.contains("may touch stock the check can't tell from uncut on 1200 moves, from move 11"), "{}", one.message);
     assert!(one.message.contains("along up to") && !one.message.contains("own extra material"), "{}", one.message);
     // Its figure is a length along the move, in the words: no depth for a panel to call deep.
     assert_eq!(one.depth, None);
@@ -2039,6 +2039,48 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
         m.message
     );
     assert_eq!(m.depth, Some(0.1));
+}
+
+#[test]
+fn a_shank_beside_the_wall_a_level_above_cut_is_a_note_after_generate() {
+    // Verify Vera (2026-12-24, Bill's plate): two levels along a plate's side in a stock body, the
+    // shank beside the top of the wall on the second. Generate keeps the stock, and the
+    // check that went on from it called the toolpath's own wall stock no cut had reached.
+    let i = 25.4;
+    let mut s = Session::default();
+    let mut block = |name: &str, size: [f64; 3], corner: [f64; 3]| {
+        let of = |k: usize| size[k] * i;
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": of(0), "width": of(1), "height": of(2), "corner": corner.map(|c| c * i), "operation": "new", "body_name": name}),
+        );
+    };
+    block("Part", [3.0, 2.0, 1.0], [0.0, 0.0, -1.0]);
+    block("Blank", [3.25, 2.25, 1.125], [-0.125, -0.125, -1.0]);
+    let tool = json!({"id": "T1", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "", "vendor": null,
+        "product_id": null, "diameter": 0.375 * i, "corner_radius": 0.0, "tip_angle": null, "flute_length": i, "shoulder_length": i,
+        "body_length": 1.5 * i, "overall_length": 3.0 * i, "shaft_diameter": 0.375 * i, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []});
+    run(&mut s, "cam.tools.add", json!({"tools": [tool]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}))["setup"]
+            .clone();
+    let edge = crate::cmd::manufacture_toolpath::tests::part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z + i).abs() < 1e-9);
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "side": "outside",
+        "passes": {"top": 0.125 * i, "bottom": -0.98125 * i, "stepdown": 0.6 * i, "stepover": 0.09 * i, "radial_stock_to_leave": 0.01 * i,
+            "axial_stock_to_leave": 0.0, "clearance_height": i, "retract_height": 0.5 * i, "ramp_angle": null, "lead_radius": 0.0}});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .clone();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert_eq!(sim["issues"], json!([]), "{sim:#}");
+    let notes = sim["warnings"].to_string();
+    assert!(notes.contains("the tool runs along a wall or floor already cut"), "{notes}");
 }
 
 #[test]

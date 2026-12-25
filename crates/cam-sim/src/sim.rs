@@ -12,7 +12,7 @@ use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
-use crate::stock::DexelStock;
+use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,7 +281,7 @@ pub(crate) fn simulate_eroded_from(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
 ) -> Result<SimReport, SimError> {
     simulate_asked(toolpath, tool, stock, options, erode, origin, None)
 }
@@ -303,7 +303,7 @@ pub(crate) fn simulate_asked(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
     asked: Option<Asked<'_>>,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
@@ -367,15 +367,15 @@ pub(crate) fn simulate_asked(
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
     // Where a cut has been, against the setup's first stock: this run's columns as they are at
-    // each pose within a strip, and as they stood when the run began beyond it (another strip's
-    // columns change at once, so this run's own cuts there are not counted: the safe side).
+    // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
     // The skin a cut leaves is the erosion thick; a column within it and a cell of a lowered one
     // stands in that skin.
     let at_start = match (&check, origin) {
-        (Some(_), Some(o)) if o.same_grid(stock) => Some(stock.clone()),
+        (Some(_), Some(o)) if o.stock.same_grid(stock) => Some(stock.clone()),
         _ => None,
     };
     let cut_from = origin.zip(at_start.as_ref());
+    let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
@@ -384,6 +384,8 @@ pub(crate) fn simulate_asked(
         let began = check.as_ref().map(|_| strip.copy());
         let mut removed = 0.0;
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        let mut own_cuts =
+            cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             if hi < y0 || lo > y1 {
@@ -401,11 +403,9 @@ pub(crate) fn simulate_asked(
                 let top = span.from + span.axis_from * cutter.length();
                 let part = column.top_part();
                 let inner = thin_columns.get(k).and_then(Option::as_ref);
-                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner) {
+                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
                     let within = inner.is_some() && inner_clear;
-                    let skin = within
-                        && cut_from
-                            .is_some_and(|(origin, at_start)| strip.in_cut_skin(column, top, span.axis_from, |_| true, band, origin, at_start));
+                    let skin = within && own_cuts.as_mut().is_some_and(|o| o.in_skin(strip, k, column, top, span.axis_from, |_| true));
                     let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
                     found
                         .entry((span.move_index, true, p))
@@ -428,7 +428,7 @@ pub(crate) fn simulate_asked(
                         continue;
                     }
                     let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner) {
+                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
                         let within = inner.is_some() && inner_clear;
                         // Asked only where it can count: a narrow part on a feed move, within.
                         let own = within
@@ -439,13 +439,7 @@ pub(crate) fn simulate_asked(
                                 _ => false,
                             };
                         // Asked only where it can count: within, with the setup's first stock known.
-                        let skin = within
-                            && match (inner, cut_from) {
-                                (Some(_), Some((origin, at_start))) => {
-                                    strip.in_cut_skin(&cutter, pose.tip, pose.axis, |q| q == part, band, origin, at_start)
-                                }
-                                _ => false,
-                            };
+                        let skin = within && own_cuts.as_mut().is_some_and(|o| o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part));
                         found
                             .entry((span.move_index, span.rapid, p))
                             .and_modify(|h| {
@@ -498,6 +492,51 @@ pub(crate) fn simulate_asked(
     let (events, left_off) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     let (truncated, hits_left_off) = (left_off != LeftOff::Nothing, left_off == LeftOff::Hits);
     Ok(SimReport { removed_volume: removed, events, truncated, hits_left_off, left_out, skin_brushes })
+}
+
+/// Whether what a tool met in a strip is the skin of a cut ([`Strip::in_cut_skin`]), the cuts just
+/// past the strip's edges seen too: a wall there belongs to this strip and the cut beside it to
+/// the next, and the wall read as stock no cut has reached (Verify Vera, 2026-12-24).
+struct OwnCuts<'a> {
+    spans: &'a [Span],
+    reach_y: &'a [(f64, f64)],
+    /// The flutes the run cuts with.
+    shrunk: Option<&'a Cutter>,
+    band: f64,
+    origin: First<'a>,
+    at_start: &'a DexelStock,
+    /// The rows past the edges, and how many spans have cut them: another strip's own columns
+    /// change at once with this one's, so these are this strip's. Made only once a hit asks.
+    beside: Option<(Vec<Beside>, usize)>,
+}
+
+impl OwnCuts<'_> {
+    /// Asked of the pieces `part` accepts at a pose of span `k`, which has been cut.
+    fn in_skin(&mut self, strip: &Strip<'_>, k: usize, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
+        // Rows cut less than they are only ever say no.
+        let known = self.beside.as_ref().map_or(&[][..], |(rows, _)| rows);
+        if strip.in_cut_skin(cutter, tip, axis, part, self.band, self.origin, self.at_start, known) {
+            return true;
+        }
+        let (rows, done) = self.beside.get_or_insert_with(|| (strip.beside(self.at_start, self.band), 0));
+        if rows.is_empty() || *done > k {
+            return false;
+        }
+        if let Some(c) = self.shrunk {
+            for b in rows.iter_mut() {
+                b.follow(|strip| {
+                    let (y0, y1) = strip.y_extent();
+                    for (span, &(lo, hi)) in self.spans.iter().zip(self.reach_y).take(k + 1).skip(*done) {
+                        if !span.rapid && hi >= y0 && lo <= y1 {
+                            strip.cut_span(c, span);
+                        }
+                    }
+                });
+            }
+        }
+        *done = k + 1;
+        strip.in_cut_skin(cutter, tip, axis, part, self.band, self.origin, self.at_start, rows)
+    }
 }
 
 /// How far a retract may move across, mm, and still be straight up.

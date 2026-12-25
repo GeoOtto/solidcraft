@@ -360,7 +360,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 let deep = format!(", {} deep", length_words(e.depth, units));
                 let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
                 issue.message = format!(
-                    "{head} (may touch: it is in stock no cut has reached, no further in than the stock check can measure (about {}))",
+                    "{head} (may touch: it is beside stock the check can't tell from uncut, no further in than the stock check can measure (about {}))",
                     length_words(edge, units)
                 );
                 issue.may_touch = true;
@@ -468,7 +468,7 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
     let (head, moves) = if first.rapid { (super::manufacture_output::RAPID, "rapid moves") } else { ("", "moves") };
     first.message = if uncut {
         format!(
-            "{head}{name}: the tool may touch stock no cut has reached on {n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
+            "{head}{name}: the tool may touch stock the check can't tell from uncut on {n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
             length_words(edge, units),
             length_words(deepest, units)
         )
