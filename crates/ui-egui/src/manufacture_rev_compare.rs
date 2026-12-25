@@ -121,6 +121,8 @@ enum Lit {
 /// The open card.
 struct Card {
     document: String,
+    /// Its place among the open designs, and how many there were.
+    tab: (usize, usize),
     /// The old and the new body picked, by name.
     picks: [Option<String>; 2],
     read: Option<Read>,
@@ -204,6 +206,7 @@ pub fn start(app: &mut SolveApp) {
     picks.iter_mut().for_each(|p| *p = p.take().filter(|p| names.contains(p)));
     let card = Card {
         document: app.session.document_id.clone(),
+        tab: (app.docs.active, app.docs.count()),
         picks,
         read: None,
         job: None,
@@ -569,7 +572,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let Some(mut card) = CARD.take() else { return };
     if card.document != app.session.document_id {
-        CARD.set(Some(card));
+        if app.docs.slots.iter().flatten().any(|s| s.session.document_id == card.document) {
+            CARD.set(Some(card));
+        } else if card.tab == (app.docs.active, app.docs.count()) {
+            // Another design was opened in its place: that one gets its single view back.
+            close(app, card);
+        } else {
+            SHOWN.set(None);
+        }
         return;
     }
     poll(app, &mut card, false);

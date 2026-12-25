@@ -133,6 +133,22 @@ fn both_parts_stand_in_the_room_above_the_card_and_move_together() {
 }
 
 #[test]
+fn a_design_opened_in_its_place_has_one_view() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    settle(&mut h);
+    assert_eq!(crate::documents::visible_view_ids(&h.app).len(), 2);
+    let (before, tab) = (h.app.session.document_id.clone(), (h.app.docs.active, h.app.docs.count()));
+    h.app.run("file.new", json!({"name": "Other"})).unwrap();
+    h.frames(3);
+    assert!(h.app.session.document_id != before && (h.app.docs.active, h.app.docs.count()) == tab, "it took the place");
+    assert_eq!(crate::documents::visible_view_ids(&h.app).len(), 1);
+    assert!(CARD.with_borrow(Option::is_none) && side(&h.app).is_none());
+}
+
+#[test]
 fn a_row_lights_its_faces_on_both() {
     let mut h = harness();
     plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
