@@ -853,6 +853,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     let why = match why {
                         model::ProbeLeftOut::NoClearApproach => "no clear way to it",
                         model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                         model::ProbeLeftOut::Collision => "the probe would hit something on the way",
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
