@@ -588,7 +588,8 @@ fn make_3d(
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
-                body_over: rough3d::body_over_foot(tool),
+                body_over: tool.stepdown_over_foot(),
+                foot_cut: tool.stepdown_cutting_foot(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -639,7 +640,7 @@ fn make_3d(
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
-            let corner = if tool.kind == ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            let corner = tool.round_end();
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
             (got.moves, found)
         }
@@ -1002,6 +1003,16 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
         }
     }
     Ok(out)
+}
+
+/// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of the
+/// face `reference`, in `frame`; `None` for an edge, or a face that can't be read or reached.
+pub(super) fn tip_low(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str, radius: f64) -> Option<f64> {
+    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+    let record = b.body.record();
+    let outward = flow::outward_faces(&[record]).get(face).copied().unwrap_or(true);
+    let alone = Part3d::read_face(record.faces.get(face)?, &SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?)?;
+    flow::lowest_tip(&alone, FlowFace { face: 0, outward }, radius)
 }
 
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own

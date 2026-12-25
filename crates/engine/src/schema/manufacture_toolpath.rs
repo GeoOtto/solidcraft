@@ -62,6 +62,9 @@ pub struct MeasureParams {
     /// count for the clearance only.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// A cutter's ball or corner radius (mm; 0 for a flat one): also answer each face's `tip_low`.
+    #[serde(default)]
+    pub tip_radius: Option<f64>,
 }
 
 /// A tilted work plane in a setup's WCS.
@@ -161,6 +164,11 @@ pub struct MeasuredItem {
     /// A cylinder's diameter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diameter: Option<f64>,
+    /// Asked with `tip_radius`: how low that tool's tip goes to touch the whole face from above. A
+    /// round end touches a slope above its tip, so this is under a sloped face's `z_min`. Left out
+    /// for an edge, and for a face that can't be read or reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_low: Option<f64>,
 }
 
 /// The result of `cam.geometry.measure`.

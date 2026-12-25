@@ -478,6 +478,9 @@ pub enum ProbeLeftOut {
     NoClearApproach,
     /// The wall does not reach 1 mm below the stylus's contact height.
     WallTooShort,
+    /// A fixture stands too close under the bore's ball; a [`crate::FindingKind::Note`] beside it
+    /// names the fixture.
+    FixtureUnder,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
     /// The feature is too narrow for the stylus.

@@ -35,6 +35,10 @@ impl Refinement {
     }
 }
 
+/// The share of its three sides' sags together that a triangle's middle sags by, where the surface's
+/// departure from it is quadratic.
+const SIDES_SHARE: f64 = 4.0 / 9.0;
+
 /// Limits for the final refinement pass.
 pub(crate) struct RefineLimits {
     pub(crate) points: usize,
@@ -109,13 +113,17 @@ pub(crate) fn refine(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[V
             continue;
         };
         // Sides inside the face (two triangles on them), long enough to split, with their sag.
+        // A boundary side off the surface by more than the tolerance (its curve passes close by a
+        // pole) keeps its triangles off whatever is split.
         let mut inner: Vec<(f64, f64, (u32, u32))> = Vec::with_capacity(3);
+        let mut held = false;
         for [a, b, _] in (0..3).map(|k| rot3(t, k)) {
             let e = key(a, b);
+            let (Some(xa), Some(xb), Some(ua), Some(ub)) = (p(a), p(b), q(a), q(b)) else { continue };
             if sides.get(&e).is_none_or(|ts| ts.len() != 2) {
+                held |= *sag_of.entry(e).or_insert_with(|| off(mean(&[ua, ub]), (surface_corner(a, xa) + surface_corner(b, xb)) * 0.5)) > tol;
                 continue;
             }
-            let (Some(xa), Some(xb), Some(ua), Some(ub)) = (p(a), p(b), q(a), q(b)) else { continue };
             let len = xa.dist(xb);
             if len <= shortest {
                 continue;
@@ -137,7 +145,9 @@ pub(crate) fn refine(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[V
                 let centroid = mean(&[qa, qb, qc]);
                 let [a, b, c] = t;
                 let center = (surface_corner(a, pa) + surface_corner(b, pb) + surface_corner(c, pc)) * (1.0 / 3.0);
-                if off(centroid, center) > tol {
+                // Beside a held side, only what splitting the inner ones can take away counts.
+                let share = if held { SIDES_SHARE * inner.iter().map(|i| i.0).sum::<f64>() } else { f64::INFINITY };
+                if off(centroid, center).min(share) > tol {
                     e
                 } else {
                     continue;
@@ -158,6 +168,25 @@ pub(crate) fn refine(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[V
             match tris.get(across as usize).and_then(|o| flat_long_side(o, &pos, &sides, shortest, 90.0)) {
                 Some(long) if long != split => (split, from) = (long, across),
                 _ => break,
+            }
+        }
+        // Beside a held side the triangles stand up from the surface to its chord. A split there that
+        // leaves a side further off than the one it splits brings nothing nearer, and the next
+        // would undo it, on and on.
+        if let (Some(ua), Some(ub), Some(&sag)) = (q(split.0), q(split.1), sag_of.get(&split)) {
+            let middle = mean(&[ua, ub]);
+            let worse = |ti: &u32| {
+                let Some(&t) = tris.get(*ti as usize) else { return false };
+                let sides_of = (0..3).map(|k| rot3(t, k));
+                let held = sides_of.clone().any(|[a, b, _]| {
+                    sides.get(&key(a, b)).is_none_or(|ts| ts.len() != 2) && sag_of.get(&key(a, b)).is_some_and(|s| *s > tol)
+                });
+                held && sides_of.clone().filter(|[a, b, _]| key(*a, *b) == split).any(|[_, _, c]| {
+                    p(c).zip(q(c)).is_some_and(|(xc, uc)| off(mean(&[uc, middle]), (surface_corner(c, xc) + at(middle)) * 0.5) > sag)
+                })
+            };
+            if sides.get(&split).is_some_and(|ts| ts.iter().any(worse)) {
+                continue;
             }
         }
         // The triangle is looked at again when the split was another's, on its way.
@@ -275,6 +304,20 @@ pub(crate) fn worst(s: &super::poles::Face, poles: &Poles, fixed: &[Vec3], uv: &
         }
     }
     (worst, unmeasured)
+}
+
+/// The triangles [`worst`] finds farther off the surface than `tol`: each one's place in `tris`
+/// and how far off it lies, `None` where one of its middles could not be measured.
+pub(crate) fn off(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[Vec3], uv: &[[f64; 2]], tris: &[[u32; 3]]) -> Vec<(u32, Option<f64>)> {
+    let pos: Vec<Option<Vec3>> = uv.iter().enumerate().map(|(i, q)| fixed.get(i).copied().or_else(|| point_at(s, *q))).collect();
+    let at = |i: u32| pos.get(i as usize).copied().flatten();
+    (0u32..)
+        .zip(tris)
+        .filter_map(|(i, t)| {
+            let far = triangle_sag(s, poles, uv, t, &at).into_iter().try_fold(0.0f64, |most, d| Some(most.max(d?)));
+            far.is_none_or(|d| d > tol).then_some((i, far))
+        })
+        .collect()
 }
 
 fn triangle_sag(s: &super::poles::Face, poles: &Poles, uv: &[[f64; 2]], t: &[u32; 3], at: &impl Fn(u32) -> Option<Vec3>) -> [Option<f64>; 4] {
