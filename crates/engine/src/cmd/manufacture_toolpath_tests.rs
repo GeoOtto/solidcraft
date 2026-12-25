@@ -4183,7 +4183,7 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
             true => Err("refused".to_string()),
             false => section_clear(&frame, &part, heights),
         };
-        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, section).unwrap();
+        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, None, section).unwrap();
         let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
         assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
         let step = &p[1];
@@ -4192,6 +4192,146 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
         // All of the step, under the boss and beside it, and none of the block's lower top.
         assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
         assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
+}
+
+/// A 200 x 100 x 60 block with blind pockets 6 x 6 sunk from its top on a 10 grid, each to its own
+/// depth, as a vise with its many screws and steps has a face at hundreds of heights: `of` counts
+/// the pockets, the first of them at X 5, Y 5.
+fn block_of_many_depths(of: usize) -> ModelBody {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut body = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(200.0, 100.0, 60.0)).unwrap();
+    for i in 0..of {
+        let (x, y) = (2.0 + 10.0 * (i / 10) as f64, 2.0 + 10.0 * (i % 10) as f64);
+        let floor = 55.0 - 0.37 * i as f64 % 50.0;
+        let hole = solidcraft_kernel::box_solid(Vec3::new(x, y, floor), Vec3::new(x + 6.0, y + 6.0, 70.0)).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, BoolOp::Subtract).unwrap().unwrap();
+    }
+    through_step(&body, 1e-6)
+}
+
+#[test]
+fn a_body_seen_through_a_window_costs_few_sections_and_is_the_same_in_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The first bore probe on a part in a vise stood at 0% for 127.6 s (2026-12-24). A probe comes
+    // near a few of a vise's faces and was made to wait for sections at the heights of all of them.
+    let part = block_of_many_depths(30);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let read = |floor, seen| {
+        let cuts = AtomicUsize::new(0);
+        let p = prisms_read(&frame, &part, ObstacleKind::Fixture, floor, seen, |heights| {
+            cuts.fetch_add(1, Ordering::Relaxed);
+            section_clear(&frame, &part, heights)
+        });
+        (p.unwrap(), cuts.into_inner())
+    };
+    // Over the pockets at X 5, Y 5 and Y 15 alone: their two floors, the bottom and the top.
+    let window = ([1.0, 1.0], [9.0, 19.0]);
+    let (whole, slow) = read(f64::NEG_INFINITY, None);
+    let (seen, quick) = read(f64::NEG_INFINITY, Some(window));
+    assert!(slow >= 60, "{slow}");
+    assert_eq!(quick, 6);
+    assert_eq!(seen.len(), 3);
+    assert!((seen[0].bottom - whole[0].bottom).abs() < 1e-9);
+    assert!((seen[2].top - whole.last().unwrap().top).abs() < 1e-9);
+    // Every place in the window is metal at just the same heights either way.
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.1, y), Vec2::new(x + 0.1, y + 0.1), Vec2::new(x, y + 0.1)]),
+        holes: vec![],
+    };
+    let holds = |p: &[solidcraft_cam_toolpath::probe::Obstacle], x: f64, y: f64, z: f64| {
+        p.iter()
+            .filter(|o| o.bottom < z && z < o.top)
+            .any(|o| o.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false)))
+    };
+    let mut air = 0;
+    for (x, y) in [(1.2, 1.2), (5.0, 5.0), (5.0, 10.0), (5.0, 15.0), (8.6, 18.6)] {
+        for z in (1..60).map(|z| f64::from(z) + 0.013) {
+            let metal = holds(&seen, x, y, z);
+            assert_eq!(metal, holds(&whole, x, y, z), "at {x} {y} {z}");
+            air += usize::from(!metal);
+        }
+    }
+    assert!(air > 5, "{air}");
+    // A floor still leaves out what is all below it.
+    let (above, fewer) = read(54.8, Some(window));
+    assert_eq!((above.len(), fewer), (1, 2));
+    // Told to stop, it reads no slab more and says so, never a body half read.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, None, Some(&stop)).unwrap_err(), STOPPED);
+}
+
+#[test]
+fn a_window_holds_all_of_a_body_whose_outline_changes_with_height() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // Between two flat faces a drafted wall, a fillet and a face running through the whole window
+    // move with height, so one height doesn't tell what stands there: their boxes do. Each on a
+    // block with steps outside the window, whose heights end no slab.
+    let block = |a: [f64; 3], b: [f64; 3]| solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])).unwrap();
+    let with = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body, how| solidcraft_kernel::boolean(a, b, how).unwrap().unwrap();
+    let mut base = block([0.0, 0.0, 0.0], [100.0, 60.0, 20.0]);
+    for i in 0..6 {
+        let at = 3.0 + 9.0 * f64::from(i);
+        base = with(&base, &block([85.0, at, 7.3 + 1.9 * f64::from(i)], [95.0, at + 5.0, 60.0]), BoolOp::Subtract);
+    }
+    let turned = |b: &solidcraft_kernel::Body, about: [f64; 3], degrees: f64| {
+        let at = Vec3::new(about[0], about[1], about[2]);
+        solidcraft_kernel::transform(b, Vec3::new(0.0, 0.0, 0.0), at, Vec3::new(0.0, 1.0, 0.0), f64::to_radians(degrees)).unwrap()
+    };
+    let drafted = with(&base, &turned(&block([20.0, 15.0, 10.0], [40.0, 45.0, 40.0]), [30.0, 30.0, 20.0], 8.0), BoolOp::Union);
+    let pad = with(&base, &block([20.0, 15.0, 10.0], [40.0, 45.0, 40.0]), BoolOp::Union);
+    let filleted = solidcraft_kernel::fillet(&pad, &[Vec3::new(40.0, 30.0, 40.0)], 6.0).unwrap();
+    // A slope from end to end: its face's box is far bigger than the window on every side.
+    let sloped = with(&base, &turned(&block([-50.0, -50.0, 14.0], [150.0, 150.0, 80.0]), [50.0, 30.0, 14.0], 4.0), BoolOp::Subtract);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.02, y), Vec2::new(x + 0.02, y + 0.02), Vec2::new(x, y + 0.02)]),
+        holes: vec![],
+    };
+    let meets = |r: &[Region2], x: f64, y: f64| r.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false));
+    let holds = |p: &[Obstacle], x: f64, y: f64, z: f64| p.iter().any(|o| o.bottom < z && z < o.top && meets(&o.regions, x, y));
+    // The last is a vise's jaw step: its edge at X 40 is only just inside the window.
+    for (what, body, window) in [
+        ("a drafted wall", drafted, ([36.0, 25.0], [46.0, 35.0])),
+        ("a fillet", filleted, ([32.0, 25.0], [42.0, 35.0])),
+        ("a slope through the window", sloped, ([45.0, 25.0], [55.0, 35.0])),
+        ("a step just inside", pad, ([39.95, 25.0], [50.0, 35.0])),
+    ] {
+        let part = through_step(&body, 1e-6);
+        let whole = prisms(&frame, &part, ObstacleKind::Fixture).unwrap();
+        let seen = prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, Some(window), None).unwrap();
+        assert!(seen.len() < whole.len(), "{what}: {} of {}", seen.len(), whole.len());
+        let (low, high) = window;
+        let (mut metal, mut air) = (0, 0);
+        for z in (0..40).map(|z| f64::from(z) + 0.413) {
+            let real = section_clear(&frame, &part, &[z]).unwrap_or_default();
+            for i in 0..=10 {
+                let x = low[0] + 0.001 + (high[0] - low[0] - 0.03) * f64::from(i) / 10.0;
+                let held = holds(&seen, x, 30.0, z);
+                assert!(held || !meets(&real, x, 30.0), "{what}: metal left out at {x} {z}");
+                assert_eq!(held, holds(&whole, x, 30.0, z), "{what}: at {x} {z}");
+                metal += usize::from(held);
+                air += usize::from(!held);
+            }
+        }
+        assert!(metal > 20 && air > 20, "{what}: {metal} {air}");
+    }
+}
+
+#[test]
+#[ignore = "timing"]
+fn timing_of_a_body_seen_through_a_window() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    for of in [50, 200] {
+        let part = block_of_many_depths(of);
+        for seen in [None, Some(([1.0, 1.0], [9.0, 19.0]))] {
+            let t = std::time::Instant::now();
+            let p = prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, seen, None).unwrap();
+            println!("{of} pockets, {} faces, window {}: {:.2} s, {} slabs", part.body.face_count(), seen.is_some(), t.elapsed().as_secs_f64(), p.len());
+        }
     }
 }
 

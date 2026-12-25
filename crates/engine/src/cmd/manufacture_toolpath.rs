@@ -2315,13 +2315,41 @@ const THIN_SLAB: f64 = 1e-4;
 /// pass what stands over it anyway; one going in sideways under an overhang is kept out of more
 /// than the body there, which is the safe side.
 fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
-    prisms_above(frame, b, kind, f64::NEG_INFINITY)
+    prisms_above(frame, b, kind, f64::NEG_INFINITY, None, None)
+}
+
+/// A rectangle in a frame's X and Y: its low and its high corner.
+pub(super) type Window = ([f64; 2], [f64; 2]);
+
+/// Where a probe whose tip stays in the box from `low` to `high` can be, seen from above: that box
+/// and the probe's widest part round it.
+pub(super) fn probe_window(low: cad_geom::Vec3, high: cad_geom::Vec3, bands: &[solidcraft_cam_toolpath::probe::ToolBand]) -> Window {
+    let wide = bands.iter().map(|b| b.radius).fold(0.0, f64::max);
+    ([low[0] - wide, low[1] - wide], [high[0] + wide, high[1] + wide])
 }
 
 /// [`prisms`], without the slabs that end at `floor` or below it (a height in `frame`): each slab
 /// costs two sections of the body, and a tool that stays above `floor` never meets those.
-pub(super) fn prisms_above(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
-    prisms_read(frame, b, kind, floor, |heights| section_clear(frame, b, heights))
+///
+/// With `seen`, the prisms hold the body only where they are inside that window, for a tool that
+/// never leaves it: a face whose box is outside starts no slab of its own. Between two heights
+/// with nothing but upright faces in the window, any height tells what stands there, so a vise of
+/// a thousand faces costs a few sections, not two for every height it has a face at.
+///
+/// # Errors
+/// The body can't be read, in words, or `stop` was set ([`STOPPED`]): asked before every slab.
+pub(super) fn prisms_above(
+    frame: &Frame,
+    b: &ModelBody,
+    kind: ObstacleKind,
+    floor: f64,
+    seen: Option<Window>,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Vec<Obstacle>, String> {
+    prisms_read(frame, b, kind, floor, seen, |heights| {
+        if stop.is_some_and(|f| f.load(Ordering::Relaxed)) { Err(STOPPED.into()) } else { section_clear(frame, b, heights) }
+    })
+    .and_then(|read| if stop.is_some_and(|f| f.load(Ordering::Relaxed)) { Err(STOPPED.into()) } else { Ok(read) })
 }
 
 /// [`prisms_above`] with `b`'s section at the first of some heights that can be read as `section`
@@ -2331,6 +2359,7 @@ fn prisms_read(
     b: &ModelBody,
     kind: ObstacleKind,
     floor: f64,
+    seen: Option<Window>,
     section: impl Fn(&[f64]) -> std::result::Result<Vec<Region2>, String> + Sync,
 ) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.edge_points();
@@ -2343,7 +2372,16 @@ fn prisms_read(
     // each one's box in the frame, as a rectangle over its heights.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
     let mut flat: Vec<(f64, usize)> = Vec::new();
+    // The levels of the faces outside `seen`: no slab ends there, but a section keeps off them.
+    let mut outside: Vec<f64> = Vec::new();
     for face in 0..b.body.face_count() {
+        if let (Some((low, high)), Some(bx)) = (seen, boxes.get(face)) {
+            let (min, max) = box_in(frame, bx);
+            if (0..2).any(|k| max[k] < low[k] || min[k] > high[k]) {
+                outside.extend([min[2].max(lo), max[2].min(hi)]);
+                continue;
+            }
+        }
         match true_shape::face_surface(&b.body, face) {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
@@ -2362,6 +2400,8 @@ fn prisms_read(
         levels.extend([z0, z1]);
         sloped.push((z0, z1, rectangle(min, max)));
     }
+    let ends = levels.clone();
+    levels.append(&mut outside);
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
     // Levels closer than THIN_SLAB are one level (a face box read a hair loose, a STEP's noise):
@@ -2382,15 +2422,27 @@ fn prisms_read(
     }
     let levels = kept;
     let clear = section_clearance(b);
-    let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
+    // A level merged into one within THIN_SLAB of it still ends a slab there.
+    let ends_slab = |z: f64| seen.is_none() || ends.iter().any(|e| (e - z).abs() < THIN_SLAB);
+    // Each slab with the heights between two levels it is made of: all of them the same inside
+    // `seen`, and just the slab itself without one.
+    let mut slabs: Vec<Vec<[f64; 2]>> = Vec::new();
+    for w in levels.windows(2) {
+        match slabs.last_mut() {
+            Some(slab) if !ends_slab(w[0]) => slab.push([w[0], w[1]]),
+            _ => slabs.push(vec![[w[0], w[1]]]),
+        }
+    }
+    slabs.retain(|slab| slab.last().is_some_and(|[_, top]| *top > floor));
     // Each slab on its own, so they are read on every core.
     let read = solidcraft_cam_par::try_map(slabs.len(), |i| -> std::result::Result<_, String> {
-        let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
+        let Some((first, last)) = slabs.get(i).and_then(|slab| Some((*slab.first()?, *slab.last()?))) else { return Ok(None) };
+        let (bottom, top) = (first[0], last[1]);
         // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
         // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
         // body's section clearance when that is more (a STEP's tolerance, see
         // `section_clearance`).
-        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
+        let inset = |[z0, z1]: [f64; 2]| ((z1 - z0) * 0.25).min(1e-3_f64.max(clear));
         let mut regions = Vec::new();
         // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
         // at the slab's middle instead, else a quarter or three quarters up: any height inside
@@ -2398,15 +2450,18 @@ fn prisms_read(
         // vertical line between two heights inside a slab leaves the body only through a sloped
         // face (no flat face lies inside a slab, and an upright face runs along the line).
         let mut refused = false;
-        for z in [bottom + inset, top - inset] {
+        for z in [bottom + inset(first), top - inset(last)] {
             match section(&[z]) {
                 Ok(r) => regions.extend(r),
                 Err(_) => refused = true,
             }
         }
         if refused {
-            let span = top - bottom;
-            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            // In its thickest part, so none of the three is at a face outside `seen`.
+            let thick = |s: &[f64; 2]| s[1] - s[0];
+            let part = slabs.get(i).and_then(|slab| slab.iter().copied().max_by(|a, b| thick(a).total_cmp(&thick(b)))).unwrap_or(first);
+            let (z0, span) = (part[0], thick(&part));
+            let inside = [z0 + span * 0.5, z0 + span * 0.25, z0 + span * 0.75];
             match section(&inside) {
                 Ok(r) => regions.extend(r),
                 Err(_) => return Ok(Some((bottom, top, None))),
@@ -3299,21 +3354,27 @@ fn geometry(
             // reads the picks on the stock and the fixtures with what stands round those.
             // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
             // the stock is checked against the stock, not the part, and planned later.
-            let floor = if p.from_stock {
+            // The same for what is further to the side than the probe comes.
+            let tip = if p.from_stock {
                 None
             } else {
                 let bands = solidcraft_cam_toolpath::probe::tool_bands(tool).ok();
-                bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
+                bands.and_then(|bands| {
+                    let (low, high) = solidcraft_cam_toolpath::probe::tip_box(&Solidcore, p, &g.probe_targets, &bands)?;
+                    Some((low[2], probe_window(low, high, &bands)))
+                })
             };
-            let floor = floor.unwrap_or(f64::NEG_INFINITY);
+            let floor = tip.map_or(f64::NEG_INFINITY, |(floor, _)| floor);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
                 for name in names.iter().filter(|_| p.picks.is_empty()) {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
-                    if !(p.from_stock && kind == ObstacleKind::Part) {
-                        g.obstacles.extend(prisms_above(frame, b, kind, floor)?);
+                    // With no cycle to make, nothing moves and there is nothing to keep clear of.
+                    let moves = p.from_stock || tip.is_some();
+                    if moves && !(p.from_stock && kind == ObstacleKind::Part) {
+                        g.obstacles.extend(prisms_above(frame, b, kind, floor, tip.map(|(_, seen)| seen), None)?);
                     }
                     used.push(b.name.clone());
                 }
