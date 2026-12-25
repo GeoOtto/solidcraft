@@ -50,6 +50,11 @@ macro_rules! unpaged_preferences {
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
             cam_fixture_library: String = String::new();
+            /// How solid the Manufacture view draws fixtures, percent (10 to 100; 100 solid). Set by
+            /// the view's slider and its Solid / See-through button; kept for the next start.
+            cam_fixture_opacity: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The see-through opacity the Solid button goes back to, percent (below 100).
+            cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
             /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,

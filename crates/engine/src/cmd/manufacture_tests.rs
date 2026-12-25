@@ -137,6 +137,34 @@ fn a_manual_nc_entry_is_edited_without_a_tool() {
     assert_eq!(s.doc.manufacture, before);
 }
 
+/// A facing's own ends keep their shares of the tool, not their lengths, whichever way its tool
+/// changes (Verify Vera): another tool on the operation, or the job's tool edited.
+#[test]
+fn a_facings_own_ends_follow_its_tools_diameter() {
+    let mut s = session_with_part();
+    let mut big = end_mill("em50", 2);
+    (big["diameter"], big["shaft_diameter"]) = (json!(50.0), json!(50.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1), big]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // Its middle 7 mm past the stock with the 10 mm tool, on an arc of a fifth of it.
+    let mut kind = face();
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": kind}))["operation"].as_str().unwrap().to_string();
+    let ends = |s: &mut Session| {
+        let ends = program(s)["setups"][0]["operations"][0]["kind"]["ends"].clone();
+        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    };
+    run(&mut s, "cam.operation.update", json!({"operation": op, "tool": "em50"}));
+    assert_eq!(ends(&mut s), (35.0, 10.0));
+    let mut small = end_mill("em50", 2);
+    (small["diameter"], small["shaft_diameter"]) = (json!(20.0), json!(20.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    assert_eq!(ends(&mut s), (14.0, 4.0));
+    // Typed beside the new tool, they are what was typed.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "tool": "em10", "kind": kind}));
+    assert_eq!(ends(&mut s), (7.0, 2.0));
+}
+
 #[test]
 fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let mut s = session_with_part();
