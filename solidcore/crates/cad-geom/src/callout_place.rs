@@ -356,7 +356,9 @@ impl End {
         let mut seen = from.clone();
         seen.sort_by(|a, b| b.dot(n).total_cmp(&a.dot(n)));
         seen.truncate(MAX_SEEN);
-        seen.iter_mut().for_each(|p| *p += n * OFF_MM);
+        for p in &mut seen {
+            *p += n * OFF_MM;
+        }
         (!from.is_empty()).then_some(Self { from, seen })
     }
 
