@@ -153,6 +153,17 @@ pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     }
 }
 
+/// How far (radians, 0 to half pi) the axis of round face `face` of `body` is from `plane`'s tool
+/// axis, either way along it. `None` when the face is no cylinder. For the same as [`face_tilt`].
+pub fn wall_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    match true_shape::face_surface(&b.body, face)? {
+        FaceSurface::Cylinder { axis, .. } => Some(dot(arr(axis.vec()), f.z).abs().min(1.0).det_acos()),
+        _ => None,
+    }
+}
+
 /// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
 /// the tool faces, floors and tops, lowest first: where a height dragged in the view snaps to.
 /// Read from each face's exact plane.

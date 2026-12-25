@@ -3708,6 +3708,8 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                         out.why = Some(floor_why(at, body, *index));
                     } else if solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index).is_none() {
                         out.why = Some(tr!("ui.cam_op_why_hole_not_round").to_string());
+                    } else {
+                        out.why = wall_why(at, body, *index);
                     }
                 }
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
@@ -3750,13 +3752,21 @@ fn floor_why(at: &Level, body: &str, face: usize) -> String {
     match face_tilt(at.state, at.session, at.setup, at.plane, body, face) {
         None => tr!("ui.cam_op_why_not_flat").to_string(),
         Some(t) if t > std::f64::consts::PI - 1e-6 => tr!("ui.cam_op_why_underneath").to_string(),
-        Some(t) => {
-            let deg = (t.to_degrees() * 100.0).round() / 100.0;
-            // A face a hair off square still says so, rather than "0°".
-            let deg = if deg == 0.0 { "under 0.01".to_string() } else { trim_number(deg) };
-            tr!("ui.cam_op_why_tilted", angle = &deg).to_string()
-        }
+        Some(t) => tr!("ui.cam_op_why_tilted", angle = &tilt_words(t)).to_string(),
     }
+}
+
+/// Why a clicked round wall is no hole for this tool: how many degrees it is turned from the tool
+/// axis. `None` for a face of another kind.
+fn wall_why(at: &Level, body: &str, face: usize) -> Option<String> {
+    let t = solidcraft_engine::cmd::manufacture_plane::wall_tilt(at.state, at.session, at.setup, at.plane, body, face)?;
+    Some(tr!("ui.cam_op_why_wall_tilted", angle = &tilt_words(t)).to_string())
+}
+
+/// An angle from the tool axis in degrees, to read. One a hair off still says so, rather than "0°".
+fn tilt_words(t: f64) -> String {
+    let deg = (t.to_degrees() * 100.0).round() / 100.0;
+    if deg == 0.0 { "under 0.01".to_string() } else { trim_number(deg) }
 }
 
 /// The selected edges that are a hole's rim: level to the tool orientation and along a round
@@ -6988,9 +6998,13 @@ fn orientation_rows(ui: &mut egui::Ui, form: &mut OperationForm) -> Option<Press
     }
     if form.orientation == 1 {
         let face = match (&form.plane_face, &form.work_plane) {
-            (Some(f), _) => parse_geometry_ref(f).1.to_string(),
+            // Which way it looks says more than the face's own name in the design.
+            (Some(_), Some((_, _, z))) => {
+                let deg = (cad_geom::det::DetMath::det_acos(z[2].clamp(-1.0, 1.0)).to_degrees() * 100.0).round() / 100.0;
+                tr!("ui.cam_op_plane_face_at", angle = &trim_number(deg)).to_string()
+            }
             (None, Some(_)) => tr!("ui.cam_op_plane_saved").to_string(),
-            (None, None) => tr!("ui.cam_op_plane_no_face").to_string(),
+            (_, None) => tr!("ui.cam_op_plane_no_face").to_string(),
         };
         tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
         if form.pick_into == PickInto::PlaneFace {
