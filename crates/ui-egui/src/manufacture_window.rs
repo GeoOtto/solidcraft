@@ -1010,7 +1010,15 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     // How far an operation's toolpath has got, why it could not be made, or what to check on it.
     // Between a typed value and its toolpath there is nothing to say, and the line keeps its room:
     // the form's rows moved under the pointer as it came and went (2026-12-23).
-    let checks = matches!(w.form, Some(Form::Operation(_))).then(|| w.live.checks(&app.session.doc).unwrap_or_default());
+    let checks = if let Some(Form::Operation(f)) = &w.form {
+        let saved = f.editing.as_deref().filter(|_| w.live.shown().is_none());
+        let saved = saved
+            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op))
+            .map(|t| t.cut_time);
+        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(&app.session.doc).unwrap_or_default() })
+    } else {
+        None
+    };
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
     let top = std::mem::take(&mut w.opened);
     let stop = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
@@ -1479,6 +1487,37 @@ fn setup_mark(ui: &egui::Ui, row: &egui::Response, lines: &[SetupLine], id: &str
     mark.on_hover_text(lines.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("\n"));
 }
 
+/// Clear on each side of a row's cut time, points.
+const TIME_GAP: f32 = 6.0;
+
+/// A cut time as a row shows it.
+fn cut_time_galley(ui: &egui::Ui, time: &str) -> std::sync::Arc<egui::Galley> {
+    let t = solidcraft_theme::Tokens::get();
+    ui.painter().layout_no_wrap(time.to_string(), egui::FontId::proportional(t.font_label), t.form_ink)
+}
+
+/// The room a row's cut time takes before its marks, points.
+fn cut_time_room(ui: &egui::Ui, time: Option<&crate::manufacture_toolpath_view::CutTimeLine>) -> f32 {
+    time.map_or(0.0, |time| cut_time_galley(ui, &time.short).size().x + 2.0 * TIME_GAP)
+}
+
+/// Draws how long a row's toolpaths cut for, before its marks (`marks` wide), where it reads
+/// without picking the row or hovering it (George, 2026-12-24). What it counts is on hover.
+fn cut_time_mark(
+    ui: &egui::Ui,
+    row: egui::Response,
+    marks: f32,
+    key: &str,
+    time: Option<&crate::manufacture_toolpath_view::CutTimeLine>,
+) -> egui::Response {
+    let Some(time) = time else { return row };
+    let galley = cut_time_galley(ui, &time.short);
+    let at = egui::pos2(row.rect.right() - marks - TIME_GAP - galley.size().x, row.rect.center().y - galley.size().y / 2.0);
+    crate::scenario::publish_target(&format!("cam:cut-time:{key}"), egui::Rect::from_min_size(at, galley.size()));
+    ui.painter().galley(at, galley, solidcraft_theme::Tokens::get().form_ink);
+    row.on_hover_text(&time.words)
+}
+
 fn program_view(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
@@ -1494,6 +1533,7 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let warned = setup_warnings(app, ui.ctx());
+    let cut_times = crate::manufacture_toolpath_view::CutTimes::of(app);
     let mut asked = None;
     // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
     let mut sweep_from = false;
@@ -1512,7 +1552,13 @@ fn program_view(
         let picked = w.pick == Some(Pick::Setup(id.clone()));
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
         let mark = if lines.is_empty() { 0.0 } else { ui_kit::row_height() };
-        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, mark);
+        // A Manual NC entry has no moves to add up.
+        let cuts = |o: &&Value| o["suppressed"] != true && o["kind"]["strategy"] != "manual_nc";
+        let live: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter(cuts).filter_map(|o| o["id"].as_str()).collect();
+        let cut_time = cut_times.cut_time(&live);
+        let room = mark + cut_time_room(ui, cut_time.as_ref());
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, room);
+        let row = cut_time_mark(ui, row, mark, &id, cut_time.as_ref());
         setup_mark(ui, &row, lines, &id);
         // The arrow before a setup folds its operations away and back.
         let open = !w.folded.contains(&id);
@@ -1567,7 +1613,12 @@ fn program_view(
             let label = operation_line(program, op);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, 0.0);
+            // Gone while it is made again: the time of moves on their way out is no use.
+            let making = w.generating.as_ref().is_some_and(|job| job.row(&oid).is_some());
+            let cut_time = if suppressed || making { None } else { cut_times.cut_time(&[oid.as_str()]) };
+            let room = cut_time_room(ui, cut_time.as_ref());
+            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, room);
+            let row = cut_time_mark(ui, row, 0.0, &oid, cut_time.as_ref());
             // One of several picked: its menu is for all of them.
             let together = picked_operations(w);
             let several = together.len() > 1 && together.contains(&oid);
@@ -2400,6 +2451,19 @@ pub(crate) struct Checks {
     pub bad: bool,
     /// Work is going on that Stop ends.
     pub busy: bool,
+    /// How long the toolpath cuts for, on a line of its own over it; a form of a toolpath always
+    /// has the line, so nothing moves as one is made.
+    pub cut_time: Option<CutTimeNow>,
+}
+
+/// What a form's cut time line says.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CutTimeNow {
+    pub time: String,
+    /// What is counted in it, on hover.
+    pub hint: String,
+    /// Not the time of the form as it is now: greyed.
+    pub old: bool,
 }
 
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
@@ -2438,7 +2502,9 @@ pub(crate) fn with_pinned_checks(
         };
         (c.items.iter().map(tall).sum::<f32>() + t.space_8).min(full.height() * 0.3)
     });
-    let line_top = footer.top() - line;
+    let cut_time = checks.and_then(|c| c.cut_time.as_ref());
+    let time_top = footer.top() - line;
+    let line_top = time_top - if cut_time.is_some() { ui_kit::row_height() } else { 0.0 };
     let list_top = line_top - list;
     let strip = egui::Rect::from_min_max(egui::pos2(full.left(), list_top - reason), full.max);
     ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
@@ -2478,11 +2544,32 @@ pub(crate) fn with_pinned_checks(
                 });
             });
         }
-        let at = egui::Rect::from_x_y_ranges(strip.x_range(), line_top..=footer.top());
+        if let Some(time) = cut_time {
+            cut_time_line(ui, egui::Rect::from_x_y_ranges(strip.x_range(), line_top..=time_top), time);
+        }
+        let at = egui::Rect::from_x_y_ranges(strip.x_range(), time_top..=footer.top());
         stop = checks_line(ui, at, c, open, open_id);
     }
     ui.allocate_rect(strip, egui::Sense::hover());
     stop
+}
+
+/// "Cut time" and the time at the right end of the line, in `at` (George, 2026-12-24: "when the
+/// preview toolpath is made before you press save"). In a narrow panel the words are cut short,
+/// never the time.
+fn cut_time_line(ui: &egui::Ui, at: egui::Rect, now: &CutTimeNow) {
+    let t = solidcraft_theme::Tokens::get();
+    let inside = at.shrink2(egui::vec2(t.space_4, 0.0));
+    let ink = if now.old { t.text_dim } else { t.form_ink };
+    let time = ui.painter().layout_no_wrap(now.time.clone(), ui_kit::type_face::semibold(t.font_label), ink);
+    let left = inside.right() - time.size().x;
+    ui.painter().galley(egui::pos2(left, at.center().y - time.size().y / 2.0), time, ink);
+    let words = egui::RichText::new(tr!("ui.cam.cut_time")).size(t.font_label).color(t.form_ink);
+    let room = (left - t.space_4 - inside.left()).max(0.0);
+    let words = egui::WidgetText::from(words).into_galley(ui, Some(egui::TextWrapMode::Truncate), room, egui::FontId::proportional(t.font_label));
+    ui.painter().galley(egui::pos2(inside.left(), at.center().y - words.size().y / 2.0), words, t.form_ink);
+    crate::scenario::publish_target("cam:cut-time", at);
+    ui.interact(at, ui.scope_id().with("cam_cut_time"), egui::Sense::hover()).on_hover_text(&now.hint);
 }
 
 /// The one line of [`Checks`] in `at`, with Show, Hide or Stop at its end. True when Stop was pressed.

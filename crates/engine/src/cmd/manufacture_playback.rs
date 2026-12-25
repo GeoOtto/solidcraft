@@ -112,15 +112,13 @@ impl PlaybackJob {
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
+        // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
+        let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
         let mut cell = None;
         // A stock too fine to draw many times a second is read again on a grid twice as coarse,
         // twice at most; the grid then stays the same for the whole playback.
         for _ in 0..3 {
-            let options = PlaybackOptions {
-                process: ProcessOptions { cell, ..ProcessOptions::default() },
-                rapid_rate: RAPID_RATE,
-                ..PlaybackOptions::default()
-            };
+            let options = PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate, ..PlaybackOptions::default() };
             let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
                 return Err(STOPPED.into());
             };
