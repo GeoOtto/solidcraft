@@ -45,6 +45,7 @@ pub mod figures;
 pub mod finish_feed;
 pub mod fit;
 pub mod fixtures;
+pub mod floor_left;
 mod geom2;
 mod grow;
 pub mod keep_clear;

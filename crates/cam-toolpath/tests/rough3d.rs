@@ -11,9 +11,9 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside,
-    Rough3d, Rough3dError, SHANK_STOCK_LEFT, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_among,
-    rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
+    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
+    WALL_SKIN_NOTE, levels, rough, rough_among, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -748,6 +748,32 @@ fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_
     }
 }
 
+/// Where the deepest levels can't be cleared, a note beside the red finding says how much is left
+/// (George's part 10, 2026-12-23: "unreached" with no amount).
+#[test]
+fn levels_that_could_not_be_cleared_say_how_much_is_left() {
+    let part = boss_on_plate(16.0);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let s = settings();
+    let sliver = {
+        let at = [Vec2::new(20.0, 0.0), Vec2::new(20.5, 0.0), Vec2::new(20.5, 0.5), Vec2::new(20.0, 0.5)];
+        Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: at[i], b: at[(i + 1) % 4] }).collect() }, holes: vec![] }
+    };
+    let got = rough(&K, &part, &stack, cutter, &[sliver], &s, &feeds(), None, Stop::NEVER).unwrap();
+    let left = |f: &solidcraft_cam_model::Finding| match &f.kind {
+        FindingKind::Note { text, lengths } if text == BOTTOM_LEFT_NOTE => Some(lengths.clone()),
+        _ => None,
+    };
+    assert!(got.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", got.findings);
+    let said: Vec<_> = got.findings.iter().filter_map(left).collect();
+    assert_eq!(said.len(), 1, "{:?}", got.findings);
+    assert!((said[0][0] - (s.top - said[0][1])).abs() < 1e-9 && said[0][0] > 1.0, "{said:?}");
+    // Every level cleared: nothing said.
+    let whole = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+    assert!(whole.findings.iter().all(|f| left(f).is_none()), "{:?}", whole.findings);
+}
+
 /// A block's top, a hair of stock on it, is cut from the air beside it (Bill's part, 2026-12-23:
 /// "up to 0.0795 in left on the flat floor", a 30 x 12 in top never cut). Two faults, on a copy at
 /// 0.4 of the size: beside a step the fronts came back to the same last sliver up to the most
@@ -807,6 +833,69 @@ fn the_top_of_a_wide_part_is_cut_and_nothing_on_it_is_named() {
             }
         }
     }
+}
+
+/// The boss's own body and, off its side, a fin `thick` across (x 22..22+thick, y -3..3), up to 16.
+struct Finned {
+    thick: f64,
+    skin: f64,
+}
+
+impl Remaining for Finned {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > 16.0 {
+            return Ok(Vec::new());
+        }
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            let at = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+            let segs =
+                (0..4).map(|i| Seg2::Line { a: Vec2::new(at[i][0], at[i][1]), b: Vec2::new(at[(i + 1) % 4][0], at[(i + 1) % 4][1]) }).collect();
+            Region2 { outer: Loop2 { segs }, holes: vec![] }
+        };
+        Ok(vec![rect(-10.0, -10.0, 10.0, 10.0), rect(22.0, -3.0, 22.0 + self.thick, 3.0)])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+}
+
+/// A fin thinner than the stock's wall skin is the skin alone (Sam, 2026-12-10: a sliver on his
+/// plate's top level ended in "no room for an entry helix" and an Unreached): nothing is cut
+/// round it and nothing is said. A fin well over the skin is cut.
+#[test]
+fn a_piece_of_material_thinner_than_the_wall_skin_is_left_quietly() {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let run = |left: &Finned| {
+        let outside = Outside { stock: left, standing: None, past_boundary: true };
+        match rough_outside(
+            &K,
+            &boss_on_plate(16.0),
+            &stack,
+            cutter,
+            &[square(30.0)],
+            &settings(),
+            &feeds(),
+            Some(left),
+            None,
+            Stop::NEVER,
+            None,
+            Some(outside),
+        ) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let by_fin = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] > 15.5 && q[0] > 15.5).count();
+    let thin = run(&Finned { thick: 0.2, skin: 0.3 });
+    assert_eq!(by_fin(&thin), 0, "a fin thinner than the skin was cut round");
+    assert!(!thin.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", thin.findings);
+    let thick = run(&Finned { thick: 2.0, skin: 0.3 });
+    assert!(by_fin(&thick) > 0, "a real fin is left: {:?}", thick.findings);
 }
 
 /// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
@@ -1854,6 +1943,48 @@ fn a_faced_stock_is_roughed_from_outside_with_rest_as_without() {
         let most = if skin > MAX_WALL_SKIN { 1.45 } else { 1.1 };
         assert!(on < most * off, "{leave} to leave, skin {skin}: {on:.0} mm with rest, {off:.0} without");
     }
+}
+
+/// A floor left high is found from the moves and the part alone, whatever the reason: here its
+/// level is taken out of a roughing that cut it, and one is made that never knew of the floor (a
+/// picked floor missing from its list, Bill's run, 2026-12-23).
+#[test]
+fn a_floor_left_high_is_found_from_the_moves() {
+    use solidcraft_cam_toolpath::floor_left::floor_left;
+    struct Block(f64);
+    impl Remaining for Block {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(if low < self.0 { vec![square(40.0)] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(self.0)
+        }
+    }
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 4.0)));
+    let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&flat_tool(10.0), 0.0).unwrap();
+    let left = |s: &Rough3d, moves: &[solidcraft_cam_model::Move], stock: f64, flats: bool| {
+        floor_left(&K, &part, &stack, 5.0, &[square(30.0)], &Block(stock), s, flats, moves, Stop::NEVER).unwrap()
+    };
+    let s = Rough3d { floors: vec![[4.0, 4.0]], ..settings() };
+    let good = rough_with(&part, &s);
+    assert_eq!(left(&s, &good.moves, s.top, true), None);
+    // Its last level taken out: the level above (8) stands 4 over the floor.
+    let high: Vec<_> = good.moves.iter().filter(|m| m.to[2] > 5.0).cloned().collect();
+    let f = left(&s, &high, s.top, true).expect("the floor is left high");
+    assert!((f.at[2] - 4.0).abs() < 0.02 && (f.left - 4.0).abs() < 0.02, "{f:?}");
+    // At the bottom height it is said with flats off too, and not where no stock stands.
+    assert!(left(&s, &high, s.top, false).is_some());
+    assert_eq!(left(&s, &high, 4.1, true), None);
+    // The floor missing from the list: its level is dropped, and that is found.
+    let s = settings();
+    let got = rough_with(&part, &s);
+    assert!(left(&s, &got.moves, s.top, true).is_some());
+    // Between two levels with flats off, up to a stepdown stays as asked.
+    let s = Rough3d { bottom: 2.0, stepdown: 7.0, floors: vec![[4.0, 4.0]], ..settings() };
+    let got = rough_with(&part, &s);
+    assert_eq!(left(&s, &got.moves, s.top, false), None);
+    assert!(left(&s, &got.moves, s.top, true).is_some());
 }
 
 /// A slot drilled at both ends first: the roughing comes down a drilled hole it fits in, not
@@ -3139,6 +3270,74 @@ fn a_pocket_floor_too_tight_to_enter_is_named_at_the_pocket() {
     for f in floor {
         assert!((f.at[0] - 10.0).abs() < 5.75 && (f.at[1] - 10.0).abs() < 5.75, "named away from the pocket: {f:?}");
     }
+}
+
+/// Stock standing against one wall of a pocket, this far out from it.
+struct OnWall(f64);
+
+impl Remaining for OnWall {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
+        let c = [(5.75 - self.0, -5.0), (8.0, -5.0), (8.0, 5.0), (5.75 - self.0, 5.0)].map(|(x, y)| Vec2::new(x, y));
+        let strip = Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() };
+        Ok(vec![Region2 { outer: strip, holes: Vec::new() }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+}
+
+/// A pocket the tool stands in with no room to get in: what is said goes by the stock that stays, not
+/// by how little room there is (Vera, 2026-12-24: under .020 in nothing, more a plain line).
+#[test]
+fn stock_left_where_there_is_no_room_to_get_in_is_said_by_how_far_it_stands() {
+    let b = |h: f64, z: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(-h, -h, z[0]), Vec3::new(h, h, z[1])));
+    let block = ok(solidcraft_kernel::boolean(&b(20.0, [0.0, 20.0]), &b(5.75, [2.0, 30.0]), solidcraft_kernel_api::BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let said = |stands: f64| {
+        let stock = OnWall(stands);
+        let got = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&stock), Stop::NEVER).unwrap();
+        assert!(level_cuts(&got.moves).is_empty(), "{stands}: no room to cut anything");
+        let red = got.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached | FindingKind::NoEntry { .. }));
+        let plain: Vec<f64> = got
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == SLIVER_LEFT_NOTE => lengths.first().copied(),
+                _ => None,
+            })
+            .collect();
+        (red, plain)
+    };
+    assert_eq!(said(0.45), (false, Vec::new()), "less than .020 in: nothing");
+    let (red, plain) = said(2.0);
+    assert!(!red && plain.len() == 1 && (plain[0] - 2.0).abs() < 0.35, "one plain line, on all levels together: {red} {plain:?}");
+    let (red, plain) = said(7.0);
+    assert!(red && plain.is_empty(), "a place left out, not a sliver: {plain:?}");
+}
+
+#[test]
+fn a_heavy_load_s_ridges_on_a_flat_floor_are_said() {
+    // A .75 in tool with a .12 in corner is flat .51 in across. Passes .6 in apart meet .045 in up
+    // each corner: .12 - sqrt(.12^2 - .045^2) = .00876 in stays between them.
+    let i = 25.4;
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-60.0, -60.0, -5.0), Vec3::new(60.0, 60.0, 4.0)));
+    let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
+    let mut tool = flat_tool(0.75 * i);
+    tool.corner_radius = 0.12 * i;
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let ridge = |ae: f64, left: f64| {
+        let s = Rough3d { ae: ae * i, floors: vec![[4.0, 4.0 + left]], style: FrontStyle::Sharp, ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[square(40.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        solidcraft_cam_toolpath::rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.corner_radius)
+    };
+    let said = ridge(0.6, 0.0).expect("the ridges are said");
+    let FindingKind::Note { lengths, .. } = &said.kind else { panic!("{said:?}") };
+    assert!((lengths[0] / i - 0.00876).abs() < 1e-5 && said.at[2] < 4.3, "{said:?}");
+    // Within the flat, or with stock left for a finishing pass, nothing is said.
+    assert_eq!(ridge(0.4, 0.0), None);
+    assert_eq!(ridge(0.6, 0.3), None);
 }
 
 /// A level that falls right on a flat face is cut just above it, not dropped for want of room

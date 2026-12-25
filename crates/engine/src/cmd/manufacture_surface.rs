@@ -26,6 +26,7 @@ use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
 use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
 use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
+use solidcraft_cam_toolpath::floor_left::floor_left;
 use solidcraft_cam_toolpath::keep_clear::keep_moves_clear;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -220,6 +221,7 @@ pub(crate) fn generate_3d_with(
                     Some([h, h + left.max(0.0)])
                 })
                 .collect();
+            let every_flat = *flats && surfaces.iter().all(|g| matches!(g.role, SurfaceRole::Cut { .. }));
             let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
@@ -274,12 +276,25 @@ pub(crate) fn generate_3d_with(
             let got = rough3d::rough_outside(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, left, fixtures, stop, Some(at_once), outside)
                 .map_err(|e| e.to_string())?;
             let mut found = got.findings;
+            // A floor left high is red whatever the reason, read from the moves and the part itself.
+            // A fixture in the way is named already.
+            if let Some(standing) = known
+                && !found.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
+                && let Some(floor) = floor_left(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, every_flat, &got.moves, stop)
+                    .map_err(|e| e.to_string())?
+            {
+                let why = "stock is left standing on a flat floor here: no roughing pass goes over it at the depth asked".to_string();
+                found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });
+                let much = FindingKind::note(rough3d::FLOOR_HIGH_NOTE, &[floor.left, floor.at[2]]);
+                found.insert(1, Finding { at: floor.at, kind: much });
+            }
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
+            found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.round_end()));
             (got.moves, found)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
