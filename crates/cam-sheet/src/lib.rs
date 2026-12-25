@@ -30,8 +30,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
-    Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool,
+    ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
 pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
@@ -55,6 +55,69 @@ pub enum DisplayUnits {
     Inches,
 }
 
+/// How a length is written in the sheet's words: the first unit, and with `dual` the other one
+/// after it in brackets, as a shop print does: `0.4724" [12.000 mm]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetUnits {
+    pub first: DisplayUnits,
+    pub dual: bool,
+}
+
+impl From<DisplayUnits> for SheetUnits {
+    /// One unit alone.
+    fn from(first: DisplayUnits) -> Self {
+        Self { first, dual: false }
+    }
+}
+
+impl SheetUnits {
+    /// What `one` writes in the first unit, with the other unit's after it when `dual`.
+    pub fn write(self, one: impl Fn(DisplayUnits) -> String) -> String {
+        let first = one(self.first);
+        if !self.dual {
+            return first;
+        }
+        let other = match self.first {
+            DisplayUnits::Millimetres => DisplayUnits::Inches,
+            DisplayUnits::Inches => DisplayUnits::Millimetres,
+        };
+        format!("{first} [{}]", one(other))
+    }
+
+    /// `text` with the first unit's lengths alone, each length [`SheetUnits::write`] put after one
+    /// in brackets left out: the screen's lines, where the sheet's have both. Any other bracket
+    /// (a name's) stays.
+    #[must_use]
+    pub fn first_alone(self, text: &str) -> String {
+        if !self.dual {
+            return text.to_string();
+        }
+        let other: &[&str] = match self.first {
+            DisplayUnits::Inches => &["mm", "cm³", "mm³"],
+            DisplayUnits::Millimetres => &["\"", "in", "in³"],
+        };
+        let is_other = |inner: &str| other.iter().any(|u| inner.strip_suffix(u).is_some_and(|n| n.trim_end().parse::<f64>().is_ok()));
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(" [") {
+            out.push_str(before);
+            rest = match after.split_once(']') {
+                Some((inner, tail)) if is_other(inner) => tail,
+                _ => {
+                    out.push_str(" [");
+                    after
+                }
+            };
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+fn dual_by_default() -> bool {
+    true
+}
+
 /// One setup sheet file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetupSheet {
@@ -65,6 +128,10 @@ pub struct SetupSheet {
     /// What wrote it, such as `SolidCraft 0.9.0`.
     pub generator: String,
     pub display_units: DisplayUnits,
+    /// Print each dimension in both units, `display_units` first (George: always, unless the
+    /// Preferences switch is off). True in a file written before this field.
+    #[serde(default = "dual_by_default")]
+    pub dual_units: bool,
     #[serde(default)]
     pub job: JobContext,
     /// When the sheet was written, ISO 8601 in UTC (`2026-12-05T16:00:00Z`), as the caller gives
@@ -144,6 +211,16 @@ pub struct FixtureGeometry {
     pub top_faces: Vec<f64>,
 }
 
+/// What the time worked out from the toolpaths alone does not count (before a program is posted).
+const TOOLPATH_TIME_LEAVES_OUT: [&str; 6] = [
+    "speeding up and slowing down",
+    "tool changes and spindle starts",
+    "moves between home and the part",
+    "table turns",
+    "probing cycles and engraved text",
+    "program stops",
+];
+
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetupExtras {
@@ -153,6 +230,8 @@ pub struct SetupExtras {
     pub stock_box: Option<BoxWcs>,
     pub part: Option<PartGeometry>,
     pub fixtures: Vec<FixtureGeometry>,
+    /// The posted program's time on the machine, when one was posted and could be read back.
+    pub program_time: Option<NcTime>,
 }
 
 /// One setup (one clamping of the part).
@@ -197,8 +276,17 @@ pub struct SheetSetup {
     pub feed_time: f64,
     /// Time at rapid, s, from the machine's rapid rate; `None` when no machine is known.
     pub rapid_time: Option<f64>,
-    /// `feed_time + rapid_time`; tool changes are not counted. `None` without a rapid time.
+    /// The posted program's time on the machine (`program_time`) when there is one, else
+    /// `feed_time + rapid_time`, `None` without a rapid time. Never the whole time: what it does
+    /// not count is in `cycle_time_leaves_out`, to be shown with it.
     pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words. Never empty.
+    #[serde(default)]
+    pub cycle_time_leaves_out: Vec<String>,
+    /// The posted program's time by operation and by what the machine is doing. Left out before
+    /// a program is posted, or for a control whose programs are not read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_time: Option<NcTime>,
     pub tool_changes: u32,
     /// A picture of the setup written beside this file (a file name, no folder), when there is one.
     pub picture: Option<String>,
@@ -311,6 +399,8 @@ pub struct SheetInput<'a> {
     /// What wrote it, such as `SolidCraft 0.9.0`.
     pub generator: &'a str,
     pub display_units: DisplayUnits,
+    /// Dimensions in both units, `display_units` first.
+    pub dual_units: bool,
     pub job: &'a JobContext,
     pub design: Option<&'a str>,
     pub program: Option<&'a Program>,
@@ -333,6 +423,12 @@ pub struct SheetInput<'a> {
     pub tool_pictures: &'a BTreeMap<String, String>,
 }
 
+impl SheetInput<'_> {
+    fn units(&self) -> SheetUnits {
+        SheetUnits { first: self.display_units, dual: self.dual_units }
+    }
+}
+
 /// Builds a sheet. Nothing in the input makes it fail: what cannot be worked out is left empty
 /// and said in `warnings`.
 pub fn build(input: &SheetInput<'_>) -> SetupSheet {
@@ -343,6 +439,7 @@ pub fn build(input: &SheetInput<'_>) -> SetupSheet {
         version: SHEET_VERSION,
         generator: input.generator.to_string(),
         display_units: input.display_units,
+        dual_units: input.dual_units,
         job: input.job.clone(),
         created: input.created.map(str::to_string),
         design: input.design.map(str::to_string),
@@ -431,7 +528,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
             finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
-            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.display_units)).collect()).unwrap_or_default(),
+            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -458,13 +555,21 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         rapid_distance: total.rapid_distance,
         feed_time: total.feed_time,
         rapid_time,
-        cycle_time: rapid_time.map(|r| r + total.feed_time),
+        cycle_time: match &extras.program_time {
+            Some(t) => Some(t.total.total_s()),
+            None => rapid_time.map(|r| r + total.feed_time),
+        },
+        cycle_time_leaves_out: match &extras.program_time {
+            Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+        },
+        program_time: extras.program_time,
         tool_changes,
         picture: extras.picture,
         plan_picture: extras.plan_picture,
         tools,
         operations,
-        findings: setup.findings.iter().map(|f| setup_finding(f, input.display_units)).collect(),
+        findings: setup.findings.iter().map(|f| setup_finding(f, input.units())).collect(),
         before_loading: saw_steps(input, setup),
     }
 }
@@ -475,7 +580,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
 /// −X side"; any other reads as a plane through a point.
 fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
     let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return Vec::new() };
-    let units = input.display_units;
+    let units = input.units();
     let from = input.setups.iter().find(|s| s.id == *earlier);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     cuts.iter()
@@ -520,7 +625,8 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
 
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
-pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
+pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFinding {
+    let units = units.into();
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
@@ -536,10 +642,10 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         }
         SetupFinding::ModelChanged { fixture, path } => ("model_changed", format!("{fixture}: model file {path} changed since the setup was made")),
         SetupFinding::PartInWorkholding { fixture, body, volume } => {
-            let cube = match units {
+            let cube = units.write(|u| match u {
                 DisplayUnits::Inches => format!("{:.4} cu in", volume / (25.4 * 25.4 * 25.4)),
                 DisplayUnits::Millimetres => format!("{volume:.1} mm³"),
-            };
+            });
             ("part_in_workholding", format!("{fixture}: part {body} reaches into the grip ({cube})"))
         }
         SetupFinding::FixtureMissing { fixture } => (
@@ -660,7 +766,7 @@ fn work_offset_code(offset: WorkOffset) -> Option<String> {
 
 /// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point
 /// that is not finite is said to be unknown rather than the finding being dropped.
-fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> SheetFinding {
+fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFinding {
     let at = motion::to_wcs(toolpath, f.at);
     let place = match at {
         Some(p) => format!("at X{} Y{} Z{}", length(p[0], units, false), length(p[1], units, false), length(p[2], units, false)),
@@ -690,13 +796,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
         FindingKind::CoreLeft { diameter, loose } => {
-            let other = match units {
-                DisplayUnits::Inches => DisplayUnits::Millimetres,
-                DisplayUnits::Millimetres => DisplayUnits::Inches,
-            };
-            let (across, also) = (length(*diameter, units, true), length(*diameter, other, true));
+            // Both units, whatever the sheet shows: read beside the 3D view, which says both.
+            let across = length(*diameter, SheetUnits { dual: true, ..units }, true);
             let then = if *loose { ": it can come loose" } else { "" };
-            ("core_left", format!("A core {across} ({also}) across is left standing in the middle of the bore {place}{then}"))
+            ("core_left", format!("A core {across} across is left standing in the middle of the bore {place}{then}"))
         }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
@@ -750,6 +853,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 "Check Width: saved before it meant the extra past a modeled chamfer, so cut {} from the sharp edge over the model's {} chamfer",
                 length(*width, units, true),
                 length(*modelled, units, true)
+            ),
+        ),
+        FindingKind::DeeperThanFlutes { cut, flutes } => (
+            "deeper_than_flutes",
+            format!(
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                length(*cut, units, true),
+                length(*flutes, units, true)
             ),
         ),
         FindingKind::DrillsIntoFixture { fixture, depth } => (
@@ -850,12 +961,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
     SheetFinding { kind: kind.to_string(), at, text }
 }
 
-/// A length in mm written in the sheet's display units (3 places in mm, 4 in inches), with the
-/// unit when `unit` is set.
-fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
+/// A length in mm written in the sheet's units (3 places in mm, 4 in inches). With `unit` it names
+/// its unit, and says both when the sheet does; without, it is a position (`X0.5000`) in the first
+/// unit alone, as the control shows it.
+fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
     if !mm.is_finite() {
         return "?".to_string();
     }
+    if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
     let (v, places, name) = match units {
         DisplayUnits::Millimetres => (mm, 3, " mm"),
         DisplayUnits::Inches => (mm / 25.4, 4, "\""),
@@ -866,7 +982,7 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
 }
 
 /// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
-fn size(mm: &[f64], units: DisplayUnits) -> String {
+fn size(mm: &[f64], units: SheetUnits) -> String {
     mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 

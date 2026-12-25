@@ -49,3 +49,36 @@ fn cam_data_sits_beside_the_g_code_folder() {
     assert_eq!(cam_data_folder(r"K:\G-Code"), None);
     assert_eq!(cam_data_folder(r"K:\Falcon\102936\Programs"), None);
 }
+
+#[test]
+fn a_lettered_op_is_read_from_the_setups_name_and_has_its_own_folder() {
+    let op = |op, letter: Option<&str>| JobOp { op, letter: letter.map(str::to_string), ..JobOp::default() };
+    let job = JobContext {
+        part_number: Some("FAL1-7501-201".into()),
+        sheet_folder: Some(r"K:\Current Projects\Falcon\7501-201\G-Code".into()),
+        ops: vec![op(50, None), op(50, Some("A")), op(60, Some("a"))],
+        ..JobContext::default()
+    };
+    let read = |name: &str, op| lettered_op(&job, name, op).map(JobOp::number);
+    // The letter on the part (the customer's number or the shop's), or on the op.
+    assert_eq!(read("7501-201.a_OP50-1A", None).as_deref(), Some("50.A"));
+    assert_eq!(read("FAL1-7501-201.A_OP60-2B", Some(60)).as_deref(), Some("60.a"));
+    assert_eq!(read("OP50.a", Some(50)).as_deref(), Some("50.A"));
+    // The plain op, another letter, another part, a set op number that differs, a fixture's program.
+    for (name, op) in [
+        ("7501-201_OP50-1A", None),
+        ("7501-201.b_OP50-1A", None),
+        ("9999.a_OP50-1A", None),
+        ("7501-201.a_OP50-1A", Some(60)),
+        ("7501-201.a-FX50_OP50-1A", None),
+        ("Setup 1", Some(50)),
+    ] {
+        let found = read(name, op);
+        assert_eq!(found, None, "{name} {op:?}");
+    }
+    assert_eq!(op_folder_name(50, lettered_op(&job, "OP50.a", None)), "OP50.A");
+    assert_eq!(op_folder_name(50, None), "OP50");
+    assert_eq!(part_with_letter("7501-201", "B").as_deref(), Some("7501-201.b"));
+    assert_eq!(part_with_letter("7501-201.50", "b").as_deref(), Some("7501-201.50.b"), "a number is not a piece's letter");
+    assert_eq!(part_with_letter("7501-201.a", "b"), None);
+}

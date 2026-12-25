@@ -234,7 +234,8 @@ fn names_possible(s: &Session) -> std::result::Result<(), String> {
     if s.cam_job.part_number.is_none() {
         return Err("Open this part from ProShop to name its setups from the Work Order's ops.".to_string());
     }
-    if s.cam_job.machines.iter().all(|m| m.op.is_none()) && s.cam_job.op_names.is_empty() {
+    let job = &s.cam_job;
+    if job.machines.iter().all(|m| m.op.is_none()) && job.op_names.is_empty() && !job.ops.iter().any(|o| o.is_lettered_setup_op()) {
         return Err("The Work Order sent no ops to name the setups from.".to_string());
     }
     if s.doc.manufacture.setups.is_empty() {

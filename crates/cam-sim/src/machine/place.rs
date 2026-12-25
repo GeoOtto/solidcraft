@@ -313,6 +313,8 @@ mod tests {
             proshop_resources: Vec::new(),
             tool_library: None,
             table: None,
+            tool_setter: None,
+            timing: Default::default(),
         }
     }
 
@@ -358,7 +360,7 @@ mod tests {
             unknown: Vec::new(),
         };
         let opts = ReplayOptions { offsets: vec![(G54, O)], tool_lengths: vec![(1, L)], ..ReplayOptions::default() };
-        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new(), resolution: 0.0 }, m, &opts, &|| false).unwrap();
+        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new(), resolution: 0.0, sections: Vec::new() }, m, &opts, &|| false).unwrap();
         r.samples.last().unwrap().joints.clone()
     }
 

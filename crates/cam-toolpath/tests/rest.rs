@@ -19,6 +19,7 @@ const FEEDS: Feeds = Feeds {
     plunge: 300.0,
     ramp: 500.0,
     coolant: Coolant::Flood,
+    feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
 };
@@ -296,6 +297,7 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
         stepovers,
         finish_passes,
         0.1,
+        None,
         None,
         None,
         None,

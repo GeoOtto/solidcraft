@@ -46,7 +46,16 @@ fn area(regions: &[Region2]) -> f64 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0, link_gap: FREE_GAP }
+    Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    }
 }
 
 fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
@@ -1991,8 +2000,16 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     let r = 0.1875 * inch;
     let ae = 0.015 * inch;
     let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
-    let feeds =
-        Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, link: 1901.6, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 2546.0,
+        cutting: 1901.6,
+        plunge: 1901.6,
+        ramp: 1901.6,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1901.6,
+        link_gap: FREE_GAP,
+    };
     let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
     let tc = offset_regions(&K, &floor, -r).unwrap();
     let air = vec![region(rect(-gap, -gap, w + gap, h + gap), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
@@ -2037,7 +2054,16 @@ fn adaptive_links_run_only_over_floor_already_cut() {
     let r = 3.0;
     let ae = 1.2;
     let z = -2.0;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    };
     let stock = rect(0.0, 0.0, 100.0, 60.0);
     let boss = rect(15.0, 20.0, 30.0, 40.0);
     let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
@@ -2168,7 +2194,16 @@ fn a_stalled_rounder_front_drops_to_its_fallback_round_in_a_few_tries() {
 fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let stock = rect(0.0, 0.0, 100.0, 60.0);
     let boss = rect(40.0, 20.0, 60.0, 40.0);
     let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
@@ -2222,7 +2257,16 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     // climbs (M03: material on the tool's right), and the whole floor is cut.
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // How far the floor cuts turn round the middle (50, 30): + counter-clockwise.
     let turn = |moves: &[Move]| {
@@ -2328,7 +2372,16 @@ fn round_an_island_one_side_runs_ahead_and_links_run_on_from_the_lead_arcs() {
     use solidcraft_cam_model::ShownMove;
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let pocket = vec![region(rect(20.0, 4.0, 80.0, 56.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
     let tc = offset_regions(&K, &pocket, -r).unwrap();
@@ -2503,6 +2556,33 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
     assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+}
+
+/// Many notches along an edge, each .02 mm wider than the tool center needs: all are chamfered, and
+/// the one that is .02 narrower is the one named.
+#[test]
+fn a_chamfer_names_the_one_notch_too_narrow_among_many() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let rack = |narrow: Option<usize>| {
+        let mut pts = vec![v(0.0, -10.0), v(90.0, -10.0), v(90.0, 0.0)];
+        for i in (0..20).rev() {
+            let (c, half) = (4.0 * i as f64 + 5.0, if narrow == Some(i) { 0.49 } else { 0.51 });
+            pts.extend([v(c + half, 0.0), v(c + half, -4.0), v(c - half, -4.0), v(c - half, 0.0)]);
+        }
+        pts.push(v(0.0, 0.0));
+        [region(Loop2::polygon(&pts), vec![])]
+    };
+    let made = |narrow| chamfer::chamfer(&K, &rack(narrow), &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap().1;
+    assert!(made(None).is_empty(), "{:?}", made(None));
+    for i in [0, 7, 19] {
+        let found = made(Some(i));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(matches!(found[0].kind, FindingKind::TooNarrow { needs } if (needs - 1.0).abs() < 1e-12), "{found:?}");
+        assert!((found[0].at[0] - (4.0 * i as f64 + 5.0)).abs() < 0.5, "{i}: {found:?}");
+    }
 }
 
 #[test]
@@ -3670,7 +3750,16 @@ fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
     let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
     let air = offset_regions(&K, &air, -0.001).unwrap();
     let material = vec![region(stock, vec![boss])];
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let (moves, _) = adaptive::clear_level_air(
         &K,
@@ -4806,6 +4895,27 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
     let tp = run(size(TabPlacement::At { points: vec![[start[0], start[1], -5.0]] }), 2);
     assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
     assert!(at_height(&tp, -4.0).is_empty(), "no pass lifts over a tab that was left out");
+    // On a wall deeper than the flutes, whose finish goes round at several depths: still once.
+    let deep = |placement| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: passes(0.0, -50.0, 0.0, 2.0),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 1,
+            finish_stepover: 0.5,
+            tabs: Some(size(placement)),
+            entry: None,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let plain = deep(TabPlacement::Even { count: 1 });
+    let finish = plain.moves.iter().position(|m| matches!(&m.kind, MoveKind::Section { name, .. } if name == "finish")).unwrap();
+    let start = plain.moves[finish..].iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < -1.0).map(|m| m.to).unwrap();
+    let tp = deep(TabPlacement::At { points: vec![[start[0], start[1], -50.0]] });
+    assert!(notes(&tp).iter().any(|t| t.contains("depths")), "{:?}", tp.findings);
+    assert_eq!(notes(&tp).iter().filter(|t| t.starts_with("Tab left out")).count(), 1, "{:?}", tp.findings);
 }
 
 #[test]
@@ -4977,7 +5087,16 @@ fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
     let with = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let high = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
-    assert!(with.moves.iter().all(|m| m.to[2] <= 1e-9 || m.to[2] >= high - 1e-9), "a move between the stock and the clamp top");
+    // A descent stops at the feed height on its way down (straight down, where it would have
+    // passed anyway): every other move above the stock top runs at the clamp top plus the
+    // clearance or higher, so nothing goes sideways below it.
+    let mut at = [f64::NAN; 3];
+    for m in &with.moves {
+        let between = m.to[2] > 1e-9 && m.to[2] < high - 1e-9;
+        let straight_down = (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() < 1e-9 && m.to[2] < at[2];
+        assert!(!between || straight_down, "a move between the stock and the clamp top: {at:?} -> {:?}", m.to);
+        at = m.to;
+    }
     // The only finding: this tool has no holder, so only its flutes and shank were kept out.
     assert!(
         with.findings.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("The tool has no holder"))),
@@ -5311,6 +5430,91 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
     for p in [Vec2::new(-1.9, -1.9), Vec2::new(61.9, -1.9), Vec2::new(61.9, 41.9), Vec2::new(-1.9, 41.9)] {
         assert!(clears(&full, p) && clears(&tp, p), "the corner at {p:?}");
     }
+}
+
+/// A contour round a 60 x 40 block, `deep` down with this `stepdown` and these finishing passes,
+/// by a 10 mm tool with 25 mm of flute (changed by `with`).
+fn deep_contour(deep: f64, stepdown: f64, finish_passes: u32, with: impl Fn(&mut Tool)) -> Toolpath {
+    let s = Strategy::Contour2d {
+        edges: vec![],
+        passes: Passes { lead_radius: 2.0, ..passes(0.0, -deep, stepdown, 1.0) },
+        side: Side::Outside,
+        stepovers: 2,
+        finish_passes,
+        finish_stepover: 0.254,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+    };
+    let mut t = tool();
+    with(&mut t);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+}
+
+/// The depths `moves` cut the bottom side at, in order, each with how far off the part.
+fn passes_along_the_bottom(moves: &[Move]) -> Vec<(f64, f64)> {
+    let along = |w: &[Move]| w[1].kind == MoveKind::Linear && (w[0].to[0] - w[1].to[0]).abs() > 50.0 && w[1].to[1] < 0.0;
+    let round = |v: f64| (v * 1e4).round() / 1e4;
+    moves.windows(2).filter(|w| along(w)).map(|w| (round(w[1].to[2]), round(-w[1].to[1] - 5.0))).collect()
+}
+
+/// George, 2026-12-23: a stepdown is never deeper than the flutes unless it is typed, and then it
+/// is cut as typed and said in red. One pass wherever the flutes reach the bottom.
+#[test]
+fn a_contour_left_alone_goes_down_in_as_few_even_passes_as_the_flutes_reach() {
+    let ours =
+        |f: &solidcraft_cam_model::Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("flute") || text.contains("shank"));
+    let notes = |tp: &Toolpath| tp.findings.iter().filter(|f| ours(f)).count();
+    let depths = |tp: &Toolpath| {
+        let mut z: Vec<f64> = passes_along_the_bottom(&tp.moves).into_iter().map(|(z, _)| z).collect();
+        z.dedup();
+        z
+    };
+    let thin = |t: &mut Tool| t.shaft_diameter = 9.0;
+    for (deep, want) in [(25.0, vec![-25.0]), (25.005, vec![-25.005]), (30.0, vec![-15.0, -30.0]), (60.0, vec![-20.0, -40.0, -60.0])] {
+        let tp = deep_contour(deep, 0.0, 0, thin);
+        assert_eq!(depths(&tp), want, "{deep} deep");
+        assert!(!tp.findings.iter().any(|f| f.kind.holds_post()) && notes(&tp) == 0, "{deep}: {:?}", tp.findings);
+    }
+    // Typed past the flutes: one pass as typed, in red with both numbers.
+    let tp = deep_contour(30.0, 30.0, 0, thin);
+    assert_eq!(depths(&tp), [-30.0]);
+    let red: Vec<_> = tp.findings.iter().filter(|f| f.kind.holds_post()).map(|f| f.kind.clone()).collect();
+    assert_eq!(red, [FindingKind::DeeperThanFlutes { cut: 30.0, flutes: 25.0 }]);
+    // No flute length on record: one pass, and it says the depth is not checked.
+    let tp = deep_contour(30.0, 0.0, 0, |t| t.flute_length = 0.0);
+    assert_eq!((depths(&tp), notes(&tp)), (vec![-30.0], 1), "{:?}", tp.findings);
+}
+
+/// The metal past the flutes can't be cut by a shank: a finish on a wall deeper than they are goes
+/// all the way down in even depths, one finishing pass after the other, on the same line at each
+/// depth, after every roughing depth (Verify Vera, 2026-12-23). A shank as wide as the cutter
+/// beside the wall just finished is said.
+#[test]
+fn a_finish_on_a_wall_deeper_than_the_flutes_goes_round_at_even_depths() {
+    let tp = deep_contour(30.0, 0.0, 3, |_| {});
+    let cut = passes_along_the_bottom(&tp.moves);
+    let (rough, finish) = cut.split_at(4);
+    assert!(rough.iter().all(|(_, off)| *off > 0.7), "{cut:?}");
+    let want: Vec<(f64, f64)> = [0.508, 0.254, 0.0].into_iter().flat_map(|off| [(-15.0, off), (-30.0, off)]).collect();
+    assert_eq!(finish, want);
+    let said = |tp: &Toolpath, words: &str| {
+        let note = tp.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains(words) => Some(lengths.clone()),
+            _ => None,
+        });
+        note.map(|l| l.iter().map(|v| (v * 1e3).round() / 1e3).collect::<Vec<_>>())
+    };
+    assert_eq!(said(&tp, "in 2 depths"), Some(vec![15.0, 25.0]), "{:?}", tp.findings);
+    assert_eq!(said(&tp, "The shank is as wide"), Some(vec![5.0]), "{:?}", tp.findings);
+    let thin = deep_contour(30.0, 0.0, 3, |t| t.shaft_diameter = 9.0);
+    assert_eq!(said(&thin, "The shank is as wide"), None, "a thinner shank clears it");
+    let neck = deep_contour(60.0, 0.0, 3, |t| (t.neck_diameter, t.shoulder_length) = (Some(9.0), 50.0));
+    assert_eq!(said(&neck, "The shank is as wide"), Some(vec![10.0]), "only the shank above the neck");
+    // Within the flutes: once round at the full depth, as before.
+    let once = passes_along_the_bottom(&deep_contour(20.0, 0.0, 3, |_| {}).moves);
+    assert_eq!(once[2..], [(-20.0, 0.508), (-20.0, 0.254), (-20.0, 0.0)]);
 }
 
 #[test]
@@ -6027,13 +6231,117 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 
+/// A bore rapids down to the feed height over the material and feeds only from there (SurfCAM row
+/// 196, 2026-12-22: retract 5.9 in up, fed all the way, 5.8 minutes over 10 holes), whether it
+/// goes round a hole or a slot's walls.
 #[test]
-fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_for_it() {
+fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
+    let hole = solidcraft_cam_toolpath::bore::BoreHole {
+        at: Vec2::new(20.0, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
+    let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
+    let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
+    // The stock's top is 1 over the bore's top; the heights the feed down must start at.
+    let cases = [
+        (&round, None, None, 1.0 + 5.08),
+        (&round, Some(2.0), None, 3.0),
+        (&slot, None, None, 1.0 + 5.08),
+        // Down in a counterbore already cut: over what stands there, never under the bore's top.
+        (&round, Some(2.0), Some(f64::NEG_INFINITY), 2.0),
+        (&round, Some(2.0), Some(-4.0), 2.0),
+        (&round, Some(2.0), Some(7.0), 9.0),
+        // Over the retract height: fed from there, as before.
+        (&round, Some(200.0), None, 150.0),
+    ];
+    for (geo, feed_height, over, from) in cases {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 150.0;
+        p.clearance_height = 160.0;
+        p.feed_height = feed_height;
+        let bore = Strategy::Bore {
+            holes: vec![],
+            internal: true,
+            passes: p,
+            pitch: Some(1.0),
+            radial_passes: None,
+            finishing_passes: 1,
+            spring_pass: false,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+        };
+        let geo = Geometry { bore_material_top: over, ..geo.clone() };
+        let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
+        let mut at = [f64::NAN; 3];
+        let mut downs = 0;
+        for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if matches!(m.kind, MoveKind::Linear) && m.to[2] < at[2] - 1e-9 && m.to[0] == at[0] && m.to[1] == at[1] {
+                assert!((at[2] - from).abs() < 1e-9, "fed down from {} not {from} ({feed_height:?} {over:?})", at[2]);
+                downs += 1;
+            }
+            at = m.to;
+        }
+        assert!(downs >= 1, "{feed_height:?} {over:?}: {:?}", tp.findings);
+    }
+}
+
+#[test]
+fn descents_rapid_to_the_feed_height_then_feed() {
+    // A pocket with its retract 25 above the top; the stock's top is 1 above the top. With no
+    // feed height set, each descent rapids down to 1 + 5.08 and feeds from there; with 2 set,
+    // to 1 + 2. No rapid goes below the stock's top, and the feed down is shorter than from
+    // the retract height. A negative feed height is refused by name.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    let mut p = passes(0.0, -5.0, 5.0, 4.0);
-    p.feed_height = Some(2.54);
-    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("Nothing cut: this can't be made yet: a set feed height"));
+    let run = |feed_height: Option<f64>| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 25.0;
+        p.clearance_height = 30.0;
+        p.feed_height = feed_height;
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p, rest: false }), &tool(), &geo)
+    };
+    // (lowest rapid end, longest run of straight-down feed moves).
+    let measure = |moves: &[Move]| {
+        let mut at = [f64::NAN; 3];
+        let (mut low, mut plunge, mut run) = (f64::INFINITY, 0.0f64, 0.0f64);
+        for m in moves {
+            match m.kind {
+                MoveKind::Rapid => {
+                    low = low.min(m.to[2]);
+                    run = 0.0;
+                }
+                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => {
+                    run += at[2] - m.to[2];
+                    plunge = plunge.max(run);
+                }
+                MoveKind::Section { .. } => {}
+                _ => run = 0.0,
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = m.to;
+            }
+        }
+        (low, plunge)
+    };
+    let (low, plunge) = measure(&run(None).unwrap().moves);
+    assert!((low - (1.0 + 5.08)).abs() < 1e-9, "lowest rapid {low}");
+    assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
+    let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
+    assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
+    // Refused by name, through as an empty toolpath with a red finding under George's go-through
+    // rule (#324), never an error.
+    let refused = run(Some(-1.0)).unwrap();
+    assert!(
+        refused.moves.is_empty()
+            && matches!(refused.findings.first().map(|f| &f.kind), Some(FindingKind::NotMade { why, .. }) if why.contains("feed height")),
+        "{:?}",
+        refused.findings
+    );
 }
 
 #[test]
@@ -6590,8 +6898,8 @@ fn comp_leads_inside_a_hole_reach_no_farther_than_its_cut() {
             let ring = (diameter - tool().diameter) / 2.0;
             for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
                 let reach = match &m.kind {
-                    MoveKind::Arc { center, .. } => center[0].hypot(center[1]) + (m.to[0] - center[0]).hypot(m.to[1] - center[1]),
-                    _ => m.to[0].hypot(m.to[1]),
+                    MoveKind::Arc { center, .. } => center[0].det_hypot(center[1]) + (m.to[0] - center[0]).det_hypot(m.to[1] - center[1]),
+                    _ => m.to[0].det_hypot(m.to[1]),
                 };
                 assert!(reach <= ring + 1e-6, "{diameter} {direction:?}: {reach} past {ring}: {m:?}");
             }
@@ -7296,6 +7604,90 @@ fn clear_by_then(before: &[Move], at: [f64; 3], r: f64, floor: f64, stock: [[f64
     disc.map(|(q, a)| [at[0] + q * a.det_cos(), at[1] + q * a.det_sin()])
         .filter(|p| (0..2).all(|k| p[k] > stock[0][k] + 0.02 && p[k] < stock[1][k] - 0.02))
         .all(|p| been.iter().any(|b| (p[0] - b[0]).det_hypot(p[1] - b[1]) <= r + 0.02))
+}
+
+#[test]
+fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
+    // Verify Vera, 2026-12-23. 50 of extra stock in front, for the vise. A floor open in front,
+    // where the part ends, and on its right over a lower floor: cut out to the stock's edge in
+    // front, a tool's width over the lower floor, never in front of the wall on its left. And one
+    // beside a rib 4 thick that ends at the part's edge: nothing behind the rib is touched.
+    let r = tool().diameter / 2.0;
+    let wall = |x0: f64, x1: f64| region(rect(x0, 0.0, x1, 50.0), vec![]);
+    let p = || passes(0.0, -5.0, 5.0, 4.0);
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    for (name, floor, walls, left, right) in
+        [("lower floor", wall(20.0, 50.0), vec![wall(0.0, 20.0)], 20.0, 50.0), ("rib", wall(40.0, 100.0), vec![wall(36.0, 40.0)], 40.0, 100.0)]
+    {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: p(), rest: false }),
+            ("adaptive", adaptive(false)),
+            ("adaptive from outside", adaptive(true)),
+        ] {
+            let (mut setup, geo) = open_floor(floor.clone(), walls.clone());
+            setup.stock = Stock::Box { min: [-3.0, -50.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let (x0, x1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+            let (y0, y1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.y), b.max(q.y)));
+            assert!(x0 >= left + r - 0.02, "{name}, {kind}: at x {x0}, past the wall at {left}");
+            assert!(x1 <= right + 25.0, "{name}, {kind}: out to x {x1}, {right} is where the pick ends");
+            // Every bit of stock beside the pick is gone, out to its edges.
+            assert!(y0 - r < -50.0 && y1 + r > 53.0, "{name}, {kind}: y {y0} to {y1}");
+            for i in 0..=20 {
+                for j in 0..=50 {
+                    let q = v(left + 0.5 + (right - left - 0.5) * f64::from(i) / 20.0, -49.5 + 102.0 * f64::from(j) / 50.0);
+                    assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{name}, {kind}: uncut at {q:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The stock over a hole in an open floor goes with the floor, and a boss standing in one stays.
+#[test]
+fn an_open_floor_is_cleared_over_its_holes_too() {
+    let r = tool().diameter / 2.0;
+    let c = v(50.0, 25.0);
+    let floor = region(rect(20.0, 0.0, 100.0, 50.0), vec![circle(c, 8.0)]);
+    let left = region(rect(0.0, 0.0, 20.0, 50.0), vec![]);
+    let boss = region(circle(c, 8.0), vec![]);
+    for (standing, over) in [(vec![left.clone()], true), (vec![left, boss], false)] {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }),
+            (
+                "adaptive",
+                Strategy::Adaptive2d {
+                    faces: vec![],
+                    passes: passes(0.0, -5.0, 5.0, 4.0),
+                    optimal_load: 2.0,
+                    from_outside: false,
+                    heavy_bite: Default::default(),
+                    rest: false,
+                },
+            ),
+        ] {
+            let (setup, geo) = open_floor(floor.clone(), standing.clone());
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let near = cut.iter().map(|q| q.dist(c)).fold(f64::INFINITY, f64::min);
+            if over {
+                for (q, a) in (0..=8).flat_map(|k| (0..24).map(move |j| (f64::from(k), TAU * f64::from(j) / 24.0))) {
+                    let p = v(c.x + q * a.det_cos(), c.y + q * a.det_sin());
+                    assert!(cut.iter().any(|m| m.dist(p) <= r + 0.05), "{kind}: stock left over the hole at {p:?}");
+                }
+            } else {
+                assert!(near >= 8.0 + r - 0.02, "{kind}: {near} from the middle of the boss");
+            }
+        }
+    }
 }
 
 /// A floor whose bottom is set .25 below it on purpose is still cleared off its open ends (Verify
@@ -8447,7 +8839,8 @@ mod open_chains {
         let mut p = passes(0.0, -10.0, 10.0, 1.0);
         p.lead_radius = lead;
         let run = RunOut { stock: stock_box(), part, floor: -10.0 };
-        open_chain_passes(&K, oc, Cutter { radius: 5.0, centre_cutting: None }, &p, stepovers, 0, 0.0, &run, None, &feeds(), Stop::NEVER).unwrap()
+        open_chain_passes(&K, oc, Cutter { radius: 5.0, centre_cutting: None }, &p, stepovers, 0, 0.0, None, &run, None, &feeds(), Stop::NEVER)
+            .unwrap()
     }
 
     /// A part wall standing just past the chain's right end (where the climbing pass starts).
@@ -8538,6 +8931,67 @@ mod open_chains {
             assert!(!run(&tp).is_empty());
             assert_eq!(run(&tp), run(&computer));
         }
+    }
+
+    /// One wall of a 14 mm slot with a 10 mm tool (Verify Vera, 2026-12-23): a roughing pass 3 mm
+    /// farther off has no room and is left out with a note, and the pass on the wall is still cut at
+    /// every depth. With a finish the wall keeps its last pass alone at the bottom. A tool too big for
+    /// the slot leaves the wall out in red.
+    #[test]
+    fn a_pass_with_no_room_beside_an_open_edge_is_left_out_and_the_rest_is_cut() {
+        let slot = |width: f64| {
+            let area = region(rect(0.0, 0.0, 100.0, width), vec![]);
+            OpenChain { chain: vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0) }], area, outside_area: false, on: false }
+        };
+        let made = |width: f64, stepovers: u32, finish: u32, by: f64| {
+            let mut p = passes(0.0, -10.0, 5.0, 3.0);
+            p.lead_radius = 0.0;
+            let run = RunOut { stock: stock_box(), part: &[], floor: -10.0 };
+            open_chain_passes(
+                &K,
+                &[slot(width)],
+                Cutter { radius: 5.0, centre_cutting: None },
+                &p,
+                stepovers,
+                finish,
+                by,
+                None,
+                &run,
+                None,
+                &feeds(),
+                Stop::NEVER,
+            )
+            .unwrap()
+        };
+        // Where the passes run along the wall, off it, at depth `z`.
+        let offs = |moves: &[Move], z: f64| {
+            let mut ys: Vec<f64> =
+                cuts(moves, z).iter().filter(|(a, b, _)| (a[0] - b[0]).abs() > 50.0).map(|(a, _, _)| (a[1] * 1e6).round() / 1e6).collect();
+            ys.dedup();
+            ys
+        };
+        let noted = |f: &[solidcraft_cam_model::Finding]| {
+            note_texts(f).iter().filter(|t| *t == solidcraft_cam_toolpath::open_chain::PASS_LEFT_OUT_NOTE).count()
+        };
+        let red = |f: &[solidcraft_cam_model::Finding]| f.iter().filter(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })).count();
+
+        let (moves, found) = made(30.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![8.0, 5.0], vec![8.0, 5.0]));
+        assert_eq!((noted(&found), red(&found)), (0, 0), "{found:?}");
+
+        let (moves, found) = made(14.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![5.0], vec![5.0]));
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        // Only the finish fits: it goes down every depth, then once more at the bottom.
+        let (moves, found) = made(14.0, 1, 1, 2.5);
+        assert_eq!(offs(&moves, -5.0), vec![5.0]);
+        assert_eq!(offs(&moves, -10.0), vec![5.0]);
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        let (moves, found) = made(9.0, 2, 0, 0.0);
+        assert!(moves.is_empty());
+        assert_eq!((noted(&found), red(&found)), (0, 1), "{found:?}");
     }
 
     /// A whole outline picked beside a run, with tabs on (Verify Vera on #695): the outline keeps
@@ -8916,4 +9370,118 @@ fn a_contour_lifts_over_a_pass_that_was_left_out() {
     assert!(open_chains::note_texts(&found).iter().any(|t| t.contains("1 contour pass left out")), "{found:?}");
     let entries = moves.windows(2).filter(|w| w[0].to[2] > -1.0 && (w[1].to[2] + 3.0).abs() < 1e-9).count();
     assert_eq!(entries, 2);
+}
+
+/// The form says when a tool is too big for the picks before anything is made (values that follow,
+/// 2026-12-23): the inside corners it can't reach into, a neck it can't pass, and no room at all.
+#[test]
+fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
+    use solidcraft_cam_toolpath::fit::{ToolFit, tool_fit};
+    // Widths to the thousandth of a millimetre they are measured to.
+    let fit = |r: &[Region2], side: Side, radius: f64, stock: f64, open: &[Seg2]| {
+        let f = tool_fit(&K, r, side, radius, stock, open, Stop::NEVER).unwrap();
+        let near = |x: Option<(usize, f64)>| x.map(|(n, w)| (n, (w * 100.0).round() / 100.0));
+        ToolFit { shut: near(f.shut), necked: near(f.necked), ..f }
+    };
+    let inside = |r: &Region2, radius: f64, stock: f64| fit(std::slice::from_ref(r), Side::Inside, radius, stock, &[]);
+    let round = |r: f64| {
+        let (w, h) = (60.0, 40.0);
+        let arc = |c: Vec2, start: f64| Seg2::Arc { center: c, radius: r, start, sweep: PI / 2.0 };
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        region(
+            Loop2 {
+                segs: vec![
+                    line(v(r, 0.0), v(w - r, 0.0)),
+                    arc(v(w - r, r), -PI / 2.0),
+                    line(v(w, r), v(w, h - r)),
+                    arc(v(w - r, h - r), 0.0),
+                    line(v(w - r, h), v(r, h)),
+                    arc(v(r, h - r), PI / 2.0),
+                    line(v(0.0, h - r), v(0.0, r)),
+                    arc(v(r, r), PI),
+                ],
+            },
+            vec![],
+        )
+    };
+    let one = ToolFit { pockets: 1, ..Default::default() };
+    let sharp = |n: usize| ToolFit { sharp: n, cornered: 1, ..one };
+    assert_eq!(inside(&round(3.0), 6.0, 0.0), ToolFit { tight: Some((4, 3.0)), cornered: 1, ..one });
+    assert_eq!(inside(&round(6.35), 6.35, 0.0), one, "a .250 corner takes a .500 tool");
+    assert_eq!(inside(&round(6.35), 6.35, 0.254), ToolFit { tight: Some((4, 6.35)), cornered: 1, ..one }, "not with stock left");
+    let square = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    assert_eq!(inside(&square, 1.0, 0.0), sharp(4));
+    // Open to the right, the tool runs out: two corners, and only the walls' width counts.
+    let right = Seg2::Line { a: v(60.0, 0.0), b: v(60.0, 40.0) };
+    assert_eq!(fit(std::slice::from_ref(&square), Side::Inside, 1.0, 0.0, &[right]), sharp(2));
+    let step = region(rect(0.0, 0.0, 8.0, 40.0), vec![]);
+    let out = Seg2::Line { a: v(8.0, 0.0), b: v(8.0, 40.0) };
+    assert_eq!(inside(&step, 5.0, 0.0).shut, Some((1, 8.0)), "between two walls");
+    assert_eq!(fit(std::slice::from_ref(&step), Side::Inside, 5.0, 0.0, &[out]), sharp(2), "off its open side");
+    // A plain pocket too narrow all over: how wide it is, and no word of its corners.
+    let narrow = region(rect(0.0, 100.0, 60.0, 109.53), vec![]);
+    assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.53)), ..one });
+    assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.53)), "it fits only without the stock left");
+    // An hourglass: both ends take the tool, the 6 mm between them does not.
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 7.0),
+        (40.0, 7.0),
+        (40.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 20.0),
+        (40.0, 20.0),
+        (40.0, 13.0),
+        (20.0, 13.0),
+        (20.0, 20.0),
+        (0.0, 20.0),
+    ];
+    let glass = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(inside(&glass, 5.0, 0.0), ToolFit { necked: Some((1, 6.0)), ..sharp(8) });
+    assert_eq!(inside(&glass, 2.0, 0.0), sharp(8));
+    // Round an island 10 mm from one wall and more from the others.
+    let island = region(rect(0.0, 0.0, 60.0, 50.0), vec![rect(20.0, 10.0, 40.0, 30.0)]);
+    assert_eq!(inside(&island, 4.0, 0.0), sharp(4), "the island's own corners stand out");
+    assert_eq!(inside(&island, 6.0, 0.0).necked, Some((1, 10.0)));
+    // Several pockets are counted.
+    let all = fit(&[square, narrow, round(15.0)], Side::Inside, 6.35, 0.0, &[]);
+    assert_eq!(all, ToolFit { pockets: 3, shut: Some((1, 9.53)), sharp: 4, cornered: 1, ..one });
+    // Round the outside of a part only the inside corner of its notch counts.
+    let pts = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (30.0, 20.0), (30.0, 40.0), (0.0, 40.0)];
+    let ell = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(fit(&[ell], Side::Outside, 5.0, 0.0, &[]), sharp(1));
+    // A round hole has no corner, whatever the tool.
+    assert_eq!(inside(&region(circle(v(0.0, 0.0), 10.0), vec![]), 9.0, 0.0), one);
+}
+
+#[test]
+fn an_open_contour_runs_out_past_pieces_that_overlap() {
+    // The run-outs are held off the part's prisms, whose pieces may overlap (a face's box over the
+    // section beside it): the booleans refuse those, and the whole open contour was lost with them
+    // (George's bar, 2026-12-23). One body stands in the way of the right end, in two pieces.
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    let block = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(100.0, 0.0) }];
+    let mut post = other_part("Post", [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    post.regions = vec![region(rect(104.0, -30.0, 120.0, 20.0), vec![]), region(rect(110.0, -30.0, 130.0, 20.0), vec![])];
+    let make = |obstacles: Vec<Obstacle>| {
+        let geo = Geometry {
+            open_chains: vec![OpenChain { area: block.clone(), chain: chain.clone(), outside_area: true, on: false }],
+            obstacles,
+            ..Default::default()
+        };
+        let mut s = contour_outside(passes(0.0, -5.0, 5.0, 4.0));
+        if let Strategy::Contour2d { open_chain, .. } = &mut s {
+            *open_chain = true;
+        }
+        generate(&no_booleans(), &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let cuts =
+        |t: &Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9).map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!(cuts(&make(Vec::new())) > 100.0 + r, "nothing in the way");
+    let held = make(vec![post]);
+    let near = nearest_below(&held, [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    assert!(near.is_finite() && near >= 4.0 - 0.02, "{near} from the post");
 }

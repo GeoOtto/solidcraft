@@ -17,6 +17,10 @@ pub struct SimulateParams {
     /// left out as they cannot cut into it (George, 2026-12-10). Slow on a big 3D finish.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Dimensions on the setup sheet, its warnings too, in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
 }
 
 /// One operation's share of a simulation.
@@ -78,8 +82,11 @@ pub struct SimulateResult {
     pub rapid_distance: f64,
     pub feed_time: f64,
     pub rapid_time: Option<f64>,
-    /// Feed time plus rapid time, seconds (tool changes not counted); `null` without a machine.
+    /// Feed time plus rapid time, seconds; `null` without a machine. Shown with
+    /// `cycle_time_leaves_out`.
     pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words.
+    pub cycle_time_leaves_out: Vec<String>,
     /// True once the toolpaths were checked against the stock, the part and the fixtures. False
     /// means only the times and distances were worked out; `warnings` says why.
     pub checked: bool,
@@ -152,6 +159,24 @@ pub struct PostParams {
     /// As `cam.simulate`'s `check_every_operation`.
     #[serde(default)]
     pub check_every_operation: bool,
+    /// Dimensions on the setup sheet, its warnings too, in both units, the design's first:
+    /// `0.4724" [12.000 mm]`. Without it: true.
+    #[serde(default)]
+    pub dual_units: Option<bool>,
+}
+
+/// One operation's time in the posted program, seconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct OperationTime {
+    pub operation: String,
+    /// Moves at a feed.
+    pub feed: f64,
+    /// Rapids, homes and the moves to and from a tool change.
+    pub rapid: f64,
+    /// Table turns.
+    pub rotary: f64,
+    pub tool_change: f64,
+    pub dwell: f64,
 }
 
 /// The result of `cam.post`.
@@ -169,6 +194,15 @@ pub struct PostResult {
     pub sheet: String,
     /// Lines in the program.
     pub lines: usize,
+    /// The posted program's time on the machine, seconds, tool changes included: never the whole
+    /// time, so shown with `cycle_time_leaves_out`. `null` when nothing was posted; feed time
+    /// plus rapid time for a control whose programs are not read back.
+    pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words.
+    pub cycle_time_leaves_out: Vec<String>,
+    /// The posted time split by operation, in program order; an operation left out of the program
+    /// is not in it. Empty when the program could not be read back.
+    pub operation_times: Vec<OperationTime>,
     pub warnings: Vec<String>,
     /// True only when Stop was pressed before the program was written: nothing was written.
     pub held: bool,
