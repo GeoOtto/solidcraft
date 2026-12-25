@@ -1647,15 +1647,23 @@ enum RowList {
 
 /// What stands at the end of a toolpath's row: how many problems it has in red, and how many
 /// warnings in yellow, each only when there are some; with neither, a green check once the
-/// background check has looked at all of it. A Generate or a check that ends changes the marks and
+/// background check has looked at all of it, and a ring while it is at it. A Generate or a check that ends changes the marks and
 /// never moves a row, which a line under it did.
 struct Marks {
     /// How many problems the background check found in it as it is now.
     found: usize,
     /// What its own making gave: red where some of the work was not done or not checked.
     own: crate::manufacture_warnings::Counts,
+    /// What the background check says of it; none when it has not looked at it as it is now.
+    check: Option<RowCheck>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowCheck {
+    /// Being checked now.
+    Checking,
     /// Checked as it is now, with nothing found and nothing left unchecked.
-    clear: bool,
+    Clear,
 }
 
 impl Marks {
@@ -1671,16 +1679,16 @@ impl Marks {
     /// The room they take, points: a name gets the rest of the row.
     fn room(&self, ui: &egui::Ui) -> f32 {
         let width = |n: usize| if n > 0 { count_galley(ui, n, egui::Color32::PLACEHOLDER).size().x + Self::GAP } else { 0.0 };
-        let check = if self.shows_check() { Self::check_side() + Self::GAP } else { 0.0 };
+        let check = if self.shown_check().is_some() { Self::check_side() + Self::GAP } else { 0.0 };
         width(self.red()) + width(self.own.other) + check
     }
 
-    /// Whether the green check stands there: never beside a count.
-    fn shows_check(&self) -> bool {
-        self.clear && self.red() == 0 && self.own.other == 0
+    /// The check's mark that stands there: never beside a count.
+    fn shown_check(&self) -> Option<RowCheck> {
+        self.check.filter(|_| self.red() == 0 && self.own.other == 0)
     }
 
-    /// The green check's side, points.
+    /// The check mark's side, points.
     fn check_side() -> f32 {
         solidcraft_theme::Tokens::get().space_14
     }
@@ -1690,12 +1698,21 @@ impl Marks {
         let t = solidcraft_theme::Tokens::get();
         let mut asked = None;
         let mut right = row.right() - 0.5 * Self::GAP;
-        if self.shows_check() {
+        if let Some(check) = self.shown_check() {
             let side = Self::check_side();
             let spot = egui::Rect::from_center_size(egui::pos2(right - 0.5 * side, row.center().y), egui::Vec2::splat(side));
-            ui_kit::icons::paint_ink(ui.painter(), spot, "check", t.form_success);
-            crate::scenario::publish_target(&format!("cam:checked:{key}"), spot);
-            ui.interact(spot, ui.scope_id().with(("cam_checked_mark", key)), egui::Sense::hover()).on_hover_text(tr!("ui.cam.row_checked"));
+            let (target, words) = match check {
+                RowCheck::Clear => {
+                    ui_kit::icons::paint_ink(ui.painter(), spot, "check", t.form_success);
+                    ("checked", tr!("ui.cam.row_checked"))
+                }
+                RowCheck::Checking => {
+                    ui.painter().circle_stroke(spot.center(), side / 2.0 - t.space_2, egui::Stroke::new(1.5, t.form_ink));
+                    ("checking", tr!("ui.cam.row_checking"))
+                }
+            };
+            crate::scenario::publish_target(&format!("cam:{target}:{key}"), spot);
+            ui.interact(spot, ui.scope_id().with(("cam_checked_mark", key)), egui::Sense::hover()).on_hover_text(words);
         }
         if self.red() > 0 {
             let spot = row_count(ui, row, right, self.red(), t.error);
@@ -1845,11 +1862,18 @@ fn program_view(
             // Gone while it is made again: the time of moves on their way out is no use.
             let making = crate::manufacture_making::making(app, &oid);
             let cut_time = if suppressed || making { None } else { made.cut_time(&[oid.as_str()]) };
+            let check = if suppressed || making {
+                None
+            } else if crate::manufacture_actions::operation_checking(app, &oid) {
+                Some(RowCheck::Checking)
+            } else {
+                crate::manufacture_actions::operation_clear(app, &oid).then_some(RowCheck::Clear)
+            };
             // Nor what the last making gave, while it is made again.
             let marks = Marks {
                 found: if suppressed { 0 } else { crate::manufacture_actions::operation_problems(app, &oid) },
                 own: if suppressed || making { Default::default() } else { made.warnings(&oid) },
-                clear: !suppressed && !making && crate::manufacture_actions::operation_clear(app, &oid),
+                check,
             };
             let mark = marks.room(ui);
             let room = mark + cut_time_room(ui, cut_time.as_ref());

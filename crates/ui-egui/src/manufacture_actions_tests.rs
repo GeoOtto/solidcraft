@@ -598,6 +598,32 @@ fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
     assert_eq!(with(&|d| d.every = true), none, "checked with the other setting");
 }
 
+/// A toolpath reads as being checked while a check of its setup looks at it as it is now.
+#[test]
+fn a_toolpath_is_being_checked_only_as_the_running_check_has_it() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"]})).unwrap()["setup"].as_str().unwrap().to_string();
+    let entry = json!({"setup": setup, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}});
+    let op = h.app.run("cam.operation.create", entry).unwrap()["operation"].as_str().unwrap().to_string();
+    let now: Toolpaths = vec![(op.clone(), path())];
+    let at = revision(&h.app);
+    let mut checking = |setup: &str, started_on: &Toolpaths, at: Revision, every: bool| {
+        let (mut run, _tx) = waiting("cam.simulate");
+        run.setup = setup.to_string();
+        let running = Some(Started { run, revision: at, toolpaths: started_on.clone(), every });
+        h.app.manufacture_actions.check = Check { now: now.clone(), running, ..Check::default() };
+        operation_checking(&h.app, &op)
+    };
+    assert!(checking(&setup, &now, at, false));
+    assert!(checking(&setup, &Vec::new(), at, false), "made by the check itself");
+    assert!(!checking(&setup, &vec![(op.clone(), path())], at, false), "made again since it started");
+    assert!(!checking("other", &now, at, false), "another setup's check");
+    assert!(!checking(&setup, &now, (at.0, at.1.wrapping_add(1)), false), "the design as it was");
+    assert!(!checking(&setup, &now, at, true), "with the other setting");
+}
+
 /// "No gouges" beside the bar is only of what the check could look at: how much it couldn't is said
 /// with it, while the check holds.
 #[test]

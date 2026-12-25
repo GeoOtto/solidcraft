@@ -789,6 +789,17 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
         .map_or(0, |(_, n)| *n)
 }
 
+/// Whether the background check is looking at `operation` as it is now.
+pub(crate) fn operation_checking(app: &SolveApp, operation: &str) -> bool {
+    let c = &app.manufacture_actions.check;
+    c.running.as_ref().is_some_and(|r| {
+        r.revision == revision(app)
+            && r.every == c.every
+            && app.session.doc.manufacture.setup(&r.run.setup).is_some_and(|s| s.operations.iter().any(|o| o.id == operation))
+            && path_of(&c.now, operation).is_some_and(|now| path_of(&r.toolpaths, operation).is_none_or(|at_start| Arc::ptr_eq(now, at_start)))
+    })
+}
+
 /// Whether the last check looked at `operation` as it is now and found nothing, with nothing of the
 /// setup left unchecked: what couldn't be looked at isn't tied to one toolpath, so while there is
 /// any of it none of them reads as clear.

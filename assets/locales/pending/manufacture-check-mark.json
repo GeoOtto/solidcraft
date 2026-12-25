@@ -1,26 +1,34 @@
 {
   "en": {
-    "ui.cam.row_checked": "Checked: no gouges or collisions found"
+    "ui.cam.row_checked": "Checked: no gouges or collisions found",
+    "ui.cam.row_checking": "Being checked for gouges and collisions"
   },
   "ar": {
-    "ui.cam.row_checked": "تم الفحص: لم يُعثر على حفر زائد أو تصادمات"
+    "ui.cam.row_checked": "تم الفحص: لم يُعثر على حفر زائد أو تصادمات",
+    "ui.cam.row_checking": "يجري الفحص بحثًا عن الحفر الزائد والتصادمات"
   },
   "de": {
-    "ui.cam.row_checked": "Geprüft: keine Konturverletzungen oder Kollisionen gefunden"
+    "ui.cam.row_checked": "Geprüft: keine Konturverletzungen oder Kollisionen gefunden",
+    "ui.cam.row_checking": "Wird auf Konturverletzungen und Kollisionen geprüft"
   },
   "he": {
-    "ui.cam.row_checked": "נבדק: לא נמצאו חריצות יתר או התנגשויות"
+    "ui.cam.row_checked": "נבדק: לא נמצאו חריצות יתר או התנגשויות",
+    "ui.cam.row_checking": "בבדיקה לחריצות יתר והתנגשויות"
   },
   "ja": {
-    "ui.cam.row_checked": "確認済み: 食い込みや衝突は見つかりませんでした"
+    "ui.cam.row_checked": "確認済み: 食い込みや衝突は見つかりませんでした",
+    "ui.cam.row_checking": "食い込みと衝突を確認中"
   },
   "ko": {
-    "ui.cam.row_checked": "검사 완료: 과절삭이나 충돌이 없습니다"
+    "ui.cam.row_checked": "검사 완료: 과절삭이나 충돌이 없습니다",
+    "ui.cam.row_checking": "과절삭과 충돌을 검사하는 중"
   },
   "vi": {
-    "ui.cam.row_checked": "Đã kiểm tra: không thấy cắt lẹm hay va chạm"
+    "ui.cam.row_checked": "Đã kiểm tra: không thấy cắt lẹm hay va chạm",
+    "ui.cam.row_checking": "Đang kiểm tra cắt lẹm và va chạm"
   },
   "zh": {
-    "ui.cam.row_checked": "已检查：未发现过切或碰撞"
+    "ui.cam.row_checked": "已检查：未发现过切或碰撞",
+    "ui.cam.row_checking": "正在检查过切和碰撞"
   }
 }
