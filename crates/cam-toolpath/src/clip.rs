@@ -8,6 +8,7 @@ use solidcraft_math::prelude::*;
 
 use crate::adaptive::split_at_points;
 use crate::geom2::{TOL, length, seg_meets_seg};
+use crate::place::Places;
 use crate::{Stop, ToolpathError};
 
 /// The keep-out of every fixture at one depth (`K(z)` per fixture): where the tool centre must
@@ -44,8 +45,25 @@ impl Run {
 fn holder<K: Regions>(kernel: &K, keep: &[(String, Vec<Region2>)], p: Vec2) -> Result<Option<String>, ToolpathError> {
     for (name, regions) in keep {
         for r in regions {
-            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+            if crate::place::place_of(kernel, r, p)? == RegionPlace::Inside {
                 return Ok(Some(name.clone()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `keep` laid out for asking [`holder`]'s question many times.
+fn laid_out(keep: &Fence) -> Vec<(&String, Vec<Places<'_>>)> {
+    keep.iter().map(|(name, regions)| (name, regions.iter().map(Places::new).collect())).collect()
+}
+
+/// [`holder`] of a keep-out laid out.
+fn holder_in<K: Regions>(kernel: &K, keep: &[(&String, Vec<Places<'_>>)], p: Vec2) -> Result<Option<String>, ToolpathError> {
+    for (name, regions) in keep {
+        for r in regions {
+            if r.place(kernel, p)? == RegionPlace::Inside {
+                return Ok(Some((*name).clone()));
             }
         }
     }
@@ -65,6 +83,7 @@ pub(crate) fn runs<K: Regions>(
 ) -> Result<Vec<Run>, ToolpathError> {
     let mut out: Vec<Run> = Vec::new();
     let mut at = 0.0;
+    let places = laid_out(keep);
     for s in segs {
         stop.check()?;
         let mut points: Vec<Vec2> = Vec::new();
@@ -79,7 +98,7 @@ pub(crate) fn runs<K: Regions>(
         }
         for piece in split_at_points(s, &points) {
             let len = piece.length();
-            let dropped = holder(kernel, keep, piece.mid())?;
+            let dropped = holder_in(kernel, &places, piece.mid())?;
             match out.last_mut() {
                 Some(last) if last.dropped == dropped => last.segs.push(piece),
                 _ => out.push(Run { segs: vec![piece], from: at, dropped, air: false, blocked_from: None }),
@@ -131,14 +150,16 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
         air: bool,
         touches: bool,
     }
-    let within = |regions: &[Region2], p: Vec2| -> Result<bool, ToolpathError> {
+    let within = |regions: &[Places<'_>], p: Vec2| -> Result<bool, ToolpathError> {
         for r in regions {
-            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if r.place(kernel, p)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
         Ok(false)
     };
+    let places = laid_out(keep);
+    let [touch_in, reach_in] = [touch, reach].map(|of| of.iter().map(Places::new).collect::<Vec<_>>());
     let mut pieces: Vec<Piece> = Vec::new();
     let mut at = 0.0;
     for s in segs {
@@ -151,10 +172,10 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
         }
         for seg in split_at_points(s, &points) {
             let mid = seg.mid();
-            let touches = within(touch, mid)?;
-            let air = !touches && !within(reach, mid)?;
+            let touches = within(&touch_in, mid)?;
+            let air = !touches && !within(&reach_in, mid)?;
             let len = seg.length();
-            pieces.push(Piece { fixture: holder(kernel, keep, mid)?, seg, from: at, air, touches });
+            pieces.push(Piece { fixture: holder_in(kernel, &places, mid)?, seg, from: at, air, touches });
             at += len;
         }
     }

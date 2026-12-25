@@ -2624,7 +2624,7 @@ fn disk_centre(r: &Region2) -> Option<Vec2> {
 const TINY_PIECE: f64 = 5e-2;
 
 /// `segs` with neighbours on one line, or on one circle turning the same way, joined.
-fn merge_runs(segs: &[Seg2], closed: bool) -> Vec<Seg2> {
+pub(crate) fn merge_runs(segs: &[Seg2], closed: bool) -> Vec<Seg2> {
     let mut out: Vec<Seg2> = Vec::with_capacity(segs.len());
     for &s in segs {
         if let Some(last) = out.last_mut()
@@ -2647,7 +2647,7 @@ fn merge_runs(segs: &[Seg2], closed: bool) -> Vec<Seg2> {
 }
 
 /// `a` then `b` as one line or arc, when they lie on one line or circle and turn the same way.
-fn join(a: &Seg2, b: &Seg2) -> Option<Seg2> {
+pub(crate) fn join(a: &Seg2, b: &Seg2) -> Option<Seg2> {
     if a.end().dist(b.start()) > BOOLEAN_TOLERANCE {
         return None;
     }
@@ -3183,7 +3183,11 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, stop: Stop) -> Result<Opti
         floor = if !ahead && low > 0 {
             piece.fronts[low - 1].link_area().to_vec()
         } else {
-            kernel.region_boolean(&floor, std::slice::from_ref(&bands[k][j]), BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+            let part = std::slice::from_ref(&bands[k][j]);
+            match crate::dilate::beside(&floor, part) {
+                Some(one) => one,
+                None => kernel.region_boolean(&floor, part, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
+            }
         };
         areas.push(floor.clone());
         let area = areas.len() - 1;
