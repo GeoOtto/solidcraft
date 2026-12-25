@@ -1073,7 +1073,8 @@ const SIDE_OPEN: f64 = 0.8;
 /// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
 /// left and right, is still a slot (Verify Vera, 2026-12-23).
 fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
-    let outside = |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
+    let outside =
+        |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
     let (mut looked, mut open) = (0usize, [0usize; 2]);
     for k in 1..=SIDE_STATIONS {
@@ -1276,7 +1277,7 @@ fn by_corridor<K: Regions>(
     }
     let stock = cut(kernel, one, &seed)?;
     // Too little stock for the smallest corridor there is.
-    if area(&stock) < LANE_LONG * (2.0 * (r + ae)).powi(2) {
+    if area(&stock) < LANE_LONG * (2.0 * (r + ae)).det_powi(2) {
         return Ok(None);
     }
     if let [s] = stock.as_slice()
@@ -1401,27 +1402,27 @@ impl Lane {
     /// is: the lane as wide as circles `step` apart leave it clear, from [`Lane::out`], and the
     /// circle's own front. `None` for a circle still out in the air.
     fn circle(&self, at: f64, rho: f64, step: f64) -> Option<(Region2, Chain)> {
-        let turn = self.u.y.atan2(self.u.x);
+        let turn = self.u.y.det_atan2(self.u.x);
         let centre = self.point(at, 0.0);
         let arc = |half: f64| Seg2::Arc { center: centre, radius: rho, start: turn - half, sweep: 2.0 * half };
         let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
         // How far back of the centre the circle meets the edge the ones before left.
         let back = at - 0.5 * step;
         let (half, mut outline) = if back > self.out + TOL {
-            let half = (-0.5 * step / rho).acos();
-            let b = rho * half.sin();
+            let half = (-0.5 * step / rho).det_acos();
+            let b = rho * half.det_sin();
             (half, vec![line(self.point(self.out, -b), self.point(back, -b))])
         } else {
             let c = (self.out - at) / rho;
             if c >= 1.0 - 1e-6 {
                 return None;
             }
-            (c.max(-1.0).acos(), Vec::new())
+            (c.max(-1.0).det_acos(), Vec::new())
         };
         let front = arc(half);
         outline.extend(split_full_circles(vec![front]));
         if outline.len() > 1 && back > self.out + TOL {
-            let b = rho * half.sin();
+            let b = rho * half.det_sin();
             outline.push(line(front.end(), self.point(self.out, b)));
             outline.push(line(self.point(self.out, b), self.point(self.out, -b)));
         } else {
@@ -1433,7 +1434,7 @@ impl Lane {
             let whole = Seg2::Arc { center: centre, radius: rho, start: turn + std::f64::consts::PI, sweep: std::f64::consts::TAU };
             Chain { segs: split_full_circles(vec![whole]), closed: true }
         } else {
-            Chain { segs: split_full_circles(vec![arc((((self.out - at) / rho).clamp(-1.0, 1.0)).acos())]), closed: false }
+            Chain { segs: split_full_circles(vec![arc((((self.out - at) / rho).clamp(-1.0, 1.0)).det_acos())]), closed: false }
         };
         Some((Region2 { outer: Loop2 { segs: outline }, holes: Vec::new() }, chain))
     }

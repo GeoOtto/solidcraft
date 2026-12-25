@@ -2057,9 +2057,9 @@ fn passes_meeting_in_an_open_slot_are_slowed_for_the_stock_the_other_side_left()
                     MoveKind::Arc { center, ccw, .. } => {
                         let c = v(center[0], center[1]);
                         let (a, b) = (v(from[0], from[1]) - c, v(m.to[0], m.to[1]) - c);
-                        let turn = (b.y.atan2(b.x) - a.y.atan2(a.x)).rem_euclid(TAU);
+                        let turn = (b.y.det_atan2(b.x) - a.y.det_atan2(a.x)).rem_euclid(TAU);
                         let turn = if ccw { turn } else { turn - TAU };
-                        let (sin, cos) = (a.y.atan2(a.x) + f * turn).sin_cos();
+                        let (sin, cos) = (a.y.det_atan2(a.x) + f * turn).det_sin_cos();
                         c + v(cos, sin) * a.length()
                     }
                     _ => v(from[0] + (m.to[0] - from[0]) * f, from[1] + (m.to[1] - from[1]) * f),
@@ -2316,7 +2316,7 @@ fn a_long_corridor_is_cut_along_its_length_from_a_lane_up_its_middle() {
         }
         let up_the_middle = |m: &&Move| match m.kind {
             MoveKind::Arc { center, .. } => {
-                (center[1] - wide / 2.0).abs() < 1e-6 && ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6
+                (center[1] - wide / 2.0).abs() < 1e-6 && ((m.to[0] - center[0]).det_hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6
             }
             _ => false,
         };
@@ -2405,7 +2405,7 @@ fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
         let (moves, found) = cut(None);
         assert_eq!((moves.clone(), found), cut(Some(&on_own_threads)), "{name}: other moves on several threads");
         let lane_circle = |m: &&Move| match m.kind {
-            MoveKind::Arc { center, .. } => ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6,
+            MoveKind::Arc { center, .. } => ((m.to[0] - center[0]).det_hypot(m.to[1] - center[1]) - 0.75 * r).abs() < 1e-6,
             _ => false,
         };
         let circles = moves.iter().filter(lane_circle).count() as f64;
@@ -2430,7 +2430,7 @@ fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
         };
         for w in moves.windows(2) {
             let (from, m) = (w[0].to, &w[1]);
-            let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
+            let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).det_hypot(from[1] - m.to[1]) < 1e-9;
             let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > feeds.cutting);
             let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
             for p in points {
