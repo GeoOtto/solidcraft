@@ -678,3 +678,75 @@ fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
         after.findings
     );
 }
+
+#[test]
+fn adaptive_roughing_comes_down_beside_the_stock_and_says_nothing_of_a_vise_there_is_not() {
+    // George (2026-12-09): 3D Adaptive comes in from outside the stock. The stock runs 2 mm round
+    // the 40 x 40 plate (-2..42) up to 21; the tool (radius 5) comes straight down where it
+    // stands clear of it, and cuts in from the side: no helix, no ramp. Later entries on a level
+    // may come down where that level is already cut; the first one on each level is the one
+    // that meets uncut stock, so it must stand beside it.
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// A first operation with rest on has nothing to rest from: it roughs plainly and comes in from
+/// outside too (George, 2026-12-09: "we want to avoid these little circles when it is open").
+#[test]
+fn rest_adaptive_roughing_also_comes_down_beside_the_stock() {
+    let (mut s, setup) = boss();
+    let mut op = adaptive(json!([]));
+    op["rest"] = json!(true);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// Every level's first descent is straight down and a tool radius clear of the stock (-2..42),
+/// and nothing is said of a vise in a setup that has none (George, 2026-12-25: "No line at all").
+fn first_entries_stand_beside_the_stock(t: &Toolpath) {
+    let mut last: Option<[f64; 3]> = None;
+    let mut levels: Vec<f64> = Vec::new();
+    for m in &t.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && m.to[2] < p[2] - 1e-9
+        {
+            assert!((p[0] - m.to[0]).abs() < 1e-9 && (p[1] - m.to[1]).abs() < 1e-9, "straight down: {p:?} -> {:?}", m.to);
+            if m.to[2] < 21.0 && !levels.iter().any(|z| (z - m.to[2]).abs() < 1e-6) {
+                levels.push(m.to[2]);
+                let out = (-2.0 - m.to[0]).max(m.to[0] - 42.0).max((-2.0 - m.to[1]).max(m.to[1] - 42.0));
+                assert!(out >= 5.0 - 1e-6, "a level's first entry beside the stock, a radius clear of it: {:?}", m.to);
+            }
+        }
+        last = Some(m.to);
+    }
+    assert!(!levels.is_empty());
+    assert!(!t.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", t.findings);
+}
+
+/// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the way
+/// around even though there's zero stock to cut there." A block the size of its stock with one corner
+/// to cut away: the first toolpath, rest on, stays by that corner.
+#[test]
+fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 68, "width": 60, "height": 10, "corner": [0, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 12, "width": 48, "height": 10, "corner": [68, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let mut kind = adaptive(json!([]));
+    (kind["rest"], kind["passes"]["top"]) = (json!(true), json!(20.0));
+    let id = add_op(&mut s, &setup, kind);
+    let (path, _) = made(&s, &id).unwrap().unwrap();
+    let low: Vec<_> = path.moves.iter().filter(|m| m.to[2] < 19.9).map(|m| m.to).collect();
+    assert!(low.iter().any(|p| p[2] < 11.1 && p[0] > 68.0 && p[1] > 48.0), "the corner is not cut: {:?}", path.findings);
+    assert!(low.iter().all(|p| p[0] > 40.0 && p[1] > 20.0), "the tool goes round where nothing is left: {low:?}");
+}

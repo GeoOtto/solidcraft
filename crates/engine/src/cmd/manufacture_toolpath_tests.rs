@@ -6267,3 +6267,119 @@ fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
     let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [opening], "passes": passes(IN, 0.0)});
     assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));
 }
+
+/// A 60 x 60 x 20 block with a 30 mm bore through its middle, roughed from a 64 x 64 x 21
+/// block of the design (body "Blank") after the commands `blank`, or with none from box stock of
+/// that size.
+fn bored_from(blank: Option<&[(&str, Value)]>) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 15, "height": 20, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    if let Some(cuts) = blank {
+        run(&mut s, "solid.box", json!({"length": 64, "width": 64, "height": 21, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
+        for (command, params) in cuts {
+            run(&mut s, command, params.clone());
+        }
+        setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}});
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+/// 3D Adaptive over [`bored_from`]'s part, ramping in.
+fn bored_rough(rest: bool) -> Value {
+    json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 2.0, "tolerance": 0.1, "rest": rest,
+           "passes": {"top": 21.0, "bottom": 0.5, "stepdown": 7.0, "stepover": 4.0, "radial_stock_to_leave": 0.5,
+                      "axial_stock_to_leave": 0.2, "clearance_height": 35.0, "retract_height": 26.0, "ramp_angle": 3f64.to_radians(), "lead_radius": 0.0}})
+}
+
+/// The toolpath `op` generates, and what it comes to: mm cut, lifts to the clearance or retract
+/// height, and minutes of feeding.
+fn roughed(s: &mut Session, setup: &str, rest: bool) -> (Toolpath, f64, usize, f64) {
+    let op = add_op(s, setup, bored_rough(rest));
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    let made = run(s, "cam.toolpath", json!({"operation": op}));
+    let t: Toolpath = serde_json::from_value(made["toolpath"].clone()).unwrap();
+    let (mut lifts, mut minutes, mut last) = (0, 0.0, t.moves[0].to);
+    for m in &t.moves {
+        lifts += usize::from(last[2] < 26.0 - 1e-6 && m.to[2] >= 26.0 - 1e-6);
+        if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.feed > 0.0 {
+            minutes += (0..3).map(|k| (m.to[k] - last[k]).powi(2)).sum::<f64>().sqrt() / m.feed;
+        }
+        last = m.to;
+    }
+    let mm = cut_length(&t.moves);
+    (t, mm, lifts, minutes)
+}
+
+fn same_moves(a: &Toolpath, b: &Toolpath) -> bool {
+    a.moves.len() == b.moves.len() && a.moves.iter().zip(&b.moves).all(|(a, b)| a.to == b.to && a.kind == b.kind && a.feed == b.feed)
+}
+
+/// Bill's plate (2026-12-24): the stock body was drilled already, and the first 3D Adaptive of the
+/// setup helixed down through the hole as if it were solid.
+#[test]
+fn a_first_3d_adaptive_from_a_predrilled_stock_body_leaves_its_hole_alone() {
+    let drilled =
+        [("solid.cylinder", json!({"radius": 11, "height": 21, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Blank"]}))];
+    let (mut s, setup) = bored_from(Some(&drilled));
+    let (rest, rest_mm, rest_lifts, _) = roughed(&mut s, &setup, true);
+    // Rest off roughs the whole block as before: the same path as from the box round the part.
+    let (off, off_mm, off_lifts, _) = roughed(&mut s, &setup, false);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    let (block, ..) = roughed(&mut boxed, &boxed_setup, false);
+    // Nothing is cut with the whole tool (radius 5) inside the hole (radius 11).
+    let in_the_hole = |t: &Toolpath| {
+        let mut last = t.moves[0].to;
+        let mut mm = 0.0;
+        for m in &t.moves {
+            let r = |p: [f64; 3]| (p[0] - 30.0).hypot(p[1] - 30.0);
+            if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && r(last) < 5.0 && r(m.to) < 5.0 {
+                mm += (m.to[0] - last[0]).hypot(m.to[1] - last[1]);
+            }
+            last = m.to;
+        }
+        mm
+    };
+    assert!(same_moves(&off, &block), "rest off goes another way than from box stock");
+    assert!(in_the_hole(&off) > 20.0, "the whole block is helixed into: {}", in_the_hole(&off));
+    assert!(in_the_hole(&rest) < 1.0, "cut in the air of the hole: {}", in_the_hole(&rest));
+    assert!(rest_mm < off_mm && rest_lifts <= off_lifts, "{rest_mm} mm, {rest_lifts} lifts against {off_mm} mm, {off_lifts} lifts");
+}
+
+/// A casting: its corners rounded, its bore cored halfway down from the top.
+#[test]
+fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
+    let cast = [
+        (
+            "solid.cylinder",
+            json!({"radius": 43, "height": 21, "base": [30, 30, 0], "axis": [0, 0, 1], "operation": "intersect", "targets": ["Blank"]}),
+        ),
+        ("solid.cylinder", json!({"radius": 11, "height": 12, "base": [30, 30, 9], "axis": [0, 0, 1], "operation": "cut", "targets": ["Blank"]})),
+    ];
+    let (mut s, setup) = bored_from(Some(&cast));
+    let (rest, rest_mm, _, rest_min) = roughed(&mut s, &setup, true);
+    let (off, off_mm, _, off_min) = roughed(&mut s, &setup, false);
+    assert!(rest_min < off_min, "{rest_min} min, {rest_mm} mm against {off_min} min, {off_mm} mm");
+    // The core's bottom is solid under z 9: the levels below it are still cut out to the bore.
+    let deepest = rest.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(deepest < 1.0, "{deepest}");
+}
+
+/// A stock body that is a plain box is roughed as that box, rest on or off, move for move.
+#[test]
+fn a_first_3d_adaptive_from_a_plain_box_body_is_the_one_from_box_stock() {
+    for rest in [true, false] {
+        let (mut body, body_setup) = bored_from(Some(&[]));
+        let (mut boxed, boxed_setup) = bored_from(None);
+        let (a, ..) = roughed(&mut body, &body_setup, rest);
+        let (b, ..) = roughed(&mut boxed, &boxed_setup, rest);
+        assert!(same_moves(&a, &b), "rest {rest}: {} moves against {}", a.moves.len(), b.moves.len());
+    }
+}

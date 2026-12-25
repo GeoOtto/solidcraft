@@ -2134,6 +2134,52 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// Levels with the same area, stock and air share the passes worked out for the first of them, and
+/// each still gives the moves and notes it gives on its own, at its own height; another area gets
+/// its own passes.
+#[test]
+fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
+    let r = 5.0;
+    let entry =
+        |from: f64| adaptive::Entry { from, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let block = |w: f64| {
+        let tc = vec![region(rect(-3.0 * r, r, w + 3.0 * r, 40.0 + 1.5 * r), vec![])];
+        let beside = [region(rect(-r - 0.01, 0.0, w + r + 0.01, 40.0 + r + 0.01), vec![])];
+        let air = K.region_boolean(&tc, &beside, solidcraft_kernel_api::BoolOp::Cut, 1e-6).unwrap();
+        (tc, vec![region(rect(0.0, 0.0, w, 40.0), vec![])], air)
+    };
+    let kept = adaptive::Kept::default();
+    let cut = |w: f64, from: f64, z: f64, kept: &adaptive::Kept| {
+        let (tc, material, air) = block(w);
+        let area = adaptive::Area::ToolCentre(&tc);
+        let cutter = Cutter { radius: r, centre_cutting: None };
+        let style = adaptive::FrontStyle::default();
+        adaptive::clear_level_kept(
+            &K,
+            area,
+            Some(&material),
+            cutter,
+            z,
+            3.0,
+            &feeds(),
+            &entry(from),
+            style,
+            Stop::NEVER,
+            &|_| {},
+            None,
+            Some(&air),
+            kept,
+        )
+        .unwrap()
+    };
+    for (w, from, z) in [(60.0, 0.0, -2.0), (60.0, -2.0, -4.0), (45.0, -4.0, -6.0), (60.0, -6.0, -8.0)] {
+        let alone = cut(w, from, z, &adaptive::Kept::default());
+        let shared = cut(w, from, z, &kept);
+        assert_eq!(shared, alone, "{w} wide at {z}");
+        assert!(shared.0.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.0.iter().any(|m| m.to[2] < z));
+    }
+}
+
 /// Verify Vera (2026-12-22, links at the free feed): a link runs at it only where the tool has
 /// already cut, 0.004 in or more off the stock as it stands and the part's walls, and never ends
 /// in contact at it. A boss near one end of the stock: the fronts reach it and round it while the
