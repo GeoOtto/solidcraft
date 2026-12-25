@@ -23,6 +23,8 @@ const PAST_ENDS: f64 = 10.0;
 const AT_RIM: f64 = 0.5;
 /// How near its words a leader's end is the one at them, as a share of the letters' height.
 const AT_WORDS: f64 = 1.5;
+/// How far off its words a callout's own dimension line can pass, in letters.
+const BY_WORDS: f64 = 1.0;
 /// A direction's part smaller than this is none.
 const NO_PART: f64 = 1e-6;
 /// How far short of what it measures a dimension's drawn line may stop (its arrow's head is drawn
@@ -30,6 +32,8 @@ const NO_PART: f64 = 1e-6;
 const ARROW: f64 = 1.25;
 /// How nearly along its size a dimension's drawn line runs, as the cosine: about 1 degree.
 const DRAWN_ALONG: f64 = 0.9998;
+/// How square a drawn line runs to a direction: about 1 degree, as the cosine.
+const SQUARE: f64 = 0.02;
 /// Most points given for one thing to be seen by.
 const MAX_SEEN: usize = 24;
 /// Points round a rim it is seen by, and a bolt circle is drawn with.
@@ -242,6 +246,16 @@ pub fn parallel(a: Vec3, b: Vec3) -> bool {
 /// Whether a face with this normal is seen edge on from `n`.
 pub fn edge_on(normal: Vec3, n: Vec3) -> bool {
     normal.dot(n).abs() <= 1e-9
+}
+
+/// Whether a circle is round about the line through `at` along `axis` with `p` inside it: turning
+/// what it is the edge of takes `p` to any other place as far from that line.
+pub fn turns_within(rim: &Rim, at: Vec3, axis: Vec3, p: Vec3) -> bool {
+    let off = |q: Vec3| {
+        let v = q - at;
+        (v - axis * v.dot(axis)).len()
+    };
+    parallel(rim.axis, axis) && off(rim.center) <= SAME_MM && off(p) < rim.radius
 }
 
 /// Whether `p` is on the line through `at` along `axis`.
@@ -611,6 +625,13 @@ fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool
     parallel(*a, *b) && at.iter().zip(stood).all(|(x, y)| (x - y).abs() <= SAME_MM)
 }
 
+/// How many places these spans are besides those `known`, counted as [`count_spans`] does.
+pub fn count_spans_besides(spans: &[Span], known: &[Span]) -> usize {
+    let known: Vec<(Vec3, [f64; 2])> = known.iter().map(Span::stand).collect();
+    let apart = |s: &&Span| !known.iter().any(|k| same_place(k, &s.stand()));
+    count_spans(&spans.iter().filter(apart).cloned().collect::<Vec<_>>())
+}
+
 /// How many places these spans are, one told twice or either way round being one.
 pub fn count_spans(spans: &[Span]) -> usize {
     let mut apart: Vec<(Vec3, [f64; 2])> = Vec::new();
@@ -622,29 +643,82 @@ pub fn count_spans(spans: &[Span]) -> usize {
     apart.len()
 }
 
-/// The span the print's own dimension line is drawn between: a line of the callout's ends at each
-/// of its ends. `lines` are the two ends of each, over the model. None when no line of it says, or
-/// two places fit about as well.
+/// A line of a callout's that passes by its words: over, under or beside them, or straight on from
+/// them. A witness line, off at the end of the dimension, is not one.
+struct ByWords {
+    /// The way it runs.
+    way: Vec3,
+    /// Its two ends along that way from the words' middle, low first.
+    ends: [f64; 2],
+    /// How far off to the side it passes.
+    off: f64,
+}
+
+fn by_words(sheet: &Sheet, lines: &[Vec3]) -> Vec<ByWords> {
+    let letter = sheet.wide.min(sheet.high);
+    let passes = |pair: &[Vec3]| {
+        let &[p, q] = pair else { return None };
+        let way = (q - p).normalized().filter(|_| p.dist(q) > letter * 0.2)?;
+        let across = sheet.toward().cross(way);
+        let (u, w) = ((p - sheet.middle).dot(way), (q - sheet.middle).dot(way));
+        let off = (p - sheet.middle).dot(across);
+        (off.abs() <= sheet.half(across) + letter * BY_WORDS).then_some(ByWords {
+            way,
+            ends: [u.min(w), u.max(w)],
+            off,
+        })
+    };
+    lines.chunks_exact(2).filter_map(passes).collect()
+}
+
+/// The ways a callout's own dimension line runs: a line with the words' middle beside it, or two in
+/// line with the words between them. Empty when no line says (a leader, an ordinate, none drawn).
+pub fn measures_along(sheet: &Sheet, lines: &[Vec3]) -> Vec<Vec3> {
+    let letter = sheet.wide.min(sheet.high);
+    let near = by_words(sheet, lines);
+    let own = |l: &&ByWords| {
+        let [lo, hi] = l.ends;
+        let on = |o: &ByWords| {
+            let same = l.way.dot(o.way);
+            let off = if same < 0.0 { -o.off } else { o.off };
+            same.abs() >= DRAWN_ALONG && (l.off - off).abs() <= letter * 0.3
+        };
+        let past = |o: &ByWords| {
+            if l.way.dot(o.way) < 0.0 {
+                o.ends[1] <= 0.0
+            } else {
+                o.ends[0] >= 0.0
+            }
+        };
+        (lo <= 0.0 && hi >= 0.0) || (hi <= 0.0 && near.iter().any(|o| on(o) && past(o)))
+    };
+    near.iter().filter(own).map(|l| l.way).collect()
+}
+
+/// Whether a callout's own dimension line runs another way than `along`.
+pub fn drawn_another_way(sheet: &Sheet, lines: &[Vec3], along: Vec3) -> bool {
+    let ways = measures_along(sheet, lines);
+    !ways.is_empty() && !ways.iter().any(|w| w.dot(along).abs() >= DRAWN_ALONG)
+}
+
+/// The span the print's own dimension line is drawn between: a line of the callout's, by its words,
+/// ends at each of its ends. `lines` are the two ends of each, over the model. None when no line of
+/// it says, or two places fit about as well.
 pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Option<&'a Span> {
     let letter = sheet.wide.min(sheet.high);
     let score = |s: &Span| -> Option<f64> {
-        let across = sheet.toward().cross(s.along);
         let (lo, hi, _) = s.stands(sheet);
         // An arrow's line may stop at the back of its head.
         let reach = (letter * ARROW).min((hi - lo) * 0.25);
+        // Its witness lines run square to it, and one can be about as long as another size.
+        if drawn_another_way(sheet, lines, s.along) {
+            return None;
+        }
         let mut ends: Vec<(f64, f64)> = Vec::new();
-        for pair in lines.chunks_exact(2) {
-            let &[p, q] = pair else { continue };
-            let along = (q - p)
-                .normalized()
-                .is_some_and(|d| d.dot(s.along).abs() >= DRAWN_ALONG);
-            if along && p.dist(q) > letter * 0.2 {
-                ends.extend([p, q].map(|e| {
-                    (
-                        (e - sheet.middle).dot(s.along),
-                        (e - sheet.middle).dot(across),
-                    )
-                }));
+        for l in by_words(sheet, lines) {
+            let same = l.way.dot(s.along);
+            if same.abs() >= DRAWN_ALONG {
+                ends.extend(l.ends.map(|u| (u * same.signum(), l.off * same.signum())));
             }
         }
         let mut best: Option<f64> = None;
@@ -668,9 +742,26 @@ pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Optio
 }
 
 /// The span counted from the print's zero (the place of it along each model axis, where it has
-/// one): the one with an end there. None when that is none or more than one place.
-pub fn span_from_zero(spans: &[Span], zero: [Option<f64>; 3]) -> Option<&Span> {
+/// one): the one with an end there. None when that is none or more than one place. Its line, when it
+/// has one by its words, comes from what it is for, square to the way it counts.
+pub fn span_from_zero<'a>(
+    sheet: &Sheet,
+    spans: &'a [Span],
+    lines: &[Vec3],
+    zero: [Option<f64>; 3],
+) -> Option<&'a Span> {
+    let near = by_words(sheet, lines);
+    let own = !measures_along(sheet, lines).is_empty();
+    let counts = |s: &Span| {
+        if own {
+            return !drawn_another_way(sheet, lines, s.along);
+        }
+        near.is_empty() || near.iter().any(|l| l.way.dot(s.along).abs() <= SQUARE)
+    };
     let from = |s: &&Span| {
+        if !counts(s) {
+            return false;
+        }
         let (along, at) = s.stand();
         <[f64; 3]>::from(along)
             .into_iter()
@@ -1003,11 +1094,52 @@ mod tests {
         ]
         .concat();
         assert_eq!(found(&broken), Some((42.0, true)));
-        // Up the sheet: the one that way, and not one across.
-        assert_eq!(found(&line([20.0, 0.0], [20.0, 10.0])), Some((0.0, false)));
+        // Up the sheet, by its words: the one that way, and not one across.
+        let beside = small(23.0, 5.0);
+        let up_line = line([20.0, 0.0], [20.0, 10.0]);
+        let up_found = drawn_span(&beside, &spans, &up_line).map(|s| s.along == Vec3::X);
+        assert_eq!(up_found, Some(false));
+        assert_eq!(found(&up_line), None, "nowhere near its words");
         // One end only, or a slanted leader, tells nothing.
         assert_eq!(found(&line([42.0, -8.0], [70.0, -8.0])), None);
         assert_eq!(found(&line([42.0, -8.0], [51.9, -6.0])), None);
+    }
+
+    #[test]
+    fn a_witness_line_from_a_bore_is_not_the_dimension_line() {
+        // A bore 20 up and 20 in from the left: its height is drawn just left of the part, with a
+        // witness line from the bore out to it.
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        let across = span(0.0, 20.0, 20.0);
+        let mut up = Span {
+            along: Vec3::Y,
+            ..span(20.0, 20.0, 0.0)
+        };
+        up.b.from = vec![Vec3::new(20.0, 20.0, 0.0)];
+        let sheet = callout(-3.0, 10.0);
+        let lines = [
+            line([-3.0, 0.0], [-3.0, 7.0]),
+            line([-3.0, 13.0], [-3.0, 20.0]),
+            line([20.0, 20.0], [-4.0, 20.0]),
+            line([-1.0, 0.0], [-4.0, 0.0]),
+        ]
+        .concat();
+        let told = |spans: &[Span]| drawn_span(&sheet, spans, &lines).map(|s| s.along);
+        assert_eq!(told(std::slice::from_ref(&across)), None);
+        assert_eq!(told(&[across, up]), Some(Vec3::Y));
+        assert_eq!(measures_along(&sheet, &lines).len(), 1);
+        assert!(drawn_another_way(&sheet, &lines, Vec3::X));
+        assert!(!drawn_another_way(&sheet, &lines, Vec3::Y));
+        // No line by its words, or a leader's shoulder, says no way.
+        assert!(!drawn_another_way(&sheet, &lines[4..], Vec3::X));
+        let shoulder = line([1.5, 10.0], [9.0, 10.0]);
+        assert!(!drawn_another_way(&sheet, &shoulder, Vec3::Y));
+        // Nor is it counted from the zero the other way; an ordinate's line runs square to it.
+        let zeros = [Some(0.0); 3];
+        let spans = [span(0.0, 20.0, 20.0)];
+        assert!(span_from_zero(&sheet, &spans, &lines, zeros).is_none());
+        let ordinate = line([-3.0, 13.0], [-3.0, 20.0]);
+        assert!(span_from_zero(&sheet, &spans, &ordinate, zeros).is_some());
     }
 
     #[test]
@@ -1017,7 +1149,9 @@ mod tests {
             span(0.0, 12.0, 0.0),
             span(12.0, 24.0, 0.0),
         ];
-        let from = |zero: [Option<f64>; 3]| span_from_zero(&spans, zero).map(|s| s.a.from[0].x);
+        let from = |zero: [Option<f64>; 3]| {
+            span_from_zero(&callout(20.0, -8.0), &spans, &[], zero).map(|s| s.a.from[0].x)
+        };
         assert_eq!(from([Some(0.0), None, None]), Some(0.0));
         assert_eq!(from([Some(12.0), None, None]), None, "two are at it");
         assert_eq!(from([None, Some(0.0), None]), None, "the other way's zero");
