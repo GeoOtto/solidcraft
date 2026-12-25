@@ -173,9 +173,10 @@ pub struct FaceRead {
 }
 
 /// Every face of `body`: most of the time a comparison takes. The kernel answers for one face of a
-/// body at a time, so two bodies can be read side by side, not two faces.
+/// body at a time, so two bodies can be read side by side, not two faces. `None` when `stop` says
+/// so, asked before each face: one can mean proving a blend again.
 #[must_use]
-pub fn face_reads(body: &Body) -> Vec<FaceRead> {
+pub fn face_reads(body: &Body, stop: &dyn Fn() -> bool) -> Option<Vec<FaceRead>> {
     let read = |f: usize| {
         let surface = face_surface(body, f);
         let read = |free: bool| body.with_trimmed_face(f, |t| inside(t, free)).ok().flatten().unwrap_or_default();
@@ -186,7 +187,7 @@ pub fn face_reads(body: &Body) -> Vec<FaceRead> {
         }
         FaceRead { surface, within }
     };
-    (0..body.face_count()).map(read).collect()
+    (0..body.face_count()).map(|f| (!stop()).then(|| read(f))).collect()
 }
 
 impl<'a> RevSolid<'a> {

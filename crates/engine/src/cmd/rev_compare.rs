@@ -8,6 +8,7 @@ use cad_geom::rev_place::{Placing, placings};
 use cad_geom::rigid::Rigid3;
 use serde_json::Value;
 use solidcraft_kernel::Body;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::CommandSpec;
 use super::manufacture_casting_feature::FeatureMap;
@@ -60,14 +61,20 @@ pub fn compare_rev_bodies(old: &Body, new: &Body, stop: &dyn Fn() -> bool) -> st
     if new.is_mesh() {
         return Err(RevSide::New);
     }
-    let mut read = solidcraft_cam_par::map(4, |i| {
+    // `stop` answers on this thread alone: it is asked here all the while and handed on.
+    let stopped = AtomicBool::new(stop());
+    let heard = || stopped.load(Ordering::Relaxed);
+    let read = |i: usize| {
         let body = if i % 2 == 0 { old } else { new };
-        if i < 2 { (face_reads(body), None) } else { (Vec::new(), Some(FeatureMap::of(body))) }
-    })
-    .into_iter();
+        let read = if i < 2 { (face_reads(body, &heard), None) } else { (None, (!heard()).then(|| FeatureMap::of(body))) };
+        Ok::<_, std::convert::Infallible>(read)
+    };
+    let Ok(read) = solidcraft_cam_par::try_map_polled(4, read, &mut || {
+        stopped.fetch_or(stop(), Ordering::Relaxed);
+    });
+    let mut read = read.into_iter();
     let mut next = || read.next().unwrap_or_default();
-    let (x, y) = (next().0, next().0);
-    let (Some(f), Some(g)) = (next().1, next().1) else { return Ok(None) };
+    let ((Some(x), _), (Some(y), _), (_, Some(f)), (_, Some(g))) = (next(), next(), next(), next()) else { return Ok(None) };
     let a = RevSolid::of(old, x).ok_or(RevSide::Old)?;
     let b = RevSolid::of(new, y).ok_or(RevSide::New)?;
     let Some(placings) = placings(&a, &b, REV_LIMITS, NEAR_FIT, stop) else { return Ok(None) };
