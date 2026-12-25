@@ -1264,8 +1264,8 @@ fn with_library_vise(s: &mut Session, setup: &str) {
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
 }
 
-/// A setup with a library fixture: its operations were checked against the part, so Simulate
-/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
+/// A setup with a library fixture that can't be placed: its operations were checked against the
+/// part, so Simulate says "not fully checked", naming the fixture, and never "not checked against the part" (Sully on 102936, Vera on
 /// #439); with no part body at all it still says "not checked against the part".
 #[test]
 fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
@@ -1274,7 +1274,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     with_library_vise(&mut s, &setup);
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
+    assert!(lines.iter().any(|w| w.contains("is not fully checked: fixture vise was not checked")), "{r}");
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
