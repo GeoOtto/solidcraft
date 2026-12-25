@@ -3126,7 +3126,7 @@ fn a_cone_in_a_hole_stands_for_the_wall_under_it_alone() {
         };
         names.iter().zip(faces(app)).filter_map(radius).collect()
     };
-    let mut taken = |app: &mut SolveApp, setup: &str| {
+    let taken = |app: &mut SolveApp, setup: &str| {
         let mut form = OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Drill);
         live_pick(app, &mut form, false);
         (form.geometry.len(), walls(app, &form))
