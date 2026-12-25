@@ -943,15 +943,6 @@ fn made<K: Regions>(
                         ),
                     });
                 }
-                if workholding.is_none() {
-                    findings.push(Finding {
-                        at: [0.0, 0.0, passes.bottom],
-                        kind: FindingKind::FixtureUnchecked {
-                            fixture: fixtures::NO_WORKHOLDING.to_string(),
-                            reason: "the open contour runs out past the stock at full depth, and those run-outs were not checked against a vise or fixture: make sure both ends are clear".to_string(),
-                        },
-                    });
-                }
             }
             // The outlines together, so the pass round one never cuts into another standing closer
             // than the tool (Verify Vera, 2026-12-23). The holes one at a time: one the tool is too
@@ -1062,16 +1053,6 @@ fn made<K: Regions>(
                 if entry.is_none() {
                     entry = o.entry;
                 }
-                if o.entry.is_some() && workholding.is_none() {
-                    let at = o.entry.unwrap_or_default();
-                    opened_notes.push(Finding {
-                        at: [at.x, at.y, passes.bottom],
-                        kind: FindingKind::FixtureUnchecked {
-                            fixture: fixtures::NO_WORKHOLDING.to_string(),
-                            reason: "the contour runs out past the stock's end at full depth, and those run-outs were not checked against a vise or fixture: make sure that side is clear".to_string(),
-                        },
-                    });
-                }
                 opened = o.regions;
                 &opened
             } else {
@@ -1133,9 +1114,6 @@ fn made<K: Regions>(
             };
             findings = found;
             findings.extend(off.note);
-            if off.ran_off && workholding.is_none() {
-                findings.extend(open_sides_unchecked(&moves, RUNS_OUT_PAST));
-            }
             moves
         }
         Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
@@ -1382,7 +1360,7 @@ fn made<K: Regions>(
                             .map_err(ToolpathError::kernel)?,
                     };
                     let rem = if *rest { remaining } else { None };
-                    let (moves, mut found) = match fixtures {
+                    let (moves, found) = match fixtures {
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
@@ -1390,12 +1368,6 @@ fn made<K: Regions>(
                         }
                         None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
-                    // No vise or fixture to check the open sides against: entered from outside
-                    // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
-                    // warning"), as 3D adaptive says it.
-                    if fixtures.is_none() {
-                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
-                    }
                     (moves, found)
                 }
                 None => {
@@ -1445,9 +1417,6 @@ fn made<K: Regions>(
                         _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     found.extend(off.note);
-                    if off.ran_off && workholding.is_none() {
-                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
-                    }
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
                     if *from_outside && !all_floors {
@@ -2148,18 +2117,6 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
-}
-
-/// Why [`open_sides_unchecked`] warns: entered beside the stock, or run out past it.
-const CAME_IN_BESIDE: &str = "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear";
-const RUNS_OUT_PAST: &str = "it runs off this floor's open sides, and the part of the cut past the stock was not checked against a vise or fixture: make sure those sides are clear";
-
-/// The red warning for a toolpath that comes in beside the stock, or runs out past it, with no
-/// vise or fixture in the setup to check that against (George's card, 2026-12-09: "Yes, with a
-/// red warning"): at its first feed move.
-fn open_sides_unchecked(moves: &[Move], reason: &str) -> Option<Finding> {
-    let m = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid))?;
-    Some(Finding { at: m.to, kind: FindingKind::FixtureUnchecked { fixture: fixtures::NO_WORKHOLDING.to_string(), reason: reason.to_string() } })
 }
 
 /// The areas a pocket or adaptive clears for its picks ([`floors_run_off`]).
