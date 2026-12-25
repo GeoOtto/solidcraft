@@ -63,8 +63,10 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     if let Some(boxes) = kept(body, whole) {
         return boxes;
     }
-    let faces: Vec<Corners> =
-        body.face_boxes().unwrap_or_default().iter().map(|b| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])).collect();
+    // A mesh, an open sheet and a body in several shells stay one box.
+    let sound = !body.is_mesh() && body.shell_count() == 1 && body.is_manifold_solid().unwrap_or(false);
+    let boxes = sound.then(|| body.face_boxes()).flatten();
+    let faces: Vec<Corners> = boxes.unwrap_or_default().iter().map(|b| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])).collect();
     let mut boxes = solidcraft_cam_fixture::levels::boxes_by_level(&faces, &levels);
     // A face's box may be a hair larger than the face; none of it is past the body's own.
     for (low, high) in &mut boxes {

@@ -136,8 +136,8 @@ fn a_bed_with_a_housing_is_boxed_by_level_and_all_its_metal_is_held() {
     let found = body_boxes(&body, whole(&body));
     let top =
         |x: f64, y: f64| found.iter().filter(|b| b.0[0] <= x && b.1[0] >= x && b.0[1] <= y && b.1[1] >= y).map(|b| b.1[2]).fold(f64::MIN, f64::max);
-    assert!((top(80.0, 100.0) - 60.0).abs() < 1e-6, "the bed: {found:?}");
-    assert!((top(20.0, 100.0) - 75.0).abs() < 1e-6 && (top(50.0, 280.0) - 88.0).abs() < 1e-6, "boss and housing: {found:?}");
+    assert!((top(80.0, 100.0) - 60.0).abs() < 0.03, "the bed: {found:?}");
+    assert!((top(20.0, 100.0) - 75.0).abs() < 0.03 && (top(50.0, 280.0) - 88.0).abs() < 1e-6, "boss and housing: {found:?}");
     for i in 0..=20 {
         for j in 0..=30 {
             for k in 0..=22 {

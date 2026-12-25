@@ -450,7 +450,7 @@ fn a_later_setup_starts_with_the_last_ones_offset_and_material() {
     // Typed over, the second keeps its own and the third follows it. The saved pick comes along.
     let mut p = p;
     p["wcs"]["offset"] = json!({"kind": "standard", "number": 56});
-    p["material_text"] = json!("");
+    p.as_object_mut().unwrap().remove("material_text");
     p["material"] = json!("steel-1018");
     h.app.run("cam.setup.create", p).unwrap();
     let prog = program(&mut h.app);
