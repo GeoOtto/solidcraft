@@ -1298,6 +1298,22 @@ fn boundary(
             }
             // The edge's own tolerance: how far its curve may stand off the face.
             let accept = (rules.tol * 10.0).max(1e-6) + edge.tolerance.max(0.0);
+            // An end node is the vertex's own point, and a line's nodes lie on the chord between
+            // its two (see [`edges::sample_edge`]), so they may also stand off the edge's curve by
+            // as much as those vertices' own tolerances, as a STEP file's corners do.
+            let loose = [0, 1].map(|i| {
+                (edge.vertices.get(i))
+                    .and_then(|&v| vertex_point(v))
+                    .map_or(0.0, |(_, tol)| if tol.is_finite() { tol } else { 0.0 })
+            });
+            let line = matches!(edge.curve, Curve::Line { .. });
+            let last = n.points.len().saturating_sub(1);
+            let by_vertex = |k: usize| match k {
+                0 => loose[0],
+                k if k == last => loose[1],
+                _ if line => loose[0].max(loose[1]),
+                _ => 0.0,
+            };
             let mut ep: Vec<Vec3> = n.points.clone();
             let mut es: Vec<bool> = n.params.iter().map(|t| n.snapped.contains(t)).collect();
             let mut eq: Vec<[f64; 2]> = Vec::with_capacity(ep.len());
@@ -1314,7 +1330,7 @@ fn boundary(
                         format!("node {k}: the surface does not evaluate at {q:?}"),
                     )
                 })?;
-                if !(on.dist(*p) <= accept) {
+                if !(on.dist(*p) <= accept + by_vertex(k)) {
                     return Err(fail(
                         oe.edge,
                         format!(
@@ -1788,11 +1804,24 @@ fn untangle(
         // loop may traverse the edge backwards, while edge parameters always increase.
         let faces: Vec<usize> = tangled.iter().map(|(fi, _)| *fi).collect();
         let mut redo: Vec<usize> = Vec::new();
-        // Two curves touching a hair apart become one point first; what still crosses is split
-        // in the next round.
-        let welds = touching_nodes(&faces, boundaries, evals, nodes, tol);
-        let welded = !welds.is_empty();
-        let split = if welds.is_empty() {
+        // Two edges that cross inside the tolerance of the corner they share end there, whatever
+        // their curves do past it; two curves touching a hair apart become one point first. What
+        // still crosses is split in the next round.
+        let corners = corner_nodes(b, &faces, boundaries, evals, nodes);
+        let cut = !corners.is_empty();
+        for (e, drop) in corners {
+            if let Some(n) = nodes.get_mut(e as usize) {
+                edges::drop_nodes(n, &drop);
+            }
+            redo.extend(edge_faces.get(e as usize).into_iter().flatten().copied());
+        }
+        let welds = if cut {
+            std::collections::BTreeMap::new()
+        } else {
+            touching_nodes(&faces, boundaries, evals, nodes, tol)
+        };
+        let welded = cut || !welds.is_empty();
+        let split = if !welded {
             crossing_parameters(&faces, boundaries, evals, nodes)
         } else {
             std::collections::BTreeMap::new()
@@ -1851,6 +1880,70 @@ fn untangle(
         }
     }
     Ok(Vec::new())
+}
+
+/// The nodes of the faces `faces` that lie past the crossing of two edges at the corner they
+/// share, by edge: a corner that stands off its edges' curves within its own tolerance (a STEP
+/// file's, 0.05 to 0.15 mm off) ends each curve at its nearest point, and where the two leave the
+/// corner a few degrees apart (a sliver's sharp point) those ends lie past where the curves cross.
+/// Within its tolerance the corner is one point, so each edge runs straight from its vertex to its
+/// first node past the crossing; no split of the chords would part curves that do cross. Only
+/// nodes within the vertex's tolerance are named, and never an edge's end nodes.
+fn corner_nodes(
+    b: &brep::Brep,
+    faces: &[usize],
+    boundaries: &[Boundary],
+    evals: &[poles::Face],
+    nodes: &[edges::Nodes],
+) -> std::collections::BTreeMap<u32, std::collections::BTreeSet<usize>> {
+    let mut out: std::collections::BTreeMap<u32, std::collections::BTreeSet<usize>> =
+        std::collections::BTreeMap::new();
+    for &fi in faces {
+        let (Some(fb), Some(s)) = (boundaries.get(fi), evals.get(fi)) else {
+            continue;
+        };
+        for event in tangle::events(s, fb.reach, &fb.loops) {
+            let segment = |(l, k): (usize, usize)| fb.segments.get(l)?.get(k).copied();
+            let (Some((e, j)), Some((oe, _))) = (segment(event.at), segment(event.other)) else {
+                continue;
+            };
+            let (Some(edge), Some(other), Some(n)) = (
+                b.edges.get(e as usize),
+                b.edges.get(oe as usize),
+                nodes.get(e as usize),
+            ) else {
+                continue;
+            };
+            if e == oe || edge.vertices[0] == edge.vertices[1] {
+                continue;
+            }
+            for (end, v) in edge.vertices.iter().enumerate() {
+                if !other.vertices.contains(v) {
+                    continue;
+                }
+                let Some(vertex) = b.vertices.get(*v as usize) else {
+                    continue;
+                };
+                let corner = Vec3::new(vertex.point[0], vertex.point[1], vertex.point[2]);
+                // The edge's nodes from its vertex to the crossing, the vertex's own left out.
+                let j = j as usize;
+                let past = if end == 0 {
+                    1..j + 1
+                } else {
+                    j + 1..n.points.len().saturating_sub(1)
+                };
+                let inside = |k: usize| {
+                    n.points
+                        .get(k)
+                        .is_some_and(|p| p.dist(corner) <= vertex.tolerance)
+                };
+                if !past.is_empty() && past.clone().all(inside) {
+                    out.entry(e).or_default().extend(past);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// One parameter per physical event, independent of the number or traversal of its faces.
@@ -4394,6 +4487,7 @@ fn plan_face(
                 tol,
                 within: sag <= tol && unmeasured == 0,
                 caps: std::mem::take(&mut caps),
+                off: sag::off(s, tol, &poles, &fixed, &all, &triangles),
             });
         }
     }

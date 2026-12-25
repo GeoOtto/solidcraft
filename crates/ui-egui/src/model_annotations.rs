@@ -24,6 +24,7 @@ use cad_values::{Vec2, Vec3};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use solidcraft_engine::doc::annotations::{AnnotationPlane, ModelControls};
 use solidcraft_engine::doc::drawing::dimension::Status;
+use solidcraft_engine::doc::manufacture_print::PrintAnnotation;
 use solidcraft_engine::doc::{Document, ModelState};
 use solidcraft_engine::drawing_scene;
 use solidcraft_engine::geom::gdt::{self, Style};
@@ -186,6 +187,20 @@ fn worked(app: &SolveApp) -> Arc<Worked> {
     worked
 }
 
+/// Whether the model is wrong for annotation `a` as it is now: its geometry is gone, or it is outside
+/// the limits it carries. None for one whose geometry is not looked for (a note; one with no links).
+pub(crate) fn wrong_now(app: &SolveApp, a: &PrintAnnotation) -> Option<bool> {
+    let worked = worked(app);
+    match a {
+        PrintAnnotation::Dimension { plane, constraint } => {
+            let now = worked.planes.iter().find(|v| v.id == *plane)?.now.as_ref()?;
+            Some(now.is_lost(constraint) || now.outside.contains(constraint))
+        }
+        PrintAnnotation::Frame { id } | PrintAnnotation::Datum { id } => worked.all.iter().find(|p| p.id == *id).map(|p| p.lost),
+        PrintAnnotation::Note { .. } | PrintAnnotation::Unknown => None,
+    }
+}
+
 /// Every shown annotation, worked out again only when the design or the model changed.
 pub(crate) fn placed(app: &SolveApp) -> Arc<Vec<Placed>> {
     if app.session.doc.annotations.planes.is_empty() {
@@ -227,7 +242,9 @@ pub(crate) fn draw(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             continue;
         }
         let Some(rect) = screen_rect(app, p, proj) else { continue };
-        let ink = if p.lost { t.warning } else { t.text }.gamma_multiply(fade);
+        // In the print's ink, as every annotation, on a window dark enough for it.
+        let own = if solidcraft_theme::viewport_dark() { crate::print_look::ink(&app.preferences) } else { t.text };
+        let ink = if p.lost { t.warning } else { own }.gamma_multiply(fade);
         DRAWN.with(|d| d.borrow_mut().push((tile, p.id, rect.expand(pad(scale)).intersect(tile))));
         crate::scenario::publish_target(&format!("annotation:{}", p.id), rect);
         paint_box(painter, rect, p.end.and_then(|e| proj.to_screen(e)), p.kind, &p.layout, ink, fade, scale);
@@ -305,6 +322,11 @@ pub(crate) fn end_of(app: &SolveApp, id: u64) -> Option<Vec3> {
 /// overlap: what a right-click there is about.
 pub(crate) fn drawn_at(at: Pos2) -> Option<u64> {
     DRAWN.with(|d| d.borrow().iter().rev().find(|(tile, _, rect)| tile.contains(at) && rect.contains(at)).map(|(_, id, _)| *id))
+}
+
+/// Where frame or datum `id`'s box was drawn last (screen), in the view tile `tile`.
+pub(crate) fn drawn_rect_in(tile: Rect, id: u64) -> Option<Rect> {
+    DRAWN.with(|d| d.borrow().iter().find(|(t, drawn, _)| *drawn == id && *t == tile).map(|(_, _, rect)| *rect))
 }
 
 /// Where frame or datum `id`'s box was drawn last (screen), in any tile.
@@ -414,7 +436,10 @@ fn shown_kind(app: &SolveApp, p: &Placed) -> bool {
         Kind::Frame => FRAMES,
         Kind::Datum => DATUMS,
     };
-    !app.session.folder_hidden(&folder_key(p.component)) && !app.session.folder_hidden(&kind_key(p.component, kind))
+    // A view of the print laid over the part already draws it.
+    !crate::manufacture_print_dims::hides_annotation(app, p.id)
+        && !app.session.folder_hidden(&folder_key(p.component))
+        && !app.session.folder_hidden(&kind_key(p.component, kind))
 }
 
 /// The Annotations folder's menu: show or hide each kind of annotation (dimensions, frames, datums),
@@ -728,8 +753,10 @@ pub(crate) fn draw_dims(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dr
             continue;
         }
         // Where the model has it now; a dimension whose geometry is gone stays where it was, in
-        // the colour a failing dimension has.
-        let (sketch, lost) = view.now.as_ref().map_or((&p.sketch, &[][..]), |n| (&n.sketch, &n.lost[..]));
-        crate::browser::sketch_dims(app, painter, proj, view.id, sketch, plane, lost, true, drawn);
+        // the colour a failing dimension has, and so does one outside its own limits (George,
+        // 2026-12-23).
+        let sketch = view.now.as_ref().map_or(&p.sketch, |n| &n.sketch);
+        let failing: Vec<String> = view.now.iter().flat_map(|n| n.lost.iter().chain(&n.outside)).cloned().collect();
+        crate::browser::sketch_dims(app, painter, proj, view.id, sketch, plane, &failing, true, drawn);
     }
 }

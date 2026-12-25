@@ -506,7 +506,11 @@ fn adaptive_links_cross_over_a_fixture_above_the_retract() {
 #[test]
 fn a_raised_fixture_or_an_earlier_setups_stock_makes_the_3d_toolpath_again() {
     let (mut s, setup) = boss();
-    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 30, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp", "name": "ClampBox"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 6, "width": 40, "height": 30, "corner": [60, 0, 0], "operation": "new", "body_name": "Clamp", "name": "ClampBox"}),
+    );
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
     let op = add_op(&mut s, &setup, steep_shallow());
     let generated = |s: &mut Session, op: &str| run(s, "cam.operation.generate", json!({"operation": op}))["generated"][0].clone();
@@ -520,11 +524,8 @@ fn a_raised_fixture_or_an_earlier_setups_stock_makes_the_3d_toolpath_again() {
     assert!(low >= 45.0, "a link crosses at {low}, below the raised clamp (45)");
 
     // A second setup on what the first left: changing the first setup's stock makes it again.
-    let second = run(
-        &mut s,
-        "cam.setup.create",
-        json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}),
-    )["setup"]
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}))
+        ["setup"]
         .as_str()
         .unwrap()
         .to_string();
@@ -785,7 +786,8 @@ fn flow_and_blend_follow_the_picked_face_whatever_the_other_bodies_are_called() 
         assert!(fixture == plain, "a fixture named Aux changed the passes");
         // A second part body makes the box of stock longer, so the ways between may differ: the
         // cuts on the picked face may not (but for the last bits of a number).
-        let cuts = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.0).abs() < 0.021).map(|m| m.to).collect::<Vec<_>>();
+        let cuts =
+            |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.0).abs() < 0.021).map(|m| m.to).collect::<Vec<_>>();
         let differ = |a: &[Move]| {
             let (a, b) = (cuts(a), cuts(&plain));
             let at = a.iter().zip(&b).position(|(p, q)| p.iter().zip(q).any(|(p, q)| (p - q).abs() > 1e-9));
@@ -796,5 +798,160 @@ fn flow_and_blend_follow_the_picked_face_whatever_the_other_bodies_are_called() 
         let (swapped, _) = moves(&mut s, json!(["Part", "Aux"]), json!([]));
         assert_eq!(differ(&swapped), None, "the part bodies' order changed the cuts");
         assert!(swapped == in_order, "the part bodies' order changed the passes");
+    }
+}
+
+fn lowest_rapid_down(t: &Toolpath) -> Option<f64> {
+    let mut at: Option<[f64; 3]> = None;
+    let mut low: Option<f64> = None;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Rapid
+            && m.to[2] < p[2]
+        {
+            low = Some(low.map_or(m.to[2], |l: f64| l.min(m.to[2])));
+        }
+        at = Some(m.to);
+    }
+    low
+}
+
+/// Finishing knows only the part: with nothing roughed first, Steep and shallow's plunges came
+/// down at a rapid to 2.54 over each contour, deep in the stock (Sid, 2026-12-10, on George's
+/// plate: 195 rapids into the stock). Made as the program makes it, each rapid stops 2.54 over
+/// the stock left before it (the whole stock here, top 21) and the rest is fed, and a red
+/// warning at the top says the finishing cuts stock no roughing took (Verify Vera); after a
+/// roughing that cleared round the boss, the rapids come down low again.
+#[test]
+fn finishing_rapids_stop_over_the_stock_left_and_say_when_nothing_was_roughed() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let (bare, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let low = lowest_rapid_down(&bare).expect("rapids down");
+    assert!(low < 21.0, "the passes alone rapid down to {low}: the test needs them inside the stock");
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let low = lowest_rapid_down(&t).expect("rapids down");
+    assert!(low >= 21.0 + 2.54 - 1e-9, "a rapid comes down to {low}, inside 2.54 of the stock's top (21)");
+    assert!(t.moves.iter().any(|m| m.kind == MoveKind::Linear && m.feed == 300.0), "the plunges feed at the plunge feed");
+    let red = t.findings.first().expect("findings");
+    assert!(matches!(red.kind, FindingKind::UnroughedStock { length } if length > 0.0), "{:?}", t.findings);
+    assert!(red.kind.holds_post());
+    assert!(!t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not be read"))), "{:?}", t.findings);
+
+    // A roughing first clears round the boss: plunges there rapid well below the stock's top.
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, adaptive(json!([])));
+    let op = add_op(&mut s, &setup, steep_shallow());
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let low = lowest_rapid_down(&t).expect("rapids down");
+    assert!(low < 21.0, "after the roughing the rapids still stop at {low}");
+    // No rapid ends with the tool's disc on the boss's wall below its top plus 2.54, except one
+    // whose disc stays off the boss (the boss is the part: a pass's start touches it, the
+    // conservative copy shows its skin there).
+    let mut at: Option<[f64; 3]> = None;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind == MoveKind::Rapid
+            && m.to[2] < p[2]
+            && m.to[2] < 20.0 + 2.54 - 1e-9
+        {
+            assert!(off_boss(m.to) > 5.0, "a rapid down to {:?} has the tool on the boss", m.to);
+        }
+        at = Some(m.to);
+    }
+}
+
+/// An edge's vertices may be listed against its interval's direction: each is measured from the
+/// end of the face's boundary it is nearer, so a sound edge reads no gap (it read its whole
+/// length, and the toolpath stood that far off the part), and a vertex off its end reads that much.
+#[test]
+fn an_edge_listed_backwards_measures_no_gap() {
+    use solidcraft_kernel_api::record::brep::Loop;
+    let plate = solidcraft_kernel::box_solid(solidcraft_kernel_api::Vec3::ZERO, solidcraft_kernel_api::Vec3::new(152.4, 101.6, 19.05)).unwrap();
+    let rec = plate.record();
+    let mut uses = 0;
+    for face in &rec.faces {
+        let surface = solidcraft_kernel::probe::surface_eval(face.parameters()).unwrap();
+        for lp in &face.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let edge = &rec.edges[oe.edge as usize];
+                let [a, b] = [edge.vertices[0], edge.vertices[1]].map(|v| rec.vertices[v as usize].point);
+                let gap = |ends| use_off_face(&surface, edge, &oe.pcurve, ends).unwrap();
+                assert!(gap([Some(a), Some(b)]) < 1e-9);
+                assert!(gap([Some(b), Some(a)]) < 1e-9, "backwards: {}", gap([Some(b), Some(a)]));
+                let moved = [a[0], a[1], a[2] + 0.004];
+                assert!((gap([Some(b), Some(moved)]) - 0.004).abs() < 1e-9);
+                uses += 1;
+            }
+        }
+    }
+    assert_eq!(uses, 24, "a box's 12 edges, each used by two faces");
+}
+
+/// How far a toolpath feeds (mm), cuts and plunges alike.
+fn fed_length(t: &Toolpath) -> f64 {
+    let mut at: Option<[f64; 3]> = None;
+    let mut sum = 0.0;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind != MoveKind::Rapid
+        {
+            sum += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2) + (m.to[2] - p[2]).det_powi(2)).sqrt();
+        }
+        at = Some(m.to);
+    }
+    sum
+}
+
+#[test]
+fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let rest = |on: bool| {
+        let mut a = adaptive(json!([]));
+        a["rest"] = json!(on);
+        a
+    };
+    // First in a setup on its own stock, rest on is ordinary roughing.
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, rest(true));
+    let again = add_op(&mut s, &setup, rest(false));
+    let after = add_op(&mut s, &setup, rest(true));
+    let st = s.world_state().unwrap();
+    let (first, _, _) = toolpath_of(&s, &st, &first).unwrap();
+    let (again, _, _) = toolpath_of(&s, &st, &again).unwrap();
+    let (after, _, _) = toolpath_of(&s, &st, &after).unwrap();
+    assert_eq!(first.moves, again.moves, "rest on, first on the setup's own stock, clears it all as rest off does");
+    let (whole, left) = (fed_length(&again), fed_length(&after));
+    assert!(whole > 0.0);
+    assert!(left < 0.5 * whole, "after the same roughing, rest roughing still feeds {left} of {whole} mm");
+    assert!(
+        !after.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not read"))),
+        "{:?}",
+        after.findings
+    );
+}
+
+/// Flow and Blend keep their rapids out of the stock left, and off the setup's fixtures, as the
+/// other finishing strategies do: with nothing roughed, every rapid stops 2.54 over the stock's
+/// top (21) and a red warning says the finishing cuts stock no roughing took.
+#[test]
+fn flow_and_blend_rapids_stop_over_the_stock_left() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let (mut s, setup) = boss();
+    let top = level_face(&s, 20.0);
+    for strategy in ["flow3d", "blend3d"] {
+        let op = add_op(&mut s, &setup, blend(&top, json!({"strategy": strategy})));
+        let (bare, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let low = lowest_rapid_down(&bare).expect("rapids down");
+        assert!(low < 21.0 + 2.54 - 1e-9, "{strategy}: the passes alone rapid down to {low}: the test needs them lower");
+        let st = s.world_state().unwrap();
+        let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+        let low = lowest_rapid_down(&t).expect("rapids down");
+        assert!(low >= 21.0 + 2.54 - 1e-9, "{strategy}: a rapid comes down to {low}");
+        assert!(matches!(t.findings.first().map(|f| &f.kind), Some(FindingKind::UnroughedStock { .. })), "{strategy}: {:?}", t.findings);
     }
 }

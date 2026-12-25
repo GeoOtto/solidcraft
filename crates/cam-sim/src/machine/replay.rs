@@ -91,8 +91,9 @@ pub enum JointFrom {
     /// A linear axis last set by a word in this work offset: the offset plus the word (plus the
     /// tool length on Z).
     Offset(WorkOffset),
-    /// A linear axis last set under `G254` or `G234`, where the offset turns with the table.
-    Turned,
+    /// A linear axis last set under `G254` or `G234` in this work offset, which turns with the
+    /// table. The joint keeps it while held through later blocks (`G53 Z0.` after `G255`).
+    Turned(WorkOffset),
 }
 
 /// The program as joint values.
@@ -223,6 +224,9 @@ struct State {
     /// The lines of the reader's findings, in order: a sample past one starts a run.
     findings: Vec<usize>,
     from: Vec<JointFrom>,
+    /// The program's length step, mm (`NcReadBack::resolution`): how far an arc's ends may sit
+    /// off one circle.
+    resolution: f64,
 }
 
 /// How the move arriving at a sample runs.
@@ -256,7 +260,8 @@ pub fn replay(program: &NcReadBack, machine: &Machine, options: &ReplayOptions, 
     }
     let mut findings: Vec<usize> = program.findings.iter().map(NcFinding::line).collect();
     findings.sort_unstable();
-    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings, from: vec![JointFrom::Machine; ax.count] };
+    let resolution = if program.resolution.is_finite() { program.resolution.max(0.0) } else { 0.0 };
+    let mut st = State { joints: vec![None; ax.count], turns: 0.0, broken: false, findings, from: vec![JointFrom::Machine; ax.count], resolution };
     let mut stopped = false;
     for m in &program.motions {
         if !stopped && cancel() {
@@ -386,6 +391,9 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             st.from[i] = JointFrom::Machine;
         }
         forget(st);
+        if z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, Arrive::Rapid);
     }
     if !moving {
@@ -409,6 +417,9 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             }
             st.from[i] = JointFrom::Machine;
         }
+        if axes.iter().all(|l| *l == 'Z') && z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, arrive);
     }
     if m.mode == NcMode::Machine {
@@ -420,6 +431,10 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
             }
         }
         forget(st);
+        let only_z = ['X', 'Y', 'B', 'C'].iter().all(|l| m.target.get(*l).is_none());
+        if only_z && m.target.get('Z').is_some_and(|z| z.abs() <= 1e-9) && z_home_unplaced(ax, st) {
+            return Ok(());
+        }
         return push(r, ax, st, m.line, arrive);
     }
     let offset = match m.mode {
@@ -431,7 +446,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
     let mark = |st: &mut State| {
         for (i, l, _) in &ax.linear {
             if matches!(m.mode, NcMode::Tcpc { .. }) || m.target.get(*l).is_some() {
-                st.from[*i] = if let NcMode::Work { .. } = m.mode { JointFrom::Offset(offset) } else { JointFrom::Turned };
+                st.from[*i] = if let NcMode::Work { .. } = m.mode { JointFrom::Offset(offset) } else { JointFrom::Turned(offset) };
             }
         }
     };
@@ -454,7 +469,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         let (Some(a), Some(b)) = (start_words, m.target.xyz()) else {
             return Err("a move whose start or end is not known".into());
         };
-        let path = Path::new(&m.kind, a, b)?;
+        let path = Path::new(&m.kind, a, b, st.resolution)?;
         let (Some(a0), Some(a1)) =
             (start_angles.iter().copied().collect::<Option<Vec<f64>>>(), end_angles.iter().copied().collect::<Option<Vec<f64>>>())
         else {
@@ -465,7 +480,10 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
         mark(st);
         for k in 1..=n {
             let t = k as f64 / n as f64;
-            let w = path.at(t);
+            // The control ends the arc at its programmed end, which may sit off the start's
+            // circle by the program's rounding: the last step goes there, so the next move starts
+            // where the machine is, and a chain of arcs (a helix down) never drifts.
+            let w = if k == n { b } else { path.at(t) };
             let ang: Vec<Option<f64>> = a0.iter().zip(&a1).map(|(x, y)| Some(x + (y - x) * t)).collect();
             let words = NcAxes { x: Some(w[0]), y: Some(w[1]), z: Some(w[2]), ..m.target };
             let j = joints_for(ax, st, m.mode, &words, &ang, o, l);
@@ -510,13 +528,13 @@ fn words_now(ax: &Axes, st: &State, mode: NcMode, o: Vec3, l: f64) -> Option<Vec
 }
 
 /// A move's words from start to end: straight, or round an arc (helical along its normal).
-enum Path {
+pub(super) enum Path {
     Line(Vec3, Vec3),
     Arc { center: Vec3, normal: Vec3, u: Vec3, sweep: f64, radius: f64, rise: f64 },
 }
 
 impl Path {
-    fn new(kind: &NcMotionKind, a: Vec3, b: Vec3) -> Result<Path, String> {
+    pub(super) fn new(kind: &NcMotionKind, a: Vec3, b: Vec3, resolution: f64) -> Result<Path, String> {
         let NcMotionKind::Arc { center, normal, ccw } = kind else { return Ok(Path::Line(a, b)) };
         let n = scale(*normal, 1.0 / norm(*normal).max(1e-300));
         let flat = |p: Vec3| {
@@ -525,7 +543,11 @@ impl Path {
         };
         let (u, v) = (flat(a), flat(b));
         let radius = norm(u);
-        if !(radius > 1e-9 && radius.is_finite()) || (norm(v) - radius).abs() > 1e-3 * radius.max(1.0) {
+        // The ends may sit off one circle by the program's own rounding: the start, the end and
+        // the centre are each written to the control's last place, so the two radii can differ
+        // by up to about two steps (half a step on each of six words); 1.44 steps was the worst
+        // on a posted UMC job (2026-12-19). Two steps are allowed on top of the size allowance.
+        if !(radius > 1e-9 && radius.is_finite()) || (norm(v) - radius).abs() > 1e-3 * radius.max(1.0) + 2.0 * resolution {
             return Err("an arc whose ends are not on one circle".into());
         }
         let mut sweep = dot(n, cross(u, v)).det_atan2(dot(u, v));
@@ -537,6 +559,14 @@ impl Path {
         let rise = dot(sub(b, a), n);
         // The centre moved into the start's plane, so the helix rises from there.
         Ok(Path::Arc { center: add(*center, scale(n, dot(sub(a, *center), n))), normal: n, u, sweep, radius, rise })
+    }
+
+    /// How far the tool goes along it, mm.
+    pub(super) fn length(&self) -> f64 {
+        match self {
+            Path::Line(a, b) => norm(sub(*b, *a)),
+            Path::Arc { sweep, radius, rise, .. } => (sweep * radius).det_hypot(*rise),
+        }
     }
 
     fn at(&self, t: f64) -> Vec3 {
@@ -569,6 +599,22 @@ fn samples(path: &Path, turn_by: f64, options: &ReplayOptions) -> Result<usize, 
         return Err(format!("a move that needs more than {} samples", options.max_samples));
     }
     Ok((n as usize).max(1))
+}
+
+/// Whether Z has just gone to machine home (the top of its travel) while another joint is not
+/// placed yet: the program's safe start (`G53 Z0.`, then the tool change, before the first
+/// X Y move; or a retract after a move the reader could not follow). The tool only climbs to the
+/// top of its travel, which nothing the program put there can be above, and where X and Y are
+/// is not the program's to check (Paul's 2-10865 look-alike, 2026-12-19: "Line 11 not checked
+/// on the machine: not every axis has been placed yet" on every program). Nothing is sampled, so
+/// nothing is swept across it: the next sample starts a run.
+fn z_home_unplaced(ax: &Axes, st: &mut State) -> bool {
+    let z_home = ax.letter_joint('Z').and_then(|i| st.joints.get(i).copied().flatten()).is_some_and(|z| z.abs() <= 1e-9);
+    let unplaced = st.joints.iter().any(Option::is_none);
+    if z_home && unplaced {
+        st.broken = true;
+    }
+    z_home && unplaced
 }
 
 /// A sample at the joints now, when all are known; else the line is not checked. A rapid that
@@ -650,6 +696,9 @@ mod tests {
             home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
+            table: None,
+            tool_setter: None,
+            timing: Default::default(),
         }
     }
 
@@ -683,7 +732,7 @@ mod tests {
     }
 
     fn program(motions: Vec<NcMotion>) -> NcReadBack {
-        NcReadBack { motions, findings: Vec::new() }
+        NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }
     }
 
     fn opts(offsets: Vec<(WorkOffset, Vec3)>, length: f64) -> ReplayOptions {
@@ -702,7 +751,14 @@ mod tests {
     /// back, the origin taken off.
     fn tip_in_part(j: &[f64], o: Vec3, l: f64) -> Vec3 {
         let ax = axes(&umc()).unwrap();
-        let st = State { joints: j.iter().map(|v| Some(*v)).collect(), turns: 0.0, broken: false, findings: Vec::new(), from: Vec::new() };
+        let st = State {
+            joints: j.iter().map(|v| Some(*v)).collect(),
+            turns: 0.0,
+            broken: false,
+            findings: Vec::new(),
+            from: Vec::new(),
+            resolution: 0.0,
+        };
         words_now(&ax, &st, NcMode::Tcpc { offset: G54 }, o, l).unwrap()
     }
 
@@ -741,6 +797,41 @@ mod tests {
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
         assert!(close(&r.samples[1].joints, &[0.0, -180.0, -390.0]), "{:?}", r.samples);
         assert!(r.complete());
+    }
+
+    #[test]
+    fn the_programs_safe_start_at_z_home_is_not_listed_as_not_checked() {
+        // Every posted program starts `G53 Z0.`, then the tool change, before its first X Y move
+        // (Paul's 2-10865 look-alike: "not every axis has been placed yet" on each program). Z
+        // only climbs to the top of its travel there: nothing to check, nothing listed, and the
+        // first sample starts a run, so nothing is swept from a place not known.
+        let home = NcAxes { z: Some(0.0), ..NcAxes::default() };
+        let p = program(vec![
+            mv(1, NcMotionKind::Rapid, NcMode::Machine, home, None),
+            mv(2, NcMotionKind::ToolChange { tool: 24, by_hand: false }, work(G54), NcAxes::default(), None),
+            mv(3, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+        ]);
+        let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
+        assert!(r.complete(), "{:?}", r.not_checked);
+        assert_eq!(r.samples.len(), 1);
+        assert!(r.samples[0].line == 3 && r.samples[0].starts_run, "{:?}", r.samples);
+        // A G28 of Z alone is the same start.
+        let p = program(vec![
+            mv(1, NcMotionKind::Home { axes: vec!['Z'] }, NcMode::Machine, NcAxes::default(), None),
+            mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+        ]);
+        assert!(run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0)).complete());
+        // Z sent anywhere but home, or X with it, while X and Y are not known: still listed.
+        for (line1, why) in
+            [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")]
+        {
+            let p = program(vec![
+                mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None),
+                mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+            ]);
+            let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
+            assert_eq!(r.not_checked, vec![NotChecked { from: 1, to: 1, why: "not every axis has been placed yet".into() }], "{why}");
+        }
     }
 
     #[test]
@@ -879,6 +970,64 @@ mod tests {
         assert_eq!(r.not_checked[0].why, "an arc whose ends are not on one circle");
     }
 
+    /// A posted inch arc's ends sit on its circle only to the program's last place: this one, from
+    /// a posted UMC-750 job (2026-12-19, `G02 X2.5172 Y-1.6287 I-0.1023 J-0.0591` from X2.5605
+    /// Y-1.4674, radius 0.118 in), is 0.0035 mm off, past the 0.003 mm allowed on its size
+    /// alone. With the program's 4-place inch step it is followed; with no step known, and with
+    /// its end half a thousandth out along the radius, it is named, not guessed.
+    #[test]
+    fn a_posted_inch_arc_is_followed_within_the_programs_own_rounding() {
+        let inch = |v: f64| v * 25.4;
+        let (sx, sy) = (2.5605, -1.4674);
+        let center = [inch(sx - 0.1023), inch(sy - 0.0591), 0.0];
+        let posted = |end: [f64; 2], resolution: f64| {
+            let mut p = program(vec![
+                mv(1, NcMotionKind::Linear, work(G54), xyz(inch(sx), inch(sy), 0.0), None),
+                mv(2, NcMotionKind::Arc { center, normal: [0.0, 0.0, 1.0], ccw: false }, work(G54), xyz(inch(end[0]), inch(end[1]), 0.0), None),
+            ]);
+            p.resolution = resolution;
+            run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0))
+        };
+        let step = inch(0.0001);
+        let r = posted([2.5172, -1.6287], step);
+        assert!(r.not_checked.is_empty() && r.samples.len() > 2, "{:?}", r.not_checked);
+        let r = posted([2.5172, -1.6287], 0.0);
+        assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
+        let r = posted([2.5172 + 0.00025, -1.6287 - 0.00043], step);
+        assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
+    }
+
+    /// A helix down in half turns, each posted to 4 places in inch: every end is off the start's
+    /// circle by the rounding alone. Each arc ends where it was posted, so the next starts there,
+    /// and the rounding never adds up into an arc that is "not on one circle" (MD995101S plate,
+    /// 3D Adaptive entry helix, 2026-12-21).
+    #[test]
+    fn a_long_posted_inch_helix_is_followed_to_the_end() {
+        let inch = |v: f64| v * 25.4;
+        let (x0, x1, y, i) = (-1.6887, -1.8762, -1.1005, 0.0938);
+        let mut motions = vec![mv(1, NcMotionKind::Linear, work(G54), xyz(inch(x0), inch(y), inch(0.02)), None)];
+        let mut z = 0.02;
+        for k in 0..400 {
+            let (from, to) = if k % 2 == 0 { (x0, x1) } else { (x1, x0) };
+            let c = if k % 2 == 0 { from - i } else { from + i };
+            z -= 0.0103;
+            motions.push(mv(
+                k + 2,
+                NcMotionKind::Arc { center: [inch(c), inch(y), inch(z + 0.0103)], normal: [0.0, 0.0, 1.0], ccw: true },
+                work(G54),
+                xyz(inch(to), inch(y), inch((z * 1e4).round() / 1e4)),
+                None,
+            ));
+        }
+        let mut p = program(motions);
+        p.resolution = inch(0.0001);
+        let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0));
+        assert!(r.not_checked.is_empty(), "{:?}", r.not_checked.first());
+        let word = |s: &JointSample| [s.joints[2] + 400.0, s.joints[1] + 200.0];
+        let last = word(r.samples.last().unwrap_or_else(|| panic!("no samples")));
+        assert!((last[0] - inch(x0)).abs() < 1e-6 && (last[1] - inch(y)).abs() < 1e-6, "{last:?}");
+    }
+
     #[test]
     fn a_missing_offset_or_tool_length_is_named_and_the_rest_runs_on() {
         let p = program(vec![
@@ -919,6 +1068,8 @@ mod tests {
                 mv(4, NcMotionKind::Rapid, work(G54), xyz(5.0, 5.0, 10.0), Some(1)),
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
+            resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 100.0));
         assert_eq!(r.samples.iter().map(|s| s.line).collect::<Vec<_>>(), vec![1, 4]);
@@ -1080,6 +1231,8 @@ mod tests {
                 mv(3, NcMotionKind::Linear, work(G54), xyz(300.0, 200.0, 2.0), Some(1)),
             ],
             findings: vec![NcFinding::NotFollowed { line: 2, what: "G47 engraving".into() }],
+            resolution: 0.0,
+            sections: Vec::new(),
         };
         let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0));
         assert_eq!(lines_and_runs(&r), vec![(1, true), (3, true)]);
@@ -1092,6 +1245,8 @@ mod tests {
                 mv(3, NcMotionKind::Linear, work(G54), xyz(5.0, 0.0, 2.0), Some(1)),
             ],
             findings: vec![NcFinding::Unread { line: 2, text: "G12 I0.5 D1".into(), why: "not known".into() }],
+            resolution: 0.0,
+            sections: Vec::new(),
         };
         assert_eq!(lines_and_runs(&run(&p, &vertical(), &opts(vec![(G54, [-400.0, -300.0, -300.0])], 100.0))), vec![(1, true), (3, true)]);
         let p = program(vec![

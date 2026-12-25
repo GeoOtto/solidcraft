@@ -116,6 +116,7 @@ fn wall_pass(y: f64) -> Toolpath {
         coolant: Coolant::Flood,
         work_plane: None,
         findings: Vec::new(),
+        control_profile: None,
         moves: vec![
             m(MoveKind::Rapid, [20.0, y, 30.0], 0.0),
             m(MoveKind::Rapid, [20.0, y, 10.0], 0.0),
@@ -657,4 +658,543 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
             assert!((mesh - exact).abs() <= s / 2.0, "{p:?}: mesh {mesh}, exact {exact}, slack {s}");
         }
     }
+}
+
+/// `body` with `loosen` run on its record: a file whose own figures are off.
+fn with_record(body: &solidcraft_kernel::Body, loosen: impl FnOnce(&mut solidcraft_kernel::api::record::brep::Brep)) -> solidcraft_kernel::Body {
+    let mut record = body.record().clone();
+    loosen(&mut record);
+    solidcraft_kernel::Body::from_record(record).unwrap()
+}
+
+/// Holds the reading of `body`'s facets against the true signed
+/// distance `truth`, on a grid `step` apart round each of `about`: never above it, but where a
+/// gouge is sure. The check asks the exact part near the gate, which counts a point within a
+/// corner's own tolerance of it as on the part, so the check is held to that. Gives how far above it a slack that knew only the body's
+/// own tolerance would have come.
+fn never_above(body: &solidcraft_kernel::Body, truth: impl Fn(Vec3) -> f64, about: &[Vec3], step: f64) -> f64 {
+    let (chord, gate) = (0.00125, 0.01);
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let check = crate::FacetSolid::from_part(part(), chord, gate).unwrap();
+    assert!(check.loose_facets() > 0);
+    let exact = part();
+    let tight = 2.0 * (chord + body.tolerance());
+    let mut over = f64::NEG_INFINITY;
+    for &c in about {
+        for i in 0..11 * 11 * 11 {
+            let at = |n: i32| f64::from(i / n % 11 - 5) * step;
+            let p = c + Vec3::new(at(1), at(11), at(121));
+            let want = truth(p);
+            let checked = check.signed_distance(p).unwrap();
+            let want_exact = exact.signed_distance(p).unwrap();
+            let most = check.most_at(p);
+            assert!(most >= want - 1e-9, "the most at {p:?}: {most} under {want}");
+            assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
+            assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
+            over = over.max(check.mesh_distance(p).0 - tight - want);
+            // A round tool that reaches the part is never cleared.
+            let r = 0.5;
+            let base = p + Vec3::new(0.0, 0.0, 0.02);
+            if truth(base) < 0.0 {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                assert!(!matches!(check.misses_cylinder(base, up, 0.0, 5.0, r), Some(Ok(true))), "cleared at {base:?}");
+            }
+        }
+    }
+    over
+}
+
+#[test]
+fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest_do_not() {
+    // A corner .1 mm loose and .05 in from the true one each way, as a STEP file's corners stand
+    // off the edges that meet there: the facets there are smaller than the part.
+    let (lo, hi) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0));
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.95, 29.95, 19.95];
+        v.tolerance = 0.1;
+    });
+    let to_box = |p: Vec3| {
+        let out = (lo - p).max(p - hi);
+        let past = out.max(Vec3::new(0.0, 0.0, 0.0)).len();
+        if past > 0.0 { past } else { out.x.max(out.y).max(out.z) }
+    };
+    // By the corner, and half way along an edge and a face that run to it.
+    let about = [hi, Vec3::new(20.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)];
+    let over = never_above(&block, to_box, &about, 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    // The faces that do not run to it are measured as closely as ever.
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
+    let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
+    assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
+    let most = part.most_at(Vec3::new(20.0, 15.0, -1.0));
+    assert!((1.0..=1.0 + part.over()).contains(&most) && part.over() < 0.006, "{most}, over by {}", part.over());
+    let beside = part.most_at(Vec3::new(41.0, 31.0, 21.0)) - 3.0_f64.sqrt();
+    assert!(beside > 0.1, "the corner's own allowance is not read beside it: {beside}");
+
+    // A round's rim .1 mm loose and .05 in all round.
+    let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
+        use solidcraft_kernel::api::record::brep::Curve;
+        let share = 9.95 / 10.0;
+        let mut moved = 0;
+        for e in &mut r.edges {
+            if let Curve::Circle { radius, frame, .. } = &mut e.curve
+                && frame.origin[2] > 19.0
+            {
+                *radius *= share;
+                if let Some(Curve::RationalSpline { homogeneous, .. }) = &mut e.nurbs {
+                    for c in homogeneous {
+                        (c[0], c[1]) = (c[0] * share, c[1] * share);
+                    }
+                }
+                e.tolerance = 0.1;
+                moved += 1;
+            }
+        }
+        for v in r.vertices.iter_mut().filter(|v| v.point[2] > 19.0) {
+            (v.point[0], v.point[1]) = (v.point[0] * share, v.point[1] * share);
+            v.tolerance = 0.1;
+        }
+        assert!(moved > 0);
+    });
+    let to_round = |p: Vec3| {
+        let (across, up) = (Vec3::new(p.x, p.y, 0.0).len() - 10.0, (p.z - 20.0).max(-p.z));
+        if across > 0.0 && up > 0.0 { Vec3::new(across, up, 0.0).len() } else { across.max(up) }
+    };
+    let over = never_above(&round, to_round, &[Vec3::new(10.0, 0.0, 20.0), Vec3::new(-6.0, 8.0, 20.0)], 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+}
+
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
+    use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
+    let setup = solidcraft_cam_model::Setup {
+        fixture_avoid: None,
+        id: "op50".into(),
+        name: "op50".into(),
+        op_number: None,
+        machine: None,
+        wcs: solidcraft_cam_model::Wcs {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            offset: solidcraft_cam_model::WorkOffset::G54,
+        },
+        stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        fixture_links: Vec::new(),
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
+        workholding: Vec::new(),
+        findings: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
+    };
+    let options = ProcessOptions { cell, ..ProcessOptions::default() };
+    run(&[SetupRun { setup: &setup, operations: Vec::new() }], &[("blank", part)], &options, cancel).unwrap()
+}
+
+#[test]
+fn a_stock_read_off_a_bodys_facets_holds_the_whole_body_and_hardly_more() {
+    let exact = plate_with_a_boss();
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = as_stock(&facets, Some(2.0), &|| false);
+    let view = made.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY);
+    let (lo, hi) = exact.bounds();
+    let mut inside = 0;
+    // Up a few hundred lines, off the grid's own spacing, against the exact body.
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let (x, y) = (lo.x - 1.0 + (hi.x - lo.x + 2.0) * f(0.618_034), lo.y - 1.0 + (hi.y - lo.y + 2.0) * f(0.754_878));
+        let z = lo.z - 0.5 + (hi.z - lo.z + 1.0) * f(0.569_840);
+        let d = exact.signed_distance(Vec3::new(x, y, z)).unwrap();
+        // The grid holds a column by its centre, so only points a cell from the surface can say.
+        if d.abs() > 1.5 {
+            assert_eq!(view.contains(Vec3::new(x, y, z)), d < 0.0, "({x}, {y}, {z}): {d}");
+            inside += usize::from(d < 0.0);
+        }
+    }
+    assert!(inside > 100, "{inside}");
+    // Along Z a column is exact but for the step (a hundredth of a cell) and the facets' slack.
+    let top = view.top().unwrap();
+    assert!(top >= hi.z && top <= hi.z + 2.0 / 100.0 + 0.041 + 2.0, "{top} over {}", hi.z);
+}
+
+/// A plate with a round notch cut out of one corner: a quarter of a cylinder (radius 20 about
+/// the corner (114, 113)) and two arc edges that bow off their chords by almost 6 mm.
+fn plate_with_a_round_notch() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let notch = cylinder(Vec3::new(114.0, 113.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+    let cut = solidcraft_kernel::boolean(&plate, &notch, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    PartSolid::new(vec![cut]).unwrap()
+}
+
+/// No column of a body stock loses material, and none stands proud of the body by more than the
+/// facets' slack: beside a curved seam, on part of a cylinder, tilted, and turned over exactly
+/// and a hair off it. Each column is held to a plain walk up the exact body.
+#[test]
+fn no_column_of_a_body_stock_loses_material() {
+    use solidcraft_cam_sim::{DexelStock, ObstacleError};
+    struct Grown<'a, T>(&'a T, f64);
+    impl<T: Obstacle> Obstacle for Grown<'_, T> {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0.signed_distance(p)? - self.1)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            let (a, b) = self.0.bounds();
+            let g = Vec3::new(self.1, self.1, self.1);
+            (a - g, b + g)
+        }
+        fn closed_facets(&self) -> Option<Vec<solidcraft_cam_sim::ClosedFacets<'_>>> {
+            Some(self.0.closed_facets()?.into_iter().map(|b| b.grown(self.1)).collect())
+        }
+    }
+    // Twice the facets' chord and the kernel's own tolerance, and a little for the walk.
+    const SLACK: f64 = 0.05;
+    let flip = std::f64::consts::PI;
+    let (low, high) = (Vec3::new(-2.0, -2.0, -6.0), Vec3::new(-2.0, 116.0, 31.0));
+    let views = [
+        (0.0_f64, 0.0, low),
+        (22.0_f64.to_radians(), 0.2, low),
+        (37.0_f64.to_radians(), 0.05, low),
+        (flip, 0.2, high),
+        (flip - 1e-12, 0.2, high),
+        (flip + 3e-13, 0.0, high),
+    ];
+    for solid in [plate_with_a_boss, plate_with_a_round_notch] {
+        let (exact, facets) = (solid(), crate::FacetSolid::for_stock(solid(), 0.01).unwrap());
+        for (tilt, grow, origin) in views {
+            let frame = solidcraft_math::Rigid3::frame(origin, Vec3::X, Vec3::new(0.0, tilt.det_cos(), tilt.det_sin())).unwrap();
+            let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
+            let s = DexelStock::from_solid(&Grown(&facets, grow), &frame, min, max, 1.3, &|| false).unwrap().unwrap();
+            let eps = s.cell() / 100.0;
+            let (nx, ny) = s.dims();
+            let mut seen = 0;
+            for j in (0..ny).step_by(8) {
+                for i in (0..nx).step_by(8) {
+                    let (x, y) = s.center(i, j);
+                    // Outside, the part gives a bound of the distance; the kernel gives it whole.
+                    let off = |z: f64| {
+                        let p = frame.point(Vec3::new(x, y, z));
+                        let nearest = |m: &crate::Member| m.body.closest_to_point(&m.faces, &[], p.into()).unwrap().unwrap().distance;
+                        let d = exact.signed_distance(p).unwrap();
+                        (if d > 0.0 { exact.members.iter().map(nearest).fold(f64::INFINITY, f64::min) } else { d }) - grow
+                    };
+                    let got = s.column(i, j);
+                    let mut z = min[2];
+                    while z < max[2] {
+                        let d = off(z);
+                        if d < 0.0 {
+                            // From here to the surface the body is solid all the way.
+                            assert!(
+                                got.iter().any(|r| r.0 <= z + 2.0 * eps && r.1 >= z - d - 2.0 * eps),
+                                "tilt {tilt} grow {grow} at ({x}, {y}, {z}), {d} inside: {got:?}"
+                            );
+                            seen += 1;
+                        }
+                        z += d.abs().max(eps);
+                    }
+                    for r in got {
+                        for z in [r.0, r.1] {
+                            assert!(off(z) <= SLACK + 2.0 * eps, "tilt {tilt} grow {grow} at ({x}, {y}): {got:?} ends {} off", off(z));
+                        }
+                    }
+                }
+            }
+            assert!(seen > 200, "{seen}");
+        }
+    }
+}
+
+/// The plate and its boss as STLs would bring them in: mesh bodies, `missing` triangles left out
+/// of each.
+fn plate_as_a_mesh(chord: f64, missing: usize) -> PartSolid {
+    let mesh = |m: &crate::Member| {
+        let mesh = m.body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+        solidcraft_kernel::mesh_body(&mesh.positions, &mesh.triangles[missing..]).unwrap()
+    };
+    PartSolid::for_stock(plate_with_a_boss().members.iter().map(mesh).collect()).unwrap()
+}
+
+/// A mesh body as stock (an STL) is read on its own triangles, not asked point by point, and is
+/// the same stock as the body it was made from.
+#[test]
+fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
+    let facets = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    assert!(facets.proud() > 0.0 && facets.proud() < 0.1, "{}", facets.proud());
+    let solid = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = [&facets, &solid].map(|f| as_stock(f, Some(2.0), &|| false));
+    let [stl, body] = made.each_ref().map(|m| m.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY));
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let p = Vec3::new(114.0 * f(0.618_034), 113.0 * f(0.754_878), 32.0 * f(0.569_840));
+        let near = solid.exact().signed_distance(p).unwrap().abs();
+        assert!(near < 1.5 || stl.contains(p) == body.contains(p), "{p:?}");
+    }
+    // A part to check keeps to the mesh as it is, and one with a hole in it is not read as solid.
+    assert!(crate::FacetSolid::from_part(plate_as_a_mesh(0.01, 0), 0.01, 0.01).is_err());
+    assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_a_body_stock_on_the_exact_part_and_on_facets() {
+    let timed = |name: &str, part: &(dyn Obstacle + Sync), cell: Option<f64>, most: f64| {
+        let t = std::time::Instant::now();
+        let made = as_stock(part, cell, &|| t.elapsed().as_secs_f64() > most);
+        eprintln!("{name}, cell {cell:?}: {:?}, finished: {}", t.elapsed(), made.complete);
+    };
+    let t = std::time::Instant::now();
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    eprintln!("the body made ready and its facets made in {:?}", t.elapsed());
+    timed("facets", &facets, None, 60.0);
+    solidcraft_cam_par::with_threads(1, || timed("facets, one core", &facets, None, 60.0));
+    let t = std::time::Instant::now();
+    let stl = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    eprintln!("an STL's own triangles ({}) read in {:?}", stl.triangles(), t.elapsed());
+    timed("STL", &stl, None, 60.0);
+    timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
+    timed("exact", &plate_with_a_boss(), None, 20.0);
+}
+
+#[test]
+fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_not() {
+    // A 45 degree countersink, 15.875 down to 12.7 across, in the top of a plate at 19.05, and a
+    // 4.7625 ball touching its wall halfway down, its middle over the plate's top.
+    use solidcraft_kernel::{BoolOp, boolean, build::revolve};
+    use solidcraft_math::{Loop2, Plane, Region2};
+    let (top, r) = (19.05, 2.38125);
+    let v = Vec2::new;
+    let outer = Loop2::polygon(&[v(0.0, -1.0), v(6.35, -1.0), v(6.35, 17.4625), v(8.9375, 20.05), v(0.0, 20.05)]);
+    let plane = Plane { origin: Vec3::new(20.0, 20.0, 0.0), x: Vec3::X, y: Vec3::Z };
+    let tool = revolve(&plane, &[Region2 { outer, holes: vec![] }], v(0.0, 0.0), v(0.0, 1.0), std::f64::consts::TAU).unwrap();
+    let plate = box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, top)).unwrap();
+    let plate = boolean(&plate, &tool[0], BoolOp::Cut).unwrap().unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate]).unwrap(), 0.00125, 1e-4).unwrap();
+    let off = r * std::f64::consts::FRAC_1_SQRT_2;
+    let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
+    let (d, most) = (facets.signed_distance(middle).unwrap(), facets.most_at(middle));
+    assert!(d <= r + 1e-9 && d >= r - facets.over(), "{d}");
+    assert!(most >= r - 1e-9 && most <= r + facets.over(), "{most}");
+    // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
+    assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
+}
+
+/// Columns read straight off the facets are the ones the signed distance finds, cell for cell, to
+/// the hundredth of a cell it stops at: flat, turned over and tilted, grown by a hair and by most
+/// of a cell, for one body, two that share a face, and a ball of small facets.
+#[test]
+fn columns_off_the_facets_are_the_ones_the_distance_finds() {
+    use solidcraft_cam_sim::{ClosedFacets, DexelStock, ObstacleError};
+    struct Grown<'a> {
+        solid: &'a crate::FacetSolid,
+        by: f64,
+        off_facets: bool,
+    }
+    impl Obstacle for Grown<'_> {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            assert!(!self.off_facets, "a column was left to the distance at {p:?}, grown {}", self.by);
+            Ok(self.solid.signed_distance(p)? - self.by)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.solid.bounds()
+        }
+        fn closed_facets(&self) -> Option<Vec<ClosedFacets<'_>>> {
+            let grown = || self.solid.closed_facets().unwrap().into_iter().map(|b| b.grown(self.by));
+            self.off_facets.then(|| grown().collect())
+        }
+    }
+    let two = || {
+        let at = |x: f64| box_solid(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 30.0, 40.0, 25.0 + x / 3.0)).unwrap();
+        PartSolid::for_stock(vec![at(0.0), at(30.0)]).unwrap()
+    };
+    let ball = || PartSolid::for_stock(vec![solidcraft_kernel::build::sphere(Vec3::new(30.0, 30.0, 20.0), 20.0).unwrap()]).unwrap();
+    let solids: [&dyn Fn() -> PartSolid; 4] = [&plate_with_a_boss, &plate_with_a_round_notch, &two, &ball];
+    let middle = Vec3::new(57.0, 57.0, 12.0);
+    for (n, solid) in solids.into_iter().enumerate() {
+        let solid = crate::FacetSolid::for_stock(solid(), 0.01).unwrap();
+        // Last with the columns on every second whole mm: right along the walls, and through edges and corners.
+        let middle = [(middle, 61.3, 2.7); 7].into_iter().chain([(Vec3::ZERO, 81.0, 2.0); 3]);
+        let views =
+            [(0.0_f64, 0.0), (0.0, 0.9), (22.0, 0.0), (22.0, 0.9), (90.0, 0.9), (180.0, 0.3), (113.0, 0.05), (0.0, 0.0), (0.0, 0.7), (180.0, 0.0)];
+        for ((tilt, by), (middle, half, cell)) in views.into_iter().zip(middle) {
+            let a = tilt.to_radians();
+            let turned = solidcraft_math::Rigid3::frame(Vec3::ZERO, Vec3::X, Vec3::new(0.0, a.det_cos(), a.det_sin())).unwrap();
+            let frame = solidcraft_math::Rigid3 { shift: middle, ..turned };
+            let read = |off_facets: bool| {
+                DexelStock::from_solid(&Grown { solid: &solid, by, off_facets }, &frame, [-half, -half, -90.0], [half, half, 90.0], cell, &|| false)
+                    .unwrap()
+                    .unwrap()
+            };
+            let (new, old) = (read(true), read(false));
+            let alone = solidcraft_cam_par::with_threads(1, || read(true));
+            let (nx, ny) = new.dims();
+            let near = 2.0 * new.cell() / 100.0;
+            for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+                let (a, b) = (new.column(i, j), old.column(i, j));
+                assert_eq!(a, alone.column(i, j), "another answer on one core");
+                let same = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near);
+                // A column that only just meets the solid may be found by one and not the other.
+                let sliver = |c: &[(f64, f64)]| c.iter().map(|r| r.1 - r.0).sum::<f64>();
+                assert!(
+                    same || (sliver(a) - sliver(b)).abs() <= 2.0 * near,
+                    "solid {n}, tilt {tilt}, grown {by}, at {:?}: {a:?}, not {b:?}",
+                    new.center(i, j)
+                );
+            }
+        }
+    }
+}
+
+/// A stock body with one corner looser than the rest, its facets standing inside the body there:
+/// the columns read off the facets lose nothing of it, the ones by the corner least of all.
+#[test]
+fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
+    let (hi, low) = (Vec3::new(40.0, 30.0, 20.0), 0.4);
+    let block = with_record(&box_solid(Vec3::ZERO, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = v.point.map(|c| c - low);
+        v.tolerance = 0.87;
+    });
+    let solid = crate::FacetSolid::for_stock(PartSolid::for_stock(vec![block]).unwrap(), 0.00125).unwrap();
+    assert!(solid.closed_facets().is_some() && solid.loose_facets() > 0);
+    // Right way up, on its side and on the corner's own diagonal.
+    for (x, y) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, -2.0))] {
+        let frame = solidcraft_math::Rigid3::frame(hi, x.normalized().unwrap(), y.normalized().unwrap()).unwrap();
+        let far = 60.0;
+        let stock = solidcraft_cam_sim::DexelStock::from_solid(&solid, &frame, [-far; 3], [far; 3], 0.3, &|| false).unwrap().unwrap();
+        let (nx, ny) = stock.dims();
+        let mut held = 0;
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let (cx, cy) = stock.center(i, j);
+            // The true block's length of this column.
+            let (from, along) = (frame.point(Vec3::new(cx, cy, 0.0)), frame.vector(Vec3::Z));
+            let (mut lo, mut top) = (f64::NEG_INFINITY, f64::INFINITY);
+            for (p, d, h) in [(from.x, along.x, hi.x), (from.y, along.y, hi.y), (from.z, along.z, hi.z)] {
+                if d.abs() > 1e-12 {
+                    let (a, b) = (-p / d, (h - p) / d);
+                    (lo, top) = (lo.max(a.min(b)), top.min(a.max(b)));
+                } else if !(0.0..=h).contains(&p) {
+                    top = f64::NEG_INFINITY;
+                }
+            }
+            if top - lo > 1e-6 {
+                let column = stock.column(i, j);
+                assert!(column.iter().any(|c| c.0 <= lo + 1e-6 && c.1 >= top - 1e-6), "at {cx} {cy}: {column:?} lacks some of {lo} to {top}");
+                held += 1;
+            }
+        }
+        assert!(held > 1000, "{held}");
+    }
+}
+
+#[test]
+fn a_ball_too_big_for_the_meshers_points_is_measured_on_facets_that_follow_it_all_over() {
+    // At a chord of .00125 the mesher ran out of points for one face with triangles left that cut
+    // 17 mm inside this ball, so a place well into it read as clear.
+    let ball = || PartSolid::new(vec![solidcraft_kernel::build::sphere(Vec3::ZERO, 60.0).unwrap()]).unwrap();
+    let facets = crate::FacetSolid::from_part(ball(), 0.00125, 0.01).unwrap();
+    for i in 0..20_000 {
+        // Round the ball in a spiral, a little into it and a little off it.
+        let z = 1.0 - (f64::from(i) + 0.5) / 10_000.0;
+        let (r, a) = ((1.0 - z * z).sqrt(), f64::from(i) * 2.4);
+        let want = [-0.5, -0.02, 0.02, 0.5][i as usize % 4];
+        let p = Vec3::new(r * a.det_cos(), r * a.det_sin(), z) * (60.0 + want);
+        let (low, high) = facets.between(p);
+        assert!(low <= want + 1e-9 && high >= want - 1e-9 && high - low < 0.011, "{p:?}: {low} to {high}, truly {want}");
+    }
+}
+
+#[test]
+fn facets_by_a_cross_hole_that_clips_a_cones_tip_allow_for_what_they_stand_off() {
+    // A 118 degree cone 6 across, tip down, and a cross hole 20 across that ends .001 mm past the
+    // tip: no facet there can be brought within the chord, the edge being that close to the tip.
+    let (sin, cos) = (59.0_f64.to_radians().det_sin(), 59.0_f64.to_radians().det_cos());
+    let tip = -26.0 - 3.0 * cos / sin;
+    let z = -29.0;
+    let y = ((10.0_f64 - 0.001).det_powi(2) - (z - tip).det_powi(2)).sqrt();
+    let cut =
+        |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let drill = solidcraft_kernel::revolve_about_axis(Vec3::ZERO, -Vec3::Z, &[[0.0, 1.0], [0.0, tip], [3.0, -26.0], [3.0, 1.0]]).remove(0);
+    let cross = cylinder(Vec3::new(-60.0, y, z), Vec3::X, 10.0, 120.0).unwrap();
+    let block = box_solid(Vec3::new(-50.0, -30.0, -60.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+    // How far `p` is into the hole the drill leaves (its cone is the nearest of it), under 0 in
+    // the metal round it; and the same for the cross hole.
+    let in_drill = |p: Vec3| {
+        let (r, h) = (p.x.det_hypot(p.y), p.z - tip);
+        if r * sin + h * cos < 0.0 { -r.det_hypot(h) } else { h * sin - r * cos }
+    };
+    let in_cross = |p: Vec3| 10.0 - (p.y - y).det_hypot(p.z - z);
+    let hole = cut(&cut(&block, &drill), &cross);
+    let point = cut(&drill, &cross);
+    // The metal round the hole, and a point of the same shape: how deep a place in it is.
+    let round_hole = |p: Vec3| in_drill(p).max(in_cross(p));
+    let in_point = |p: Vec3| (-in_drill(p)).max(in_cross(p));
+    // Places on the cone and on the cross hole's wall by the tip: those that bound the metal are
+    // each no nearer to a place in the air than the metal is.
+    let turn = |i: i32, n: i32| std::f64::consts::TAU * f64::from(i) / f64::from(n);
+    let on_cone = (0..60 * 72).map(|i| {
+        let (r, a) = (0.0005 * 1.12_f64.det_powi(i / 72), turn(i % 72, 72));
+        Vec3::new(r * a.det_cos(), r * a.det_sin(), tip + r * cos / sin)
+    });
+    let to_tip = (tip - z).det_atan2(-y);
+    let on_cross = (0..81 * 81).map(|i| {
+        let from = |n: i32| f64::from((n - 40) * (n - 40).abs()) * 3e-4;
+        let a = to_tip + from(i / 81) / 10.0;
+        Vec3::new(from(i % 81), y + 10.0 * a.det_cos(), z + 10.0 * a.det_sin())
+    });
+    let cone: Vec<Vec3> = on_cone.filter(|p| in_cross(*p) <= 0.0).collect();
+    let (outside, inside): (Vec<Vec3>, Vec<Vec3>) = on_cross.partition(|p| in_drill(*p) <= 0.0);
+    let walls = |cross: Vec<Vec3>| [cone.clone(), cross].concat();
+    type Shape<'a> = (&'a solidcraft_kernel::Body, &'a dyn Fn(Vec3) -> f64, Vec<Vec3>);
+    let shapes: [Shape; 2] = [(&hole, &round_hole, walls(outside)), (&point, &in_point, walls(inside))];
+    let mut strayed = 0.0_f64;
+    for (body, truth, walls) in shapes {
+        assert!(walls.len() > 1000);
+        for chord in [0.0025, 0.00125] {
+            let check = crate::FacetSolid::from_part(PartSolid::new(vec![body.clone()]).unwrap(), chord, 0.01).unwrap();
+            assert!(check.loose_facets() > 0);
+            let tight = 2.0 * (chord + body.tolerance());
+            for step in [0.0005, 0.003, 0.02, 0.08] {
+                for i in 0..9 * 9 * 9 {
+                    let at = |n: i32| f64::from(i / n % 9 - 4) * step;
+                    let p = Vec3::new(at(1), at(9), tip + at(81));
+                    let want = truth(p);
+                    let (low, high) = check.between(p);
+                    if want >= 0.0 {
+                        let metal = walls.iter().map(|w| p.dist(*w)).fold(f64::INFINITY, f64::min);
+                        assert!(low <= metal + 1e-9, "{p:?} in the air at {chord}: {low}, the metal at most {metal} away");
+                        continue;
+                    }
+                    assert!(low <= want + 1e-9 && high >= want - 1e-9, "{p:?} at {chord}: {low} to {high}, truly {want}");
+                    assert!(want >= -0.01 || check.signed_distance(p).unwrap() < -0.01 + 1e-9, "the gouge at {p:?} reads clear");
+                    strayed = strayed.max((check.mesh_distance(p).0 - want).abs() - tight);
+                }
+            }
+        }
+    }
+    assert!(strayed > 0.003, "the chord alone was enough: {strayed}");
+}
+
+#[test]
+fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
+    // What is left of the cone is a sliver at the drill's wall, under a millimetre across: in a
+    // mesh as coarse as a part this size is first looked at in, it has no triangles.
+    let tip = -26.0 - 3.0 / 59.0_f64.to_radians().det_tan();
+    let y = (81.0 - (tip + 24.0).det_powi(2)).sqrt();
+    let drill = solidcraft_kernel::revolve_about_axis(Vec3::ZERO, -Vec3::Z, &[[0.0, 1.0], [0.0, tip], [3.0, -26.0], [3.0, 1.0]]).remove(0);
+    let cross = cylinder(Vec3::new(-60.0, y, -24.0), Vec3::X, 10.0, 120.0).unwrap();
+    let mut body = box_solid(Vec3::new(-50.0, -30.0, -60.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+    for hole in [&drill, &cross] {
+        body = solidcraft_kernel::boolean(&body, hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    assert!(body.unmeshed_faces() > 0, "the coarse mesh has every face after all");
+    let check = crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01);
+    assert!(check.is_ok(), "{:?}", check.map_err(|e| e.1).err());
 }

@@ -65,8 +65,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("profile", Class::Standalone),
     // a saved design's picture and summary for file browsers, read without the kernel (no workspace dependencies)
     ("design-preview", Class::Standalone),
-    // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
-    ("cam-model", Class::Standalone),
+    // machining (CAM): the shared plain-data model every CAM crate talks through (serde, and
+    // cad-geom for the det maths the clippy rule asks for)
+    ("cam-model", Class::Layer(0)),
     // machining (CAM): independent pieces of a long calculation spread over the cores, same answer as one core (no dependencies)
     ("cam-par", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model
@@ -217,6 +218,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)
     &["cam-sim", "cam-edit"],
+    // the post's tests cut the program they read back beside its toolpaths (a dev-dependency)
+    &["cam-sim", "cam-post"],
     // an imported job's tools are checked by the tool library's own rules
     &["cam-library", "cam-import"],
     &["kernel-services", "geom"],

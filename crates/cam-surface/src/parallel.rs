@@ -19,7 +19,7 @@ use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 use crate::path::follow;
 use crate::search::MoveCheck;
 use crate::stack::{Part, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 
 /// Most passes one operation may make (memory bound).
 pub const MAX_PASSES: usize = 100_000;

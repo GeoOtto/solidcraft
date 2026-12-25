@@ -5,7 +5,9 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
-use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy};
+use solidcraft_cam_model::{
+    DEFAULT_CORRECTION_LIMIT, Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy,
+};
 
 const R: f64 = 3.0;
 const Q: f64 = 10.16;
@@ -165,13 +167,30 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             feed: 1016.0,
             clearance: 5.08,
             from_stock: false,
+            stock_left: 0.0,
             update: ProbeUpdate::WorkOffset,
             angle: Default::default(),
+            print: Default::default(),
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
+}
+
+/// Printing is left out of the file when off (older files read and write unchanged), and W2's
+/// choice reads back.
+#[test]
+fn a_probe_that_prints_writes_print_only_when_on() {
+    let json = r#"{"strategy":"probe","probe":"bore","target":["part::bore"]}"#;
+    let mut s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(!serde_json::to_string(&s).unwrap().contains("print"));
+    if let Strategy::Probe(p) = &mut s {
+        p.print = solidcraft_cam_model::ProbePrint::NextComponent;
+    }
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains(r#""print":"next_component""#), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), s);
 }
 
 #[test]
@@ -276,17 +295,46 @@ fn a_corner_start_not_clear_of_both_faces_is_refused() {
 }
 
 #[test]
-fn a_tool_offset_update_is_for_a_bore_or_boss_and_names_a_tool() {
-    let tool = |tool: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: tool.into(), null_band };
+fn a_tool_offset_update_is_for_one_measured_size_and_names_a_tool() {
+    let tool = |tool: &str, null_band: f64| ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 };
     assert!(tool("t6", 0.0).check(ProbeKind::Bore).is_ok());
     assert!(tool("t6", 0.0127).check(ProbeKind::Boss).is_ok());
-    for kind in [ProbeKind::SurfaceZ, ProbeKind::WebX, ProbeKind::RectBoss, ProbeKind::CornerExternal] {
+    assert!(tool("t6", 0.0).check(ProbeKind::WebX).is_ok());
+    assert!(tool("t6", 0.0).check(ProbeKind::PocketY).is_ok());
+    // A rectangle is two cycles: each would add the same tool error.
+    let why = tool("t6", 0.0).check(ProbeKind::RectBoss).unwrap_err();
+    assert!(why.contains("twice"), "{why}");
+    for kind in [ProbeKind::SurfaceZ, ProbeKind::SurfaceX, ProbeKind::RectPocket, ProbeKind::CornerExternal, ProbeKind::AngleX] {
         assert!(tool("t6", 0.0).check(kind).is_err(), "{kind:?}");
         assert!(ProbeUpdate::WorkOffset.check(kind).is_ok());
     }
     assert!(tool(" ", 0.0).check(ProbeKind::Bore).is_err());
     assert!(tool("t6", -0.01).check(ProbeKind::Bore).is_err());
     assert!(tool("t6", f64::NAN).check(ProbeKind::Bore).is_err());
+    // The limit is past the null band, or no error is ever corrected, and under the straight that
+    // cutter comp comes on over.
+    for limit in [0.0, 0.01, -1.0, f64::NAN, f64::INFINITY, 2.54, 25.4] {
+        let u = ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.01, limit };
+        assert!(u.check(ProbeKind::Bore).is_err(), "{limit}");
+    }
+}
+
+#[test]
+fn a_size_check_is_for_a_size_and_has_a_tolerance() {
+    let check = |tolerance: f64| ProbeUpdate::CheckSize { tolerance };
+    for kind in [ProbeKind::Bore, ProbeKind::Boss, ProbeKind::WebY, ProbeKind::PocketX, ProbeKind::RectBoss, ProbeKind::RectPocket] {
+        assert!(check(0.127).check(kind).is_ok(), "{kind:?}");
+    }
+    for kind in [ProbeKind::SurfaceZ, ProbeKind::SurfaceY, ProbeKind::CornerInternal, ProbeKind::AngleY] {
+        assert!(check(0.127).check(kind).is_err(), "{kind:?}");
+    }
+    for bad in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+        assert!(check(bad).check(ProbeKind::Bore).is_err(), "{bad}");
+    }
+    let text = r#"{"probe":"bore","target":["part::hole"],"stock_left":0.254,"update":{"set":"check_size","tolerance":0.0254}}"#;
+    let p: Probe = serde_json::from_str(text).unwrap();
+    assert_eq!((p.stock_left, &p.update), (0.254, &check(0.0254)));
+    assert_eq!(serde_json::from_str::<Probe>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
 }
 
 #[test]
@@ -295,12 +343,25 @@ fn the_update_is_left_out_of_the_file_when_it_is_the_work_offset() {
     let old = r#"{"probe":"bore","target":["part::hole"]}"#;
     let p: Probe = serde_json::from_str(old).unwrap();
     assert_eq!(p.update, ProbeUpdate::WorkOffset);
-    assert!(!serde_json::to_string(&p).unwrap().contains("update"));
+    let text = serde_json::to_string(&p).unwrap();
+    assert!(!text.contains("update") && !text.contains("stock_left"), "{text}");
     let new = r#"{"probe":"bore","target":["part::hole"],"update":{"set":"tool_offset","tool":"t6"}}"#;
     let p: Probe = serde_json::from_str(new).unwrap();
-    assert_eq!(p.update, ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.0 });
+    assert_eq!(p.update, ProbeUpdate::ToolOffset { tool: "t6".into(), null_band: 0.0, limit: DEFAULT_CORRECTION_LIMIT });
     let text = serde_json::to_string(&p).unwrap();
-    assert!(text.contains(r#""update":{"set":"tool_offset","tool":"t6","null_band":0.0}"#), "{text}");
+    assert!(text.contains(r#""update":{"set":"tool_offset","tool":"t6","null_band":0.0,"limit":0.254}"#), "{text}");
+    // A null band saved before the limit existed may reach the built-in limit: the limit is then
+    // just past it, so the operation is not refused. A limit in the file is kept as it is.
+    for (saved, limit) in
+        [(r#""null_band":0.1"#, 0.254), (r#""null_band":0.254"#, 0.2794), (r#""null_band":0.5"#, 0.5254), (r#""null_band":0.1,"limit":0.2"#, 0.2)]
+    {
+        let p: Probe =
+            serde_json::from_str(&format!(r#"{{"probe":"bore","target":["part::hole"],"update":{{"set":"tool_offset","tool":"t6",{saved}}}}}"#))
+                .unwrap();
+        let ProbeUpdate::ToolOffset { limit: got, .. } = p.update else { panic!("{:?}", p.update) };
+        assert!((got - limit).abs() < 1e-9, "{saved}: {got}");
+        p.update.check(p.probe).unwrap();
+    }
     // The same on a toolpath's probe move.
     let old = r#"{"kind":"probe","cycle":{"cycle":"bore","diameter":20.0},"overtravel":10.16,"clearance":5.08,"stylus_radius":3.0}"#;
     let k: MoveKind = serde_json::from_str(old).unwrap();
@@ -414,17 +475,20 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
         stock: Stock::Box { min: [-50.0, -25.0, -20.0], max: [50.0, 25.0, 0.0], tenon: None },
         fixture_bodies: vec![],
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
+        fixture_avoid: None,
         findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
         material: None,
         material_text: None,
-        fixture_avoid: None,
     };
     // Second: the Z probe ran on the part unturned before it.
     assert_eq!(angle_probe_not_first(&s, "a").as_deref(), Some("Probe z"));

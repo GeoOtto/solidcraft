@@ -4,7 +4,7 @@
 
 use crate::search::{Drop, MoveCheck};
 use crate::stack::{Part, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 use cad_geom::det::DetMath;
 
 /// Halvings of one line before a stretch is bridged over the top instead.

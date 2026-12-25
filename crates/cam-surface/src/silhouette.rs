@@ -11,7 +11,7 @@
 //! checks, so a cell too much or too little here is never a gouge.
 
 use crate::stack::{Part, Piece, Stack};
-use crate::{search::Surface, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 use cad_geom::det::DetMath;
 
 /// Most cells along the longer side of the part's box.

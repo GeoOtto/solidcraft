@@ -39,6 +39,26 @@ pub fn shop_machines() -> Vec<Machine> {
     machines
 }
 
+/// The machines (id and name) that are the work cell `resource` in the shop's own system, the
+/// program's first, then the shop's: those whose names there (`cells` by machine id, and the
+/// machine's own) hold the resource or its part before the first `_`, in any case. A group of
+/// machines is no machine, so it finds none.
+pub(super) fn for_resource(s: &Session, resource: &str, cells: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<(String, String)> {
+    let short = |r: &str| r.split('_').next().unwrap_or_default().trim().to_lowercase();
+    let wanted = short(resource);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for m in s.doc.manufacture.machines.iter().cloned().chain(shop_machines()) {
+        let mut named = m.proshop_resources.iter().chain(cells.get(&m.id).into_iter().flatten());
+        if !out.iter().any(|(id, _)| *id == m.id) && named.any(|c| short(c) == wanted) {
+            out.push((m.id, m.name));
+        }
+    }
+    out
+}
+
 /// Whether `id` names a machine of the program or of the shop.
 pub(super) fn known(s: &Session, id: &str) -> bool {
     s.doc.manufacture.machines.iter().any(|m| m.id == id) || shop_machines().iter().any(|m| m.id == id)

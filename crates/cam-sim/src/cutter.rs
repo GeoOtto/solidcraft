@@ -2,7 +2,8 @@
 //! axis, measured from the tip (`h`, mm) with a radius at each height.
 //!
 //! Tip shapes follow general practice: flat, ball and bull-nose end mills; a cone of the tool's
-//! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills; a
+//! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills, cut
+//! off at the flat of its `tip_diameter` when it has one; a
 //! lollipop's ball; a dovetail mill's cone, widest at its tip and narrowing at its `taper_angle`
 //! from the axis up the flute length, then its neck (`neck_diameter` up to `shoulder_length`)
 //! and shank. A bull nose's corner (and a dovetail's tip corner) is a torus, kept here as frustums
@@ -215,14 +216,21 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    /// A cylinder of `radius`, `length` long from its foot, counted as holder: the column the top
-    /// of tool `tool` sweeps when it climbs straight up.
-    pub(crate) fn column(tool: &str, radius: f64, length: f64) -> Cutter {
+    /// A cylinder `length` long from its foot, as wide as the tool's widest piece: the column its
+    /// top sweeps when it climbs straight up. It counts as the tool's topmost part: the holder,
+    /// or the shank (or flutes) of a tool that has none.
+    pub(crate) fn column_above(&self, length: f64) -> Cutter {
+        let radius = self.max_radius(|_| true);
         Cutter {
-            tool: tool.to_string(),
-            pieces: vec![(ToolPart::Holder, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
+            tool: self.tool.clone(),
+            pieces: vec![(self.top_part(), Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
             flute_length: 0.0,
         }
+    }
+
+    /// The part at the tool's top: its holder, or what it has without one.
+    pub(crate) fn top_part(&self) -> ToolPart {
+        self.pieces.last().map_or(ToolPart::Holder, |&(part, _)| part)
     }
 }
 
@@ -234,6 +242,16 @@ fn default_tip_angle(kind: ToolKind) -> f64 {
         _ => 90.0,
     };
     degrees.to_radians()
+}
+
+/// The radius of the flat at a pointed tool's tip, never past its flutes: 0 for a sharp one. On a
+/// center drill the tip diameter is the pilot's, no flat: a cone as wide as that at the very tip
+/// would take away stock the tool leaves.
+fn point_flat(tool: &Tool) -> f64 {
+    if tool.kind == ToolKind::CenterDrill {
+        return 0.0;
+    }
+    tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).map_or(0.0, |d| d.min(tool.diameter) / 2.0)
 }
 
 impl Cutter {
@@ -277,11 +295,12 @@ impl Cutter {
         if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            let cone = r / (angle / 2.0).det_tan();
+            let flat = point_flat(tool);
+            let cone = (r - flat) / (angle / 2.0).det_tan();
             if cone >= flute {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).det_tan() });
-            } else {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: 0.0, r1: r });
+                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: flat, r1: flat + flute * (angle / 2.0).det_tan() });
+            } else if cone > 0.0 {
+                flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: flat, r1: r });
             }
         } else if tool.kind == ToolKind::LollipopMill {
             let neck = shank_r.min(r);
@@ -484,12 +503,17 @@ impl Cutter {
         }
         let pointed =
             matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
-        let shift = if pointed {
+        // A point goes up the axis by δ / sin a. A flat one goes up by δ and narrows as its side comes
+        // in, until its two sides meet and it goes up as a point again.
+        let (shift, flat) = if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            delta / (angle / 2.0).det_sin()
+            let (sin, cos) = ((angle / 2.0).det_sin(), (angle / 2.0).det_cos());
+            let flat = point_flat(tool);
+            let left = flat - delta * (1.0 - sin) / cos;
+            if left > 0.0 { (delta, left) } else { (delta / sin - flat * cos / sin, 0.0) }
         } else {
-            delta
+            (delta, 0.0)
         };
         let length = full.flute_length - delta - shift;
         if length <= 0.0 {
@@ -503,6 +527,7 @@ impl Cutter {
             flute_length: length,
             body_length: length,
             shaft_diameter: 2.0 * (shank - delta).max(1e-9),
+            tip_diameter: pointed.then_some(2.0 * flat),
             holder: None,
             ..tool.clone()
         };
@@ -723,6 +748,60 @@ impl Cutter {
         true
     }
 
+    /// The flutes' bottom ([`Cutter::flute_bottom`]) as a function of the distance from the
+    /// axis, piece by piece: each stretch of distance with how its height rises. For
+    /// [`sweep_low_candidates`], made once per tool.
+    pub(crate) fn bottom_profile(&self) -> Vec<BottomStretch> {
+        let mut out: Vec<BottomStretch> = Vec::new();
+        let mut covered = 0.0_f64;
+        let mut push = |lo: f64, hi: f64, rise: Rise, piece: Piece, out: &mut Vec<BottomStretch>| {
+            let lo = lo.max(covered);
+            if hi > lo || (out.is_empty() && hi >= lo) {
+                out.push(BottomStretch { from: lo, to: hi, rise, piece });
+                covered = covered.max(hi);
+            }
+        };
+        for (_, piece) in self.pieces.iter().filter(|(k, _)| *k == ToolPart::Flutes) {
+            match *piece {
+                Piece::Frustum { h0, h1, r0, r1 } => {
+                    push(0.0, r0, Rise::Flat, *piece, &mut out);
+                    if r1 - r0 > 0.0 {
+                        push(r0, r1, Rise::Line((h1 - h0) / (r1 - r0)), *piece, &mut out);
+                    }
+                }
+                Piece::Sphere { radius, h0, h1, .. } => {
+                    let (flat, top) = (piece.radius_at(h0), piece.radius_at(h1));
+                    push(0.0, flat, Rise::Flat, *piece, &mut out);
+                    push(flat, top, Rise::Ball(radius), *piece, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the whole tool (flutes, shank and holder) widens up its length with no gap: every
+    /// piece widens, each starts where the one below ends, no narrower than it ends. Then the tool
+    /// moved straight up along its axis stays inside where it stood, below its top there.
+    #[must_use]
+    pub fn widens_whole(&self) -> bool {
+        let mut pieces: Vec<&Piece> = self.pieces.iter().map(|(_, p)| p).collect();
+        pieces.sort_by(|a, b| a.h_range().0.total_cmp(&b.h_range().0));
+        let mut last: Option<(f64, f64)> = None;
+        for p in pieces {
+            let (h0, h1) = p.h_range();
+            if !p.widens() {
+                return false;
+            }
+            if let Some((top, r)) = last
+                && ((h0 - top).abs() > 1e-9 || p.radius_at(h0) + 1e-9 < r)
+            {
+                return false;
+            }
+            last = Some((h1, p.radius_at(h1)));
+        }
+        last.is_some()
+    }
+
     /// The lowest height of the flutes at distance `d` from the axis, when the flutes widen.
     #[must_use]
     pub fn flute_bottom(&self, d: f64) -> Option<f64> {
@@ -746,11 +825,9 @@ impl Cutter {
         let mut low: Option<f64> = None;
         for (_, piece) in self.pieces.iter().filter(|(k, _)| part(*k)) {
             let (h0, h1) = piece.h_range();
-            let mut hs = vec![h0, h1];
-            if let Piece::Sphere { hc, .. } = *piece {
-                hs.push(hc.clamp(h0, h1));
-            }
-            for h in hs {
+            // Its ends, and a sphere's equator within it (no allocation: asked at every pose).
+            let equator = if let Piece::Sphere { hc, .. } = *piece { Some(hc.clamp(h0, h1)) } else { None };
+            for h in [Some(h0), Some(h1), equator].into_iter().flatten() {
                 let z = tip.z + axis.z * h - piece.radius_at(h) * tilt;
                 low = Some(low.map_or(z, |l| l.min(z)));
             }
@@ -787,5 +864,311 @@ impl Cutter {
             }
         }
         out
+    }
+}
+
+/// A tool moved along a straight line with its axis held still, ready to be asked which part of a
+/// line parallel to Z it passes through: exact, at any tilt.
+///
+/// Each piece is convex, so where it is over the move is convex too: of the points (z, s), z
+/// along the line and s how far along the move the tool is, those inside the piece are a convex
+/// set, and the line is cut over one interval of z. Its ends are where the piece's side turns back
+/// (`∂/∂s = 0`), at an end of the move, or on one of the piece's two end faces: a few quadratics.
+/// Every end found is a real point of the tool at a real place on the move, so nothing is ever
+/// taken that the tool does not reach.
+pub(crate) struct Sweep {
+    from: Vec3,
+    axis: Vec3,
+    /// The move, and how much of it is along the axis.
+    v: Vec3,
+    vd: f64,
+    pieces: Vec<SweptPiece>,
+    /// The direction in XY square to the move's own, and the least and most of the tool along it
+    /// (`None` for a move with no travel in XY).
+    band: Option<([f64; 2], f64, f64)>,
+}
+
+/// One piece of a [`Sweep`]: inside is `Q ≤ 0` between the heights `h0..h1`, with
+/// `Q = zz z² + 2 zs z s + ss s² + 2 bz z + 2 bs s + c`; the last three depend on the line too.
+struct SweptPiece {
+    h0: f64,
+    h1: f64,
+    /// `ρ² = grow·H² + 2·lin·H + free` is the square of the piece's reach from the tip at height
+    /// `H` along the axis, measured as `|w|²` (so `grow` holds the 1 of `H²` itself).
+    grow: f64,
+    lin: f64,
+    free: f64,
+    zz: f64,
+    zs: f64,
+    ss: f64,
+    /// The lowest and highest the piece reaches on the move, from the tip's first place.
+    z_range: (f64, f64),
+}
+
+/// Where `a t² + 2 b t + c ≤ 0` within `lo..=hi`, as at most two intervals.
+fn within(a: f64, b: f64, c: f64, lo: f64, hi: f64) -> impl Iterator<Item = (f64, f64)> {
+    let mut sets = [(0.0, 0.0); 2];
+    let n = quadratic_nonpositive(a, 2.0 * b, c, &mut sets);
+    sets.into_iter().take(n).map(move |(p, q)| (p.max(lo), q.min(hi))).filter(|(p, q)| p <= q)
+}
+
+impl Sweep {
+    /// The pieces of `cutter` that `part` accepts, moved from `from` to `to` along `axis` (unit).
+    pub(crate) fn new(cutter: &Cutter, from: Vec3, to: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool) -> Sweep {
+        let v = to - from;
+        let vd = v.dot(axis);
+        let kept: Vec<Piece> = cutter.pieces.iter().filter(|(k, _)| part(*k)).map(|(_, p)| *p).collect();
+        let pieces = kept
+            .iter()
+            .map(|piece| {
+                let (h0, h1) = piece.h_range();
+                let (grow, lin, free) = match *piece {
+                    // |w|² − H² ≤ (c0 + k H)²
+                    Piece::Frustum { h0, h1, r0, r1 } => {
+                        let k = if h1 - h0 > 0.0 { (r1 - r0) / (h1 - h0) } else { 0.0 };
+                        let c0 = r0 - k * h0;
+                        (1.0 + k * k, c0 * k, c0 * c0)
+                    }
+                    // |w|² − 2 hc H + hc² ≤ R²
+                    Piece::Sphere { hc, radius, .. } => (0.0, hc, radius * radius - hc * hc),
+                };
+                let r = piece.max_radius() * (axis.x * axis.x + axis.y * axis.y).sqrt() + 1e-9;
+                let (za, zb) = (axis.z * h0, axis.z * h1);
+                SweptPiece {
+                    h0,
+                    h1,
+                    grow,
+                    lin,
+                    free,
+                    zz: 1.0 - grow * axis.z * axis.z,
+                    zs: -v.z + grow * axis.z * vd,
+                    ss: v.dot(v) - grow * vd * vd,
+                    z_range: (za.min(zb) + v.z.min(0.0) - r, za.max(zb) + v.z.max(0.0) + r),
+                }
+            })
+            .collect();
+        let l = (v.x * v.x + v.y * v.y).sqrt();
+        let band = (l > 1e-9).then(|| {
+            let n = [-v.y / l, v.x / l];
+            let na = n[0] * axis.x + n[1] * axis.y;
+            let across = (1.0 - na * na).max(0.0).sqrt();
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for piece in &kept {
+                let (h0, h1) = piece.h_range();
+                let r = piece.max_radius() * across + 1e-9;
+                for h in [h0, h1] {
+                    lo = lo.min(na * h - r);
+                    hi = hi.max(na * h + r);
+                }
+            }
+            (n, lo, hi)
+        });
+        Sweep { from, axis, v, vd, pieces, band }
+    }
+
+    /// The heights of the line through `(x, y)` the pieces pass through on the move, lowest
+    /// first and none touching; `out` is cleared first.
+    pub(crate) fn column(&self, x: f64, y: f64, out: &mut Vec<(f64, f64)>) {
+        out.clear();
+        let (dx, dy) = (x - self.from.x, y - self.from.y);
+        if let Some((n, lo, hi)) = self.band {
+            let off = n[0] * dx + n[1] * dy;
+            if off < lo || off > hi {
+                return;
+            }
+        }
+        // The line's point level with the tip: heights are measured from there.
+        let (az, vd) = (self.axis.z, self.vd);
+        let high = dx * self.axis.x + dy * self.axis.y;
+        let (flat2, along) = (dx * dx + dy * dy, dx * self.v.x + dy * self.v.y);
+        for p in &self.pieces {
+            let bz = -(p.grow * high + p.lin) * az;
+            let bs = -along + (p.grow * high + p.lin) * vd;
+            let c = flat2 - p.grow * high * high - 2.0 * p.lin * high - p.free;
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut take = |z: f64| {
+                if z.is_finite() {
+                    lo = lo.min(z);
+                    hi = hi.max(z);
+                }
+            };
+            // The heights along the axis are high + az·z − vd·s.
+            // At one place on the move, the tool's own interval.
+            let mut stand = |s: f64| {
+                let base = high - vd * s;
+                let (z0, z1) = if az.abs() < 1e-12 {
+                    if base < p.h0 || base > p.h1 {
+                        return;
+                    }
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                } else {
+                    let (a, b) = ((p.h0 - base) / az, (p.h1 - base) / az);
+                    (a.min(b), a.max(b))
+                };
+                for (a, b) in within(p.zz, p.zs * s + bz, (p.ss * s + 2.0 * bs) * s + c, z0, z1) {
+                    take(a);
+                    take(b);
+                }
+            };
+            stand(0.0);
+            stand(1.0);
+            // On an end face: the straight stretch `az·z − vd·s = h − high` of the heights the
+            // piece can reach (z) by the move (s), from one edge of those to another. Only then is
+            // the quadratic written, along the stretch: written over all of z or of s, a tool a
+            // hair off level put its ends far off the tool (Verify Vera, 2026-12-23).
+            let (zl, zh) = p.z_range;
+            let q = |(z, s): (f64, f64)| (p.zz * z + 2.0 * (p.zs * s + bz)) * z + (p.ss * s + 2.0 * bs) * s + c;
+            for h in [p.h0, p.h1] {
+                let over = h - high;
+                let edges = [(zl, (az * zl - over) / vd), (zh, (az * zh - over) / vd), (over / az, 0.0), ((over + vd) / az, 1.0)];
+                let mut met = edges.into_iter().filter(|&(z, s)| (zl..=zh).contains(&z) && (0.0..=1.0).contains(&s));
+                let Some(a) = met.next() else { continue };
+                // The other end: the farthest, when the stretch passes through a corner.
+                let apart = |b: &(f64, f64)| (b.0 - a.0).abs() / (zh - zl) + (b.1 - a.1).abs();
+                let Some(b) = met.max_by(|x, y| apart(x).total_cmp(&apart(y))) else { continue };
+                let (dz, ds) = (b.0 - a.0, b.1 - a.1);
+                let qa = (p.zz * dz + 2.0 * p.zs * ds) * dz + p.ss * ds * ds;
+                let qb = (p.zz * a.0 + p.zs * a.1 + bz) * dz + (p.zs * a.0 + p.ss * a.1 + bs) * ds;
+                for (t0, t1) in within(qa, qb, q(a), 0.0, 1.0) {
+                    take(a.0 + t0 * dz);
+                    take(a.0 + t1 * dz);
+                }
+            }
+            // Where the side turns back within the move: s = −(zs·z + bs) / ss.
+            if p.ss.abs() > 1e-18 {
+                let (r, q) = (p.zs / p.ss, bs / p.ss);
+                let (a, b, c) = (p.zz - p.zs * r, bz - p.zs * q, c - bs * q);
+                let disc = b * b - a * c;
+                // With one side of the swept piece standing straight up (`a` = 0: a 90° cone at 45°)
+                // the first root is endless and falls off the move, and the second is right.
+                if disc >= 0.0 {
+                    let w = -(b + b.signum() * disc.sqrt());
+                    for z in [w / a, c / w] {
+                        let s = -(r * z + q);
+                        let h = high + az * z - vd * s;
+                        if (0.0..=1.0).contains(&s) && h >= p.h0 && h <= p.h1 {
+                            take(z);
+                        }
+                    }
+                }
+            }
+            // Whatever the rounding, never past the heights the piece itself has on the move.
+            let (lo, hi) = (lo.max(p.z_range.0), hi.min(p.z_range.1));
+            if lo <= hi {
+                out.push((lo + self.from.z, hi + self.from.z));
+            }
+        }
+        // Pieces that meet are one cut: no sliver is left where rounding parts them.
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.dedup_by(|next, kept| {
+            let joined = next.0 <= kept.1 + 1e-9;
+            if joined {
+                kept.1 = kept.1.max(next.1);
+            }
+            joined
+        });
+    }
+}
+
+/// How the flutes' bottom rises over a stretch of distance from the axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Rise {
+    /// Level.
+    Flat,
+    /// By `k` per unit of distance (a cone).
+    Line(f64),
+    /// Along a ball of this radius centred on the axis (`h = c - √(R² - r²)`).
+    Ball(f64),
+}
+
+impl Rise {
+    /// How fast the bottom rises with distance at `r`.
+    fn slope(self, r: f64) -> f64 {
+        match self {
+            Rise::Flat => 0.0,
+            Rise::Line(k) => k,
+            Rise::Ball(radius) => {
+                let q = radius * radius - r * r;
+                if q > 0.0 { r / q.sqrt() } else { f64::INFINITY }
+            }
+        }
+    }
+}
+
+/// One stretch of [`Cutter::bottom_profile`]: distances `from..=to` from the axis, and the
+/// piece whose bottom it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BottomStretch {
+    pub from: f64,
+    pub to: f64,
+    pub rise: Rise,
+    piece: Piece,
+}
+
+/// [`Cutter::flute_bottom`] at distance `d`, found in `profile` (that cutter's
+/// [`Cutter::bottom_profile`]) by halving rather than piece by piece: the same height from the
+/// same piece (the first one with a bottom at `d`, the stretch before taken first for a
+/// distance just past its end that it still answers within its rounding).
+pub(crate) fn bottom_in(profile: &[BottomStretch], d: f64) -> Option<f64> {
+    let n = profile.partition_point(|st| st.to < d);
+    profile.get(n.saturating_sub(1)..).unwrap_or_default().iter().take(2).find_map(|st| st.piece.height_for_radius(d))
+}
+
+/// Where along a straight line the flutes' bottom, raised by a slope, can be lowest: the offsets
+/// `u` (from the line's point nearest the axis, `p` away) at which `s·u` plus the bottom of
+/// `profile` ([`Cutter::bottom_profile`]) at distance `√(p² + u²)` may have its minimum, pushed
+/// onto `out`. That function is convex along the line (a widening profile of a convex distance
+/// plus a linear rise), so it falls from `u` = 0 towards the side `s` points down to, until the
+/// profile's rise there cancels the slope: inside one piece (found in closed form) or at a
+/// joint between two. The piece is found by halving (the rise only grows outwards; a bull
+/// nose's corner has up to 64 pieces), and its inner joint and stationary point are pushed: at most three points instead of a search, the lowest of them exact
+/// (cut_vertical, Sam's 3D speed measure 2026-12-21). The line's own ends are the caller's.
+pub(crate) fn sweep_low_candidates(profile: &[BottomStretch], p: f64, s: f64, out: &mut Vec<f64>) {
+    let p = p.abs();
+    out.push(0.0);
+    if s == 0.0 || !s.is_finite() {
+        return;
+    }
+    // Downhill: towards u > 0 when the line falls that way (s < 0).
+    let side = if s < 0.0 { 1.0 } else { -1.0 };
+    let along = |r: f64| (r * r - p * p).max(0.0).sqrt();
+    // How the function changes going outwards on that side, at distance r in stretch `st`:
+    // −|s| plus the rise's slope times |u|/r; it only grows with r.
+    let change = |st: &BottomStretch, r: f64| if r > 0.0 { st.rise.slope(r) * along(r) / r - s.abs() } else { -s.abs() };
+    let start = profile.partition_point(|st| st.to <= p);
+    let found = start + profile.get(start..).unwrap_or_default().partition_point(|st| change(st, st.to) < 0.0);
+    // Past every piece: it falls all the way to the reach's end.
+    let Some(st) = profile.get(found) else {
+        if let Some(last) = profile.last() {
+            out.push(side * along(last.to));
+        }
+        return;
+    };
+    // Its rise already cancels the slope where it starts: the joint; else inside it.
+    let lo = st.from.max(p);
+    out.push(side * along(lo));
+    match st.rise {
+        Rise::Flat => {}
+        // k·|u|/r = |s| at r = p / √(1 - (s/k)²).
+        Rise::Line(k) => {
+            let q = s.abs() / k;
+            if q < 1.0 {
+                let r = p / (1.0 - q * q).sqrt();
+                if r >= lo && r <= st.to {
+                    out.push(side * along(r));
+                }
+            }
+        }
+        // |u| / √(ρ² - u²) = |s| with ρ² = R² - p².
+        Rise::Ball(radius) => {
+            let rho2 = radius * radius - p * p;
+            if rho2 > 0.0 {
+                let u = s.abs() * rho2.sqrt() / (1.0 + s * s).sqrt();
+                let r = p.det_hypot(u);
+                if r >= lo && r <= st.to {
+                    out.push(side * u);
+                }
+            }
+        }
     }
 }

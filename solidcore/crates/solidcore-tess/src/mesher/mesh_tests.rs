@@ -1442,6 +1442,56 @@ fn meshes_as_the_box(b: &brep::Brep, what: &str) -> WeldedMesh {
     w
 }
 
+/// Corners that stand off their edges by more than the chord but within their own tolerance, as a
+/// loosely written STEP file's do (0.05 to 0.15 mm off, the file stating 0.1): an edge's end nodes
+/// are its vertices' own points, so each face at such a corner was refused ("its pcurve is 0.09 mm
+/// off the edge") although the record says how far the corner may stand off. The faces mesh, closed,
+/// no farther off the body than the corner is; a corner farther off than its tolerance is still
+/// refused, by name.
+#[test]
+fn a_corner_off_its_edges_within_its_own_tolerance_does_not_refuse_its_faces() {
+    const GAP: f64 = 0.09;
+    for (what, solid, volume) in [
+        ("a box", record(&make_box([0.0; 3], [10.0, 20.0, 30.0]).expect("box")), 6000.0),
+        ("a cylinder", record(&make_cylinder([0.0; 3], 5.0, 10.0).expect("cylinder")), 250.0 * std::f64::consts::PI),
+    ] {
+        let mut b = solid;
+        b.vertices[0].point[0] += GAP;
+        b.vertices[0].tolerance = 1.5 * GAP;
+        for chord in [0.05, 0.001] {
+            let (plan, _) = meshed(&b, &MeshSpec::chord(chord), 40.0, None);
+            let (w, refused) = plan.welded().expect("welded");
+            assert!(refused.is_empty(), "{what} at {chord}: {refused:?}");
+            assert_closed(&w, what);
+            let got = enclosed_volume(&w);
+            assert!((got - volume).abs() < 0.02 * volume, "{what} at {chord}: volume {got}, expected {volume}");
+        }
+        b.vertices[0].tolerance = 0.1 * GAP;
+        let why = crate::mesh(&b, &MeshSpec::chord(0.001), 40.0, None).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(why.contains("off the edge"), "{what}: a corner past its tolerance is refused: {why}");
+    }
+}
+
+/// A sliver's sharp point whose corner stands off its two edges within its own tolerance: a prism
+/// whose section is a line and an arc of radius 100 leaving one corner 3 degrees apart, 7.2 mm
+/// long, the corner 0.09 mm off both and its tolerance 0.135 (`tests/data`, read from a made-up
+/// STEP file stating 0.1). Each curve ends at the point of it nearest the corner, past where the
+/// two cross, so the boundary crossed itself however often its chords were split and the mesh was
+/// refused. Within its tolerance the corner is one point: both edges end there.
+#[test]
+fn a_sharp_corner_off_its_edges_ends_them_where_they_cross() {
+    let b = crate::fixtures::fixture("sliver_corner_off_its_edges");
+    for chord in [0.05, 0.01, 0.002] {
+        let (plan, _) = meshed(&b, &MeshSpec::chord(chord), 8.0, None);
+        let (w, refused) = plan.welded().expect("welded");
+        assert!(refused.is_empty(), "at {chord}: {refused:?}");
+        assert_closed(&w, "a sliver");
+        // The section by its line and arc, 2.5 mm deep, is 4.94; the loose corners add up to 0.11.
+        let volume = enclosed_volume(&w);
+        assert!((volume - 4.94).abs() < 0.2, "at {chord}: volume {volume}");
+    }
+}
+
 /// A box whose edge is two straight edges between the same two vertices with a sliver face
 /// between them, 0.02 mm wide at one end, where that vertex's tolerance takes in its short side
 /// (a STEP file's sliver faces, imported). A straight edge's nodes lie evenly between its
@@ -2158,5 +2208,65 @@ fn a_thin_patch_with_a_pole_and_a_bent_trim_meshes_at_a_fine_chord() {
         let (area, enclosed) = assert_bent_pole_patch_meshes(0.0, 0.3, 0.0, chord, &what);
         assert!((area - enclosed).abs() <= 1e-9 * enclosed, "{what}: the mesh's area {area}, its boundary polygon's {enclosed}");
         assert_bent_pole_patch_meshes(0.03, 0.3, 0.0, chord, &format!("bent, chord {chord}"));
+    }
+}
+
+/// A 6 mm drilled hole, 26 mm deep, whose 118 degree point a 20 mm cross hole cuts into from the
+/// side, with the tip left standing (its axis 8.7 mm over and 3 below) or passing 0.03 mm under it.
+/// The cut's sides are chords of the cross hole's curve: halfway along one in the cone's parameters
+/// is a way along the cone from the chord's middle, and beside the tip it stands off the cone too.
+/// Points were put in to mend either without end, up to 20,000 on this small face, until they lay
+/// on each other and its triangles no longer made one surface. A part check measures at the finest
+/// two chords here; the last two are a display's.
+#[test]
+fn a_drill_point_cut_into_by_a_cross_hole_is_not_crowded() {
+    use std::collections::HashMap;
+    let tolerances = [(0.05, None), (0.01, None), (0.0025, None), (0.00125, None), (0.15, Some(0.2)), (0.02, Some(0.1))];
+    for (name, area) in [("block_with_drill_point_beside_cross_hole", 9.475), ("block_with_cross_hole_at_drill_point_tip", 17.456)] {
+        for spline in [false, true] {
+            let mut b = crate::fixtures::fixture(name);
+            let cone = b.faces.iter().position(|f| matches!(f.surface, brep::Surface::Cone { .. })).expect("the drill point");
+            // The cone alone: the cross hole's own triangles would take most of the time.
+            for (i, f) in b.faces.iter_mut().enumerate() {
+                if i != cone {
+                    f.loops.clear();
+                } else if spline {
+                    // As a file states it that gives the cone as a spline face.
+                    f.surface = f.nurbs.take().expect("the cone's spline form");
+                }
+            }
+            for (chord, angle) in tolerances {
+                let what = format!("{name}, spline {spline}, at {chord} {angle:?}");
+                let (plan, stats) = crate::plan(&b, &crate::MeshTolerance { chord, angle }, crate::fixtures::size_of(name)).expect(&what);
+                assert!(!stats.unmeshed.iter().any(|r| r.face == cone), "{what}: {:?}", stats.unmeshed);
+                assert!(!stats.over_tolerance.iter().any(|o| o.face == cone && !o.caps.is_empty()), "{what}: {:?}", stats.over_tolerance);
+                let face = plan.faces.iter().find(|f| f.face as usize == cone).expect(&what);
+                assert!(face.triangles.len() < 6500, "{what}: {} triangles", face.triangles.len());
+                let s = super::surface::eval_face(&b.faces[cone]).expect("the cone's surface").0;
+                let at: Vec<Vec3> = (0..face.uv.len())
+                    .map(|i| {
+                        let q = face.uv[i];
+                        face.fixed.get(i).map_or_else(|| crate::vec::k3(s.derivs(q[0], q[1]).expect("a point")).0, |p| Vec3::new(p.x, p.y, p.z))
+                    })
+                    .collect();
+                let bits = |i: u32| {
+                    let p = at[i as usize];
+                    [p.x + 0.0, p.y + 0.0, p.z + 0.0].map(f64::to_bits)
+                };
+                let mut sides: HashMap<_, u32> = HashMap::new();
+                let mut covered = 0.0;
+                for t in &face.triangles {
+                    let [a, c, d] = t.map(|i| at[i as usize]);
+                    covered += 0.5 * (c - a).cross(d - a).length();
+                    for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        if bits(i) != bits(j) {
+                            *sides.entry((bits(i), bits(j))).or_default() += 1;
+                        }
+                    }
+                }
+                assert!(sides.values().all(|n| *n == 1), "{what}: a side is used twice the same way");
+                assert!((covered - area).abs() < 0.03 * area, "{what}: area {covered}");
+            }
+        }
     }
 }

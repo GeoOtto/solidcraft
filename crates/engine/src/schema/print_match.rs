@@ -42,6 +42,9 @@ pub struct CalloutIn {
     pub bracketed: Option<f64>,
     #[serde(default)]
     pub deviations: Option<[f64; 2]>,
+    /// Tolerances printed in the callout that are not in `deviations`, as printed.
+    #[serde(default)]
+    pub tolerances_left: Vec<String>,
     #[serde(default)]
     pub diameter_sign: bool,
     #[serde(default)]
@@ -97,7 +100,8 @@ pub struct PrintMatch {
     /// The unit the values were read in: `in` or `mm`.
     pub units: String,
     /// Where the unit came from: `given`, `bracketed` (the values in brackets are the other
-    /// unit), `note` (the print's notes name it) or `default`.
+    /// unit), `note` (the print's notes name it), `model` (the print doesn't say, and the model's
+    /// sizes fit in mm) or `default` (inches).
     pub units_from: String,
     /// One row a callout, in the callouts' order.
     pub rows: Vec<MatchRow>,
@@ -116,6 +120,9 @@ pub struct MeasuredCounts {
     pub angles: usize,
     /// Hole positions measured: centre to face, centre to centre, bolt circles.
     pub positions: usize,
+    /// Chamfer faces measured: a slanted flat face between two flat faces, or a cone between
+    /// two round edges.
+    pub chamfers: usize,
 }
 
 /// One callout's match.
@@ -127,7 +134,7 @@ pub struct MatchRow {
     /// `matched` (one size of the model is within the callout's limits), `several` (more than one
     /// is: a person picks), `outside` (the nearest sizes are listed, none within the limits),
     /// `unmatched` (nothing near), `not_a_size` (a note, a frame, the title block) or
-    /// `not_matched_yet` (a kind the match does not read yet, such as a chamfer).
+    /// `not_matched_yet` (a kind the match does not read yet).
     pub status: String,
     /// The callout's value in mm.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,7 +160,7 @@ pub const MAX_CANDIDATES: usize = 8;
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Candidate {
     /// `hole` (a hole's diameter), `counterbore`, `countersink`, `distance` (between parallel
-    /// flat faces), `diameter` or `radius` (of a round face), `angle`.
+    /// flat faces), `diameter` or `radius` (of a round face), `angle`, `chamfer` (a leg).
     pub what: String,
     /// The size, mm (degrees for an angle).
     pub size: f64,
@@ -161,14 +168,17 @@ pub struct Candidate {
     pub off: f64,
     /// Whether it is within the callout's limits.
     pub within: bool,
-    /// How many holes of this size there are, for a hole.
+    /// How many holes, or chamfers, of this size there are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
     /// The faces it is measured between or on: body and face index (and name when it has one).
     pub faces: Vec<FaceRef>,
-    /// For a hole: where each hole starts.
+    /// For a hole: where each hole starts. For a chamfer: a point on each one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<[f64; 3]>,
+    /// For a chamfer: its angle to the face its leg is measured along, degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degrees: Option<f64>,
 }
 
 /// A face of the model.

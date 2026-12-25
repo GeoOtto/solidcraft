@@ -11,6 +11,8 @@ fn the_built_in_values_are_what_the_forms_used_and_pass_their_limits() {
     assert_eq!((d.drill_dwell, d.rigid_tap, d.heavy_bite, d.bore_finish_turns, d.spring_pass), (0.0, true, 0, 1, false));
     assert_eq!((d.stock_round_to, d.tenon_height, d.parallels_height), (0.0, 0.080 * 25.4, 0.0));
     assert_eq!(d.lead_radius_of_diameter, 0.25);
+    assert_eq!(d.free_feed, 0.0);
+    assert_eq!(d.first_op, 50);
     assert!(d.problems().is_empty(), "{:?}", d.problems());
 }
 
@@ -37,6 +39,8 @@ fn values_outside_their_limits_are_never_written_or_seeded() {
         ShopDefaults { steep_angle: 90.0, ..ShopDefaults::default() },
         ShopDefaults { bore_finish_turns: 0, ..ShopDefaults::default() },
         ShopDefaults { heavy_bite: 2, ..ShopDefaults::default() },
+        ShopDefaults { first_op: 0, ..ShopDefaults::default() },
+        ShopDefaults { first_op: 1000, ..ShopDefaults::default() },
         ShopDefaults { stock_round_to: -1.0, ..ShopDefaults::default() },
         ShopDefaults { tenon_height: 0.0, ..ShopDefaults::default() },
         ShopDefaults { parallels_height: 300.0, ..ShopDefaults::default() },
@@ -94,4 +98,21 @@ fn a_save_keeps_values_a_later_build_added() {
     assert_eq!(read(text.as_bytes()).unwrap().defaults, d);
     assert_eq!(write_keeping(&d, Some(b"not json")).unwrap(), write(&d).unwrap());
     assert_eq!(write_keeping(&d, None).unwrap(), write(&d).unwrap());
+}
+
+/// Which work cell each machine is lives in the shop's file, never in the code.
+#[test]
+fn the_shops_work_cells_come_from_the_file_and_a_bad_list_reads_as_none() {
+    assert!(ShopDefaults::default().machine_resources.is_empty());
+    let file = br#"{"format": "solidcraft-shop-defaults/1", "machine_resources": {"mill-1": ["C-01"], "mill-2": ["C-02", "C-03"]}}"#;
+    let r = read(file).unwrap();
+    assert_eq!(r.bad, []);
+    assert_eq!(r.defaults.machine_resources["mill-2"], ["C-02", "C-03"]);
+    assert_eq!(read(write(&r.defaults).unwrap().as_bytes()).unwrap().defaults, r.defaults);
+    for bad in [r#"["C-01"]"#, r#"{"mill-1": "C-01"}"#, r#"{"mill-1": [""]}"#, r#"{"": ["C-01"]}"#] {
+        let text = format!(r#"{{"format": "solidcraft-shop-defaults/1", "first_op": 40, "machine_resources": {bad}}}"#);
+        let r = read(text.as_bytes()).unwrap();
+        assert!(r.defaults.machine_resources.is_empty(), "{bad}");
+        assert_eq!((r.bad.len(), r.bad[0].field, r.defaults.first_op), (1, "machine_resources", 40), "{bad}");
+    }
 }

@@ -578,6 +578,46 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
 
+/// A boundary across a straight wall ends the passes there, not at the wall's last corner before
+/// it. The wall's outline has points at its two ends only: with one end past the boundary the pass
+/// stopped at the other, and a wall with both past it got none, with nothing said.
+#[test]
+fn passes_along_a_straight_wall_reach_a_boundary_across_it() {
+    let r = 5.0;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, 0.0), Vec3::new(30.0, 20.0, 20.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 2.0 * r, 1.0), 0.0).unwrap();
+    let s = SteepShallow { top: 20.0, floor: 4.0, stepdown: 4.0, stepover: 4.0, ..settings() };
+    // One end of each long wall inside the boundary, then neither.
+    for (lo, hi, wall) in [(-9.0, 40.0, (-9.0, 30.0)), (-9.0, 13.0, (-9.0, 13.0))] {
+        let region = vec![vec![[lo, -30.0], [hi, -30.0], [hi, 30.0], [lo, 30.0]]];
+        let made = steep_shallow(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+        assert!(made.findings.is_empty(), "{:?}", made.findings);
+        let cuts: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, _)| a[2] < 19.0).collect();
+        assert!(cuts.iter().all(|(a, b)| [a, b].iter().all(|p| p[0] >= lo - 1e-9 && p[0] <= hi + 1e-9)), "past the boundary");
+        let heights: std::collections::BTreeSet<i64> = cuts.iter().map(|(a, _)| (a[2] * 1e6).round() as i64).collect();
+        assert!(heights.len() >= 3, "{heights:?}");
+        for z in heights {
+            for side in [-20.0 - r, 20.0 + r] {
+                let along: Vec<_> = cuts
+                    .iter()
+                    .filter(|(a, b)| (a[2] * 1e6).round() as i64 == z && (a[1] - side).abs() < 0.1 && (b[1] - side).abs() < 0.1)
+                    .map(|(a, b)| (a[0].min(b[0]), a[0].max(b[0])))
+                    .collect();
+                // Within half a cell of the boundary, and nowhere open between.
+                let mut x = wall.0 + END_GAP;
+                while x < wall.1 - END_GAP {
+                    assert!(along.iter().any(|(a, b)| *a <= x && *b >= x), "{lo} to {hi}, height {z}, side {side}: uncut at X {x}: {along:?}");
+                    x += 0.5;
+                }
+            }
+        }
+    }
+}
+
+/// How far (mm) from a boundary a steep pass may end: half a cell of the grid it is planned on.
+const END_GAP: f64 = 0.8;
+
 /// A plate like George's 102936-61200039 (2026-12-08): holes, a through slot, a notch with
 /// rounded corners, side holes; 1/8 in ball, stepdown .05 in, stepover .06 in.
 fn george_plate() -> solidcraft_kernel::Body {
@@ -680,7 +720,11 @@ fn george_plate_timing() {
         if feed && let Some(a) = at {
             let d = ((m.to[0] - a[0]).det_powi(2) + (m.to[1] - a[1]).det_powi(2) + (m.to[2] - a[2]).det_powi(2)).sqrt();
             len += d;
-            if matches!(m.kind, MoveKind::Arc { .. }) { arcs += 1 } else { lines += 1 }
+            if matches!(m.kind, MoveKind::Arc { .. }) {
+                arcs += 1
+            } else {
+                lines += 1
+            }
             let n = (d / 0.5).ceil().max(1.0) as usize;
             for k in 0..=n {
                 let u = k as f64 / n as f64;
@@ -754,10 +798,13 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surfa
     let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
     solidcraft_cam_surface::facets::Facets::new(
         m.triangles.iter().map(|t| {
-            (t.map(|i| {
-                let p = m.positions[i as usize];
-                [p.x, p.y, p.z]
-            }), 0)
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0,
+            )
         }),
         chord,
     )
@@ -770,7 +817,11 @@ fn facets_bench() {
     use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
     let body = george_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
-    for (name, stack) in [("ball 3.175", ball(3.175)), ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()), ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap())] {
+    for (name, stack) in [
+        ("ball 3.175", ball(3.175)),
+        ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()),
+        ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap()),
+    ] {
         let chord = 0.0025;
         let t = std::time::Instant::now();
         let f = facets_of(&body, chord);
@@ -802,7 +853,13 @@ fn facets_bench() {
         eprintln!("  facets - exact: {lo:.5} .. {hi:.5} mm, one-sided {miss}");
         // The two-sided claim: the facets' height is no higher than the exact height of the tool
         // grown by twice the bound (the tool stands within 2 bounds of touching).
-        let kind = if name.starts_with("ball") { (ToolKind::BallEndMill, 3.175, 3.175 / 2.0) } else if name.starts_with("flat") { (ToolKind::FlatEndMill, 6.35, 0.0) } else { (ToolKind::BullNoseEndMill, 6.35, 0.8) };
+        let kind = if name.starts_with("ball") {
+            (ToolKind::BallEndMill, 3.175, 3.175 / 2.0)
+        } else if name.starts_with("flat") {
+            (ToolKind::FlatEndMill, 6.35, 0.0)
+        } else {
+            (ToolKind::BullNoseEndMill, 6.35, 0.8)
+        };
         let fat = Stack::of(&tool(kind.0, kind.1, kind.2), 2.0 * chord + 1e-6).unwrap();
         let mut over = f64::MIN;
         for (&(x, y), a) in pts.iter().zip(&zs).step_by(3) {
@@ -874,7 +931,8 @@ fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
     let bound = 0.0025;
     let facets = facets_of(&body, bound);
     let exact_tol = 0.0005;
-    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)] {
+    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)]
+    {
         let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
         let fat = Stack::of(&tool(kind, d, corner), 2.0 * bound + 1e-6).unwrap();
         for i in 0..20 {
@@ -934,13 +992,27 @@ impl solidcraft_cam_surface::search::Surface for Counted<'_> {
     fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Fit, SurfaceError> {
         self.tick(1, || self.inner.fits(stack, x, y, z, tolerance, stop))
     }
-    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
+    fn check_move(
+        &self,
+        stack: &Stack,
+        a: [f64; 3],
+        b: [f64; 3],
+        resolve: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
         self.tick(2, || self.inner.check_move(stack, a, b, resolve, stop))
     }
     fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
         self.inner.bounds()
     }
-    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
+    fn drop_touching(
+        &self,
+        stack: &Stack,
+        x: f64,
+        y: f64,
+        tolerance: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
         self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
     }
 }
@@ -958,10 +1030,12 @@ fn true_points_within_the_bound(body: &solidcraft_kernel::Body, asked: f64, what
     let tris: Vec<[[f64; 3]; 3]> = m
         .triangles
         .iter()
-        .map(|t| t.map(|i| {
-            let p = m.positions[i as usize];
-            [p.x, p.y, p.z]
-        }))
+        .map(|t| {
+            t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            })
+        })
         .collect();
     // Triangles binned by the cells their boxes (grown by the bound) touch.
     let cell = 0.5;
@@ -1002,7 +1076,11 @@ fn true_points_within_the_bound(body: &solidcraft_kernel::Body, asked: f64, what
                 let Some(p) = fp.patch.point(s, t) else { continue };
                 let near = bins.get(&[key(p[0]), key(p[1]), key(p[2])]).map_or(&[][..], Vec::as_slice);
                 let d = near.iter().map(|&k| to_triangle(p, tris[k])).fold(f64::INFINITY, f64::min);
-                assert!(d <= bound * (1.0 + 1e-9), "{what}: a point of face {} ({kind}) at {p:?} is {d:e} from the facets, past the bound {bound:e}", fp.face);
+                assert!(
+                    d <= bound * (1.0 + 1e-9),
+                    "{what}: a point of face {} ({kind}) at {p:?} is {d:e} from the facets, past the bound {bound:e}",
+                    fp.face
+                );
                 match by_kind.iter_mut().find(|(k, _, _)| *k == kind) {
                     Some(e) => {
                         e.1 += 1;
@@ -1137,18 +1215,20 @@ fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
                     let [u, v] = solidcraft_kernel::curves::pcurve_eval(&oe.pcurve, t).unwrap();
                     ([c.x, c.y, c.z], solidcraft_kernel::probe::surface_derivs(&s, u, v).unwrap().0)
                 };
-                let dist = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt();
+                let dist =
+                    |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt();
                 // 4096 points along each use (finer than the engine's one per 0.5 mm on these
-                // parts), and each vertex against the face's boundary at its end.
+                // parts).
                 let steps = 4096;
                 for k in 0..=steps {
                     let (c, q) = at(t0 + (t1 - t0) * f64::from(k) / f64::from(steps));
                     worst = worst.max(dist(c, q));
                 }
-                for (v, t) in [(edge.vertices.first(), t0), (edge.vertices.last(), t1)] {
-                    if let Some(&v) = v {
-                        worst = worst.max(dist(rec.vertices[v as usize].point, at(t).1));
-                    }
+                // Each vertex against the nearer end: vertices need not run the interval's way.
+                let (q0, q1) = (at(t0).1, at(t1).1);
+                for &v in &edge.vertices {
+                    let p = rec.vertices[v as usize].point;
+                    worst = worst.max(dist(p, q0).min(dist(p, q1)));
                 }
             }
         }
@@ -1215,7 +1295,12 @@ fn boss_with_its_rim_off(off: f64) -> solidcraft_kernel::Body {
         let (dx, dy) = (0.817_868_193_157_977_3, 0.575_405_612_260_173_8);
         let moved = moved.replacen(vertex, &format!("#26=CARTESIAN_POINT('',({},{},{}));", dx * (8.0 - off), dy * (8.0 - off), 10.0 - off), 1);
         let end = moved.rfind("ENDSEC;").unwrap();
-        format!("{}#9998=AXIS2_PLACEMENT_3D('',#9999,#21,#20);\n#9999=CARTESIAN_POINT('',(0.0,0.0,{}));\n{}", &moved[..end], 10.0 - off, &moved[end..])
+        format!(
+            "{}#9998=AXIS2_PLACEMENT_3D('',#9999,#21,#20);\n#9999=CARTESIAN_POINT('',(0.0,0.0,{}));\n{}",
+            &moved[..end],
+            10.0 - off,
+            &moved[end..]
+        )
     })
 }
 
@@ -1235,10 +1320,13 @@ fn an_edge_off_its_faces_is_measured_and_the_facets_keep_that_much_further_off()
     assert!(gap >= 0.9 * off, "the edge's nodes stand {gap:e} off its faces, the rim was moved {off} each way");
     let bound = meshed_bound(asked, body.size()) + gap;
     let tris = m.triangles.iter().map(|t| {
-        (t.map(|i| {
-            let p = m.positions[i as usize];
-            [p.x, p.y, p.z]
-        }), 0)
+        (
+            t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            }),
+            0,
+        )
     });
     let tris: Vec<([[f64; 3]; 3], usize)> = tris.collect();
     let facets = Facets::new(tris.clone(), bound).unwrap();
@@ -1266,4 +1354,77 @@ fn an_edge_off_its_faces_is_measured_and_the_facets_keep_that_much_further_off()
     assert!(dipped > 0, "without the measured gap some drop over the moved edge comes out low");
 }
 
+/// An open pass along a wall is cut to its ends where the tool, let down there, would come to rest
+/// on the edge of a step under the wall: the step is not what the pass cuts. The passes were taken
+/// for ones that only roll over that edge and left out, with nothing said (SurfCAM row 39,
+/// 2026-12-24).
+#[test]
+fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
+    let r = 5.0;
+    let step = ok(solidcraft_kernel::box_solid(Vec3::new(-33.0, -22.5, 0.0), Vec3::new(33.0, 22.5, 8.0)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, 0.0), Vec3::new(30.0, 20.0, 20.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&step, &block, solidcraft_kernel::BoolOp::Union)).expect("block on its step");
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // The boundary cuts the block in two, so every pass is open, the wall across its end inside it.
+    let half = vec![vec![[22.0, -30.0], [40.0, -30.0], [40.0, 30.0], [22.0, 30.0]]];
+    for corner in [0.5, 1.5, r] {
+        let kind = if corner == r { ToolKind::BallEndMill } else { ToolKind::BullNoseEndMill };
+        let stack = Stack::of(&tool(kind, 2.0 * r, corner), 0.0).unwrap();
+        let s = SteepShallow { top: 20.0, floor: 9.0, stepdown: 4.0, stepover: 4.0, ..settings() };
+        let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+        let cuts: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, _)| a[2] < 20.0 - corner).collect();
+        let heights: std::collections::BTreeSet<i64> = cuts.iter().map(|(a, _)| (a[2] * 1e6).round() as i64).collect();
+        assert!(heights.len() >= 2, "corner {corner}: {heights:?}");
+        for z in heights {
+            for y in -19..=19 {
+                let (x, y) = (30.0 + r, f64::from(y));
+                let near = |(a, b): &([f64; 3], [f64; 3])| {
+                    (a[2] * 1e6).round() as i64 == z
+                        && (a[0] - x).abs() < 0.1
+                        && (b[0] - x).abs() < 0.1
+                        && a[1].min(b[1]) < y + 0.1
+                        && a[1].max(b[1]) > y - 0.1
+                };
+                assert!(cuts.iter().any(near), "corner {corner}, height {z}: uncut at X {x} Y {y}");
+            }
+        }
+    }
+}
 
+/// A wall over a ledge lower down, .03 to .25 in wide, with a 1/2 in flat, bull and ball, inside a
+/// boundary across the wall and in one past its corners: every pass runs the whole wall there. Such
+/// open passes made nothing at all (Bill on the shop PC, 2026-12-24).
+#[test]
+fn every_pass_runs_the_whole_wall_over_a_ledge_of_any_width() {
+    let r = 6.35;
+    let bounds = |x: f64| vec![vec![[-x, -30.0], [x, -30.0], [x, -9.0], [-x, -9.0]]];
+    for ledge in [0.03, 0.06, 0.12, 0.25].map(|inch| inch * 25.4) {
+        let step = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0 - ledge, -10.0 - ledge, 0.0), Vec3::new(15.0 + ledge, 10.0 + ledge, 6.35)));
+        let block = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -10.0, 0.0), Vec3::new(15.0, 10.0, 20.0)));
+        let body = ok(solidcraft_kernel::ops::boolean(&step, &block, solidcraft_kernel::BoolOp::Union)).expect("block on its ledge");
+        let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+        for corner in [0.0, 1.524, r] {
+            let kind = match corner {
+                0.0 => ToolKind::FlatEndMill,
+                c if c < r => ToolKind::BullNoseEndMill,
+                _ => ToolKind::BallEndMill,
+            };
+            let stack = Stack::of(&tool(kind, 2.0 * r, corner), 0.0).unwrap();
+            let s = SteepShallow { top: 20.0, floor: 7.0, stepdown: 4.0, stepover: 4.0, tolerance: 0.05, ..settings() };
+            for (x, reach) in [(8.0, 7.0), (25.0, 14.0)] {
+                let made = steep_shallow(&part, &stack, &bounds(x), &s, Stop::NEVER).unwrap();
+                // How far the passes run along the wall at Y -10 at each height, within `reach`.
+                let mut along: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+                for (a, b) in level_moves(&made.moves) {
+                    let on = |p: [f64; 3]| (p[1] + 10.0 + r).abs() < 0.2;
+                    if on(a) && on(b) && a[2] < 20.0 - corner {
+                        let (x0, x1) = (a[0].min(b[0]).max(-reach), a[0].max(b[0]).min(reach));
+                        *along.entry((a[2] * 1e6).round() as i64).or_default() += (x1 - x0).max(0.0);
+                    }
+                }
+                assert!(along.len() >= 2, "ledge {ledge}, corner {corner}, to {reach}: {along:?}");
+                assert!(along.values().all(|l| *l > 2.0 * reach - 0.2), "ledge {ledge}, corner {corner}, to {reach}: {along:?}");
+            }
+        }
+    }
+}

@@ -13,7 +13,7 @@ use solidcraft_cam_smooth::{Arc, Guard, P};
 
 use crate::path::widened;
 use crate::search::MoveCheck;
-use crate::{search::Surface, Stack, Stop, SurfaceError};
+use crate::{Stack, Stop, SurfaceError, search::Surface};
 
 /// The proof a 3D strategy hands the fitter.
 pub struct SurfaceGuard<'a> {

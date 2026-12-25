@@ -1532,8 +1532,9 @@ fn vs_img(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) a:
 @fragment
 fn fs_img(i: IOut) -> @location(0) vec4<f32> {
     let c = textureSample(img_t, img_s, i.uv);
-    if (clipped(i.wp)) { discard; }
-    return out_color(vec4<f32>(c.rgb, c.a * i.a));
+    // A negative opacity marks an image the section planes don't cut (`GpuImage::uncut`).
+    if (i.a > 0.0 && clipped(i.wp)) { discard; }
+    return out_color(vec4<f32>(c.rgb, c.a * abs(i.a)));
 }
 
 /// The model's edges' depth alone (`line_depth`): where an edge covers the whole pixel, cut by a
@@ -1548,6 +1549,58 @@ fn fs_line_depth(i: LOut) -> @location(0) vec4<f32> {
 /// Lines the section never cuts (the grid, highlights drawn on top).
 @fragment
 fn fs_line_all(i: LOut) -> @location(0) vec4<f32> {
+    return out_color(i.c);
+}
+
+struct DashOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) c: vec4<f32>,
+    // The line's start on the screen and its direction there, in pixels.
+    @location(1) @interpolate(flat) line: vec4<f32>,
+    // The length of a dash, and of a dash with the gap after it, in pixels.
+    @location(2) @interpolate(flat) dash: vec2<f32>,
+    // This point on the screen, in the same pixels; clip w is 1, so it interpolates linearly.
+    @location(3) xy: vec2<f32>,
+};
+
+/// A dashed line over everything (`GpuScene::dashed_line`): the dashes are counted in pixels
+/// from the segment's start, so they are the same size at every zoom.
+@vertex
+fn vs_line_dashed(@builtin(vertex_index) vi: u32, @location(0) local_a: vec3<f32>, @location(1) local_b: vec3<f32>, @location(2) c: u32, @location(3) wbits: u32) -> DashOut {
+    let m = motion_at(c);
+    let l = line_vertex(vi, local_a, local_b, c, bitcast<u32>(f32(wbits & 1023u) / 16.0), m);
+    var ca = u.vp * vec4<f32>(placed_by(m, local_a), 1.0);
+    var cb = u.vp * vec4<f32>(placed_by(m, local_b), 1.0);
+    // Cut at the near plane as `line_vertex` cuts it.
+    let za = near_z(ca);
+    let zb = near_z(cb);
+    if (za < 0.0 && zb > 0.0) {
+        ca = mix(ca, cb, za / (za - zb));
+    } else if (zb < 0.0 && za > 0.0) {
+        cb = mix(cb, ca, zb / (zb - za));
+    }
+    let half = u.screen.xy * 0.5;
+    let start = ca.xy / max(ca.w, 1e-6) * half;
+    let d = cb.xy / max(cb.w, 1e-6) * half - start;
+    let len = length(d);
+    let at = l.pos.xyz / max(l.pos.w, 1e-6);
+    let on = f32((wbits >> 10u) & 1023u) / 16.0;
+    var o: DashOut;
+    // A segment wholly behind the eye keeps its place there and is clipped.
+    if (l.pos.w > 1e-6) { o.pos = vec4<f32>(at, 1.0); } else { o.pos = l.pos; }
+    o.c = l.c;
+    o.line = vec4<f32>(start, 1.0, 0.0);
+    if (len > 1e-6) { o.line = vec4<f32>(start, d.x / len, d.y / len); }
+    o.dash = vec2<f32>(on, on + f32((wbits >> 20u) & 1023u) / 16.0);
+    o.xy = at.xy * half;
+    return o;
+}
+
+@fragment
+fn fs_line_dashed(i: DashOut) -> @location(0) vec4<f32> {
+    let along = max(dot(i.xy - i.line.xy, i.line.zw), 0.0);
+    let period = max(i.dash.y, 0.0625);
+    if (along - floor(along / period) * period > i.dash.x) { discard; }
     return out_color(i.c);
 }
 
