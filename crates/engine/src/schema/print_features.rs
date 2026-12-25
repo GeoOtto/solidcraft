@@ -297,6 +297,31 @@ pub struct PrintRowListed {
     pub upper_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lower_mm: Option<f64>,
+    /// Whether the model was searched for it: `found` (see `sizes`), `not_found`, `not_looked_for`
+    /// (a note, a GD&T frame or a finish, which are never matched) or `read_again` (a chamfer read
+    /// by a build that didn't look for them). None for a row kept by an older build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looked: Option<String>,
+    /// The print shows no diameter sign on a size taken for a diameter: it may be a distance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_sign: bool,
+    /// What accepting it with a tolerance makes: a dimension on the model, else its OK'd note.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub makes_dimension: bool,
+    /// How many places the print calls out (1 when it gives no number).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// How many places of the model have the first of `sizes`: holes and chamfers only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<u32>,
+    /// The print says TYP and gives no number: a person has to say how many (`print.places`) before
+    /// it can be accepted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_count: bool,
+    /// Each place of a callout that covers several, once how many is known and the model has as
+    /// many: 24.1 to 24.4.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places_listed: Vec<PrintPlaceListed>,
     /// `print`, `title_block` or `typed`, when it has a tolerance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance_from: Option<String>,
@@ -349,7 +374,22 @@ pub struct PrintCropListed {
 pub struct PrintSizeListed {
     pub what: String,
     pub model_mm: f64,
+    /// Which way a distance between two round faces was measured: `straight` between their centers,
+    /// or `x`, `y` or `z` along that model axis. None where the ways give one size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    /// Another way to read the same faces that is inside the print's limits too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<PrintAlsoFits>,
     pub faces: Vec<PrintFaceListed>,
+}
+
+/// Another size of the same faces inside the print's limits: a person says which the print means.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintAlsoFits {
+    /// `straight`, `x`, `y` or `z`, or `leg` for a chamfer's other leg.
+    pub how: String,
+    pub model_mm: f64,
 }
 
 /// A face by body name and index.
@@ -357,6 +397,79 @@ pub struct PrintSizeListed {
 pub struct PrintFaceListed {
     pub body: String,
     pub index: usize,
+}
+
+/// `print.measure_faces`: a row's size taken off the faces a person picks.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintMeasureFacesParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon number.
+    pub row: u32,
+    /// The two faces it is measured between, or the one round or chamfer face it is the size of.
+    pub faces: Vec<PrintFacePick>,
+}
+
+/// What `print.measure_faces` found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintMeasuredFaces {
+    pub number: u32,
+    /// `distance`, `hole_to_face`, `hole_spacing`, `diameter`, `radius`, `angle` or `chamfer`.
+    pub what: String,
+    /// The model's size, mm (degrees for an angle), and the print's.
+    pub model_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_mm: Option<f64>,
+    /// `matched` (inside the print's limits, or it gives none) or `outside`.
+    pub status: String,
+    /// Whether accepting it makes a dimension, else its OK'd note.
+    pub makes_dimension: bool,
+    /// As on a row's sizes: which way two round faces were measured, and another way inside the
+    /// print's limits too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<PrintAlsoFits>,
+}
+
+/// One place of a callout that covers several.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlaceListed {
+    /// Its number on the model, `24.3`: the balloon's, then its own, which never changes.
+    pub label: String,
+    pub sub: u32,
+    /// A point on it for its tag, model mm, and the way that point faces.
+    pub at: [f64; 3],
+    pub out: [f64; 3],
+    pub faces: Vec<PrintFaceListed>,
+}
+
+/// `print.places`: how many places a callout covers, where the print says TYP and gives no number.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintPlacesParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon number.
+    pub row: u32,
+    /// How many places, from 1.
+    pub count: u32,
+}
+
+/// What `print.places` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlacesSet {
+    pub number: u32,
+    pub count: u32,
+    /// How many places have a sub-number now: `count`, or 0 when it is one or the model has a
+    /// different number of its size.
+    pub places: usize,
+    /// How many places of the model have its size, when it is on one feature each.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_model: Option<usize>,
 }
 
 /// `print.leave_off`: rows a person leaves off the model ("Leave off").
@@ -665,6 +778,10 @@ pub struct PrintEditViewsParams {
     /// Take them off the part.
     #[serde(default)]
     pub remove: Option<bool>,
+    /// Show all of the print's lines (true), or only what the model doesn't show itself, each
+    /// matched callout on the face it is for (false, how they are laid). For the whole print.
+    #[serde(default)]
+    pub print_lines: Option<bool>,
 }
 
 /// What `print.edit_views` changed.
@@ -702,4 +819,38 @@ pub struct PrintLaidRow {
     pub shown: bool,
     /// The callout's box in the model, mm: lower left, lower right, upper right, upper left as read.
     pub corners: [[f64; 3]; 4],
+    /// Where it goes on the faces it is for, one place a side it can be read from; none when the
+    /// view's picture shows it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub on_faces: Vec<PrintFacePlace>,
+    /// The other ends of its numbered places that have one to be tagged at (holes through).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub far_ends: Vec<PrintFarEnd>,
+}
+
+/// The end of a numbered place away from the one it is listed at.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFarEnd {
+    /// The place's sub-number, from 1.
+    pub sub: u32,
+    /// The middle of that end, in the model, mm.
+    pub at: [f64; 3],
+}
+
+/// A callout on the face it is for, as read from one side. Places are in the model, mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFacePlace {
+    /// The unit directions the print reads along there.
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// The middle of the callout's box, and its size across and up.
+    pub middle: [f64; 3],
+    pub wide: f64,
+    pub high: f64,
+    /// Its leader, extension and dimension lines, and center marks.
+    pub lines: Vec<Vec<[f64; 3]>>,
+    /// Its arrows: the tip, and a point its line comes from.
+    pub arrows: Vec<[[f64; 3]; 2]>,
+    /// Points just off each thing it measures. It is in sight when one of each is.
+    pub seen: Vec<Vec<[f64; 3]>>,
 }

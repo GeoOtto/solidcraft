@@ -346,6 +346,7 @@ pub use body::Refusal;
 pub use body::SectionNearest;
 pub use body::ShapeLimit;
 pub use body::SketchPlane;
+pub use body::Stray;
 pub use body::SurfaceKind;
 pub use body::Unshaped;
 pub use body::colour_name;

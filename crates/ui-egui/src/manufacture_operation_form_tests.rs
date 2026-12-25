@@ -2064,6 +2064,49 @@ fn contour_tabs_are_off_until_ticked_and_read_back() {
     assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
 }
 
+/// Taller tabs on a thick part, more of them round a long outline; a typed number and a saved one stay.
+#[test]
+fn contour_tabs_start_by_the_part_until_typed() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 900, "width": 300, "height": 60, "corner": [0, 0, 0], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let mm =
+        |app: &SolveApp, form: &OperationForm, text: &str| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    let small = (form.contour_tabs.count.clone(), form.contour_tabs.height.clone());
+    assert_eq!(small.0, "4");
+    assert!((mm(&app, &form, &small.1) - 0.04 * 25.4).abs() < 1e-3, "{}", small.1);
+    let shown = |app: &SolveApp, form: &mut OperationForm| {
+        refresh_tool_fit(app, None, form);
+        refresh_starting_tabs(app, form);
+        (form.contour_tabs.count.clone(), form.contour_tabs.height.clone())
+    };
+    assert_eq!(shown(&app, &mut form), small, "nothing picked");
+    // 2400 mm round, 60 thick: 16 tabs, and the tallest a tab starts at, .125 in.
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let (count, height) = shown(&app, &mut form);
+    assert_eq!(count, "16");
+    assert!((mm(&app, &form, &height) - 0.125 * 25.4).abs() < 1e-3, "{height}");
+    // Typed: it stays, and the other box still follows.
+    form.contour_tabs.count = "10".into();
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), ("10".into(), small.1.clone()), "nothing picked any more");
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(shown(&app, &mut form), ("10".into(), height));
+    // Saved with its own numbers: they stay, whatever is picked after.
+    let saved = solidcraft_engine::doc::manufacture::model::Tabs::starting(0.0, 0.0);
+    form.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(&app.session.doc, Some(&saved));
+    assert_eq!(shown(&app, &mut form), small);
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), small);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(!form.geometry.is_empty());
+    assert_eq!(shown(&app, &mut form), small);
+}
+
 /// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
 /// click at another height over a place is that place. With the last out they are even again.
 #[test]
@@ -4174,6 +4217,52 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     edit.retract.clear();
     edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.retract, "30 mm");
+}
+
+/// A Face saved with ends of its own keeps them, says what they are, and follows another tool by
+/// its size; the button takes the cutter's instead (Verify Vera).
+#[test]
+fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
+    let (mut app, setup) = job();
+    let mut big = end_mill();
+    (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
+    let p = program(&mut app);
+    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let mut kind = new.kind(&app.session.doc).unwrap();
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let params = json!({"setup": setup, "tool": new.tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    app.run("cam.operation.create", params).unwrap();
+    let last = |p: &Value| p["setups"][0]["operations"].as_array().unwrap().last().unwrap().clone();
+    let p = program(&mut app);
+    let op = last(&p)["id"].as_str().unwrap().to_string();
+    assert_eq!(last(&p)["kind"]["ends"]["extension"], json!(7.0), "saved with them");
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    form.drive_defaults(&app.session.doc);
+    let doc = &app.session.doc;
+    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
+    let shown = |run: f64, arc: f64| {
+        let len = |mm: f64| crate::length_input::shown(doc, mm);
+        Some(tr!("ui.cam_op_face_ends_value", run = &len(run), arc = &len(arc)).to_string())
+    };
+    assert_eq!(ends(&form), json!({"extension": 7.0, "arc_radius": 2.0}));
+    assert_eq!(form.face_ends_text(doc), shown(2.0, 2.0), "the 10 mm tool's edge, 2 mm past the stock");
+    let saved = form.face_ends.replace(solidcraft_engine::doc::manufacture::model::FaceEnds { extension: 3.0, arc_radius: 2.0 });
+    let len = |mm: f64| crate::length_input::shown(doc, mm);
+    let short = tr!("ui.cam_op_face_ends_short", run = &len(2.0), arc = &len(2.0)).to_string();
+    assert_eq!(form.face_ends_text(doc), Some(short), "the edge stops 2 mm short of the stock's");
+    form.face_ends = saved;
+    let small = std::mem::replace(&mut form.tool, "em50".to_string());
+    assert_eq!(ends(&form), json!({"extension": 35.0, "arc_radius": 10.0}));
+    form.tool = small;
+    // The button.
+    form.face_ends = None;
+    let cutters = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
+    assert_eq!(form.face_ends_text(doc), shown(cutters.extension - 5.0, cutters.arc_radius));
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(last(&p)["kind"]["ends"].is_null(), "{}", last(&p));
 }
 
 /// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here

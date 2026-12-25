@@ -21,6 +21,7 @@
 use serde::Serialize;
 
 use crate::print_read::{PrintPage, TextSpan};
+use crate::print_titles::{holds_size, is_view_title, title_end};
 
 /// Pieces on one baseline closer than this many ems join into one line.
 const LINE_GAP_EMS: f64 = 1.5;
@@ -173,8 +174,8 @@ impl Line {
     }
 }
 
-fn join(pieces: &[Piece]) -> String {
-    let mut sorted: Vec<&Piece> = pieces.iter().collect();
+fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
+    let mut sorted: Vec<&Piece> = pieces.into_iter().collect();
     sorted.sort_by(|a, b| a.u0.total_cmp(&b.u0));
     let mut out = String::new();
     let mut end = f64::NEG_INFINITY;
@@ -193,7 +194,8 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
     // in: a numbered group is one callout, whatever lies near it.
     let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
-    for s in &page.spans {
+    let spans = apart_from_title(&page.spans);
+    for s in &spans {
         let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
@@ -630,7 +632,11 @@ fn lines_of(mut singles: Vec<Line>) -> Vec<Line> {
             let s = l.size().max(size);
             // A title block's tolerance line keeps its value across the room a drawn sign leaves.
             let gap = if is_tolerance_note(&l.text()) || is_tolerance_note(&line_text) { TOLERANCE_GAP_EMS } else { LINE_GAP_EMS };
-            (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s
+            let near = (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s;
+            // A size beside a view's title is not the title's.
+            let of_title = |title: &str, other: &str| title_end(title).is_some() && holds_size(other);
+            near && (!(of_title(&l.text(), &line_text) || of_title(&line_text, &l.text()))
+                || is_view_title(&join(l.pieces.iter().chain(&line.pieces))))
         });
         match joined {
             Some(l) => {
@@ -668,12 +674,43 @@ fn no_value(text: &str) -> bool {
 /// The words a count line under a callout may carry besides its number.
 const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
 
+/// A span that holds a view's title and then a size ("SCALE 1 : 1 2.000") as two, each where its
+/// words are: the size was lost with the title (Vera, 2026-12-24).
+fn apart_from_title(spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut out = Vec::with_capacity(spans.len());
+    for s in spans {
+        let cut = title_end(&s.text).filter(|end| holds_size(s.text.get(*end..).unwrap_or_default()));
+        let Some((title, size)) = cut.and_then(|end| s.text.split_at_checked(end)) else {
+            out.push(s.clone());
+            continue;
+        };
+        let size = size.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | ','));
+        let all = s.text.chars().count().max(1) as f64;
+        let ends = s.length * title.chars().count() as f64 / all;
+        let starts = s.length * (all - size.chars().count() as f64) / all;
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        let part = |text: &str, from: f64, to: f64| {
+            let mut part = TextSpan { text: text.to_owned(), at: [s.at[0] + cos * from, s.at[1] + sin * from], length: to - from, ..s.clone() };
+            for p in &mut part.corners {
+                let run = (p[0] - s.at[0]) * cos + (p[1] - s.at[1]) * sin;
+                let by = run.clamp(from, to) - run;
+                *p = [p[0] + cos * by, p[1] + sin * by];
+            }
+            part
+        };
+        out.push(part(title, 0.0, ends));
+        out.push(part(size, starts, s.length));
+    }
+    out
+}
+
 /// A line just under another continues it when it carries words.
 fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
     lines.sort_by(|a, b| b.v().total_cmp(&a.v()).then(a.u0().total_cmp(&b.u0())));
     let mut out: Vec<Vec<Line>> = Vec::new();
     for line in lines {
         let text = line.text();
+        let title = is_view_title(&text);
         let fits = out.iter_mut().rev().take(64).find(|block| {
             let Some(last) = block.last() else { return false };
             let s = last.size().max(line.size());
@@ -686,7 +723,11 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
             let aligned = || {
                 (line.u1() - last.u1()).abs() <= ALIGNED_EMS * s || ((line.u0() + line.u1()) - (last.u0() + last.u1())).abs() <= 2.0 * ALIGNED_EMS * s
             };
-            let near_left = (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
+            // A view's title and its scale go together, and with nothing else.
+            if title != is_view_title(&last.text()) {
+                return false;
+            }
+            let near_left = (title && aligned()) || (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
             let continues =
                 drop > 0.5 * s && drop <= NEXT_LINE_EMS * s && overlap && near_left && has_words(&text) && !is_tolerance_note(&last.text());
             continues || (block.len() == 1 && limit_pair(last, &line))
@@ -916,6 +957,10 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         defaults: Vec::new(),
         scan: false,
     };
+    if texts.iter().all(|t| is_view_title(t)) {
+        // Its scale is no size (George, 2026-12-24: "SCALE 1 : 1" was read as a 1 mm dimension).
+        return c;
+    }
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;
         c.defaults = texts.iter().flat_map(|t| default_tolerances(t)).collect();

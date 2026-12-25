@@ -576,6 +576,9 @@ fn sag_refinement_keeps_displaced_cylinder_rims_and_reports_their_gap() {
             assert_eq!(residual.unmeasured, 0);
             assert!(residual.caps.is_empty(), "boundary displacement is not a budget cap: {residual:?}");
             assert!(!residual.within && residual.sag >= offset - 1e-9, "vertical boundary midpoint retains {offset} mm of sag: {residual:?}");
+            let worst = residual.off.iter().map(|(_, far)| far.unwrap()).fold(0.0, f64::max);
+            assert_eq!(worst, residual.sag, "the triangle farthest off is among those named");
+            assert!(residual.off.iter().all(|(i, far)| (*i as usize) < face.triangles.len() && far.unwrap() > chord), "{residual:?}");
         }
     }
 }

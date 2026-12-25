@@ -43,6 +43,7 @@ pub const SKIPPED_MODULES: &[(&str, &str)] = &[
     ("crates/doc/src/point_cloud_complex.rs", "no mesh: the triangles of a point cloud's own complex"),
     ("crates/doc/src/point_cloud_distribution.rs", "no mesh: the triangles of a point cloud's own complex"),
     ("crates/engine/src/thumbnail.rs", "a design's thumbnail picture"),
+    ("crates/engine/src/cmd/manufacture_fixture_view.rs", "the setup's workholding drawn in the view"),
     ("crates/engine/src/cmd/manufacture_pictures.rs", "the setup sheet's pictures, drawn from display meshes"),
     ("crates/engine/src/cmd/manufacture_stock_body.rs", "mesh bodies: the simulated stock's mesh, made a solid by mesh.convert"),
     ("crates/engine/src/cmd/manufacture_stock_view.rs", "the simulated in-process stock's display mesh, drawn in the view"),
@@ -117,6 +118,7 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
     ("crates/kernel-solidcore/src/body.rs:Body::display_plan", "the display plan the viewport draws, the router's or the held kernel's"),
     ("crates/kernel-solidcore/src/body.rs:Body::mesh_with_plan", "the display mesh of a display plan made already"),
     ("crates/kernel-solidcore/src/body.rs:Body::retained_bytes", "the evaluation cache's memory estimate"),
+    ("crates/kernel-solidcore/src/body.rs:strays", "the mesh's own report: which of its triangles its planner could not keep to the chord"),
     ("crates/kernel-solidcore/src/loopback.rs:Loopback::tessellate", "the loopback kernel's display tessellation of a body it holds"),
     ("crates/kernel-solidcore/src/step_in/records.rs:mesh_part", "mesh bodies: an imported part given as triangles, checked and made a mesh body"),
 ];

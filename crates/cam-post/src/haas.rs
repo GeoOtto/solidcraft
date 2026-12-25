@@ -50,7 +50,7 @@ use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
-    ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    Passes, PostLeftOut, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset, post_slot,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -77,7 +77,7 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
-pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back, read_back_posted, read_back_probed};
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, operation_comment, read_back, read_back_posted, read_back_probed};
 
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
@@ -569,6 +569,11 @@ struct Haas<'a> {
     motion: Option<&'static str>,
     plane_code: &'static str,
     lin: [Option<String>; 3],
+    /// A rapid held back while a drilling cycle is on, at the cycle's return level: if the next
+    /// hole of the same cycle starts right under it, the cycle's own `X Y` block makes the move
+    /// (the shop's programs: `G98 G81 X-.75 ...`, then `X.75`); anything else writes `G80` and
+    /// then the rapid.
+    held_rapid: Option<Vec3>,
     rot: Vec<Option<String>>,
     feed: Option<String>,
     cycle: Option<String>,
@@ -581,6 +586,10 @@ struct Haas<'a> {
     /// The toolpath being written is a facing operation's: with `ControlSmoothing::face` set,
     /// its whole smoothing is that level.
     facing: bool,
+    /// The whole operation's smoothing, from its strategy ([`smoothing_class`]): `Some(true)`
+    /// finishing, `Some(false)` roughing, held for every section of the toolpath. `None`: each
+    /// section's own mark decides.
+    op_finishing: Option<bool>,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -644,6 +653,14 @@ struct Haas<'a> {
     c_square: bool,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
+    /// The work offset said after an operation's name while a setup that runs in several vises
+    /// is written (`Setup::runs`), so the operator sees which part each pass is on.
+    run_label: Option<String>,
+    /// The setup being written runs in several vises: an angle that would turn the program is
+    /// only checked (each part needs its own angle, and one variable serves the program).
+    several_runs: bool,
+    /// Of those, by tool: every vise is cut with a tool before any is measured.
+    runs_by_tool: bool,
 }
 
 impl<'a> Haas<'a> {
@@ -662,6 +679,7 @@ impl<'a> Haas<'a> {
             motion: None,
             plane_code: "G17",
             lin: [None, None, None],
+            held_rapid: None,
             rot: vec![None; n],
             feed: None,
             cycle: None,
@@ -671,6 +689,7 @@ impl<'a> Haas<'a> {
             smoothing: None,
             finishing: false,
             facing: false,
+            op_finishing: None,
             angles: None,
             pos: None,
             axis: None,
@@ -697,6 +716,9 @@ impl<'a> Haas<'a> {
             c_register: None,
             c_square: c_square_to_z(job.machine),
             warnings: Vec::new(),
+            run_label: None,
+            several_runs: false,
+            runs_by_tool: false,
         }
     }
 
@@ -933,18 +955,23 @@ impl<'a> Haas<'a> {
                 continue;
             }
             for tp in s.toolpaths {
-                if has_no_moves(tp) {
-                    order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
-                    continue;
-                }
-                // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
-                if is_manual(tp) {
-                    order.push(validate(tp).and_then(|()| break_check_tool(job.tools, tp)).map(|()| None));
-                    continue;
-                }
-                let Ok(tool) = find_tool(job.tools, tp) else {
-                    order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
-                    continue;
+                // The shared left-out rule (cam-model `post_slot`, one rule for the post,
+                // Simulate's check and its playback), in this post's words.
+                let tool = match post_slot(tp, job.tools) {
+                    Ok(Some(tool)) => tool,
+                    // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
+                    Ok(None) => {
+                        order.push(validate(tp).and_then(|()| break_check_tool(job.machine, job.tools, tp)).map(|()| None));
+                        continue;
+                    }
+                    Err(PostLeftOut::NoMoves) => {
+                        order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
+                        continue;
+                    }
+                    Err(PostLeftOut::ToolMissing) => {
+                        order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
+                        continue;
+                    }
                 };
                 // Tools are told apart by number: two with one number get no M06 between them.
                 if let Some(other) = order.iter().flatten().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
@@ -1014,7 +1041,6 @@ impl<'a> Haas<'a> {
         let paths = job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp)));
         for ((s, tp), slot) in paths.zip(order.iter()) {
             if let Ok(Some(t)) = slot {
-                let at = work_offset(s.setup.wcs.offset).map(|w| w.join(" ")).unwrap_or_default();
                 let z = lowest_z(tp);
                 let tool = match lowest.iter_mut().position(|(n, _)| *n == t.number) {
                     Some(i) => &mut lowest[i].1,
@@ -1024,9 +1050,13 @@ impl<'a> Haas<'a> {
                         &mut lowest[last].1
                     }
                 };
-                match tool.iter_mut().find(|(o, _)| *o == at) {
-                    Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
-                    None => tool.push((at, z)),
+                // Each run cuts the same numbers in its own offset.
+                for run in s.setup.runs() {
+                    let at = work_offset(run.offset).map(|w| w.join(" ")).unwrap_or_default();
+                    match tool.iter_mut().find(|(o, _)| *o == at) {
+                        Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
+                        None => tool.push((at, z)),
+                    }
                 }
             }
         }
@@ -1075,54 +1105,90 @@ impl<'a> Haas<'a> {
             self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
             self.offset_probed = false;
             self.w.comment(&op);
-            // Empty only for a setup whose operations are all left out (see above).
-            let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
+            // Each run is the setup's part in one vise, in its own work offset (`Setup::runs`,
+            // plan "Several parts per run"); one run is the setup as it always was. Empty only
+            // for a setup whose operations are all left out (see above).
+            let runs: Vec<(Vec<String>, Option<String>)> = {
+                let runs = s.setup.runs();
+                let several = runs.len() > 1;
+                runs.iter().filter_map(|r| work_offset(r.offset).ok().map(|w| (w.clone(), several.then(|| w.join(" "))))).collect()
+            };
+            let runs = if runs.is_empty() { vec![(work_offset(s.setup.wcs.offset).unwrap_or_default(), None)] } else { runs };
+            self.several_runs = runs.len() > 1;
+            self.runs_by_tool = self.several_runs && s.setup.run_order == solidcraft_cam_model::RunOrder::ByTool;
+            if self.several_runs {
+                // Turning is left out (Verify Vera, #624): the angle probes are posted check-only.
+                self.rotate = false;
+                self.check_vacant = false;
+                self.turn_tolerance = None;
+                // Only the vises whose place on the table isn't known yet (all of them while the
+                // setup's own isn't): with every place known, the machine check replays them all.
+                let own_placed = s.setup.offset_place.is_some();
+                let others: Vec<String> = s
+                    .setup
+                    .runs()
+                    .iter()
+                    .skip(1)
+                    .filter(|r| !own_placed || !s.setup.run_on.iter().any(|o| o.use_id == r.use_id && o.offset_place.is_some()))
+                    .filter_map(|r| work_offset(r.offset).ok().map(|w| w.join(" ")))
+                    .collect();
+                if !others.is_empty() {
+                    let text = format!("{op}: {TRAVEL_NOT_CHECKED} ({})", others.join(", "));
+                    if !self.warnings.iter().any(|w| w.text == text) {
+                        self.warnings.push(crate::PostWarning { operation: None, text, left_out: false });
+                    }
+                }
+            }
             // The offset's C was turned in an earlier program: check it was, and take it back off
-            // at this setup's end.
+            // at this setup's end. Never in several vises, where the angle is only checked.
             self.c_register = None;
-            if self.carry.turned_c.contains(&si)
-                && let Some(register) = offset_register_words(&offset)
+            if !self.several_runs
+                && self.carry.turned_c.contains(&si)
+                && let Some(register) = runs.first().and_then(|(offset, _)| offset_register_words(offset))
             {
                 self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
                 self.c_register = Some(register);
             }
-            for tp in s.toolpaths {
+            let base = index;
+            let count = s.toolpaths.len();
+            let visits = visits_of(order.get(base..base + count).unwrap_or_default(), runs.len(), s.setup.run_order);
+            for (k, &(j, run)) in visits.iter().enumerate() {
+                let (Some(tp), Some((offset, label))) = (s.toolpaths.get(j), runs.get(run)) else { continue };
+                index = base + j;
                 let tool = match order.get(index) {
                     Some(Ok(Some(t))) => *t,
                     Some(Ok(None)) => {
-                        index += 1;
                         if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
                             self.manual(&tp.operation, action);
                         }
                         continue;
                     }
                     Some(Err(why)) => {
-                        index += 1;
                         self.leave_out(tp, left_out_why(tp, why));
                         continue;
                     }
                     None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
                 };
-                // The next tool is staged only if the changer holds it.
-                let next = order
-                    .iter()
-                    .skip(index + 1)
-                    .flatten()
-                    .flatten()
-                    .find(|t| t.number != tool.number)
-                    .filter(|t| !t.manual_tool_change)
-                    .map(|t| t.number)
-                    .or_else(|| probe_for_next_run(order, index, tool, &self.carry));
+                // The next tool is staged only if the changer holds it: the next visit's in this
+                // setup, else the next operation's after it.
+                let later_here = visits.iter().skip(k + 1).filter_map(|&(j2, _)| order.get(base + j2)).flatten().flatten();
+                let after = order.iter().skip(base + count).flatten().flatten();
+                let next = match later_here.chain(after).find(|t| t.number != tool.number) {
+                    Some(t) => (!t.manual_tool_change).then_some(t.number),
+                    None => probe_for_next_run(order, tool, &self.carry),
+                };
                 // A toolpath with no operation in the setup (a test, a hand-made file) is Computer.
                 let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map_or(Compensation::Computer, |o| o.compensation);
-                if let Err(e) = self.toolpath(tp, tool, next, &offset, comp) {
+                self.run_label = label.clone();
+                let done = self.toolpath(tp, tool, next, offset, comp);
+                self.run_label = None;
+                if let Err(e) = done {
                     let why = match e {
                         PostError::Toolpath(_, why) => why,
                         other => other.to_string(),
                     };
                     return Ok(Some((index, why)));
                 }
-                index += 1;
             }
             // The table turned by the angle about the C centre, which moves the part's zero unless
             // it sits there: X and Y must be probed after the turn.
@@ -1131,6 +1197,7 @@ impl<'a> Haas<'a> {
             {
                 self.warn_once(&op, NOT_PROBED_AFTER_TURN.into());
             }
+            index = base + count;
             // The setup's last operation in its last program: the angle is cleared, so a later
             // program can't turn by a part that is no longer there.
             if self.rotate && !self.carry.continues.contains(&si) {
@@ -1252,6 +1319,15 @@ impl<'a> Haas<'a> {
         crate::op_name(&self.job.setups, &tp.operation)
     }
 
+    /// The operation's name as its comment shows it: with the work offset after it while a setup
+    /// that runs in several vises is written (`FACE - G55`).
+    fn shown_name(&self, tp: &Toolpath) -> String {
+        match &self.run_label {
+            Some(label) => format!("{} - {label}", self.name(tp)),
+            None => self.name(tp).to_string(),
+        }
+    }
+
     /// The program's units and safe-start block: written at the top, and again after typed lines,
     /// which may have left any of these modes changed (Verify Vera on #313).
     fn safe_start(&mut self) {
@@ -1322,6 +1398,7 @@ impl<'a> Haas<'a> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
         self.facing = self.is_facing(tp);
+        self.op_finishing = self.op_strategy(tp).and_then(smoothing_class);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
@@ -1382,9 +1459,9 @@ impl<'a> Haas<'a> {
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
         }
         if plan.helix {
             self.w.comment(COMP_HELIX_FIRST_RUN);
@@ -1397,7 +1474,8 @@ impl<'a> Haas<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.flat_plane();
         self.rotation_on(offset);
-        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
+        let finishing = self.op_finishing.or(lead_finishing).unwrap_or(false);
+        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
 
         // Control posts its profile (checked against `moves` in `comp_plan`); the moves before
         // the first lead-in are the same in both.
@@ -1620,6 +1698,13 @@ impl<'a> Haas<'a> {
                 // "Probe cycles cannot be used while co-ordinate rotation is in force"
                 // (H-2000-6222, as for P9843): the next operation turns again from #520.
                 self.rotation_off();
+                if solidcraft_cam_kinematics::tool_setter(self.job.machine).is_none() {
+                    let text = format!(
+                        "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
+                        self.job.machine.name
+                    );
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
                 // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last
                 // operation left it, and a tilted table or part can be in the tool's way to the
                 // setter. Said, never moved on our own guess (Vera on #604).
@@ -1686,8 +1771,14 @@ impl<'a> Haas<'a> {
     /// Whether `tp` is a facing operation's (`Strategy::Face`, plain or on a 3+2 plane): its
     /// operation is found by id in the job's setups.
     fn is_facing(&self, tp: &Toolpath) -> bool {
-        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).is_some_and(|o| {
-            matches!(&o.kind, OperationKind::ThreeAxis(Strategy::Face { .. }) | OperationKind::Positional { strategy: Strategy::Face { .. }, .. })
+        matches!(self.op_strategy(tp), Some(Strategy::Face { .. }))
+    }
+
+    /// The strategy of `tp`'s operation, plain or on a 3+2 plane, found by id in the job's setups.
+    fn op_strategy(&self, tp: &Toolpath) -> Option<&'a Strategy> {
+        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).and_then(|o| match &o.kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
+            _ => None,
         })
     }
 
@@ -1859,6 +1950,9 @@ impl<'a> Haas<'a> {
         if self.cycle.take().is_some() {
             self.w.block(&["G80"]);
             self.motion = None;
+        }
+        if let Some(p) = self.held_rapid.take() {
+            self.rapid(p);
         }
     }
 
@@ -2077,7 +2171,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -2086,7 +2180,7 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
         }
         self.flat_plane();
         self.rpm = 0.0;
@@ -2145,6 +2239,17 @@ impl<'a> Haas<'a> {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
                         self.protected(to, m.feed);
                     }
+                    // Every vise's part was cut before the first is measured, so each vise's probe
+                    // would correct the same tool offset again for the same error: only checked.
+                    let checked;
+                    let update = match update {
+                        ProbeUpdate::ToolOffset { limit, .. } if self.runs_by_tool => {
+                            self.warn_once(&tp.operation, CORRECTION_SEVERAL_RUNS.into());
+                            checked = ProbeUpdate::CheckSize { tolerance: *limit };
+                            &checked
+                        }
+                        other => other,
+                    };
                     let mut updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
                     // The manual's W (p. 3-3, "Print data"; each cycle's page, e.g. p. 7-15):
                     // W1. feature number +1, W2. component number +1 and feature number 1. The
@@ -2158,6 +2263,7 @@ impl<'a> Haas<'a> {
                     if let ProbeCycle::Angle { angle, .. } = cycle
                         && angle.apply == AngleUse::TurnC
                         && self.c_square
+                        && !self.several_runs
                         && offset_register_words(offset).is_some()
                     {
                         // A second angle in the same setup measures from the shop's own C.
@@ -2181,6 +2287,7 @@ impl<'a> Haas<'a> {
                             }
                             match angle.apply {
                                 AngleUse::CheckOnly => {}
+                                AngleUse::Rotate | AngleUse::TurnC if self.several_runs => self.warn_once(&tp.operation, ANGLE_SEVERAL_RUNS.into()),
                                 AngleUse::Rotate => {
                                     if self.offset_probed {
                                         self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
@@ -2243,8 +2350,10 @@ impl<'a> Haas<'a> {
                         }
                         _ => {}
                     }
-                    // Every cycle ends back at its start (the manual's cycles return to it).
-                    self.pos = Some(to);
+                    // Every cycle ends back at its start (the manual's cycles return to it). One
+                    // that moved the work offset leaves the same numbers at another place, so the
+                    // next move is written even to the same X Y Z (Verify Vera, #530).
+                    self.pos = (!matches!(update, ProbeUpdate::WorkOffset)).then_some(to);
                     self.lin = [Some(self.len(to.x)), Some(self.len(to.y)), Some(self.len(to.z))];
                 }
                 _ => {}
@@ -2258,6 +2367,11 @@ impl<'a> Haas<'a> {
 
     /// `G65 P9810 X Y Z F`: a protected move (manual p. 5-2) to `p`, all three axes written.
     fn protected(&mut self, p: Vec3, feed: f64) {
+        // A move to where the probe already is moves nothing (2-10865: the toolpath rose to the
+        // same clearance twice between the two webs).
+        if self.pos.is_some_and(|q| (q - p).len() <= 1.0e-6) {
+            return;
+        }
         self.note_clamp(feed);
         let words = [
             "G65".to_string(),
@@ -2443,7 +2557,7 @@ impl<'a> Haas<'a> {
 
     fn section(&mut self, name: &str, finishing: bool) {
         self.w.comment(name);
-        self.smoothing_block(finishing);
+        self.smoothing_block(self.op_finishing.unwrap_or(finishing));
     }
 
     fn move_3x(&mut self, tp: &Toolpath, tool: &Tool, m: &Move, frame: &Frame) -> Result<(), PostError> {
@@ -2475,9 +2589,14 @@ impl<'a> Haas<'a> {
                 self.engrave(&tp.operation, &e, to, frame).map_err(err)?;
             }
             MoveKind::Rapid => {
-                self.cancel_cycle();
                 let p = self.map_point(frame, to);
-                self.rapid(p);
+                // With G98 the cycle left the tool at its starting level, which `lin[2]` holds.
+                if self.cycle.is_some() && self.held_rapid.is_none() && self.lin[2].as_deref() == Some(self.len(p.z).as_str()) {
+                    self.held_rapid = Some(p);
+                } else {
+                    self.cancel_cycle();
+                    self.rapid(p);
+                }
                 self.pos = Some(to);
             }
             MoveKind::Linear => {
@@ -2603,6 +2722,14 @@ impl<'a> Haas<'a> {
                 };
                 let f = if code == "G84" { f } else { self.feed_value(feed) };
                 let signature = format!("{code} Z{} R{} {extra} F{f}", self.len(bottom.z), self.len(r.z));
+                if let Some(p) = self.held_rapid {
+                    let under = self.len(p.x) == self.len(top.x) && self.len(p.y) == self.len(top.y);
+                    if under && self.cycle.as_deref() == Some(signature.as_str()) {
+                        self.held_rapid = None;
+                    } else {
+                        self.cancel_cycle();
+                    }
+                }
                 let mut b = Vec::new();
                 if self.cycle.as_deref() == Some(signature.as_str()) {
                     b.extend(self.xy_words(top));
@@ -2876,14 +3003,10 @@ pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool
 }
 
 /// The probe a program starts with, staged by its last tool so the next run's probe is ready
-/// (George, 2026-12-21: "always", as the shop's own programs do). Only after the last tool, only
-/// when the program's first tool is a probe the changer holds, and never the tool in the spindle.
+/// (George, 2026-12-21: "always", as the shop's own programs do). Asked only after the
+/// program's last tool, and only when the program's first tool is a probe the changer holds, and never the tool in the spindle.
 /// A job split for hand-loaded tools stages it only at the end of its last program (Verify Vera).
-fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], index: usize, tool: &Tool, carry: &Carry) -> Option<u32> {
-    // Only the last tool: a later operation on this same tool changes nothing.
-    if order.iter().skip(index + 1).flatten().flatten().any(|t| t.number != tool.number) {
-        return None;
-    }
+fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], tool: &Tool, carry: &Carry) -> Option<u32> {
     // A split job: only its last program stages, and only the probe its first program starts with.
     if carry.split {
         return carry.next_run_probe.filter(|&n| n != tool.number);
@@ -2895,6 +3018,22 @@ fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], index: usize, too
         .next()
         .filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change && t.number != tool.number)
         .map(|t| t.number)
+}
+
+/// The order a setup's operations are cut in over its runs, as (operation, run) pairs: the
+/// shared [`solidcraft_cam_model::run_visits`], so the post and Simulate cut in one order. An
+/// operation with a tool cuts in every run, a Manual NC entry is typed, an operation left out is
+/// said once.
+fn visits_of(order: &[Result<Option<&Tool>, String>], runs: usize, by: solidcraft_cam_model::RunOrder) -> Vec<(usize, usize)> {
+    let slots: Vec<Visit> = order
+        .iter()
+        .map(|slot| match slot {
+            Ok(Some(_)) => Visit::Cuts,
+            Ok(None) => Visit::Typed,
+            Err(_) => Visit::LeftOut,
+        })
+        .collect();
+    solidcraft_cam_model::run_visits(&slots, runs, by)
 }
 
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
@@ -2974,9 +3113,46 @@ pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68
 
 pub(crate) const ROTATE_FIRST_RUN: &str = "turns the toolpaths after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
 
+/// An angle probe set to turn the program, in a setup that runs in several vises: one angle
+/// variable serves the whole program, so the angle is only checked (Verify Vera, #624).
+pub(crate) const ANGLE_SEVERAL_RUNS: &str = "the setup runs in several vises and each part would need its own angle, so turning by the measured angle is left out: the angle is only checked against its tolerance";
+
+/// A probe set to correct a tool's diameter offset, in a setup that cuts every vise with a tool
+/// before the next: each vise's probe would add the same error to that one offset.
+pub(crate) const CORRECTION_SEVERAL_RUNS: &str = "the setup cuts every vise with a tool before the next, so each vise's probe would correct the same tool offset again: the size is only checked (against the most it may correct by). Run the setup by part to correct the tool";
+
+/// A setup run in several vises: some vises' offsets have no place on the table yet (or the
+/// setup's own hasn't), so nothing checks the program reaches them (Verify Vera, #624). With every
+/// place typed the engine's machine check replays each offset (Sim Simone, #639) and this is not said.
+pub(crate) const TRAVEL_NOT_CHECKED: &str =
+    "travel is not checked in the other vises' work offsets until their places on the table are known: check the program reaches each part";
+
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
     "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
+
+/// Whether a strategy's whole toolpath is smoothed as finishing (`Some(true)`) or roughing
+/// (`Some(false)`), the way the shop's programs set G187 once per operation (trial part
+/// 2-10865: P2 on the adaptive, P3 on the contours, the bore and the chamfer, a 3D pass that
+/// leaves stock P2 and the one after it P3). Clearing strategies rough; contours, bores,
+/// chamfers, engraving and 3D finishing finish unless they leave stock. `None` (facing, drilling,
+/// probing, threads and the rest): each section's own mark decides, as before.
+fn smoothing_class(s: &Strategy) -> Option<bool> {
+    let leaves_stock = |p: &Passes| p.radial_stock_to_leave > 0.0 || p.axial_stock_to_leave > 0.0;
+    match s {
+        Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. } | Strategy::Slot { .. } | Strategy::Adaptive3d { .. } => Some(false),
+        Strategy::Contour2d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. }
+        | Strategy::Parallel3d { passes, .. }
+        | Strategy::Scallop3d { passes, .. }
+        | Strategy::Pencil3d { passes, .. }
+        | Strategy::Contour3d { passes, .. }
+        | Strategy::SteepShallow3d { passes, .. } => Some(!leaves_stock(passes)),
+        Strategy::Chamfer2d { .. } | Strategy::Engrave(_) | Strategy::Scribe { .. } => Some(true),
+        _ => None,
+    }
+}
 
 /// An angle probe whose face is at X0 or Y0.
 pub(crate) const ANGLE_AT_ZERO: &str =
@@ -3358,13 +3534,17 @@ pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
     Ok(())
 }
 
-/// A tool break check's tool, as the job has it: why it is left out when it names none (no tool
+/// A tool break check's tool, as the job has it: why it is left out when the machine has no tool
+/// setter, or when it names none (no tool
 /// before it, plan "Manual NC finish"), one the job doesn't have, a probe (never sent to the
 /// tool setter) or a hand-loaded tool (the cycle's O9850 takes the tool from the changer,
 /// H-2000-6223 p. 5-9). Any other toolpath passes.
-pub(crate) fn break_check_tool(tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
+pub(crate) fn break_check_tool(machine: &Machine, tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
     for m in &tp.moves {
         if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
+            if solidcraft_cam_kinematics::tool_setter(machine) == Some(false) {
+                return Err(format!("the tool break check needs a tool setter on the table, and {} has none", machine.name));
+            }
             match tool {
                 None => return Err("the tool break check has no tool before it to check".into()),
                 Some(id) => match tools.iter().find(|t| &t.id == id) {

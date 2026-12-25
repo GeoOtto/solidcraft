@@ -822,6 +822,8 @@ fn three_axis_machine() -> Machine {
         proshop_resources: Vec::new(),
         tool_library: None,
         table: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -1196,9 +1198,12 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock,
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
