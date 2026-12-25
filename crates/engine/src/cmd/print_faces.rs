@@ -601,6 +601,19 @@ fn hole_at(rims: &Rims, cand: &PrintCandidate, at: Vec3, n: Vec3) -> Option<plac
     place::outermost(rims.rims.iter().filter(on_part).map(|r| r.circle).filter(|r| place::on_line(r.center, at, n)), n)
 }
 
+/// The center of a round's own end toward `n`, where that end is open: a hole's mouth, on a step or
+/// not. None for one closed there (a hole drilled from the other side).
+pub(super) fn mouth(st: &Arc<ModelState>, body: &str, center: Vec3, radius: f64, n: [f64; 3]) -> Option<[f64; 3]> {
+    /// How far past the end is looked, mm.
+    const PAST: f64 = 0.01;
+    let n = Vec3::from(n);
+    let rims = Rims::of(st);
+    let own = |r: &place::Rim| (r.radius - radius).abs() <= SAME_MM && place::on_line(r.center, center, n);
+    let end = place::outermost(rims.rims.iter().filter(|r| r.body == body).map(|r| r.circle).filter(own), n)?.center;
+    let past = st.body(body)?.body.classify_point(end + n * PAST).ok()?;
+    (past == solidcraft_kernel::PointClass::Outside).then(|| end.into())
+}
+
 /// The axis of a round face: a point on it and its direction.
 fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
     match solidcraft_kernel::face_surface(&st.body(body)?.body, face)? {

@@ -15,7 +15,9 @@
 //! and whether its size was measured between faces a person picked (`size.by_hand`); how many places have an accepted size
 //! when nothing said which is meant, or one Accept all left for that (`one_of`); the rows of ordinate dimensions counted from a printed 0
 //! (`ordinates`: balloon numbers `before` and `after` the 0; none saved means no zero is known); plus any planes made for
-//! accepted sizes seen from the top or right. An older design has none and opens
+//! accepted sizes seen from the top or right, and at the steps their holes start on (`views` with
+//! ` step` in the view's name, at most 16; an earlier build keeps the first 4 and leaves the rest's
+//! planes on the model). An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the
 //! design, and keeps `manufacture` as it was read when it saves. A Preview build from before
 //! `{"kind": "note"}` knows `prints` but not that kind: the kinds are an internally tagged enum,
