@@ -2117,11 +2117,24 @@ fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius:
     /// How near (mm) a point counts as on the wall, and a height as the face's own.
     const ON_WALL: f64 = 1e-5;
     const TOUCHED_LEAST: f64 = 1.0;
-    // A free-form bore's faces are fitted: its own tolerance is as near as they are true.
-    let accept = ON_WALL.max(b.body.tolerance().min(resolve::TRUE_SHAPE));
+    /// How near (mm) every edge of a face must run to the wall for the face to be looked at: loose,
+    /// since the face's own shape decides.
+    const NEAR_WALL: f64 = 0.02;
     // The bore's faces: the picked one, and those of the same cylinder that share its heights.
     let mut walls = vec![(face, face_edge_points(b, face))];
-    for f in (0..b.body.face_count()).filter(|f| *f != face) {
+    // Only faces whose every edge lies on the wall, read off the edges in one go: a pick asks this
+    // on the window's thread, and working out each face's own shape takes a while on a big part.
+    let mut near: std::collections::BTreeMap<usize, bool> = std::collections::BTreeMap::new();
+    for (faces, points) in b.edge_points().iter() {
+        let on = points.iter().map(|p| frame.point_in(arr(*p))).all(|p| {
+            let (dx, dy) = (p[0] - center.x, p[1] - center.y);
+            ((dx * dx + dy * dy).sqrt() - radius).abs() <= NEAR_WALL
+        });
+        for f in faces {
+            *near.entry(*f as usize).or_insert(true) &= on;
+        }
+    }
+    for f in near.into_iter().filter(|(f, on)| *on && *f != face).map(|(f, _)| f) {
         let Some(FaceSurface::Cylinder { radius: r, .. }) = true_shape::face_surface(&b.body, f) else { continue };
         if (r - radius).abs() > resolve::TRUE_SHAPE || round_about(frame, b, f, center) != Some(true) {
             continue;
@@ -2131,6 +2144,10 @@ fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius:
             walls.push((f, points));
         }
     }
+    // A free-form wall runs up to TRUE_SHAPE off the cylinder read for it, and its other half's
+    // cylinder may be that much off this one's place and size.
+    let fitted = walls.iter().any(|(f, _)| !matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. })));
+    let accept = if fitted { 3.0 * resolve::TRUE_SHAPE } else { ON_WALL.max(b.body.tolerance().min(resolve::TRUE_SHAPE)) };
     let q = solidcraft_kernel::query::Query::of(&b.body);
     let mut common = vec![whole];
     for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
@@ -2194,7 +2211,7 @@ fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius:
     let Some(&(lo, hi)) = highest.or_else(|| common.iter().max_by(|a, b| tall(a).total_cmp(&tall(b)))) else {
         return (whole.1, whole.1);
     };
-    let same = |a: f64, own: f64| if (a - own).abs() <= 10.0 * accept { own } else { a };
+    let same = |a: f64, own: f64| if (a - own).abs() <= (10.0 * ON_WALL).max(2.0 * accept) { own } else { a };
     (same(lo, whole.0), same(hi, whole.1))
 }
 
@@ -6548,8 +6565,9 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
 /// The orange line on each bore a probe measures with its tip past the wall's foot
 /// ([`solidcraft_cam_toolpath::probe::past_the_foot`]) while the stock before this toolpath may
 /// still stand there, or can't be read. The ball touches it before the wall. The stock is the
-/// conservative copy: its own skin round the wall and off the foot is not counted. A bore whose
-/// wall reaches the tip reads no stock at all. Errs only when `stop` stopped it.
+/// conservative copy: its own skin round the wall and off the foot is not counted, up to `RING`
+/// round the wall; past that it can't be told. A bore whose wall reaches the tip reads no stock at
+/// all. Errs only when `stop` stopped it.
 #[allow(clippy::too_many_arguments)]
 fn under_short_walls(
     s: &Session,
@@ -6566,6 +6584,8 @@ fn under_short_walls(
     use solidcraft_cam_toolpath::probe::{WALL_MARGIN, past_the_foot, tool_bands};
     /// The squares (mm) the stock's section is read in.
     const SQUARE: f64 = 0.1;
+    /// The widest ring (mm; .020 in) under the wall's edge that may go unread (Verify Vera).
+    const RING: f64 = 0.508;
     let Ok(bands) = tool_bands(tool) else { return Ok(Vec::new()) };
     let past = past_the_foot(&Solidcore, probe, targets, &bands, moves);
     if past.is_empty() {
@@ -6594,7 +6614,9 @@ fn under_short_walls(
         let there = Remaining::section(left, low, high, SQUARE).ok()?;
         let hole = Region2 { outer: Loop2::circle(p.center, radius), holes: Vec::new() };
         // One the kernel can't tell apart counts as there.
-        Some(there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false)))
+        let stands = there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false));
+        // Clear inside, but the ring next to the wall is not looked at: too wide a one is no answer.
+        (stands || p.radius - radius <= RING).then_some(stands)
     };
     let mut said = Vec::new();
     for p in &past {
