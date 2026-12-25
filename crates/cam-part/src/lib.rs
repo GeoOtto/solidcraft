@@ -592,19 +592,23 @@ impl PartSolid {
     }
 
     /// Each of `points` told inside right beside a face, where the second and third ask can still be
-    /// on the wrong line ([`sides::cramped`]), told by a point further off that face on the same
-    /// side ([`sides::further`]). Those told outside stand: most of a check's points are beside a wall.
+    /// on the wrong line ([`sides::cramped`]), told by two points further off that face on the same
+    /// side ([`sides::further`]): outside only where both say so. Those told outside stand: most of a check's points are beside a wall.
     fn held_further(&self, m: &Member, body: &Body, points: &[Vec3], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
         let (mut which, mut at) = (Vec::new(), Vec::new());
         for (i, (&p, &c)) in points.iter().zip(classes.iter()).enumerate() {
             if c != PointClass::Inside || !sides::cramped(self.beyond(m, p)) {
                 continue;
             }
+            // A check can hold thousands of these, each a solve on the whole body.
+            if stopped() {
+                return Err(ObstacleError::Failed("stopped".into()));
+            }
             let Some(near) = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))? else { continue };
             let [x, y, z] = near.to;
-            if let Some(q) = sides::further(p, Vec3::new(x, y, z), &|q| self.beyond(m, q)) {
+            if let Some(two) = sides::further(p, Vec3::new(x, y, z), &|q| self.beyond(m, q)) {
                 which.push(i);
-                at.push(q);
+                at.extend(two);
             }
         }
         if at.is_empty() {
@@ -613,8 +617,9 @@ impl PartSolid {
         // Each has more room than `cramped` asks for, so this goes no deeper.
         let told = self.sides_of(m, body, &at)?;
         let mut turned = 0_u64;
-        for (i, (side, _)) in which.into_iter().zip(told) {
-            if let Some(c) = classes.get_mut(i).filter(|_| side == PointClass::Outside) {
+        for (i, two) in which.into_iter().zip(told.chunks_exact(2)) {
+            let outside = two.iter().all(|(side, _)| *side == PointClass::Outside);
+            if let Some(c) = classes.get_mut(i).filter(|_| outside) {
                 *c = PointClass::Outside;
                 turned += 1;
             }
