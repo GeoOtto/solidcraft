@@ -30,17 +30,19 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
     Engrave, EngraveContent, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
-    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
-    WorkOffset,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksRead, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -617,6 +619,9 @@ pub struct OperationForm {
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
+    /// How the tool goes with the picked walls, and the tabs a contour round them starts with
+    /// ([`refresh_tool_fit`]).
+    pub(crate) tool_fit: PartRead<PicksRead>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -872,6 +877,16 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
     }
 }
 
+/// The flute length of the job's tool `id`, mm; `None` where it has none on record.
+fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
+    doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
+}
+
+/// `stepdown` (mm) held to the flutes of `tool`, where it has a flute length on record.
+fn within_flutes(tool: &Tool, stepdown: f64) -> f64 {
+    if tool.flute_length > 0.0 { stepdown.min(tool.flute_length) } else { stepdown }
+}
+
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
 fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
     match setup.stock {
@@ -1041,6 +1056,7 @@ impl OperationForm {
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
+            tool_fit: PartRead::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -1296,7 +1312,11 @@ impl OperationForm {
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
-                if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
+                // One pass at full depth is left to follow the heights. One saved deeper than the
+                // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
+                let deep = passes.top - passes.bottom;
+                let past = flutes_of(doc, &self.tool).and_then(|f| flute_passes(deep, f)).is_some_and(|(n, _)| n > 1);
+                if passes.stepdown <= 0.0 || (passes.stepdown >= deep - 1e-6 && !past) {
                     self.stepdown.clear();
                 }
             }
@@ -1572,9 +1592,9 @@ impl OperationForm {
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
-                (_, Some(s)) => len(s),
+                (_, Some(s)) => len(within_flutes(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(d * 0.5),
+                (_, None) => len(within_flutes(tool, d * 0.5)),
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
@@ -1859,7 +1879,8 @@ impl OperationForm {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
             if let (Ok(t), Ok(b)) = (top, bottom) {
-                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)), typing);
+                let each = self.contour_passes(doc).map_or((t - b).max(0.0), |(_, each)| each);
+                drive(&mut self.stepdown, &mut self.filled.stepdown, shown(each), typing);
             }
         }
         if self.strategy == StrategyChoice::ThreadMill {
@@ -1873,6 +1894,19 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
             drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d), typing);
         }
+    }
+
+    /// The even passes a contour left alone goes down in where its tool's flutes are shorter than
+    /// the cut: how many, and how deep each (mm). `None` where one pass does it.
+    fn contour_passes(&self, doc: &Document) -> Option<(usize, f64)> {
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
+        flute_passes(deep, flutes_of(doc, &self.tool)?).filter(|(n, _)| *n > 1)
+    }
+
+    /// Whether a contour's stepdown is the form's own, not one the person typed.
+    fn stepdown_left_alone(&self) -> bool {
+        self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
     }
 
     /// Cleared and left, a bore's Bottom box goes back to the holes' own bottoms.
@@ -1968,9 +2002,9 @@ impl OperationForm {
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
-                (_, Some(s), _) => length_input::shown(doc, s),
+                (_, Some(s), Some(t)) => length_input::shown(doc, within_flutes(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, within_flutes(t, t.diameter * 0.5)),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
@@ -2187,13 +2221,11 @@ impl OperationForm {
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
             let bottom = len(self.bottom_text(), tr!("ui.cam_op_bottom").to_string())?;
-            // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
+            // A contour's stepdown left alone is saved as 0: one pass at full depth (George,
+            // 2026-12-07), or as few even ones as the tool's flutes reach (2026-12-23).
             let stepdown = match self.strategy {
-                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
-                StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
-                    s if s <= 0.0 => (top - bottom).max(0.0),
-                    s => s,
-                },
+                StrategyChoice::Contour if self.stepdown_left_alone() => 0.0,
+                StrategyChoice::Contour => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?.max(0.0),
                 // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
@@ -3565,6 +3597,8 @@ pub(crate) fn show(
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
     crate::frame_watch::step(app, "toolpath form: Bore passes");
+    refresh_tool_fit(app, Some(ui.ctx()), form);
+    refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
@@ -4221,6 +4255,194 @@ fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         set_open_chain(form, open);
         form.open_chain_set = true;
     }
+}
+
+/// Something read off the part for the form's values, and what it was read from.
+#[derive(Clone, Debug)]
+pub(crate) struct PartRead<T> {
+    pub(crate) read: Option<T>,
+    built_from: Option<ReadKey>,
+    /// Being read, for the values it was started on.
+    pub(crate) job: Option<Arc<ReadJob<T>>>,
+}
+
+impl<T> Default for PartRead<T> {
+    fn default() -> Self {
+        Self { read: None, built_from: None, job: None }
+    }
+}
+
+/// The session, its revision, the tool, and what of the operation a read goes by.
+pub(crate) type ReadKey = (u64, u64, String, Value);
+
+/// A read of the part on a worker thread; stopped when nobody waits for it any more.
+#[derive(Debug)]
+pub(crate) struct ReadJob<T> {
+    of: ReadKey,
+    stop: Arc<AtomicBool>,
+    pub(crate) answer: Arc<OnceLock<Option<T>>>,
+}
+
+impl<T> Drop for ReadJob<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts `job` on a worker thread, which has the form drawn again when it is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_read<T, J>(ctx: &egui::Context, of: ReadKey, job: J) -> Option<ReadJob<T>>
+where
+    T: Send + Sync + 'static,
+    J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let (stop, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::new()));
+    let (quit, put, ctx) = (Arc::clone(&stop), Arc::clone(&answer), ctx.clone());
+    std::thread::Builder::new()
+        .name("form's read of the part".into())
+        .spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&quit))).unwrap_or(None);
+            let _ = put.set(read);
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(ReadJob { of, stop, answer })
+}
+
+impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Nothing to read: no answer, and the one being read is stopped.
+    fn clear(&mut self) {
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The answer for `key`, read again when that changed: on a worker thread with `ctx`, so a big
+    /// part never holds the form up, else at once. `begin` takes what is read off the design. No
+    /// answer while there is none for the values as they are now, never one of others (Verify
+    /// Vera, 2026-12-23).
+    pub(crate) fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
+    where
+        J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    {
+        if self.built_from.as_ref() == Some(&key) {
+            return;
+        }
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            let Some(answer) = job.answer.get().cloned() else {
+                // One read at a time: an older one is stopped, and the next starts when it has ended.
+                if job.of != key {
+                    job.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            };
+            let current = job.of == key && !job.stop.load(Ordering::Relaxed);
+            self.job = None;
+            if current {
+                self.read = answer;
+                self.built_from = Some(key);
+                return;
+            }
+        }
+        let Some(job) = begin() else {
+            self.built_from = Some(key);
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = ctx {
+            match start_read(ctx, key.clone(), job) {
+                Some(job) => self.job = Some(Arc::new(job)),
+                // No thread to be had: no line rather than a form held up.
+                None => self.built_from = Some(key),
+            }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        self.read = job(&AtomicBool::new(false));
+        self.built_from = Some(key);
+    }
+}
+
+/// `kind` with only the values a read of the picks goes by, `passes` those of its passes.
+fn read_by(kind: &Value, passes: &[&str]) -> Value {
+    let mut by = kind.clone();
+    let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
+    if let Some(at) = strategy.and_then(Value::as_object_mut) {
+        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "passes"].contains(&k.as_str()));
+        if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
+            p.retain(|k, _| passes.contains(&k.as_str()));
+        }
+    }
+    by
+}
+
+/// Read again how the tool goes with the picks when either changed ([`PartRead::follow`]).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else { return form.tool_fit.clear() };
+    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+    let by = read_by(&kind, &["bottom", "axial_stock_to_leave", "radial_stock_to_leave"]);
+    let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
+    form.tool_fit.follow(ctx, key, || {
+        let kind = serde_json::from_value::<OperationKind>(kind).ok()?;
+        let job = begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
+        Some(move |stop: &AtomicBool| job.run(stop))
+    });
+}
+
+/// A contour's tab boxes nobody typed in follow the picks. Between two reads they stay as they are.
+pub(crate) fn refresh_starting_tabs(app: &SolveApp, form: &mut OperationForm) {
+    let start = match &form.tool_fit.read {
+        Some(PicksRead { tabs: Some(tabs), .. }) => tabs.clone(),
+        None if !form.geometry.is_empty() => return,
+        _ => Tabs::starting(0.0, 0.0),
+    };
+    form.contour_tabs.follow(&app.session.doc, &start);
+}
+
+/// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
+/// then the stock it leaves in corners, which is everyday roughing.
+pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
+    let (Some(fit), Some(tool)) = (form.tool_fit.read.as_ref().map(|r| r.fit), doc.manufacture.tool(&form.tool)) else { return Vec::new() };
+    let len = |mm: f64| length_input::shown(doc, mm);
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
+    let needs = len(tool.diameter + 2.0 * stock);
+    let mut out = Vec::new();
+    // Which pockets it is about, when there are several.
+    let of = |line: String, count: usize| {
+        if fit.pockets < 2 {
+            line
+        } else {
+            tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()).to_string()
+        }
+    };
+    // Read off the picks: shown to .0001 in or .001 mm, not to the last digit of the arithmetic.
+    let scale = solidcraft_engine::doc::expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
+    let places = if length_input::unit(doc) == "in" { 1e4 } else { 1e3 };
+    let read = |mm: f64| len((mm / scale * places).round() / places * scale);
+    if let Some((count, width)) = fit.shut {
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    if let Some((count, width)) = fit.necked {
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    let corners = match (fit.tight, fit.sharp) {
+        (None, 0) => return out,
+        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = &sharp.to_string()),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &read(radius)),
+        (Some((tight, radius)), sharp) => {
+            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &read(radius), sharp = &sharp.to_string())
+        }
+    };
+    out.push((of(corners.to_string(), fit.cornered), ui_kit::StatusTone::Dim));
+    out
 }
 
 /// A round hole's number of passes, and how many All takes.
@@ -5205,6 +5427,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) ->
                 press = Press::DiameterRange;
             }
         }
+        for (line, tone) in tool_fit_lines(&app.session.doc, form) {
+            ui_kit::status_line(ui, &line, tone);
+        }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
         }
@@ -5459,6 +5684,10 @@ fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
                 tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
                     ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
                 });
+                if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
+                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+                }
             }
         },
     );

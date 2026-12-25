@@ -117,6 +117,9 @@ fn umc(id: &str, name: &str, travel_in: Vec3, b_deg: [f64; 2], mrzp_in: Vec3, pl
             measured: false,
             source: "X and Y: the C centerline, Settings 255 and 256. Top 2.0 in under the B centerline (the shop's UMC-750 Fusion definition; taken for the UMC-500 too), not measured. Haas: platter diameter.".into(),
         }),
+        // On the table of both UMCs (George, 2026-12-22).
+        tool_setter: Some(true),
+        timing: crate::haas_vertical::haas_timing(Some(2.8), true),
     };
     with_mrzp(machine, pivot[0], pivot[1], pivot[2])
 }

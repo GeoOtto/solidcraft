@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_op_fit_in_pockets": "{line} (In {count} of {all} pockets.)",
+    "ui.cam_op_fit_neck": "The tool can't get everywhere: it needs {needs}, and the narrowest place is {width}.",
+    "ui.cam_op_fit_sharp": "Sharp corners: {count}. A round tool always leaves stock there.",
+    "ui.cam_op_fit_shut": "The tool doesn't fit: it needs {needs}, and the widest place is {width}.",
+    "ui.cam_op_fit_tight": "Leaves stock in corners tighter than the tool: {count}, the tightest {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "Leaves stock in corners tighter than the tool: {count}, the tightest {radius} R. It also does in the sharp ones: {sharp}."
+  },
+  "ar": {
+    "ui.cam_op_fit_in_pockets": "{line} (في {count} من أصل {all} جيوب.)",
+    "ui.cam_op_fit_neck": "الأداة لا تصل إلى كل مكان: تحتاج {needs}، وأضيق موضع هو {width}.",
+    "ui.cam_op_fit_sharp": "زوايا حادة: {count}. الأداة المستديرة تترك دائماً مادة هناك.",
+    "ui.cam_op_fit_shut": "الأداة لا تدخل: تحتاج {needs}، وأوسع موضع هو {width}.",
+    "ui.cam_op_fit_tight": "تترك مادة في زوايا أضيق من الأداة: {count}، وأضيقها {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "تترك مادة في زوايا أضيق من الأداة: {count}، وأضيقها {radius} R. وكذلك في الزوايا الحادة: {sharp}."
+  },
+  "de": {
+    "ui.cam_op_fit_in_pockets": "{line} (In {count} von {all} Taschen.)",
+    "ui.cam_op_fit_neck": "Das Werkzeug kommt nicht überall hin: Es braucht {needs}, und die engste Stelle ist {width}.",
+    "ui.cam_op_fit_sharp": "Scharfe Ecken: {count}. Ein rundes Werkzeug lässt dort immer Material stehen.",
+    "ui.cam_op_fit_shut": "Das Werkzeug passt nicht hinein: Es braucht {needs}, und die breiteste Stelle ist {width}.",
+    "ui.cam_op_fit_tight": "Lässt Material in Ecken stehen, die enger als das Werkzeug sind: {count}, die engste {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "Lässt Material in Ecken stehen, die enger als das Werkzeug sind: {count}, die engste {radius} R. Ebenso in den scharfen: {sharp}."
+  },
+  "he": {
+    "ui.cam_op_fit_in_pockets": "{line} (ב-{count} מתוך {all} כיסים.)",
+    "ui.cam_op_fit_neck": "הכלי לא מגיע לכל מקום: הוא צריך {needs}, והמקום הצר ביותר הוא {width}.",
+    "ui.cam_op_fit_sharp": "פינות חדות: {count}. כלי עגול תמיד משאיר שם חומר.",
+    "ui.cam_op_fit_shut": "הכלי לא נכנס: הוא צריך {needs}, והמקום הרחב ביותר הוא {width}.",
+    "ui.cam_op_fit_tight": "משאיר חומר בפינות צרות מהכלי: {count}, הצרה ביותר {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "משאיר חומר בפינות צרות מהכלי: {count}, הצרה ביותר {radius} R. וגם בפינות החדות: {sharp}."
+  },
+  "ja": {
+    "ui.cam_op_fit_in_pockets": "{line}（ポケット {all} 個中 {count} 個）",
+    "ui.cam_op_fit_neck": "工具が届かない所があります: {needs} 必要ですが、最も狭い所は {width} です。",
+    "ui.cam_op_fit_sharp": "鋭い角: {count}。丸い工具では必ず削り残ります。",
+    "ui.cam_op_fit_shut": "工具が入りません: {needs} 必要ですが、最も広い所でも {width} です。",
+    "ui.cam_op_fit_tight": "工具より小さい角に削り残し: {count}、最小 {radius} R。",
+    "ui.cam_op_fit_tight_and_sharp": "工具より小さい角に削り残し: {count}、最小 {radius} R。鋭い角にも残ります: {sharp}。"
+  },
+  "ko": {
+    "ui.cam_op_fit_in_pockets": "{line} (포켓 {all}개 중 {count}개)",
+    "ui.cam_op_fit_neck": "공구가 모든 곳에 닿지 않습니다: {needs}이(가) 필요하지만 가장 좁은 곳은 {width}입니다.",
+    "ui.cam_op_fit_sharp": "날카로운 모서리: {count}. 둥근 공구는 항상 그곳에 소재를 남깁니다.",
+    "ui.cam_op_fit_shut": "공구가 들어가지 않습니다: {needs}이(가) 필요하지만 가장 넓은 곳도 {width}입니다.",
+    "ui.cam_op_fit_tight": "공구보다 작은 모서리에 소재가 남습니다: {count}, 가장 작은 곳 {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "공구보다 작은 모서리에 소재가 남습니다: {count}, 가장 작은 곳 {radius} R. 날카로운 모서리에도 남습니다: {sharp}."
+  },
+  "vi": {
+    "ui.cam_op_fit_in_pockets": "{line} (Ở {count} trong {all} hốc.)",
+    "ui.cam_op_fit_neck": "Dao không vào được mọi chỗ: cần {needs}, mà chỗ hẹp nhất là {width}.",
+    "ui.cam_op_fit_sharp": "Góc nhọn: {count}. Dao tròn luôn để lại phôi ở đó.",
+    "ui.cam_op_fit_shut": "Dao không vừa: cần {needs}, mà chỗ rộng nhất là {width}.",
+    "ui.cam_op_fit_tight": "Để lại phôi ở các góc nhỏ hơn dao: {count}, nhỏ nhất {radius} R.",
+    "ui.cam_op_fit_tight_and_sharp": "Để lại phôi ở các góc nhỏ hơn dao: {count}, nhỏ nhất {radius} R. Cả ở các góc nhọn: {sharp}."
+  },
+  "zh": {
+    "ui.cam_op_fit_in_pockets": "{line}（{all} 个型腔中的 {count} 个）",
+    "ui.cam_op_fit_neck": "刀具无法到达所有位置：需要 {needs}，而最窄处为 {width}。",
+    "ui.cam_op_fit_sharp": "尖角：{count}。圆形刀具总会在那里留下余料。",
+    "ui.cam_op_fit_shut": "刀具放不进去：需要 {needs}，而最宽处为 {width}。",
+    "ui.cam_op_fit_tight": "在比刀具小的内角留下余料：{count}，最小 {radius} R。",
+    "ui.cam_op_fit_tight_and_sharp": "在比刀具小的内角留下余料：{count}，最小 {radius} R。尖角处也会留下：{sharp}。"
+  }
+}
