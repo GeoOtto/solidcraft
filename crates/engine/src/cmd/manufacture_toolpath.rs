@@ -4807,6 +4807,9 @@ fn blank_setup<'a>(mfg: &'a solidcraft_doc::manufacture::Manufacture, chain: &[u
     mfg.setups.get(*chain.first()?)
 }
 
+/// One setup's operations as a [`KeptStock`] holds them: id, tool as text, toolpath.
+type SimulatedRuns = Vec<(String, String, Arc<Toolpath>)>;
+
 /// One answer of [`stock_before`] kept: everything it was made from, and each setup's stock at
 /// its end.
 struct KeptStock {
@@ -4818,7 +4821,7 @@ struct KeptStock {
     /// The stock bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
     /// Per setup of the chain, each operation simulated: its id, its tool as text, its toolpath.
-    runs: Vec<Vec<(String, String, Arc<Toolpath>)>>,
+    runs: Vec<SimulatedRuns>,
     skipped: Vec<(String, String)>,
     options: ProcessOptions,
     ends: Arc<ProcessEnds>,
@@ -4858,6 +4861,24 @@ impl KeptStock {
             && self.runs.iter().zip(runs).enumerate().all(|(i, (was, is))| {
                 let last = i + 1 == self.runs.len();
                 (if last { was.len() <= is.len() } else { was.len() == is.len() }) && same(was, is)
+            })
+    }
+}
+
+impl KeptStock {
+    /// Whether it ran all of a job of `setups`, `shapes` and `runs`, whatever it went on to after:
+    /// the same setups, stock bodies and operations first, every one of each setup's. Then its
+    /// stock after the last of those setups is the one that job leaves.
+    fn ran_all_of(&self, setups: &[String], shapes: &[(String, Body)], runs: &[SimulatedRuns]) -> bool {
+        !setups.is_empty()
+            && setups.len() == runs.len()
+            && self.setups.get(..setups.len()) == Some(setups)
+            && self.bodies.len() >= shapes.len()
+            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && self.runs.get(..runs.len()).is_some_and(|was| {
+                was.iter().zip(runs).all(|(was, is)| {
+                    was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
+                })
             })
     }
 }
@@ -5008,9 +5029,30 @@ pub(crate) fn stock_left_top(
     let mfg = &s.doc.manufacture;
     let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
     let chain = stock_chain(mfg, si);
+    let Some((made, skipped)) = current_runs(s, st, &chain, si, oi) else { return Ok(None) };
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
+    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
+}
+
+/// A toolpath to simulate, its tool and its operation's id.
+type CurrentRun<'a> = (Arc<Toolpath>, &'a solidcraft_doc::manufacture::model::Tool, &'a str);
+
+/// The operations of `chain`'s setups to simulate, as their toolpaths are now (of setup `si` those
+/// before operation `oi`), and those left out with why. `None` while one has no current toolpath.
+#[allow(clippy::type_complexity)]
+fn current_runs<'a>(
+    s: &'a Session,
+    st: &ModelState,
+    chain: &[usize],
+    si: usize,
+    oi: usize,
+) -> Option<(Vec<(usize, Vec<CurrentRun<'a>>)>, Vec<(String, String)>)> {
+    let mfg = &s.doc.manufacture;
     let mut skipped = Vec::new();
     let mut made = Vec::new();
-    for &k in &chain {
+    for &k in chain {
         let Some(su) = mfg.setups.get(k) else { continue };
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
         let mut runs = Vec::new();
@@ -5019,7 +5061,7 @@ pub(crate) fn stock_left_top(
                 skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
                 continue;
             };
-            let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
+            let t = current_toolpath_in(s, st, &o.id)?;
             match super::manufacture_output::why_not_made(s, &t) {
                 Some(why) => skipped.push((o.name.clone(), why)),
                 None => runs.push((t, tool, o.id.as_str())),
@@ -5027,10 +5069,7 @@ pub(crate) fn stock_left_top(
         }
         made.push((k, runs));
     }
-    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
-    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
-    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
-    Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
+    Some((made, skipped))
 }
 
 /// The conservative in-process stock (each setup's end and every operation's report) of the
@@ -5058,21 +5097,7 @@ pub(crate) fn kept_process(
     let options = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
-    let from = (|| {
-        let mut setups = Vec::new();
-        let mut runs = Vec::new();
-        for (k, ops) in made {
-            let mut bare = mfg.setups.get(*k)?.clone();
-            bare.operations.clear();
-            setups.push(serde_json::to_string(&bare).ok()?);
-            runs.push(
-                ops.iter()
-                    .map(|(t, tool, id)| Some(((*id).to_string(), serde_json::to_string(tool).ok()?, t.clone())))
-                    .collect::<Option<Vec<_>>>()?,
-            );
-        }
-        Some((setups, runs))
-    })();
+    let from = made_from(mfg, made);
     if let Some((setups, runs)) = &from {
         let mut kept = stocks();
         let found = kept.iter().position(|e| {
@@ -5158,6 +5183,89 @@ pub(crate) fn kept_process(
         trim_stocks(&mut kept, s.uid, MAX_KEPT_STOCKS, MOST_KEPT_BYTES);
     }
     Ok(stock)
+}
+
+/// What a stock of `made` is made from, as a [`KeptStock`] holds it: each setup whole but for its
+/// operations, and those simulated. `None` when a part of it cannot be written out.
+fn made_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec<CurrentRun<'_>>)]) -> Option<(Vec<String>, Vec<SimulatedRuns>)> {
+    let mut setups = Vec::new();
+    let mut runs = Vec::new();
+    for (k, ops) in made {
+        let mut bare = mfg.setups.get(*k)?.clone();
+        bare.operations.clear();
+        setups.push(serde_json::to_string(&bare).ok()?);
+        let run = ops.iter().map(|(t, tool, id)| Some(((*id).to_string(), serde_json::to_string(tool).ok()?, t.clone())));
+        runs.push(run.collect::<Option<Vec<_>>>()?);
+    }
+    Some((setups, runs))
+}
+
+/// The box, in `setup`'s WCS, of what the setups before it left of its stock, for its setup sheet;
+/// `None` for a stock of its own. The flag says whether what they cut is taken off: only when a
+/// stock already simulated for exactly their toolpaths is kept (Generate, Simulate and Post keep
+/// one), since nothing is simulated here. Else it is the box of the stock they started from.
+///
+/// The kept stock is a grid that never shows less than is there, so a side within its spread of
+/// the part's own side, or of the starting stock's, is given as that side.
+pub(crate) fn stock_left_box(s: &Session, setup: &Setup) -> Option<(solidcraft_cam_fixture::StockBox, bool)> {
+    let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return None };
+    let (mut lo, mut hi) = super::manufacture::stock_box("cam.post", s, &setup.wcs, &setup.stock, 0).ok()?;
+    let left = kept_stock_after(s, earlier).and_then(|ends| {
+        let stock = ends.after_setup(earlier)?;
+        let (a, b) = stock.dexels.bounds()?;
+        let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for k in 0..8 {
+            let pick = |bit: usize, a: f64, b: f64| if k & bit == 0 { a } else { b };
+            let p = stock.frame.point(Vec3::new(pick(1, a.x, b.x), pick(2, a.y, b.y), pick(4, a.z, b.z)));
+            let q = super::manufacture::to_wcs(&setup.wcs, [p.x, p.y, p.z]);
+            out = (std::array::from_fn(|i| out.0[i].min(q[i])), std::array::from_fn(|i| out.1[i].max(q[i])));
+        }
+        let skin = solidcraft_cam_sim::process::conservative_skin(stock.dexels.cell(), true);
+        Some((out, skin.across.max(skin.along) + stock.dexels.cell()))
+    });
+    let known = left.is_some();
+    if let Some(((min, max), spread)) = left {
+        let part = super::manufacture::part_bounds("cam.post", s, &setup.wcs, &setup.part_bodies).ok();
+        for i in 0..3 {
+            let near = |side: f64, whole: f64, part: Option<f64>| {
+                [Some(whole), part].into_iter().flatten().find(|v| (v - side).abs() <= spread).unwrap_or(side)
+            };
+            lo[i] = near(min[i], lo[i], part.map(|p| p.0[i])).max(lo[i]);
+            hi[i] = near(max[i], hi[i], part.map(|p| p.1[i])).min(hi[i]);
+        }
+    }
+    // What was sawn off between the setups, where the cut is square to an axis of this setup.
+    for c in cuts {
+        let at = super::manufacture::to_wcs(&setup.wcs, c.point);
+        let tip = super::manufacture::to_wcs(&setup.wcs, std::array::from_fn(|i| c.point[i] + c.normal[i]));
+        let n: [f64; 3] = std::array::from_fn(|i| tip[i] - at[i]);
+        let len = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+        for i in 0..3 {
+            if len > 0.0 && n[i] / len > 1.0 - 1e-9 {
+                hi[i] = hi[i].min(at[i]);
+            } else if len > 0.0 && n[i] / len < -1.0 + 1e-9 {
+                lo[i] = lo[i].max(at[i]);
+            }
+        }
+    }
+    (0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && hi[i] > lo[i]).then_some(((lo, hi), known))
+}
+
+/// The kept stock that ran every operation of setup `id`, and of the setups its own stock comes
+/// from, as their toolpaths are now; `None` while one has no current toolpath or none is kept.
+fn kept_stock_after(s: &Session, id: &str) -> Option<Arc<ProcessEnds>> {
+    let mfg = &s.doc.manufacture;
+    let si = mfg.setups.iter().position(|x| x.id == id)?;
+    let st = s.world_state().ok()?;
+    let chain = stock_chain(mfg, si);
+    let (made, _) = current_runs(s, &st, &chain, si, mfg.setups.get(si)?.operations.len())?;
+    let (setups, runs) = made_from(mfg, &made)?;
+    let mut shapes = Vec::new();
+    for &k in &chain {
+        shapes.extend(super::manufacture_stock_check::stock_shapes(&st, &mfg.setups.get(k)?.stock));
+    }
+    let kept = stocks();
+    kept.iter().rev().find(|e| e.session == s.uid && e.options.model == StockModel::Conservative && e.ran_all_of(&setups, &shapes, &runs)).map(|e| e.ends.clone())
 }
 
 /// Whether `op` is a Manual NC tool break check.

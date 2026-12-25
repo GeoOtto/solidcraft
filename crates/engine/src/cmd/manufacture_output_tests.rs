@@ -2569,3 +2569,30 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
     assert!(text.contains("G43 H9 ") && !text.contains("OWN OFFSET"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 2-10865's second side (2026-12-25): its sheet had no stock size and said the typed lines before
+/// it used a tool "" that is not in the program. The size is what the first side left, once that is
+/// simulated; before, it is the bar's, and the sheet says so.
+#[test]
+fn a_second_sides_sheet_gives_what_is_left_of_the_stock_and_typed_lines_are_no_missing_tool() {
+    let (mut s, first, _) = session_with_setup("OP50");
+    with_machine(&mut s, &first);
+    let bar = crate::cmd::manufacture::stock_box("t", &s, &s.doc.manufacture.setups[0].wcs, &s.doc.manufacture.setups[0].stock, 0).unwrap();
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "machine": "vf2ss", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
+    let second = second.as_str().unwrap().to_string();
+    let lines = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "pass_through", "lines": ["T24 M06", "G65 P9832"]});
+    run(&mut s, "cam.operation.create", json!({"setup": second, "kind": lines}));
+    let size = |s: &Session| {
+        let setup = s.doc.manufacture.setup(&second).unwrap().clone();
+        let sheet = build_sheet(s, &setup, &[], None, DisplayUnits::Inches.into());
+        let told = sheet.warnings.iter().any(|w| w.contains("from before the last setup cut it"));
+        (sheet.setups[0].stock_size.expect("a stock size"), told)
+    };
+    let (whole, told) = size(&s);
+    assert!(told && (0..3).all(|i| (whole[i] - (bar.1[i] - bar.0[i])).abs() < 1e-6), "{whole:?} of {bar:?}");
+    let simulated = run(&mut s, "cam.simulate", json!({"setup": second}));
+    assert!(!simulated.to_string().contains("not in the program"), "{simulated}");
+    // The first side's face took the top off, and nothing across.
+    let (left, told) = size(&s);
+    assert!(!told && left[2] < whole[2] - 0.1 && (left[0] - whole[0]).abs() < 1e-6 && (left[1] - whole[1]).abs() < 1e-6, "{left:?} of {whole:?}");
+}

@@ -610,6 +610,10 @@ fn build_sheet_with(
     let m = &s.doc.manufacture;
     let generator = generator();
     let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup, fixture_stock_box(s, setup)) };
+    // A body's box, or what the setups before left of theirs.
+    let left = super::manufacture_toolpath::stock_left_box(s, setup);
+    let boxed = left.map(|(b, _)| b).or_else(|| fixture_stock_box(s, setup));
+    setup_extras.stock_box = boxed.map(|(min, max)| sheet::BoxWcs { min, max });
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -620,7 +624,7 @@ fn build_sheet_with(
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
-    sheet::build(&SheetInput {
+    let mut out = sheet::build(&SheetInput {
         generator: &generator,
         display_units: units.first,
         dual_units: units.dual,
@@ -635,7 +639,12 @@ fn build_sheet_with(
         setup_order: &order,
         extras: &extras,
         tool_pictures: &tool_pictures,
-    })
+    });
+    if left.is_some_and(|(_, cut)| !cut) {
+        out.warnings
+            .push(format!("{}: the stock size is from before the last setup cut it. Simulate, then post again, for what is left", setup.name));
+    }
+    out
 }
 
 /// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
