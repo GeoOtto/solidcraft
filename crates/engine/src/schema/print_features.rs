@@ -826,6 +826,13 @@ pub struct PrintLaidRowsParams {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PrintSettled {
     pub rows: Vec<PrintSettledRow>,
+    /// How many rows today's matching puts somewhere, and how many settling them together does.
+    pub today: usize,
+    pub together: usize,
+    /// How many rows there are for each `why`.
+    pub reasons: std::collections::BTreeMap<String, usize>,
+    /// Rows of different sizes that settling together puts at one place of one view.
+    pub sharing: Vec<Vec<u32>>,
     /// The places the rows name.
     pub places: Vec<PrintPlaceSaid>,
 }
@@ -841,6 +848,10 @@ pub struct PrintSettledRow {
     /// The places today's matching puts it at; none where it waits for a person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub today: Vec<u32>,
+    /// How many places the print calls out ("4X"), where that is more than one: `together` may have
+    /// fewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
     /// The places it has settled together with the others; none where it waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub together: Vec<u32>,

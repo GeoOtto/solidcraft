@@ -156,3 +156,12 @@ fn the_order_of_the_dimensions_changes_no_answer() {
         assert_eq!(by_number(&dims), before);
     }
 }
+
+/// A size with a line at a place, and another that has it only as the one place of its size.
+#[test]
+fn two_sizes_that_end_at_one_place_of_a_view_are_named() {
+    let dims = [dim(1, 10.0, &[drawn(1), place(2)]), dim(2, 10.2, &[place(1)]), dim(3, 10.0, &[place(3)]), dim(4, 10.0, &[place(3)])];
+    assert_eq!(sharing(&dims, &settle(&dims)), [[1, 2]]);
+    let apart = [dims[0].clone(), Dim { view: Some(2), ..dims[1].clone() }];
+    assert_eq!(sharing(&apart, &settle(&apart)), Vec::<Vec<u32>>::new(), "each in a view of its own");
+}

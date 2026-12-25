@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use solidcraft_doc::manufacture_print::{PrintRecord, PrintRow, says_typical};
-use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle};
+use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle, sharing};
 
 use super::CommandSpec;
 use super::print_faces::{Could, Stands, called_out};
@@ -25,8 +25,9 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Compare Print Pla
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintSettled>)
     .params(
-        "plane (the print's) → rows: [{number, text, status, today?, together?, why, person?, left?, with?}], places: [{number, what (length|round), size, from?, \
-         to?, along?, center?}], mm: the places on the part each callout goes to by today's matching and by settling a view's dimensions together, \
+        "plane (the print's) → rows: [{number, text, status, today?, count?, together?, why, person?, left?, with?}], today and together (how many rows \
+         each puts somewhere), reasons (rows for each why), sharing (rows of different sizes put at one place of one view), places: [{number, what \
+         (length|round), size, from?, to?, along?, center?}], mm: the places on the part each callout goes to by today's matching and by settling a view's dimensions together, \
          by their numbers in `places`; none where it waits for a person; `person` is what they check whatever its place. Only a list: nothing changes.",
     )];
 
@@ -85,7 +86,9 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
         today.push((row, goes_today(row, could, &ids)));
         dims.push(dim(row, *view, could, &ids));
     }
-    let rows = today.into_iter().zip(settle(&dims)).map(|((row, today), answer)| {
+    let answers = settle(&dims);
+    let sharing = sharing(&dims, &answers);
+    let rows = today.into_iter().zip(answers).map(|((row, today), answer)| {
         let (together, left, why, with) = match answer {
             Answer::At { places, why } => (places, Vec::new(), at_word(why), Vec::new()),
             Answer::Waits { left, why } => {
@@ -95,10 +98,15 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
         };
         let status = row.size.as_ref().map(|z| z.status.clone()).unwrap_or_default();
         let person = for_a_person(row).map(str::to_owned);
-        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, together, why: why.to_owned(), person, left, with }
+        let count = row.size.as_ref().map(|z| called_out(z, z.candidates.first())).filter(|n| *n > 1);
+        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, count, together, why: why.to_owned(), person, left, with }
     });
-    let rows = rows.collect();
-    PrintSettled { rows, places: numbered.places.iter().zip(0..).map(|(p, n)| said(p, n)).collect() }
+    let rows: Vec<_> = rows.collect();
+    let placed = |of: fn(&PrintSettledRow) -> &[u32]| rows.iter().filter(|r| !of(r).is_empty()).count();
+    let (today, together) = (placed(|r| &r.today), placed(|r| &r.together));
+    let mut reasons = std::collections::BTreeMap::new();
+    rows.iter().for_each(|r| *reasons.entry(r.why.clone()).or_default() += 1);
+    PrintSettled { rows, today, together, reasons, sharing, places: numbered.places.iter().zip(0..).map(|(p, n)| said(p, n)).collect() }
 }
 
 /// The places today's matching accepts a row at by itself; none where it waits.

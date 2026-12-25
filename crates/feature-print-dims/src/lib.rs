@@ -180,6 +180,20 @@ pub fn settle(dims: &[Dim]) -> Vec<Answer> {
     dims.iter().zip(&marks).zip(&clashes).map(answer).collect()
 }
 
+/// The dimensions of different sizes that stand at one place of one view, by their answers from
+/// [`settle`]: one of them is wrong, though only one may have a line to say so.
+pub fn sharing(dims: &[Dim], answers: &[Answer]) -> Vec<Vec<u32>> {
+    let mut at: BTreeMap<(u64, u32), Vec<&Dim>> = BTreeMap::new();
+    for (dim, answer) in dims.iter().zip(answers) {
+        if let (Some(view), Answer::At { places, .. }) = (dim.view, answer) {
+            places.iter().for_each(|id| at.entry((view, *id)).or_default().push(dim));
+        }
+    }
+    let differ = |here: &Vec<&Dim>| here.iter().any(|d| here.first().is_some_and(|first| !same(d.size, first.size)));
+    let numbers: BTreeSet<Vec<u32>> = at.into_values().filter(differ).map(|here| here.iter().map(|d| d.number).collect()).collect();
+    numbers.into_iter().collect()
+}
+
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= SAME_MM
 }
