@@ -762,7 +762,7 @@ impl Sight {
         };
         let shows = p.seen.iter().enumerate().all(|(thing, points)| {
             let before = last.get(&(key, at, thing)).copied();
-            if before.and_then(|b| points.get(b)).is_some_and(&seen) {
+            if before.and_then(|b| points.get(b)).is_some_and(seen) {
                 return true;
             }
             let found = points.iter().enumerate().find(|(i, c)| Some(*i) != before && seen(c)).map(|(i, _)| i);
