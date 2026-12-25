@@ -567,6 +567,10 @@ fn a_compare_worked_out_ahead_is_taken_by_the_run_that_follows() {
     run(&mut s, CMD, json!({"operation": op}));
     assert_eq!(COMPARED.with(|n| n.get()), 1);
     s.model.keep(None);
+    // Deleted while its compare waited its turn: said plainly, with no id.
+    run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    let gone = s.execute(CMD, &json!({"operation": op})).unwrap_err().to_string();
+    assert!(gone.contains("no longer in the program") && !gone.contains(&op), "{gone}");
 }
 
 /// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed

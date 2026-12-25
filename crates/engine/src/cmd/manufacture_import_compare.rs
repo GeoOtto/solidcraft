@@ -21,7 +21,7 @@
 //! counts and the note says why. Rapids and links are still checked against the part and the
 //! fixtures by the part check: the compare only judges whether the cut matches.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use cad_geom::det::DetMath;
 use serde_json::Value;
@@ -746,7 +746,7 @@ fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(test)]
     COMPARED.with(|n| n.set(n.get() + 1));
     let r: CompareImportParams = crate::schema::read(CMD, p)?;
-    let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, format!("no operation {:?}", r.operation)))?;
+    let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, "that toolpath is no longer in the program"))?;
     let setup = s.doc.manufacture.setups[si].clone();
     let op = setup.operations[oi].clone();
     if op.imported.is_none() {
