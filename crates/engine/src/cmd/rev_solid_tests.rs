@@ -221,7 +221,9 @@ fn a_hole_a_little_bigger_says_how_much() {
     let m = at_home(&a, &b);
     let slight: Vec<f64> = m.old.iter().filter_map(|m| (m.state == State::Slight).then_some(m.apart / IN)).collect();
     assert!(!slight.is_empty() && slight.iter().all(|d| (d - 2e-4).abs() < 2e-6), "{slight:?}");
-    assert!(m.old.iter().all(|m| m.state.unchanged() || m.state == State::Slight));
+    // The two flats it goes through only end elsewhere.
+    let rest: Vec<_> = m.old.iter().filter(|m| !m.state.unchanged() && m.state != State::Slight).collect();
+    assert!(rest.len() == 2 && rest.iter().all(|m| m.state == State::Outline && !m.off(LIMITS)), "{rest:?}");
 }
 
 /// A hollow inside, seen from nowhere, is a change.
