@@ -523,8 +523,10 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
                     .flatten()
                 {
                     filled.push(*diameter);
-                    let along = all.iter().filter(|f| !one.faces.contains(f)).filter_map(|f| hole_wall(&st, b, *f)).map(|(.., radius)| 2.0 * radius);
-                    push_once(&mut left, &closed_along(&units, along.collect()));
+                    // A hole among them is named below with whatever else is gone.
+                    if !all.iter().any(|f| !one.faces.contains(f) && hole_wall(&st, b, *f).is_some()) {
+                        push_once(&mut left, &closed_along(&units, Vec::new()));
+                    }
                 } else if (whole(one) || r.just_these)
                     && scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok()
                 {
@@ -548,10 +550,42 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     sound(&scratch, &body, CMD)?;
+    let lost = gone_along(&st, b, &scratch, &gone, map.as_ref());
+    if !lost.is_empty() {
+        left.insert(0, closed_along(&units, lost));
+    }
     let name = fill_name(&units, &filled, &plugged);
     let out = folder(&mut scratch, &before, &name, left, CMD)?;
     accept(s, scratch)?;
     reply(CMD, out)
+}
+
+/// The diameters of the holes that nobody clicked and that are gone from the copy all the same,
+/// whichever way it was closed: one that ends in what was closed, or opens into it. Read off the
+/// copy before and after. A pocket's round corners are no holes.
+fn gone_along(st: &ModelState, b: &ModelBody, scratch: &Session, gone: &[Gone], map: Option<&FeatureMap>) -> Vec<f64> {
+    let after = scratch.model.state();
+    let Some(now) = after.body(&b.name) else { return Vec::new() };
+    let same = |x: &(Vec3, Vec3, f64), y: &(Vec3, Vec3, f64)| along(x.1, y.1) && on_axis(x.0, y.0, y.1) && (x.2 - y.2).abs() <= SAME_SIZE;
+    let left: Vec<(Vec3, Vec3, f64)> = (0..now.body.face_count()).filter_map(|f| hole_wall(&after, now, f)).collect();
+    // A hole clicked goes with its steps, on its own axis; anything else, with the faces picked.
+    let clicked = |f: usize, wall: &(Vec3, Vec3, f64)| {
+        gone.iter().any(|g| match g.axis {
+            Some((origin, axis)) => along(wall.1, axis) && on_axis(wall.0, origin, axis),
+            None => map.is_none() && g.faces.contains(&f),
+        })
+    };
+    let mut out: Vec<(Vec3, Vec3, f64)> = Vec::new();
+    for f in 0..b.body.face_count() {
+        if map.is_some_and(|m| m.is_corner(f)) {
+            continue;
+        }
+        let Some(wall) = hole_wall(st, b, f) else { continue };
+        if !clicked(f, &wall) && !left.iter().chain(&out).any(|w| same(w, &wall)) {
+            out.push(wall);
+        }
+    }
+    out.into_iter().map(|w| 2.0 * w.2).collect()
 }
 
 /// Says what else went with a hole that could not be closed alone: the holes' sizes, largest first.
