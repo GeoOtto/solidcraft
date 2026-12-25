@@ -18,6 +18,8 @@ use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
+use crate::cutter::Cutter;
+use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
 use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
@@ -384,6 +386,67 @@ pub(crate) fn start_stock<'a>(
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<InProcessStock>, SimError> {
+    start_stock_in(setup, earlier_end, bodies, options, None, cancel)
+}
+
+/// A piece of a stock across its X and Y, in its own frame: the lowest corner and the highest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Window {
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Window {
+    fn area(&self) -> f64 {
+        (self.hi[0] - self.lo[0]).max(0.0) * (self.hi[1] - self.lo[1]).max(0.0)
+    }
+
+    /// The smallest window over both.
+    fn with(&self, o: &Window) -> Window {
+        Window { lo: [self.lo[0].min(o.lo[0]), self.lo[1].min(o.lo[1])], hi: [self.hi[0].max(o.hi[0]), self.hi[1].max(o.hi[1])] }
+    }
+
+    /// What is in both, or `None` for nothing.
+    fn within(&self, o: &Window) -> Option<Window> {
+        let w = Window { lo: [self.lo[0].max(o.lo[0]), self.lo[1].max(o.lo[1])], hi: [self.hi[0].min(o.hi[0]), self.hi[1].min(o.hi[1])] };
+        (w.lo[0] < w.hi[0] && w.lo[1] < w.hi[1]).then_some(w)
+    }
+}
+
+/// `min..max` cut down across X and Y to a window: empty where the window misses it, which
+/// [`DexelStock`] refuses.
+fn cut_down(min: &mut [f64; 3], max: &mut [f64; 3], window: Option<&Window>) {
+    let Some(w) = window else { return };
+    for ((lo, hi), (a, b)) in min.iter_mut().zip(max.iter_mut()).zip(w.lo.iter().zip(&w.hi)) {
+        *lo = lo.max(*a);
+        *hi = hi.min(*b);
+    }
+}
+
+/// A solid's box in a stock's frame: its design box's corners brought in.
+fn box_in(frame: &Rigid3, solid: &(dyn Obstacle + Sync)) -> (Vec3, Vec3) {
+    let (lo, hi) = solid.bounds();
+    let back = frame.inverse();
+    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = -min;
+    for k in 0..8 {
+        let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+        let p = back.point(c);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    (min, max)
+}
+
+/// [`start_stock`], of a [`Window`] of the stock alone (a stock from another setup is whole).
+fn start_stock_in<'a>(
+    setup: &Setup,
+    earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    options: &ProcessOptions,
+    window: Option<&Window>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<InProcessStock>, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
     let named_err = |e: SimError| match e {
@@ -400,20 +463,23 @@ pub(crate) fn start_stock<'a>(
         // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
-            let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
+            let (mut min, mut max) = (min.map(|v| v - g), max.map(|v| v + g));
+            cut_down(&mut min, &mut max, window);
             Ok(Some(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame }))
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
-            let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
+            let dexels =
+                DexelStock::round_in(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad, window.map(|w| (w.lo, w.hi))).map_err(named_err)?;
             Ok(Some(InProcessStock { dexels, frame }))
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
-            let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
+            let dexels = DexelStock::round_in(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad, window.map(|w| (w.lo, w.hi)))
+                .map_err(named_err)?;
             Ok(Some(InProcessStock { dexels, frame }))
         }
         stock @ Stock::Body { .. } => {
@@ -424,23 +490,16 @@ pub(crate) fn start_stock<'a>(
                 .map(|(_, s)| *s)
                 .ok_or_else(|| named(format!("no solid was given for body {}", stock.bodies().join(", "))))?;
             // The body's box in the WCS: its design box's corners brought in, plus a margin.
-            let (lo, hi) = solid.bounds();
-            let back = frame.inverse();
-            let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-            let mut max = -min;
-            for k in 0..8 {
-                let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
-                let p = back.point(c);
-                min = min.min(p);
-                max = max.max(p);
-            }
+            let (min, max) = box_in(&frame, solid);
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
             let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
-            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell, cancel).map_err(named_err)?;
+            let (mut min, mut max) = ([min.x, min.y, min.z], [max.x, max.y, max.z]);
+            cut_down(&mut min, &mut max, window);
+            let dexels = DexelStock::from_solid(&grown, &frame, min, max, cell, cancel).map_err(named_err)?;
             Ok(dexels.map(|dexels| InProcessStock { dexels, frame }))
         }
         Stock::FromSetup { setup: earlier, cuts } => {
@@ -525,15 +584,174 @@ pub fn sure_hits(
     inside: f64,
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
-) -> Result<Option<Vec<(String, Vec<SimEvent>)>>, SimError> {
+) -> Result<Option<SureHits>, SimError> {
+    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
+    sure_hits_in(setup, &from, bodies, cell, inside, asked, None, cancel)
+}
+
+/// Each operation's hits that are certain, by operation in program order.
+pub type SureHits = Vec<(String, Vec<SimEvent>)>;
+
+/// The cell [`sure_hits_closer`] looks with where it can, mm: its diagonal is .010 in (Verify
+/// Vera, 2026-12-24).
+const CLOSER_CELL: f64 = 0.254 * std::f64::consts::FRAC_1_SQRT_2;
+/// The most columns [`sure_hits_closer`] looks at in one window, and in all of them.
+const CLOSER_WINDOW: f64 = 1_000_000.0;
+const CLOSER_COLUMNS: f64 = 2_000_000.0;
+/// However many columns that takes (up to a grid's own cap), its cells are no wider than this,
+/// mm (.020 in): a tool .030 in into a wall always reaches a row of them.
+const CLOSER_WIDEST: f64 = 0.5;
+/// The most windows it looks at, each a run of the setup's operations.
+const CLOSER_WINDOWS: usize = 8;
+
+/// [`sure_hits`] again with smaller cells, over only the pieces of the stock where the `asked`
+/// moves pass: on a 30 in plate the stock's cells are .039 in, and a cutter .030 into a straight
+/// side can stand between two rows of them. Each window's cells are [`CLOSER_CELL`], or as near
+/// it as [`CLOSER_COLUMNS`] allow but at most [`CLOSER_WIDEST`], and a window that could have no smaller cells than `cell` is
+/// left as it is. What is certain is certain on any grid, so its hits stand beside [`sure_hits`]'s.
+/// A window that cannot be looked at is passed over: its moves stay as the run has them.
+///
+/// # Errors
+/// [`SimError`] for an `inside` that is not a length or a setup that is no frame.
+pub fn sure_hits_closer(
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<SureHits>, SimError> {
+    crate::finite("inside", inside)?;
+    let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
+    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
+    for (window, closer) in closer_windows(setup, &from, bodies, cell, asked)? {
+        let hits = match sure_hits_in(setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
+            Ok(Some(hits)) => hits,
+            Ok(None) => return Ok(None),
+            Err(_) => continue,
+        };
+        for (op, events) in hits {
+            let Some(op) = setup.operations.iter().map(|o| o.toolpath.operation.as_str()).find(|o| *o == op) else { continue };
+            let all = found.entry(op).or_default();
+            for e in events {
+                // One move seen in two windows is one hit, as deep as the deeper.
+                match all.iter_mut().find(|a| a.move_index == e.move_index && a.kind == e.kind) {
+                    Some(a) if a.depth >= e.depth => {}
+                    Some(a) => *a = e,
+                    None => all.push(e),
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
-    // The last operation asked about: the ones after it need not be run.
-    let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
-        return Ok(Some(out));
+    for o in &setup.operations {
+        if let Some(mut events) = found.remove(o.toolpath.operation.as_str()) {
+            events.sort_by_key(|e| e.move_index);
+            out.push((o.toolpath.operation.clone(), events));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The windows of the stock [`sure_hits_closer`] looks at, each with its cell.
+fn closer_windows(
+    setup: &SetupRun<'_>,
+    from: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+) -> Result<Vec<(Window, f64)>, SimError> {
+    let frame = wcs_frame(&from.wcs)?;
+    let around = |c: &[f64; 3], r: f64| Window { lo: [c[0] - r, c[1] - r], hi: [c[0] + r, c[1] + r] };
+    let whole = match &from.stock {
+        Stock::Box { min, max, .. } => Window { lo: [min[0], min[1]], hi: [max[0], max[1]] },
+        Stock::Cylinder { center, radius, .. } => around(center, *radius),
+        Stock::Tube { center, outer_radius, .. } => around(center, *outer_radius),
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(Vec::new()) };
+            let (min, max) = box_in(&frame, *solid);
+            Window { lo: [min.x, min.y], hi: [max.x, max.y] }
+        }
+        Stock::FromSetup { .. } => return Ok(Vec::new()),
     };
-    let mut from = setup.setup.clone();
+    let chord = SimOptions::default().chord_tol;
+    let mut windows: Vec<Window> = Vec::new();
+    for op in &setup.operations {
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else { break };
+        if !stands_along_z(&tp) {
+            break;
+        }
+        let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
+        let Ok(cutter) = Cutter::from_tool(op.tool) else { break };
+        let r = cutter.max_radius(|_| true) + cell;
+        let Ok((spans, _)) = spans_through(&tp, None, chord) else { break };
+        let mut last: Option<(usize, Window)> = None;
+        for s in spans.iter().filter(|s| moves.contains(&s.move_index)) {
+            let w = Window { lo: [s.from.x.min(s.to.x) - r, s.from.y.min(s.to.y) - r], hi: [s.from.x.max(s.to.x) + r, s.from.y.max(s.to.y) + r] };
+            last = Some(match last {
+                Some((m, l)) if m == s.move_index => (m, l.with(&w)),
+                Some((_, l)) => {
+                    add_window(&mut windows, l.within(&whole));
+                    (s.move_index, w)
+                }
+                None => (s.move_index, w),
+            });
+        }
+        add_window(&mut windows, last.and_then(|(_, l)| l.within(&whole)));
+    }
+    // The columns shared out: a small window has all it wants, the big ones what is left.
+    windows.sort_by(|a, b| a.area().total_cmp(&b.area()));
+    let mut left = CLOSER_COLUMNS;
+    let count = windows.len();
+    let mut out = Vec::with_capacity(count);
+    for (k, w) in windows.into_iter().enumerate() {
+        let share = (left / (count - k) as f64).min(CLOSER_WINDOW);
+        // A few rows short of the cap, for the part cells at a window's edges.
+        let most = (w.area() / (0.98 * MAX_COLUMNS as f64)).sqrt();
+        let closer = (w.area() / share).sqrt().clamp(CLOSER_CELL, CLOSER_WIDEST).max(most);
+        if closer < 0.9 * cell {
+            left = (left - w.area() / (closer * closer)).max(0.0);
+            out.push((w, closer));
+        }
+    }
+    Ok(out)
+}
+
+/// `window` put among `windows`: into the one it adds the least to where the two together are no
+/// bigger than apart, and past [`CLOSER_WINDOWS`] the two that go together best are made one.
+fn add_window(windows: &mut Vec<Window>, window: Option<Window>) {
+    let Some(mut new) = window else { return };
+    let added = |a: &Window, b: &Window| a.with(b).area() - a.area() - b.area();
+    // A window that grew may now go together with another.
+    while let Some(k) = windows.iter().position(|w| added(w, &new) <= 0.0) {
+        new = windows.swap_remove(k).with(&new);
+    }
+    windows.push(new);
+    while windows.len() > CLOSER_WINDOWS {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (i, a) in windows.iter().enumerate() {
+            for (j, b) in windows.iter().enumerate().skip(i + 1) {
+                let cost = added(a, b);
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    best = Some((cost, i, j));
+                }
+            }
+        }
+        let Some((_, i, j)) = best else { break };
+        let b = windows.swap_remove(j);
+        if let Some(a) = windows.get_mut(i) {
+            *a = a.with(&b);
+        }
+    }
+}
+
+/// `setup` with the part of its stock that is certainly material, or `None` when none is known:
+/// its stock comes from another setup's.
+fn certain_stock(setup: &Setup) -> Option<Setup> {
+    let mut from = setup.clone();
     match &mut from.stock {
-        Stock::FromSetup { .. } => return Ok(Some(out)),
+        Stock::FromSetup { .. } => return None,
         // [`start_stock`] keeps the wedges beside a dovetail tenon as material, and they are air:
         // only the block above the tenon is certain, so only that is looked at.
         Stock::Box { min, max, tenon } => {
@@ -541,14 +759,34 @@ pub fn sure_hits(
                 min[2] += t.height;
                 // Also for a height that is no number.
                 if !(min[2] < max[2]) {
-                    return Ok(Some(out));
+                    return None;
                 }
             }
         }
         _ => {}
     }
+    Some(from)
+}
+
+/// [`sure_hits`] on the stock `from` ([`certain_stock`]), of a [`Window`] of it alone.
+#[allow(clippy::too_many_arguments)]
+fn sure_hits_in(
+    setup: &SetupRun<'_>,
+    from: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    window: Option<&Window>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<SureHits>, SimError> {
+    let mut out = Vec::new();
+    // The last operation asked about: the ones after it need not be run.
+    let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
+        return Ok(Some(out));
+    };
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
-    let Some(mut stock) = start_stock(&from, &|_| None, bodies, &options, cancel)? else { return Ok(None) };
+    let Some(mut stock) = start_stock_in(from, &|_| None, bodies, &options, window, cancel)? else { return Ok(None) };
     let none = BTreeSet::new();
     for op in setup.operations.iter().take(last + 1) {
         if cancel() {

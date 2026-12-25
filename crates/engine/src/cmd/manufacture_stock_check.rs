@@ -287,11 +287,28 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             let cell = d.end.dexels.cell();
             // A body stock's columns end within a hundredth of a cell of its solid.
             let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
-            match cam_sim::sure_hits(run, &bodies, cell, inside, &doubtful, cancel) {
-                Ok(Some(hits)) => hits,
-                // Stopped or not made: the lines stay "may touch", the safe side.
-                Ok(None) | Err(_) => Vec::new(),
+            // Stopped or not made: the lines stay "may touch", the safe side.
+            let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
+            let mut hits = seen(cam_sim::sure_hits(run, &bodies, cell, inside, &doubtful, cancel));
+            // The moves it is not certain of, with smaller cells just where they pass: a tool .030
+            // in into a side can stand between two rows of a big plate's cells (Verify Vera,
+            // 2026-12-24).
+            let mut left = doubtful.clone();
+            for (op, events) in &hits {
+                if let Some(moves) = left.get_mut(op) {
+                    moves.retain(|m| events.iter().all(|e| e.move_index != *m));
+                }
             }
+            left.retain(|_, moves| !moves.is_empty());
+            if !left.is_empty() && !cancel() {
+                for (op, events) in seen(cam_sim::sure_hits_closer(run, &bodies, cell, inside, &left, cancel)) {
+                    match hits.iter_mut().find(|(o, _)| *o == op) {
+                        Some((_, all)) => all.extend(events),
+                        None => hits.push((op, events)),
+                    }
+                }
+            }
+            hits
         }
         _ => Vec::new(),
     };
@@ -321,7 +338,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
         // within the margin of the check's cells, "may touch" lines are folded into one line per
         // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
-        let mut thin: Vec<(usize, f64)> = Vec::new();
+        let mut thin: Vec<usize> = Vec::new();
         let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
         for e in &report.events {
@@ -335,7 +352,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
-                thin.push((e.move_index, e.depth));
+                thin.push(e.move_index);
             } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
                 // the wall's height), not how far into real material: Bill read "3.000 mm deep
@@ -343,7 +360,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 let deep = format!(", {} deep", length_words(e.depth, units));
                 let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
                 issue.message = format!(
-                    "{head} (may touch: it reaches no deeper than the stock check's thin layer (about {}), but in stock no cut has reached)",
+                    "{head} (may touch: it is in stock no cut has reached, no further in than the stock check can measure (about {}))",
                     length_words(edge, units)
                 );
                 issue.may_touch = true;
@@ -402,21 +419,20 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     out
 }
 
-/// One operation's moves that reach only the stock check's thin layer, as `(move index, depth)`
-/// in move order, in one plain note: how many, the first move, the deepest. `None` for none.
-/// The depth is how much of the kept layer the tool runs through (up a wall it cut, the wall's
-/// height), not how far into real material.
-pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+/// One operation's moves that reach only the thin layer the stock check keeps along cuts already
+/// made (move indices in order), in one plain note: how many, the first move, and how close is too
+/// close for the check to tell. `None` for none. How much of the layer the tool runs through is not
+/// said: up a wall it cut, that is the wall's height, and Bill read "at most 1.0000 in deep, not
+/// counted" as a real hit passed over (2026-12-24).
+pub(crate) fn thin_layer_note(name: &str, moves: &[usize], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
     let units = units.into();
-    let (first, _) = moves.first()?;
+    let first = moves.first()?;
     let n = moves.len();
-    let deepest = moves.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(0.0, f64::max);
     Some(format!(
-        "{name}: the tool runs through the stock check's thin layer (about {}) on {n} move{}, from move {}, at most {} deep: only the stock check's own extra material, not counted",
-        length_words(edge, units),
+        "{name}: on {n} move{}, from move {}, the tool runs along a wall or floor already cut, closer than the stock check can measure (about {}). Not counted: a rub there could be no deeper than that",
         if n == 1 { "" } else { "s" },
         first + 1,
-        length_words(deepest, units)
+        length_words(edge, units)
     ))
 }
 
@@ -452,7 +468,7 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
     let (head, moves) = if first.rapid { (super::manufacture_output::RAPID, "rapid moves") } else { ("", "moves") };
     first.message = if uncut {
         format!(
-            "{head}{name}: the tool may touch stock no cut has reached on {n} {moves}{from}: it comes no further into it than the stock check's thin layer (about {}), along up to {} of a move",
+            "{head}{name}: the tool may touch stock no cut has reached on {n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
             length_words(edge, units),
             length_words(deepest, units)
         )
