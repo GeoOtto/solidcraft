@@ -2,6 +2,8 @@
 //! room over the step for metal, which is where the stock sits, so a 2.5D toolpath would be cut
 //! away over the part. The jaw is read level by level instead, one box per piece of it between
 //! two flat steps. Each box is around the metal there, so together they still hold all of it.
+//! Every other body, a vise's bed with the housing behind its fixed jaw among them, is read off its
+//! faces' boxes alone ([`body_boxes`]): a vise has dozens, and most are screws.
 
 use std::sync::Mutex;
 
@@ -23,13 +25,13 @@ const VOLUME_TOL: f64 = 1e-6;
 /// Two sides this close are the same side, mm.
 const SAME: f64 = 1e-6;
 
-/// How many jaws' boxes are kept: a few setups of several vises, two jaws each.
-const KEPT: usize = 32;
-/// Jaws split already, the oldest first: a toolpath is made again after each typed value, with
-/// its jaws where they were.
+/// How many bodies' boxes are kept: a few setups of several vises, some thirty bodies each.
+const KEPT: usize = 256;
+/// Bodies split already, the oldest first: a toolpath is made again after each typed value, with
+/// its fixtures where they were.
 static SPLIT: Mutex<Vec<Split>> = Mutex::new(Vec::new());
 
-/// A jaw as it was split, with the boxes found.
+/// A body as it was split, with the boxes found.
 struct Split {
     body: Body,
     whole: Corners,
@@ -44,18 +46,50 @@ pub(super) fn boxes(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> V
     }
     let boxes = split(body, whole, cancel).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole]);
     // A stopped split is no answer to keep.
-    if !cancel()
-        && let Ok(mut all) = SPLIT.lock()
-    {
-        all.push(Split { body: body.clone(), whole, boxes: boxes.clone() });
-        if all.len() > KEPT {
-            all.remove(0);
-        }
+    if !cancel() {
+        keep(body, whole, &boxes);
     }
     boxes
 }
 
-/// The boxes found before for the same jaw in the same place.
+/// The boxes of a fixture body that is no jaw, whose box is `whole`: level by level where it has
+/// flat level faces, `whole` alone where it has none (a plain block, a body seen at an angle) or its
+/// faces can't be boxed.
+pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
+    let levels = all_levels(body, whole);
+    if levels.is_empty() {
+        return vec![whole];
+    }
+    if let Some(boxes) = kept(body, whole) {
+        return boxes;
+    }
+    let faces: Vec<Corners> =
+        body.face_boxes().unwrap_or_default().iter().map(|b| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])).collect();
+    let mut boxes = solidcraft_cam_fixture::levels::boxes_by_level(&faces, &levels);
+    // A face's box may be a hair larger than the face; none of it is past the body's own.
+    for (low, high) in &mut boxes {
+        for k in 0..3 {
+            low[k] = low[k].max(whole.0[k]);
+            high[k] = high[k].min(whole.1[k]);
+        }
+    }
+    if boxes.len() < 2 {
+        boxes = vec![whole];
+    }
+    keep(body, whole, &boxes);
+    boxes
+}
+
+fn keep(body: &Body, whole: Corners, boxes: &[Corners]) {
+    if let Ok(mut all) = SPLIT.lock() {
+        all.push(Split { body: body.clone(), whole, boxes: boxes.to_vec() });
+        if all.len() > KEPT {
+            all.remove(0);
+        }
+    }
+}
+
+/// The boxes found before for the same body in the same place.
 fn kept(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
     let all = SPLIT.lock().ok()?;
     all.iter().rev().find(|was| was.whole == whole && body.same_content(&was.body)).map(|was| was.boxes.clone())
@@ -98,8 +132,16 @@ fn same_sides(a: &Corners, b: &Corners) -> bool {
     (0..2).all(|k| (a.0[k] - b.0[k]).abs() < SAME && (a.1[k] - b.1[k]).abs() < SAME)
 }
 
-/// The heights of `body`'s flat level faces inside `whole`, going up.
+/// The highest [`MOST_LEVELS`] of [`all_levels`], going up.
 fn levels(body: &Body, whole: Corners) -> Vec<f64> {
+    let mut all = all_levels(body, whole);
+    all.truncate(MOST_LEVELS);
+    all.reverse();
+    all
+}
+
+/// The heights of `body`'s flat level faces inside `whole`, going down.
+fn all_levels(body: &Body, whole: Corners) -> Vec<f64> {
     let inside = whole.0[2] + LEAST_STEP..whole.1[2] - LEAST_STEP;
     let level = |i: usize| {
         let plane = body.planar_face(i)?;
@@ -109,8 +151,6 @@ fn levels(body: &Body, whole: Corners) -> Vec<f64> {
     let mut all: Vec<f64> = (0..body.face_count()).filter_map(level).collect();
     all.sort_by(|a, b| b.total_cmp(a));
     all.dedup_by(|low, high| *high - *low < LEAST_STEP);
-    all.truncate(MOST_LEVELS);
-    all.reverse();
     all
 }
 

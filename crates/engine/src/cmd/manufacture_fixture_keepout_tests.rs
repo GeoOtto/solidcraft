@@ -2,11 +2,11 @@
 //! design's own fixture bodies, what is unchecked, and the key.
 
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, PartRole, Stock};
 use solidcraft_math::Vec3;
 
-use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
 use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
+use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
 use super::*;
 
 fn stock() -> Stock {
@@ -86,7 +86,9 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     raised.boxes.iter_mut().filter(|b| b.fixture == "vise-2").for_each(|b| b.max[2] += 200.0);
     for b in &raised.boxes {
         let middle = Vec2::new(0.5 * (b.min[0] + b.max[0]), 0.5 * (b.min[1] + b.max[1]));
-        let over = |o: &&KeepoutBox| o.fixture == b.fixture && (0..2).all(|i| o.min[i] - 0.1 <= [middle.x, middle.y][i] && [middle.x, middle.y][i] <= o.max[i] + 0.1);
+        let over = |o: &&KeepoutBox| {
+            o.fixture == b.fixture && (0..2).all(|i| o.min[i] - 0.1 <= [middle.x, middle.y][i] && [middle.x, middle.y][i] <= o.max[i] + 0.1)
+        };
         let own = raised.boxes.iter().filter(over).map(|o| o.max[2]).fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(raised.top_near(&b.fixture, middle, 0.0), Some(own), "{}", b.piece);
     }
@@ -429,4 +431,51 @@ fn the_room_over_a_stepped_jaws_step_is_free() {
     assert!(!over(top - 9.0), "over the step is stock, not jaw");
     assert!(over(top - 11.0), "the step itself is jaw");
     assert!(k.boxes.iter().all(|b| b.piece != "Vise" || b.max[2] < top - 30.0));
+}
+
+/// 2-10865 OP50, 2026-12-25: a through drill between the parallels, stopping 1.1047 in over the
+/// vise's bed, was red for going .0171 in into the vise. The body's one box reached up to the top of
+/// the housing behind the fixed jaw, 1.122 in, over the open bed too.
+#[test]
+fn the_open_bed_beside_a_vises_housing_is_free_and_a_nut_under_the_part_is_not() {
+    let dir = folder();
+    let mut s = crate::Session::default();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
+        let size = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run("solid.box", size);
+    };
+    // Bed at z 50 with the housing 28.5 over it behind the fixed jaw, and a nut standing 21.6 up
+    // between the jaws, from y 10.
+    block("Body", [-60.0, -90.0, 0.0], [120.0, 200.0, 50.0]);
+    block("Housing", [-60.0, -90.0, 50.0], [120.0, 60.0, 28.5]);
+    block("Fixed", [-60.0, -20.0, 50.0], [120.0, 20.0, 40.0]);
+    block("Moving", [-60.0, 50.0, 50.0], [120.0, 20.0, 40.0]);
+    block("Nut", [-25.0, 10.0, 0.0], [50.0, 30.0, 71.6]);
+    run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
+    let path = dir.path().join("vise.step");
+    run("file.export", json!({"path": path.to_string_lossy()}));
+    let mut def = vise(&sha256_hex(&std::fs::read(&path).unwrap()));
+    if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
+        part.bodies.push("Nut".into());
+    }
+    let mut st = setup(stock(), def, FixtureConfig { grip: Some(10.0), ..plain() });
+    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);
+    let base: Vec<&KeepoutBox> = k.boxes.iter().filter(|b| b.piece == "Vise").collect();
+    assert_eq!(base.len(), 3, "bed, housing and nut: {base:?}");
+    let bed = base.iter().map(|b| b.min[2]).fold(f64::INFINITY, f64::min) + 50.0;
+    let fixed = k.boxes.iter().find(|b| b.piece.contains("fixed")).unwrap();
+    let (inner, x) = (fixed.max[1], (fixed.min[0] + fixed.max[0]) / 2.0);
+    // Metal at `y` past the fixed jaw's face, `up` over the bed or higher, but no jaw.
+    let metal =
+        |y: f64, up: f64| base.iter().any(|b| b.min[0] < x && b.max[0] > x && b.min[1] < inner + y && b.max[1] > inner + y && b.max[2] > bed + up);
+    assert!(!metal(5.0, 0.1) && metal(5.0, -0.1), "open down to the bed: {base:?}");
+    assert!(metal(15.0, 21.0) && !metal(15.0, 22.0), "the nut");
+    assert!(metal(-50.0, 28.0) && !metal(-50.0, 29.0), "the housing");
+    // A fixture of the design's own is read the same way.
+    let model = s.model.state().body("Body").unwrap().body.clone();
+    st = Setup { workholding: Vec::new(), fixture_bodies: vec!["Own".into()], ..st };
+    let own = fixture_keepout(&st, &[("Own".into(), model)], None, None, &SAME_FRAME, &|| false);
+    assert_eq!((own.boxes.len(), own.names()), (2, vec!["Own".to_string()]), "{:?}", own.boxes);
 }

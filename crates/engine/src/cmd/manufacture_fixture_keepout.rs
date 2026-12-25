@@ -3,8 +3,8 @@
 //!
 //! Every fixture body is taken as its exact bounding box in the operation's frame (the WCS, or
 //! the work plane for 3+2), cut to the band of heights asked for. That is a superset of the
-//! fixture's material and it is exact for jaws, parallels and plates, which are boxes. A jaw with
-//! steps is one box per step ([`manufacture_fixture_steps`]). A body
+//! fixture's material and it is exact for jaws, parallels and plates, which are boxes. A jaw or any
+//! other body with steps is a box or more per step ([`manufacture_fixture_steps`]). A body
 //! that is not square to the frame (a jaw seen from the side in a tilted work plane, a round
 //! or angled fixture) gets a box larger than itself: more is kept out than must be, never less.
 //! The boxes come from exact geometry, never from a mesh. The part check reads soft jaws as they
@@ -126,7 +126,15 @@ impl JawPocket {
 
 impl Default for FixtureKeepout {
     fn default() -> Self {
-        Self { boxes: Vec::new(), unchecked: Vec::new(), doubted: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT, ignored: None, pockets: Vec::new() }
+        Self {
+            boxes: Vec::new(),
+            unchecked: Vec::new(),
+            doubted: Vec::new(),
+            modelled: false,
+            avoid: FixtureAvoid::DEFAULT,
+            ignored: None,
+            pockets: Vec::new(),
+        }
     }
 }
 
@@ -285,9 +293,15 @@ fn keepout_of(
                     Ok((moved, whole)) => {
                         let piece = piece_of(setup, &s.fixture, Some(&s.body));
                         let cut = pockets.iter().find(|p| p.fixture == s.fixture && p.jaw == s.body);
-                        let cut = cut.and_then(|p| p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect::<Result<Vec<_>, _>>().ok());
+                        let cut = cut.and_then(|p| {
+                            p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect::<Result<Vec<_>, _>>().ok()
+                        });
                         let jaw = setup.workholding.iter().any(|u| u.use_id() == s.fixture && jaw_of(u, &s.body).is_some());
-                        for (min, max) in if jaw { manufacture_fixture_steps::boxes(&moved, whole, cancel) } else { vec![whole] } {
+                        for (min, max) in if jaw {
+                            manufacture_fixture_steps::boxes(&moved, whole, cancel)
+                        } else {
+                            manufacture_fixture_steps::body_boxes(&moved, whole)
+                        } {
                             let jaw = KeepoutBox { fixture: s.fixture.clone(), piece: piece.clone(), min, max };
                             out.pockets.extend(cut.clone().map(|bodies| JawPocket { jaw: jaw.clone(), bodies }));
                             out.boxes.push(jaw);
@@ -332,10 +346,13 @@ fn keepout_of(
         let boxed = match found {
             None => Err("the design has no body of that name".to_string()),
             Some(_) if cancel() => Err("the check was cancelled".to_string()),
-            Some((_, body)) => box_of(body, &design_to_frame),
+            Some((_, body)) => moved_with_box(body, &design_to_frame),
         };
         match boxed {
-            Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: name.clone(), piece: name.clone(), min, max }),
+            Ok((moved, whole)) => {
+                let boxes = manufacture_fixture_steps::body_boxes(&moved, whole);
+                out.boxes.extend(boxes.into_iter().map(|(min, max)| KeepoutBox { fixture: name.clone(), piece: name.clone(), min, max }));
+            }
             Err(e) => out.unchecked.push((name.clone(), e)),
         }
     }
@@ -388,8 +405,8 @@ impl FixtureKeepout {
     }
 
     /// The fixture material anywhere in the heights `low..=high`, seen along the frame's Z: one
-    /// rectangle per body that reaches into the band, widened by `tol`, with its fixture. A soft
-    /// jaw read as it is cut is that rectangle less its pockets.
+    /// rectangle per body, or step of one, that reaches into the band, widened by `tol`, with its
+    /// fixture. A soft jaw read as it is cut is that rectangle less its pockets.
     pub fn section(&self, low: f64, high: f64, tol: f64) -> Vec<(String, Region2)> {
         let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.0 };
         self.boxes

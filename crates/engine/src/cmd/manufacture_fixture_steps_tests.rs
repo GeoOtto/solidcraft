@@ -110,3 +110,54 @@ fn a_jaw_with_bolt_holes_is_known_again_too() {
         assert_eq!(n, 2, "{name}");
     }
 }
+
+fn whole(body: &Body) -> Corners {
+    let b = body.exact_bounds().unwrap();
+    ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])
+}
+
+/// A vise's body: a bed 100 x 300 x 60 with a housing 28 over it at one end, a round boss on the
+/// bed, a slot down the middle and rows of bolt holes.
+fn bed(holes: usize) -> Body {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let mut b = with(BoolOp::Join, &block([0.0; 3], [100.0, 300.0, 60.0]), &block([0.0, 250.0, 60.0], [100.0, 300.0, 88.0]));
+    b = with(BoolOp::Join, &b, &solidcraft_kernel::cylinder(Vec3::new(20.0, 100.0, 50.0), up, 8.0, 25.0).unwrap());
+    b = with(BoolOp::Cut, &b, &block([40.0, -1.0, 20.0], [60.0, 240.0, 61.0]));
+    for i in 0..holes {
+        let (x, y) = ([10.0, 90.0][i % 2], 15.0 + 230.0 * (i / 2) as f64 / (holes / 2) as f64);
+        b = with(BoolOp::Cut, &b, &solidcraft_kernel::cylinder(Vec3::new(x, y, 30.0), up, 3.0, 40.0).unwrap());
+    }
+    b
+}
+
+#[test]
+fn a_bed_with_a_housing_is_boxed_by_level_and_all_its_metal_is_held() {
+    let body = bed(4);
+    let found = body_boxes(&body, whole(&body));
+    let top =
+        |x: f64, y: f64| found.iter().filter(|b| b.0[0] <= x && b.1[0] >= x && b.0[1] <= y && b.1[1] >= y).map(|b| b.1[2]).fold(f64::MIN, f64::max);
+    assert!((top(80.0, 100.0) - 60.0).abs() < 1e-6, "the bed: {found:?}");
+    assert!((top(20.0, 100.0) - 75.0).abs() < 1e-6 && (top(50.0, 280.0) - 88.0).abs() < 1e-6, "boss and housing: {found:?}");
+    for i in 0..=20 {
+        for j in 0..=30 {
+            for k in 0..=22 {
+                let p = [5.0 * i as f64, 10.0 * j as f64, 4.0 * k as f64];
+                let held = found.iter().any(|b| (0..3).all(|a| b.0[a] <= p[a] + 1e-6 && b.1[a] >= p[a] - 1e-6));
+                assert!(held || !body.contains(Vec3::from(p)), "{p:?} is metal outside {found:?}");
+            }
+        }
+    }
+    // A plain block and one seen at an angle stay one box.
+    let plain = block([0.0; 3], [10.0, 20.0, 30.0]);
+    assert_eq!(body_boxes(&plain, whole(&plain)).len(), 1);
+}
+
+#[test]
+fn a_bed_of_many_faces_is_boxed_quickly() {
+    let body = bed(80);
+    let around = whole(&body);
+    let start = std::time::Instant::now();
+    let n = body_boxes(&body, around).len();
+    println!("{n} boxes of {} faces in {:?}", body.face_count(), start.elapsed());
+    assert!((2..=solidcraft_cam_fixture::levels::MOST_BOXES).contains(&n), "{n}");
+}
