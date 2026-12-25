@@ -241,6 +241,8 @@ pub struct PrintZeroListed {
     pub zero_mm: [Option<f64>; 3],
     /// The diameter each zero is the center of; null at a flat face.
     pub round_mm: [Option<f64>; 3],
+    /// Two places two of the print's rows count from, where they differ: no zero there then.
+    pub differ_mm: [Option<[f64; 2]>; 3],
     pub move_mm: [f64; 3],
     /// The model's origin is already the print's zero.
     pub at_origin: bool,

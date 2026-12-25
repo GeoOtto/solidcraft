@@ -909,18 +909,6 @@ fn depth_before(words: &[&str]) -> Option<f64> {
     words.iter().rev().find(|w| !w.starts_with(['[', '\u{00B1}', '+', '-']) && !w.ends_with(']')).and_then(|w| number(w))
 }
 
-/// Whether a callout says it is for the near side, and for the far one: "FARSIDE", "NEAR SIDE",
-/// "NEAR & FAR SIDE".
-pub fn sides_said(text: &str) -> (bool, bool) {
-    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).map(str::to_uppercase).collect();
-    let says = |side: &str| {
-        let with_side = format!("{side}SIDE");
-        words.iter().any(|w| *w == with_side || w == side)
-    };
-    let side = words.iter().any(|w| w.starts_with("SIDE") || w.ends_with("SIDE") || w.ends_with("SIDES"));
-    (side && says("NEAR"), side && says("FAR"))
-}
-
 fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let texts: Vec<String> = lines.iter().map(Line::text).collect();
     let all: Vec<&Piece> = lines.iter().flat_map(|l| l.pieces.iter().chain(&l.upper).chain(&l.lower)).collect();
@@ -1020,7 +1008,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     }
     // One on each side, when it gives no number. A hole THRU is one: its chamfer or sink is on both.
     let thru = joined.to_ascii_uppercase().contains("THRU");
-    if c.count.is_none() && !thru && sides_said(&joined) == (true, true) {
+    if c.count.is_none() && !thru && crate::print_sides::sides_said(&joined) == (true, true) {
         c.count = Some(2);
     }
     for w in &words {
