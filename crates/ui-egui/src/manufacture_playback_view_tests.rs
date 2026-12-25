@@ -88,6 +88,28 @@ fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
     assert_eq!(mark_places(0.0, &[Some(3.0), None]), vec![Some(0.0), None]);
 }
 
+/// A stock that can't be made says why, once for each moment, and the next one made takes it back.
+#[test]
+fn a_stock_that_cannot_be_drawn_says_why_and_is_not_asked_for_again() {
+    let mut st = State { at: 3.0, ..State::default() };
+    stock_in(&mut st, 3.0, Err("too much detail".into()));
+    assert_eq!(st.stuck, Some((3.0, "too much detail".into())));
+    assert!(tried(&st), "the same moment is not cut over and over while it stands still");
+    st.at = 4.0;
+    assert!(!tried(&st), "the next moment is");
+    let stock = ShownStock {
+        operation: "op1".into(),
+        positions: Arc::from([]),
+        triangles: Arc::from([]),
+        normals: Arc::from([]),
+        edges: Arc::from([]),
+        cell: 0.5,
+        notes: Vec::new(),
+    };
+    stock_in(&mut st, 4.0, Ok(stock));
+    assert!(st.stuck.is_none() && tried(&st));
+}
+
 #[test]
 fn marks_hold_for_their_setup_until_the_design_changes() {
     let mark = PlayMark { operation: "op1".into(), move_index: 4, red: true, text: "Gouge".into() };
@@ -111,4 +133,18 @@ fn marks_hold_for_their_setup_until_the_design_changes() {
         list: vec![PlayMark { operation: "op1".into(), move_index: 0, red: false, text: "Old".into() }],
     });
     assert_eq!(marks_for(&mut st, "s1", (1, 9)), None);
+}
+
+#[test]
+fn the_lines_round_the_one_being_run_are_always_as_many() {
+    let program = PlayedText::new(20, "%\nO00020\nG20\nG0 X1.\nG1 Z-.1\nX2.\nM30\n%".into());
+    let rows = |line| lines_round(Some((&program, line)), 40).split('\n').map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(rows(5), ["  G20", "  G0 X1.", "> G1 Z-.1", "  X2.", "  M30"]);
+    assert_eq!(rows(1), ["", "", "> %", "  O00020", "  G20"]);
+    assert_eq!(rows(2), ["", "  %", "> O00020", "  G20", "  G0 X1."]);
+    assert_eq!(rows(8), ["  X2.", "  M30", "> %", "", ""]);
+    assert_eq!(rows(0), vec![""; LINES_SHOWN]);
+    assert_eq!(rows(usize::MAX), vec![""; LINES_SHOWN]);
+    assert_eq!(lines_round(Some((&program, 5)), 8), "  G20\n  G0 X1.\n> G1 Z-…\n  X2.\n  M30");
+    assert_eq!(lines_round(None, 40).split('\n').count(), LINES_SHOWN);
 }

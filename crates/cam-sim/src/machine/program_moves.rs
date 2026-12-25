@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, RapidMode, Vec3, WorkOffset};
+use solidcraft_math::Vec3Geom;
 
 use super::replay::NotChecked;
 
@@ -128,7 +129,12 @@ pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
                 }
                 open = Some(held);
                 if let Some(run) = out.runs.last_mut() {
-                    run.add(m, to, kind, rapid);
+                    if let Some(end) = run.end_on_circle(&kind, to, program.resolution) {
+                        run.add(m, end, kind, rapid);
+                        run.add(m, to, MoveKind::Linear, rapid);
+                    } else {
+                        run.add(m, to, kind, rapid);
+                    }
                 }
             }
         }
@@ -263,6 +269,22 @@ impl ProgramRun {
         }
         self.put(kind, to, feed, m.line);
     }
+
+    /// Where an arc to `to` ends on the circle it starts on, when `to` is off that circle by more
+    /// than the stock cut takes ([`crate::motion`]) and no more than the program's own rounding:
+    /// start, end and centre are each written to the last place, which on a small arc leaves the
+    /// two radii up to two `step`s apart (as in [`super::replay`]). The control runs such an arc.
+    fn end_on_circle(&self, kind: &MoveKind, to: Vec3, step: f64) -> Option<Vec3> {
+        let MoveKind::Arc { center, normal, .. } = kind else { return None };
+        let [from, to, center, normal] = [self.moves.last()?.to, to, *center, *normal].map(|p| solidcraft_math::Vec3::new(p[0], p[1], p[2]));
+        let normal = normal.normalized()?;
+        let out = |p: solidcraft_math::Vec3| (p - center) - normal * (p - center).dot(normal);
+        let (radius, end) = (out(from).len(), out(to));
+        let off = (end.len() - radius).abs();
+        let cut_takes = 1e-3 * radius.max(1.0);
+        let end = to - end + end * (radius / end.len());
+        (off > cut_takes && off <= cut_takes + 2.0 * step).then_some([end.x, end.y, end.z])
+    }
 }
 
 #[cfg(test)]
@@ -313,6 +335,28 @@ mod tests {
         assert_eq!((m.runs[0].section, m.runs[0].tool, m.runs[0].offset), (Some(0), 1, G54));
         assert_eq!(m.runs[0].moves[3].feed, 500.0);
         assert_eq!(ends(&program_moves(&p, RapidMode::Linear).runs[0]).len(), 3);
+    }
+
+    #[test]
+    fn a_small_arc_rounded_off_its_circle_is_run_on_it_and_stepped_to_its_end() {
+        // A quarter turn of radius 1/16 in whose end was rounded .0001 in out.
+        let (radius, step) = (0.0625 * 25.4, 0.0001 * 25.4);
+        let arc = |out: f64| {
+            let kind = NcMotionKind::Arc { center: [0.0; 3], normal: [0.0, 0.0, 1.0], ccw: true };
+            let mut p = read(vec![to(5, NcMotionKind::Rapid, [radius, 0.0, 0.5]), to(6, kind, [0.0, radius + out, 0.25])]);
+            p.resolution = step;
+            program_moves(&p, RapidMode::PerAxis).runs.remove(0)
+        };
+        let run = arc(step);
+        assert_eq!(run.lines, [5, 6, 6]);
+        assert!(matches!(run.moves[1].kind, MoveKind::Arc { .. }) && matches!(run.moves[2].kind, MoveKind::Linear), "{run:?}");
+        let on = run.moves[1].to;
+        assert!(on[0].abs() < 1e-12 && (on[1] - radius).abs() < 1e-12 && on[2] == 0.25, "{on:?}");
+        assert_eq!(run.moves[2].to, [0.0, radius + step, 0.25]);
+        // As good as on it, and further off than rounding makes it (the cut then says so): as written.
+        for out in [0.0005, 4.0 * step] {
+            assert_eq!(arc(out).moves.len(), 2);
+        }
     }
 
     #[test]

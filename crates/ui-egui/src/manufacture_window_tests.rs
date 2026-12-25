@@ -396,7 +396,8 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         sweep: None,
         generating: None,
         opened: false,
-        stopped: 0,
+        stopped: Vec::new(),
+        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
@@ -812,6 +813,43 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+    // With no machine the toolpaths are played; with one, its G-code (George, 2026-12-25).
+    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None);
+    h.app.run("cam.machine.add", json!({"machine": "haas-umc-750"})).unwrap();
+    h.app.run("cam.setup.update", json!({"setup": setup, "machine": "haas-umc-750"})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing on the machine", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    h.frames(2);
+    assert!(crate::manufacture_playback_view::played_line(&h.ctx).is_some(), "it starts on the G-code");
+    // A Mazak's programs can't be read back yet: it opens on the toolpaths.
+    for (made_by, from_program) in [("mazak-smooth", false), ("haas-ngc", true)] {
+        std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).machines[0].post = made_by.into();
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+        wait(&mut h, made_by, &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+        h.frames(2);
+        assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx).is_some(), from_program, "{made_by}");
+        assert_eq!(crate::manufacture_playback_view::plays_program(&h.ctx), from_program, "{made_by}");
+    }
+    // At a speed picked by hand, which is kept.
+    assert_ne!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0);
+    h.step(&json!({"click": {"handle": "dialog:Speed"}})).unwrap();
+    h.step(&json!({"click": {"handle": "dialog:Speed:100x"}})).unwrap();
+    for (pick, from_program) in [("Toolpath", false), ("G-code", true), ("Toolpath", false)] {
+        h.step(&json!({"click": {"handle": "dialog:Plays"}})).unwrap();
+        h.step(&json!({"click": {"handle": format!("dialog:Plays:{pick}")}})).unwrap();
+        wait(&mut h, pick, &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+        h.frames(2);
+        let line = crate::manufacture_playback_view::played_line(&h.ctx);
+        assert_eq!(line.is_some(), from_program, "{pick}: {line:?}");
+        assert_eq!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0, "{pick}");
+    }
+    // The pick holds for the next Simulate.
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing again", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    h.frames(2);
+    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None);
 }
 
 /// Why Save was refused shows right over Save and Cancel, in view however long the form is and
@@ -1350,6 +1388,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
         marks: Vec::new(),
         marked_on: 0,
         every: h.app.manufacture_actions.check.every,
+        finished: true,
     };
     h.app.manufacture_actions.check.done = Some(done);
     let [count, row, under] = place(&mut h);

@@ -46,7 +46,7 @@ pub(crate) fn name_operations(time: &mut NcTime, setup: &Setup, posted: &dyn Fn(
     // of one name apart: neither gets a time.
     if setup.runs().len() > 1 {
         let names: Vec<String> = posted.iter().map(|(_, name)| name.clone()).collect();
-        posted.retain(|(_, name)| names.iter().filter(|n| *n == name).count() == 1);
+        posted.retain(|(_, name)| names.iter().filter(|n| cam_post::haas::one_name_in_vises(n, name)).count() == 1);
     }
     time.name_operations(&posted);
 }

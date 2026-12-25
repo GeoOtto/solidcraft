@@ -423,6 +423,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         every: false,
+        finished: true,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
@@ -499,7 +500,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
-    check_stopped(&mut h.app);
+    check_stopped(&mut h.app, &ctx);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
     assert!(!should_start(c, Some("s"), true, at, f64::MAX));
@@ -510,6 +511,77 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
+}
+
+/// The playback says "nothing found" only of toolpaths a check looked through to its end: one that
+/// was stopped or failed, or a toolpath made again since, reads "Not checked".
+#[test]
+fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
+    use crate::manufacture_playback_view::marks_held;
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let run = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx
+    };
+    let clean = |h: &mut crate::scenario::Harness| {
+        run(h).send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        assert_eq!(marks_held(&h.app, &ctx, "s"), Some(0), "looked to the end and found nothing");
+    };
+    // The toolpaths a check was of, changed with no edit to the design: the setup has none now.
+    let made_again = |h: &mut crate::scenario::Harness| {
+        let d = h.app.manufacture_actions.check.done.as_mut().unwrap();
+        d.toolpaths = vec![("op1".into(), path())];
+        d.marked_on = d.marked_on.wrapping_add(1);
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+    };
+    // Stopped, also after an earlier one that found nothing.
+    clean(&mut h);
+    let _tx = run(&mut h);
+    check_stopped(&mut h.app, &ctx);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+    h.app.manufacture_actions.check.done.as_mut().unwrap().marked_on = 0;
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None, "nor when its toolpaths are looked at again");
+    made_again(&mut h);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+    // Failed.
+    clean(&mut h);
+    run(&mut h).send(Err("the model could not be read".into())).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+    // Finished, and then a toolpath was made again.
+    clean(&mut h);
+    made_again(&mut h);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+}
+
+/// A stopped check is not done: Simulate starts it again, and one that finished is left as it is.
+#[test]
+fn simulate_checks_again_after_a_check_that_was_stopped() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    simulate_from(&mut h.app, &ctx, "s", None);
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.finished), "checked already");
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    check_stopped(&mut h.app, &ctx);
+    let stopped = h.app.manufacture_actions.check.done.as_ref().unwrap().outcome.text.clone();
+    simulate_from(&mut h.app, &ctx, "s", None);
+    // There is no setup "s" here, so the new check ends at once and says so.
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_some() || c.done.as_ref().is_some_and(|d| d.outcome.text != stopped), "checked again");
 }
 
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at

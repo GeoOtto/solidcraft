@@ -722,6 +722,19 @@ pub(crate) struct CutTimeLine {
     pub words: String,
 }
 
+/// A time to make toolpaths as a person reads it: "0.04 s", "4.2 s", "1 min 12 s".
+pub(crate) fn time_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    if s < 0.995 {
+        format!("{s:.2} s")
+    } else if s < 59.95 {
+        format!("{s:.1} s")
+    } else {
+        let whole = s.round();
+        format!("{} min {} s", (whole / 60.0).floor(), whole % 60.0)
+    }
+}
+
 /// `time` as a cycle time is read, and in words that say what is counted in it.
 pub(crate) fn cut_time_words(time: &CutTime) -> (String, String) {
     let clock = crate::manufacture_actions::cut_clock(time.total());
