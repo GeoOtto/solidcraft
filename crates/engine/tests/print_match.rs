@@ -3239,6 +3239,7 @@ fn a_zero_on_a_bore_moves_its_own_part_and_names_the_bore() {
     let zero = &listed["prints"][0]["zero"];
     let mut two: Vec<f64> = zero["differ_mm"][0].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
     two.sort_by(f64::total_cmp);
+    assert!(two[0].is_sign_positive(), "a face on the origin is at 0, not -0: {zero}");
     assert!(two.len() == 2 && two[0].abs() < 1e-6 && (two[1] - 70.0).abs() < 1e-6, "{zero}");
     assert!(zero["zero_mm"][0].is_null() && zero["at_origin"] == false, "{zero}");
     assert!(s.execute("print.zero_move", &json!({"plane": plane})).is_err());
