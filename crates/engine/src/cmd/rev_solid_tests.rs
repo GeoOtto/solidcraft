@@ -303,6 +303,7 @@ fn told(a: &Body, b: &Body) -> Vec<Change> {
     let (x, y) = (solid(a).unwrap(), solid(b).unwrap());
     let (f, g) = (FeatureMap::of(a), FeatureMap::of(b));
     let p = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap().remove(0);
+    assert!(p.lined_up(), "no list is shown: {:.3} the same, {:.3} in place", p.share, p.in_place);
     let list = changes(x.shape(), y.shape(), &p.matches, &p.motion, LIMITS, &|i| f.feature(i), &|i| g.feature(i));
     // Every changed face is in a row, and only those that ended differently are beside one.
     for (m, side) in [(&p.matches.old, 0), (&p.matches.new, 1)] {
@@ -1073,4 +1074,30 @@ fn a_thinner_plate_with_few_holes_is_lined_up() {
             assert_eq!(l, said, "{small:?} {away}");
         }
     }
+}
+
+/// Two small holes, a bore that moved and one size of the block
+/// changed: hardly a face is the same, but the block is, wherever the new one was drawn. A block
+/// with two sizes changed that shares a corner is another part.
+#[test]
+fn a_block_with_one_size_changed_is_the_same_block() {
+    let part = |[l, w, h]: [f64; 3], more: f64, away: f64| {
+        let mut all = vec![boxed(l * IN, w * IN, h * IN), hole((2.3 + more) * IN, 1.7 * IN, 0.6 * IN), hole(0.6 * IN, 0.6 * IN, 0.125 * IN)];
+        all.push(hole(5.1 * IN, 3.2 * IN, 0.1875 * IN));
+        if away != 0.0 {
+            all.push(moved([0.0, 0.0, 1.0], 0.0, [away, 0.0, 0.0]));
+        }
+        made(&all)
+    };
+    let old = part([6.0, 4.0, 0.75], 0.0, 0.0);
+    for away in [0.0, 8.0 * IN] {
+        for (size, by) in [([6.0, 4.0, 0.7], "-0.0500"), ([6.1, 4.0, 0.75], "0.1000")] {
+            let said = [format!("flat > flat: out {by}"), "hole 1.2000 > hole 1.2000: moved 0.0600 0.0000 0.0000".to_owned()];
+            assert_eq!(lines(&old, &part(size, 0.06, away)), said, "{size:?} {away}");
+        }
+    }
+    let block = |l: f64, w: f64| made(&[boxed(l * IN, w * IN, 0.75 * IN), hole(IN, IN, 0.3 * IN)]);
+    let (a, b) = (block(6.0, 4.0), block(4.5, 3.0));
+    let all = placings(&solid(&a).unwrap(), &solid(&b).unwrap(), LIMITS, 0.05, &|| false).unwrap();
+    assert!(!all[0].one_size, "{:?}", all[0].motion);
 }

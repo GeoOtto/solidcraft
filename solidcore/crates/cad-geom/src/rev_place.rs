@@ -41,6 +41,8 @@ const HARDLY: f64 = 0.002;
 
 /// Two solids of which less than this is found again are not lined up.
 const LINED_UP: f64 = 0.4;
+/// With one size of the block changed, this much of it must lie where it lay.
+const MOSTLY: f64 = 0.5;
 
 /// How well two solids lie on each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -95,6 +97,9 @@ pub struct Placing {
     /// Every flat the part ends at lies where it lay, and they face enough ways to hold it still:
     /// the same block, whatever changed in it.
     pub same_outside: bool,
+    /// So does every such flat but those that face one way or its opposite: the same block, made
+    /// thinner, longer or wider.
+    pub one_size: bool,
     /// The part of the two solids' area whose surfaces lie on each other, wherever they end.
     pub in_place: f64,
 }
@@ -104,7 +109,9 @@ impl Placing {
     /// that also moved, or of two different parts, it is not.
     #[must_use]
     pub fn lined_up(&self) -> bool {
-        self.share >= LINED_UP || self.same_outside && self.in_place >= LINED_UP
+        self.share >= LINED_UP
+            || self.same_outside && self.in_place >= LINED_UP
+            || self.one_size && self.in_place >= MOSTLY
     }
 }
 
@@ -229,10 +236,12 @@ fn compared<A: Measured, B: Measured>(
             continue;
         }
         let matches = compare(old, new, &motion, limits, stop)?;
-        let (same_outside, in_place) = outside(old.shape(), new.shape(), &matches, limits);
+        let (same_outside, one_size, in_place) =
+            outside(old.shape(), new.shape(), &matches, limits);
         out.push(Placing {
             motion,
             same_outside,
+            one_size,
             in_place,
             share: matches.share(old.shape(), new.shape()),
             fit: Fit::of(&matches),
@@ -242,11 +251,13 @@ fn compared<A: Measured, B: Measured>(
     Some(())
 }
 
-/// [`Placing::same_outside`] and [`Placing::in_place`].
-fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, f64) {
+/// [`Placing::same_outside`], [`Placing::one_size`] and [`Placing::in_place`].
+fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, bool, f64) {
     let there = |m: &FaceMatch| m.state.unchanged() || m.state == State::Outline && !m.off(limits);
     let (mut found, mut area) = (0.0, 0.0);
     let mut held = true;
+    // The way the first flat that lies elsewhere faces, and whether all of them do.
+    let (mut off, mut one_way): (Option<Vec3>, bool) = (None, true);
     for (shape, m) in [(old, &m.old), (new, &m.new)] {
         let mut ways: Vec<Vec3> = Vec::new();
         for (f, m) in shape.faces.iter().zip(m) {
@@ -266,16 +277,19 @@ fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, f64)
             if shape.edges.iter().flat_map(|e| &e.points).any(past) {
                 continue;
             }
-            held &= there(m);
-            ways.push(normal);
+            if there(m) {
+                ways.push(normal);
+            } else {
+                one_way &= normal.cross(*off.get_or_insert(normal)).len() <= 0.01;
+            }
         }
-        // Flats that face three ways, no one in the plane of the others.
+        // Flats in place that face three ways, no one in the plane of the others.
         let first = ways.first().copied();
         let across = first.and_then(|a| ways.iter().map(|b| a.cross(*b)).find(|c| c.len() > 0.1));
         held &= across.is_some_and(|c| ways.iter().any(|w| w.dot(c).abs() > 0.01));
     }
     let in_place = if area > 0.0 { found / area } else { 0.0 };
-    (held, in_place)
+    (held && off.is_none(), held && one_way, in_place)
 }
 
 /// A face as a landmark: its kind and size, and a place that goes with it.

@@ -568,7 +568,7 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     let (found, lines) = said(&s, &on_left);
     assert!(found.is_empty() && !not_on(&lines), "{lines:?}");
     assert_eq!(read(&s, &on_left), left, "the form reads the same from there");
-    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.0)}));
+    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.254)}));
     // Out of date it tells nothing of what is left, so nothing is said that pressing OK can't put
     // right; made again, the jaws stand off the sides.
     let left = read(&s, &on_left);
@@ -577,6 +577,7 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     assert!(!not_on(&lines), "{lines:?}");
     generate(&mut s, &round);
     assert!(not_on(&said(&s, &on_left).1));
+    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.0)}));
     run(&mut s, "cam.operation.update", json!({"operation": face, "kind": top(0.762)}));
     generate(&mut s, &round);
     generate(&mut s, &face);
