@@ -27,8 +27,8 @@ use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
 use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame, wcs_frame};
-use solidcraft_cam_sim::sim::{SimOptions, simulate};
-use solidcraft_cam_sim::stock::{DexelStock, MAX_COLUMNS};
+use solidcraft_cam_sim::stock::{CANCEL_SPANS, DexelStock, MAX_COLUMNS};
+use solidcraft_cam_sim::{Cutter, SimOptions, motion::Span, spans_through};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
@@ -65,6 +65,8 @@ const MAX_SEARCHED: usize = 200_000;
 const MOST_STRIPS: usize = 12;
 /// How much of a grid's [`MAX_COLUMNS`] one strip fills before its overlap with the next.
 const STRIP_FILL: f64 = 0.85;
+/// About how many columns are cut between asking to stop: well under a second's work.
+const COLUMNS_PER_ASK: f64 = 2e7;
 
 /// The original operation `op` keeps beside it, when it is still in the setup as an imported
 /// toolpath.
@@ -458,6 +460,7 @@ pub(super) fn compare(
     if !(top > bottom) {
         return Err("neither toolpath reaches the stock".into());
     }
+    let (rebuilt, original) = (Cut::new(rebuilt, tool, "rebuilt")?, Cut::new(original, original_tool, "original")?);
     let (cell, strips) = grid_for((hi[0] - lo[0]) * (hi[1] - lo[1]));
     // Strips across the longer side.
     let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
@@ -472,12 +475,8 @@ pub(super) fn compare(
         to[axis] = (own.1 + REACH_MM + cell).min(hi[axis]);
         let fresh = DexelStock::boxed([from[0], from[1], bottom], [to[0], to[1], top], cell).map_err(|e| e.to_string())?;
         let (mut a, mut b) = (fresh.clone(), fresh);
-        let options = SimOptions::default();
-        simulate(rebuilt, tool, &mut a, &options).map_err(|e| e.to_string())?;
-        if stopped() {
-            return Err(super::manufacture_toolpath::STOPPED.into());
-        }
-        simulate(original, original_tool, &mut b, &options).map_err(|e| e.to_string())?;
+        rebuilt.through(&mut a, axis, (from[axis], to[axis]), stopped)?;
+        original.through(&mut b, axis, (from[axis], to[axis]), stopped)?;
         found.add(&a, &b, bottom, (axis, if k == 0 { f64::NEG_INFINITY } else { own.0 }, own.1), air, stopped)?;
     }
     let Found { deeper, leaves, in_air, .. } = found;
@@ -494,6 +493,61 @@ pub(super) fn compare(
         air_not_known: None,
         stock_key: None,
     })
+}
+
+/// A toolpath's cutting moves and the tool that makes them. Only what they cut is worked out: a
+/// shank or holder in the stock is Simulate's to find, and a compare never reads it.
+struct Cut {
+    cutter: Cutter,
+    spans: Vec<Span>,
+}
+
+impl Cut {
+    /// A move that can't be followed is an error: with it left out, the cut could read as a match.
+    fn new(toolpath: &Toolpath, tool: &Tool, which: &str) -> std::result::Result<Self, String> {
+        let options = SimOptions::default();
+        let (mut spans, left_out) = spans_through(toolpath, options.start, options.chord_tol).map_err(|e| e.to_string())?;
+        if let Some(l) = left_out.first() {
+            return Err(format!("move {} of the {which} toolpath can't be followed: {}", l.move_index + 1, l.why));
+        }
+        spans.retain(|s| !s.rapid);
+        Ok(Cut { cutter: Cutter::from_tool(tool).map_err(|e| e.to_string())?, spans })
+    }
+
+    /// Cuts `stock`, which runs from `within.0` to `within.1` along `axis` (0 X, 1 Y). Ends with an
+    /// error once `stopped` says so.
+    fn through(&self, stock: &mut DexelStock, axis: usize, within: (f64, f64), stopped: &dyn Fn() -> bool) -> std::result::Result<(), String> {
+        let wide = self.cutter.max_radius(|_| true);
+        let near = |s: &Span| {
+            let upright = s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18;
+            // Half a square past the edge too: a column stands for its whole square.
+            let r = stock.cell() + if upright { wide } else { wide + self.cutter.length() };
+            let (a, b) = if axis == 0 { (s.from.x, s.to.x) } else { (s.from.y, s.to.y) };
+            a.min(b) - r <= within.1 && a.max(b) + r >= within.0
+        };
+        let spans: Vec<Span> = self.spans.iter().filter(|s| near(s)).copied().collect();
+        let columns = |s: &Span| ((s.to - s.from).len() + 2.0 * wide) * 2.0 * wide / (stock.cell() * stock.cell());
+        let mut ends = Vec::new();
+        let (mut count, mut work) = (0, 0.0);
+        for (k, s) in spans.iter().enumerate() {
+            count += 1;
+            work += columns(s);
+            if count >= CANCEL_SPANS || work >= COLUMNS_PER_ASK {
+                ends.push(k + 1);
+                (count, work) = (0, 0.0);
+            }
+        }
+        ends.push(spans.len());
+        let mut from = 0;
+        for end in ends {
+            if stopped() {
+                return Err(super::manufacture_toolpath::STOPPED.into());
+            }
+            stock.cut_spans(&self.cutter, spans.get(from..end).unwrap_or(&[]), &|| false);
+            from = end;
+        }
+        Ok(())
+    }
 }
 
 /// The grid a compare over `area` mm² is made on, and in how many strips: finer than the tolerance
