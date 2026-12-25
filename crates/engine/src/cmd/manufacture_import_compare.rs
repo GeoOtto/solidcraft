@@ -6,8 +6,8 @@
 //! the material left is compared column by column, both ways. A column one cut lower than the
 //! other counts by the smaller of how much lower it is and how far across the other cut reaches
 //! the same depth, so a wall a hair to one side reads as that hair, not as the wall's height. The
-//! grid is stated with the result: finer than [`ImportedFrom::COMPARE_TOLERANCE`] where the
-//! column count allows, and said when it is not. The result is kept on the operation with the key
+//! grid is stated with the result: no coarser than [`ImportedFrom::COMPARE_TOLERANCE`], in strips
+//! where one grid can't hold the area, and said when even that many can't. The result is kept on the operation with the key
 //! of what was compared; a change to either toolpath, the tool, the stock or the operations
 //! before it makes it "not yet compared" again.
 //!
@@ -60,6 +60,11 @@ const REACH_MM: f64 = 1.5;
 /// Past this many differing columns, a difference counts by height alone (the search across
 /// would take too long); the result then reads larger, never smaller.
 const MAX_SEARCHED: usize = 200_000;
+/// The most strips an area too large for one grid at the tolerance is compared in, one after the
+/// other: about a 13 in square. Past that the grid gets coarser than the tolerance, and it is said.
+const MOST_STRIPS: usize = 12;
+/// How much of a grid's [`MAX_COLUMNS`] one strip fills before its overlap with the next.
+const STRIP_FILL: f64 = 0.85;
 
 /// The original operation `op` keeps beside it, when it is still in the setup as an imported
 /// toolpath.
@@ -453,72 +458,29 @@ pub(super) fn compare(
     if !(top > bottom) {
         return Err("neither toolpath reaches the stock".into());
     }
-    let area = (hi[0] - lo[0]) * (hi[1] - lo[1]);
-    // As fine as the tolerance asks, unless the area needs more columns than a grid holds.
-    let cell = (ImportedFrom::COMPARE_TOLERANCE / 2.0).max((area / (MAX_COLUMNS as f64 * 0.9)).sqrt());
-    let fresh = DexelStock::boxed([lo[0], lo[1], bottom], [hi[0], hi[1], top], cell).map_err(|e| e.to_string())?;
-    let (mut a, mut b) = (fresh.clone(), fresh);
-    let options = SimOptions::default();
-    simulate(rebuilt, tool, &mut a, &options).map_err(|e| e.to_string())?;
-    simulate(original, original_tool, &mut b, &options).map_err(|e| e.to_string())?;
-    let (nx, ny) = a.dims();
-    let height = |s: &DexelStock, i: usize, j: usize| s.column(i, j).last().map_or(bottom, |iv| iv.1);
-    // Most found, where, and whether it came from the search across (then it is a least).
-    let mut deeper = (0.0, None, false);
-    let mut leaves = (0.0, None, false);
-    let reach_cells = (REACH_MM / cell).floor() as i64;
-    let mut searched = 0;
-    let mut in_air: Option<ImportInAir> = None;
-    // A column stands for its whole square, not its middle: the stock is looked for as far as the
-    // tolerance from anywhere in it (Verify Vera, #823).
-    let within = ImportedFrom::COMPARE_TOLERANCE + cell * std::f64::consts::FRAC_1_SQRT_2;
-    for j in 0..ny {
+    let (cell, strips) = grid_for((hi[0] - lo[0]) * (hi[1] - lo[1]));
+    // Strips across the longer side.
+    let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+    let mut found = Found::default();
+    for k in 0..strips {
+        let edge = |k: usize| lo[axis] + (hi[axis] - lo[axis]) * k as f64 / strips as f64;
+        let own = (edge(k), if k + 1 == strips { f64::INFINITY } else { edge(k + 1) });
+        // Past its own columns as far as a match is looked for across, so a difference beside the
+        // next strip reads the same as in one grid.
+        let (mut from, mut to) = (lo, hi);
+        from[axis] = (own.0 - REACH_MM - cell).max(lo[axis]);
+        to[axis] = (own.1 + REACH_MM + cell).min(hi[axis]);
+        let fresh = DexelStock::boxed([from[0], from[1], bottom], [to[0], to[1], top], cell).map_err(|e| e.to_string())?;
+        let (mut a, mut b) = (fresh.clone(), fresh);
+        let options = SimOptions::default();
+        simulate(rebuilt, tool, &mut a, &options).map_err(|e| e.to_string())?;
         if stopped() {
             return Err(super::manufacture_toolpath::STOPPED.into());
         }
-        for i in 0..nx {
-            let (ha, hb) = (height(&a, i, j), height(&b, i, j));
-            if (ha - hb).abs() <= 1e-9 {
-                continue;
-            }
-            // How far into the stock before it the lower cut reaches here: the difference counts no
-            // more than that (both are read against the whole blank above).
-            let mut into = f64::INFINITY;
-            if let Some(air) = air {
-                let (x, y) = a.center(i, j);
-                match air.depth_in_stock(x, y, ha.min(hb), ((ha - hb).abs() > ImportedFrom::COMPARE_TOLERANCE).then_some(within)) {
-                    Some(d) => into = d,
-                    None => {
-                        let (by, at) = ((ha - hb).abs(), [x, y, ha.min(hb)]);
-                        let e = in_air.get_or_insert(ImportInAir { most: 0.0, at, lo: [x, y], hi: [x, y] });
-                        if by > e.most {
-                            (e.most, e.at) = (by, at);
-                        }
-                        e.lo = [e.lo[0].min(x), e.lo[1].min(y)];
-                        e.hi = [e.hi[0].max(x), e.hi[1].max(y)];
-                        continue;
-                    }
-                }
-            }
-            // `low` cut deeper here than `high`: how far across does `high` reach the same depth?
-            let (low, high, down, worst) = if ha < hb { (ha, &b, hb - ha, &mut deeper) } else { (hb, &a, ha - hb, &mut leaves) };
-            let down = down.min(into);
-            if down <= worst.0 {
-                continue;
-            }
-            let near = if searched < MAX_SEARCHED && reach_cells > 0 {
-                searched += 1;
-                across(high, i, j, low, nx, ny, bottom, reach_cells).filter(|d| *d < down)
-            } else {
-                None
-            };
-            let by = near.unwrap_or(down);
-            if by > worst.0 {
-                let (x, y) = a.center(i, j);
-                *worst = (by, Some([x, y, low]), near.is_some());
-            }
-        }
+        simulate(original, original_tool, &mut b, &options).map_err(|e| e.to_string())?;
+        found.add(&a, &b, bottom, (axis, if k == 0 { f64::NEG_INFINITY } else { own.0 }, own.1), air, stopped)?;
     }
+    let Found { deeper, leaves, in_air, .. } = found;
     Ok(ImportCompare {
         key: String::new(),
         cell,
@@ -532,6 +494,106 @@ pub(super) fn compare(
         air_not_known: None,
         stock_key: None,
     })
+}
+
+/// The grid a compare over `area` mm² is made on, and in how many strips: finer than the tolerance
+/// in one grid where that holds enough columns, else at the tolerance in up to [`MOST_STRIPS`],
+/// else as fine as that many hold.
+fn grid_for(area: f64) -> (f64, usize) {
+    let tol = ImportedFrom::COMPARE_TOLERANCE;
+    let one = (tol / 2.0).max((area / (MAX_COLUMNS as f64 * 0.9)).sqrt());
+    if one <= tol {
+        return (one, 1);
+    }
+    let holds = MAX_COLUMNS as f64 * STRIP_FILL;
+    let strips = (area / (holds * tol * tol)).ceil();
+    if strips <= MOST_STRIPS as f64 { (tol, strips as usize) } else { ((area / (holds * MOST_STRIPS as f64)).sqrt(), MOST_STRIPS) }
+}
+
+/// Most found, where, and whether it came from the search across (then it is a least).
+type Worst = (f64, Option<[f64; 3]>, bool);
+
+/// What a compare has found so far.
+#[derive(Default)]
+struct Found {
+    deeper: Worst,
+    leaves: Worst,
+    in_air: Option<ImportInAir>,
+    searched: usize,
+}
+
+impl Found {
+    /// Adds what the rebuilt cut `a` and the original's `b` differ by, over the columns whose
+    /// centre along the axis `own.0` is from `own.1` up to `own.2`.
+    fn add(
+        &mut self,
+        a: &DexelStock,
+        b: &DexelStock,
+        bottom: f64,
+        own: (usize, f64, f64),
+        air: Option<&AirMap<'_>>,
+        stopped: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
+        let Self { deeper, leaves, in_air, searched } = self;
+        let (nx, ny) = a.dims();
+        let cell = a.cell();
+        let height = |s: &DexelStock, i: usize, j: usize| s.column(i, j).last().map_or(bottom, |iv| iv.1);
+        let reach_cells = (REACH_MM / cell).floor() as i64;
+        // A column stands for its whole square, not its middle: the stock is looked for as far as the
+        // tolerance from anywhere in it (Verify Vera, #823).
+        let within = ImportedFrom::COMPARE_TOLERANCE + cell * std::f64::consts::FRAC_1_SQRT_2;
+        for j in 0..ny {
+            if stopped() {
+                return Err(super::manufacture_toolpath::STOPPED.into());
+            }
+            for i in 0..nx {
+                let (ha, hb) = (height(a, i, j), height(b, i, j));
+                if (ha - hb).abs() <= 1e-9 {
+                    continue;
+                }
+                let (x, y) = a.center(i, j);
+                let along = [x, y][own.0];
+                if along < own.1 || along >= own.2 {
+                    continue;
+                }
+                // How far into the stock before it the lower cut reaches here: the difference counts no
+                // more than that (both are read against the whole blank above).
+                let mut into = f64::INFINITY;
+                if let Some(air) = air {
+                    match air.depth_in_stock(x, y, ha.min(hb), ((ha - hb).abs() > ImportedFrom::COMPARE_TOLERANCE).then_some(within)) {
+                        Some(d) => into = d,
+                        None => {
+                            let (by, at) = ((ha - hb).abs(), [x, y, ha.min(hb)]);
+                            let e = in_air.get_or_insert(ImportInAir { most: 0.0, at, lo: [x, y], hi: [x, y] });
+                            if by > e.most {
+                                (e.most, e.at) = (by, at);
+                            }
+                            e.lo = [e.lo[0].min(x), e.lo[1].min(y)];
+                            e.hi = [e.hi[0].max(x), e.hi[1].max(y)];
+                            continue;
+                        }
+                    }
+                }
+                // `low` cut deeper here than `high`: how far across does `high` reach the same depth?
+                let (low, high, down, worst) = if ha < hb { (ha, b, hb - ha, &mut *deeper) } else { (hb, a, ha - hb, &mut *leaves) };
+                let down = down.min(into);
+                if down <= worst.0 {
+                    continue;
+                }
+                let near = if *searched < MAX_SEARCHED && reach_cells > 0 {
+                    *searched += 1;
+                    across(high, i, j, low, nx, ny, bottom, reach_cells).filter(|d| *d < down)
+                } else {
+                    None
+                };
+                let by = near.unwrap_or(down);
+                if by > worst.0 {
+                    *worst = (by, Some([x, y, low]), near.is_some());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The distance from column `(i, j)` to the nearest column of `s` cut down to `depth` or lower,
