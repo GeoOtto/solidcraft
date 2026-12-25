@@ -6145,7 +6145,21 @@ fn surface_toolpath(
         (Some(_), Ok(Err(why))) => Some(super::manufacture_surface::FinishFrom::Unread(why.clone())),
         (Some(_), Err(why)) => Some(super::manufacture_surface::FinishFrom::Unread((*why).clone())),
     };
-    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, setup, op, tool, rest, keep, finish, surface_stop)?;
+    // The strategies read a stock body, or what an earlier setup leaves, as the box around it: the
+    // edge of the stock to cut within, and the air beside it to come in from. One that can't be
+    // measured stays as it is, so the reason is still said.
+    let mut boxed_from = Vec::new();
+    let boxed = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => {
+            super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok().map(|(min, max)| {
+                boxed_from.extend(setups_before(mfg, setup).iter().flat_map(|su| su.stock.bodies()));
+                Setup { stock: Stock::Box { min, max, tenon: None }, ..setup.clone() }
+            })
+        }
+        _ => None,
+    };
+    let cut_setup = boxed.as_ref().unwrap_or(setup);
+    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, cut_setup, op, tool, rest, keep, finish, surface_stop)?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -6173,6 +6187,7 @@ fn surface_toolpath(
         }
         toolpath.findings.extend(cut_nothing(skipped, at));
         used.extend(chain.iter().flat_map(|(_, _, c)| chain_bodies(mfg, c)));
+        used.extend(boxed_from);
         used.sort();
         used.dedup();
         (Arc::new(toolpath), used, None)

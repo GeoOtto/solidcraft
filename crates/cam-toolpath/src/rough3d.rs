@@ -703,11 +703,13 @@ fn rough_with<K: Regions + Sync>(
         out.findings.push(Finding { at: [0.0, 0.0, floor], kind: FindingKind::note(FLOOR_LEFT_NOTE, &[left, floor]) });
     }
     // One FixtureBlocked and one FixtureUnchecked per fixture, the first level's (levels may be made at once), and the
-    // wall-skin note once for the toolpath, the highest level's.
+    // wall-skin note once for the toolpath, the highest level's. So is the coarse-cells note, with the
+    // sizes of the coarsest level.
     let mut named: Vec<String> = Vec::new();
     let mut unchecked: Vec<String> = Vec::new();
     let mut skin_said = false;
-    out.findings.retain(|f| match &f.kind {
+    let mut coarsest = coarsest_said(&out.findings);
+    out.findings.retain_mut(|f| match &mut f.kind {
         FindingKind::FixtureBlocked { fixture, .. } if named.contains(fixture) => false,
         FindingKind::FixtureBlocked { fixture, .. } => {
             named.push(fixture.clone());
@@ -719,9 +721,19 @@ fn rough_with<K: Regions + Sync>(
             true
         }
         FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE => !std::mem::replace(&mut skin_said, true),
+        FindingKind::Note { text, lengths } if text == COARSE_NOTE => coarsest.take().map(|most| *lengths = most).is_some(),
         _ => true,
     });
     Ok(out)
+}
+
+/// The lengths of the [`COARSE_NOTE`] with the largest ones, `None` where none was said.
+fn coarsest_said(findings: &[Finding]) -> Option<Vec<f64>> {
+    let said = findings.iter().filter_map(|f| match &f.kind {
+        FindingKind::Note { text, lengths } if text == COARSE_NOTE => Some(lengths),
+        _ => None,
+    });
+    said.max_by(|a, b| a.iter().sum::<f64>().total_cmp(&b.iter().sum())).cloned()
 }
 
 /// How a level went, for the guess about the levels below it.
@@ -1691,6 +1703,15 @@ mod tests {
     fn block(lo: [f64; 2], hi: [f64; 2]) -> Region2 {
         let c = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]].map(|p| Vec2::new(p[0], p[1]));
         Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
+    }
+
+    /// Of the coarse-cells notes of several levels, the largest sizes are the ones said.
+    #[test]
+    fn the_coarsest_level_is_the_one_said() {
+        let note = |text: &str, more: f64| Finding { at: [0.0; 3], kind: FindingKind::note(text, &[more, 2.0 * more]) };
+        let findings = [note(COARSE_NOTE, 0.2), note(WALL_SKIN_NOTE, 9.0), note(COARSE_NOTE, 0.5), note(COARSE_NOTE, 0.3)];
+        assert_eq!(coarsest_said(&findings), Some(vec![0.5, 1.0]));
+        assert_eq!(coarsest_said(&findings[1..2]), None);
     }
 
     /// Big grids are read a few at a time however many levels ask at once, one over the bound on
