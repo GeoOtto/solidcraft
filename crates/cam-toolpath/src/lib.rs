@@ -41,6 +41,7 @@ pub mod engagement;
 pub mod entry;
 mod error;
 pub mod face;
+mod feet;
 pub mod figures;
 pub mod fit;
 pub mod fixtures;
@@ -1748,7 +1749,17 @@ fn made<K: Regions>(
         | Strategy::Adaptive2d { passes, .. } => {
             let outline = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
             match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave, outline) {
-                Some(e) => entry::rapids_down(&moves, &e, stop)?,
+                Some(e) => {
+                    let feet = feet::Feet {
+                        radius: cutter.radius,
+                        corner: cutter.corner,
+                        flutes: tool.flute_length,
+                        cutting: feeds.cutting,
+                        plunge: feeds.plunge,
+                        stock: outline,
+                    };
+                    feet.keep_off(entry::rapids_down(&moves, &e, stop)?, stop)?
+                }
                 None => moves,
             }
         }
