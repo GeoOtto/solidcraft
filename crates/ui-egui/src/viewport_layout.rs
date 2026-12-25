@@ -554,10 +554,11 @@ pub(crate) fn fit_bounds(cam: Camera, bounds: &Aabb3, layout: &Layout, fov: f64)
 /// One camera that frames a model there frames it clear of every obstacle in both. None when they
 /// have no room in common.
 pub(crate) fn shared_room(views: [Rect; 2], obstacles: &[Rect]) -> Option<Layout> {
-    let room = |view: Rect| free_rect(view, obstacles).translate(-view.center().to_vec2());
-    let drawable = room(views[0]).intersect(room(views[1]));
+    let viewport = Rect::from_center_size(Pos2::ZERO, views[0].size().min(views[1].size()));
+    let seen: Vec<Rect> = views.iter().flat_map(|v| obstacles.iter().map(|o| o.translate(-v.center().to_vec2()))).collect();
+    let drawable = free_rect(viewport, &seen);
     drawable.is_positive().then(|| Layout {
-        viewport: Rect::from_center_size(Pos2::ZERO, views[0].size().min(views[1].size())),
+        viewport,
         drawable,
         middle: drawable,
         content: drawable,

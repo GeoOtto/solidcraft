@@ -43,6 +43,8 @@ const NAMED: f64 = 0.002_54;
 const GHOST: u8 = 90;
 /// How much of the free room above the card the two bodies fill.
 const FILLS: f64 = 0.92;
+/// The lines of the list shown before it scrolls: a half one says that there is more.
+const LIST_ROWS: f32 = 3.5;
 /// The radius of a tag's ring.
 const TAG: f32 = 9.0;
 
@@ -682,20 +684,23 @@ fn answer(
             None => ui_kit::text(ui, tr!("ui.rev_compare.no_change"), ui_kit::Text::SuccessReport("rev_compare_none")),
         };
     }
-    ui.horizontal_wrapped(|ui| {
-        for (i, row) in rows.iter().enumerate() {
-            let text = format!("{}  {}", i + 1, words(row, len));
-            let on = *lit == Some(Lit::Row(i));
-            let chip = ui_kit::choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
-            let dot = chip.rect.left_center() + egui::vec2(6.0, 0.0);
-            ui.painter().circle_filled(dot, 3.0, Tone::of(&row.what).color());
-            if chip.clicked() {
-                *lit = (!on).then_some(Lit::Row(i));
+    let height = (ui_kit::row_height() + ui.spacing().item_spacing.y) * LIST_ROWS;
+    egui::ScrollArea::vertical().id_salt("rev_compare_rows").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (i, row) in rows.iter().enumerate() {
+                let text = format!("{}  {}", i + 1, words(row, len));
+                let on = *lit == Some(Lit::Row(i));
+                let chip = ui_kit::choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
+                let dot = chip.rect.left_center() + egui::vec2(6.0, 0.0);
+                ui.painter().circle_filled(dot, 3.0, Tone::of(&row.what).color());
+                if chip.clicked() {
+                    *lit = (!on).then_some(Lit::Row(i));
+                }
+                if chip.hovered() {
+                    *hovered = Some(Lit::Row(i));
+                }
             }
-            if chip.hovered() {
-                *hovered = Some(Lit::Row(i));
-            }
-        }
+        });
     });
     if found.placings.iter().filter(|p| p.lined_up()).count() > 1 || here.is_none() {
         ui.horizontal_wrapped(|ui| {
