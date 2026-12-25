@@ -24,6 +24,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
 use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame, wcs_frame};
@@ -626,10 +627,10 @@ fn outside(blank: &Stock, x: f64, y: f64) -> f64 {
     match blank {
         Stock::Box { min, max, .. } => {
             let past = |v: f64, k: usize| (min[k] - v).max(v - max[k]).max(0.0);
-            past(x, 0).hypot(past(y, 1))
+            past(x, 0).det_hypot(past(y, 1))
         }
         Stock::Cylinder { center, radius: r, .. } | Stock::Tube { center, outer_radius: r, .. } => {
-            ((x - center[0]).hypot(y - center[1]) - r).max(0.0)
+            ((x - center[0]).det_hypot(y - center[1]) - r).max(0.0)
         }
         _ => 0.0,
     }
