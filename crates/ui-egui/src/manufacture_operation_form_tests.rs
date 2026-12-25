@@ -5347,6 +5347,29 @@ fn a_click_with_open_chain_ticked_takes_one_wall_not_the_loop() {
     }
 }
 
+/// Neither form's Coolant list had air through the tool: a toolpath saved with it read Off, and
+/// saving the form turned it off.
+#[test]
+fn air_through_the_tool_is_a_coolant_choice_in_both_forms() {
+    let (mut app, setup) = job();
+    let mut blown = end_mill();
+    (blown["id"], blown["number"], blown["coolant"]) = (json!("blown"), json!(6), json!("air_through_tool"));
+    run(&mut app, "cam.tools.add", json!({"tools": [blown]}));
+    let p = program(&mut app);
+    let tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "blown").unwrap();
+    let (_, params) = crate::manufacture_tools::ToolForm::edit(&app.session.doc, tool).command(&app.session.doc, &p).unwrap();
+    assert_eq!(params["tools"][0]["coolant"], "air_through_tool");
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.coolant = 5;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["coolant"], "air_through_tool");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0];
+    let back = OperationForm::edit(&app.session.doc, &p, saved["id"].as_str().unwrap()).unwrap();
+    assert_eq!((saved["coolant"].as_str(), back.coolant), (Some("air_through_tool"), 5));
+}
+
 /// The same day: Bore's Diameter from and to both read the tool's own size, so Add holes found none.
 #[test]
 fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {

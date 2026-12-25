@@ -49,7 +49,7 @@ const KINDS: &[ToolKind] = &[
 ];
 
 /// Coolants in the Coolant list's order.
-const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {

@@ -413,7 +413,7 @@ const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
 /// tool runs closer to the edge than its radius, so the control can't work the path out).
 const COMPENSATIONS: [Compensation; 4] = [Compensation::Computer, Compensation::Wear, Compensation::InverseWear, Compensation::Control];
 /// The coolant choices, in the Coolant list's order.
-const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+const COOLANTS: [Coolant; 6] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 /// What 2D adaptive does where a cut would bite harder than its load, in the list's order.
 const HEAVY_BITES: [HeavyBite; 2] = [HeavyBite::SlowFeed, HeavyBite::EvenBite];
 /// A thread's hands and a thread mill's directions, in their lists' order.
@@ -7129,6 +7129,7 @@ fn coolant_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         tr!("ui.cam_op_coolant_mist"),
         tr!("ui.cam_op_coolant_through"),
         tr!("ui.cam_op_coolant_air"),
+        tr!("ui.cam_op_coolant_air_through"),
     ];
     tip(ui, tr!("ui.cam_op_tip_coolant"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &coolants));
 }
