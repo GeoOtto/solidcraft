@@ -15,6 +15,7 @@
 //! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
 //! only dispatches here.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::band::EdgeBand;
@@ -202,9 +203,19 @@ pub(crate) fn generate_3d_with(
     };
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, .. } => {
+        Strategy::Adaptive3d { optimal_load, rest, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
-            let regions: Vec<Region2> = region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect();
+            // The setup's own stock seen from above, up to its top.
+            let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
+            // Within the stock, the tool's edge reaches the stock's edge from outside: its
+            // center goes a radius past it. Held inside, it could not come round a part nearly
+            // as wide as its bar (George's 1.0 round bar, 2026-12-22: nothing cut, or only the
+            // level over the part). What it reaches past the stock is air, and not cut.
+            let past = match (boundary, &prism) {
+                (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
+                _ => None,
+            };
+            let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
             let s = Rough3d {
                 top: passes.top,
                 bottom: passes.bottom,
@@ -219,7 +230,19 @@ pub(crate) fn generate_3d_with(
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_among(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
+            // George (2026-12-09): come in from outside the stock where a level is open to the
+            // side. The stock is the conservative in-process stock when there is one, else the
+            // setup's stock as a prism (its extent seen from above, up to its top).
+            let known = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
+            // A region the person drew holds the tool's center: no coming in past it.
+            let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
+            let outside = known.map(|stock| rough3d::Outside { stock, past_boundary });
+            // Rest on with nothing cut before reads box stock too: round a blank close to the part
+            // the passes went all the way round it where only its corners held stock (George,
+            // 2026-12-24).
+            let left = if *rest { known } else { stock };
+            let at_once: rough3d::Spread<'_> = &levels_at_once;
+            let got = rough3d::rough_outside(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, left, fixtures, stop, Some(at_once), outside)
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
@@ -694,6 +717,148 @@ fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f6
         }
         Boundary3d::Part => Err("the part's outline is read with the part".into()),
         Boundary3d::Faces { .. } => Err("a boundary from the silhouette of faces is not built yet: use the stock or draw the boundary".into()),
+    }
+}
+
+/// The setup's stock as a prism: its outline seen from above, up to its top (a superset of the
+/// stock), for entering from outside it.
+struct StockPrism {
+    regions: Vec<Region2>,
+    top: f64,
+    /// On a tilted plane, the stock's own edges in the toolpath's frame (empty when not tilted, or
+    /// for a stock with no simple shape): what stands in a band of heights is read from them. The
+    /// box round a tilted stock is mostly air, and roughing cut all of it (Finn's block,
+    /// 2026-12-22).
+    tilted: Vec<[[f64; 3]; 2]>,
+}
+
+impl StockPrism {
+    /// The setup's `stock` seen along the tool axis: a bar standing along it is round, any other
+    /// stock (or a tilted view) the box round it.
+    fn of(stock: &Stock, work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>) -> Option<StockPrism> {
+        let (lo, hi) = face::stock_extent(stock, work_plane).ok()?;
+        let round = match stock {
+            Stock::Cylinder { center, radius, .. } | Stock::Tube { center, outer_radius: radius, .. } if work_plane.is_none() => {
+                Some((Vec2::new(center[0], center[1]), *radius))
+            }
+            _ => None,
+        };
+        let outer = match round {
+            Some((center, radius)) if radius.is_finite() && radius > 0.0 => {
+                Loop2 { segs: vec![Seg2::Arc { center, radius, start: 0.0, sweep: std::f64::consts::TAU }] }
+            }
+            _ => lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]),
+        };
+        Some(StockPrism {
+            regions: vec![Region2 { outer, holes: Vec::new() }],
+            top: hi[2],
+            tilted: work_plane.and_then(|w| stock_edges(stock, w)).unwrap_or_default(),
+        })
+    }
+
+    /// Its outline grown by `by`: a bar's circle, or a box with its corners kept square.
+    fn grown(&self, by: f64) -> Option<Vec<Region2>> {
+        let outer = &self.regions.first()?.outer;
+        if let [Seg2::Arc { center, radius, start, sweep }] = outer.segs.as_slice() {
+            let arc = Seg2::Arc { center: *center, radius: radius + by, start: *start, sweep: *sweep };
+            return Some(vec![Region2 { outer: Loop2 { segs: vec![arc] }, holes: Vec::new() }]);
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in outer.segs.iter().map(solidcraft_math::Seg2Geom::start) {
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+        let (lo, hi) = ([lo[0] - by, lo[1] - by], [hi[0] + by, hi[1] + by]);
+        (lo[0] < hi[0] && lo[1] < hi[1])
+            .then(|| vec![Region2 { outer: lines(&[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), holes: Vec::new() }])
+    }
+}
+
+/// Sides of the prism that stands in for a round bar on a tilted plane, each touching it from
+/// outside.
+const BAR_SIDES: usize = 32;
+
+/// The edges of a box, or of a prism round a bar, in the frame of the tilted `plane`.
+fn stock_edges(stock: &Stock, plane: &([f64; 3], [f64; 3], [f64; 3])) -> Option<Vec<[[f64; 3]; 2]>> {
+    let (ring, low, high): (Vec<[f64; 2]>, f64, f64) = match stock {
+        Stock::Box { min, max, .. } => (vec![[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]], min[2], max[2]),
+        Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
+            let half = std::f64::consts::PI / BAR_SIDES as f64;
+            let r = radius / half.det_cos();
+            let at = |k: usize| {
+                let (s, c) = (2.0 * half * k as f64).det_sin_cos();
+                [center[0] + r * c, center[1] + r * s]
+            };
+            ((0..BAR_SIDES).map(at).collect(), *z_min, *z_max)
+        }
+        _ => return None,
+    };
+    let axes = face::plane_axes(plane.1, plane.2).ok()?;
+    let seen = |p: [f64; 2], z: f64| {
+        let d = [p[0] - plane.0[0], p[1] - plane.0[1], z - plane.0[2]];
+        axes.map(|u| d[0] * u[0] + d[1] * u[1] + d[2] * u[2])
+    };
+    let mut out = Vec::with_capacity(3 * ring.len());
+    for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        out.push([seen(*p, low), seen(*q, low)]);
+        out.push([seen(*p, high), seen(*q, high)]);
+        out.push([seen(*p, low), seen(*p, high)]);
+    }
+    out.iter().flatten().flatten().all(|v| v.is_finite()).then_some(out)
+}
+
+/// The outline, counter-clockwise, of what stands between the heights `low` and `high` of the
+/// convex body with these `edges`, seen along Z: round its corners in the band and the points
+/// where its edges cross the band's two ends.
+fn band_hull(edges: &[[[f64; 3]; 2]], low: f64, high: f64) -> Vec<[f64; 2]> {
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in edges {
+        for p in [a, b] {
+            if p[2] >= low && p[2] <= high {
+                pts.push([p[0], p[1]]);
+            }
+        }
+        for z in [low, high] {
+            if (a[2] - z) * (b[2] - z) < 0.0 {
+                let t = (z - a[2]) / (b[2] - a[2]);
+                pts.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+    }
+    pts.sort_by(|p, q| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1])));
+    pts.dedup_by(|p, q| (p[0] - q[0]).det_hypot(p[1] - q[1]) <= 1e-6);
+    // The lower chain, then the upper one back (Andrew's monotone chain).
+    let chain = |it: &mut dyn Iterator<Item = &[f64; 2]>| {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for &p in it {
+            while let [.., a, b] = out.as_slice()
+                && (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 1e-9
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+        out
+    };
+    let mut hull = chain(&mut pts.iter());
+    hull.extend(chain(&mut pts.iter().rev()));
+    hull
+}
+
+impl Remaining for StockPrism {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        if self.tilted.is_empty() {
+            return Ok(self.regions.clone());
+        }
+        let hull = band_hull(&self.tilted, low, high.max(low));
+        Ok(if hull.len() < 3 { Vec::new() } else { vec![Region2 { outer: lines(&hull), holes: Vec::new() }] })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
     }
 }
 
