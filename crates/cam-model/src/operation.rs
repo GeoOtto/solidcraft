@@ -123,8 +123,8 @@ pub struct ImportCompare {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
     /// Where the two cuts differ only in air: above the Conservative in-process stock the
-    /// operations before it leave, grown by the larger tool's radius and
-    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// operations before it leave, grown by [`ImportedFrom::COMPARE_TOLERANCE`], or beside it
+    /// (leads, links and overruns that differ, Verify Vera on #570 and 2026-12-24).
     /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
     /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

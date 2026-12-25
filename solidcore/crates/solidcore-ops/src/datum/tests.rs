@@ -687,3 +687,42 @@ fn a_plane_through_a_point_keeps_its_frame() {
         Err(Error::Argument)
     );
 }
+
+/// A quarter of a cone held as a rational spline, its radius the height above or below its apex,
+/// reads as the cone: its apex, its axis from there into it, and 45 degrees, whichever end it opens
+/// to.
+#[test]
+fn a_cone_held_as_a_spline_reads_from_its_apex() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    for up in [1.0, -1.0] {
+        let row = |x: f64, y: f64, w: f64| {
+            [1.0, 3.0]
+                .map(|r| [(4.0 + x * r) * w, (5.0 + y * r) * w, (6.0 + up * r) * w, w])
+                .to_vec()
+        };
+        let cone = Surface::RationalSpline {
+            u_knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            v_knots: vec![0.0, 0.0, 1.0, 1.0],
+            homogeneous: vec![row(1.0, 0.0, 1.0), row(1.0, 1.0, w), row(0.0, 1.0, 1.0)],
+        };
+        let found = spline_analytic_within(&cone, 1e-6).expect("the spline evaluates");
+        let Some(Analytic::Cone {
+            apex,
+            axis,
+            half_angle,
+        }) = found
+        else {
+            panic!("read as {found:?}")
+        };
+        for (a, b) in apex.iter().zip([4.0, 5.0, 6.0]) {
+            assert!((a - b).abs() < 1e-9, "{up}: apex {apex:?}");
+        }
+        for (a, b) in axis.iter().zip([0.0, 0.0, up]) {
+            assert!((a - b).abs() < 1e-9, "{up}: axis {axis:?}");
+        }
+        assert!(
+            (half_angle - std::f64::consts::FRAC_PI_4).abs() < 1e-9,
+            "{up}: half angle {half_angle}"
+        );
+    }
+}
