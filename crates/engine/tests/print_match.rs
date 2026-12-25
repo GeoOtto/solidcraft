@@ -1268,6 +1268,9 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     let c: [[f64; 3]; 4] = serde_json::from_value(row["corners"].clone()).unwrap();
     // On the cut, under the part.
     assert!(c.iter().all(|p| (15.0..15.1).contains(&p[0]) && p[2] < 0.0), "{c:?}");
+    // The way it runs, for the app to leave out what a tool from above doesn't make.
+    let runs: [f64; 3] = serde_json::from_value(row["runs"].clone()).unwrap_or_else(|e| panic!("{e}: {row}"));
+    assert!(runs[1].abs() > 0.999, "{runs:?}");
     show(&mut s, false);
     assert!(s.section.is_empty());
     // A cut a person made is theirs: hiding the print's leaves it.

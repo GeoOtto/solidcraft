@@ -823,6 +823,10 @@ pub struct PrintLaidRow {
     /// view's picture shows it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on_faces: Vec<PrintFacePlace>,
+    /// On a section, the way the distance it gives runs in the model, when every place of that size
+    /// says the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<[f64; 3]>,
     /// The other ends of its numbered places that have one to be tagged at (holes through).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub far_ends: Vec<PrintFarEnd>,

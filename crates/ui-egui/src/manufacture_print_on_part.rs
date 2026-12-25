@@ -327,7 +327,8 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
             if !off.is_empty() {
                 text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
             }
-            app.set_localized_status(text, !left.is_empty());
+            // A drawing that stays on the sheet, a 3D picture say, is no fault.
+            app.set_localized_status(text, false);
             let steps = switch_on(app, was.plane);
             if let Err(e) = app.run_as_one(&steps) {
                 app.set_status(e, true);
