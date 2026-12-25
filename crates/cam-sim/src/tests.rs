@@ -2343,7 +2343,13 @@ fn a_necked_end_mill_up_out_of_its_own_deep_pocket_meets_only_the_skin() {
     for y in [6.0, 14.0, 22.0, 30.0] {
         moves.extend([line([-20.0, y, 34.0]), line([110.0, y, 34.0]), line([-20.0, y, 34.0])]);
     }
-    moves.extend([rapid([-20.0, 20.0, 90.0]), rapid([30.0, 20.0, 90.0]), line([30.0, 20.0, 28.0]), line([60.0, 20.0, 28.0]), rapid([60.0, 20.0, 90.0])]);
+    moves.extend([
+        rapid([-20.0, 20.0, 90.0]),
+        rapid([30.0, 20.0, 90.0]),
+        line([30.0, 20.0, 28.0]),
+        line([60.0, 20.0, 28.0]),
+        rapid([60.0, 20.0, 90.0]),
+    ]);
     let up = last_of(&necked, moves, 40.0, 0.6);
     assert!(!up.is_empty() && up.iter().all(|e| e.within_erosion), "{up:?}");
     // Levels as deep as the flutes are long: a layer at the top of one meets one at the bottom of
