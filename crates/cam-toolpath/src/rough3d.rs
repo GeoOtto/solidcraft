@@ -253,6 +253,19 @@ fn off_floors(zs: Vec<f64>, floors: &[[f64; 2]], s: &Rough3d) -> Vec<f64> {
 /// The note where the deepest levels could not be cleared, beside the red finding there.
 pub const BOTTOM_LEFT_NOTE: &str = "Up to {} of stock is left above the lowest level, at height {}: the tool could not clear it";
 
+/// Stock left past what was asked, where the tool has no room to get in, stands no more than this
+/// (mm, .020 in) before it is said (Vera, 2026-12-24: judged by the metal, not the area).
+const SLIVER_STANDS: f64 = 0.508;
+
+/// The plain line where more than that stands, the most on any level.
+pub const SLIVER_LEFT_NOTE: &str = "Up to {} of stock is left at height {}, past what was asked: the tool has no room to get in there";
+
+/// The plain line where a level cut nothing because of one fixture, after the fixture's name.
+pub const UNDER_FIXTURE_NOTE: &str = " is in the way of all there is to cut from height {} to {}";
+
+/// [`UNDER_FIXTURE_NOTE`] where it is one level alone.
+const UNDER_FIXTURE_ONE: &str = " is in the way of all there is to cut at height {}";
+
 /// The note beside the red finding where a flat floor is left high.
 pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor at height {}";
 
@@ -491,6 +504,58 @@ struct Band {
 
 /// A level that was cut, and the stock it left standing within its reach ([`Cleared::uncut`]).
 type Floor = (f64, Vec<Region2>);
+
+/// What stays where the tool can't get in ([`Job::stands_past`]).
+enum Stands {
+    /// No more than [`SLIVER_STANDS`] past what was asked.
+    Sliver,
+    /// This much past it, here.
+    Past(f64, solidcraft_math::Vec2),
+    /// The tool's radius or more, or not known: a place left out, not a sliver.
+    Whole,
+}
+
+/// [`SLIVER_LEFT_NOTE`] once, for the most left on any level, and [`UNDER_FIXTURE_NOTE`] once for each
+/// fixture, over all the levels it is in the way of.
+fn said_once(found: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(found.len());
+    for f in found {
+        let one_line = |t: &str| t == SLIVER_LEFT_NOTE || t.ends_with(UNDER_FIXTURE_NOTE);
+        let FindingKind::Note { text, lengths } = &f.kind else {
+            out.push(f);
+            continue;
+        };
+        let kept = out.iter_mut().find(|k| one_line(text) && matches!(&k.kind, FindingKind::Note { text: t, .. } if t == text));
+        match kept {
+            Some(kept) if text == SLIVER_LEFT_NOTE => {
+                if let FindingKind::Note { lengths: most, .. } = &kept.kind
+                    && lengths.first() > most.first()
+                {
+                    *kept = f;
+                }
+            }
+            Some(kept) => {
+                if let FindingKind::Note { lengths: span, .. } = &mut kept.kind
+                    && let ([high, low], Some(z)) = (span.as_mut_slice(), lengths.first())
+                {
+                    *high = high.max(*z);
+                    *low = low.min(*z);
+                }
+            }
+            None => out.push(f),
+        }
+    }
+    for f in &mut out {
+        if let FindingKind::Note { text, lengths } = &mut f.kind
+            && let Some(name) = text.strip_suffix(UNDER_FIXTURE_NOTE)
+            && let [high, low] = lengths.as_slice()
+            && high - low < TOL_LINK
+        {
+            f.kind = FindingKind::note(format!("{name}{UNDER_FIXTURE_ONE}"), &[*high]);
+        }
+    }
+    out
+}
 
 /// The red line for the lumps the level at `z` could not reach.
 fn lumps_left(out: &mut Roughed, o: &LevelOut, z: f64) {
@@ -1053,6 +1118,7 @@ fn rough_with<K: Regions + Sync>(
     {
         out.findings.push(Finding { at: [0.0, 0.0, floor], kind: FindingKind::note(FLOOR_LEFT_NOTE, &[left, floor]) });
     }
+    out.findings = said_once(std::mem::take(&mut out.findings));
     // A corner or note met again on every level is listed once (Theo's `across_levels`).
     out.findings = crate::adaptive::across_levels(std::mem::take(&mut out.findings));
     Ok(out)
@@ -1835,6 +1901,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut unsafe_at = None;
         // Where a piece was too tight to get into.
         let mut tight: Option<[f64; 2]> = None;
+        // The first (the finest) outline's area there.
+        let mut tight_area: Vec<Region2> = Vec::new();
         // The same for every outline tried: worked out once, when first wanted.
         let mut beside: Option<Option<Beside>> = None;
         let mut step_cover: Option<Option<Vec<Region2>>> = None;
@@ -2025,6 +2093,9 @@ impl<K: Regions + Sync> Job<'_, K> {
             if area.is_empty() {
                 out.done = true;
                 out.quiet = Some(Quiet::UnderFixture);
+                if let Some(f) = outside.and_then(|o| o.fixtures) {
+                    out.findings.extend(self.in_the_way(f, &full, z, retract));
+                }
                 break;
             }
             sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
@@ -2066,7 +2137,22 @@ impl<K: Regions + Sync> Job<'_, K> {
                         Err(e) => return Err(e.into()),
                     }
                     out.moves = moves;
-                    out.findings.extend(findings);
+                    for f in findings {
+                        // A piece of the level with no way in, judged by the stock it leaves too.
+                        let piece = match f.kind {
+                            FindingKind::NoEntry { .. } => {
+                                piece_at(&area, solidcraft_math::Vec2::new(f.at[0], f.at[1])).and_then(|k| area.get(k..=k))
+                            }
+                            _ => None,
+                        };
+                        match piece.map(|p| self.stands_past(p, material_here.as_deref())).transpose()? {
+                            Some(Stands::Sliver) => {}
+                            Some(Stands::Past(most, p)) => {
+                                out.findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(SLIVER_LEFT_NOTE, &[most, z]) });
+                            }
+                            Some(Stands::Whole) | None => out.findings.push(f),
+                        }
+                    }
                     out.cut = true;
                     out.done = true;
                     // Where stock is left standing here (a pocket too small to get into), the
@@ -2087,6 +2173,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                 // Too tight to get into: named there, not where the level's outline happens to start.
                 Err(ToolpathError::NoEntry { x, y, .. }) => {
                     tight = Some([x, y]);
+                    if tight_area.is_empty() {
+                        tight_area.clone_from(&area);
+                    }
                     sums.lap(&mut t, "no room for the entry: coarser outline tried");
                 }
                 // A kernel refusal or a piece too small: try a coarser outline.
@@ -2104,7 +2193,11 @@ impl<K: Regions + Sync> Job<'_, K> {
             if let Some(p) = unsafe_at {
                 out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
             } else if let Some(p) = tight.or(left_at) {
-                out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
+                match self.stands_past(&tight_area, material.as_deref())? {
+                    Stands::Sliver => out.quiet = Some(Quiet::NoMaterial),
+                    Stands::Past(most, p) => out.findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(SLIVER_LEFT_NOTE, &[most, z]) }),
+                    Stands::Whole => out.findings.push(Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached }),
+                }
             }
         }
         Ok(out)
@@ -2621,6 +2714,70 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
         }
         Ok(cover)
+    }
+
+    /// A line for each fixture that keeps the tool off some of `area` with its tip at `z`. What can't
+    /// be worked out names nothing: the level is still counted as under a fixture.
+    fn in_the_way(&self, f: &dyn crate::fixtures::Fixtures, area: &[Region2], z: f64, retract: f64) -> Vec<Finding> {
+        let avoid = avoid_of(f);
+        let Some(top) = f.top().filter(|t| t.is_finite()) else { return Vec::new() };
+        let mut named: std::collections::BTreeMap<String, [f64; 3]> = std::collections::BTreeMap::new();
+        for p in &self.stack.pieces {
+            let low = z + p.lift - avoid.axial;
+            if low >= top {
+                continue;
+            }
+            for (name, region) in f.section(low, top.max(retract), FIXTURE_SECTION_TOL).unwrap_or_default() {
+                let Some(c) = region.outer.segs.first().map(|s| s.start()) else { continue };
+                let near =
+                    offset_regions(self.kernel, &[region], p.radius + avoid.radial).and_then(|g| crate::remaining::meet(self.kernel, area, &g));
+                if near.is_ok_and(|n| !n.is_empty()) {
+                    named.entry(name).or_insert([c.x, c.y, z]);
+                }
+            }
+        }
+        // A name's own braces would be read as places for lengths.
+        let line = |name: String| FindingKind::note(format!("{}{UNDER_FIXTURE_NOTE}", name.replace(['{', '}'], "")), &[z, z]);
+        named.into_iter().map(|(name, at)| Finding { at, kind: line(name) }).collect()
+    }
+
+    /// How much of `material` stays past what was asked where the tool's center can't get to `area`:
+    /// how far the cutter would reach into it from there, less the skin the stock is read with.
+    fn stands_past(&self, area: &[Region2], material: Option<&[Region2]>) -> Result<Stands, Rough3dError> {
+        let r = self.cutter.radius;
+        let skin = self.stock().map_or(0.0, |s| wall_skin_allowed(s.wall_skin(), s.section_spread(self.s.tolerance)));
+        let least = SLIVER_STANDS + skin;
+        let Some(material) = material.filter(|_| !area.is_empty() && least.is_finite() && least < r) else { return Ok(Stands::Whole) };
+        // Where the center would have the cutter more than `deep` into it.
+        let near = match crate::remaining::grown(self.kernel, area, r).and_then(|g| crate::remaining::meet(self.kernel, material, &g)) {
+            Ok(near) => near,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+            Err(_) => return Ok(Stands::Whole),
+        };
+        let over = |deep: f64| crate::remaining::grown(self.kernel, &near, r - deep).and_then(|g| crate::remaining::meet(self.kernel, area, &g));
+        let refused = |e: ToolpathError| match e {
+            ToolpathError::Cancelled => Err(ToolpathError::Cancelled.into()),
+            _ => Ok(Stands::Whole),
+        };
+        let mut found = match over(least) {
+            Ok(f) if f.is_empty() => return Ok(Stands::Sliver),
+            Ok(f) => f,
+            Err(e) => return refused(e),
+        };
+        let (mut low, mut high) = (least, r);
+        while high - low > SLIVER_STANDS / 8.0 {
+            let mid = 0.5 * (low + high);
+            match over(mid) {
+                Ok(f) if f.is_empty() => high = mid,
+                Ok(f) => (low, found) = (mid, f),
+                Err(e) => return refused(e),
+            }
+        }
+        let at = found.first().and_then(|g| g.outer.segs.first()).map(|s| s.start());
+        Ok(match at {
+            Some(at) if high < r => Stands::Past(high - skin, at),
+            _ => Stands::Whole,
+        })
     }
 
     /// What [`Job::air`] works from that is the same for every outline tried at a level: what the
