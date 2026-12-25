@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.cam_op_hole_for_tool_tilted": "The {size} hole here is tilted {angle}° from the tool. Set Tool orientation to the face it goes into.",
     "ui.cam_op_holes_covered": "Left out: {count} of size {size}, with part over them. Turn the part over, or click them to pick them anyway.",
     "ui.cam_op_no_hole_for_tool": "No hole here is {size}, this tool's size. Click the holes to drill.",
     "ui.cam_op_through_held": "Through holes that stop at their bottom: {count}. Give them their own Drill to go through.",
@@ -7,6 +8,7 @@
     "ui.cam_op_under_wait": "Still looking under the holes. Press Save again in a moment."
   },
   "ar": {
+    "ui.cam_op_hole_for_tool_tilted": "الثقب بقياس {size} هنا مائل بزاوية {angle}° عن الأداة. اضبط اتجاه الأداة على الوجه الذي يدخل فيه.",
     "ui.cam_op_holes_covered": "لم تُحدَّد ثقوب بقياس {size} لأن القطعة تغطيها من الأعلى، وعددها: {count}. اقلب القطعة، أو انقر عليها لتحديدها على أي حال.",
     "ui.cam_op_no_hole_for_tool": "لا يوجد ثقب بقياس هذه الأداة {size}. انقر على الثقوب المراد ثقبها.",
     "ui.cam_op_through_held": "ثقوب نافذة تتوقف عند قاعها: {count}. خصّص لها عملية ثقب مستقلة لتنفذ.",
@@ -14,6 +16,7 @@
     "ui.cam_op_under_wait": "ما زال يجري التحقق مما تحت الثقوب. اضغط حفظ مرة أخرى بعد لحظة."
   },
   "de": {
+    "ui.cam_op_hole_for_tool_tilted": "Die Bohrung mit {size} ist hier um {angle}° zum Werkzeug geneigt. Stellen Sie die Werkzeugausrichtung auf die Fläche, in die sie geht.",
     "ui.cam_op_holes_covered": "Ausgelassen: {count} mit {size}, weil das Teil darüber liegt. Drehen Sie das Teil um, oder klicken Sie sie an, um sie trotzdem zu wählen.",
     "ui.cam_op_no_hole_for_tool": "Keine Bohrung hat {size}, die Größe dieses Werkzeugs. Klicken Sie auf die Bohrungen, die gebohrt werden sollen.",
     "ui.cam_op_through_held": "Durchgangsbohrungen, die an ihrem Grund enden: {count}. Geben Sie ihnen ein eigenes Bohren, damit sie durchgehen.",
@@ -21,6 +24,7 @@
     "ui.cam_op_under_wait": "Es wird noch geprüft, was unter den Bohrungen liegt. Gleich noch einmal speichern."
   },
   "he": {
+    "ui.cam_op_hole_for_tool_tilted": "החור בקוטר {size} כאן מוטה ב-{angle}° מהכלי. קבעו את כיוון הכלי לפי הפאה שאליה הוא נכנס.",
     "ui.cam_op_holes_covered": "הושמטו חורים בקוטר {size} שהחלק מכסה אותם מלמעלה: {count}. הפכו את החלק, או לחצו עליהם כדי לבחור בהם בכל זאת.",
     "ui.cam_op_no_hole_for_tool": "אין כאן חור בקוטר {size}, הקוטר של הכלי הזה. לחצו על החורים לקידוח.",
     "ui.cam_op_through_held": "חורים עוברים שנעצרים בתחתית שלהם: {count}. תנו להם קידוח משלהם כדי שיעברו.",
@@ -28,6 +32,7 @@
     "ui.cam_op_under_wait": "עדיין נבדק מה יש מתחת לחורים. יש ללחוץ שוב על שמירה בעוד רגע."
   },
   "ja": {
+    "ui.cam_op_hole_for_tool_tilted": "径{size}の穴は工具に対して{angle}°傾いています。工具の向きを、穴が入る面に合わせてください。",
     "ui.cam_op_holes_covered": "径{size}の穴のうち、上を部品がふさいでいるものは除外しました: {count}。部品を裏返すか、クリックすればそのまま選択できます。",
     "ui.cam_op_no_hole_for_tool": "この工具の径{size}に合う穴はありません。加工する穴をクリックしてください。",
     "ui.cam_op_through_held": "底で止まる貫通穴: {count}。貫通させるには別の穴あけにしてください。",
@@ -35,6 +40,7 @@
     "ui.cam_op_under_wait": "穴の下をまだ確認中です。少し待ってからもう一度保存してください。"
   },
   "ko": {
+    "ui.cam_op_hole_for_tool_tilted": "지름 {size} 구멍이 공구에서 {angle}° 기울어져 있습니다. 공구 방향을 구멍이 들어가는 면으로 맞추세요.",
     "ui.cam_op_holes_covered": "지름 {size} 구멍 중 위가 부품으로 막힌 것은 제외했습니다: {count}개. 부품을 뒤집거나, 그래도 고르려면 누르세요.",
     "ui.cam_op_no_hole_for_tool": "이 공구의 지름 {size}에 맞는 구멍이 없습니다. 뚫을 구멍을 누르세요.",
     "ui.cam_op_through_held": "바닥에서 멈추는 관통 구멍: {count}개. 관통하려면 따로 드릴 가공을 만드세요.",
@@ -42,6 +48,7 @@
     "ui.cam_op_under_wait": "구멍 아래를 아직 확인 중입니다. 잠시 후 다시 저장하세요."
   },
   "vi": {
+    "ui.cam_op_hole_for_tool_tilted": "Lỗ cỡ {size} ở đây nghiêng {angle}° so với dao. Hãy đặt hướng dao theo mặt mà lỗ đi vào.",
     "ui.cam_op_holes_covered": "Đã bỏ qua {count} lỗ cỡ {size} vì bị chi tiết che phía trên. Hãy lật chi tiết, hoặc nhấp vào lỗ để vẫn chọn.",
     "ui.cam_op_no_hole_for_tool": "Không có lỗ nào cỡ {size} như dao này. Hãy nhấp vào các lỗ cần khoan.",
     "ui.cam_op_through_held": "Lỗ suốt dừng ở đáy lỗ: {count}. Hãy tạo nguyên công khoan riêng cho chúng để khoan suốt.",
@@ -49,6 +56,7 @@
     "ui.cam_op_under_wait": "Vẫn đang kiểm tra bên dưới các lỗ. Hãy bấm Lưu lại sau giây lát."
   },
   "zh": {
+    "ui.cam_op_hole_for_tool_tilted": "此处直径 {size} 的孔相对刀具倾斜 {angle}°。请将刀具方向设为该孔进入的面。",
     "ui.cam_op_holes_covered": "已略过 {count} 个直径 {size} 的孔，因为上方有零件挡住。请翻转零件，或点击这些孔仍然选取。",
     "ui.cam_op_no_hole_for_tool": "没有与此刀具直径 {size} 相同的孔。请点击要钻的孔。",
     "ui.cam_op_through_held": "停在孔底的通孔：{count}。请为它们单独建立钻孔以钻穿。",

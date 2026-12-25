@@ -164,6 +164,22 @@ pub fn wall_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     }
 }
 
+/// How far (radians) the least tilted of the setup's holes of `diameter` mm, give or take `within`,
+/// is from `plane`'s tool axis, of those not along it. `None` when there is none.
+pub fn tilted_hole(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, diameter: f64, within: f64) -> Option<f64> {
+    let bodies = &s.doc.manufacture.setup(setup)?.part_bodies;
+    let faces =
+        bodies.iter().filter_map(|name| Some((name, st.body(name)?))).flat_map(|(name, b)| (0..b.body.face_count()).map(move |f| (name, b, f)));
+    faces
+        .filter_map(|(name, b, f)| {
+            let (_, _, radius) = super::manufacture_casting::hole_wall(st, b, f)?;
+            let tilt = wall_tilt(st, s, setup, plane, name, f).filter(|t| *t > WALL_LEAN)?;
+            // The round of an inside corner is no hole.
+            ((2.0 * radius - diameter).abs() <= within && super::manufacture_fixture_edit::is_hole(&b.body, f)).then_some(tilt)
+        })
+        .min_by(f64::total_cmp)
+}
+
 /// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
 /// the tool faces, floors and tops, lowest first: where a height dragged in the view snaps to.
 /// Read from each face's exact plane.

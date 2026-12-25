@@ -320,13 +320,15 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
         };
         // A round's leader tells the same as when it was accepted.
         let led = |r: &PrintRow| its_size(r) && standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
-        // Another size of the part reads the same on the print, and its lines don't say this one.
+        // Another size of the part reads the same on the print, and neither its lines nor a person
+        // said this one.
+        let picked = |r: &PrintRow| r.size.as_ref().is_some_and(|z| z.picked);
         let reads_same = |r: &PrintRow| {
-            let t = standing.get(&r.number).filter(|t| t.laid && !its_size(r) && super::print_faces::another_reads_same(r))?;
-            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| z.count.max(1)))
+            let t = standing.get(&r.number).filter(|t| t.laid && !picked(r) && !its_size(r) && super::print_faces::another_reads_same(r))?;
+            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first())))
         };
         let elsewhere = |r: &PrintRow| {
-            let places = r.size.as_ref().map_or(1, |z| z.count.max(1));
+            let places = r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first()));
             standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
         };
         let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r)).or_else(|| reads_same(r))?));

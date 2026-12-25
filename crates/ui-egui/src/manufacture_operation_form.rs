@@ -5995,7 +5995,13 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         form.note = None;
         form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
     } else {
-        form.note = Some(tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string());
+        let tilted = app.session.world_state().ok().and_then(|st| {
+            solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), d, DRILL_FITS)
+        });
+        form.note = Some(match tilted {
+            Some(t) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
+            None => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
+        });
     }
 }
 

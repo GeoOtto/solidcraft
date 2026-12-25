@@ -38,6 +38,7 @@ use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 /// The sizes measured straight from one thing to another.
 const LINEAR: [&str; 4] = ["distance", "hole_to_face", "hole_spacing", FROM_AXIS];
 const FROM_AXIS: &str = "hole_from_axis";
+const BOLT_CIRCLE: &str = "bolt_circle";
 /// Most places on the part one linear size is looked for at.
 const MAX_SPANS: usize = 400;
 /// Most flat faces at one level looked at.
@@ -150,7 +151,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
             (Some(_), _) => place::round_place(&own, sheet, lines),
-            (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
+            (_, BOLT_CIRCLE) => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
                 // Where the print's lines end; those not read, where the callout stands.
@@ -390,13 +391,18 @@ fn is_linear(what: &str) -> bool {
     LINEAR.contains(&what) || what == "edge_distance"
 }
 
-/// How many places on the part have a row's size, or one that rounds to it as printed, as far as
-/// [`stands_at`] tells them apart: 1 for a size at one place, and for the kinds it doesn't (a chamfer,
-/// an angle, a bolt circle).
+/// How many places on the part have a row's size, or one that rounds to it as printed: 1 for a size
+/// at one place, and for a chamfer or an angle, which is kept as a note and goes on none.
 pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>) -> usize {
     let Some(size) = row.size.as_ref() else { return 1 };
     let Some(cand) = size.candidates.get(pick.unwrap_or(0)) else { return 1 };
     let alike = Alike::as_printed(row, pick);
+    if cand.what == BOLT_CIRCLE {
+        let circles = bolt_circles(size, &alike);
+        let circles = if alike.cut { circles.max(2) } else { circles };
+        // "2X" on one is how many holes it has, or how many circles there are.
+        return if u32::try_from(circles).is_ok_and(|n| n == size.count) { 1 } else { circles };
+    }
     let round = radius_of(cand).is_some();
     if !round && !is_linear(&cand.what) {
         return 1;
@@ -415,6 +421,24 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
         return said;
     }
     count(&alike).max(1)
+}
+
+/// How many bolt circles these are: one found round two faces of one axis has the same holes.
+fn bolt_circles(size: &PrintSize, alike: &Alike) -> usize {
+    let mut apart: Vec<&PrintCandidate> = Vec::new();
+    for (_, c) in alike.of(size).filter(|(_, c)| c.what == BOLT_CIRCLE) {
+        let shares = |o: &&PrintCandidate| o.at.iter().any(|p| c.at.iter().any(|q| place::same_point((*p).into(), (*q).into())));
+        if !apart.iter().any(shares) {
+            apart.push(c);
+        }
+    }
+    apart.len().max(1)
+}
+
+/// How many places a row's callout speaks for when it goes on `cand`: its count, but a bolt circle's
+/// is of its holes.
+pub(super) fn called_out(size: &PrintSize, cand: Option<&PrintCandidate>) -> u32 {
+    if cand.is_some_and(|c| c.what == BOLT_CIRCLE) { 1 } else { size.count.max(1) }
 }
 
 /// One place more than a callout says: a list cut short is always in doubt, also for a callout over
@@ -473,7 +497,7 @@ pub(super) fn in_doubt(st: &ModelState, rims: &Rims, row: &PrintRow) -> Option<u
     if !from_axis && places_with(st, rims, &own, None) < 2 {
         return None;
     }
-    u32::try_from(places_with(st, rims, row, None)).ok().filter(|n| *n > size.count.max(1))
+    u32::try_from(places_with(st, rims, row, None)).ok().filter(|n| *n > called_out(size, size.candidates.first()))
 }
 
 /// Whether the part has another size that reads as a row's does on the print, or may have.

@@ -1659,6 +1659,34 @@ fn a_hole_click_not_along_the_tool_says_how_far_it_is_tilted() {
     assert_eq!((picked.refs.len(), picked.why), (0, None));
 }
 
+/// A new Drill on a part whose only hole of its size is tilted says so, where it said there was no
+/// hole of that size (walked by hand, 2026-12-25).
+#[test]
+fn a_new_drilling_says_when_the_hole_of_its_size_is_tilted() {
+    use cad_geom::det::DetMath;
+    let (mut app, setup) = job();
+    let mut t = end_mill();
+    (t["id"], t["number"], t["kind"], t["diameter"]) = (json!("dr8"), json!(8), json!("drill"), json!(8.0));
+    t["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [t]}));
+    let p = program(&mut app);
+    let (sin, cos) = 30f64.to_radians().det_sin_cos();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let st = app.session.world_state().unwrap();
+    let tilted = |app: &SolveApp, plane: Option<&_>, d: f64| {
+        solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &setup, plane, d, DRILL_FITS)
+    };
+    assert_eq!(tilted(&app, None, 8.0), None, "the hole is along the tool");
+    let plane = ([0.0, 0.0, 0.0], [cos, 0.0, -sin], [sin, 0.0, cos]);
+    assert!((tilted(&app, Some(&plane), 8.0).unwrap().to_degrees() - 30.0).abs() < 1e-6);
+    assert_eq!(tilted(&app, Some(&plane), 5.0), None, "none of that size");
+    form.take_plane(&app.session.doc, 1, Some(plane));
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert!(form.geometry.is_empty());
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_hole_for_tool_tilted", size = "8 mm", angle = "30").as_ref()));
+}
+
 #[test]
 fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() {
     let (mut app, setup) = job();
