@@ -267,6 +267,25 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     assert_eq!(moves, 2);
     // Higher than over the top, so longer.
     assert!(homed.duration() > by_part.duration(), "{} {}", homed.duration(), by_part.duration());
+    // The rows' cut times count every vise that runs (the one left out doesn't), so the setup's
+    // total is what plays, less the moves between (Verify Vera, #840 after #846).
+    {
+        let mfg = Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.machines.push(solidcraft_cam_kinematics::umc_750());
+        mfg.setups[i].machine = Some("haas-umc-750".into());
+    }
+    s.execute("cam.operation.generate", &json!({"setup": setup})).unwrap();
+    let rows: Vec<_> = crate::cmd::manufacture_toolpath::shown_toolpaths(&s).into_iter().map(|t| t.cut_time).filter(|t| t.total() > 0.0).collect();
+    assert!(rows.len() == 2 && rows.iter().all(|t| t.vises == 3 && t.rapid_s.is_some_and(|r| r > 0.0)), "{rows:?}");
+    let played = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    let hops = played.operations();
+    let between: f64 = hops.windows(2).map(|w| w[1].start - w[0].end).sum();
+    let total: f64 = rows.iter().map(|t| t.total()).sum();
+    assert!(
+        between > 0.0 && (total - (played.duration() - between)).abs() < 0.05,
+        "{total} s, played in {} s, {between} s between",
+        played.duration()
+    );
 }
 
 /// A copy whose vise could not be placed is cut by the post but not played: the visit after it
