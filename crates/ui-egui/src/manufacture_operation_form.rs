@@ -564,6 +564,10 @@ pub struct OperationForm {
     pub bottom: String,
     /// The picks' own bottoms, as last measured.
     pub(crate) bottoms: Option<PickedBottoms>,
+    /// The top as last measured, as its box shows it.
+    measured_top: Option<String>,
+    /// The part's bottom as last measured: a cleared bottom goes back to it with nothing picked.
+    part_bottom: Option<String>,
     pub stepdown: String,
     pub stepover: String,
     pub radial_stock: String,
@@ -756,6 +760,8 @@ pub struct OperationForm {
     /// (`manufacture_probe_pick`), whose faces are not in `geometry`. Probe Geometry measures what
     /// a tool cut, so it stays on the part.
     pub probe_on: crate::manufacture_probe_pick::ProbePicks,
+    /// The click in the view a height being picked waits on.
+    pub height_click: crate::manufacture_height_pick::HeightClick,
     /// Probe Geometry: whether the measurement corrects the tool that cut the feature (else it
     /// only checks the size), that tool (never a probe; empty until one is known), the null band
     /// and the most it may be corrected by (lengths on the whole size).
@@ -1076,6 +1082,8 @@ impl OperationForm {
             top: len(top),
             bottom: len(bottom),
             bottoms: None,
+            measured_top: None,
+            part_bottom: None,
             stepdown: len(1.0),
             stepover: len(1.0),
             radial_stock: len(0.0),
@@ -1196,6 +1204,7 @@ impl OperationForm {
             probe_depth: String::new(),
             probe_depth_made: None,
             probe_on: Default::default(),
+            height_click: Default::default(),
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
             saved_passes: None,
@@ -2046,6 +2055,19 @@ impl OperationForm {
         if self.strategy == StrategyChoice::ThreadMill {
             self.follow_thread(doc, typing);
         }
+        // Cleared and left, a height goes back to what the picks, the part and the stock give.
+        if let Some(b) = &self.bottoms {
+            drive(&mut self.bottom, &mut self.filled.bottom, b.shown.clone(), typing);
+        } else if let Some(b) = &self.part_bottom
+            && self.bottom.trim().is_empty()
+        {
+            drive(&mut self.bottom, &mut self.filled.bottom, b.clone(), typing);
+        }
+        if let Some(t) = &self.measured_top
+            && self.top.trim().is_empty()
+        {
+            drive(&mut self.top, &mut self.filled.top, t.clone(), typing);
+        }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
@@ -2082,17 +2104,6 @@ impl OperationForm {
     /// Whether a contour's stepdown is the form's own, not one the person typed.
     fn stepdown_left_alone(&self) -> bool {
         self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
-    }
-
-    /// Cleared and left, a bore's Bottom box goes back to the holes' own bottoms.
-    pub(crate) fn own_bottoms_back(&mut self) {
-        if self.strategy == StrategyChoice::Bore
-            && self.bottom.trim().is_empty()
-            && let Some(b) = &self.bottoms
-        {
-            self.bottom.clone_from(&b.shown);
-            self.filled.bottom = Some(b.shown.clone());
-        }
     }
 
     /// A thread mill's boxes show what the toolpath will use (George, 2026-12-23: nothing blank):
@@ -2168,6 +2179,10 @@ impl OperationForm {
             self.bottom = self.bottom_text().to_string();
             self.filled.bottom = Some(self.bottom.clone());
         }
+        // The picks that stay are measured again only for a drill: one height till then, not words.
+        if let Some(b) = &mut self.bottoms {
+            b.shown.clone_from(&b.deepest);
+        }
         self.strategy = choice;
         self.shop_as_saved = false;
         self.note = None;
@@ -2203,6 +2218,7 @@ impl OperationForm {
         }
         if choice.geometry() != was.geometry() || choice.is_probe() || was.is_probe() {
             self.geometry.clear();
+            self.bottoms = None;
         }
         if choice == StrategyChoice::ProbeGeometry {
             // A size is measured on the part's own walls, never on the stock box.
@@ -2280,6 +2296,8 @@ impl OperationForm {
             s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
             _ => (z("part_top"), lowest),
         };
+        self.measured_top = top.map(len);
+        self.part_bottom = z("part_bottom").map(len);
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
             if !self.take_clear(doc, true) && self.editing.is_none() {
@@ -2288,6 +2306,8 @@ impl OperationForm {
                 refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
             }
         }
+        // Those of picks taken away are not gone back to.
+        self.bottoms = None;
         if let Some(b) = bottom {
             // Bored holes whose bottoms differ each stop at their own until one is typed.
             let differ = self.strategy == StrategyChoice::Bore
@@ -3892,7 +3912,7 @@ pub(crate) fn show(
     refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
+    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::Tabs) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -4040,6 +4060,9 @@ pub enum PickInto {
     /// One click on a face or edge sets this height, then back to the geometry. The toolpaths
     /// are hidden meanwhile, so they don't take the click (George, 2026-12-09).
     Height(HeightPick),
+    /// One click on a straight edge or a face says which way the passes run,
+    /// then back to the geometry.
+    PassAngle,
     /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
     Tabs,
 }
@@ -4072,9 +4095,31 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             }
         }
         PickInto::Height(which) => {
-            form.pick_into = PickInto::Geometry;
-            pick_height(app, form, which);
+            let z = selected_height(app, form, which);
+            let point = app.session.selection.iter().find_map(|s| match s {
+                Sel::Face { point, .. } | Sel::Edge { point, .. } => Some(*point),
+                _ => None,
+            });
+            // With a vise there to click, the nearer of the two is what was meant.
+            if !form.height_click.take_part(point, z.clone()) {
+                match z {
+                    Ok(z) => {
+                        form.pick_into = PickInto::Geometry;
+                        put_height(form, which, length_input::shown(&app.session.doc, z));
+                    }
+                    // Still waiting for a click that gives one.
+                    Err(why) => form.note = Some(why),
+                }
+            }
         }
+        PickInto::PassAngle => match selected_angle(app, form) {
+            Some(angle) => {
+                form.pick_into = PickInto::Geometry;
+                form.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
+                form.note = None;
+            }
+            None => form.note = Some(tr!("ui.cam_op_angle_need_pick").to_string()),
+        },
         PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
@@ -4085,12 +4130,16 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
     let _ = app.run("select.set", json!({"items": []}));
 }
 
-/// The clicked faces and edges, measured exact along the tool axis: the top takes their highest
-/// point, the bottom their lowest.
-fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) {
+/// The height of the clicked faces and edges of the design, mm, measured exact along the tool axis:
+/// their highest point for the top, their lowest for the bottom.
+///
+/// # Errors
+/// What to click, when nothing clicked has a height.
+fn selected_height(app: &mut SolveApp, form: &OperationForm, which: HeightPick) -> Result<f64, String> {
     use solidcraft_engine::doc::naming;
+    let need = || tr!("ui.cam_op_height_need_pick").to_string();
     let refs: Vec<String> = {
-        let Ok(st) = app.session.world_state() else { return };
+        let st = app.session.world_state().map_err(|_| need())?;
         app.session
             .selection
             .iter()
@@ -4102,27 +4151,37 @@ fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) 
             .collect()
     };
     if refs.is_empty() {
-        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
-        return;
+        return Err(need());
     }
     let mut params = json!({"setup": form.setup, "refs": refs});
     if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
     }
-    let Ok(answer) = app.run("cam.geometry.measure", params) else {
-        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
-        return;
-    };
+    let answer = app.run("cam.geometry.measure", params).map_err(|_| need())?;
     let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
     let z = match which {
         HeightPick::Top => items.filter_map(|i| i.get("z_max").and_then(Value::as_f64)).reduce(f64::max),
         HeightPick::Bottom => items.filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min),
     };
-    let Some(z) = z.filter(|z| z.is_finite()) else {
-        form.note = Some(tr!("ui.cam_op_height_need_pick").to_string());
-        return;
-    };
-    let shown = length_input::shown(&app.session.doc, z);
+    z.filter(|z| z.is_finite()).ok_or_else(need)
+}
+
+/// The pass angle (radians) that runs along what was clicked; `None` when it gives no way to run.
+fn selected_angle(app: &SolveApp, form: &OperationForm) -> Option<f64> {
+    use solidcraft_engine::cmd::manufacture_plane::{RunsAlong, pass_angle};
+    let st = app.session.world_state().ok()?;
+    app.session.selection.iter().find_map(|item| {
+        let (body, pick) = match item {
+            Sel::Face { body, index, .. } => (body, RunsAlong::Face(*index)),
+            Sel::Edge { body, index, .. } => (body, RunsAlong::Edge(*index)),
+            _ => return None,
+        };
+        pass_angle(&st, &app.session, &form.setup, form.plane(), body, pick)
+    })
+}
+
+/// Puts a picked height in its box, as the box shows it.
+pub(crate) fn put_height(form: &mut OperationForm, which: HeightPick, shown: String) {
     match which {
         HeightPick::Top => form.top = shown,
         HeightPick::Bottom => form.bottom = shown,
@@ -5847,6 +5906,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
         let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             tr!("ui.cam_op_pick_geometry_back")
+        } else if form.pick_into == PickInto::PassAngle {
+            tr!("ui.cam_op_pick_next_angle")
         } else if form.pick_into == PickInto::Tabs {
             tr!("ui.cam_op_tabs_picking")
         } else if form.pick_into != PickInto::Geometry {
@@ -5865,7 +5926,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
         let takes_faces =
             form.pick_into != PickInto::Geometry || walls || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
-        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::Tabs) {
+        if takes_faces
+            && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::PassAngle | PickInto::Tabs)
+        {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
                 if let Some(c) = draw_colours(ui, &colours, form.colour) {
@@ -6040,7 +6103,20 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         StrategyChoice::Probe | StrategyChoice::ProbeGeometry => draw_probe(app, ui, p, form),
         StrategyChoice::Parallel => {
-            tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
+            let picking = form.pick_into == PickInto::PassAngle;
+            let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
+            let (_, pressed) = tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| {
+                ui_kit::marked_signed_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle, "", (!picking).then_some(mark))
+            });
+            if pressed {
+                form.pick_into = PickInto::PassAngle;
+            }
+            if picking {
+                ui_kit::status_line(ui, tr!("ui.cam_op_angle_picking"), ui_kit::StatusTone::Dim);
+                if action(ui, "cam_op_pick_angle_cancel", tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")) {
+                    form.pick_into = PickInto::Geometry;
+                }
+            }
         }
         StrategyChoice::SteepShallow => {
             tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")));
@@ -6238,12 +6314,9 @@ fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutD
     let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
     let (_, pressed) =
         layout::watch(ui, hot, dim, |ui| tip(ui, help, |ui| ui_kit::marked_signed_row(ui, label, text, "", (!picking).then_some(mark))));
-    // Not while it may be the box being typed in.
-    if which == HeightPick::Bottom && ui.memory(|m| m.focused().is_none()) {
-        form.own_bottoms_back();
-    }
     if picking {
-        ui_kit::status_line(ui, tr!("ui.cam_op_height_picking"), ui_kit::StatusTone::Dim);
+        let says = if form.height_click.reading() { tr!("ui.cam_op_probe_reading_fixture") } else { tr!("ui.cam_op_height_picking") };
+        ui_kit::status_line(ui, says, ui_kit::StatusTone::Dim);
         let id = if which == HeightPick::Top { "cam_op_pick_top_cancel" } else { "cam_op_pick_bottom_cancel" };
         return action(ui, id, tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
     }

@@ -327,11 +327,12 @@ pub type Outline = Result<Vec<Vec<Point>>, String>;
 /// What the view of a probing's picks goes by, taken off the design so it can be read away from the
 /// window's thread: a fixture's model may have to come from the shop drive first (Gus, 2026-12-24).
 pub struct ProbeLook {
-    st: Arc<ModelState>,
-    setup: Setup,
+    pub(super) st: Arc<ModelState>,
+    /// Its joined vises where they stand now.
+    pub(super) setup: Setup,
     bar: Bar,
-    folder: Option<String>,
-    stock_box: Option<StockBox>,
+    pub(super) folder: Option<String>,
+    pub(super) stock_box: Option<StockBox>,
 }
 
 /// The read of [`probe_pick`], [`stock_edges`] and [`pick_outlines`], not made yet. `library`: the

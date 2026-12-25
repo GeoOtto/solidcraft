@@ -174,6 +174,52 @@ pub fn facing_heights(st: &ModelState, s: &Session, setup: &str, plane: Option<&
     out
 }
 
+/// What a person clicks to say which way passes run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunsAlong {
+    Edge(usize),
+    Face(usize),
+}
+
+/// The way passes run to follow `pick` of `body`, as an angle from `plane`'s X (in `setup`; `None` =
+/// its WCS), radians over minus to plus a quarter turn: along a straight edge as seen down the
+/// tool axis; along a flat wall or a slope, level across it; along the axis of a round face lying
+/// down; along the longest straight edge of a face the tool faces. `None` when that gives no way:
+/// a curve, or what stands along the tool axis.
+pub fn pass_angle(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, pick: RunsAlong) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    let edges = b.edge_points();
+    // Where a straight edge goes, from end to end.
+    let straight = |points: &[Vec3]| {
+        let (a, e) = (arr(*points.first()?), arr(*points.last()?));
+        let along = sub(e, a);
+        let way = unit(along, TINY)?;
+        let off = |q: &Vec3| flatten(sub(arr(*q), a), way);
+        points.iter().all(|q| dot(off(q), off(q)) <= TINY * TINY).then_some(along)
+    };
+    let way = match pick {
+        RunsAlong::Edge(i) => straight(&edges.get(i)?.1)?,
+        RunsAlong::Face(i) => match true_shape::face_surface(&b.body, i)? {
+            FaceSurface::Plane { normal, .. } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => {
+                let own = edges.iter().filter(|(on, _)| on.iter().any(|x| *x as usize == i)).filter_map(|(_, points)| straight(points));
+                own.fold(None, |best: Option<[f64; 3]>, w| match best {
+                    Some(b) if dot(w, w) <= dot(b, b) * (1.0 + LEVEL_MM) => Some(b),
+                    _ => Some(w),
+                })?
+            }
+            FaceSurface::Plane { normal, .. } => cross(f.z, arr(normal.vec())),
+            FaceSurface::Cylinder { axis, .. } => arr(axis.vec()),
+            _ => return None,
+        },
+    };
+    let flat = unit(flatten(unit(way, TINY)?, f.z), TINY)?;
+    // Passes run both ways along a line: one angle for the two.
+    let (x, y) = (dot(flat, f.x), dot(flat, f.y));
+    let turn = if x.abs() < LEVEL { std::f64::consts::FRAC_PI_2 } else { (y / x).det_atan() };
+    Some(if turn.abs() < LEVEL { 0.0 } else { turn })
+}
+
 /// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
 /// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
 /// these as well as round walls.

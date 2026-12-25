@@ -228,6 +228,7 @@ mod manufacture_fixture_library;
 mod manufacture_fixture_read;
 mod manufacture_fixture_view;
 mod manufacture_generate;
+pub mod manufacture_height_pick;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;

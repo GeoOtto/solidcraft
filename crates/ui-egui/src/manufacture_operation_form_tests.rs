@@ -2658,11 +2658,17 @@ fn a_bore_s_holes_each_go_to_their_own_bottom_until_one_is_typed() {
     let (bottom, own, _) = saved(&edit, &app);
     assert!((bottom + 1.0).abs() < 1e-6 && !own && edit.bottom == "-1");
     edit.bottom.clear();
-    edit.own_bottoms_back();
+    edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.bottom, each);
-    // Another type of toolpath gets the height, not the words.
-    form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
-    assert_eq!(form.bottom, deep);
+    // Another type of toolpath gets the height, not the words, and keeps it as the form goes on,
+    // whether the holes stay picked or not.
+    for kind in [StrategyChoice::ThreadMill, StrategyChoice::Pocket] {
+        let mut form = form.clone();
+        form.switch_strategy(&app.session.doc, None, kind);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+    }
 }
 
 #[test]
@@ -2859,6 +2865,60 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     crate::manufacture_toolpath_view::hide_while_picking(&ctx);
     assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
+}
+
+/// "Pick on the model" at Pass angle: one click on an edge or a face says which way the passes run;
+/// one that gives no way leaves the angle and waits for another.
+#[test]
+fn the_pass_angle_is_picked_on_the_model() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
+    let was = form.parallel_angle.clone();
+    form.pick_into = PickInto::PassAngle;
+    // An edge standing up.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::PassAngle && form.parallel_angle == was);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_angle_need_pick")));
+    // One along Y.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::Geometry && form.note.is_none() && form.geometry.is_empty());
+    assert_eq!(form.parallel_angle, "90 deg");
+}
+
+/// A height cleared and left goes back to what the picks give; one being typed in stays as it is
+/// (an empty Bottom height while it waited for a click).
+#[test]
+fn a_height_left_blank_is_filled_again() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for kind in [StrategyChoice::Pocket, StrategyChoice::Adaptive3d, StrategyChoice::Face] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind);
+        form.take_heights(&app.session.doc, &json!({"items": [], "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.follow_values(&app.session.doc, false);
+        let was = (form.top.clone(), form.bottom.clone());
+        assert!(!was.0.is_empty() && !was.1.is_empty(), "{kind:?}: {was:?}");
+        (form.top, form.bottom) = Default::default();
+        form.follow_values(&app.session.doc, true);
+        assert!(form.top.is_empty() && form.bottom.is_empty(), "{kind:?}: someone is typing");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!((form.top.clone(), form.bottom.clone()), was, "{kind:?}");
+        // A typed one is kept.
+        form.bottom = "3".into();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, "3", "{kind:?}");
+    }
+    // With its picks taken away, it is the part's bottom, not theirs.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    for (items, bottom) in [(json!([{"z_min": 12.0, "z_max": 20.0}]), 12.0), (json!([]), 0.0)] {
+        form.take_heights(&app.session.doc, &json!({"items": items, "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.bottom.clear();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, shown(bottom));
+    }
 }
 
 /// The built-in shop defaults are the numbers a new form started with before the shop file
