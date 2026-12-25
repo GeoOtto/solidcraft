@@ -3403,7 +3403,7 @@ fn reached_the_wall<K: Regions>(
 
 /// How far from its centre's path (mm) a tool of radius `r` with the corner radius `corner` (`r` for
 /// a ball) cuts the floor to within [`FLOOR_RIDGE_LEAST`]: `r` for a flat end.
-fn floor_reach(r: f64, corner: f64) -> f64 {
+pub(crate) fn floor_reach(r: f64, corner: f64) -> f64 {
     let corner = corner.clamp(0.0, r.max(0.0));
     let rise = corner - FLOOR_RIDGE_LEAST.min(corner);
     r - corner + (corner * corner - rise * rise).max(0.0).sqrt()
@@ -3411,7 +3411,7 @@ fn floor_reach(r: f64, corner: f64) -> f64 {
 
 /// Half the gap between two passes, as a fraction of the load. A hair over half: at half exactly
 /// the two sides of an ordinary gap just touch.
-const HALF_LOAD: f64 = 0.52;
+pub(crate) const HALF_LOAD: f64 = 0.52;
 
 /// Takes off the peak a ball or a nearly round bull nose leaves in the middle of the ring it came
 /// down on (.67 mm for a 10 mm ball on a 5 mm ring): rings further in, twice `reach` apart, until

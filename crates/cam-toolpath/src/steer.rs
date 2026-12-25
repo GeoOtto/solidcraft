@@ -668,10 +668,9 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// Whether so much stock is left to cut under the area's piece `i` that it is worth coming down
     /// into it: more than `least` (mm²) of its squares near it.
-    fn stands_in(&self, i: usize, least: f64) -> bool {
-        let in_piece = |k: &usize| {
-            self.marks.has(*k, MAY) && f64::from(self.off[*k]) < self.sq.size && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0)
-        };
+    fn stands_in(&self, i: usize, least: f64, reach: f64) -> bool {
+        let in_piece =
+            |k: &usize| self.marks.has(*k, MAY) && f64::from(self.off[*k]) < reach && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0);
         let most = (least / (self.sq.size * self.sq.size)) as usize;
         (0..self.off.len()).filter(in_piece).nth(most).is_some()
     }
@@ -2057,6 +2056,8 @@ fn cleared<K: Regions>(
     let mut vain: Vec<usize> = Vec::new();
     let mut hard = 0;
     let mut entered = vec![false; area.len()];
+    // The pieces with no room to get into, and where each was tried.
+    let mut shut: Vec<(usize, Vec2, f64)> = Vec::new();
     let helix = entry.ramp_angle.and(entry.helix_diameter).map(|d| (d - 2.0 * r) / 2.0);
     let radii = crate::adaptive::helix_radii(helix, cutter, entry.ramp_angle.is_none());
     loop {
@@ -2082,7 +2083,11 @@ fn cleared<K: Regions>(
             }
             // Nowhere to begin from: down into the stock, once in each piece that has any left.
             let pieces = if early { first } else { area };
-            let Some(g) = pieces.iter().enumerate().position(|(i, _)| (early || !entered[i]) && level.stands_in(i, ae * ae)) else {
+            // Any at all in one no pass has been in yet; what is left beside passes is looked at below.
+            let fresh =
+                |i: usize| !early && level.room.get(i).is_some_and(|g| !cut.iter().any(|c| c.1.first().is_some_and(|s| g.around(s.start()) != 0)));
+            let has_stock = |i: usize| if fresh(i) { level.stands_in(i, 0.0, r - SLACK * size) } else { level.stands_in(i, ae * ae, size) };
+            let Some(g) = (0..pieces.len()).find(|i| (early || !entered[*i]) && has_stock(*i)) else {
                 if early {
                     early = false;
                     level.keep_in(area, 0.0);
@@ -2093,12 +2098,20 @@ fn cleared<K: Regions>(
             if !early {
                 entered[g] = true;
             }
-            let Ok((c, h)) = crate::adaptive::entry(&pieces[g], r, &radii, stop) else {
-                if early {
+            let (c, h) = match crate::adaptive::entry(&pieces[g], r, &radii, stop) {
+                Ok(e) => e,
+                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                Err(_) if early => {
                     early = false;
                     level.keep_in(area, 0.0);
+                    continue;
                 }
-                continue;
+                Err(e) => {
+                    if let ToolpathError::NoEntry { x, y, helix_diameter } = e {
+                        shut.push((g, Vec2::new(x, y), helix_diameter));
+                    }
+                    continue;
+                }
             };
             let n = (TAU * h / (STEP * r)).ceil().max(1.0) as usize;
             let points: Vec<Vec2> = (0..=n).map(|i| c + Vec2::from_angle(TAU * i as f64 / n as f64) * h).collect();
@@ -2163,6 +2176,9 @@ fn cleared<K: Regions>(
         vain.clear();
         hard = 0;
     }
+    if let (true, Some((_, p, helix_diameter))) = (cut.is_empty(), shut.first()) {
+        return Err(ToolpathError::NoEntry { x: p.x, y: p.y, helix_diameter: *helix_diameter });
+    }
     // Along the walls, where the passes left steps.
     let mut steps = steps_on_walls(kernel, area, material, &cut, r, stop)?;
     let begin = |s: &[Seg2]| s.first().map(|s| s.start());
@@ -2195,6 +2211,10 @@ fn cleared<K: Regions>(
         cut.push((Run { link: true, lifted, down: None, points: link }, line));
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
     }
+    // What a link ran over at the area's edge is gone too.
+    for (_, segs) in cut.iter().filter(|c| c.0.link) {
+        level.mark_along(segs);
+    }
     // Slivers and crumbs between passes: the tool goes out over each and no farther, or along it.
     level.look_for_slivers(stop)?;
     level.refresh_all();
@@ -2210,6 +2230,9 @@ fn cleared<K: Regions>(
             cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, over));
         }
     }
+    let on_floor = cut.len();
+    level.refresh_all();
+    let ridges = over_ridges(&level, area, material, air, cutter, ae, stop, (&mut cut, at))?;
     // The bites, measured on the lines and arcs, and the moves.
     // A line of no length goes nowhere.
     for (_, segs) in &mut cut {
@@ -2223,6 +2246,8 @@ fn cleared<K: Regions>(
     let segs = || cut.iter().map(|c| &c.1);
     Exact::new(kernel, material, r, feeds.link_gap, segs()).along(segs(), feeds.link_gap, stop, |i, bites| {
         let (run, segs) = &cut[i];
+        // What takes a ridge off the floor cuts, though nothing stands to its sides.
+        let idle = if i >= on_floor && !run.link { 1.0 } else { idle };
         slowed.push(off_ends(paced(bites, limit, idle), segs));
         if run.link {
             told.link_bite = bites.iter().fold(told.link_bite, |m, b| m.max(b.1));
@@ -2290,6 +2315,7 @@ fn cleared<K: Regions>(
             .fold((s.start(), s.start()), |(a, b), c| (Vec2::new(a.x.min(c.min.x), a.y.min(c.min.y)), Vec2::new(b.x.max(c.max.x), b.y.max(c.max.y))));
         uncut.push(boxed(round.0 - Vec2::new(r, r), round.1 + Vec2::new(r, r)));
     }
+    let mut told_shut = Vec::new();
     for group in groups(&level) {
         let (mut lo, mut hi) = (level.sq.at(group[0]), level.sq.at(group[0]));
         for &k in &group {
@@ -2298,10 +2324,80 @@ fn cleared<K: Regions>(
             hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
         }
         let mid = level.sq.at(group[group.len() / 2]);
-        findings.push(Finding { at: v3(mid, z), kind: FindingKind::Unreached });
+        // In a piece there is no way into: said of that piece, once.
+        let of = |g: &Region2| {
+            if Places::new(g).around(mid) != 0 {
+                0.0
+            } else {
+                g.loops().flat_map(|l| &l.segs).map(|s| s.distance_to(mid)).fold(f64::INFINITY, f64::min)
+            }
+        };
+        let piece = if shut.is_empty() { None } else { (0..area.len()).min_by(|a, b| of(&area[*a]).total_cmp(&of(&area[*b]))) };
+        match shut.iter().position(|s| Some(s.0) == piece) {
+            Some(i) => {
+                if !told_shut.contains(&i) {
+                    told_shut.push(i);
+                    findings.push(Finding { at: v3(shut[i].1, z), kind: FindingKind::NoEntry { helix_diameter: shut[i].2 } });
+                }
+            }
+            None => findings.push(Finding { at: v3(mid, z), kind: FindingKind::Unreached }),
+        }
         uncut.push(boxed(lo - Vec2::new(r, r), hi + Vec2::new(r, r)));
     }
+    findings.extend(ridges.into_iter().map(|p| Finding { at: v3(p, z), kind: FindingKind::Unreached }));
     Ok((Cleared { moves: path.finish(entry.clearance_height), findings, unreached: uncut.clone(), uncut }, told))
+}
+
+/// A tool with a corner radius clears the floor only under its flat: where the last passes met, what
+/// its whole width has cut still has a ridge. Those are run over too, added to `cut`; what no way
+/// was found to is returned.
+#[allow(clippy::too_many_arguments)]
+fn over_ridges<K: Regions>(
+    level: &Level<'_, K>,
+    area: &[Region2],
+    material: &[Region2],
+    air: &[Region2],
+    cutter: Cutter,
+    ae: f64,
+    stop: Stop,
+    (cut, mut at): (&mut Vec<(Run, Vec<Seg2>)>, Option<Vec2>),
+) -> Result<Vec<Vec2>, ToolpathError> {
+    /// Side by side over a wide ridge, this many times at most.
+    const TIMES: usize = 8;
+    let reach = crate::adaptive::floor_reach(cutter.radius, cutter.corner);
+    // Passes farther apart than the flat is wide leave ridges all over, as asked.
+    if !(cutter.corner > 0.0 && reach >= crate::adaptive::HALF_LOAD * ae) || cut.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut flat = Level::new(level.kernel, area, material, air, reach, ae.min(reach), level.gap, stop)?;
+    for (_, segs) in cut.iter() {
+        stop.check()?;
+        flat.mark_along(segs);
+    }
+    for _ in 0..TIMES {
+        flat.refresh_all();
+        let before = cut.len();
+        for long in [true, false] {
+            for group in groups(&flat) {
+                stop.check()?;
+                let found = if long { flat.along_sliver(&group, at)? } else { flat.over_sliver(&group, at)? };
+                // The way there is found for the flat alone: it has to be clear of what the tool is wide.
+                let Some((link, lifted, over)) = found.filter(|(link, _, _)| link.iter().skip(1).all(|p| level.clear(level.sq.of(*p)))) else {
+                    continue;
+                };
+                at = over.last().map(|s| s.end());
+                flat.mark_along(&over);
+                let line = without_crumbs(level, link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect());
+                cut.push((Run { link: true, lifted, down: None, points: link }, line));
+                cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, over));
+            }
+        }
+        if cut.len() == before {
+            break;
+        }
+    }
+    let least = (reach * reach / (flat.sq.size * flat.sq.size)) as usize;
+    Ok(groups(&flat).into_iter().filter(|g| g.len() > least).map(|g| flat.sq.at(g[g.len() / 2])).collect())
 }
 
 /// What is said of a pass cut full width along a narrow gap; how far its feed is slowed follows.
