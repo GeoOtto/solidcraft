@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use solidcraft_doc::manufacture::model::FixtureUse;
+use solidcraft_doc::manufacture::model::{FixtureUse, ModelRef};
 
+use super::manufacture_fixture_design::sought_model_file;
 use super::manufacture_fixture_solids::sha256_hex;
 use crate::Session;
 
@@ -32,17 +33,24 @@ pub(crate) struct Stamps {
 }
 
 impl Stamps {
-    /// The stamps of the library in `folder` and of its model files `models`, read now.
-    pub(crate) fn read<'a>(folder: &Path, models: impl IntoIterator<Item = &'a str>) -> Stamps {
+    /// The stamps of the library in `folder` and of its model files `models`, read now. A model
+    /// that isn't at its path is known by the file the checks take instead, once a search of the
+    /// library by its fingerprint has found one ([`sought_model_file`]): not looked for while the
+    /// library itself can't be read, when nothing would be found.
+    pub(crate) fn read<'a>(folder: &Path, models: impl IntoIterator<Item = &'a ModelRef>) -> Stamps {
         #[cfg(test)]
         READS.lock().unwrap_or_else(PoisonError::into_inner).push(folder.to_path_buf());
-        let model = |m: &str| {
-            if solidcraft_cam_fixture::model_path_is_valid(m) { stamp(&folder.join(m), MODEL_HASH_BYTES) } else { MISSING.to_string() }
+        let library = stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64);
+        let model = |m: &ModelRef| {
+            let named = solidcraft_cam_fixture::model_path_is_valid(&m.path).then(|| stamp(&folder.join(&m.path), MODEL_HASH_BYTES));
+            let named = named.unwrap_or_else(|| MISSING.to_string());
+            if named != MISSING || is_blank(&library) {
+                return named;
+            }
+            sought_model_file(folder, m).map_or(named, |f| format!("{} {}", f.display(), stamp(&f, MODEL_HASH_BYTES)))
         };
-        Stamps {
-            library: stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64),
-            models: models.into_iter().map(|m| (m.to_string(), model(m))).collect(),
-        }
+        let models = models.into_iter().map(|m| (m.path.clone(), model(m))).collect();
+        Stamps { library, models }
     }
 
     /// The stamp of model file `path`; one never read is as none that was.
@@ -51,9 +59,9 @@ impl Stamps {
     }
 }
 
-/// The model file fixture `u` puts on the table.
-pub(crate) fn model_path(u: &FixtureUse) -> &str {
-    &u.def.model.path
+/// The model files fixture `u` can put on the table: its own, and each jaw set's that has one.
+pub(crate) fn models_of(u: &FixtureUse) -> impl Iterator<Item = &ModelRef> {
+    std::iter::once(&u.def.model).chain(u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref()))
 }
 
 /// The stamps of a file that isn't there, and of one that is but can't be read: no content's.
@@ -112,9 +120,9 @@ impl Held {
     }
 
     /// Whether the library or one of `models` can't be read now and could before.
-    fn away(&self, models: &BTreeSet<&str>) -> bool {
+    fn away(&self, models: &Models<'_>) -> bool {
         let gone = |m: &&str| self.had.contains(*m) && is_blank(self.stamps.model(m));
-        self.had_library && is_blank(&self.stamps.library) || models.iter().any(gone)
+        self.had_library && is_blank(&self.stamps.library) || models.keys().any(gone)
     }
 }
 
@@ -143,11 +151,15 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
 #[cfg(test)]
 static READS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
+/// Model files by their path in the library.
+type Models<'a> = BTreeMap<&'a str, &'a ModelRef>;
+
 /// The files to read for the design of `s`: the folder and the models of its setups' fixtures.
 /// `None` when no folder is set or no setup holds a library fixture.
-fn wanted(s: &Session) -> Option<(&str, BTreeSet<&str>)> {
+fn wanted(s: &Session) -> Option<(&str, Models<'_>)> {
     let folder = s.cam_fixture_folder.as_deref()?;
-    let models: BTreeSet<&str> = s.doc.manufacture.setups.iter().flat_map(|su| &su.workholding).map(model_path).collect();
+    let used = s.doc.manufacture.setups.iter().flat_map(|su| &su.workholding).flat_map(models_of);
+    let models: Models<'_> = used.map(|m| (m.path.as_str(), m)).collect();
     (!models.is_empty()).then_some((folder, models))
 }
 
@@ -201,8 +213,8 @@ pub fn fixture_file_gone(s: &Session) -> Option<String> {
     let (folder, models) = wanted(s)?;
     let held = held();
     let h = held.iter().find(|h| h.session == s.uid && h.folder == folder)?;
-    let reached = !is_blank(&h.stamps.library) || models.iter().any(|m| !is_blank(h.stamps.model(m)));
-    let gone = models.iter().find(|m| h.had.contains(**m) && is_blank(h.stamps.model(m)));
+    let reached = !is_blank(&h.stamps.library) || models.keys().any(|m| !is_blank(h.stamps.model(m)));
+    let gone = models.keys().find(|m| h.had.contains(**m) && is_blank(h.stamps.model(m)));
     reached.then(|| gone.map_or(solidcraft_cam_fixture::LIBRARY_FILE, |m| *m).to_string())
 }
 
@@ -213,10 +225,10 @@ pub fn fixture_files_ready(s: &Session) -> bool {
 }
 
 /// The stamps held for `s`, and whether they were read for its design as it is now.
-fn look(s: &Session, folder: &str, models: &BTreeSet<&str>) -> Option<(Arc<Stamps>, bool)> {
+fn look(s: &Session, folder: &str, models: &Models<'_>) -> Option<(Arc<Stamps>, bool)> {
     let held = held();
     let h = held.iter().find(|h| h.session == s.uid && h.folder == folder)?;
-    let read = h.read_for.contains(&s.doc_revision()) && models.iter().all(|m| h.stamps.models.contains_key(*m));
+    let read = h.read_for.contains(&s.doc_revision()) && models.keys().all(|m| h.stamps.models.contains_key(*m));
     Some((h.stamps.clone(), read))
 }
 
@@ -228,7 +240,7 @@ pub(crate) fn stamps_now(s: &Session) -> Option<Arc<Stamps>> {
         Some((stamps, true)) => Some(stamps),
         _ => {
             let began = begins();
-            Some(keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models)))
+            Some(keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models.into_values())))
         }
     }
 }
@@ -238,7 +250,7 @@ pub(crate) fn stamps_now(s: &Session) -> Option<Arc<Stamps>> {
 pub(crate) fn read_again(s: &Session) {
     if let Some((folder, models)) = wanted(s) {
         let began = begins();
-        keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models));
+        keep(s.uid, folder, s.doc_revision(), began, Stamps::read(Path::new(folder), models.into_values()));
     }
 }
 
@@ -267,7 +279,7 @@ pub struct FixtureRead {
     session: u64,
     revision: u64,
     folder: String,
-    models: Vec<String>,
+    models: Vec<ModelRef>,
     began: u64,
 }
 
@@ -287,19 +299,19 @@ pub fn begin_read_again(s: &Session) -> Option<FixtureRead> {
     Some(read_of(s, folder, models))
 }
 
-fn read_of(s: &Session, folder: &str, models: BTreeSet<&str>) -> FixtureRead {
+fn read_of(s: &Session, folder: &str, models: Models<'_>) -> FixtureRead {
     FixtureRead {
         session: s.uid,
         revision: s.doc_revision(),
         folder: folder.to_string(),
-        models: models.into_iter().map(str::to_string).collect(),
+        models: models.into_values().cloned().collect(),
         began: begins(),
     }
 }
 
 impl FixtureRead {
     pub fn run(self) -> FixtureReadDone {
-        let read = Stamps::read(Path::new(&self.folder), self.models.iter().map(String::as_str));
+        let read = Stamps::read(Path::new(&self.folder), &self.models);
         FixtureReadDone(self, read)
     }
 }
