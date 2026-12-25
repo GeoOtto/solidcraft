@@ -98,6 +98,8 @@ struct State {
     /// The stock drawn and the time it is for.
     stock: Option<(f64, Arc<ShownStock>)>,
     cutting: Option<Cutting>,
+    /// The time whose stock could not be made, and why; the stock drawn is then an earlier one's.
+    stuck: Option<(f64, String)>,
     /// When the last stock was asked for.
     asked: f64,
     /// What Simulate found; none until it has looked. Kept when the playback closes.
@@ -343,14 +345,14 @@ fn poll(st: &mut State) {
     if let Some(c) = st.cutting.as_ref() {
         let answer = match c.worker.poll() {
             Poll::Running => None,
-            Poll::Done(a) => Some(a.ok()),
-            Poll::Failed => Some(None),
+            Poll::Done(a) => Some(a),
+            Poll::Failed => Some(Err(tr!("ui.cam.stock_crashed").to_string())),
         };
         if let Some(answer) = answer
             && let Some(c) = st.cutting.take()
-            && let Some(stock) = answer
+            && !c.stop.load(Ordering::Relaxed)
         {
-            st.stock = Some((c.at, Arc::new(stock)));
+            stock_in(st, c.at, answer);
         }
     }
 }
@@ -360,11 +362,25 @@ fn poll(_: &mut State) {
     let _ = STOPPED;
 }
 
+/// Takes up the stock made for `at`, or why there is none: the picture must not stand still while
+/// the tool goes on with nothing said.
+fn stock_in(st: &mut State, at: f64, answer: Result<ShownStock, String>) {
+    match answer {
+        Ok(stock) => (st.stock, st.stuck) = (Some((at, Arc::new(stock))), None),
+        Err(why) => st.stuck = Some((at, why)),
+    }
+}
+
+/// Whether the stock at the playback's time is in, or was asked for and could not be made.
+fn tried(st: &State) -> bool {
+    st.stock.as_ref().is_some_and(|(t, _)| *t == st.at) || st.stuck.as_ref().is_some_and(|(t, _)| *t == st.at)
+}
+
 /// Asks for the stock at the playback's time when the one drawn is for another time, one at a
 /// time and no more often than [`STOCK_EVERY`] while playing.
 fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     let Some((_, player)) = st.player.clone() else { return };
-    if st.cutting.is_some() || st.stock.as_ref().is_some_and(|(t, _)| *t == st.at) {
+    if st.cutting.is_some() || tried(st) {
         return;
     }
     if st.playing && now - st.asked < STOCK_EVERY {
@@ -382,9 +398,8 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
-        if let Ok(stock) = player.stock(at, &flag) {
-            st.stock = Some((at, Arc::new(stock)));
-        }
+        let answer = player.stock(at, &flag);
+        stock_in(st, at, answer);
     }
 }
 
@@ -545,6 +560,10 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     }
     for (k, note) in player.notes().iter().enumerate() {
         ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));
+    }
+    // Last, so that nothing to press moves when it comes and goes while playing.
+    if let Some((_, why)) = &st.stuck {
+        ui_kit::text(ui, &tr!("ui.cam.playback_stock_stuck", why = why), ui_kit::Text::Report("cam_playback_stock_stuck", true));
     }
     plays != usize::from(st.program)
 }
