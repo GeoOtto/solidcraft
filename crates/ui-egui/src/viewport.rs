@@ -1489,6 +1489,8 @@ fn base_scene_key_with_names(
     crate::theme_files::color_key(&Tokens::base()).hash(&mut h);
     (app.session.sketching_view, crate::sketch_view::active_sketch(app)).hash(&mut h);
     crate::edit_in_place::scene_key(app).hash(&mut h);
+    crate::manufacture_stock_view::scene_key(app).hash(&mut h);
+    crate::manufacture_toolpath_view::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
     // Continuity seams are model-scene lines but are not part of the document or world state.
@@ -1624,6 +1626,8 @@ fn sketch_scene_keys(app: &SolveApp, proj: &Proj, model_key: u64) -> (u64, Optio
         edit.hash_preview(&mut h);
     }
     app.viewport.wireframe.generation().hash(&mut h);
+    crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
+    crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
     app.preferences.ground_shadow_style.hash(&mut h);
     // Crossing the ground plane toggles ground shadow visibility even when no grid is shown.
@@ -4023,6 +4027,9 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     isocurves(&mut sc, app);
     control_nets(&mut sc, app);
     crate::edit_in_place::draw_context(app, &mut sc);
+    // A CAM setup's in-process stock and its shown toolpaths, kept on the card while the camera moves.
+    crate::manufacture_stock_view::add_to_scene(app, &mut sc);
+    crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
         for d in block {
@@ -5130,6 +5137,10 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
             sc.line(a.to_f32(), b.to_f32(), warning, 1.5, true);
         }
     }
+    // A CAM setup's vises and plates, shaded behind the part.
+    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
+    // A library fixture being edited: its model alone, colored by what each body is.
+    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     sc
 }
 
@@ -12267,6 +12278,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     crate::frame_watch::step(app, "display refinement");
+    crate::manufacture_stock_view::prepare(app, ui.ctx());
+    crate::manufacture_toolpath_view::prepare(app, ui.ctx());
     let key = scene_key(app);
     let t0 = crate::now_ms();
     // Drawn on the GPU; without one (the headless harness, tests) the model is not drawn.
@@ -13489,6 +13502,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::feature_dims::drag_start(app, &proj, a)
             && !crate::manufacture_engrave_view::start_drag(app, &proj, a)
             && !crate::manufacture_saw_cut_view::start_drag(app, &proj, a)
+            && !crate::manufacture_table_view::start_drag(app, &proj, a)
             && !crate::manufacture_height_view::start_drag(app, &proj, a)
             && !crate::plane_resize::drag_start(app, &proj, a)
             && !crate::occurrence_drag::start(app, &proj, a)
@@ -13666,6 +13680,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::manufacture_fixture_view::show(app, ui, &painter);
+    crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
     crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
@@ -13675,7 +13691,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_print_on_part::paint(app, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
+    crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
+    crate::manufacture_contour_tabs::paint(app, &painter, &proj);
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);

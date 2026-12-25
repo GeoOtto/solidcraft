@@ -427,8 +427,9 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
     let side = |i: usize, loops: usize| match &ops[i].kind {
-        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, .. }) => {
+        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, passes, .. }) => {
             assert_eq!(edges.len(), 4 * loops, "{edges:?}");
+            assert_eq!(passes.stepdown, 0.0, "nobody typed one, so it stays left alone");
             *side
         }
         k => panic!("{k:?}"),
@@ -705,4 +706,223 @@ fn a_stock_body_missing_from_the_design_becomes_a_box_and_a_wrong_role_is_named(
     assert!(!matches!(made[0].stock, Stock::Body { .. }), "{:?}", made[0].stock);
     assert!(made[0].stock_rule.is_some());
     assert!(matches!(&made[1].stock, Stock::Body { body, .. } if body == "Part"), "{:?}", made[1].stock);
+}
+
+/// A finished export in `<root>/PART-1/CAM_Data/Fusion export/<name>`: a plate's own STEP file, a
+/// pocket that can be rebuilt, one that can't, and one with a tool the job doesn't hold.
+fn export_of_a_plate(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let pocket = json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+                        "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
+    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let dir = plate_job(vec![
+        ("live", "em", moves.clone(), pocket.clone()),
+        ("held", "em", moves.clone(), Value::Null),
+        ("lost", "no-such-tool", moves, Value::Null),
+    ]);
+    let folder = root.join("PART-1").join("CAM_Data").join("Fusion export").join(name);
+    std::fs::create_dir_all(folder.join("moves")).unwrap();
+    for file in ["live", "held", "lost"].map(|id| format!("moves/{id}.json")) {
+        std::fs::copy(dir.path().join(&file), folder.join(&file)).unwrap();
+    }
+    let mut job: Value = serde_json::from_slice(&std::fs::read(dir.path().join("job.json")).unwrap()).unwrap();
+    job["model"] = json!("model.step");
+    job["bodies"] = json!([{"name": "Part", "role": "part", "source": "t"}]);
+    job["setups"][0]["part_bodies"] = json!(["Part"]);
+    let (mut plate, _) = plate();
+    run(&mut plate, "file.export_step", json!({"path": folder.join("model.step").to_string_lossy()}));
+    std::fs::write(folder.join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+    folder
+}
+
+/// The Fusion button's hand-over (George, 2026-12-24): the export opens as a new, unsaved design
+/// from its own model, and says what can be edited, what is locked and what was left out.
+#[test]
+fn an_export_opens_as_a_new_unsaved_design_with_its_model_and_its_toolpaths() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    // Newer, but still being written: never taken.
+    let unfinished = folder.with_file_name("Plate v3.partial");
+    std::fs::create_dir(&unfinished).unwrap();
+    std::fs::copy(folder.join("job.json"), unfinished.join("job.json")).unwrap();
+
+    let mut s = Session::default();
+    // The part's own folder finds its newest finished export.
+    let r = run(&mut s, "cam.job.open", json!({"path": root.path().join("PART-1").to_string_lossy()}));
+    assert_eq!((&r["path"], &r["name"], &r["part"]), (&json!(folder.to_string_lossy()), &json!("Plate v2"), &json!("PART-1")), "{r}");
+    assert!(r["sheet_folder"].is_null(), "that part has no G-Code folder: {r}");
+    assert_eq!(r["bodies"], json!(["Part"]), "the solid keeps the name the job knows it by");
+    let job = &r["job"];
+    assert_eq!((&job["editable"], &job["locked"]), (&json!(["live name"]), &json!(["held name"])), "{r}");
+    assert!(job["left_out"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().unwrap().contains("lost")), "{r}");
+
+    let setup = &s.doc.manufacture.setups[0];
+    assert_eq!((setup.part_bodies.as_slice(), setup.operations.len()), (["Part".to_string()].as_slice(), 3), "live, its original, held");
+    assert!(s.path.is_none() && s.undo.is_empty() && s.is_dirty(), "a new design nobody has saved yet");
+    assert_eq!(s.doc.name, "Plate v2");
+
+    // The export's own folder, once the part has a G-Code folder.
+    std::fs::create_dir(root.path().join("PART-1").join("G-Code")).unwrap();
+    let again = run(&mut Session::default(), "cam.job.open", json!({"path": folder.to_string_lossy()}));
+    assert_eq!(again["sheet_folder"], json!(root.path().join("PART-1").join("G-Code").to_string_lossy()), "{again}");
+}
+
+#[test]
+fn an_export_that_cannot_be_opened_says_why_and_leaves_the_open_design_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Mine"}));
+    let before = s.doc.clone();
+    let mut refused = |path: &std::path::Path| s.execute("cam.job.open", &json!({"path": path.to_string_lossy()})).unwrap_err().to_string();
+
+    let empty = tempfile::tempdir().unwrap();
+    assert!(refused(empty.path()).contains("no export in this folder"));
+    assert!(refused(&empty.path().join("gone")).contains("can't be opened"));
+    let unfinished = folder.with_file_name("Plate v2.partial");
+    std::fs::rename(&folder, &unfinished).unwrap();
+    assert!(refused(&unfinished).contains("isn't finished"));
+    std::fs::rename(&unfinished, &folder).unwrap();
+
+    // A model outside the folder is never read, a missing one is named, and so is a job without one.
+    let job = folder.join("job.json");
+    let mut given: Value = serde_json::from_slice(&std::fs::read(&job).unwrap()).unwrap();
+    for (model, said) in [(json!("../model.step"), "model.step"), (json!("gone.step"), "gone.step"), (Value::Null, "no model")] {
+        given["model"] = model;
+        std::fs::write(&job, serde_json::to_vec(&given).unwrap()).unwrap();
+        let e = refused(&folder);
+        assert!(e.contains(said), "{said} not in {e}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&s.doc, &before), "nothing of the open design changed");
+}
+
+/// A STEP file holds a solid once however often it is placed, so a job has one name for a vise jaw
+/// used at both ends (proshop-project #40): every placement is a fixture, and it is said.
+#[test]
+fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
+    use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, api::record::Vec3, box_solid, step_export_products};
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    let part = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let jaw = box_solid(Vec3::ZERO, Vec3::new(60.0, 10.0, 15.0)).unwrap();
+    let at = |y: f64| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, y, -10.0, 1.0]];
+    let product = |name: &str, solid: &str, body| ExportProduct {
+        name: name.into(),
+        bodies: vec![ExportBody { name: solid.into(), body, color: None }],
+        children: Vec::new(),
+    };
+    let mut here = at(0.0);
+    here[3][2] = 0.0;
+    let children = vec![(1, here, "Plate:1".into()), (2, at(-10.0), "Jaw:1".into()), (2, at(40.0), "Jaw:2".into()), (3, at(90.0), "Other:1".into())];
+    let products = vec![
+        ExportProduct { name: "Job".into(), bodies: Vec::new(), children },
+        product("Plate", "Part", &part),
+        product("Vise jaw", "Jaw", &jaw),
+        product("Bench", "Bench", &jaw),
+    ];
+    std::fs::write(folder.join("model.step"), step_export_products(&products, 0, &StepHeader::default()).unwrap()).unwrap();
+    let file = folder.join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["bodies"] = json!([{"name": "Part", "role": "part"}, {"name": "Jaw", "role": "fixture"}]);
+    job["setups"][0]["fixture_bodies"] = json!(["Jaw"]);
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let r = run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
+    let setup = &s.doc.manufacture.setups[0];
+    let ys: Vec<f64> = setup.fixture_bodies.iter().map(|n| s.world_state().unwrap().body(n).unwrap().body.exact_bounds().unwrap().min.y).collect();
+    assert_eq!(ys, [-10.0, 40.0], "both jaws, and not the bench nobody listed: {:?}", setup.fixture_bodies);
+    assert_eq!(setup.part_bodies, ["Part"]);
+    let notes = r["job"]["notes"].to_string();
+    assert!(notes.contains("in the model 2 times"), "{notes}");
+
+    // The same way round, a setup can cut a later placement of its part.
+    job["bodies"] = json!([{"name": "Jaw", "role": "part"}]);
+    job["setups"][0]["fixture_bodies"] = json!([]);
+    job["setups"][0]["part_bodies"] = json!(["Jaw"]);
+    for (placement, y, said) in [
+        (json!(null), -10.0, Some("in the model 2 times, and only the first")),
+        (json!(1), -10.0, None),
+        (json!(2), 40.0, None),
+        (json!(3), -10.0, Some("so the first is used")),
+    ] {
+        job["setups"][0]["part_placement"] = placement;
+        std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+        let mut s = Session::default();
+        let r = run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
+        let part = &s.doc.manufacture.setups[0].part_bodies;
+        let at = s.world_state().unwrap().body(&part[0]).unwrap().body.exact_bounds().unwrap().min.y;
+        assert_eq!((part.len(), at), (1, y), "{r}");
+        let notes = r["job"]["notes"].to_string();
+        for text in ["in the model 2 times, and only the first", "so the first is used"] {
+            assert_eq!(notes.contains(text), said == Some(text), "{notes}");
+        }
+    }
+}
+
+/// A drilling job on [`plate`](crate::cmd::manufacture_toolpath::tests::plate)'s 6 mm hole, its
+/// floor at z 10 and the drill 117 degrees at the point, going `depth` below `at` each.
+fn drill_job(holes: &[([f64; 3], f64)]) -> Value {
+    let picks: Vec<Value> = holes.iter().map(|(at, depth)| json!({"at": at, "axis": [0, 0, 1], "depth": depth, "diameter": 6})).collect();
+    json!({"kind": "drill", "cycle": {"cycle": "drill", "dwell_s": 0}, "picks": {"holes": picks}})
+}
+
+/// The drills the Fusion button sends go past the hole by their point, and more to break through.
+/// They came in editable and stopped at the hole's floor, short by that much (proshop-project #40).
+#[test]
+fn a_rebuilt_drill_goes_as_deep_as_the_original_or_stays_locked_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{self, MoveKind, OperationKind, Strategy};
+    let (mut s, _) = plate();
+    // A second hole, 6 mm and 15 deep, and a 6 mm hole under a 10 mm counterbore 4 deep.
+    for (r, h, at) in [(3.0, 15.0, [45.0, 32.0, 20.0]), (3.0, 12.0, [45.0, 8.0, 20.0]), (5.0, 4.0, [45.0, 8.0, 20.0])] {
+        run(&mut s, "solid.cylinder", json!({"radius": r, "height": h, "base": at, "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    }
+    let point = 3.0 / cad_geom::det::tan(2.0420352248333655_f64 / 2.0);
+    let (first, deeper, bored) = ([45.0, 20.0, 20.0], [45.0, 32.0, 20.0], [45.0, 8.0, 20.0]);
+    let moves = json!([mv("rapid", [45.0, 20.0, 30.0], 0.0),
+        {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": first, "axis": [0, 0, 1], "feed": 150.0}]);
+    let job = |name, holes: &[([f64; 3], f64)]| (name, "dr", moves.clone(), drill_job(holes));
+    let dir = plate_job(vec![
+        job("floor", &[(first, 10.0)]),
+        job("point", &[(first, 10.0 + point)]),
+        job("break", &[(first, 10.0 + point + 1.27), (deeper, 15.0 + point + 1.27)]),
+        job("less", &[(first, 10.5)]),
+        job("bored", &[(bored, 12.0 + point)]),
+        job("far", &[(first, 40.0)]),
+        job("short", &[(first, 6.0)]),
+        job("uneven", &[(first, 10.0), (deeper, 15.0 + point)]),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let ops = s.doc.manufacture.setups.last().unwrap().operations.clone();
+    let of = |name: &str| ops.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+    for (name, tip, past, deepest) in [
+        ("floor", false, 0.0, vec![10.0]),
+        ("point", true, 0.0, vec![10.0 - point]),
+        ("break", true, 1.27, vec![5.0 - point - 1.27, 10.0 - point - 1.27]),
+        ("less", false, 0.5, vec![9.5]),
+        ("bored", true, 0.0, vec![8.0 - point]),
+        ("far", true, 30.0 - point, vec![-20.0]),
+    ] {
+        let op = of(name);
+        let OperationKind::ThreeAxis(Strategy::Drill { tip_through, break_through, .. }) = &op.kind else { panic!("{name}: {:?}", op.kind) };
+        assert_eq!(*tip_through, tip, "{name}");
+        assert!((break_through - past).abs() < 1e-9, "{name}: {break_through}");
+        let gaps = op.imported.as_ref().unwrap().gaps.join(" | ");
+        assert!(!gaps.contains("default was used"), "a drill has no heights or step-downs to default: {gaps}");
+        assert_eq!(gaps.contains("it starts at the top of the hole"), name == "bored", "{name}: {gaps}");
+        // Where the toolpath itself ends, not only what the form shows.
+        run(&mut s, "cam.operation.generate", json!({"operation": op.id}));
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op.id}));
+        let made: Vec<model::Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+        let mut ends: Vec<f64> =
+            made.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = m.kind { Some(m.to[2] - depth) } else { None }).collect();
+        ends.sort_by(f64::total_cmp);
+        assert!(ends.len() == deepest.len() && ends.iter().zip(&deepest).all(|(a, b)| (a - b).abs() < 1e-6), "{name}: {ends:?} for {deepest:?}");
+    }
+    let notes = r["notes"].to_string();
+    for (name, why) in [("short", "above the floor of its hole"), ("uneven", "different depths past their floors")] {
+        assert!(locked::locked_of(&of(name).kind).is_some(), "{name} stays locked");
+        assert!(notes.contains(why), "{notes}");
+    }
 }

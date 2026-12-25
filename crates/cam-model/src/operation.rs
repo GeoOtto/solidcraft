@@ -123,8 +123,8 @@ pub struct ImportCompare {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
     /// Where the two cuts differ only in air: above the Conservative in-process stock the
-    /// operations before it leave, grown by the larger tool's radius and
-    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// operations before it leave, grown by [`ImportedFrom::COMPARE_TOLERANCE`], or beside it
+    /// (leads, links and overruns that differ, Verify Vera on #570 and 2026-12-24).
     /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
     /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,14 +231,20 @@ impl OperationKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
+    /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
+    /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
     Face {
         passes: Passes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
-    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
-    /// on the edge at every depth, as before.
+    /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
+    /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
+    /// A `passes.stepdown` of 0 is one pass at full depth, or as few even ones as the flutes reach
+    /// (George, 2026-12-23).
     /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
     /// button to select the position"): a point in design coordinates, mm, so it stays put when
     /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
@@ -986,6 +992,58 @@ impl Leads {
     }
 }
 
+/// The ends of a facing pass, in mm: how far it runs past the stock and the upright arcs it comes
+/// down and goes up on, out in the air past that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnds {
+    /// How far the tool's centre runs past the stock (or the picked face) at both ends. Half the
+    /// tool's diameter is the edge of the cutter just leaving it.
+    pub extension: f64,
+    /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
+    pub arc_radius: f64,
+}
+
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
+
+/// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
+pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
+
+impl FaceEnds {
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, on arcs
+    /// [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't finite or above 0 counts as 0.
+    #[must_use]
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: (0.5 + FACE_RUN_OUT_OF_DIAMETER) * d, arc_radius: FACE_ARC_OF_DIAMETER * d }
+    }
+
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. Unchanged unless
+    /// both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
+    }
+}
+
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
 /// along the tool axis in the operation's own work plane: on a 3+2 operation, the tilted plane's
 /// Z (as `cam.geometry.measure` answers it for that `work_plane`), not the WCS Z.
@@ -1128,6 +1186,19 @@ impl Default for TabPlacement {
 
 /// Most tabs on one loop.
 pub const MAX_TABS: u32 = 100;
+
+impl Tabs {
+    /// The tabs a contour starts with, for a part `plate` thick and an outline `outline` long (mm):
+    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never over .125 in
+    /// tall (they are cleaned off by hand), and never fewer or smaller than 4 of .250 x .040 in
+    /// (George, 2026-12-06), which is also what a length that is no number gives.
+    pub fn starting(plate: f64, outline: f64) -> Tabs {
+        const IN: f64 = 25.4;
+        let height = if plate.is_finite() { (plate * 0.1).clamp(0.04 * IN, 0.125 * IN) } else { 0.04 * IN };
+        let along = if outline.is_finite() { (outline / (6.0 * IN)).round().clamp(4.0, f64::from(MAX_TABS)) } else { 4.0 };
+        Tabs { placement: TabPlacement::Even { count: along as u32 }, width: 0.25 * IN, height, ramp: true }
+    }
+}
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
