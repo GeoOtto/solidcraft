@@ -50,7 +50,9 @@
     "ui.print_rows.says_read_again": "Not looked for yet. Read the print again to find it on the model.",
     "ui.print_rows.says_read_again_tip": "This print was read before chamfers could be found on the model. Reading it again keeps what you already accepted or left off.",
     "ui.print_rows.says_same_size": "More than one thing on the model measures {size}. Press it if this is the right dim.",
-    "ui.print_rows.show": "Show:"
+    "ui.print_rows.show": "Show:",
+    "ui.print_rows.zero_on_face": "{at} (a flat face)",
+    "ui.print_rows.zero_on_round": "{at} (the center of the {dia} diameter)"
   },
   "ar": {
     "cmd.print_measure_faces": "قياس بُعد الرسم",
@@ -103,7 +105,9 @@
     "ui.print_rows.says_read_again": "لم يُبحث عنه بعد. اقرأ الرسم مرة أخرى للعثور عليه على النموذج.",
     "ui.print_rows.says_read_again_tip": "قُرئ هذا الرسم قبل أن يصبح العثور على الشطفات على النموذج ممكنًا. إعادة القراءة تحفظ ما قبلته أو استبعدته.",
     "ui.print_rows.says_same_size": "أكثر من شيء على النموذج مقاسه {size}. اضغط عليه إن كان هذا هو البُعد الصحيح.",
-    "ui.print_rows.show": "إظهار:"
+    "ui.print_rows.show": "إظهار:",
+    "ui.print_rows.zero_on_face": "{at} (وجه مستوٍ)",
+    "ui.print_rows.zero_on_round": "{at} (مركز القطر {dia})"
   },
   "he": {
     "cmd.print_measure_faces": "מדידת ערך השרטוט",
@@ -156,7 +160,9 @@
     "ui.print_rows.says_read_again": "עדיין לא חיפשנו אותו. קראו שוב את השרטוט כדי למצוא אותו על המודל.",
     "ui.print_rows.says_read_again_tip": "השרטוט הזה נקרא לפני שהיה אפשר למצוא פאזות על המודל. קריאה חוזרת שומרת את מה שכבר אישרתם או השמטתם.",
     "ui.print_rows.says_same_size": "יותר מדבר אחד במודל מודד {size}. לחצו עליו אם זו המידה הנכונה.",
-    "ui.print_rows.show": "הצגה:"
+    "ui.print_rows.show": "הצגה:",
+    "ui.print_rows.zero_on_face": "{at} (פאה שטוחה)",
+    "ui.print_rows.zero_on_round": "{at} (מרכז הקוטר {dia})"
   },
   "ja": {
     "cmd.print_measure_faces": "図面指示を測定",
@@ -209,7 +215,9 @@
     "ui.print_rows.says_read_again": "まだ探していません。図面をもう一度読み取ると、モデル上で探します。",
     "ui.print_rows.says_read_again_tip": "この図面は、面取りをモデル上で探せるようになる前に読み取られました。読み直しても、承認または除外したものはそのままです。",
     "ui.print_rows.says_same_size": "モデル上で {size} になる箇所が複数あります。正しい寸法ならこれを押してください。",
-    "ui.print_rows.show": "表示:"
+    "ui.print_rows.show": "表示:",
+    "ui.print_rows.zero_on_face": "{at}（平面）",
+    "ui.print_rows.zero_on_round": "{at}（直径 {dia} の中心）"
   },
   "vi": {
     "cmd.print_measure_faces": "Đo chú thích bản vẽ",
@@ -262,7 +270,9 @@
     "ui.print_rows.says_read_again": "Chưa tìm. Hãy đọc lại bản vẽ để tìm nó trên mô hình.",
     "ui.print_rows.says_read_again_tip": "Bản vẽ này được đọc trước khi có thể tìm vát mép trên mô hình. Đọc lại vẫn giữ nguyên những gì bạn đã chấp nhận hoặc bỏ qua.",
     "ui.print_rows.says_same_size": "Có nhiều chỗ trên mô hình đo được {size}. Nhấn vào đó nếu đây là kích thước đúng.",
-    "ui.print_rows.show": "Hiện:"
+    "ui.print_rows.show": "Hiện:",
+    "ui.print_rows.zero_on_face": "{at} (một mặt phẳng)",
+    "ui.print_rows.zero_on_round": "{at} (tâm của đường kính {dia})"
   },
   "zh": {
     "cmd.print_measure_faces": "测量图纸标注",
@@ -315,6 +325,8 @@
     "ui.print_rows.says_read_again": "尚未查找。请重新读取图纸，以便在模型上找到它。",
     "ui.print_rows.says_read_again_tip": "读取此图纸时还不能在模型上查找倒角。重新读取会保留您已接受或不采用的内容。",
     "ui.print_rows.says_same_size": "模型上有多处为 {size}。如果这是正确的尺寸，请按它。",
-    "ui.print_rows.show": "显示:"
+    "ui.print_rows.show": "显示:",
+    "ui.print_rows.zero_on_face": "{at}（平面）",
+    "ui.print_rows.zero_on_round": "{at}（直径 {dia} 的中心）"
   }
 }
