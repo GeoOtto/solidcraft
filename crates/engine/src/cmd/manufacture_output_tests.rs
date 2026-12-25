@@ -2575,8 +2575,14 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
 /// simulated; before, it is the bar's, and the sheet says so.
 #[test]
 fn a_second_sides_sheet_gives_what_is_left_of_the_stock_and_typed_lines_are_no_missing_tool() {
-    let (mut s, first, _) = session_with_setup("OP50");
+    let (mut s, first, op) = session_with_setup("OP50");
     with_machine(&mut s, &first);
+    // The bar stands on zero, 20 high: 1 off its top.
+    let mut kind = face();
+    for (at, z) in [("top", 20.0), ("bottom", 19.0), ("clearance_height", 35.0), ("retract_height", 25.0)] {
+        kind["passes"][at] = json!(z);
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
     let bar = crate::cmd::manufacture::stock_box("t", &s, &s.doc.manufacture.setups[0].wcs, &s.doc.manufacture.setups[0].stock, 0).unwrap();
     let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "machine": "vf2ss", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
     let second = second.as_str().unwrap().to_string();
@@ -2590,6 +2596,7 @@ fn a_second_sides_sheet_gives_what_is_left_of_the_stock_and_typed_lines_are_no_m
     };
     let (whole, told) = size(&s);
     assert!(told && (0..3).all(|i| (whole[i] - (bar.1[i] - bar.0[i])).abs() < 1e-6), "{whole:?} of {bar:?}");
+    run(&mut s, "cam.simulate", json!({"setup": first}));
     let simulated = run(&mut s, "cam.simulate", json!({"setup": second}));
     assert!(!simulated.to_string().contains("not in the program"), "{simulated}");
     // The first side's face took the top off, and nothing across.
@@ -2616,16 +2623,18 @@ fn a_second_sides_stock_size_shows_a_thin_face_and_what_is_left_on_the_walls() {
     with_machine(&mut s, &first);
     let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "machine": "vf2ss", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
     let second = second.as_str().unwrap().to_string();
-    run(&mut s, "cam.simulate", json!({"setup": second}));
+    run(&mut s, "cam.simulate", json!({"setup": first}));
     let setup = s.doc.manufacture.setup(&second).unwrap().clone();
     let left = crate::cmd::manufacture_toolpath::stock_left(&s, &setup).unwrap();
     let within = left.within.unwrap();
     assert!(left.cut && within > 0.0 && within < 1.0, "{left:?}");
     let sheet = build_sheet(&s, &setup, &[], None, DisplayUnits::Inches.into());
     let size = sheet.setups[0].stock_size.unwrap();
-    // The front wall: .030 over the part, not the part's 40 (and the back's 2), nor the bar's 44.
-    let real = 42.0 + on_wall;
-    assert!(size[1] >= real - 1e-6 && size[1] <= real + within && size[1] < 43.5, "{size:?}, {within}");
+    // The walls: .030 over the part all round, not the part's 60 x 40, nor the bar's 64 x 44.
+    for (i, part) in [60.0, 40.0].into_iter().enumerate() {
+        let real = part + 2.0 * on_wall;
+        assert!(size[i] >= real - 1e-6 && size[i] <= real + within && size[i] < part + 3.5, "{size:?}, {within}");
+    }
     // The face, exact along the tool: .020 under the bar's 21, not the part's 20.
     assert!((size[2] - (21.0 - thin)).abs() < 1e-3, "{size:?}");
     let line = format!("the stock size is from the simulation and can be up to {} too big: measure it", length_words(within, DisplayUnits::Inches));
