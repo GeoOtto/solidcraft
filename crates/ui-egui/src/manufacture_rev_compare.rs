@@ -234,7 +234,7 @@ fn refresh(app: &SolveApp, card: &mut Card) {
         }
         return;
     };
-    let now = Read { names: [old.name.clone(), new.name.clone()], shapes: [old.mesh_in_place(), new.mesh_in_place()] };
+    let now = Read { names: [old.name.clone(), new.name.clone()], shapes: [old.mesh(), new.mesh()] };
     if card.read.as_ref().is_some_and(|r| r.same(&now)) {
         return;
     }

@@ -92,9 +92,8 @@ fn a_rev_that_came_in_elsewhere_is_moved_onto_the_old_one_once() {
     assert_eq!(listed(), ["Hole 8.00 is gone"]);
     let s = shown();
     assert!(!s.ghost.is_empty(), "the place of the hole is shown on the new side");
-    let low = |app: &SolveApp| {
-        crate::open_meshing::shown_world(app).body("Rev B").map(|b| b.mesh_in_place().positions.iter().fold(f64::MAX, |m, p| m.min(p.x)))
-    };
+    let low =
+        |app: &SolveApp| crate::open_meshing::shown_world(app).body("Rev B").map(|b| b.mesh().positions.iter().fold(f64::MAX, |m, p| m.min(p.x)));
     assert!(low(&h.app).is_some_and(|x| x.abs() < 1e-6), "{:?}", low(&h.app));
     // Undo puts it back, and it stays there.
     h.app.run("edit.undo", json!({})).unwrap();
