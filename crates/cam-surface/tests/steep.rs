@@ -999,7 +999,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             let mut angles = Vec::new();
             for w in plan.moves.windows(2) {
                 let (a, b) = (w[0].to, w[1].to);
-                if w[1].kind == MoveKind::Rapid || matches!(w[1].kind, MoveKind::Section { .. }) || w[1].role == MoveRole::Link || (a[1] - y) * (b[1] - y) > 0.0 {
+                if w[1].kind == MoveKind::Rapid
+                    || matches!(w[1].kind, MoveKind::Section { .. })
+                    || w[1].role == MoveRole::Link
+                    || (a[1] - y) * (b[1] - y) > 0.0
+                {
                     continue;
                 }
                 let t = if a[1] == b[1] { 0.0 } else { (y - a[1]) / (b[1] - a[1]) };
@@ -1011,7 +1015,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             angles.sort_by(f64::total_cmp);
             let from = angles.partition_point(|a| *a < 10f64.to_radians());
             let widest = angles[from..].windows(2).map(|w| (w[1] - w[0]) * (fillet - r)).fold(0.0, f64::max);
-            assert!(widest < 1.5 * stepover, "{widest} apart at y {y}, step {step}: {:?}", angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>());
+            assert!(
+                widest < 1.5 * stepover,
+                "{widest} apart at y {y}, step {step}: {:?}",
+                angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -1605,11 +1613,11 @@ fn contours_on_a_nearly_upright_wall_over_a_narrow_step_are_kept() {
     }
 }
 
-/// SurfCAM row 39 (2026-12-25): a contour that only rolls over the edge between two steep faces was
-/// left out alone between two that cut, a step twice as high, with nothing said. A top rim and an
-/// edge rolled over for several levels in a row are still left (George, 2026-12-06).
+/// A contour that only rolls over the edge between two steep faces cuts nothing and is left out, one
+/// level alone as well as several (SurfCAM row 39, 2026-12-25), as a top rim's is (George,
+/// 2026-12-06). Every level that touches a face stays, and nothing is said of the rest.
 #[test]
-fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
+fn a_contour_that_only_rolls_over_an_edge_goes_and_the_faces_keep_every_level() {
     let side = [[0.0, 20.0], [5.774, 10.0], [6.649, 0.0]];
     for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
         // The tips with which the tool only rolls: over the top rim, and over the edge.
@@ -1619,12 +1627,13 @@ fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
             let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
             let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
             assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
-            let gap = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
-            // One level or two in the edge's 2.1 or .8 mm with the taller steps, more with the last.
-            if down > 0.7 {
-                assert!(gap < down + 0.01, "a step {gap} high, corner {corner}, down {down}: {at:?}");
-            } else {
-                assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "passes stacked on an edge, corner {corner}: {at:?}");
+            assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "a pass on the edge, corner {corner}, down {down}: {at:?}");
+            // Two neighbors a step apart, but for the pair either side of the edge.
+            for w in at.windows(2).filter(|w| w[1] - w[0] > down + 0.01) {
+                assert!(
+                    w[0] < edge[0] + 0.3 && w[1] > edge[1] - 0.3 && w[1] - w[0] < (edge[1] - edge[0]).max(down) + down + 0.3,
+                    "corner {corner}, down {down}: {w:?} of {at:?}"
+                );
             }
         }
     }
@@ -1650,8 +1659,7 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
             let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
             let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
             assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
-            let said =
-                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
+            let said = made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
             assert!(!said, "{name}, down {down}: {:?}", made.findings);
         }
     }
