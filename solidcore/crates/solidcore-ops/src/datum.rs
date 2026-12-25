@@ -20,7 +20,7 @@ use solidcore_record::brep::{Brep, Curve, Surface};
 
 use crate::face_surface::{Exact, FaceSurface};
 use crate::label::edge_curve_interval;
-use crate::session::{run, Answer};
+use crate::session::{Answer, run};
 use crate::{Error, Result};
 
 /// A point: its three coordinates.
