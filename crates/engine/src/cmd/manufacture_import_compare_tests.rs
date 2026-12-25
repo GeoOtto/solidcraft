@@ -212,10 +212,10 @@ fn each_toolpath_is_cut_with_its_own_tool() {
 #[test]
 fn on_a_coarse_grid_a_floor_cut_low_beside_a_hole_reads_its_full_depth() {
     // Both drill a hole at (100, 100) to Z 0 and cut the same far corner (to stretch the grid
-    // past its column budget, so it is coarse); the rebuilt one also sinks a 10 mm pocket 4 mm
+    // past what its strips hold, so it is coarse); the rebuilt one also sinks a 10 mm pocket 4 mm
     // into the top at (103, 100), beside the hole. Every low column is within 3 mm of the hole,
     // so a search across of 16 cells would read the gouge as under 3 mm.
-    let far = plunge(1000.0, 1000.0, 9.0);
+    let far = plunge(1800.0, 1800.0, 9.0);
     let hole = plunge(100.0, 100.0, 0.0);
     let original = path([hole.clone(), far.clone()].concat());
     let rebuilt = path([hole, plunge(103.0, 100.0, 6.0), far].concat());
