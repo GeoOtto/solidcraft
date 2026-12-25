@@ -213,7 +213,8 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     }
 
     let known = body_names(s)?;
-    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b)).cloned().collect();
+    let shown = super::manufacture_fixture_design::fixture_body_names(s);
+    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b) && !shown.contains(*b)).cloned().collect();
     let placements = Placements::of_design(s, &job.bodies)?;
     let mut setup_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut made_setups = Vec::new();
@@ -232,11 +233,20 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             kept
         };
         let mut their_parts = found(&theirs.part_bodies, "part body", &mut notes);
-        // The job counts a solid's placements in the model file's order; the first when it says none.
-        if theirs.part_placement > 1
+        // The job counts a solid's placements in the model file's order; the first when it says none,
+        // which is said, since it may be another one the setup cuts.
+        if theirs.part_placement.is_none() {
+            for part in &their_parts {
+                let times = placements.of(part).len();
+                if times > 1 {
+                    notes.push(format!("Setup {name:?}: part {part:?} is in the model {times} times, and only the first is the setup's part"));
+                }
+            }
+        }
+        if let Some(which) = theirs.part_placement
             && let [part] = theirs.part_bodies.as_slice()
         {
-            let (placed, which) = (placements.of(part), theirs.part_placement);
+            let placed = placements.of(part);
             match usize::try_from(which).ok().and_then(|n| placed.get(n - 1)) {
                 Some(one) => their_parts = vec![one.clone()],
                 None => notes.push(format!(
@@ -332,9 +342,12 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             zero_from: None,
             made_by: None,
             offset_place: None,
+            run_on: Vec::new(),
+            run_order: Default::default(),
             stock,
             stock_rule,
             fixture_bodies,
+            fixture_links: vec![],
             workholding: Vec::new(),
             findings: Vec::new(),
             part_bodies: setup_parts,

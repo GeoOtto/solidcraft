@@ -432,15 +432,23 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
     su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
+    // A jaw set picked for the stock is a plain sheet line, never red.
+    su.findings.push(SetupFinding::JawSetPicked { fixture: "vise-1".into(), set: "gripper".into() });
+    let lines = super::setup_lines(su, solidcraft_cam_sheet::DisplayUnits::Inches);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let picked = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("gripper jaws"));
     let said =
         |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("Fixture vise-1 is not in the fixture library"));
     let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    assert!(said(&sim), "{sim}");
+    assert!(said(&sim) && !picked(&sim), "{sim}");
     let dir = scratch("setup-finding");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
-    assert!(said(&r), "{r}");
+    assert!(said(&r) && !picked(&r), "{r}");
     assert!(path.is_file());
+    // The sheet still says to fit them.
+    let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
+    assert!(sheet.contains("gripper jaws, picked for this stock"), "{sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1238,6 +1246,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         min_grip: None,
         dovetail: None,
         configs: vec![],
+        proshop: None,
         datums: vec![],
     };
     let config = FixtureConfig {
@@ -1248,14 +1257,17 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         turn: QuarterTurn::R0,
         on: None,
         parallels: None,
+        gripper: false,
+        plain_jaws: false,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
 }
 
-/// A setup with a library fixture: its operations were checked against the part, so Simulate
-/// says "not fully checked" and never "not checked against the part" (Sully on 102936, Vera on
-/// #439); with no part body at all it still says "not checked against the part".
+/// A setup with a library fixture that can't be placed: its operations were checked against the
+/// part, so Simulate says "not fully checked", naming the fixture, and never "not checked against
+/// the part" (Sully on 102936, Vera on #439); with no part body at all it still says "not checked
+/// against the part".
 #[test]
 fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     let (mut s, setup, _) = session_with_part("OP20");
@@ -1263,7 +1275,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     with_library_vise(&mut s, &setup);
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let lines: Vec<&str> = r["unchecked"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(lines.iter().any(|w| w.contains("is not fully checked: it was checked against the part")), "{r}");
+    assert!(lines.iter().any(|w| w.contains("is not fully checked: fixture vise was not checked")), "{r}");
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups.iter_mut().find(|x| x.id == setup).unwrap().part_bodies = vec!["Gone".into()];
@@ -2035,6 +2047,97 @@ fn a_posted_program_is_checked_on_its_machine_with_the_ranges_to_probe_each_offs
     setup.machine = Some("mz".into());
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.unchecked.iter().any(|u| u.contains("not checked on the Mazak VC-Ez 16X")), "{found:?}");
+}
+
+/// A setup cut in two vises (several parts per run, plan #608, step 5): with only the holding
+/// vise's offset typed every offset gets its probing range and the missing place is named; with
+/// both typed the whole program is checked on the machine, each part in its own offset, and a
+/// second vise typed past the travel is said in red.
+#[test]
+fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_place() {
+    use solidcraft_doc::manufacture::model::{FixtureUse, Frame, OffsetFrom, OffsetPlace, RunOn, WorkOffset};
+
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use crate::cmd::manufacture_machine_check::check_programs;
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut machine = cam_kinematics::vf_2ss();
+    machine.id = "vf2ss".into();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(machine.clone());
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.machine = Some("vf2ss".into());
+    let holder = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: Some(WorkOffset::G54) };
+    let held = solidcraft_cam_fixture::place(std::slice::from_ref(&holder), &setup.stock, None).unwrap().fixtures[0].frame;
+    let mut second = holder.clone();
+    second.id = "vise-2".into();
+    second.at = Some(Frame { origin: [held.origin[0] + 203.2, held.origin[1], held.origin[2]], ..held });
+    second.offset = Some(WorkOffset::Standard { number: 55 });
+    setup.workholding = vec![holder, second];
+    // A vise listed that the setup does not have is left out: never asked for, never named.
+    setup.run_on = vec![RunOn { use_id: "vise-2".into(), offset_place: None }, RunOn { use_id: "gone".into(), offset_place: None }];
+    assert_eq!(setup.runs().len(), 2, "{:?}", setup.run_findings());
+    let mid = |a: char| {
+        let axis = machine.head_axes.iter().chain(&machine.table_axes).find(|x| x.address == a).unwrap();
+        (axis.limits.min.unwrap() + axis.limits.max.unwrap()) / 2.0
+    };
+    let at = [mid('X') - 101.6, mid('Y'), mid('Z')];
+    let typed = |at: [f64; 3]| Some(OffsetPlace { at, from: OffsetFrom::Typed });
+    setup.offset_place = typed(at);
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)]).unwrap();
+    assert!(programs.iter().any(|p| p.text.contains("G55")), "{:?}", programs.iter().map(|p| &p.text).collect::<Vec<_>>());
+    // G55's place not typed: every offset gets its range, and the missing place is named.
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.notes.iter().any(|n| n.starts_with("Not checked on the machine as a whole: where G55 sits")), "{found:?}");
+    assert!(!format!("{found:?}").contains("gone"), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("{offset} X must be probed between "))), "{offset}: {found:?}");
+    }
+    // Both typed, 8 in apart: the whole program on the machine, each offset said, nothing past travel.
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("must be probed")), "{found:?}");
+    for offset in ["G54", "G55"] {
+        assert!(found.notes.iter().any(|n| n.starts_with(&format!("Checked on the machine with {offset} at X "))), "{offset}: {found:?}");
+    }
+    // Typed where vise-2 stands, 8 in along X from the holding vise: nothing said; 0.002 in off
+    // in Y: said, with both places (Verify Vera on #639).
+    use crate::cmd::manufacture_machine_check::places_off_spacing;
+    assert!(places_off_spacing(&s, &setup, DisplayUnits::Inches.into()).is_empty(), "{:?}", places_off_spacing(&s, &setup, DisplayUnits::Inches.into()));
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1] + 0.0508, at[2]]);
+    let off = places_off_spacing(&s, &setup, DisplayUnits::Inches.into());
+    assert!(
+        off.len() == 1 && off[0].starts_with("G55 is typed at X ") && off[0].contains("vise-2 (G55) stands where its part needs G55 at X "),
+        "{off:?}"
+    );
+    setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1], at[2]]);
+    // G55 typed past X's travel: said in red.
+    setup.run_on[0].offset_place = typed([at[0] + 2000.0, at[1], at[2]]);
+    let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
+    assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+}
+
+/// A setup cut in three vises: Simulate and Post list the worst hit in every vise it happens in,
+/// each named by its vise once, a rapid's said first, and another copy's stock as that stock.
+#[test]
+fn a_hit_is_listed_for_every_vise_it_happens_in() {
+    use crate::cmd::manufacture_part_check::tests::{plate_in_three_vises, plunge};
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let name = setup.operations.iter().find(|o| o.id == op).unwrap().name.clone();
+    let y = (jaw.min.y + jaw.max.y) / 2.0;
+    let found = |path: Arc<Toolpath>| part_issues(&s, &setup, &[(op.clone(), path)], &Watch::NONE, false, DisplayUnits::Inches.into());
+    // Down on the holding vise's jaw from vise-2's copy, and on vise-2's from vise-3's.
+    let on_jaws = found(plunge(&op, (jaw.min.x + jaw.max.x) / 2.0 - 200.0, y, jaw.max.z + 30.0, jaw.max.z - 10.0));
+    for vise in ["vise-2 (G55)", "vise-3 (G56)"] {
+        let starts = format!("RAPID into a fixture: {name} in {vise}, move 2, ");
+        assert!(on_jaws.hits.iter().any(|h| h.rapid && h.message.starts_with(&starts)), "{vise}: {:?}", on_jaws.hits);
+    }
+    assert!(!on_jaws.hits.iter().any(|h| h.message.contains(" in in ") || h.message.contains("vise (G54)")), "{:?}", on_jaws.hits);
+    // Down from the holding vise's program into the stock standing in vise-2.
+    let in_stock = found(plunge(&op, 230.0, 20.0, 40.0, 10.0));
+    let starts = format!("RAPID into the stock in vise-2 (G55): {name} in vise (G54), move 2, ");
+    assert!(in_stock.hits.iter().any(|h| h.message.starts_with(&starts)), "{:?}", in_stock.hits);
 }
 
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that

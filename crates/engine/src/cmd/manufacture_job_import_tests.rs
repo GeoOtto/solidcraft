@@ -840,14 +840,23 @@ fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
     job["bodies"] = json!([{"name": "Jaw", "role": "part"}]);
     job["setups"][0]["fixture_bodies"] = json!([]);
     job["setups"][0]["part_bodies"] = json!(["Jaw"]);
-    for (placement, y, said) in [(json!(null), -10.0, false), (json!(2), 40.0, false), (json!(3), -10.0, true)] {
+    for (placement, y, said) in [
+        (json!(null), -10.0, Some("in the model 2 times, and only the first")),
+        (json!(1), -10.0, None),
+        (json!(2), 40.0, None),
+        (json!(3), -10.0, Some("so the first is used")),
+    ] {
         job["setups"][0]["part_placement"] = placement;
         std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
         let mut s = Session::default();
         let r = run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
         let part = &s.doc.manufacture.setups[0].part_bodies;
         let at = s.world_state().unwrap().body(&part[0]).unwrap().body.exact_bounds().unwrap().min.y;
-        assert_eq!((part.len(), at, r["job"]["notes"].to_string().contains("so the first is used")), (1, y, said), "{r}");
+        assert_eq!((part.len(), at), (1, y), "{r}");
+        let notes = r["job"]["notes"].to_string();
+        for text in ["in the model 2 times, and only the first", "so the first is used"] {
+            assert_eq!(notes.contains(text), said == Some(text), "{notes}");
+        }
     }
 }
 
@@ -869,7 +878,7 @@ fn a_rebuilt_drill_goes_as_deep_as_the_original_or_stays_locked_and_says_why() {
     for (r, h, at) in [(3.0, 15.0, [45.0, 32.0, 20.0]), (3.0, 12.0, [45.0, 8.0, 20.0]), (5.0, 4.0, [45.0, 8.0, 20.0])] {
         run(&mut s, "solid.cylinder", json!({"radius": r, "height": h, "base": at, "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
     }
-    let point = 3.0 / (2.0420352248333655_f64 / 2.0).tan();
+    let point = 3.0 / cad_geom::det::tan(2.0420352248333655_f64 / 2.0);
     let (first, deeper, bored) = ([45.0, 20.0, 20.0], [45.0, 32.0, 20.0], [45.0, 8.0, 20.0]);
     let moves = json!([mv("rapid", [45.0, 20.0, 30.0], 0.0),
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": first, "axis": [0, 0, 1], "feed": 150.0}]);

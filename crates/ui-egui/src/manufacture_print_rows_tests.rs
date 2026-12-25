@@ -506,6 +506,31 @@ fn the_print_drags_to_any_size_and_shows_the_open_rows_callout() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A tag clicked on the print brings its line of a long list into sight.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tag_clicked_on_the_print_scrolls_the_list_to_its_line() {
+    let folder = std::env::temp_dir().join(format!("solidcraft-print-jump-{}", std::process::id()));
+    let texts: Vec<String> = (0..24).map(|k| format!("1.{}", 101 + k)).collect();
+    let lines: Vec<(f32, f32, &str)> = texts.iter().zip(0u8..).map(|(t, k)| (300.0, 560.0 - 20.0 * f32::from(k), t.as_str())).collect();
+    let (mut h, plane, _) = read_lines_on_a_block(&folder, &lines);
+    h.call("ui.resize", json!({"width": 1280, "height": 720}));
+    h.frames(4);
+    let row = rows().into_iter().find(|r| r["text"] == "1.124").expect("the last line");
+    let list = |h: &crate::scenario::Harness| {
+        let frame = h.app.universal_panel_frame().expect("panels");
+        crate::panel_runtime::egui_rect(frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("docked").outer)
+    };
+    let in_sight = |h: &crate::scenario::Harness| h.widget("1.124").is_some_and(|[x, y]| list(h).contains(egui::pos2(x as f32, y as f32)));
+    assert!(!in_sight(&h), "the list is longer than the panel");
+    // What a click on the tag leaves (`manufacture_print_view::show`).
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, row["number"].as_u64().unwrap())));
+    h.frames(30);
+    assert!(in_sight(&h), "{:?} in {:?}", h.widget("1.124"), list(&h));
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The panel docks right of the view like the Browser and History, so its edge drags (George,
 /// 2026-12-22: "it cant be resized"), and closing it closes the list.
 #[test]
