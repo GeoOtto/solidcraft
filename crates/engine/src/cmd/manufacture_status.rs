@@ -266,7 +266,7 @@ struct LetGoOf {
     key: u64,
     edits: u64,
     bodies: Vec<(String, Body)>,
-    picks: Vec<(String, Option<Named>)>,
+    picks: Picks,
 }
 
 /// The toolpaths let go of ([`make_room`]), the oldest first.

@@ -49,7 +49,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
 use super::manufacture_generate_order::Order;
-use super::manufacture_same_part::same_part;
+use super::manufacture_same_part::{Picks, same_part};
 use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
@@ -4678,8 +4678,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// What its picks named then ([`picks_named`]).
-    picks: Vec<(String, Option<Named>)>,
+    /// What its picks, and those of the toolpaths and setups it reads, named then.
+    picks: Picks,
     /// What it was last found current at.
     checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
@@ -4929,56 +4929,33 @@ fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
     Some(h.finish())
 }
 
-/// Whether the bodies a toolpath was made from are the same part now, and where they were built
-/// again, its `picks` still name the same faces and edges on them: the names follow the design's features,
-/// so the same metal made another way can have them elsewhere.
+/// The setups and the operations [`key_in`] reads for operation `oi` of setup `si`, itself among
+/// them: what `picks` its toolpath goes by. All of a setup its stock comes from, whichever of the
+/// two chains ([`rest_chain`], [`setups_before`]) names it: more than it reads, never less.
+fn read_for(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> (Vec<&Setup>, Vec<&Operation>) {
+    let Some(setup) = mfg.setups.get(si) else { return (Vec::new(), Vec::new()) };
+    let chain = rest_chain(mfg, si, oi);
+    let earlier = reads_earlier(setup, oi);
+    let mut setups: Vec<&Setup> = chain.iter().flatten().filter(|k| **k != si).filter_map(|k| mfg.setups.get(*k)).collect();
+    if earlier {
+        setups.extend(setups_before(mfg, setup));
+    }
+    let mut operations: Vec<&Operation> = setups.iter().flat_map(|su| &su.operations).collect();
+    let own = setup.operations.get(oi);
+    if chain.is_some() || earlier {
+        operations.extend(setup.operations.iter().take(oi));
+    } else if let Some(id) = own.and_then(|o| o.imported.as_ref()).and_then(|i| i.original.as_deref()) {
+        operations.extend(setup.operations.iter().find(|o| o.id == id));
+    }
+    operations.extend(own);
+    setups.push(setup);
+    (setups, operations)
+}
+
+/// Whether the bodies a toolpath was made from are the same part now, with its `picks` on the same
+/// faces, edges and corners of them.
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)], picks: &Picks) -> bool {
-    let mut built_again = false;
-    let same = bodies.iter().all(|(name, shape)| {
-        st.body(name).is_some_and(|b| {
-            built_again |= !b.body.same_shape(shape);
-            same_part(&b.body, shape)
-        })
-    });
-    same && (!built_again || picks.iter().all(|(pick, was)| named_by(st, pick) == *was))
-}
-
-/// What a toolpath's picks named when it was made ([`picks_named`]).
-type Picks = [(String, Option<Named>)];
-
-/// A face or an edge of a body, by its number there.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Named {
-    Face(usize),
-    Edge(usize),
-}
-
-/// What `pick`, "<body>::<name>", names on the design's bodies; `None` for anything else.
-fn named_by(st: &ModelState, pick: &str) -> Option<Named> {
-    let (body, name) = pick.rsplit_once("::")?;
-    let b = st.body(body)?;
-    let at = |names: &[String]| names.iter().position(|n| n == name);
-    at(&solidcraft_doc::naming::face_names(b)).map(Named::Face).or_else(|| at(&solidcraft_doc::naming::edge_names(b)).map(Named::Edge))
-}
-
-/// Each face and edge `op` and its setup name, with what it is on the bodies as they are.
-fn picks_named(st: &ModelState, setup: &Setup, op: &Operation) -> Vec<(String, Option<Named>)> {
-    fn texts(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::String(t) if t.contains("::") => out.push(t.clone()),
-            Value::Array(items) => items.iter().for_each(|v| texts(v, out)),
-            Value::Object(fields) => fields.values().for_each(|v| texts(v, out)),
-            _ => {}
-        }
-    }
-    let mut picks = Vec::new();
-    let of_setup = Setup { operations: Vec::new(), ..setup.clone() };
-    for v in [serde_json::to_value(op), serde_json::to_value(of_setup)].into_iter().flatten() {
-        texts(&v, &mut picks);
-    }
-    picks.sort();
-    picks.dedup();
-    picks.into_iter().map(|p| { let at = named_by(st, &p); (p, at) }).collect()
+    bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| same_part(&b.body, shape))) && picks.hold(st)
 }
 
 /// The fixture library's files as an answer about toolpaths takes them. Got before the store is
@@ -5832,7 +5809,6 @@ fn make_and_keep(
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
     let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
-    let picked = op;
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);
@@ -5896,7 +5872,8 @@ fn make_and_keep(
         return Err(STOPPED.into());
     }
     if let (Some((key, setup_id)), Some(edits)) = (key_in(s, &s.doc.manufacture, op_id, files.as_deref()), edits_of(s, op_id)) {
-        let picks = picks_named(st, setup, picked);
+        let (setups, operations) = read_for(mfg, si, oi);
+        let picks = Picks::named(st, &setups, &operations, bodies.iter().map(|(name, _)| name.as_str()));
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
