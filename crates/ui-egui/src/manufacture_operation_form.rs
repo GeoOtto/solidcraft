@@ -662,6 +662,8 @@ pub struct OperationForm {
     /// What the box stood for when the form opened: the operation's own distances, its setup's or
     /// the built-in ones. The operation gets its own only once the box says something else.
     pub(crate) fixture_avoid: FixtureAvoid,
+    /// Whether the setup has its own clearance: it then stands over the person's own default.
+    pub(crate) setup_clearance: bool,
     /// A contour's holding tabs.
     pub contour_tabs: crate::manufacture_contour_tabs::TabRows,
     /// Face: ends the operation was saved with, for the tool of diameter `face_ends_tool`. `None`,
@@ -1206,6 +1208,7 @@ impl OperationForm {
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_avoid: FixtureAvoid::DEFAULT,
+            setup_clearance: p.setup(setup).is_some_and(|s| s.fixture_avoid.is_some()),
             contour_tabs: crate::manufacture_contour_tabs::TabRows::new(doc),
             contour_entry: None,
             face_ends: None,

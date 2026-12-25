@@ -1246,6 +1246,39 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// One clearance to fixtures for the whole setup, so a job in low jaws has it typed once.
+#[test]
+fn a_setup_has_one_clearance_to_fixtures_for_all_its_toolpaths() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let id = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let open = |h: &mut Harness| {
+        let prog = program(&mut h.app);
+        edit_setup_form(&h.app, &prog, &prog["setups"][0])
+    };
+    let sent = |h: &Harness, f: &SetupForm| setup_params(&h.app.session.doc, f).map(|p| p.get("fixture_avoid").cloned());
+    let mut f = open(&mut h);
+    assert_eq!(f.workholding.clearance, "0.1 in", "never blank");
+    assert_eq!(sent(&h, &f), Ok(None), "left alone, it says nothing");
+    f.workholding.clearance = ".003".into();
+    let set = sent(&h, &f).unwrap().unwrap();
+    assert!(["radial", "axial"].iter().all(|k| (set["set"][k].as_f64().unwrap() - 0.0762).abs() < 1e-9), "{set}");
+    h.app.run("cam.setup.update", json!({"setup": id, "fixture_avoid": set})).unwrap();
+    let mut f = open(&mut h);
+    assert_eq!(f.workholding.clearance, "0.003 in");
+    assert_eq!(sent(&h, &f), Ok(None), "opened and saved as it is");
+    f.workholding.clearance = "0".into();
+    assert_eq!(sent(&h, &f).unwrap().unwrap()["set"]["axial"], 0.0, "none at all is fine");
+    for back in [".1", " "] {
+        f.workholding.clearance = back.into();
+        assert_eq!(sent(&h, &f), Ok(Some(json!({"set": null}))), "{back:?} is the shop's own again");
+    }
+    f.workholding.clearance = "-.01".into();
+    assert!(sent(&h, &f).unwrap_err().contains("Clearance to fixtures"));
+}
+
 /// The shop's starting values are read beside the window while the workspace is up, so a form that
 /// opens has them without looking at the shared drive; a drive that drops out leaves them.
 #[test]

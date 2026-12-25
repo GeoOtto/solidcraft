@@ -158,6 +158,24 @@ fn a_new_toolpath_opens_with_them_and_a_share_follows_the_tool() {
 /// Roughing's own stock to leave goes by the tool; a person's default comes before it, and Back
 /// lets it go by the tool again.
 #[test]
+fn a_setups_own_clearance_to_fixtures_stands_over_the_persons_default() {
+    // .003" set for a job in low jaws was undone by a default kept from another job.
+    let (mut app, setup) = job();
+    let mine = saved(&[(F::FixtureClearance, S::Pocket, Amount::Mm(2.0))]);
+    let opened = |app: &mut SolveApp| {
+        let mut form = new_form(app, &setup, S::Pocket, "half");
+        follow(&app.session.doc, &mut form, &mine);
+        mm(&app.session.doc, &form.fixture_clearance)
+    };
+    near(opened(&mut app), 2.0);
+    let avoid = |set: Value| json!({"setup": setup.as_str(), "fixture_avoid": {"set": set}});
+    app.run("cam.setup.update", avoid(json!({"radial": 0.0762, "axial": 0.0762}))).unwrap();
+    assert!((opened(&mut app) - 0.0762).abs() < 1e-6);
+    app.run("cam.setup.update", avoid(Value::Null)).unwrap();
+    near(opened(&mut app), 2.0);
+}
+
+#[test]
 fn it_comes_before_the_stock_roughing_leaves_by_itself() {
     let (mut app, setup) = job();
     let mut form = new_form(&mut app, &setup, S::Adaptive, "half");

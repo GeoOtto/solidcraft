@@ -1125,6 +1125,21 @@ fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
 }
 
 #[test]
+fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut pocket = |bottom: f64| add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}));
+    let (follows, own) = (pocket(15.0), pocket(16.0));
+    let avoid = |mm: f64| json!({"set": {"radial": mm, "axial": mm}});
+    run(&mut s, "cam.operation.update", json!({"operation": own, "fixture_avoid": avoid(1.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": follows}));
+    run(&mut s, "cam.operation.generate", json!({"operation": own}));
+    assert!(out_of_date_operations(&s).is_empty());
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_avoid": avoid(0.5)}));
+    assert_eq!(out_of_date_operations(&s), vec![follows]);
+}
+
+#[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

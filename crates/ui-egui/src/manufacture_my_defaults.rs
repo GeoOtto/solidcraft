@@ -779,7 +779,13 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
         lift(doc, form, [own(F::Clearance), own(F::Retract)]);
     }
     for &field in Field::ALL {
-        if field.every() || !field.applies(now.1) || form.mine.typed.contains(&field) || follows_cusp(form, field) {
+        // The setup's own clearance to fixtures is typed for this job: a default never undoes it.
+        if (field == F::FixtureClearance && form.setup_clearance)
+            || field.every()
+            || !field.applies(now.1)
+            || form.mine.typed.contains(&field)
+            || follows_cusp(form, field)
+        {
             continue;
         }
         let own = usable(doc, saved, field, now.1).and_then(|a| held(doc, form, field, &a));

@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.fix_clearance_tip": "How far every toolpath in this setup stays off its vises and clamps, beside them and over them. A toolpath can have its own."
+  },
+  "ar": {
+    "ui.cam.fix_clearance_tip": "المسافة التي يبتعدها كل مسار أداة في هذا الإعداد عن الملازم والمشابك، بجانبها وفوقها. يمكن أن يكون لمسار الأداة قيمته الخاصة."
+  },
+  "de": {
+    "ui.cam.fix_clearance_tip": "Wie weit jeder Werkzeugweg dieser Aufspannung von Schraubstöcken und Spannern wegbleibt, seitlich und darüber. Ein Werkzeugweg kann seinen eigenen Wert haben."
+  },
+  "he": {
+    "ui.cam.fix_clearance_tip": "המרחק שכל מסלול כלי בהצמדה הזו שומר מהמלחציים ומהמהדקים, לצידם ומעליהם. למסלול כלי יכול להיות ערך משלו."
+  },
+  "ja": {
+    "ui.cam.fix_clearance_tip": "この段取りのすべてのツールパスを、バイスやクランプから横と上にどれだけ離すか。ツールパスごとに別の値にもできます。"
+  },
+  "ko": {
+    "ui.cam.fix_clearance_tip": "이 셋업의 모든 툴패스가 바이스와 클램프에서 옆과 위로 떨어지는 거리입니다. 툴패스마다 따로 정할 수도 있습니다."
+  },
+  "vi": {
+    "ui.cam.fix_clearance_tip": "Mọi đường chạy dao trong lần gá này cách ê tô và vấu kẹp bao xa, ở bên cạnh và phía trên. Mỗi đường chạy dao có thể có số riêng."
+  },
+  "zh": {
+    "ui.cam.fix_clearance_tip": "此装夹中的所有刀具路径在侧面和上方与虎钳和压板保持的距离。单个刀具路径可以有自己的值。"
+  }
+}
