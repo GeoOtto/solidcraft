@@ -162,6 +162,19 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
                     out.moves += 1;
                     out.shortest = out.shortest.min(len / IN);
                     out.tiny += usize::from(len < 0.01 * IN);
+                    if len < 0.01 * IN && std::env::var("TINY").is_ok() {
+                        println!("TINY {i} {:.4} {:?} {:.3} {:.3} feed {:.0}", len / IN, m.role, m.to[0] / IN, m.to[1] / IN, m.feed / IN);
+                        for q in i.saturating_sub(2)..(i + 3).min(moves.len()) {
+                            println!(
+                                "   {q} {:?} {:.4} {:.4} {:?} {:.0}",
+                                moves[q].role,
+                                moves[q].to[0] / IN,
+                                moves[q].to[1] / IN,
+                                moves[q].kind,
+                                moves[q].feed / IN
+                            );
+                        }
+                    }
                     let each = len / steps;
                     for points in points.chunks(8) {
                         let span = |c: f64, l: f64, n: usize| {
@@ -322,21 +335,25 @@ fn side_by_side() {
         let z = -0.25 * IN;
         let held = most_memory();
         let t = std::time::Instant::now();
-        let old = adaptive::clear_level_air(
-            &K,
-            adaptive::Area::ToolCentre(&area),
-            Some(&case.stock),
-            cutter,
-            z,
-            case.load * IN,
-            &feeds(),
-            &entry,
-            adaptive::FrontStyle::default(),
-            Stop::NEVER,
-            &|_| {},
-            None,
-            Some(&air),
-        );
+        let old = if std::env::var("STEER_NEW").is_ok() {
+            Ok(Default::default())
+        } else {
+            adaptive::clear_level_air(
+                &K,
+                adaptive::Area::ToolCentre(&area),
+                Some(&case.stock),
+                cutter,
+                z,
+                case.load * IN,
+                &feeds(),
+                &entry,
+                adaptive::FrontStyle::default(),
+                Stop::NEVER,
+                &|_| {},
+                None,
+                Some(&air),
+            )
+        };
         let old_took = t.elapsed().as_secs_f64();
         let old_held = most_memory();
         let t = std::time::Instant::now();
