@@ -1498,6 +1498,7 @@ fn base_scene_key_with_names(
     crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
     crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     crate::manufacture_stock_view::scene_key(app).hash(&mut h);
+    crate::manufacture_rev_compare::scene_key(app).hash(&mut h);
     crate::manufacture_toolpath_view::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
@@ -2691,6 +2692,10 @@ pub(crate) fn body_face_rgba(app: &SolveApp, b: &solidcraft_engine::doc::ModelBo
 
 fn resolve_appearance(app: &SolveApp, doc: &solidcraft_engine::doc::Document, b: &solidcraft_engine::doc::ModelBody) -> ResolvedAppearance {
     let s = &app.session;
+    if let Some(face_looks) = crate::manufacture_rev_compare::face_looks(app, &b.name) {
+        // Two revisions side by side: what changed in its color, the rest in the plain body color.
+        return ResolvedAppearance { component: None, body: None, opacity: 1.0, display: 1.0, face_looks, pbr: None };
+    }
     if s.surface_types {
         // Surface Types: every face in its kind's colour, drawn solid; a plane keeps the theme's
         // body grey, whatever look, material or component colour the design gives it.
@@ -4040,12 +4045,17 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     // camera move keeps, never in the sketch scene, which a move can rebuild every frame: a vise's
     // many triangles written again on each frame of an orbit made the view crawl (George,
     // 2026-12-09: "the framerate in millmold has tanked").
-    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
-    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
-    // The in-process stock, under the toolpaths' lines (2026-12-23).
-    crate::manufacture_stock_view::add_to_scene(app, &mut sc);
-    // The shown toolpaths' moves, kept on the card while the camera moves (2026-12-17).
-    crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
+    if crate::manufacture_rev_compare::side(app).is_some() {
+        // Two revisions side by side: the parts alone, and the place of what is gone.
+        crate::manufacture_rev_compare::add_to_scene(app, &mut sc);
+    } else {
+        crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
+        crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
+        // The in-process stock, under the toolpaths' lines (2026-12-23).
+        crate::manufacture_stock_view::add_to_scene(app, &mut sc);
+        // The shown toolpaths' moves, kept on the card while the camera moves (2026-12-17).
+        crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
+    }
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
         for d in block {
@@ -4325,7 +4335,9 @@ fn body_scene(
     let visible = |b: &&solidcraft_engine::doc::ModelBody| {
         (app.body_drawn(&b.name) || isolate_ghost(app, &b.name).is_some()) && !app.preview.effective_replaced().contains(&b.name)
     };
-    let shown_names: Vec<&str> = st.bodies.iter().filter(visible).map(|b| b.name.as_str()).collect();
+    // Both bodies of a comparison keep their colors though each view shows one of them.
+    let kept_look = |b: &&solidcraft_engine::doc::ModelBody| visible(b) || crate::manufacture_rev_compare::compared(app, &b.name);
+    let shown_names: Vec<&str> = st.bodies.iter().filter(kept_look).map(|b| b.name.as_str()).collect();
     let shown: Vec<&solidcraft_engine::doc::ModelBody> =
         st.bodies.iter().enumerate().filter(|(i, b)| takes(*i) && visible(b)).map(|(_, b)| b).collect();
     let mut arena = app.viewport.palette.lock().unwrap_or_else(|e| e.into_inner());
@@ -4350,6 +4362,7 @@ fn body_scene(
     // more than once that look the same share its slots: a slot per face of every placement
     // filled the palette (`MAX_PALETTE`) at a hundred placements of a large assembly, and the
     // rest were drawn in one grey, without edges.
+    let compared = crate::manufacture_rev_compare::scene_key(app);
     let mut copy_keys: std::collections::HashMap<(usize, u64, bool), String> = std::collections::HashMap::new();
     let keyed: Vec<_> = shown
         .iter()
@@ -4365,12 +4378,12 @@ fn body_scene(
                     key
                 }
             };
-            let identity = at_display_key(identity, display);
+            let identity = at_display_key(identity, display) ^ compared;
             let copy = b
                 .placed_definition()
                 // A copy drawn finer than the others (zoomed in on) is drawn from its own plan, in
                 // its face slots: shared, they would name no motion, and a joint drag would leave it.
-                .filter(|_| repeated_copy(app, b) && refined(app, b).is_none())
+                .filter(|_| compared == 0 && repeated_copy(app, b) && refined(app, b).is_none())
                 .map(|definition| (definition, at_display_key(look_key(scene_doc, b, &appearance.faces, colored), display)));
             let slots = match copy {
                 Some((definition, look)) => {
@@ -9712,6 +9725,7 @@ fn highlighted_cow(app: &SolveApp) -> std::borrow::Cow<'_, [Sel]> {
         && crate::joint_handles::began_on(app).is_none()
         && crate::agent_chat::hovered_chip(app).is_empty()
         && !crate::manufacture_inspect::lights(app)
+        && !crate::manufacture_rev_compare::lights(app)
         && !crate::manufacture_casting_form::lights(app)
         && !crate::manufacture_print_rows::lights(app)
     {
@@ -13726,6 +13740,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     paint_device_pivot(app, &painter, &proj);
     crate::model_annotations::draw(app, &painter, &proj);
     crate::manufacture_print_dims::paint(app, &painter, &proj);
+    crate::manufacture_rev_compare::paint(app, ui, &painter, &proj);
     crate::model_weld_symbols::draw(app, &painter, &proj);
     crate::model_gdt::show(app, &painter, &proj, hover.filter(|_| inside));
     crate::model_notes::show(app, ui, &painter, &proj, hover.filter(|_| inside));

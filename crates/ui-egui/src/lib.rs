@@ -255,6 +255,7 @@ pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
 pub mod manufacture_probe_pick;
+mod manufacture_rev_compare;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_setup_art;
@@ -4178,6 +4179,10 @@ impl SolveApp {
             manufacture_inspect::start(self, id);
             return;
         }
+        if manufacture_rev_compare::handles(id) {
+            manufacture_rev_compare::start(self);
+            return;
+        }
         if manufacture_print_rows::handles(id) {
             manufacture_print_rows::start(self, id);
             return;
@@ -5075,6 +5080,10 @@ impl SolveApp {
     /// Is a body drawn in the view, and picked there? A shown body at 0% ([`Self::display_opacity`])
     /// is neither, though the Browser shows it as shown.
     pub(crate) fn body_drawn(&self, name: &str) -> bool {
+        // Two revisions side by side: each view shows its own, hidden or not.
+        if let Some(drawn) = manufacture_rev_compare::draws(self, name) {
+            return drawn;
+        }
         self.body_visible(name) && self.display_opacity(name) > 0.0 && !manufacture_fixture_library::model_alone(self)
     }
 
@@ -5102,6 +5111,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_rev_compare::highlighted(self));
         v.extend(manufacture_casting_form::highlighted(self));
         v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
@@ -6760,6 +6770,7 @@ impl SolveApp {
         manufacture_job::show(self, ui.ctx());
         manufacture_export::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
+        manufacture_rev_compare::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         manufacture_print_on_part::show(self, ui.ctx());

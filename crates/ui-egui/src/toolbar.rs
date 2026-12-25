@@ -144,7 +144,9 @@ pub(crate) fn state_overlay(app: &SolveApp) -> StateOverlay {
 /// Query the engine with the same live facts supplied to the ribbon.
 #[cfg(test)]
 pub(crate) fn shows_pressed(app: &SolveApp, id: &str) -> bool {
-    command_state(&app.session, &state_overlay(app), id).pressed || crate::manufacture_inspect::pressed(app, id)
+    command_state(&app.session, &state_overlay(app), id).pressed
+        || crate::manufacture_inspect::pressed(app, id)
+        || (crate::manufacture_rev_compare::handles(id) && crate::manufacture_rev_compare::open(app))
 }
 
 /// An application-bar chip for something on offer (Update) at the right of `span` (the bar's free

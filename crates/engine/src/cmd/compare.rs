@@ -65,6 +65,11 @@ fn number(cmd: &str, p: &Value, key: &str, default: f64, range: std::ops::RangeI
 
 /// The two bodies: `a` and `b`, else the two selected bodies, else the design's only two.
 fn pair(s: &Session, st: &solidcraft_doc::ModelState, p: &Value, cmd: &str) -> Result<(String, String)> {
+    two_bodies(s, st, p, cmd, ["a", "b"])
+}
+
+/// [`pair`], under the names `ka` and `kb`.
+pub(super) fn two_bodies(s: &Session, st: &solidcraft_doc::ModelState, p: &Value, cmd: &str, [ka, kb]: [&str; 2]) -> Result<(String, String)> {
     let given = |k: &str| -> Result<Option<String>> {
         match p.get(k) {
             None | Some(Value::Null) => Ok(None),
@@ -72,7 +77,7 @@ fn pair(s: &Session, st: &solidcraft_doc::ModelState, p: &Value, cmd: &str) -> R
             Some(_) => Err(bad(cmd, format!("`{k}` must be a body name"))),
         }
     };
-    let (a, b) = match (given("a")?, given("b")?) {
+    let (a, b) = match (given(ka)?, given(kb)?) {
         (Some(a), Some(b)) => (a, b),
         (None, None) => {
             let selected: Vec<String> =
@@ -80,10 +85,10 @@ fn pair(s: &Session, st: &solidcraft_doc::ModelState, p: &Value, cmd: &str) -> R
             let all: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
             match (selected.as_slice(), all.as_slice()) {
                 ([a, b], _) | (_, [a, b]) => (a.clone(), b.clone()),
-                _ => return Err(bad(cmd, "give `a` and `b` (or select two bodies)")),
+                _ => return Err(bad(cmd, format!("give `{ka}` and `{kb}` (or select two bodies)"))),
             }
         }
-        _ => return Err(bad(cmd, "give both `a` and `b`")),
+        _ => return Err(bad(cmd, format!("give both `{ka}` and `{kb}`"))),
     };
     for n in [&a, &b] {
         if st.body(n).is_none() {
@@ -91,7 +96,7 @@ fn pair(s: &Session, st: &solidcraft_doc::ModelState, p: &Value, cmd: &str) -> R
         }
     }
     if a == b {
-        return Err(bad(cmd, "`a` and `b` must be two different bodies"));
+        return Err(bad(cmd, format!("`{ka}` and `{kb}` must be two different bodies")));
     }
     Ok((a, b))
 }
@@ -288,7 +293,7 @@ enum CutFailure {
 
 /// Whether the work running on this thread was cancelled by whoever waits for it: the token over
 /// it (a design closing, a job's Cancel) or the watch over it (an agent's request cancelled).
-fn caller_cancelled() -> bool {
+pub(super) fn caller_cancelled() -> bool {
     solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled()) || solidcraft_kernel::watch::cancelled()
 }
 

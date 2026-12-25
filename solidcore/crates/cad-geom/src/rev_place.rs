@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::det;
-use crate::rev_match::{Form, Limits, Matches, Measured, Shape, compare};
+use crate::rev_match::{Form, Limits, Matches, Measured, Shape, State, compare};
 use crate::rigid::Rigid3;
 use crate::vec_geom::Vec3Geom;
 use cad_values::Vec3;
@@ -33,6 +33,48 @@ const ONE_SHIFT: f64 = 0.1;
 /// Lying as they are is taken when its share is this close to the best.
 const TIE: f64 = 0.02;
 
+/// Two solids of which less than this is found again are not lined up.
+const LINED_UP: f64 = 0.4;
+
+/// How well two solids lie on each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fit {
+    /// The largest distance between two faces called the same: how much of the limit the lining up
+    /// and the files' own rounding used up.
+    pub apart: f64,
+    /// Faces of the two solids that are the same, also those the same at every point asked.
+    pub same: usize,
+    /// Faces that are the same but for a little.
+    pub slight: usize,
+    /// Faces that end elsewhere.
+    pub outline: usize,
+}
+
+impl Fit {
+    fn of(m: &Matches) -> Fit {
+        let mut out = Fit::default();
+        for m in m.old.iter().chain(&m.new) {
+            match m.state {
+                State::Same | State::AtPoints => {
+                    out.same += 1;
+                    out.apart = out.apart.max(m.apart);
+                }
+                State::Slight => out.slight += 1,
+                State::Outline => out.outline += 1,
+                State::Changed | State::Unsure => {}
+            }
+        }
+        out
+    }
+
+    /// Nothing is the same and faces are only nearly so: the two do not lie well on each other,
+    /// which says nothing about what changed.
+    #[must_use]
+    pub fn loose(&self) -> bool {
+        self.same == 0 && self.slight > 0
+    }
+}
+
 /// A way the old solid lies on the new one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placing {
@@ -42,23 +84,40 @@ pub struct Placing {
     pub matches: Matches,
     /// The part of the two solids it explains ([`Matches::share`]).
     pub share: f64,
+    /// How well they lie on each other.
+    pub fit: Fit,
+}
+
+impl Placing {
+    /// Whether enough is found again for a list of what changed to mean anything. Of a round part
+    /// that also moved, or of two different parts, it is not.
+    #[must_use]
+    pub fn lined_up(&self) -> bool {
+        self.share >= LINED_UP
+    }
 }
 
 /// The ways the old solid lies on the new, best first: as they are when that is nearly as good as
-/// any, then the one that explains the most, of equal ones the least turned. The first is always there, however little it explains; the rest are those
-/// that explain nearly as much (`within` of the best share), such as a symmetric part turned over.
+/// any, then the one that explains the most, of equal ones the one with the most faces the same, then
+/// the least turned. The first is always there, however little it explains
+/// ([`Placing::lined_up`]); the rest are those that explain nearly as much (`within` of the best
+/// share), such as a symmetric part turned over. `None` when `stop` says so.
 #[must_use]
 pub fn placings<A: Measured, B: Measured>(
     old: &A,
     new: &B,
     limits: Limits,
     within: f64,
-) -> Vec<Placing> {
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<Placing>> {
     let (a, b) = (Marks::of(old.shape()), Marks::of(new.shape()));
     let reach = reach_of(old.shape());
     let mut tried = vec![Rigid3::IDENTITY];
-    for m in suggested(&a, &b) {
-        let m = settled(refined(&a, &b, &m), reach, limits.same);
+    let found = suggested(&a, &b, stop)?;
+    let halves = found.first().map(|m| halves(&a, &b, m)).unwrap_or_default();
+    let refined = found.iter().map(|m| refined(&a, &b, m));
+    for m in halves.into_iter().chain(refined) {
+        let m = settled(m, reach, limits.same);
         if tried.len() <= COMPARED
             && !tried
                 .iter()
@@ -67,18 +126,16 @@ pub fn placings<A: Measured, B: Measured>(
             tried.push(m);
         }
     }
-    let mut out: Vec<Placing> = tried
-        .into_iter()
-        .map(|motion| {
-            let matches = compare(old, new, &motion, limits);
-            let share = matches.share(old.shape(), new.shape());
-            Placing {
-                motion,
-                matches,
-                share,
-            }
-        })
-        .collect();
+    let mut out = Vec::new();
+    for motion in tried {
+        let matches = compare(old, new, &motion, limits, stop)?;
+        out.push(Placing {
+            motion,
+            share: matches.share(old.shape(), new.shape()),
+            fit: Fit::of(&matches),
+            matches,
+        });
+    }
     let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
     out.retain(|p| p.share >= best - within.max(TIE));
     let turn = |p: &Placing| p.motion.angle_to(&Rigid3::IDENTITY);
@@ -88,10 +145,11 @@ pub fn placings<A: Measured, B: Measured>(
         stays(q)
             .cmp(&stays(p))
             .then(level(q).total_cmp(&level(p)))
+            .then(q.fit.same.cmp(&p.fit.same))
             .then(turn(p).total_cmp(&turn(q)))
             .then(p.motion.shift.len().total_cmp(&q.motion.shift.len()))
     });
-    out
+    Some(out)
 }
 
 /// A face as a landmark: its kind and size, and a place that goes with it.
@@ -191,7 +249,7 @@ fn one(a: &Rigid3, b: &Rigid3) -> bool {
 }
 
 /// Motions worth comparing in full, those that carry the most landmarks onto one like them first.
-fn suggested(a: &Marks, b: &Marks) -> Vec<Rigid3> {
+fn suggested(a: &Marks, b: &Marks, stop: &dyn Fn() -> bool) -> Option<Vec<Rigid3>> {
     // The old faces with few like them, and which those are.
     let mut rare: Vec<(usize, &Mark, Vec<&Mark>)> = a
         .0
@@ -217,6 +275,9 @@ fn suggested(a: &Marks, b: &Marks) -> Vec<Rigid3> {
     'all: for (i, p) in rare.iter().enumerate() {
         for (j, q) in rare.iter().enumerate().skip(i + 1) {
             for r in rare.iter().skip(j + 1) {
+                if stop() {
+                    return None;
+                }
                 let Some(from) = frame(p.1.at, q.1.at, r.1.at) else {
                     continue;
                 };
@@ -244,7 +305,7 @@ fn suggested(a: &Marks, b: &Marks) -> Vec<Rigid3> {
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found.truncate(COMPARED);
-    found.into_iter().map(|(_, m)| m).collect()
+    Some(found.into_iter().map(|(_, m)| m).collect())
 }
 
 fn size(m: &Mark) -> f64 {
@@ -334,6 +395,32 @@ fn refined(a: &Marks, b: &Marks, m: &Rigid3) -> Rigid3 {
         best = fitted(&pairs, &best);
     }
     best
+}
+
+/// `m` fitted to each half of its landmarks when they pull two ways: what a revision moved by a
+/// little, and the rest. The fit of all of them lies between and is right for neither.
+fn halves(a: &Marks, b: &Marks, m: &Rigid3) -> Vec<Rigid3> {
+    let grid = Grid::of(b);
+    let pairs: Vec<(Vec3, Vec3)> =
+        a.0.iter()
+            .filter_map(|p| grid.at(p, m).map(|q| (p.at, q.at)))
+            .collect();
+    let all = fitted(&pairs, m);
+    let off = |(p, q): &(Vec3, Vec3)| *q - all.point(*p);
+    let Some(way) = pairs
+        .iter()
+        .map(off)
+        .max_by(|u, v| u.len2().total_cmp(&v.len2()))
+        .filter(|v| v.len() > 1e-5)
+    else {
+        return Vec::new();
+    };
+    let (one, other): (Vec<_>, Vec<_>) = pairs.iter().partition(|p| off(p).dot(way) > 0.0);
+    [one, other]
+        .into_iter()
+        .filter(|h| h.len() >= 4)
+        .map(|h| fitted(&h, &all))
+        .collect()
 }
 
 /// The motion nearest `m` that carries each pair's first point nearest its second, by the least

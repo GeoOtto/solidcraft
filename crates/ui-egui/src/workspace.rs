@@ -961,6 +961,7 @@ pub const SECTIONS: &[Section] = &[
             "contact.check",
             "inspect.overhang",
             "inspect.compare",
+            "inspect.compare_revs",
             "inspect.socket_reach",
             "inspect.thickness",
         ],
@@ -1163,7 +1164,7 @@ pub const SECTIONS: &[Section] = &[
         tab: "MANUFACTURE",
         panel: "INSPECT",
         promoted: 3,
-        ids: &["inspect.measure", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows"],
+        ids: &["inspect.measure", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows", "inspect.compare_revs"],
     },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.library", "cam.fixtures.library", "cam.tools.import", "cam.operation.manual_nc"] },
     // The shop job the design was opened for: its Work Order page, setups named from its ops.

@@ -21,6 +21,10 @@ const MOST_INSIDE: usize = 60;
 /// How far an edge may bow from the chords between its points: a thousandth of the body, no finer
 /// than this (mm). Its distances are measured on the edge itself.
 const LEAST_SAG: f64 = 0.02;
+/// Where on each step between two of an edge's points three more are taken, and how much closer a
+/// curve is walked that has no points to ask for.
+const BETWEEN: [f64; 3] = [0.21, 0.47, 0.78];
+const FINER: f64 = 0.01;
 /// A face is told by its plane, cylinder, cone, sphere or torus only when its own points lie this
 /// close to it (mm): an imported spline can be named after a torus it merely comes near.
 const ON_FORM: f64 = 1e-4;
@@ -94,6 +98,30 @@ fn inside(face: &mut dyn TrimmedFace, free: bool) -> (Vec<Inside>, f64) {
     (out, area * (u1 - u0).abs() / across.len() as f64)
 }
 
+/// Points along edge `e`. Between two of the kernel's an arc may bow by as much as `sag`, and a
+/// straight line has only its ends: a few more on the curve itself, unevenly spaced, tell a side
+/// that bows from one that does not.
+fn outline(query: &Query<'_>, e: usize, sag: f64) -> Vec<Vec3> {
+    let coarse = query.edge_points(e, sag).unwrap_or_default();
+    let between = |[(t, p), (u, _)]: &[(f64, Vec3); 2]| {
+        let more = BETWEEN.map(|x| query.edge_at(e, t + (u - t) * x).map(|a| a.0));
+        let [a, b, c] = more;
+        Some([*p, a?, b?, c?])
+    };
+    let mut out = Vec::new();
+    for step in coarse.windows(2) {
+        let found = <&[(f64, Vec3); 2]>::try_from(step).ok().and_then(between);
+        let Some(found) = found else {
+            // A curve that can only be walked.
+            let fine = query.edge_points(e, sag * FINER).unwrap_or_default();
+            return fine.into_iter().map(|p| p.1).collect();
+        };
+        out.extend(found);
+    }
+    out.extend(coarse.last().map(|p| p.1));
+    out
+}
+
 impl<'a> RevSolid<'a> {
     /// `None` for a mesh body: it has no faces to compare.
     #[must_use]
@@ -107,7 +135,7 @@ impl<'a> RevSolid<'a> {
         let mut shape = Shape::default();
         let mut of_face = vec![Vec::new(); body.face_count()];
         for e in 0..body.edge_count() {
-            let points: Vec<Vec3> = query.edge_points(e, sag).unwrap_or_default().into_iter().map(|p| p.1).collect();
+            let points = outline(&query, e, sag);
             let faces = query.edge_faces(e);
             for f in &faces {
                 if let Some(list) = of_face.get_mut(*f)

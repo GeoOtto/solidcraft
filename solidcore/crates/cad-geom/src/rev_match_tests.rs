@@ -360,10 +360,14 @@ const fn hole(x: f64, y: f64, radius: f64) -> Round {
 }
 const HOLES: [Round; 2] = [hole(20.0, 20.0, 5.0), hole(70.0, 30.0, 8.0)];
 
+fn whole(a: &impl Measured, b: &impl Measured) -> Matches {
+    compare(a, b, &Rigid3::IDENTITY, LIMITS, &|| false).unwrap()
+}
+
 /// Compared both ways round, which must agree.
 fn told(a: &Plate, b: &Plate) -> Matches {
-    let m = compare(a, b, &Rigid3::IDENTITY, LIMITS);
-    let back = compare(b, a, &Rigid3::IDENTITY, LIMITS);
+    let m = whole(a, b);
+    let back = whole(b, a);
     assert_eq!((&m.old, &m.new), (&back.new, &back.old));
     m
 }
@@ -421,14 +425,14 @@ fn a_small_change_says_how_much() {
         &Plate::new(SIZE, &[hole(20.0, 20.0, 5.00635), HOLES[1]], None),
     );
     assert!(
-        matches!(m.old[6].state, State::Slight(d) if (d - 0.00635).abs() < 1e-6),
+        m.old[6].state == State::Slight && (m.old[6].apart - 0.00635).abs() < 1e-6,
         "{:?}",
         m.old[6]
     );
-    assert!(matches!(m.old[1].state, State::Slight(_)));
+    assert_eq!(m.old[1].state, State::Slight);
     let m = told(&a, &Plate::new([100.0, 60.0, 20.01], &HOLES, None));
     assert!(
-        matches!(m.old[1].state, State::Slight(d) if (d - 0.01).abs() < 1e-6),
+        m.old[1].state == State::Slight && (m.old[1].apart - 0.01).abs() < 1e-6,
         "{:?}",
         m.old[1]
     );
@@ -449,7 +453,9 @@ fn a_new_hole_and_one_gone_are_changed() {
         m.new[8],
         FaceMatch {
             state: State::Changed,
-            with: vec![]
+            with: vec![],
+            apart: 0.0,
+            spacing: None,
         }
     );
     assert_eq!(
@@ -529,35 +535,25 @@ fn a_free_form_face_is_the_same_only_by_its_net() {
         p.shape.faces[1].form = Form::Free(n);
         Free(p)
     };
-    let m = compare(&with(None), &with(None), &Rigid3::IDENTITY, LIMITS);
+    let m = whole(&with(None), &with(None));
     assert!(
-        matches!(m.old[1].state, State::AtPoints { apart, spacing } if apart < 1e-9 && spacing > 1.0),
+        m.old[1].state == State::AtPoints
+            && m.old[1].apart < 1e-9
+            && m.old[1].spacing.unwrap() > 1.0,
         "{:?}",
         m.old[1]
     );
-    let m = compare(&a0, &with(None), &Rigid3::IDENTITY, LIMITS);
+    let m = whole(&a0, &with(None));
     assert!(
-        matches!(m.old[1].state, State::AtPoints { .. }),
+        m.old[1].state == State::AtPoints,
         "a flat against a free-form face"
     );
     assert_eq!(
-        compare(
-            &with(Some(net(0.0))),
-            &with(Some(net(0.001))),
-            &Rigid3::IDENTITY,
-            LIMITS
-        )
-        .old[1]
-            .state,
+        whole(&with(Some(net(0.0))), &with(Some(net(0.001)))).old[1].state,
         State::Same
     );
-    let m = compare(
-        &with(Some(net(0.0))),
-        &with(Some(net(1.0))),
-        &Rigid3::IDENTITY,
-        LIMITS,
-    );
-    assert!(matches!(m.old[1].state, State::AtPoints { .. }));
+    let m = whole(&with(Some(net(0.0))), &with(Some(net(1.0))));
+    assert_eq!(m.old[1].state, State::AtPoints);
 }
 
 /// A plate whose free-form top answers as the flat it is.
@@ -656,7 +652,7 @@ fn turn(axis: Vec3, angle: f64, shift: Vec3) -> Rigid3 {
 }
 
 fn best(a: &impl Measured, b: &impl Measured) -> Placing {
-    placings(a, b, LIMITS, 0.05).remove(0)
+    placings(a, b, LIMITS, 0.05, &|| false).unwrap().remove(0)
 }
 
 fn all_same(p: &Placing) -> bool {
@@ -740,7 +736,7 @@ fn a_change_does_not_pull_the_lining_up_along() {
         .collect();
     assert_eq!(changed, [0, 1, 6], "{p:?}");
     assert!(
-        matches!(p.matches.old[6].state, State::Slight(d) if (d - 0.015).abs() < 1e-3),
+        p.matches.old[6].state == State::Slight && (p.matches.old[6].apart - 0.015).abs() < 1e-3,
         "{:?}",
         p.matches.old[6]
     );
@@ -768,7 +764,9 @@ fn a_symmetric_part_says_its_other_ways_round() {
         &Plate::new(SIZE, &holes, None),
         LIMITS,
         0.05,
-    );
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(all[0].motion, Rigid3::IDENTITY);
     assert!(
         all.len() == 4 && all.iter().all(all_same),
@@ -783,5 +781,71 @@ fn another_part_explains_little() {
         &Plate::new(SIZE, &HOLES, None),
         &Plate::new([81.0, 43.0, 12.0], &[hole(10.0, 11.0, 2.0)], None),
     );
-    assert!(p.share < 1.0 / 3.0, "{}", p.share);
+    assert!(p.share < 1.0 / 3.0 && !p.lined_up(), "{}", p.share);
+}
+
+/// A bore a little bigger that a new hole also breaks into: its size is still told.
+#[test]
+fn another_outline_does_not_hide_another_size() {
+    let a = Plate::new(SIZE, &HOLES, None);
+    let b = Plate::new(
+        [100.0, 60.0, 21.0],
+        &[hole(20.0, 20.0, 5.0127), HOLES[1]],
+        None,
+    );
+    let m = told(&a, &b);
+    assert_eq!(
+        (m.old[6].state, m.old[7].state),
+        (State::Outline, State::Outline)
+    );
+    assert!((m.old[6].apart - 0.0127).abs() < 1e-6, "{:?}", m.old[6]);
+    assert!(m.old[6].off(LIMITS) && !m.old[7].off(LIMITS));
+}
+
+/// Twelve holes, eight of them moved together, on a part that also came in turned: as much pulls
+/// one way as the other, and the fit is of one of them, not between the two.
+#[test]
+fn when_half_moved_the_other_half_is_the_same() {
+    let holes = |d: f64| {
+        let at = |i: usize| {
+            let x = 6.0 + 8.0 * i as f64;
+            let y = 8.0 + 4.0 * ((i * 5) % 12) as f64;
+            let by = if i.is_multiple_of(3) { 0.0 } else { d };
+            hole(x + by, y, 1.0 + 0.1 * i as f64)
+        };
+        (0..12).map(at).collect::<Vec<_>>()
+    };
+    let to = turn(Vec3::new(1.0, 2.0, -0.5), 2.1, Vec3::new(12.0, 0.3, -400.0));
+    let p = best(
+        &Plate::new(SIZE, &holes(0.0), None),
+        &Moved::new(Plate::new(SIZE, &holes(0.0249), None), to),
+    );
+    let same = |stayed: bool| {
+        (0..12_usize)
+            .filter(|i| i.is_multiple_of(3) == stayed)
+            .all(|i| p.matches.old[6 + i].state == State::Same)
+    };
+    assert!(
+        same(true) || same(false),
+        "{:?} {:?}",
+        p.fit,
+        states(&p.matches.old)
+    );
+    assert!(p.fit.apart <= LIMITS.same && !p.fit.loose() && p.lined_up());
+}
+
+#[test]
+fn it_stops_when_told() {
+    let (a, b) = (
+        Plate::new(SIZE, &HOLES, None),
+        Plate::new(SIZE, &HOLES, None),
+    );
+    let asked = std::cell::Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    assert_eq!(compare(&a, &b, &Rigid3::IDENTITY, LIMITS, &stop), None);
+    assert_eq!(asked.get(), 4);
+    assert_eq!(placings(&a, &b, LIMITS, 0.05, &|| true), None);
 }

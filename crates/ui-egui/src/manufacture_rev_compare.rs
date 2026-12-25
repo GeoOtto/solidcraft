@@ -1,0 +1,644 @@
+//! Compare Revs: an old and a new revision of a part side by side, turning together, with what
+//! changed colored on both and listed under them (George, 2026-12-25: "old and new side by side").
+//!
+//! The answer comes from `solidcraft_engine::cmd::rev_compare`, worked out beside the window on
+//! the two bodies' exact faces. Here it is only drawn: the left view shows the old body, the
+//! right one the new, a changed feature amber, a new one green, one that is gone red (its place
+//! see-through on the new side). A row's number stands on its feature in both views; pointing at
+//! a row lights its faces. A new revision that came in somewhere else is moved onto the old one
+//! first, as one step that Undo takes back.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cad_geom::rev_match::State;
+use cad_geom::rigid::Rigid3;
+use egui::Color32;
+use serde_json::json;
+use solidcraft_engine::Sel;
+use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodies, rows_of};
+use solidcraft_engine::doc::appearance::Look;
+use solidcraft_engine::doc::display_units::format_length;
+use solidcraft_engine::geom::Mesh;
+use solidcraft_engine::schema::rev_compare::{RevChange, RevKind, RevPart, RevWhat};
+use solidcraft_kernel::api::record::Vec3;
+
+use crate::viewport::Proj;
+use crate::{SolveApp, ui_kit};
+
+/// The ribbon command this file answers.
+pub const COMPARE_REVS: &str = "inspect.compare_revs";
+/// Decimal places sizes are shown to, in the shop's unit.
+const PLACES: u8 = 4;
+/// A part of a move smaller than this is not named (mm, .0001 in).
+const NAMED: f64 = 0.002_54;
+/// How see-through a feature that is gone is drawn on the new side (of 255).
+const GHOST: u8 = 90;
+/// The radius of a tag's ring.
+const TAG: f32 = 9.0;
+
+/// What a change is colored as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tone {
+    Changed,
+    New,
+    Gone,
+}
+
+impl Tone {
+    fn of(what: &RevWhat) -> Self {
+        match what {
+            RevWhat::New => Self::New,
+            RevWhat::Gone => Self::Gone,
+            _ => Self::Changed,
+        }
+    }
+
+    fn color(self) -> Color32 {
+        let t = solidcraft_theme::Tokens::get();
+        match self {
+            Self::Changed => t.warning,
+            Self::New => t.agent_ok,
+            Self::Gone => t.error,
+        }
+    }
+}
+
+/// How far the comparison is.
+enum Answer {
+    /// Nothing to compare yet.
+    None,
+    Found(Box<RevCompared>),
+    Failed(String),
+}
+
+/// What a comparison was made of: the bodies' names, and their shapes.
+struct Read {
+    names: [String; 2],
+    shapes: [Arc<Mesh>; 2],
+}
+
+impl Read {
+    fn same(&self, other: &Self) -> bool {
+        self.names == other.names && self.shapes.iter().zip(&other.shapes).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+type Reply = Result<Option<RevCompared>, RevSide>;
+
+/// A comparison running beside the window. Closing the card, or another pick, stops it.
+struct Job {
+    reply: std::sync::mpsc::Receiver<Reply>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The open card.
+struct Card {
+    document: String,
+    /// The old and the new body picked, by name.
+    picks: [Option<String>; 2],
+    read: Option<Read>,
+    job: Option<Job>,
+    answer: Answer,
+    /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
+    moved: bool,
+    /// The row whose faces stay lit.
+    lit: Option<usize>,
+    hovered: Option<usize>,
+    /// The view opened beside the shown one for this, closed with the card.
+    opened: Option<u64>,
+}
+
+/// A row's number and where it stands on the old and the new body.
+struct Tag {
+    number: usize,
+    at: [Vec3; 2],
+    tone: Tone,
+}
+
+/// What the two views draw.
+pub(crate) struct Shown {
+    document: String,
+    views: [u64; 2],
+    names: [String; 2],
+    looks: [HashMap<usize, Tone>; 2],
+    tags: Vec<Tag>,
+    /// The triangles of what is gone, where the new body lies.
+    ghost: Vec<[Vec3; 3]>,
+    key: u64,
+}
+
+thread_local! {
+    static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+    static SHOWN: RefCell<Option<Rc<Shown>>> = const { RefCell::new(None) };
+}
+
+/// Whether `id` is this file's command.
+pub fn handles(id: &str) -> bool {
+    id == COMPARE_REVS
+}
+
+/// Whether the card is open on the open design.
+pub fn open(app: &SolveApp) -> bool {
+    CARD.with_borrow(|c| c.as_ref().is_some_and(|k| k.document == app.session.document_id))
+}
+
+/// A ribbon click: open the card on the likely two bodies, or close it.
+pub fn start(app: &mut SolveApp) {
+    if open(app) {
+        if let Some(card) = CARD.take() {
+            close(app, card);
+        }
+        return;
+    }
+    // One left open on another design goes with its views' colors.
+    SHOWN.set(None);
+    let names = bodies(app);
+    let mut picks = first_picks(&app.session.selection, &names);
+    picks.iter_mut().for_each(|p| *p = p.take().filter(|p| names.contains(p)));
+    let card = Card {
+        document: app.session.document_id.clone(),
+        picks,
+        read: None,
+        job: None,
+        answer: Answer::None,
+        moved: false,
+        lit: None,
+        hovered: None,
+        opened: None,
+    };
+    CARD.set(Some(card));
+}
+
+fn close(app: &mut SolveApp, card: Card) {
+    SHOWN.set(None);
+    if let Some(view) = card.opened {
+        crate::documents::view_layout(app, solidcraft_views::Preset::Single);
+        crate::documents::view_close(app, view);
+        app.fit_view();
+    }
+}
+
+/// The bodies with exact faces, in the design's order.
+fn bodies(app: &SolveApp) -> Vec<String> {
+    let world = crate::open_meshing::shown_world(app);
+    world.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect()
+}
+
+/// The old and the new body to start on: the two picked ones, else the first and the last.
+fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
+    let mut of: Vec<&String> = Vec::new();
+    for s in picked {
+        if let Sel::Body { body, .. } | Sel::Face { body, .. } | Sel::Edge { body, .. } = s
+            && !of.contains(&body)
+        {
+            of.push(body);
+        }
+    }
+    if let [a, b] = of.as_slice() {
+        return [Some((*a).clone()), Some((*b).clone())];
+    }
+    let old = names.first().cloned();
+    let new = names.last().filter(|n| Some(*n) != old.as_ref()).cloned();
+    [old, new]
+}
+
+/// Start a comparison when the two bodies, or their shapes, are others than the last one's.
+fn refresh(app: &SolveApp, card: &mut Card) {
+    let world = crate::open_meshing::shown_world(app);
+    let of = |name: &Option<String>| world.body(name.as_ref()?);
+    let ([Some(old), Some(new)], true) = ([of(&card.picks[0]), of(&card.picks[1])], card.picks[0] != card.picks[1]) else {
+        if card.read.take().is_some() {
+            (card.job, card.answer, card.lit) = (None, Answer::None, None);
+            SHOWN.set(None);
+        }
+        return;
+    };
+    let now = Read { names: [old.name.clone(), new.name.clone()], shapes: [old.mesh_in_place(), new.mesh_in_place()] };
+    if card.read.as_ref().is_some_and(|r| r.same(&now)) {
+        return;
+    }
+    card.read = Some(now);
+    (card.answer, card.lit) = (Answer::None, None);
+    SHOWN.set(None);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, reply) = std::sync::mpsc::channel();
+    let (a, b) = (old.body.clone(), new.body.clone());
+    let told = stop.clone();
+    let work = move || {
+        let _ = tx.send(compare_rev_bodies(&a, &b, &|| told.load(Ordering::Relaxed)));
+    };
+    card.job = Some(Job { reply, stop });
+    #[cfg(target_arch = "wasm32")]
+    work();
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::thread::Builder::new().name("compare revs".into()).spawn(work).is_err() {
+        (card.job, card.answer) = (None, Answer::Failed(tr!("ui.rev_compare.failed").to_string()));
+    }
+}
+
+/// Take the running comparison's answer when it has come (`wait`: wait for it).
+fn poll(app: &mut SolveApp, card: &mut Card, wait: bool) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(job) = &card.job else { return };
+    let got = if wait { job.reply.recv().map_err(|_| TryRecvError::Disconnected) } else { job.reply.try_recv() };
+    let reply = match got {
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => None,
+        Ok(reply) => Some(reply),
+    };
+    card.job = None;
+    card.answer = match reply {
+        Some(Ok(Some(found))) => Answer::Found(Box::new(found)),
+        Some(Err(side)) => {
+            let name = card.picks[usize::from(side == RevSide::New)].clone().unwrap_or_default();
+            Answer::Failed(tr!("ui.rev_compare.is_mesh", name = &name).to_string())
+        }
+        Some(Ok(None)) | None => Answer::Failed(tr!("ui.rev_compare.failed").to_string()),
+    };
+    arrived(app, card);
+}
+
+/// An answer came: bring the new body onto the old one when it lies elsewhere, else show it.
+fn arrived(app: &mut SolveApp, card: &mut Card) {
+    let Answer::Found(found) = &card.answer else { return };
+    if place(found).is_none() && found.placings.first().is_some_and(|p| p.lined_up()) && !card.moved {
+        card.moved = true;
+        if bring(app, card, 0) {
+            return;
+        }
+    }
+    show_two(app, card);
+}
+
+/// The fit that has the new body where it lies now.
+fn place(found: &RevCompared) -> Option<usize> {
+    found.placings.iter().position(|p| p.motion == Rigid3::IDENTITY && p.lined_up())
+}
+
+/// Move the new body so that it lies on the old one as fit `n` has it. Whether it was moved.
+fn bring(app: &mut SolveApp, card: &Card, n: usize) -> bool {
+    let Answer::Found(found) = &card.answer else { return false };
+    let (Some(p), Some(new)) = (found.placings.get(n), &card.picks[1]) else { return false };
+    let m = p.motion.inverse();
+    let row = |a: f64, b: f64, c: f64, d: f64| json!([a, b, c, d]);
+    let matrix = json!([row(m.x.x, m.y.x, m.z.x, m.shift.x), row(m.x.y, m.y.y, m.z.y, m.shift.y), row(m.x.z, m.y.z, m.z.z, m.shift.z)]);
+    match app.run("solid.move", json!({"bodies": [new], "matrix": matrix})) {
+        Ok(_) => {
+            app.set_status(tr!("ui.rev_compare.moved", name = new).to_string(), false);
+            true
+        }
+        Err(e) => {
+            app.set_status(e, true);
+            false
+        }
+    }
+}
+
+fn hue(color: Color32) -> Look {
+    Look::custom([color.r(), color.g(), color.b()], 1.0)
+}
+
+fn vec3(p: [f64; 3]) -> Vec3 {
+    Vec3::new(p[0], p[1], p[2])
+}
+
+/// Put the old and the new body in two views side by side that turn together, with what changed
+/// colored on them.
+fn show_two(app: &mut SolveApp, card: &mut Card) {
+    let (Answer::Found(found), Some(read)) = (&card.answer, &card.read) else { return };
+    let before = crate::documents::visible_view_ids(app);
+    let Some(views) = crate::documents::two_views(app) else { return };
+    card.opened = card.opened.or_else(|| views.into_iter().find(|v| !before.contains(v)).filter(|_| before.len() == 1));
+    let n = place(found).unwrap_or(0);
+    let rows = rows_of(found, n);
+    let mut looks = [HashMap::new(), HashMap::new()];
+    let mut tags = Vec::new();
+    let (to_new, to_old) = found.placings.get(n).map_or((Rigid3::IDENTITY, Rigid3::IDENTITY), |p| (p.motion, p.motion.inverse()));
+    let mut gone = std::collections::HashSet::new();
+    for (i, r) in rows.iter().enumerate() {
+        let tone = Tone::of(&r.what);
+        for (look, part) in looks.iter_mut().zip([&r.old, &r.new]) {
+            look.extend(part.iter().flat_map(|p| &p.faces).map(|f| (*f, tone)));
+        }
+        if tone == Tone::Gone {
+            gone.extend(r.old.iter().flat_map(|p| &p.faces).copied());
+        }
+        let at = match (r.old.as_ref().map(|p| vec3(p.at)), r.new.as_ref().map(|p| vec3(p.at))) {
+            (Some(a), Some(b)) => [a, b],
+            (Some(a), None) => [a, to_new.point(a)],
+            (None, Some(b)) => [to_old.point(b), b],
+            (None, None) => continue,
+        };
+        tags.push(Tag { number: i + 1, at, tone });
+    }
+    let mesh = &read.shapes[0];
+    let ghost = mesh
+        .triangles
+        .iter()
+        .zip(&mesh.tri_face)
+        .filter(|(_, f)| gone.contains(&(**f as usize)))
+        .map(|(t, _)| t.map(|k| to_new.point(mesh.positions.get(k as usize).copied().unwrap_or_default())))
+        .collect();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    read.shapes.iter().for_each(|s| Arc::as_ptr(s).hash(&mut h));
+    (views, &read.names, n, rows.len()).hash(&mut h);
+    let shown = Shown { document: card.document.clone(), views, names: read.names.clone(), looks, tags, ghost, key: h.finish() | 1 };
+    SHOWN.set(Some(Rc::new(shown)));
+    app.fit_view();
+    crate::documents::align_linked_cameras(app);
+}
+
+/// What the view being drawn shows of a comparison: the two sides, and which one this view is.
+pub(crate) fn side(app: &SolveApp) -> Option<(Rc<Shown>, usize)> {
+    SHOWN.with_borrow(|s| {
+        let s = s.as_ref().filter(|s| s.document == app.session.document_id)?;
+        let view = app.viewport.compass_view.unwrap_or_else(|| app.docs.views.active().id);
+        s.views.iter().position(|v| *v == view).map(|n| (s.clone(), n))
+    })
+}
+
+/// Whether the view being drawn shows the body `name`, when a comparison has a say in it.
+pub(crate) fn draws(app: &SolveApp, name: &str) -> Option<bool> {
+    side(app).map(|(s, n)| s.names[n] == name)
+}
+
+/// The two compared bodies: each keeps its colors ready though a view shows only one.
+pub(crate) fn compared(app: &SolveApp, name: &str) -> bool {
+    side(app).is_some_and(|(s, _)| s.names.iter().any(|n| n == name))
+}
+
+/// What the scene of the view being drawn is keyed by; 0 without a comparison in it.
+pub(crate) fn scene_key(app: &SolveApp) -> u64 {
+    side(app).map_or(0, |(s, n)| s.key.wrapping_add(n as u64 * 2))
+}
+
+/// The colored faces of `name` in the view being drawn; its other faces are in the plain body
+/// color, whatever the part's own colors are.
+pub(crate) fn face_looks(app: &SolveApp, name: &str) -> Option<HashMap<usize, Look>> {
+    let (s, n) = side(app)?;
+    (s.names[n] == name).then(|| s.looks[n].iter().map(|(f, tone)| (*f, hue(tone.color()))).collect())
+}
+
+/// The place of what is gone, see-through red on the new side.
+pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
+    let Some((s, 1)) = side(app) else { return };
+    let mut c = crate::viewport::c4(Tone::Gone.color());
+    c[3] = GHOST;
+    let c = sc.color(c);
+    for t in &s.ghost {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalized().unwrap_or(Vec3::Z).to_f32();
+        for p in t {
+            sc.skin_tri(p.to_f32(), n, c);
+        }
+    }
+}
+
+/// The view's name, and the rows' numbers on the part.
+pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    let Some((s, n)) = side(app) else { return };
+    let label = if n == 0 { tr!("ui.rev_compare.old_view", name = &s.names[0]) } else { tr!("ui.rev_compare.new_view", name = &s.names[1]) };
+    ui_kit::comparison_badge(ui, proj.rect, &label, false);
+    let t = solidcraft_theme::Tokens::get();
+    let mut taken: Vec<egui::Pos2> = Vec::new();
+    for tag in &s.tags {
+        let Some(mut at) = proj.to_screen(tag.at[n]).filter(|p| proj.rect.contains(*p)) else { continue };
+        // Two tags on one spot stand side by side.
+        while taken.iter().any(|p| p.distance(at) < 2.0 * TAG) {
+            at.x += 2.0 * TAG;
+        }
+        taken.push(at);
+        painter.circle(at, TAG, t.panel, egui::Stroke::new(1.5, tag.tone.color()));
+        painter.text(at, egui::Align2::CENTER_CENTER, tag.number.to_string(), egui::FontId::proportional(t.font_small), t.text);
+    }
+}
+
+/// The faces lit on the model: the lit row's, else the hovered row's.
+pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    CARD.with_borrow(|c| {
+        let Some(card) = c.as_ref().filter(|k| k.document == app.session.document_id) else { return Vec::new() };
+        let (Some(i), Answer::Found(found), Some(read)) = (card.hovered.or(card.lit), &card.answer, &card.read) else { return Vec::new() };
+        let rows = rows_of(found, place(found).unwrap_or(0));
+        let Some(row) = rows.get(i) else { return Vec::new() };
+        read.names.iter().zip([&row.old, &row.new]).flat_map(|(body, part)| lit(body, part.as_ref())).collect()
+    })
+}
+
+fn lit(body: &str, part: Option<&RevPart>) -> Vec<Sel> {
+    part.into_iter().flat_map(|p| p.faces.iter().map(|f| Sel::Face { body: body.to_string(), index: *f, point: vec3(p.at) })).collect()
+}
+
+/// Whether the card lights anything now.
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    CARD.with_borrow(|c| c.as_ref().is_some_and(|k| k.document == app.session.document_id && k.hovered.or(k.lit).is_some()))
+}
+
+/// Draw the card when it is open. Called once per frame.
+pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(mut card) = CARD.take() else { return };
+    if card.document != app.session.document_id {
+        CARD.set(Some(card));
+        return;
+    }
+    poll(app, &mut card, false);
+    refresh(app, &mut card);
+    let keep = crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, &mut card));
+    if keep {
+        CARD.set(Some(card));
+    } else {
+        close(app, card);
+    }
+}
+
+/// What a press in the card asks for, done once the card is drawn.
+enum Ask {
+    BringIn,
+    Fit(usize),
+}
+
+/// The card; `false` once it is closed.
+fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
+    if card.job.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    let unit = crate::length_input::unit(&app.session.doc).to_string();
+    let len = |mm: f64| format_length(mm, &unit, PLACES);
+    let names = bodies(app);
+    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+    let title = tr!("cmd.inspect.compare_revs").to_string();
+    let area = crate::shell::bottom_readout_rect(app, app.shell.content.unwrap_or_else(|| ctx.content_rect()));
+    let mut ask = None;
+    let mut hovered = None;
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_rev_compare"), "compare", &title)
+        .placed(egui::Align2::CENTER_BOTTOM, area.center_bottom())
+        .cards(3.0)
+        .actions("", tr!("ui.close"), None)
+        .show(ctx, true, |ui| {
+            ui.horizontal(|ui| {
+                for (pick, (id, label)) in
+                    card.picks.iter_mut().zip([("sc_rev_compare_old", tr!("ui.rev_compare.old")), ("sc_rev_compare_new", tr!("ui.rev_compare.new"))])
+                {
+                    ui_kit::text(ui, label, ui_kit::Text::Inline);
+                    let mut n = pick.as_ref().and_then(|p| names.iter().position(|b| b == p)).unwrap_or(usize::MAX);
+                    ui_kit::dropdown(ui, id, &mut n, &options);
+                    if let Some(name) = names.get(n) {
+                        *pick = Some(name.clone());
+                    }
+                }
+                if ui_kit::icon_label_button(ui, tr!("ui.rev_compare.bring_in"), "import", true, false)
+                    .on_hover_text(tr!("ui.rev_compare.bring_in_tip"))
+                    .clicked()
+                {
+                    ask = Some(Ask::BringIn);
+                }
+            });
+            if card.job.is_some() {
+                ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                return;
+            }
+            match &card.answer {
+                Answer::None => {
+                    ui_kit::text(ui, tr!("ui.rev_compare.pick_two"), ui_kit::Text::Note("rev_compare_pick"));
+                }
+                Answer::Failed(e) => {
+                    ui_kit::text(ui, e, ui_kit::Text::Error("rev_compare_error"));
+                }
+                Answer::Found(found) => answer(ui, found, &mut card.lit, &mut hovered, &mut ask, &len),
+            }
+        });
+    card.hovered = hovered;
+    match ask {
+        Some(Ask::BringIn) => app.start("file.insert_step"),
+        Some(Ask::Fit(n)) => {
+            bring(app, card, n);
+        }
+        None => {}
+    }
+    !(closed || action == ui_kit::Action::Cancel)
+}
+
+/// The answer: how well the two lie on each other, a row for each change, and what was not
+/// compared.
+fn answer(
+    ui: &mut egui::Ui,
+    found: &RevCompared,
+    lit: &mut Option<usize>,
+    hovered: &mut Option<usize>,
+    ask: &mut Option<Ask>,
+    len: &dyn Fn(f64) -> String,
+) {
+    let here = place(found);
+    let n = here.unwrap_or(0);
+    let Some(p) = found.placings.get(n) else { return };
+    if !p.lined_up() {
+        ui_kit::text(ui, tr!("ui.rev_compare.not_lined_up"), ui_kit::Text::Report("rev_compare_not_lined_up", true));
+        return;
+    }
+    if p.fit.loose() {
+        ui_kit::text(ui, tr!("ui.rev_compare.loose"), ui_kit::Text::Report("rev_compare_loose", true));
+    }
+    let rows = rows_of(found, n);
+    if rows.is_empty() {
+        match found.volume {
+            Some(_) => ui_kit::text(ui, tr!("ui.rev_compare.volume_differs"), ui_kit::Text::Error("rev_compare_volume")),
+            None => ui_kit::text(ui, tr!("ui.rev_compare.no_change"), ui_kit::Text::SuccessReport("rev_compare_none")),
+        };
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (i, row) in rows.iter().enumerate() {
+            let text = format!("{}  {}", i + 1, words(row, len));
+            let on = *lit == Some(i);
+            let chip = ui_kit::choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
+            let dot = chip.rect.left_center() + egui::vec2(6.0, 0.0);
+            ui.painter().circle_filled(dot, 3.0, Tone::of(&row.what).color());
+            if chip.clicked() {
+                *lit = (!on).then_some(i);
+            }
+            if chip.hovered() {
+                *hovered = Some(i);
+            }
+        }
+    });
+    if found.placings.iter().filter(|p| p.lined_up()).count() > 1 || here.is_none() {
+        ui.horizontal_wrapped(|ui| {
+            ui_kit::text(ui, tr!("ui.rev_compare.fits"), ui_kit::Text::Inline);
+            for (i, p) in found.placings.iter().enumerate().filter(|(_, p)| p.lined_up()) {
+                let share = format!("{:.0}", p.share * 100.0);
+                let text = tr!("ui.rev_compare.fit", number = &(i + 1).to_string(), share = &share);
+                if ui_kit::choice_chip(ui, &format!("rev_compare_fit_{i}"), &text, here == Some(i)).clicked() && here != Some(i) {
+                    *ask = Some(Ask::Fit(i));
+                }
+            }
+        });
+    }
+    let points = p.matches.new.iter().filter(|m| m.state == State::AtPoints).count();
+    if points > 0 {
+        ui_kit::text(ui, &tr!("ui.rev_compare.at_points", count = &points.to_string()), ui_kit::Text::Note("rev_compare_points"));
+    }
+    ui_kit::text(ui, tr!("ui.rev_compare.shape_only"), ui_kit::Text::Note("rev_compare_shape_only"));
+}
+
+/// A feature in shop words, with its size.
+fn name(kind: &RevKind, len: &dyn Fn(f64) -> String) -> String {
+    match kind {
+        RevKind::Hole { diameter } => tr!("ui.rev_compare.hole", size = &len(*diameter)).to_string(),
+        RevKind::Boss { diameter } => tr!("ui.rev_compare.boss", size = &len(*diameter)).to_string(),
+        RevKind::Slot { width, length } => tr!("ui.rev_compare.slot", width = &len(*width), length = &len(*length)).to_string(),
+        RevKind::Pocket { width, length } => tr!("ui.rev_compare.pocket", width = &len(*width), length = &len(*length)).to_string(),
+        RevKind::Round { radius } => tr!("ui.rev_compare.round", size = &len(*radius)).to_string(),
+        RevKind::Cone => tr!("ui.rev_compare.cone").to_string(),
+        RevKind::Flat => tr!("ui.rev_compare.flat").to_string(),
+        RevKind::Surface => tr!("ui.rev_compare.surface").to_string(),
+    }
+}
+
+/// A shift in shop words: ".150 in +X, .050 in -Y".
+fn shift(by: [f64; 3], len: &dyn Fn(f64) -> String) -> String {
+    let parts: Vec<String> = by
+        .iter()
+        .zip(["X", "Y", "Z"])
+        .filter(|(d, _)| d.abs() >= NAMED)
+        .map(|(d, axis)| format!("{} {}{axis}", len(d.abs()), if *d < 0.0 { "-" } else { "+" }))
+        .collect();
+    parts.join(", ")
+}
+
+/// A row in shop words.
+fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
+    let of = |p: &Option<RevPart>| p.as_ref().map(|p| name(&p.kind, len));
+    let what = of(&row.old).or_else(|| of(&row.new)).unwrap_or_default();
+    match row.what {
+        RevWhat::Moved { by } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),
+        RevWhat::Resized { to_mm, .. } => tr!("ui.rev_compare.resized", what = &what, size = &len(to_mm)),
+        RevWhat::Offset { by, .. } if by[0].abs().max(by[1].abs()) < NAMED && by[2] > 0.0 => {
+            tr!("ui.rev_compare.higher", what = &what, by = &len(by[2]))
+        }
+        RevWhat::Offset { by, .. } if by[0].abs().max(by[1].abs()) < NAMED => tr!("ui.rev_compare.lower", what = &what, by = &len(-by[2])),
+        RevWhat::Offset { by, .. } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),
+        RevWhat::Reshaped => match of(&row.new).filter(|n| *n != what) {
+            Some(new) => tr!("ui.rev_compare.became", what = &what, new = &new),
+            None => tr!("ui.rev_compare.reshaped", what = &what),
+        },
+        RevWhat::Slight { by_mm, at_points: false } => tr!("ui.rev_compare.slight", what = &what, by = &len(by_mm)),
+        RevWhat::Slight { by_mm, at_points: true } => tr!("ui.rev_compare.slight_at_points", what = &what, by = &len(by_mm)),
+        RevWhat::Outline => tr!("ui.rev_compare.outline", what = &what),
+        RevWhat::New => tr!("ui.rev_compare.is_new", what = &what),
+        RevWhat::Gone => tr!("ui.rev_compare.is_gone", what = &what),
+        RevWhat::Unsure => tr!("ui.rev_compare.unsure", what = &what),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+#[path = "manufacture_rev_compare_tests.rs"]
+mod tests;

@@ -1901,6 +1901,20 @@ pub fn view_layout(app: &mut SolveApp, preset: solidcraft_views::Preset) -> usiz
     change_views(app, |views| views.set_layout(preset))
 }
 
+/// Two Model views of the shown design side by side that turn and zoom together, a copy of the
+/// shown one made for the second where the design has no other. Their ids, left first.
+pub(crate) fn two_views(app: &mut SolveApp) -> Option<[u64; 2]> {
+    let fill = std::mem::replace(&mut app.docs.layout_fill, LayoutFill::Angle);
+    view_layout(app, solidcraft_views::Preset::SideBySide);
+    app.docs.layout_fill = fill;
+    app.docs.views.set_camera_link(solidcraft_views::CameraLinkMode::Both);
+    align_linked_cameras(app);
+    match visible_view_ids(app).as_slice() {
+        [a, b] if [a, b].iter().all(|id| app.docs.views.get(**id).is_some_and(|v| v.kind == ViewKind::Model)) => Some([*a, *b]),
+        _ => None,
+    }
+}
+
 /// The standard views the empty places of a layout get, in turn ([`LayoutFill::Standard`]).
 const FILL_ANGLES: [solidcraft_viewport::StandardView; 3] =
     [solidcraft_viewport::StandardView::Front, solidcraft_viewport::StandardView::Right, solidcraft_viewport::StandardView::Top];

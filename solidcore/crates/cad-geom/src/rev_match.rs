@@ -220,17 +220,13 @@ pub struct Limits {
 pub enum State {
     /// The same face, within [`Limits::same`].
     Same,
-    /// The same face but for this much, within [`Limits::near`].
-    Slight(f64),
-    /// A free-form face found the same at every point asked, `spacing` apart at the most. Between
-    /// those points nothing is known.
-    AtPoints {
-        /// The largest distance found.
-        apart: f64,
-        /// How far apart the points are.
-        spacing: f64,
-    },
-    /// The same surface with another outline: something beside it changed.
+    /// The same face but for [`FaceMatch::apart`], within [`Limits::near`].
+    Slight,
+    /// A free-form face found the same at every point asked, [`FaceMatch::spacing`] apart at the
+    /// most. Between those points nothing is known.
+    AtPoints,
+    /// The same surface with another outline: something beside it changed. The surface itself may
+    /// be off too, by [`FaceMatch::apart`] ([`FaceMatch::off`]).
     Outline,
     /// No face there is this one.
     Changed,
@@ -242,7 +238,7 @@ impl State {
     /// Whether nothing is known to have changed on the face.
     #[must_use]
     pub fn unchanged(self) -> bool {
-        matches!(self, State::Same | State::AtPoints { .. })
+        matches!(self, State::Same | State::AtPoints)
     }
 }
 
@@ -251,8 +247,27 @@ impl State {
 pub struct FaceMatch {
     /// What it is there.
     pub state: State,
-    /// The faces of the other solid it was compared with: none for [`State::Changed`].
+    /// The faces of the other solid it was compared with. [`State::Changed`] has some only for a
+    /// free-form face that meets one of another shape.
     pub with: Vec<usize>,
+    /// The largest distance found between the two; for [`State::Outline`] between the surfaces.
+    pub apart: f64,
+    /// How far apart the points asked about are at the most, where nothing better than points
+    /// told: `apart` is then the largest at those points, not a limit.
+    pub spacing: Option<f64>,
+}
+
+impl FaceMatch {
+    /// Whether the surface itself is known to be another size or in another place, not only to
+    /// end elsewhere.
+    #[must_use]
+    pub fn off(&self, limits: Limits) -> bool {
+        match self.state {
+            State::Same | State::AtPoints => false,
+            State::Outline => self.apart > limits.same,
+            State::Slight | State::Changed | State::Unsure => true,
+        }
+    }
 }
 
 /// Both solids, face by face.
@@ -283,7 +298,7 @@ impl Matches {
                 0.0
             };
             let part = match m.state {
-                State::Same | State::Slight(_) | State::AtPoints { .. } => 1.0,
+                State::Same | State::Slight | State::AtPoints => 1.0,
                 State::Outline => 0.5,
                 State::Changed | State::Unsure => 0.0,
             };
@@ -663,9 +678,16 @@ fn all_found(points: impl Iterator<Item = Answer<f64>>) -> Answer<f64> {
     }
 }
 
-/// Each face of `old` in `new` and the other way round, `old` moved by `to` onto `new`.
+/// Each face of `old` in `new` and the other way round, `old` moved by `to` onto `new`. `None` when
+/// `stop`, asked for every face, says so.
 #[must_use]
-pub fn compare<A: Measured, B: Measured>(old: &A, new: &B, to: &Rigid3, limits: Limits) -> Matches {
+pub fn compare<A: Measured, B: Measured>(
+    old: &A,
+    new: &B,
+    to: &Rigid3,
+    limits: Limits,
+    stop: &dyn Fn() -> bool,
+) -> Option<Matches> {
     let a = Side::new(old, to);
     let b = Side::new(new, &Rigid3::IDENTITY);
     let mut out = Matches {
@@ -679,9 +701,9 @@ pub fn compare<A: Measured, B: Measured>(old: &A, new: &B, to: &Rigid3, limits: 
         limits.same,
         limits.near.max(limits.same),
     ] {
-        pass(&a, &b, Limits { near, ..limits }, &mut out);
+        pass(&a, &b, Limits { near, ..limits }, stop, &mut out)?;
     }
-    out
+    Some(out)
 }
 
 /// One pass of [`compare`] over the faces not yet found the same, with those within `limits.near`
@@ -690,8 +712,9 @@ fn pass<A: Measured, B: Measured>(
     a: &Side<'_, A>,
     b: &Side<'_, B>,
     limits: Limits,
+    stop: &dyn Fn() -> bool,
     out: &mut Matches,
-) {
+) -> Option<()> {
     let near = limits.near;
     let open = |m: Option<&FaceMatch>| m.is_some_and(|m| !m.state.unchanged());
     let left: (Vec<bool>, Vec<bool>) = (
@@ -709,6 +732,9 @@ fn pass<A: Measured, B: Measured>(
         .map(|p| Span::of(p.iter().copied()))
         .collect();
     for i in (0..na).filter(|i| left.0.get(*i) == Some(&true)) {
+        if stop() {
+            return None;
+        }
         let (Some(form), Some(points), Some(inside)) =
             (a.forms.get(i), a.points.get(i), a.inside.get(i))
         else {
@@ -789,7 +815,10 @@ fn pass<A: Measured, B: Measured>(
         if ours.is_empty() || theirs.is_empty() {
             continue;
         }
-        let state = together(
+        if stop() {
+            return None;
+        }
+        let (state, apart, spacing) = together(
             a,
             &ours,
             b,
@@ -797,23 +826,31 @@ fn pass<A: Measured, B: Measured>(
             worst.get(&name).copied().unwrap_or(0.0),
             limits,
         );
+        let found = |m: &mut FaceMatch, with: &[usize]| {
+            // A wider look takes more faces together: it only adds to an outline when it finds
+            // the whole.
+            if m.state == State::Outline && !matches!(state, State::Slight | State::Same) {
+                return;
+            }
+            *m = FaceMatch {
+                state,
+                with: with.to_vec(),
+                apart,
+                spacing,
+            };
+        };
         for i in &ours {
             if let Some(m) = out.old.get_mut(*i) {
-                *m = FaceMatch {
-                    state,
-                    with: theirs.clone(),
-                };
+                found(m, &theirs);
             }
         }
         for j in &theirs {
             if let Some(m) = out.new.get_mut(*j) {
-                *m = FaceMatch {
-                    state,
-                    with: ours.clone(),
-                };
+                found(m, &ours);
             }
         }
     }
+    Some(())
 }
 
 fn alone(forms: &[Form], i: usize) -> FaceMatch {
@@ -825,6 +862,8 @@ fn alone(forms: &[Form], i: usize) -> FaceMatch {
             State::Changed
         },
         with: Vec::new(),
+        apart: 0.0,
+        spacing: None,
     }
 }
 
@@ -858,52 +897,61 @@ fn together<A: Measured, B: Measured>(
     theirs: &[usize],
     gap: f64,
     limits: Limits,
-) -> State {
+) -> (State, f64, Option<f64>) {
     let near = limits.near;
     let forms = || {
         ours.iter()
             .filter_map(|i| a.forms.get(*i))
             .chain(theirs.iter().filter_map(|j| b.forms.get(*j)))
     };
+    let free = forms().any(|f| matches!(f, Form::Free(_)));
+    let spaced = || free.then(|| spacing(a, ours).max(spacing(b, theirs)));
     let (ea, eb) = (a.outline(ours), b.outline(theirs));
-    let mut worst = gap;
-    let mut unknown = false;
-    for answer in [
-        outline_on(a, &ea, b, &eb, near),
-        outline_on(b, &eb, a, &ea, near),
+    let sum = |[x, y]: [Answer<f64>; 2]| all_found([x, y].into_iter());
+    let surface = sum([
         inside_on(a, ours, b, theirs, near),
         inside_on(b, theirs, a, ours, near),
-    ] {
-        match answer {
-            Answer::Is(d) => worst = worst.max(d),
-            Answer::Beyond => return State::Outline,
-            Answer::Unknown => unknown = true,
-        }
+    ]);
+    let outline = sum([
+        outline_on(a, &ea, b, &eb, near),
+        outline_on(b, &eb, a, &ea, near),
+    ]);
+    // Free-form surfaces are measured at the points alone: with some of them off, one that lies on
+    // the other says nothing.
+    if free && surface == Answer::Beyond {
+        return (State::Changed, 0.0, None);
     }
-    if unknown {
-        return State::Unsure;
+    let on = match surface {
+        Answer::Is(d) => gap.max(d),
+        Answer::Beyond | Answer::Unknown => gap,
+    };
+    let worst = match (surface, outline) {
+        (Answer::Beyond, _) | (_, Answer::Beyond) => return (State::Outline, on, spaced()),
+        (Answer::Is(_), Answer::Is(d)) => on.max(d),
+        _ => return (State::Unsure, on, spaced()),
+    };
+    if !free {
+        let state = if worst <= limits.same {
+            State::Same
+        } else {
+            State::Slight
+        };
+        return (state, worst, None);
     }
-    if forms().any(|f| matches!(f, Form::Free(_))) {
-        if let ([i], [j]) = (ours, theirs)
-            && let (Some(Form::Free(Some(m))), Some(Form::Free(Some(n)))) =
-                (a.forms.get(*i), b.forms.get(*j))
-            && let Some(d) = nets_apart(m, n).map(|d| d.max(worst))
-            && d <= limits.same
-        {
-            return State::Same;
-        }
-        if worst <= limits.same {
-            return State::AtPoints {
-                apart: worst,
-                spacing: spacing(a, ours).max(spacing(b, theirs)),
-            };
-        }
+    if let ([i], [j]) = (ours, theirs)
+        && let (Some(Form::Free(Some(m))), Some(Form::Free(Some(n)))) =
+            (a.forms.get(*i), b.forms.get(*j))
+        && let Some(d) = nets_apart(m, n).map(|d| d.max(worst))
+        && d <= limits.same
+    {
+        return (State::Same, d, None);
     }
-    if worst <= limits.same {
-        State::Same
+    let state = if worst <= limits.same {
+        State::AtPoints
     } else {
-        State::Slight(worst)
-    }
+        State::Slight
+    };
+    (state, worst, spaced())
 }
 
 /// The largest step from a point asked about to its nearest neighbor on the same face.
@@ -945,15 +993,17 @@ fn inside_on<X: Measured, Y: Measured>(
         return Answer::Unknown;
     }
     all_found(points.into_iter().map(|p| {
-        let mut unknown = false;
+        let (mut best, mut unknown) = (f64::INFINITY, false);
         for j in ys {
             match y.on(*j, p, near) {
-                Answer::Is(d) => return Answer::Is(d),
+                Answer::Is(d) => best = best.min(d),
                 Answer::Beyond => {}
                 Answer::Unknown => unknown = true,
             }
         }
-        if unknown {
+        if best.is_finite() {
+            Answer::Is(best)
+        } else if unknown {
             Answer::Unknown
         } else {
             Answer::Beyond
