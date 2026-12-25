@@ -5333,7 +5333,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         };
         layout::section(ui, what);
     }
-    let picked = draw_geometry(app, ui, p, form);
+    let picked = draw_geometry(app, ui, &p, form);
     if !matches!(picked, Press::None) {
         press = picked;
     }
