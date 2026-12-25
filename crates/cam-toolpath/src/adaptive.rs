@@ -301,7 +301,7 @@ fn plan_entering<K: Regions>(
 ///
 /// Entered by a plunge (`plunge`, no ramp angle), the smaller rings of [`PLUNGE_RING_RADII`]
 /// follow, for a tool not known to be unable to cut at its centre.
-fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
+pub(crate) fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
     let mut radii: Vec<f64> = match helix {
         Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
@@ -2921,9 +2921,7 @@ fn clear_on_swept<K: Regions>(
         }
         None
     };
-    let on = |along: f64| -> Result<bool, ToolpathError> {
-        point(along).map_or(Ok(false), |q| well_inside(kernel, swept, q, gap))
-    };
+    let on = |along: f64| -> Result<bool, ToolpathError> { point(along).map_or(Ok(false), |q| well_inside(kernel, swept, q, gap)) };
     let mut out: Vec<(f64, f64, f64)> = Vec::new();
     for &(from, to, factor) in slowed {
         if factor <= FEED_UP_MAX {
@@ -2953,7 +2951,8 @@ fn clear_on_swept<K: Regions>(
 fn well_inside<K: Regions>(kernel: &K, swept: &[Region2], q: Vec2, gap: f64) -> Result<bool, ToolpathError> {
     let gap = gap.max(0.0) + HUG_LOOK / 2.0;
     for region in swept {
-        if region.loops().flat_map(|l| &l.segs).all(|s| s.distance_to(q) >= gap) && crate::place::place_of(kernel, region, q)? == RegionPlace::Inside {
+        if region.loops().flat_map(|l| &l.segs).all(|s| s.distance_to(q) >= gap) && crate::place::place_of(kernel, region, q)? == RegionPlace::Inside
+        {
             return Ok(true);
         }
     }
@@ -3599,7 +3598,7 @@ thread_local! {
 }
 
 /// `regions` grown by `d`: exactly without booleans where [`crate::grow`] can, else by booleans.
-fn grow<K: Regions>(kernel: &K, regions: &[Region2], d: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+pub(crate) fn grow<K: Regions>(kernel: &K, regions: &[Region2], d: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     match crate::grow::grow_exactly(regions, d) {
         Some(g) => Ok(g),
         None => offset_regions_until(kernel, regions, d, stop),
@@ -3823,7 +3822,7 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
 /// An entry helix's centre and centre-path radius in `piece`: the centre deep inside the piece
 /// (see [`deepest_point`]) and the first of `radii` whose circle fits round it there, accepted
 /// exactly (the centre lies inside the piece, at least that radius from every boundary piece).
-fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+pub(crate) fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
     let candidates = deepest_point(piece, r, stop)?;
     for &h in radii {
         for &(c, depth) in &candidates {
@@ -4875,7 +4874,7 @@ fn cut_worked<K: Regions>(
                 enter_above(&mut path, hs, z_above, i > 0, passes, &link_feeds);
             }
             if piece.seed.is_none() {
-                descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
+                descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes.ramp_angle, feeds, &[]);
                 over_the_middle(&mut path, piece, z, floor_reach(cutter.radius, cutter.corner).max(HALF_LOAD * ae), feeds);
             }
             // Where the last chain ended at this level, and its direction there.
@@ -4946,7 +4945,13 @@ fn cut_worked<K: Regions>(
                     let Some((_, stock)) = &mut standing else { continue };
                     let taken = |way: &[Seg2]| stock.along(way);
                     let bite = crate::bite::Bite::new(&taken, cutter.radius, ae, &over);
-                    let split = crate::pocket::SweptSplit { swept: before, gap: feeds.link_gap, fast: link_feeds.cutting, cut: feeds.cutting, bite: Some(bite) };
+                    let split = crate::pocket::SweptSplit {
+                        swept: before,
+                        gap: feeds.link_gap,
+                        fast: link_feeds.cutting,
+                        cut: feeds.cutting,
+                        bite: Some(bite),
+                    };
                     // Taper (George 2026-12-16): from the end of the last chain the tool eases out
                     // of the cut on an arc into the floor just cleared, links, and eases into the
                     // next chain on an arc, both a quarter of the diameter, where both arcs lie in
@@ -5150,7 +5155,7 @@ fn cut_worked<K: Regions>(
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
-                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
+                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes.ramp_angle, feeds, slowed);
                     }
                     if let Some((_, stock)) = &mut standing {
                         stock.cut(segs);
@@ -5165,7 +5170,8 @@ fn cut_worked<K: Regions>(
             // cleared: linked inside the piece, or landed on that floor; fast over what the last
             // front swept.
             let swept_all = piece.fronts.last().map_or_else(|| piece.first_swept(), |f| f.region.clone());
-            let ring_split = crate::pocket::SweptSplit { swept: &swept_all, gap: feeds.link_gap, fast: link_feeds.cutting, cut: feeds.cutting, bite: None };
+            let ring_split =
+                crate::pocket::SweptSplit { swept: &swept_all, gap: feeds.link_gap, fast: link_feeds.cutting, cut: feeds.cutting, bite: None };
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
                 if beside.get(pi).and_then(|b| b.get(c)).is_some_and(|b| *b) {
@@ -5637,8 +5643,16 @@ fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2
     Ok(None)
 }
 
-fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
-    match passes.ramp_angle {
+pub(crate) fn descend_on_loop(
+    path: &mut Path,
+    segs: &[Seg2],
+    z_from: f64,
+    z: f64,
+    ramp_angle: Option<f64>,
+    feeds: &Feeds,
+    slowed: &[(f64, f64, f64)],
+) {
+    match ramp_angle {
         Some(angle) => {
             let rest = path.ramp_on_loop(segs, z_from, z, angle);
             // The rest starts where the ramp reached the floor: the slow stretches move with it.
@@ -6186,7 +6200,7 @@ fn sweep_off<K: Regions>(kernel: &K, material: &[Region2], s: &Seg2, r: f64, sto
     cut(kernel, material, &union_all(kernel, segment_band(s, r)?, stop)?)
 }
 
-fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
+pub(crate) fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
     if a.is_empty() || b.is_empty() {
         return Ok(a.to_vec());
     }
