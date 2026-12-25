@@ -1269,9 +1269,20 @@ pub enum HeightFrom {
     ModelBottom,
     StockTop,
     StockBottom,
+    /// The highest point of everything that holds the part in the setup: its workholding and its
+    /// fixture bodies, those the operation ignores too.
+    FixtureTop,
     /// A face picked on the part (`"<body>::<persistent name>"`): its highest point for a flat
     /// face, as `cam.geometry.measure` gives `z_max`.
     Face {
+        face: String,
+    },
+    /// A flat face picked on a library fixture of the setup, named as `ZeroPick::Fixture` names
+    /// one: the fixture by its `FixtureUse::use_id`, the body in its model and the face's
+    /// persistent name. A moving jaw's is where the jaw stands.
+    FixtureFace {
+        fixture: String,
+        body: String,
         face: String,
     },
 }
@@ -1283,6 +1294,8 @@ pub struct HeightLevels<'a> {
     pub model_bottom: Option<f64>,
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+    /// The level of [`HeightFrom::FixtureTop`] or of a [`HeightFrom::FixtureFace`].
+    pub fixture: &'a dyn Fn(&HeightFrom) -> Option<f64>,
     /// A picked face's level, by its reference.
     pub face: &'a dyn Fn(&str) -> Option<f64>,
 }
@@ -1317,6 +1330,7 @@ impl HeightRefs {
                 HeightFrom::ModelBottom => levels.model_bottom,
                 HeightFrom::StockTop => levels.stock_top,
                 HeightFrom::StockBottom => levels.stock_bottom,
+                from @ (HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }) => (levels.fixture)(from),
                 HeightFrom::Face { face } => (levels.face)(face),
             };
             match base {

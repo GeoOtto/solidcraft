@@ -19,6 +19,7 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 
 use crate::length_input;
+use crate::manufacture_height_view::Height;
 use crate::manufacture_operation_form::{OperationForm, StrategyChoice, trim_number};
 use crate::manufacture_shop_feeds::ShopField;
 use crate::ui_kit;
@@ -1129,6 +1130,12 @@ fn dot(ui: &egui::Ui, id: egui::Id, field: Field, row: egui::Rect, text_box: Opt
 /// Do what the right-clicks asked for: keep or drop the default, and the box with it.
 pub(crate) fn act(doc: &Document, form: &mut OperationForm, saved: &mut Saved) {
     for (field, ask) in std::mem::take(&mut form.mine.asked) {
+        // Its own default or the shop's: over what stands highest again, not from the list.
+        match field {
+            F::Clearance => form.heights_from.forget(Height::Clearance),
+            F::Retract => form.heights_from.forget(Height::Retract),
+            _ => {}
+        }
         let at = key(field, form.strategy);
         form.mine.typed.remove(&field);
         match ask {

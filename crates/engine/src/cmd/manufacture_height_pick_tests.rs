@@ -64,8 +64,8 @@ fn a_click_on_the_vise_gives_its_heights() {
     let s = job(dir.path(), [0.0; 3]);
     // The top of the fixed jaw, straight down on it.
     let top = click(&s, None, [30.0, -10.0, 100.0], DOWN);
-    at(top, -15.0, -15.0);
-    assert!((top.unwrap().away - 115.0).abs() < 1e-6, "{top:?}");
+    at(top.clone(), -15.0, -15.0);
+    assert!(top.is_some_and(|h| (h.away - 115.0).abs() < 1e-6 && h.from.is_some()));
     // Its back, in the middle: from its bottom to its top.
     at(click(&s, None, [30.0, -200.0, -35.0], [0.0, 1.0, 0.0]), -55.0, -15.0);
     // The same back by its top edge: the edge alone, a little under it or a little past it.
@@ -75,6 +75,34 @@ fn a_click_on_the_vise_gives_its_heights() {
     // A parallel under the stock, and the bed between them.
     at(click(&s, None, [30.0, 1.5, 100.0], DOWN), -30.0, -30.0);
     at(click(&s, None, [30.0, 25.0, 100.0], DOWN), -55.0, -55.0);
+}
+
+/// The flat face clicked is found again where the vise puts it later: as the part's own faces are.
+#[test]
+fn a_picked_jaw_top_goes_with_the_vise() {
+    let dir = folder();
+    let mut s = job(dir.path(), [0.0; 3]);
+    let level = |s: &Session, from: &HeightFrom| {
+        let look = begin_height_look(s, &s.doc.manufacture.setups[0], None).unwrap();
+        let (drawn, read) = (look.level(from, true, &|| false), look.level(from, false, &|| false));
+        assert_eq!(drawn, read);
+        read
+    };
+    let from = click(&s, None, [30.0, -10.0, 100.0], DOWN).and_then(|h| h.from).expect("the jaw's top has a name");
+    assert!(level(&s, &from).is_some_and(|z| (z + 15.0).abs() < 1e-6));
+    // Parallels 5 mm higher: the part sits 5 mm higher in the vise, so the jaw is 5 mm lower.
+    let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+    su.workholding[0].config.parallels.as_mut().unwrap().height = 30.0;
+    assert!(level(&s, &from).is_some_and(|z| (z + 20.0).abs() < 1e-6), "{:?}", level(&s, &from));
+    // Seen from the side it is no level, and with the vise gone there is none.
+    let along_x = Some(([10.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let look = begin_height_look(&s, &s.doc.manufacture.setups[0], along_x).unwrap();
+    assert_eq!(look.level(&from, true, &|| false), None);
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding.clear();
+    assert_eq!(level(&s, &from), None);
+    // An edge is no face to go on following.
+    let s = job(dir.path(), [0.0; 3]);
+    assert!(click(&s, None, [30.0, -200.0, -15.5], [0.0, 1.0, 0.0]).is_some_and(|h| h.from.is_none()));
 }
 
 #[test]

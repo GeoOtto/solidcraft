@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::manufacture_operation_form::StrategyChoice;
+use solidcraft_engine::doc::manufacture::model::Parallels;
 
 /// A part and a setup in the test vise, whose jaws end at z 10, with a pocket's form open whose
 /// top waits for a click. The folder the vise is read from comes with it.
@@ -61,6 +62,12 @@ fn a_click_on_the_vise_sets_the_height() {
     assert!(f.pick_into == PickInto::Geometry && f.note.is_none(), "{:?}", f.note);
     let top = f.top.clone();
     assert!((mm(&app, &top) - 10.0).abs() < 1e-6, "{top}, the jaw's top is at 10 (was {before})");
+    // Parallels put under the part: the jaw is 5 mm lower on it, and the height with it.
+    let on = Parallels { height: 5.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None };
+    std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).setups[0].workholding[0].config.parallels = Some(on);
+    let mut form = form_mut(&mut app).unwrap().clone();
+    crate::manufacture_operation_form::read_clear(&app, None, &mut form);
+    assert!((mm(&app, &form.top) - 5.0).abs() < 1e-6, "{}", form.top);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -72,7 +79,7 @@ fn the_nearer_of_the_vise_and_the_part_is_taken() {
         let f = form_mut(&mut app).unwrap();
         f.pick_into = PickInto::Height(HeightPick::Top);
         f.height_click.wait(HeightPick::Top, above());
-        assert!(f.height_click.take_part(Some(Vec3::new(30.0, -10.0, point)), Ok(point)));
+        assert!(f.height_click.take_part(Some(Vec3::new(30.0, -10.0, point)), Ok(PickedHeight { z: point, from: None })));
         let top = answered(&mut app).top.clone();
         assert!((mm(&app, &top) - want).abs() < 1e-6, "{top}, not {want}");
     }
@@ -90,7 +97,7 @@ fn a_click_beside_everything_leaves_the_height_waiting() {
     let f = answered(&mut app);
     assert!(f.pick_into == PickInto::Height(HeightPick::Top) && f.top == before && f.note.is_none());
     // Nothing is waited for with no click out: what is selected of the part is taken at once.
-    assert!(!f.height_click.take_part(None, Ok(1.0)));
+    assert!(!f.height_click.take_part(None, Ok(PickedHeight { z: 1.0, from: None })));
     // Stopped while a click is read: its answer sets nothing.
     f.height_click.wait(HeightPick::Top, above());
     f.pick_into = PickInto::Geometry;
