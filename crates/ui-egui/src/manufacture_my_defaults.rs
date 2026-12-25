@@ -402,7 +402,8 @@ impl Field {
     /// Whether a toolpath of type `s` has the box.
     pub(crate) fn applies(self, s: StrategyChoice) -> bool {
         match self {
-            F::WallStock | F::FloorStock | F::Ramp | F::RampAngle | F::LeadRadius | F::Clearance | F::Retract => s.has_passes(),
+            F::WallStock | F::FloorStock | F::Ramp | F::RampAngle | F::Clearance | F::Retract => s.has_passes(),
+            F::LeadRadius => s.has_passes() || s == S::Chamfer,
             F::Stepdown => s.has_passes() && !matches!(s, S::Parallel | S::Flow | S::Blend | S::Bore),
             F::Stepover => s.has_passes() && !matches!(s, S::Slot | S::Contour3d | S::Adaptive | S::Adaptive3d),
             F::OptimalLoad => matches!(s, S::Adaptive | S::Adaptive3d),

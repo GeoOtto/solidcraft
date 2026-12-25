@@ -3781,6 +3781,33 @@ fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge()
         let lifts = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
         assert!(lifts <= 1, "{lifts} lifts for {} steps, hole {hole}", steps.len());
     }
+    // A thin-walled hole beside a boss, the wall not picked (Verify Vera): from one to the other over
+    // the top, never through what stands between.
+    let geo = Geometry {
+        regions: vec![region(rect(12.0, -10.0, 32.0, 10.0), vec![])],
+        openings: vec![region(circle(v(0.0, 0.0), 8.0), vec![])],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.016,
+        tip_offset: 0.5,
+        leads: Some(leads),
+        profile: EdgeProfile::Chamfer,
+        cusp: 0.0254,
+        open_chain: false,
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    let in_hole = |p: [f64; 3]| p[0].hypot(p[1]) < 8.0;
+    let mut visits = 0;
+    for w in tp.moves.windows(2) {
+        let (a, b) = (w[0].to, w[1].to);
+        assert!(in_hole(a) == in_hole(b) || (a[2] > 0.0 && b[2] > 0.0), "through the wall, {a:?} to {b:?}");
+        visits += usize::from(in_hole(a) != in_hole(b));
+    }
+    assert!(visits >= steps.len(), "{visits}");
 }
 
 // ---- engagement ----------------------------------------------------------------------------

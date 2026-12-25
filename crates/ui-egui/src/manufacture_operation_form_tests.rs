@@ -3334,7 +3334,14 @@ fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
         let p = program(&mut app);
         let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
         assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], own);
+        // Another radius typed is the one saved.
+        let mut typed = again.clone();
+        typed.lead_radius = "2 mm".into();
+        assert_eq!(typed.kind(&app.session.doc).unwrap()["leads"]["radius"], json!(2.0));
     }
+    // A new one takes the radius in the box too.
+    form.lead_radius = "3 mm".into();
+    assert_eq!(form.kind(&app.session.doc).unwrap()["leads"]["radius"], json!(3.0));
 }
 
 /// A new Face holds no numbers of its own for its run past the stock and its arc:
