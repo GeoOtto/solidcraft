@@ -344,6 +344,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.push(format!("F{}: the size measured on it by hand was dropped, {why}: measure it again", old.number));
         }
     }
+    super::print_views::tell_doubts(s, index);
     let read_now = |id: u64| s.doc.notes.iter().find(|n| n.id == id).map(|n| n.text.clone());
     for note in &mut notes {
         note.text = read_now(note.note).unwrap_or_else(|| std::mem::take(&mut note.text));
