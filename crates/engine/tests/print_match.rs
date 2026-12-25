@@ -1221,6 +1221,101 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert!((depth(&off[0]) - 37.0).abs() < 1e-6 && (depth(&off[1]) + 25.0).abs() < 1e-6, "{off:?}");
 }
 
+/// One size in two spots on the part: Accept puts the dimension on the spot the print's callout
+/// stands at, also when a person picked the size; with the print not laid on the part there is
+/// nothing to tell by, and it goes on one of them.
+#[test]
+fn accept_puts_a_size_in_two_spots_where_the_print_points() {
+    use solidcraft_sketch::CurveKind;
+    // The curves on the print's planes: plane, id, and how far left and right they reach.
+    let curves = |s: &Session| -> Vec<(u64, String, f64, f64)> {
+        let across = |sk: &solidcraft_sketch::Sketch, kind: &CurveKind| match kind {
+            CurveKind::Line { a, b } => (sk.points[*a].pos.x.min(sk.points[*b].pos.x), sk.points[*a].pos.x.max(sk.points[*b].pos.x)),
+            CurveKind::Circle { c, r } => (sk.points[*c].pos.x - r, sk.points[*c].pos.x + r),
+            other => panic!("{other:?}"),
+        };
+        let on = |pl: &solidcraft_doc::annotations::AnnotationPlane| -> Vec<(u64, String, f64, f64)> {
+            let reach = |c: &solidcraft_sketch::Curve| across(&pl.sketch, &c.kind);
+            pl.sketch.curves.iter().map(|c| (pl.id, c.id.clone(), reach(c).0, reach(c).1)).collect()
+        };
+        s.doc.annotations.planes.iter().flat_map(on).collect()
+    };
+    // Two slots 20 mm wide across the block, and two holes of one size.
+    let (slots, holes) = ([[10.0, 30.0], [62.0, 82.0]], [46.0, 92.0]);
+    for (spot, laid) in [(0, true), (1, true), (0, false)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 15}));
+        for [from, _] in slots {
+            run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 5, "corner": [from, 0, 10], "operation": "cut"}));
+        }
+        for x in holes {
+            run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 15, "base": [x, 14, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        let (x, top, front) = (|v: f64| 300.0 + v * PT, 450.0, 250.0);
+        let mut drawn = format!("1 w {} {top} {} {} re S ", x(0.0), 100.0 * PT, 40.0 * PT);
+        drawn += &format!("{} {front} m {} {front} l ", x(0.0), x(100.0));
+        for (at, up) in [
+            (100.0, 15.0),
+            (82.0, 15.0),
+            (82.0, 10.0),
+            (62.0, 10.0),
+            (62.0, 15.0),
+            (30.0, 15.0),
+            (30.0, 10.0),
+            (10.0, 10.0),
+            (10.0, 15.0),
+            (0.0, 15.0),
+        ] {
+            drawn += &format!("{} {} l ", x(at), front + up * PT);
+        }
+        drawn += "h S ";
+        for at in slots.concat() {
+            drawn += &format!("{0} {top} m {0} {1} l S ", x(at), top + 40.0 * PT);
+        }
+        for at in holes {
+            drawn += &circle([x(at), top + 14.0 * PT], 3.0 * PT);
+        }
+        // The hole's size stands over the other hole, with a leader back to its own.
+        let (side, words_at, elbow) = if spot == 0 { (1.0, x(84.0), x(84.0) - 4.0) } else { (-1.0, x(38.0), x(38.0) + 58.0) };
+        let on_rim = 3.0 * std::f64::consts::FRAC_1_SQRT_2;
+        drawn += &format!("0.5 w {} {} m {elbow} 579 l S ", x(holes[spot] + side * on_rim), top + (14.0 + on_rim) * PT);
+        // The slot's width over the front view, between its own two sides, and the hole's size by it.
+        let [from, to] = slots[spot];
+        let line = front + 15.0 * PT + 20.0;
+        for at in [from, to] {
+            drawn += &format!("0.5 w {0} {1} m {0} {2} l S ", x(at), line - 16.0, line + 4.0);
+        }
+        drawn += &format!("{} {line} m {} {line} l S ", x(from), x(to));
+        let words = [(x(from) as f32 + 18.0, line as f32 + 5.0, ".787"), (words_at as f32, 575.0, "\u{d8}.236 THRU")];
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99995_Rev_A.pdf");
+        std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        if laid {
+            let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+            assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
+        }
+        for (text, spots) in [(".787", slots), (".236", holes.map(|x| [x - 3.0, x + 3.0]))] {
+            let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap().clone();
+            assert_eq!(row.size.as_ref().unwrap().status, "matched", "{row:?}");
+            let before = curves(&s);
+            let mut ask = json!({"number": row.number, "plus_mm": 0.127, "minus_mm": 0.127});
+            if spot == 1 {
+                ask["pick"] = json!(0);
+            }
+            let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask]}));
+            let put = &done["accepted"][0];
+            assert!(put["kept_as_note"].is_null() && done["left"] == json!([]), "{done}");
+            // What it was put between: the edges projected for it, from the leftmost to the rightmost.
+            let ends = curves(&s).into_iter().filter(|c| !before.contains(c)).fold([f64::MAX, f64::MIN], |e, c| [e[0].min(c.2), e[1].max(c.3)]);
+            let at = |w: [f64; 2]| (ends[0] - w[0]).abs() < 1e-6 && (ends[1] - w[1]).abs() < 1e-6;
+            let put_right = if laid { at(spots[spot]) } else { spots.into_iter().any(at) };
+            assert!(put_right, "spot {spot}, laid {laid}: {text} at {ends:?}: {put} {row:?}");
+        }
+    }
+}
+
 /// The print's section is laid on a cut through the part where its cutting line is (George,
 /// 2026-12-23): shown, it cuts the part there; hidden or taken off, the part is whole again.
 #[test]

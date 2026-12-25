@@ -97,8 +97,12 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     let mut accepted = Vec::new();
     let mut left = Vec::new();
     let mut record = record;
+    // The same size at several places on the part goes on where its callout points, when the print is
+    // laid on the part to tell.
+    let picks: Vec<(u32, Option<usize>)> = asked.iter().map(|a| (a.number, a.pick)).collect();
+    let mut standing = super::print_views::standing_at(s, &record, &picks);
     for ask in &asked {
-        match accept_one(s, &mut record, ask, alone) {
+        match accept_one(s, &mut record, ask, standing.remove(&ask.number), alone) {
             Ok(done) => accepted.push(done),
             Err(why) => left.push(PrintLeftOff { number: ask.number, why }),
         }
@@ -108,8 +112,15 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// Accepts one row, or says why not (nothing changed then).
-fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone: bool) -> std::result::Result<AcceptedRow, String> {
+/// Accepts one row, or says why not (nothing changed then). `stands` is the size its callout stands
+/// at on the part, that place's faces first.
+fn accept_one(
+    s: &mut Session,
+    record: &mut PrintRecord,
+    ask: &AcceptRow,
+    stands: Option<(usize, PrintCandidate)>,
+    alone: bool,
+) -> std::result::Result<AcceptedRow, String> {
     let i = record.rows.iter().position(|r| r.number == ask.number).ok_or("not a row of this print")?;
     let row = record.rows[i].clone();
     if row.accepted && standing(s, &row) {
@@ -135,7 +146,7 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
-        _ => 0,
+        _ => stands.as_ref().map_or(0, |(k, _)| *k),
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
     // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
@@ -179,8 +190,10 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     let count = (size.count >= 2 && cand.what != "bolt_circle").then_some(size.count);
     solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
 
-    // Where it goes on the model, from the exact faces it was measured on.
-    let placed = match place(s, &size.kind, &cand) {
+    // Where it goes on the model, from the exact faces it was measured on: the ones the callout
+    // stands at first, then any other of the same size a view can show.
+    let there = stands.map_or_else(|| cand.clone(), |(_, there)| there);
+    let placed = match place(s, &size.kind, &there) {
         Ok(placed) => placed,
         Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
     };

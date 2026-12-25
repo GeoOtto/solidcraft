@@ -210,42 +210,78 @@ fn laid_rows(s: &mut Session, p: &Value) -> Result<Value> {
     reply(PrintLaidRows { rows: rows_on(s, record) })
 }
 
-/// Where a print's callouts landed over the model.
-fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
-    // Each view's canvas corners in the model: bottom left, bottom right, top right, top left.
+/// A laid view, whether it shows, and its canvas corners in the model: bottom left, bottom right,
+/// top right, top left.
+type ViewOn<'a> = (&'a LaidView, bool, [cad_values::Vec3; 4]);
+
+fn views_on<'a>(s: &Session, record: &'a PrintRecord) -> Vec<ViewOn<'a>> {
     let vals = s.doc.evaluation_values();
     let state = s.model.state();
-    let views: Vec<_> = record
-        .laid
-        .iter()
-        .filter_map(|v| {
-            let c = s.doc.canvases.iter().find(|c| c.id.number() == Some(v.canvas))?;
-            Some((v, c.visible, s.doc.canvas_corners(&vals, c, &state).ok()?))
-        })
-        .collect();
+    let on = |v: &'a LaidView| {
+        let c = s.doc.canvases.iter().find(|c| c.id.number() == Some(v.canvas))?;
+        Some((v, c.visible, s.doc.canvas_corners(&vals, c, &state).ok()?))
+    };
+    record.laid.iter().filter_map(on).collect()
+}
+
+/// The view a callout is on, and its box over the model, cornered as the view is.
+fn box_on<'v, 'a>(views: &'v [ViewOn<'a>], row: &solidcraft_doc::manufacture_print::PrintRow) -> Option<(&'v ViewOn<'a>, [[f64; 3]; 4])> {
+    let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
+    let size = |a: &[f64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
+    let holds = |a: &[f64; 4]| cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3];
+    let view = views.iter().filter(|(v, _, _)| v.page == page && holds(&v.area)).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
+    let (a, corners) = (view.0.area, view.2);
+    let at = |x: f64, y: f64| {
+        let (u, w) = ((x - a[0]) / (a[2] - a[0]), (a[3] - y) / (a[3] - a[1]));
+        let along = corners[0].lerp(corners[1], u) + (corners[3] - corners[0]) * w;
+        <[f64; 3]>::from(along)
+    };
+    Some((view, [at(x0, y1), at(x1, y1), at(x1, y0), at(x0, y0)]))
+}
+
+/// The ends of a callout's leader lines on its view, over the model (the first strip is its words).
+fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> {
+    let texts = view.texts.iter().flatten().filter(|t| t.number == Some(number));
+    let at = |u: f64, down: f64| corners[0].lerp(corners[1], u) + (corners[3] - corners[0]) * (1.0 - down);
+    texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
+}
+
+/// The size each asked row's callout stands at on the views laid over the part, with that place's
+/// faces first ([`super::print_faces::stands_at`]), by balloon number. Rows on no view, and those
+/// whose callout doesn't tell, are left out. `asked` is each row's number and the size picked.
+pub(super) fn standing_at(
+    s: &Session,
+    record: &PrintRecord,
+    asked: &[(u32, Option<usize>)],
+) -> std::collections::HashMap<u32, (usize, solidcraft_doc::manufacture_print::PrintCandidate)> {
+    let views = views_on(s, record);
+    let Some(st) = (!views.is_empty()).then(|| s.world_state().ok()).flatten() else { return Default::default() };
+    let rims = super::print_faces::Rims::of(&st);
+    let stands = |(number, pick): &(u32, Option<usize>)| {
+        let row = record.rows.iter().find(|r| r.number == *number)?;
+        let (view, corners) = box_on(&views, row)?;
+        let sheet = super::print_faces::Sheet::of(corners)?;
+        Some((*number, super::print_faces::stands_at(&st, &rims, row, *pick, sheet, &leader_on(view, *number))?))
+    };
+    asked.iter().filter_map(stands).collect()
+}
+
+/// Where a print's callouts landed over the model.
+fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
+    let views = views_on(s, record);
     let rims = (!record.print_lines && !views.is_empty())
         .then(|| s.world_state().ok())
         .flatten()
         .map(|st| (super::print_faces::Rims::of(&st), st))
         .map(|(rims, st)| (st, rims));
     let place = |row: &solidcraft_doc::manufacture_print::PrintRow| {
-        let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
-        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
-        let size = |a: &[f64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
-        let holds = |a: &[f64; 4]| cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3];
-        let (v, shown, corners) =
-            views.iter().filter(|(v, _, _)| v.page == page && holds(&v.area)).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
-        let a = v.area;
-        let at = |x: f64, y: f64| {
-            let (u, w) = ((x - a[0]) / (a[2] - a[0]), (a[3] - y) / (a[3] - a[1]));
-            let along = corners[0].lerp(corners[1], u) + (corners[3] - corners[0]) * w;
-            <[f64; 3]>::from(along)
-        };
-        let corners = [at(x0, y1), at(x1, y1), at(x1, y0), at(x0, y0)];
+        let (view, corners) = box_on(&views, row)?;
+        let (v, shown, _) = view;
         // A section's callouts lie on its cut, with its picture.
         let on_faces = match &rims {
-            Some((st, rims)) if v.texts.is_some() && !is_section(v) => on_faces(s, st, rims, v.canvas, row, corners),
+            Some((st, rims)) if v.texts.is_some() && !is_section(v) => on_faces(s, st, rims, view, row, corners),
             _ => Vec::new(),
         };
         let far_ends = rims.as_ref().map(|(_, rims)| super::print_faces::far_ends(rims, row)).unwrap_or_default();
@@ -260,13 +296,13 @@ fn on_faces(
     s: &Session,
     st: &solidcraft_doc::ModelState,
     rims: &super::print_faces::Rims,
-    canvas: u64,
+    view: &ViewOn,
     row: &solidcraft_doc::manufacture_print::PrintRow,
     corners: [[f64; 3]; 4],
 ) -> Vec<PrintFacePlace> {
     let Some(sheet) = super::print_faces::Sheet::of(corners) else { return Vec::new() };
-    let mut places = super::print_faces::places(st, rims, row, sheet);
-    let off = s.doc.canvases.iter().find(|c| c.id.number() == Some(canvas)).and_then(|c| stands_off(&c.plane)).unwrap_or(0.0);
+    let mut places = super::print_faces::places(st, rims, row, sheet, &leader_on(view, row.number));
+    let off = s.doc.canvases.iter().find(|c| c.id.number() == Some(view.0.canvas)).and_then(|c| stands_off(&c.plane)).unwrap_or(0.0);
     if off > 0.0 {
         for p in &mut places {
             let by = cad_values::Vec3::from(p.right).cross(cad_values::Vec3::from(p.up)) * off;
