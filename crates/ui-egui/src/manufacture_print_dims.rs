@@ -651,10 +651,11 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
     let (mut reach, mut foot) = (galley.size().x, 0.0);
     if let Some(other) = &dim.other {
         let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
-        let under = (galley.size().y + galley_other.size().y) * 0.5;
+        let (tall, other_tall) = (galley.size().y, galley_other.size().y);
+        let under = (tall + other_tall) * 0.5;
         print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
         reach = reach.max(galley_other.size().x);
-        foot = galley_other.size().y * scale;
+        foot = other_tall * scale;
     }
     let taken = flat_text::grown(read, f64::from(reach * scale), down, f64::from(foot));
     let width = (line_high * 0.09).clamp(0.9, 1.6);
