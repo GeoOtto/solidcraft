@@ -1,6 +1,7 @@
 //! Callouts read from a print matched to the model's exact sizes (`print.match`): holes with
 //! their counts, distances between flat faces, rounds, and the limits each callout carries.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_doc::manufacture_print::PrintSize;
 use solidcraft_engine::Session;
@@ -1115,6 +1116,110 @@ fn a_prints_views_are_laid_on_the_sides_of_the_part_they_show() {
     assert_eq!(off["removed"], 2, "{off}");
     assert_eq!(s.doc.canvases.len(), canvases);
     assert!(s.doc.manufacture.prints[0].laid.is_empty());
+}
+
+/// A matched callout goes on the face it is for, at its own depth where the part steps down, and on
+/// the far side too (George, 2026-12-24); the rest of the view keeps the strips its texts cover.
+#[test]
+fn a_matched_callout_goes_on_the_face_it_is_for() {
+    let mut s = drilled_block();
+    // The right end 8 mm lower, so the right hole opens at z = 12.
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 8, "corner": [40, 0, 12], "operation": "cut"}));
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99996_Rev_A.pdf");
+    let (x, y, front) = (300.0 + 40.0 * PT, 450.0, 250.0);
+    let (end, step) = (300.0 + 60.0 * PT, front + 12.0 * PT);
+    let mut lines = format!("1 w {x} {y} m {x} {0} l S {x} {1} m {x} {step} l {end} {step} l S ", y + 40.0 * PT, front + 20.0 * PT);
+    // The hole's leader, and the lines of the .787.
+    let (hole, across, out) = (300.0 + 45.0 * PT, y + 20.0 * PT, end + 30.0);
+    lines += &format!("0.5 w {0} {1} m 480 548 l 488 548 l S ", hole + 3.6 * PT, across + 3.6 * PT);
+    lines +=
+        &format!("{0} {y} m {out} {y} l S {1} {across} m {out} {across} l S {2} {y} m {2} {across} l S ", end + 4.0, hole + 6.0 * PT, end + 24.0);
+    // The hole's .787 up from the front edge; the step is .787 long too.
+    let up = (end as f32 + 24.0, y as f32 + 8.0 * PT as f32, ".787");
+    let words = [(490.0, 545.0, "\u{d8}.394 THRU"), (320.0, 585.0, "BREAK EDGES"), up];
+    std::fs::write(&print, block_pages_with(1, &lines, &words)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let places = |s: &mut Session, text: &str| -> Vec<Value> {
+        let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text}")).clone();
+        let rows = run(s, "print.laid_rows", json!({"plane": plane}));
+        let laid = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == row.number).unwrap_or_else(|| panic!("{text} not laid: {row:?}"));
+        laid["on_faces"].as_array().cloned().unwrap_or_default()
+    };
+    let depth = |place: &Value| place["middle"][2].as_f64().unwrap();
+    let hole = places(&mut s, ".394");
+    assert_eq!(hole.len(), 2, "both ends of a hole through: {hole:?}");
+    assert!((depth(&hole[0]) - 12.0).abs() < 1e-6 && depth(&hole[1]).abs() < 1e-6, "{hole:?}");
+    // The far side reads from there: across the other way.
+    assert_eq!((hole[0]["right"][0].as_f64(), hole[1]["right"][0].as_f64()), (Some(1.0), Some(-1.0)), "{hole:?}");
+    // Seen by its own rim, just off the face.
+    let seen: Vec<Vec<[f64; 3]>> = serde_json::from_value(hole[0]["seen"].clone()).unwrap();
+    assert!(seen[0].iter().all(|p| ((p[0] - 45.0).det_hypot(p[1] - 20.0) - 5.0).abs() < 1e-6 && (12.0..12.1).contains(&p[2])), "{seen:?}");
+    // The length is between the two ends, level with the higher one.
+    let length = places(&mut s, "2.362");
+    assert_eq!(length.len(), 2, "{length:?}");
+    assert!((depth(&length[0]) - 20.0).abs() < 1e-6 && depth(&length[1]).abs() < 1e-6, "{length:?}");
+    let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(length[0]["arrows"].clone()).unwrap();
+    let (a, b) = (tips[0][0][0], tips[1][0][0]);
+    assert!(a.min(b).abs() < 1e-6 && (a.max(b) - 60.0).abs() < 1e-6, "{tips:?}");
+    // One size the part has more than once is the one its callout stands at.
+    let up = places(&mut s, ".787");
+    let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(up[0]["arrows"].clone()).unwrap();
+    let (a, b) = (tips[0][0][1], tips[1][0][1]);
+    assert!(a.min(b).abs() < 1e-6 && (a.max(b) - 20.0).abs() < 1e-6 && (tips[0][0][0] - tips[1][0][0]).abs() < 1e-6, "{tips:?}");
+    // Measured by a person off the step's two ends, it is on the step, wherever its callout stands.
+    let (name, ends) = {
+        let st = s.world_state().unwrap();
+        let b = &st.bodies[0];
+        // The two faces that look along x, by an edge of each.
+        let end = |x: f64| {
+            let topology = b.body.topology();
+            let on = |e: u32| b.body.edge_curve(e as usize).and_then(|c| c.point(c.interval()[0])).is_some_and(|p| (p.x - x).abs() < 1e-6);
+            let flat = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = normal.into(); n.x > 0.999 });
+            let at = |k: &usize| flat(k) && topology.face_edge_loops(*k).is_some_and(|l| l.iter().flatten().all(|(e, _)| on(*e)));
+            (0..b.body.face_count()).find(at).unwrap()
+        };
+        (b.name.clone(), [end(40.0), end(60.0)])
+    };
+    let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".787")).unwrap().number;
+    run(&mut s, "print.measure_faces", json!({"plane": plane, "row": row, "faces": ends.map(|k| json!({"body": name, "index": k}))}));
+    let step = places(&mut s, ".787");
+    let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(step[0]["arrows"].clone()).unwrap();
+    let (a, b) = (tips[0][0][0], tips[1][0][0]);
+    assert!((a.min(b) - 40.0).abs() < 1e-6 && (a.max(b) - 60.0).abs() < 1e-6, "{tips:?}");
+
+    // A hole called out in two places has its other ends too, for whoever turns the part over.
+    let two = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".394")).unwrap().number;
+    let far = |s: &mut Session| {
+        let rows = run(s, "print.laid_rows", json!({"plane": plane}));
+        rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == two).unwrap()["far_ends"].clone()
+    };
+    assert_eq!(far(&mut s), Value::Null, "one place has no sub-numbers");
+    {
+        let places = |x: f64, sub: u32, top: f64| {
+            let st = s.world_state().unwrap();
+            let b = &st.bodies[0];
+            let wall = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = axis.into(); n.z.abs() > 0.999 && (origin.x - x).abs() < 1e-6 });
+            let faces: Vec<Value> = (0..b.body.face_count()).filter(wall).map(|k| json!({"body": b.name, "index": k})).collect();
+            serde_json::from_value(json!({"sub": sub, "at": [x, 20.0, top], "out": [0.0, 0.0, 1.0], "faces": faces})).unwrap()
+        };
+        let places = vec![places(15.0, 1, 20.0), places(45.0, 2, 12.0)];
+        let manufacture = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        manufacture.prints[0].rows.iter_mut().find(|r| r.number == two).unwrap().places = places;
+    }
+    assert_eq!(far(&mut s), json!([{"sub": 1, "at": [15.0, 20.0, 0.0]}, {"sub": 2, "at": [45.0, 20.0, 0.0]}]));
+
+    let laid = s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "top").unwrap();
+    let texts = laid.texts.as_ref().unwrap();
+    assert!(texts.iter().any(|t| t.number.is_some()) && texts.iter().all(|t| !t.strips.is_empty()), "{texts:?}");
+    // With the print's lines on, its picture shows them all and nothing is drawn twice.
+    run(&mut s, "print.edit_views", json!({"plane": plane, "print_lines": true}));
+    assert!(places(&mut s, ".394").is_empty());
+    run(&mut s, "print.edit_views", json!({"plane": plane, "print_lines": false, "stand_off_mm": 25.0}));
+    let off = places(&mut s, ".394");
+    assert!((depth(&off[0]) - 37.0).abs() < 1e-6 && (depth(&off[1]) + 25.0).abs() < 1e-6, "{off:?}");
 }
 
 /// The print's section is laid on a cut through the part where its cutting line is (George,
@@ -2233,7 +2338,7 @@ fn a_prints_section_moves_to_the_prints_zero_with_the_part() {
         component: 0,
         anchor: None,
     });
-    let laid = LaidView { canvas: id.number().unwrap(), side: "section a-a".into(), page: 1, area: [0.1, 0.1, 0.4, 0.4] };
+    let laid = LaidView { canvas: id.number().unwrap(), side: "section a-a".into(), page: 1, area: [0.1, 0.1, 0.4, 0.4], texts: None };
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0].laid.push(laid);
 
     let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
