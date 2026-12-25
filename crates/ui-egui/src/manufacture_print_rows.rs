@@ -995,8 +995,12 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ok(v) => {
             // A row that stayed as it was says why, in the status line; else a row kept as an
             // OK'd note says so (it is a note, not a dimension).
-            if let Some(left) = v["left"].as_array().and_then(|l| l.first()) {
-                let text = tr!("ui.print_rows.not_done", number = &left["number"].to_string(), why = left["why"].as_str().unwrap_or_default());
+            if let Some((left, others)) = v["left"].as_array().and_then(|l| l.split_first()) {
+                let mut text = tr!("ui.print_rows.not_done", number = &left["number"].to_string(), why = left["why"].as_str().unwrap_or_default());
+                if !others.is_empty() {
+                    let numbers: Vec<String> = others.iter().map(|r| format!("F{}", r["number"])).collect();
+                    text = format!("{text} {}", tr!("ui.print_rows.also_left", numbers = &numbers.join(", ")));
+                }
                 app.set_status(text, true);
             } else if let Some(kept) = v["accepted"].as_array().into_iter().flatten().find(|r| r["kept_as_note"].is_string()) {
                 let text =

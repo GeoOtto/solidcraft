@@ -742,6 +742,8 @@ fn a_size_in_two_places_says_it_went_on_one_of_them() {
         "callouts": [
             {"number": 1, "page": 1, "kind": "hole", "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["\u{00D8}10.0 \u{00B1}.1"]},
             {"number": 2, "page": 1, "kind": "dimension", "value": 60.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["60.0 \u{00B1}.1"]},
+            {"number": 3, "page": 1, "kind": "hole", "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["\u{00D8}10.0 \u{00B1}.1"]},
+            {"number": 4, "page": 1, "kind": "hole", "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["\u{00D8}10.0 \u{00B1}.1"]},
         ],
         "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
         "part": {"number": "2-99996", "revision": "A"},
@@ -758,6 +760,10 @@ fn a_size_in_two_places_says_it_went_on_one_of_them() {
         let status = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
         assert_eq!(status.contains("Check where 1 went"), number == 1, "{status}");
     }
+    // Accept all says the first one it left with its why, and names the others.
+    run_ask(&mut h.app, &mut card, Ask::AcceptAll { plane });
+    let status = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(status.contains("F3 not accepted: ") && status.contains("Also not accepted: F4."), "{status}");
     CARD.with(|c| *c.borrow_mut() = Some(card));
     for number in [1, 2] {
         CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, number)));
