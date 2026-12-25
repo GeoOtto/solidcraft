@@ -344,7 +344,7 @@ pub(crate) fn generate_3d_with(
     if let Some(finish) = finish
         && matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. })
     {
-        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, &part, &stack, tolerance, feeds.plunge, stop)?;
+        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, part, &stack, tolerance, feeds.plunge, stop)?;
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
@@ -375,7 +375,7 @@ fn feed_finishing(
     setup: &Setup,
     work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>,
     tool: &Tool,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     tolerance: f64,
     plunge_feed: f64,
