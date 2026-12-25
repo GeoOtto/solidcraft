@@ -355,19 +355,19 @@ fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
         def.clone(),
         plain.clone(),
     );
-    assert!(super::workholding_notes(&su).is_empty());
+    assert!(super::workholding_notes(&su, None).is_empty());
     // Two Kurt vises, neither with a place on the table: the second is named.
     su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
-    let notes = super::workholding_notes(&su);
+    let notes = super::workholding_notes(&su, None);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
     // Given its place: no note.
     su.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
-    assert!(super::workholding_notes(&su).is_empty());
+    assert!(super::workholding_notes(&su, None).is_empty());
     // A template that named a fixture twice: said until cleared.
     su.workholding.truncate(1);
     su.findings = vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }];
-    let notes = super::workholding_notes(&su);
+    let notes = super::workholding_notes(&su, None);
     assert!(notes.len() == 1 && notes[0].contains("named fixture vise twice"), "{notes:?}");
 }
 

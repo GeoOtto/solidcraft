@@ -227,8 +227,10 @@ fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::Surfa
 /// What every operation of setup `su` carries as not checked for its fixtures, beyond the
 /// library fixtures themselves: a template's fixture the library did not have or named twice
 /// (said until the finding is cleared), and a second fixture placed on the same stock as
-/// another (it stands somewhere on the table that nothing has checked).
-pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
+/// another (it stands somewhere on the table that nothing has checked). `stock_box` is the
+/// stock's box where the stock isn't one itself
+/// ([`super::manufacture_toolpath::fixture_stock_box`]).
+pub(crate) fn workholding_notes(su: &Setup, stock_box: Option<solidcraft_cam_fixture::StockBox>) -> Vec<String> {
     let mut notes = Vec::new();
     for f in &su.findings {
         match f {
@@ -241,7 +243,7 @@ pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
             _ => {}
         }
     }
-    if let Ok(placed) = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None) {
+    if let Ok(placed) = solidcraft_cam_fixture::place(&su.workholding, &su.stock, stock_box) {
         for f in &placed.findings {
             if let SetupFinding::StockHeldTwice { fixture, first } = f {
                 notes.push(format!("fixture {fixture} is placed on the same stock as {first}: give it its place on the table, so it can be checked"));
@@ -453,7 +455,7 @@ fn check_inner(
     }
     // A library fixture that could not be read is said, never passed over quietly.
     notes.extend(library_notes);
-    notes.extend(workholding_notes(su));
+    notes.extend(workholding_notes(su, super::manufacture_toolpath::fixture_stock_box(s, su)));
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
         Err(e) => {

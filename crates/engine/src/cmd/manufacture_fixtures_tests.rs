@@ -431,18 +431,18 @@ fn the_jaws_picked_for_the_stock_are_named_in_the_placement_and_the_setup_warnin
     let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
     assert_eq!(placed["fixtures"][0]["jaw_set"], "gripper", "{placed}");
     assert!(placed["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "jaw_set_picked"), "{placed}");
-    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
     // The same vise with no gripper jaws: red, and it keeps its plain jaws.
     let mut bare = def.clone();
     bare["jaw_sets"] = json!([]);
     run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": bare, "config": {"gripper": true}}]}));
-    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().any(|l| l.contains("no gripper jaws")), "{lines:?}");
     // Back to the plain jaws: no jaw set, no line.
     run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [{"def": def, "config": {}}]}));
     let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
     assert_eq!(placed["fixtures"][0]["jaw_set"], Value::Null, "{placed}");
-    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = crate::cmd::manufacture_output::setup_lines(&s.doc.manufacture.setups[0], None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().all(|l| !l.contains("jaws")), "{lines:?}");
 }

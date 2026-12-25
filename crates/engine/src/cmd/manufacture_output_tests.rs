@@ -434,7 +434,7 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
     // A jaw set picked for the stock is a plain sheet line, never red.
     su.findings.push(SetupFinding::JawSetPicked { fixture: "vise-1".into(), set: "gripper".into() });
-    let lines = super::setup_lines(su, solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = super::setup_lines(su, None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let picked = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("gripper jaws"));
     let said =
@@ -1992,4 +1992,31 @@ fn a_manual_nc_entry_is_never_said_to_use_a_missing_tool() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(!r["alerts"].to_string().contains("not in the program") && !r["unchecked"].to_string().contains("not in the program"), "{r}");
     assert!(r["warnings"].to_string().contains("the machine stops here"), "{r}");
+}
+
+/// A vise opened too narrow is said on Post, Simulate and the sheet for a stock that is a body
+/// too, not only for a box (Verify Vera on #776).
+#[test]
+fn a_vise_that_does_not_hold_a_body_stock_is_said_on_simulate_and_the_sheet() {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
+    use solidcraft_doc::manufacture::model::{FixtureUse, Opening, Stock};
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 3.0 * IN, "width": 2.0 * IN, "height": IN, "body_name": "Blank"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Blank"], "stock": {"kind": "body", "body": "Blank"}}))["setup"].clone();
+    let mut open = |mm: f64| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        let config = solidcraft_doc::manufacture::model::FixtureConfig { opening: Opening::Value { mm }, ..plain() };
+        m.setups[0].workholding = vec![FixtureUse { id: "vise".into(), def: vise(""), config, at: None, offset: None }];
+        assert!(matches!(m.setups[0].stock, Stock::Body { .. }));
+        let su = m.setups[0].clone();
+        let sheet = super::build_sheet(&s, &su, &[], None, solidcraft_cam_sheet::DisplayUnits::Inches.into());
+        assert_eq!(sheet.setups[0].workholding.len(), 1, "the sheet names the vise");
+        let on_sheet = sheet.setups[0].findings.iter().any(|f| f.kind == "opening_not_on_stock");
+        let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        let on_screen = r["unchecked"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("the jaws are opened to"));
+        (on_sheet, on_screen)
+    };
+    assert_eq!(open(1.5 * IN), (true, true), "jaws inside the blank");
+    assert_eq!(open(2.0 * IN), (false, false), "closed on the blank");
 }
