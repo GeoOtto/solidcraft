@@ -878,7 +878,7 @@ fn a_rebuilt_drill_goes_as_deep_as_the_original_or_stays_locked_and_says_why() {
     for (r, h, at) in [(3.0, 15.0, [45.0, 32.0, 20.0]), (3.0, 12.0, [45.0, 8.0, 20.0]), (5.0, 4.0, [45.0, 8.0, 20.0])] {
         run(&mut s, "solid.cylinder", json!({"radius": r, "height": h, "base": at, "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
     }
-    let point = 3.0 / (2.0420352248333655_f64 / 2.0).tan();
+    let point = 3.0 / cad_geom::det::tan(2.0420352248333655_f64 / 2.0);
     let (first, deeper, bored) = ([45.0, 20.0, 20.0], [45.0, 32.0, 20.0], [45.0, 8.0, 20.0]);
     let moves = json!([mv("rapid", [45.0, 20.0, 30.0], 0.0),
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": first, "axis": [0, 0, 1], "feed": 150.0}]);
