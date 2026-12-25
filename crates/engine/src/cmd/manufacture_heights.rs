@@ -113,6 +113,12 @@ pub(crate) fn resolve(st: &ModelState, setup: &Setup, op: &Operation) -> Option<
     Some(resolve_refs(st, setup, op, refs))
 }
 
+/// Whether one of `op`'s heights is measured from the bottom of the stock.
+pub(crate) fn from_stock_bottom(op: &Operation) -> bool {
+    let refs = passes_of(&op.kind).and_then(|p| p.height_refs.as_deref());
+    refs.is_some_and(|r| [&r.top, &r.bottom, &r.clearance, &r.retract].iter().any(|h| matches!(h.from, HeightFrom::StockBottom)))
+}
+
 /// `op` with its heights resolved, and the height that could not be (the typed heights kept).
 pub(crate) fn resolved_operation(st: &ModelState, setup: &Setup, op: &Operation) -> (Option<Operation>, Option<Unresolved>) {
     match resolve(st, setup, op) {
