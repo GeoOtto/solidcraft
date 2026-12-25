@@ -6582,7 +6582,10 @@ fn strategy_toolpath(
     // heights and face areas from the box around it, said so (go-through rule).
     let boxed = match strategy {
         Strategy::Engrave(_) | Strategy::Scribe { .. } => None,
-        _ => super::manufacture::stock_as_box(s, setup).map(|b| (Setup { stock: b.stock, ..setup.clone() }, b.note, b.part_box)),
+        _ => super::manufacture::stock_as_box(s, setup).map(|b| {
+            let why = said_of_box(strategy, op, &b);
+            (Setup { stock: b.stock, ..setup.clone() }, why, b.part_box)
+        }),
     };
     let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
     // Holes the stock before the operation still fills. A stock that can't be read says no, and the
@@ -6596,7 +6599,7 @@ fn strategy_toolpath(
     let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
     let own = chain.as_ref().and_then(|_| own_key(s, op_id));
     let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
-    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, note, part)| (note.as_str(), *part)), &skipped, cut_before);
+    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, why, part)| (why.as_slice(), *part)), &skipped, cut_before);
     let last = own.and_then(|own| {
         let kept = store();
         let same = || {
@@ -6798,8 +6801,11 @@ fn strategy_toolpath(
         };
     match boxed {
         // The part's top standing in for the stock's: red, held at Post.
-        Some((_, why, true)) => raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::HeightUnresolved { height: "stock top".into(), why } }),
-        Some((_, note, false)) => raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) }),
+        Some((_, why, true)) => {
+            let red = |why| Finding { at: [0.0; 3], kind: FindingKind::HeightUnresolved { height: "stock top".into(), why } };
+            raw.findings.extend(why.into_iter().map(red));
+        }
+        Some((_, notes, false)) => raw.findings.extend(notes.iter().map(|n| Finding { at: [0.0; 3], kind: FindingKind::note(n, &[]) })),
         None => {}
     }
     let first = raw.moves.first().map_or([0.0; 3], |m| m.to);
@@ -6827,12 +6833,26 @@ fn strategy_toolpath(
     Ok((Arc::new(raw), used, None, StockUse { stock, from, unfed }))
 }
 
+/// What a toolpath says of the box standing in for its stock. Only Face is told its area and first
+/// pass come from it: the others cut their own picks, and a chamfer said to "cut some air" is a
+/// warning about nothing. The raised bottom is said where a height is measured from it.
+fn said_of_box(strategy: &Strategy, op: &Operation, stock: &super::manufacture::StockAsBox) -> Vec<String> {
+    let mut said = Vec::new();
+    if stock.part_box || matches!(strategy, Strategy::Face { .. }) {
+        said.push(stock.note.clone());
+    }
+    if super::manufacture_heights::from_stock_bottom(op) {
+        said.extend(stock.raised.clone());
+    }
+    said
+}
+
 /// What the strategy is given besides what [`own_key`] names, as one number: `op` with its
 /// heights worked out, `setup` with its stock as a box where it had to be one (`note`: what is
 /// said of it), the operations before it left out of its stock, which its findings name, and
 /// whether anything was cut before it (`cut_before`), which [`standing_stock`] goes by where the
 /// stock can't be read.
-fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&str, bool)>, skipped: &[(String, String)], cut_before: bool) -> super::manufacture_surface::Digest {
+fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&[String], bool)>, skipped: &[(String, String)], cut_before: bool) -> super::manufacture_surface::Digest {
     let mut op = op.clone();
     op.edits.clear();
     super::manufacture_surface::digest(&(op, &setup.stock, note, skipped, cut_before))
