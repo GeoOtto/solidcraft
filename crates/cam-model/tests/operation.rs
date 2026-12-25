@@ -1,6 +1,6 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand};
 
 #[test]
 fn passes_saved_before_feed_height_read_with_none() {
@@ -29,6 +29,30 @@ fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
 }
 
 #[test]
+fn a_chamfer_saved_before_profile_and_cusp_reads_as_a_chamfer_and_a_radius_round_trips() {
+    use solidcraft_cam_model::{DEFAULT_CHAMFER_CUSP, EdgeProfile};
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(old, Strategy::Chamfer2d { profile: EdgeProfile::Chamfer, cusp, .. } if cusp == DEFAULT_CHAMFER_CUSP), "{old:?}");
+    // Saved before Width meant the extra past a modelled chamfer (2026-12-22): read as before.
+    assert!(matches!(old, Strategy::Chamfer2d { past_model: false, .. }), "{old:?}");
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("profile") && text.contains("\"cusp\":0.0254"), "{text}");
+    let round = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec!["e1".into()],
+        width: 1.524,
+        tip_offset: 0.0,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: 0.01,
+        open_chain: false,
+    };
+    let text = serde_json::to_string(&round).unwrap();
+    assert!(text.contains("\"profile\":\"radius\"") && text.contains("\"past_model\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), round);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -49,13 +73,14 @@ fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
             radial_passes: 1,
             spring_pass: false,
             direction: ThreadDirection::Climb,
+            feed_at: ThreadFeed::CuttingEdge,
         }
     );
 }
 
 #[test]
 fn thread_mill_fields_round_trip() {
-    let s = Strategy::ThreadMill {
+    let mut s = Strategy::ThreadMill {
         holes: vec!["h1".into()],
         internal: false,
         pitch: 1.0,
@@ -70,9 +95,17 @@ fn thread_mill_fields_round_trip() {
         radial_passes: 2,
         spring_pass: true,
         direction: ThreadDirection::Conventional,
+        feed_at: ThreadFeed::ToolCenter,
     };
     let json = serde_json::to_string(&s).unwrap();
     assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert!(json.contains(r#""feed_at":"tool_center""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+    // The cutting edge is what a file with no `feed_at` means, and is left out when written.
+    let Strategy::ThreadMill { feed_at, .. } = &mut s else { unreachable!() };
+    *feed_at = ThreadFeed::CuttingEdge;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("feed_at"), "{json}");
     assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
 }
 
@@ -111,7 +144,29 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
     let s: Strategy = serde_json::from_str(old).unwrap();
     assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
+    let s =
+        Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None, open_chain: false };
+    let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
+}
+
+#[test]
+fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip() {
+    let old = r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"peck","peck":2.0}}"#;
+    let s: Strategy = serde_json::from_str(old).unwrap();
+    assert!(matches!(s, Strategy::Drill { tip_through: false, break_through, .. } if break_through == 0.0), "{s:?}");
+    assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
+    let s = Strategy::Drill {
+        holes: vec!["h1".into()],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: true,
+        break_through: 0.5,
+        to_stock_bottom: true,
+        feed_height: Some(7.62),
+    };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -131,6 +186,27 @@ fn contour_tabs_read_none_from_older_files_and_round_trip() {
 }
 
 #[test]
+fn a_contours_first_tabs_go_by_the_plate_and_its_outline() {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement, Tabs};
+    const IN: f64 = 25.4;
+    let of = |plate: f64, outline: f64| {
+        let t = Tabs::starting(plate * IN, outline * IN);
+        let TabPlacement::Even { count } = t.placement else { panic!("{t:?}") };
+        assert!(t.ramp && (t.width / IN - 0.25).abs() < 1e-12, "{t:?}");
+        (count, (t.height / IN * 1e6).round() / 1e6)
+    };
+    assert_eq!(of(1.0, 48.0), (8, 0.1));
+    // Never under the shop's 4 of .040.
+    assert_eq!(of(0.25, 10.0), (4, 0.04));
+    assert_eq!(of(0.0, 0.0), (4, 0.04));
+    assert_eq!(of(f64::NAN, f64::INFINITY), (4, 0.04));
+    // Never over .125, however thick the block: they are cleaned off by hand.
+    assert_eq!(of(1.25, 48.0), (8, 0.125));
+    assert_eq!(of(4.0, 48.0), (8, 0.125));
+    assert_eq!(of(2.0, 1e6), (MAX_TABS, 0.125));
+}
+
+#[test]
 fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
     use solidcraft_cam_model::Passes;
     let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,
@@ -143,7 +219,7 @@ fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() 
 #[test]
 fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     use solidcraft_cam_model::{HeightFrom as F, HeightLevels, HeightRef, HeightRefs, ResolvedHeights, UnresolvedHeight};
-    let r = |from: F, offset: f64| HeightRef { from, offset };
+    let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
     let refs = HeightRefs {
         top: r(F::StockTop, -0.5),
         bottom: r(F::Top, -6.0),
@@ -173,9 +249,14 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
     let b: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"bore","holes":["part::f3"],{PASSES}}}"#)).unwrap();
-    let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
-    assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
-    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
+    let Strategy::Bore { internal, pitch, radial_passes, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
+    assert_eq!((*internal, *pitch, *radial_passes, *finishing_passes, *spring_pass, *direction), (true, None, None, 1, false, CutDirection::Climb));
+    let json = serde_json::to_string(&b).unwrap();
+    assert!(!json.contains("radial_passes"), "left out of the file when not set: {json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), b);
+    let two: Strategy = serde_json::from_str(&json.replace(r#""pitch":null"#, r#""pitch":null,"radial_passes":2"#)).unwrap();
+    assert!(matches!(two, Strategy::Bore { radial_passes: Some(2), .. }), "{two:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&two).unwrap()).unwrap(), two);
     let t: Strategy =
         serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
             .unwrap();
@@ -191,8 +272,17 @@ fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
     assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
     assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let picked =
-        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    let picked = Strategy::Contour2d {
+        edges,
+        passes,
+        side,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: Some([12.5, -3.0, 4.0]),
+        open_chain: false,
+    };
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }
 
@@ -202,7 +292,15 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        let s = Strategy::Drill {
+            holes: vec!["h1".into()],
+            cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 },
+            chamfer: Some(c),
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -452,4 +550,52 @@ fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
         panic!("not a dovetail flanks operation");
     };
     assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
+}
+
+#[test]
+fn a_contour_saves_open_chain_only_when_set() {
+    let json = r#"{"kind":"three_axis","strategy":"contour2d","edges":["Part::E1"],"passes":{"top":10.0,"bottom":0.0,"stepdown":2.0,"stepover":1.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,"clearance_height":25.0,"retract_height":15.0,"ramp_angle":null,"lead_radius":0.0},"side":"outside"}"#;
+    let old: OperationKind = serde_json::from_str(json).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Contour2d { open_chain, .. }) = &old else { panic!("{old:?}") };
+    assert!(!open_chain, "an older file cuts the whole loop");
+    assert!(!serde_json::to_string(&old).unwrap().contains("open_chain"));
+    let mut open = old.clone();
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { open_chain, .. }) = &mut open {
+        *open_chain = true;
+    }
+    let text = serde_json::to_string(&open).unwrap();
+    assert!(text.contains("\"open_chain\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
+}
+
+/// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
+/// edge runs .2 in past the stock on a .2 in arc.
+#[test]
+fn a_faces_ends_are_shares_of_the_cutter() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075)] {
+        let ends = FaceEnds::for_tool(d * IN);
+        assert!((ends.extension - extension * IN).abs() < 1e-9 && (ends.arc_radius - arc * IN).abs() < 1e-9, "{ends:?}");
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: 0.0, arc_radius: 0.0 });
+    }
+}
+
+/// Another tool on a facing with ends of its own keeps their shares of the diameter (Verify Vera).
+#[test]
+fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    let saved = FaceEnds { extension: 2.1 * IN, arc_radius: 0.6 * IN };
+    let bigger = saved.for_another_tool(3.0 * IN, 4.0 * IN);
+    assert!((bigger.extension - 2.8 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
+    let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
+    assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
+    let (three, four) = (FaceEnds::for_tool(3.0 * IN).for_another_tool(3.0 * IN, 4.0 * IN), FaceEnds::for_tool(4.0 * IN));
+    assert!((three.extension - four.extension).abs() < 1e-9 && (three.arc_radius - four.arc_radius).abs() < 1e-9);
+    for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
+        assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
+    }
 }

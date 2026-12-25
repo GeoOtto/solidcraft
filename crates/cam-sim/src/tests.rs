@@ -64,7 +64,16 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 10000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -390,6 +399,51 @@ fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
 }
 
 #[test]
+fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
+    // Cuts and overlaps look only at the band under the leaning tool: the answer is still each
+    // column's own line through the tool, whichever way it leans.
+    let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    for t in [flat(10.0), tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 30.0, 6.0)] {
+        let c = Cutter::from_tool(&t).unwrap();
+        for k in 0..48 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
+            let axis = Vec3::new(lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos());
+            let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
+            let mut s = block();
+            // Uneven material: an earlier upright cut.
+            s.cut_pose(&c, Vec3::new(55.0, 18.0, 16.0), Vec3::Z);
+            let (nx, ny) = s.dims();
+            let before = s.clone();
+            let deepest = s.overlap(&c, tip, axis, flutes);
+            let removed = s.cut_pose(&c, tip, axis);
+            let (mut most, mut taken) = (0.0f64, 0.0);
+            for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                let (x, y) = before.center(i, j);
+                let mut cut = Vec::new();
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
+                let held: f64 = before.column(i, j).iter().map(|(a, b)| b - a).sum();
+                let left: f64 = s.column(i, j).iter().map(|(a, b)| b - a).sum();
+                // Halfway up each piece left, no cut may reach.
+                for &(a, b) in s.column(i, j) {
+                    let mid = (a + b) / 2.0;
+                    assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
+                }
+                for &(p, q) in &cut {
+                    for &(a, b) in before.column(i, j) {
+                        most = most.max(q.min(b) - p.max(a));
+                    }
+                }
+                taken += held - left;
+            }
+            assert!(near(deepest.unwrap_or(0.0), most, 1e-9), "{k}: {deepest:?} for {most}");
+            // Each column stands for a 0.5 × 0.5 mm square.
+            assert!(taken > 1.0 && near(removed, taken * 0.25, 1e-6 * taken), "{k}: {taken} {removed}");
+        }
+    }
+}
+
+#[test]
 fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
     let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.1).unwrap();
     // A 118° drill of radius 5 to 10 deep: a cylinder down to where the cone starts,
@@ -411,7 +465,7 @@ fn stock_that_cannot_be_modelled_is_refused() {
     assert!(DexelStock::boxed([0.0; 3], [1.0e6, 1.0e6, 1.0], 0.01).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 0.0], 0.5).is_err());
     assert!(DexelStock::boxed([0.0; 3], [10.0, 10.0, 10.0], f64::NAN).is_err());
-    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into() }, 0.5).is_err());
+    assert!(DexelStock::from_stock(&solidcraft_cam_model::Stock::Body { body: "b".into(), also: Vec::new() }, 0.5).is_err());
     // A cylinder of radius 10 at 0.1: the columns inside the circle make up π·100 within 1%.
     let c = DexelStock::cylinder([0.0, 0.0, 0.0], 10.0, 0.0, 1.0, 0.1).unwrap();
     assert!((c.volume() - PI * 100.0).abs() / (PI * 100.0) < 0.01, "{}", c.volume());
@@ -767,6 +821,9 @@ fn three_axis_machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -1141,6 +1198,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock,
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
@@ -1375,7 +1433,7 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
 fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     // A cylinder body of radius 20, 30 tall, as the stock of a setup whose WCS is the design's.
     let bar = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 20.0, z_min: 0.0, z_max: 30.0 };
-    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into() });
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "bar".into(), also: Vec::new() });
     let tool = flat(10.0);
     let (a, b) = (slot("a", 0.0, 25.0), slot("b", 0.0, 20.0));
     let runs = [SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &a, tool: &tool }, OperationRun { toolpath: &b, tool: &tool }] }];
@@ -1383,15 +1441,27 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     let p = process::run(&runs, &[("bar", &bar)], &opts, &|| false).unwrap();
     let v = p.start("op1").unwrap().volume();
     assert!(near(v, PI * 400.0 * 30.0, 0.01 * PI * 400.0 * 30.0), "{v}");
-    // Cancelled after one operation: the first is there, the second is not, and it says so.
+    // Cancelled after one operation: the first is there, the second is not, and it says so. (On a
+    // box: reading a body asks for the stop too, as often as it takes.)
+    let mut boxed = s.clone();
+    boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
+    let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
     let calls = std::cell::Cell::new(0);
-    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| {
+    let p = process::run(&runs_boxed, &[], &opts, &|| {
         calls.set(calls.get() + 1);
         calls.get() > 2
     })
     .unwrap();
     assert!(!p.complete);
     assert!(p.after("op1", "a").is_some() && p.after("op1", "b").is_none());
+    // A stock of several bodies is found by all their names, never by the first alone.
+    let mut several = s.clone();
+    several.stock = SetupStockKind::Body { body: "bar".into(), also: vec!["tab".into()] };
+    let runs_several = [SetupRun { setup: &several, operations: vec![] }];
+    let p = process::run(&runs_several, &[("bar", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_none(), "{:?}", p.not_run);
+    let p = process::run(&runs_several, &[("bar\ntab", &bar)], &opts, &|| false).unwrap();
+    assert!(p.start("op1").is_some());
     // A body with no solid, and stock from a setup that has not run, do not stop the run: each
     // setup is listed as not run, by name, and the run goes to the end (George's rule).
     let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
@@ -1437,6 +1507,24 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     // A tilted view is told to read sections.
     let tilted = Rigid3::frame(Vec3::ZERO, Vec3::new(0.8, 0.0, -0.6), Vec3::new(0.0, 1.0, 0.0)).unwrap();
     assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
+}
+
+/// Over a tool's disc, not its bounding square (Verify Vera, 2026-12-10): beside the block's
+/// corner, on its diagonal, the material 5 away is read by a disc of 5 / 0.99 and not by one of
+/// 5 / 1.2 (whose square would reach it, 1.41 × its radius away).
+#[test]
+fn the_height_near_a_point_reads_the_tools_disc_not_its_square() {
+    let stock = InProcessStock { dexels: block(), frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // The corner column's grown square reaches the block's corner (0, 0) exactly.
+    let s = 5.0 / std::f64::consts::SQRT_2;
+    assert_eq!(v.top_near(-s, -s, 5.0 / 1.2).unwrap(), None, "a column at 1.2 r on the diagonal is read");
+    let t = v.top_near(-s, -s, 5.0 / 0.99).unwrap().unwrap();
+    assert!((20.0..=20.0 + 1e-9).contains(&t), "{t}");
+    // Along an edge the disc and the square agree: 5 straight out is read by 5, not by 4.9.
+    assert!(v.top_near(50.0, -5.0, 5.0).unwrap().is_some());
+    assert_eq!(v.top_near(50.0, -5.0, 4.9).unwrap(), None);
+    assert!(v.top_near(0.0, 0.0, -1.0).is_err() && v.top_near(0.0, 0.0, f64::NAN).is_err());
 }
 
 #[test]
@@ -1539,6 +1627,22 @@ fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
     assert!(vol < 60_000.0 + 4.0 * 1000.0 + 2.0 * 1000.0, "{vol}");
     // The findings are still made, with the whole tool.
     assert!(cons.operation("op1", "b").unwrap().report.is_ok());
+}
+
+#[test]
+fn compensation_markers_are_skipped_but_must_be_well_placed() {
+    use solidcraft_cam_model::CompSide;
+    let mk =
+        |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let lin =
+        |x: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
+    // The markers' own points mean nothing: the spans are the lines alone.
+    let good = path(vec![lin(0.0), mk(Some(CompSide::Left)), lin(5.0), lin(10.0), mk(None), lin(15.0)]);
+    let s = motion::spans(&good, None, 0.01).unwrap();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s.iter().all(|s| s.from.y == 0.0 && s.to.y == 0.0), "{s:?}");
+    let lone = path(vec![lin(0.0), mk(None), lin(5.0)]);
+    assert!(motion::spans(&lone, None, 0.01).is_err());
 }
 
 /// The widest radius any piece of `c` has at height `h` (0 outside the tool).
@@ -1957,6 +2061,78 @@ fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
     assert!(m.self_touching);
     assert_closed(&m);
     assert!(near(m.volume(), 2.0, 1e-12));
+}
+
+/// A lumpy surface with rounded edges, as a casting's, from both sides and rough cut: columns
+/// that meet only at a corner all over it.
+fn lumpy(cell: f64) -> DexelStock {
+    let mut s = DexelStock::boxed([0.0; 3], [40.0, 30.0, 16.0], cell).unwrap();
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 40.0, 6.0)).unwrap();
+    for k in 0..60 {
+        let (x, y) = (f64::from(k * 17 % 41), f64::from(k * 23 % 31));
+        s.cut_pose(&ball, Vec3::new(x, y, 9.0 + f64::from(k * 7 % 11) * 0.5), Vec3::Z);
+        s.cut_pose(&ball, Vec3::new(y, x, 4.0 - f64::from(k * 5 % 7) * 0.5), Vec3::new(0.0, 0.0, -1.0));
+        s.cut_pose(&ball, Vec3::new(x, -2.0, f64::from(k % 16)), Vec3::new(0.0, -1.0, 0.0));
+    }
+    s
+}
+
+#[test]
+fn a_stock_is_joined_where_it_only_touched_itself() {
+    // The four columns above, one diagonal left: one of the two gone is filled in.
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.joined_where_it_touches().solid_mesh(1000).unwrap();
+    assert!(!m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 3.0, 1e-12), "{}", m.volume());
+
+    for cell in [0.5, 0.8, 1.27] {
+        let s = lumpy(cell);
+        assert!(s.solid_mesh(1_000_000).unwrap().self_touching, "cell {cell}: the test's stock touches itself");
+        let joined = s.joined_where_it_touches();
+        let m = joined.solid_mesh(1_000_000).unwrap();
+        assert!(!m.self_touching, "cell {cell}");
+        assert_closed(&m);
+        // Nothing is taken away, and little is added.
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            for &(a, b) in s.column(i, j) {
+                assert!(joined.column(i, j).iter().any(|&(lo, hi)| lo <= a + 1e-6 * cell && hi >= b - 1e-6 * cell), "cell {cell}: column {i}, {j}");
+            }
+        }
+        // Rounding the heights adds at most a quarter of a cell at each end of a column's piece; the
+        // joins are few beside that.
+        let pieces: usize = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| s.column(i, j).len()).sum();
+        let added = joined.volume() - s.volume();
+        assert!(added > 0.0 && added < pieces as f64 * cell * cell * cell / 2.0, "cell {cell}: {added}");
+        let ((lo, hi), (was_lo, was_hi)) = (joined.bounds().unwrap(), s.bounds().unwrap());
+        assert!((lo.x, lo.y, hi.x, hi.y) == (was_lo.x, was_lo.y, was_hi.x, was_hi.y), "cell {cell}: {lo:?} {hi:?}");
+        assert!(lo.z >= was_lo.z - cell / 4.0 && hi.z <= was_hi.z + cell / 4.0, "cell {cell}: {lo:?} {hi:?}");
+        assert_eq!(joined.joined_where_it_touches(), joined, "nothing left to join");
+    }
+    // A real corner of a casting (tops under two lumps, 0.8 mm cell): joining it closed a hollow
+    // two columns wide under the filled ones, and a solid can't be made of two skins.
+    let tops = [
+        [10.13, 10.13, 10.49, 11.08, 11.51],
+        [11.0, 10.27, 10.51, 11.09, 11.52],
+        [11.92, 11.32, 10.51, 11.0, 11.43],
+        [12.62, 12.09, 11.39, 10.79, 11.24],
+        [13.17, 12.68, 12.05, 11.22, 10.94],
+    ];
+    let mut s = DexelStock::boxed([0.0; 3], [4.0, 4.0, 1.0], 0.8).unwrap();
+    for (j, row) in tops.iter().enumerate() {
+        for (i, &top) in row.iter().enumerate() {
+            s.fill(i, j, (0.0, top));
+        }
+    }
+    let joined = s.joined_where_it_touches();
+    assert!((0..5).all(|j| (0..5).all(|i| joined.column(i, j).len() == 1)), "{joined:?}");
+    // A stock that doesn't touch itself is left as it is.
+    let plain = block();
+    assert_eq!(plain.joined_where_it_touches(), plain);
 }
 
 #[test]
@@ -2517,7 +2693,9 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
         assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
         assert_eq!(quick.events, full.events, "stock to leave {leave}");
         eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
-        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        // (The shank and holder are searched only to the tolerance either way, so the saving is
+        // the flutes' alone.)
+        assert!(quick.cells_searched * 3 < full.cells_searched * 2, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
     }
 }
 
@@ -2855,7 +3033,8 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
     assert!(full.events.is_empty(), "{:?}", full.events);
     eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
-    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    // (The shank is searched only to the tolerance either way: the saving is the flutes'.)
+    assert!(touching.cells_searched * 2 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
     let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
@@ -3149,12 +3328,12 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
     let opts = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
     let bar = SetupStockKind::Cylinder { center: [0.0, 0.0, 0.0], radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let tube = SetupStockKind::Tube { center: [0.0, 0.0, 0.0], outer_radius: 10.0, inner_radius: 6.0, z_min: 0.0, z_max: 15.0 };
-    let body = SetupStockKind::Body { body: "b".into() };
+    let body = SetupStockKind::Body { body: "b".into(), also: Vec::new() };
     let solid = CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 };
     let mut rng = Lcg(3);
     for (stock, hole) in [(bar, 0.0), (tube, 6.0), (body, 0.0)] {
         let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock.clone());
-        let bodies: [(&str, &dyn Obstacle); 1] = [("b", &solid)];
+        let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
         let p = process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, &|| false).unwrap();
         let v = p.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let mut real = 0;
@@ -3181,6 +3360,45 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
 }
 
 #[test]
+fn a_body_stock_reads_the_same_on_any_cores_and_stops_when_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A solid that counts how often it is asked.
+    struct Counted(CylinderSolid, AtomicUsize);
+    impl Obstacle for Counted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.0.bounds()
+        }
+    }
+    let solid = Counted(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 }, AtomicUsize::new(0));
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let opts = ProcessOptions { cell: Some(0.2), ..ProcessOptions::default() };
+    let ran = |threads: usize, cancel: &dyn Fn() -> bool| {
+        solidcraft_cam_par::with_threads(threads, || process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, cancel).unwrap())
+    };
+    let one = ran(1, &|| false);
+    let all = solid.1.swap(0, Ordering::Relaxed);
+    assert!(one.complete);
+    assert_eq!(one.start("op1"), ran(4, &|| false).start("op1"));
+    // Stopped once the stock has been begun (the first question is before the setup): it ends
+    // there, not at the next operation, and the setup is not reported as one that failed.
+    for threads in [1, 4] {
+        solid.1.store(0, Ordering::Relaxed);
+        let asked = std::cell::Cell::new(0);
+        let stopped = ran(threads, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        });
+        assert!(!stopped.complete && stopped.not_run.is_empty() && stopped.start("op1").is_none(), "{threads}");
+        assert!(solid.1.load(Ordering::Relaxed) < all / 2, "{threads}: {} of {all}", solid.1.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
 fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
     let c = 0.25;
     let s = conservative_skin(c, true);
@@ -3193,7 +3411,7 @@ fn the_conservative_skin_is_tighter_straight_down_than_tilted() {
 /// run, then OP20 (flipped, sawn at x 70) cuts two slots of its own.
 fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into() });
+    let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new() });
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
     let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
     let paths = vec![slot("a", 12.0, 15.0), slot("b", 26.0, 12.0), slot("c", 8.0, 16.0), slot("d", 30.0, 17.0)];
@@ -3299,4 +3517,510 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+/// A boss on a plate shares a face with it, and the walk up a column lands on that face, where
+/// the distance is 0: the column is one run through both, not two a step apart (Verify Vera on
+/// #684). A real gap still splits it.
+#[test]
+fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
+    struct Stacked([BoxSolid; 2]);
+    impl Obstacle for Stacked {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0[0].signed_distance(p)?.min(self.0[1].signed_distance(p)?))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0[0].min, self.0[1].max)
+        }
+    }
+    let wide = |z0: f64, z1: f64| BoxSolid { min: Vec3::new(0.0, 0.0, z0), max: Vec3::new(200.0, 200.0, z1) };
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (gap, runs) in [(0.0, 1), (0.5, 2)] {
+        let solid = Stacked([wide(0.0, 24.0), wide(24.0 + gap, 36.0)]);
+        let s = DexelStock::from_solid(&solid, &frame, [80.0, 80.0, -1.0], [90.0, 90.0, 40.0], 1.0, &|| false).unwrap().unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let col = s.column(i, j);
+            assert_eq!(col.len(), runs, "gap {gap}: {col:?}");
+            assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
+        }
+    }
+}
+
+/// The minimum of a convex function on `lo..=hi` by golden-section search.
+fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const G: f64 = 0.618_033_988_749_894_8;
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - G * (b - a);
+    let mut d = a + G * (b - a);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..60 {
+        if (b - a).abs() < 1e-12 {
+            break;
+        }
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - G * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + G * (b - a);
+            fd = f(d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The bottom of a vertical tool's sweep along a sloped line (cut_vertical) is the lowest of a
+/// few candidate points, never above the golden-section search it replaced or any of 4,000
+/// samples along the line, for every tool shape that widens (Sam's 3D speed measure
+/// 2026-12-21). Every candidate is a real height of the sweep, so it is never below either.
+#[test]
+fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(7);
+    let mut candidates = Vec::new();
+    for t in &tools {
+        let Ok(c) = Cutter::from_tool(t) else { continue };
+        if !c.flutes_widen() {
+            continue;
+        }
+        let radius = c.max_radius(|k| k == ToolPart::Flutes);
+        let flute = c.flute_length();
+        let profile = c.bottom_profile();
+        // The profile answers the cutter's own bottom, to the last bit, at every distance.
+        for k in 0..=20_000 {
+            let d = radius * 1.01 * k as f64 / 20_000.0;
+            assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+        }
+        for st in &profile {
+            for d in [st.from, st.to, st.to + 1e-13, st.to - 1e-13] {
+                assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+            }
+        }
+        for _ in 0..400 {
+            // A line `p` from the axis, the column's reach ±√(R² - p²) along it, a slope.
+            let p = rng.range(0.0, radius * 0.999);
+            let reach = (radius * radius - p * p).sqrt();
+            let (u0, u1) = (rng.range(-reach, reach), rng.range(-reach, reach));
+            let (u0, u1) = (u0.min(u1), u0.max(u1));
+            let s = [0.0, rng.range(-0.2, 0.2), rng.range(-3.0, 3.0), rng.range(-40.0, 40.0)][(rng.next() * 4.0) as usize % 4];
+            let f = |u: f64| s * u + c.flute_bottom(p.det_hypot(u).min(radius)).unwrap_or(flute);
+            candidates.clear();
+            crate::cutter::sweep_low_candidates(&profile, p, s, &mut candidates);
+            // A few points, however many pieces the corner is made of.
+            assert!(candidates.len() <= 3, "{:?}: {} candidates", t.kind, candidates.len());
+            let mut low = f(u0).min(f(u1));
+            for &u in &candidates {
+                if u > u0 && u < u1 {
+                    low = low.min(f(u));
+                }
+            }
+            let golden = f(golden_min_reference(f, u0, u1));
+            let sampled = (0..=4000).map(|k| f(u0 + (u1 - u0) * k as f64 / 4000.0)).fold(f64::INFINITY, f64::min);
+            assert!(
+                low <= golden + 1e-9 && low <= sampled + 1e-9,
+                "{:?}: p {p} s {s} u {u0}..{u1}: {low} vs golden {golden}, sampled {sampled}",
+                t.kind
+            );
+        }
+    }
+}
+
+/// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
+/// straight down, upside down, to the last bit, and what a tool stepped finely along the same
+/// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
+#[test]
+fn a_cut_from_below_is_the_cut_from_above_upside_down() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 6.0, 40.0, 12.7),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let up = Vec3::Z;
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let turned = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let line = |from: Vec3, to: Vec3, axis: Vec3| crate::motion::Span {
+        move_index: 0,
+        from,
+        to,
+        axis_from: axis,
+        axis_to: axis,
+        rapid: false,
+        feed: 1000.0,
+    };
+    let mut rng = Lcg(11);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        assert!(c.flutes_widen(), "{:?}", t.kind);
+        let block = DexelStock::boxed([0.0, 0.0, -20.0], [40.0, 30.0, 0.0], 0.5).unwrap();
+        let mut above = block.clone();
+        let mut below = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+        let mut at = Vec3::new(5.0, 5.0, -3.0);
+        for k in 0..60 {
+            let to = Vec3::new(rng.range(-5.0, 45.0), rng.range(-5.0, 35.0), rng.range(-14.0, 2.0));
+            // Level, sloped, straight down and standing still.
+            let to = match k % 4 {
+                0 => Vec3::new(to.x, to.y, at.z),
+                1 => Vec3::new(at.x, at.y, to.z),
+                2 if k % 8 == 2 => at,
+                _ => to,
+            };
+            let part = |_: ToolPart| true;
+            assert_eq!(above.overlap(&c, to, up, part), below.overlap(&c, turned(to), down, part), "{:?} pose {k}", t.kind);
+            let (span, flipped) = (line(at, to, up), line(turned(at), turned(to), down));
+            let (took, took_below) = (above.cut_span(&c, &span), below.cut_span(&c, &flipped));
+            assert!(near(took, took_below, 1e-6), "{:?} cut {k}: {took} vs {took_below}", t.kind);
+            // Stepped finely from below, one cut on its own: never more than the sweep takes,
+            // and all of it but the slivers between the steps.
+            if k % 10 < 4 {
+                let fresh = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+                let (mut swept, mut stepped) = (fresh.clone(), fresh);
+                swept.cut_span(&c, &flipped);
+                let n = 1500;
+                for i in 0..=n {
+                    stepped.cut_pose(&c, flipped.at(i as f64 / n as f64).tip, down);
+                }
+                let (nx, ny) = swept.dims();
+                for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                    let long = |s: &DexelStock| s.column(i, j).iter().map(|(a, b)| b - a).sum::<f64>();
+                    let more = long(&stepped) - long(&swept);
+                    assert!((-1e-6..0.6).contains(&more), "{:?} cut {k} column {i},{j}: {more} mm", t.kind);
+                }
+                // On a slope a step stands up to one step's drop off the lowest place, anywhere
+                // over the block's 40 x 30 mm.
+                let drop = (span.to.z - span.from.z).abs() / n as f64 * 40.0 * 30.0;
+                let more = stepped.volume() - swept.volume();
+                assert!(more < 0.5 + drop, "{:?} cut {k}: {more} cubic mm against {drop}", t.kind);
+            }
+            at = to;
+        }
+        assert!(above.volume() < block.volume() * 0.95, "{:?} cut next to nothing", t.kind);
+        let (nx, ny) = above.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let over: Vec<(f64, f64)> = below.column(i, j).iter().rev().map(|&(a, b)| (-b, -a)).collect();
+            assert_eq!(above.column(i, j), &over[..], "{:?} column {i},{j}", t.kind);
+        }
+    }
+}
+
+/// The length of `picture`'s lines, and of the ones that stand upright.
+fn drawn_length(picture: &StockPicture) -> (f64, f64) {
+    let len = |l: &[[f64; 3]; 2]| (0..3).map(|k| (l[1][k] - l[0][k]) * (l[1][k] - l[0][k])).sum::<f64>().sqrt();
+    let upright = |l: &&[[f64; 3]; 2]| near(l[0][0], l[1][0], 1e-9) && near(l[0][1], l[1][1], 1e-9);
+    (picture.lines.iter().map(len).sum(), picture.lines.iter().filter(upright).map(len).sum())
+}
+
+/// George, 2026-12-23: "when lines for the in process stock boxes get too small, they all draw
+/// and make it hard to see what is underneath". Only the material's own edges are lines.
+#[test]
+fn a_stock_is_outlined_at_its_real_edges_and_never_at_its_columns() {
+    let mut s = block();
+    let whole = s.picture(1_000_000).unwrap();
+    assert_eq!(whole.lines.len(), 12, "a block has twelve edges");
+    assert_eq!(drawn_length(&whole), (4.0 * 160.0, 4.0 * 20.0));
+    // A round pocket 20 across, 8 deep: two round rims, and no line down its stepped wall.
+    s.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(30.0, 20.0, 12.0), Vec3::Z);
+    let p = s.picture(1_000_000).unwrap();
+    let (all, upright) = drawn_length(&p);
+    let rims = 2.0 * std::f64::consts::PI * 20.0;
+    assert!(near(all - 640.0, rims, 0.08 * rims), "{} of rim, not {rims}", all - 640.0);
+    assert!(near(upright, 80.0, 1e-9), "{upright}");
+    let mut wall = 0;
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let (x, y) = (q[0] - 30.0, q[1] - 20.0);
+            let r = (x * x + y * y).sqrt();
+            if n[2].abs() < 0.5 && r < 12.0 {
+                // The wall is shaded as the round wall it is, facing the middle.
+                let into = -(f64::from(n[0]) * x + f64::from(n[1]) * y) / r;
+                assert!(near(r, 10.0, s.cell()) && into > 0.9, "at {q:?} shaded by {n:?}");
+                wall += 1;
+            }
+        }
+    }
+    assert!(wall > 100, "{wall}");
+}
+
+#[test]
+fn a_sloping_stock_is_shaded_as_its_slope_without_lines_on_it() {
+    // One end cut off on a 45° slope from the middle of the top down to Z0, the way a saw does,
+    // and the other with a shallow one, 1 in 4.
+    let mut s = block();
+    s.saw_cut(Vec3::new(80.0, 0.0, 20.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
+    s.saw_cut(Vec3::new(40.0, 0.0, 20.0), Vec3::new(-1.0, 0.0, 4.0)).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    for (t, normals) in p.triangles.iter().zip(&p.normals) {
+        for (&k, n) in t.iter().zip(normals) {
+            let q = p.positions[k as usize];
+            let inside = q[1] > 3.0 && q[1] < 37.0 && q[2] > 3.0 && n[1].abs() < 0.5 && n[2] > -0.5;
+            if inside && q[0] > 83.0 {
+                assert!(n[0] > 0.6 && n[2] > 0.6, "the 45 degree slope at {q:?} is shaded by {n:?}");
+                assert!(near(q[0] + q[2], 100.0, s.cell()), "{q:?} is off the slope");
+            }
+            if inside && q[0] > 5.0 && q[0] < 35.0 && q[2] < 19.0 {
+                assert!(n[2] > 0.93 && n[0] < -0.1, "the shallow slope at {q:?} is shaded by {n:?}");
+            }
+        }
+    }
+    for l in &p.lines {
+        let on_a_slope = |q: &[f64; 3]| q[1] > 1.0 && q[1] < 39.0 && q[2] > 1.0 && q[2] < 19.0 && (q[0] > 1.0);
+        let mid = [0, 1, 2].map(|k| (l[0][k] + l[1][k]) / 2.0);
+        assert!(!on_a_slope(&mid), "a line on a slope: {l:?}");
+    }
+    assert!(p.lines.len() < 60, "{}", p.lines.len());
+    // The steep slope starts at a real edge, so that one is a line across the whole top.
+    assert!(
+        p.lines.iter().any(|l| near((l[1][1] - l[0][1]).abs(), 40.0, 1e-6) && near(l[0][0], 80.0, 1.0) && near(l[0][2], 20.0, 1.0)),
+        "{:?}",
+        p.lines
+    );
+}
+
+/// Vera, 2026-12-23: the material George looks for in this view is often .010 high.
+#[test]
+fn small_steps_and_engraving_in_a_flat_are_drawn_as_lines() {
+    let ten_thou = 0.254;
+    let between = |p: &StockPicture, x0: f64, x1: f64| p.lines.iter().filter(|l| l.iter().all(|q| q[0] > x0 && q[0] < x1)).count();
+    // Half the top faced .010 lower than the other half: one line across, where they meet.
+    let mut s = block();
+    let mill = flat(30.0);
+    simulate(&path(vec![rapid([80.0, -20.0, 20.0 - ten_thou]), line([80.0, 60.0, 20.0 - ten_thou])]), &mill, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    assert_eq!((between(&p, 64.0, 66.0), between(&p, 1.0, 64.0)), (1, 0), "{:?}", p.lines);
+    // A V groove .010 deep, a column wide, along Y: a line all round it.
+    let mut s = block();
+    let point = tool(ToolKind::ChamferMill, 6.0, 0.0, 10.0, 30.0, 6.0);
+    s.cut_span(
+        &Cutter::from_tool(&point).unwrap(),
+        &motion::spans(&path(vec![rapid([30.25, 10.1, 20.0 - ten_thou]), line([30.25, 30.1, 20.0 - ten_thou])]), None, 0.01).unwrap()[0],
+    );
+    let p = s.picture(1_000_000).unwrap();
+    let (all, _) = drawn_length(&p);
+    assert!(near(all - 640.0, 41.0, 2.0) && between(&p, 29.0, 32.0) >= 4, "down both sides and across both ends: {:?}", p.lines);
+    // A floor cut by a ball in passes 1 mm apart has no flat, so no line on it.
+    let mut s = block();
+    let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
+    let mut moves = Vec::new();
+    for k in 0..=44 {
+        let (y, x) = (f64::from(k) - 2.0, [40.0, 110.0]);
+        moves.extend([rapid([x[0], y, 25.0]), line([x[0], y, 19.0]), line([x[1], y, 19.0]), rapid([x[1], y, 25.0])]);
+    }
+    simulate(&path(moves), &ball, &mut s, &SimOptions::default()).unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let on_the_floor = |l: &&[[f64; 3]; 2]| l.iter().all(|q| q[0] > 41.0 && q[0] < 99.0 && q[1] > 1.0 && q[1] < 39.0);
+    assert_eq!(p.lines.iter().filter(on_the_floor).count(), 0, "{:?}", p.lines);
+}
+
+#[test]
+fn a_stock_s_picture_is_the_same_on_any_core_count_and_moves_with_its_frame() {
+    use solidcraft_cam_par::with_threads;
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0)).unwrap();
+    let mut s = block();
+    s.cut_pose(&ball, Vec3::new(20.0, 20.0, 14.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&flat(6.0)).unwrap(), Vec3::new(60.0, 0.0, 5.0), Vec3::Z);
+    let one = with_threads(1, || s.picture(1_000_000).unwrap());
+    assert_eq!(one, with_threads(4, || s.picture(1_000_000).unwrap()));
+    let mesh = s.solid_mesh(1_000_000).unwrap();
+    assert_eq!((one.triangles.len(), one.normals.len()), (mesh.triangles.len(), mesh.triangles.len()));
+    assert!(one.positions.iter().zip(&mesh.positions).all(|(a, b)| a.iter().zip(b).all(|(a, b)| near(*a, *b, s.cell() + 1e-9))));
+    assert!(one.normals.iter().flatten().all(|n| near(f64::from(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-5)));
+    // Nothing is drawn outside the material's own box, not even beside a shallow scratch along the
+    // edge of the top (Priya, 2026-12-23: a blank read .003 in taller than it is).
+    let scratch = Cutter::from_tool(&tool(ToolKind::BallEndMill, 3.0, 1.5, 20.0, 30.0, 3.0)).unwrap();
+    for k in 0..40 {
+        s.cut_pose(&scratch, Vec3::new(f64::from(k) * 0.7, f64::from(k) * 0.3, 19.6), Vec3::Z);
+        s.cut_pose(&scratch, Vec3::new(100.6, f64::from(k), 8.0), Vec3::Z);
+    }
+    let (lo, hi) = s.bounds().unwrap();
+    let p = s.picture(1_000_000).unwrap();
+    let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+    for q in p.positions.iter().chain(p.lines.iter().flatten()) {
+        assert!((0..3).all(|k| q[k] >= lo[k] - 1e-9 && q[k] <= hi[k] + 1e-9), "{q:?} is outside {lo:?} {hi:?}");
+    }
+    // Stood on its side, corners, lines and shading go with it.
+    let side = Rigid3::frame(Vec3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let moved = one.clone().moved(&side);
+    let to = side.point(Vec3::new(one.lines[0][0][0], one.lines[0][0][1], one.lines[0][0][2]));
+    assert!(near(moved.lines[0][0][0], to.x, 1e-9) && near(moved.lines[0][0][1], to.y, 1e-9) && near(moved.lines[0][0][2], to.z, 1e-9));
+    let up = one.normals.iter().position(|n| n[0] == [0.0, 0.0, 1.0]).unwrap();
+    let z = side.vector(Vec3::Z);
+    assert!(moved.normals[up][0].iter().zip([z.x, z.y, z.z]).all(|(a, b)| near(f64::from(*a), b, 1e-6)));
+}
+
+#[test]
+fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
+    // Fewer columns than a flat is wide, and a rib one column thick.
+    let small = DexelStock::boxed([0.0; 3], [2.0, 1.0, 1.0], 1.0).unwrap();
+    assert_eq!(small.picture(1000).unwrap().triangles.len(), small.solid_mesh(1000).unwrap().triangles.len());
+    let rib = DexelStock::boxed([0.0; 3], [30.0, 1.0, 10.0], 1.0).unwrap().picture(1000).unwrap();
+    assert!(rib.normals.iter().flatten().flatten().all(|v| v.is_finite()));
+    assert!(matches!(block().picture(4), Err(SimError::TooMuchWork(_))));
+    let mut gone = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    gone.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(1.0, 1.0, -1.0), Vec3::Z);
+    assert!(gone.picture(1000).is_err());
+}
+
+// ---- A 2D chamfer checked against the part less the chamfer asked for ----
+
+/// A 1/4 in 90° chamfer mill.
+fn chamfer_mill() -> Tool {
+    let mut t = tool(ToolKind::ChamferMill, 6.35, 0.0, 10.0, 30.0, 6.35);
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t
+}
+
+/// The MD995101S chamfer (the coordinator, 2026-12-22): 0.010 in wide, the tip 0.040 in below the
+/// wall leg, so the tip runs 1.27 mm under the top and the axis 1.016 mm off the edge.
+const CHAMFER_W: f64 = 0.254;
+const CHAMFER_TIP: f64 = 1.016;
+
+/// The chamfer mill along the block's y = 0 wall (top Z20), `extra` deeper than asked.
+fn chamfer_pass(extra: f64) -> Toolpath {
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP - extra);
+    path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([60.0, y, z]), rapid([60.0, y, 30.0])])
+}
+
+fn gouges(r: &PartReport) -> Vec<f64> {
+    r.events.iter().filter(|e| e.kind == EventKind::Gouge).map(|e| e.depth).collect()
+}
+
+#[test]
+fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
+    let opts = PartCheckOptions::default();
+    let block = part_block();
+    let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    // Against the part as modelled (no chamfer on it): the cone is half the leg into both faces.
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&block), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / 2.0, 0.01)), "{g:?}");
+    // Against the part less the chamfer asked for: clear.
+    let asked = EdgeChamfer::new(std::slice::from_ref(&outline), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    // 0.1 mm deeper than asked: a gouge, about 0.1 / √2 square to the chamfer.
+    let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Cut at twice the width asked for (the tip one width lower): still a gouge, w / √2 deep in
+    // the middle of the deeper chamfer (Theo, 2026-12-22).
+    let r = check_part(&chamfer_pass(CHAMFER_W), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Asked for on a hole's edge only: the outside edge is still a gouge.
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 5.0), holes: vec![] };
+    let elsewhere = EdgeChamfer::new(&[], std::slice::from_ref(&hole), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &elsewhere };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+}
+
+/// Verify Vera, 2026-12-23: a chamfer on one picked edge asks for that edge alone, not its whole
+/// loop.
+#[test]
+fn a_chamfer_along_one_edge_exempts_only_that_edge() {
+    let opts = PartCheckOptions::default();
+    let block = part_block();
+    let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    let front = |x0: f64, x1: f64| Seg2::Line { a: Vec2::new(x0, 0.0), b: Vec2::new(x1, 0.0) };
+    let along = |run: &[Seg2]| EdgeChamfer::along(&outline, run, true, 20.0, CHAMFER_W, CHAMFER_W, false, None).unwrap();
+    let asked = along(&[front(0.0, 50.0)]);
+    let less = Less { solid: &block, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{:?}", r.events);
+    // The other edges are not asked for: the back one's corner is part still, and so is the front
+    // edge past a run that stops half way.
+    let (w, q) = (CHAMFER_W, CHAMFER_W / 4.0);
+    let at = |c: &EdgeChamfer, x: f64, y: f64| c.signed_distance(Vec3::new(x, y, 20.0 - q)).unwrap();
+    assert!(near(at(&asked, 25.0, q), -q, 1e-9) && at(&asked, 25.0, 30.0 - q) > 0.0);
+    let half = along(&[front(0.0, 25.0)]);
+    assert!(at(&half, 24.0, q) < 0.0 && near(at(&half, 25.0 + w, q), w, 1e-9));
+    let less = Less { solid: &block, cut: &half };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty(), "the unpicked half");
+    // A tool that stops there leaves its own round past the end, which is let through; the rest of
+    // the edge is not.
+    let half_angle = Some(std::f64::consts::FRAC_PI_4);
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let stops = |x: f64| path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([x, y, z]), rapid([x, y, 30.0])]);
+    let r = check_part(&stops(25.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
+    // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
+    let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
+    let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };
+    let c = EdgeChamfer::along(&leaning, &[front(0.0, 50.0)], true, 20.0, w, w, false, None).unwrap();
+    assert!(at(&c, 50.0 + 1.5 * q, 2.0 * q) < 0.0 && at(&c, 50.0 + 1.1 * w, w * 1.05) > 0.0);
+}
+
+#[test]
+fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
+    let opts = PartCheckOptions::default();
+    // A step 1.1 mm under the top, 10 mm out from the y = 0 wall: the tip (1.27 under the top)
+    // goes 0.17 into its floor (found to within the search's resolution).
+    let wall = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    let step = Region2 { outer: rect(-20.0, -10.0, 70.0, 0.0), holes: vec![] };
+    let part = Union(vec![Box::new(Prism::new(&wall, 0.0, 20.0).unwrap()), Box::new(Prism::new(&step, 0.0, 18.9).unwrap())]);
+    let asked = EdgeChamfer::new(std::slice::from_ref(&wall), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &part, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| (0.17 - opts.resolution..=0.17 + 1e-9).contains(d)), "{g:?}");
+}
+
+#[test]
+fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactly() {
+    let opts = PartCheckOptions::default();
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 5.0);
+    let plate = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole.clone()] }, 0.0, 20.0).unwrap();
+    let opening = Region2 { outer: hole, holes: vec![] };
+    let asked = EdgeChamfer::new(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    // Exact: on the chamfer's line 0, a point a quarter of the leg in from both faces a quarter
+    // of the leg inside it, the wall below it and the top beyond it outside.
+    let r = 5.0;
+    let at = |into: f64, below: f64| asked.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    assert!(near(at(CHAMFER_W / 2.0, CHAMFER_W / 2.0), 0.0, 1e-12));
+    assert!(near(at(CHAMFER_W / 4.0, CHAMFER_W / 4.0), -CHAMFER_W / 4.0, 1e-12));
+    assert!(at(0.0, CHAMFER_W + 0.1) > 0.0);
+    assert!(at(CHAMFER_W + 0.1, 0.0) > 0.0);
+    assert!(at(-1.0, 0.0) > 0.0, "the hole itself is not chamfer");
+    // A round of the same size takes off less: the corner, not the chamfer's middle.
+    let round = EdgeChamfer::rounded(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W).unwrap();
+    let on = |into: f64, below: f64| round.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    let k = CHAMFER_W * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    assert!(near(on(k, k), 0.0, 1e-12), "on the round's middle");
+    assert!(on(k * 0.5, k * 0.5) < 0.0 && on(CHAMFER_W / 2.0, CHAMFER_W / 2.0) > 0.0);
+    assert!(on(3.0 * CHAMFER_W, 3.0 * CHAMFER_W) > 0.0, "deep in the material is not the round");
+    // The tool round the hole, centre 1.016 inside the edge: clear against the plate less it.
+    let (rc, z) = (r - CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let mut moves = vec![rapid([25.0 + rc, 15.0, 30.0]), rapid([25.0 + rc, 15.0, z])];
+    for k in 1..=360 {
+        let a = (k as f64).to_radians();
+        moves.push(line([25.0 + rc * a.det_cos(), 15.0 + rc * a.det_sin(), z]));
+    }
+    moves.push(rapid([25.0 + rc, 15.0, 30.0]));
+    let less = Less { solid: &plate, cut: &asked };
+    let report = check_part(&path(moves.clone()), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&report).is_empty(), "{:?}", report.events);
+    let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
+    assert!(!gouges(&report).is_empty());
 }

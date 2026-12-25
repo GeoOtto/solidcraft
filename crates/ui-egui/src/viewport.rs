@@ -1489,6 +1489,8 @@ fn base_scene_key_with_names(
     crate::theme_files::color_key(&Tokens::base()).hash(&mut h);
     (app.session.sketching_view, crate::sketch_view::active_sketch(app)).hash(&mut h);
     crate::edit_in_place::scene_key(app).hash(&mut h);
+    crate::manufacture_stock_view::scene_key(app).hash(&mut h);
+    crate::manufacture_toolpath_view::scene_key(app).hash(&mut h);
     // A reset palette arena (another design) invalidates every cached block's indices.
     app.viewport.palette.lock().map_or(0, |a| a.generation()).hash(&mut h);
     // Continuity seams are model-scene lines but are not part of the document or world state.
@@ -1624,6 +1626,8 @@ fn sketch_scene_keys(app: &SolveApp, proj: &Proj, model_key: u64) -> (u64, Optio
         edit.hash_preview(&mut h);
     }
     app.viewport.wireframe.generation().hash(&mut h);
+    crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
+    crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
     app.preferences.ground_shadow_style.hash(&mut h);
     // Crossing the ground plane toggles ground shadow visibility even when no grid is shown.
@@ -4023,6 +4027,9 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     isocurves(&mut sc, app);
     control_nets(&mut sc, app);
     crate::edit_in_place::draw_context(app, &mut sc);
+    // A CAM setup's in-process stock and its shown toolpaths, kept on the card while the camera moves.
+    crate::manufacture_stock_view::add_to_scene(app, &mut sc);
+    crate::manufacture_toolpath_view::add_to_scene(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
     for (i, block) in draws.iter().enumerate() {
         for d in block {
@@ -5130,6 +5137,10 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
             sc.line(a.to_f32(), b.to_f32(), warning, 1.5, true);
         }
     }
+    // A CAM setup's vises and plates, shaded behind the part.
+    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
+    // A library fixture being edited: its model alone, colored by what each body is.
+    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     sc
 }
 
@@ -9687,6 +9698,7 @@ fn highlighted_cow(app: &SolveApp) -> std::borrow::Cow<'_, [Sel]> {
         && crate::joint_handles::began_on(app).is_none()
         && crate::agent_chat::hovered_chip(app).is_empty()
         && !crate::manufacture_inspect::lights(app)
+        && !crate::manufacture_print_rows::lights(app)
     {
         std::borrow::Cow::Borrowed(&app.session.selection)
     } else {
@@ -12158,7 +12170,10 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     let glyphs = if over_view.is_some() && picks_joint_glyphs(app) { crate::dialogs_assembly::joint_glyph_plan(app, &proj) } else { Vec::new() };
     let hover_glyph = over_view.and_then(|p| crate::dialogs_assembly::joint_glyph_at(&glyphs, p));
     app.viewport.hover_glyph = hover_glyph;
-    let cand = if hover_glyph.is_some() { None } else { cand };
+    // With Measure open a drawn toolpath takes the pick before what lies under it, so it alone
+    // lights up; while the view moves under the pointer nothing on a toolpath does.
+    let over_toolpath = crate::manufacture_toolpath_pick::measure_hover(app, ui.ctx(), &proj, over_view.filter(|_| !hover_frozen));
+    let cand = if hover_glyph.is_some() || over_toolpath { None } else { cand };
     // The view moved under a still pointer: the highlight under it stays on the face it
     // was on instead of going off (#2130). It is picked again when the gesture ends.
     if brush_pointer || picking_pivot || !(hover_frozen && inside) {
@@ -12263,6 +12278,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     crate::frame_watch::step(app, "display refinement");
+    crate::manufacture_stock_view::prepare(app, ui.ctx());
+    crate::manufacture_toolpath_view::prepare(app, ui.ctx());
     let key = scene_key(app);
     let t0 = crate::now_ms();
     // Drawn on the GPU; without one (the headless harness, tests) the model is not drawn.
@@ -13485,6 +13502,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::feature_dims::drag_start(app, &proj, a)
             && !crate::manufacture_engrave_view::start_drag(app, &proj, a)
             && !crate::manufacture_saw_cut_view::start_drag(app, &proj, a)
+            && !crate::manufacture_table_view::start_drag(app, &proj, a)
             && !crate::manufacture_height_view::start_drag(app, &proj, a)
             && !crate::plane_resize::drag_start(app, &proj, a)
             && !crate::occurrence_drag::start(app, &proj, a)
@@ -13662,13 +13680,20 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::manufacture_fixture_view::show(app, ui, &painter);
+    crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
     crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
+    crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::manufacture_print_on_part::paint(app, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
+    crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
+    crate::manufacture_contour_tabs::paint(app, &painter, &proj);
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
@@ -15605,7 +15630,8 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
     let t = Tokens::get();
     // The note whose text is edited in place: its box stands where its callout was.
     let editing = crate::model_notes::editing(app);
-    app.session
+    let mut drawn: Vec<DrawnNote> = app
+        .session
         .doc
         .notes
         .iter()
@@ -15616,8 +15642,42 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
             let text_rect = Rect::from_min_size(anchor + vec2(14.0, -14.0) - vec2(0.0, galley.size().y + 8.0), galley.size() + vec2(12.0, 8.0));
             Some(DrawnNote { id: n.id, anchor, text_rect, text: n.text.clone(), galley })
         })
-        .collect()
+        .collect();
+    spread_notes(&mut drawn);
+    drawn
 }
+
+/// Many notes close together (a print's callouts on one part) would draw their boxes over each
+/// other: each box that would overlap one already placed moves up just past it, its leader still
+/// running to its own anchor. Placed from the lowest anchor up, so they stack upwards as callouts do.
+/// Run every frame, so it is kept cheap (Vera): one pass a box over the boxes placed beside it,
+/// and past [`MAX_SPREAD`] notes the rest stay where they are.
+pub(crate) fn spread_notes(notes: &mut [DrawnNote]) {
+    const GAP: f32 = 2.0;
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by(|a, b| notes[*b].anchor.y.total_cmp(&notes[*a].anchor.y));
+    order.truncate(MAX_SPREAD);
+    let mut placed: Vec<Rect> = Vec::with_capacity(order.len());
+    let mut beside: Vec<Rect> = Vec::with_capacity(order.len());
+    for i in order {
+        let mut rect = notes[i].text_rect;
+        // The boxes it could run into, lowest top first: once it is moved above one, every box
+        // already passed has its top lower still, so one pass is enough.
+        beside.clear();
+        beside.extend(placed.iter().filter(|p| p.min.x - GAP < rect.max.x && p.max.x + GAP > rect.min.x).copied());
+        beside.sort_by(|a, b| b.min.y.total_cmp(&a.min.y));
+        for p in &beside {
+            if p.expand(GAP).intersects(rect) {
+                rect = rect.translate(vec2(0.0, p.min.y - GAP - rect.max.y));
+            }
+        }
+        notes[i].text_rect = rect;
+        placed.push(rect);
+    }
+}
+
+/// The most notes [`spread_notes`] moves apart in a frame.
+pub(crate) const MAX_SPREAD: usize = 400;
 
 pub(crate) fn draw_notes(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.session.doc.notes.is_empty() {

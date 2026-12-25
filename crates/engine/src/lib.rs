@@ -1154,6 +1154,9 @@ pub(crate) struct SketchEntry {
     pub(crate) last_capture_state:
         Option<(std::collections::BTreeMap<u64, solidcraft_doc::Mat>, std::collections::BTreeMap<u64, solidcraft_doc::CapturedJoint>)>,
     pub(crate) visibility: Visibility,
+    /// The part before the sketch was opened, where stock follows it: what the finished sketch
+    /// changed is told by it.
+    pub(crate) part: Option<Arc<solidcraft_doc::ModelState>>,
 }
 
 /// A copy of a session that evaluates commands ahead of it ([`Session::ahead`]), and the
@@ -1519,6 +1522,9 @@ pub struct Session {
     sketch_finish_events: std::collections::VecDeque<SketchFinishEvent>,
     sketch_finish_sequence: u64,
     sketch_finish_pending: bool,
+    /// The part before a finished sketch or an edit still to be evaluated, for the stock that
+    /// follows it once it is.
+    pub(crate) part_was: Option<Arc<solidcraft_doc::ModelState>>,
     /// The commands that leave the evaluation of their change to the next command that reads
     /// the model: a standard part's drawing commands while `parts.insert` or `parts.resize`
     /// builds it. None otherwise.
@@ -1648,13 +1654,19 @@ pub struct Session {
     /// preference, kept like `auto_project` when another design is opened or started.
     pub project_construction: bool,
     /// The shop job the design is being programmed for (Work Order, part, revision, op, sheet
-    /// folder), from the command line or `cam.job.set`; names and files `cam.post`'s output. Not
-    /// saved; kept when another design is opened in the same window.
+    /// folder), from the command line or `cam.job.set`; names and files `cam.post`'s output and
+    /// where Save puts a new design. Not saved. It is the first design's to come into an empty
+    /// window; closing that design or opening another over it clears the job, or the next part
+    /// would be filed as this one ([`Session::replace_design`]).
     pub cam_job: solidcraft_cam_sheet::JobContext,
     /// The fixture library folder (the user's preference), where toolpath generation reads the
     /// setups' library fixtures to keep the tool clear of them. `None`: library fixtures are not
     /// read and are named as unchecked. Not saved; kept when another design is opened.
     pub cam_fixture_folder: Option<String>,
+    /// Whether a window reads the fixture library's files beside itself after each change
+    /// (`cmd::manufacture_fixture_files::begin_read`), so what only draws never reads them. Off in
+    /// a copy of the session: work off the window's thread reads them itself.
+    pub cam_fixture_files_beside: bool,
     /// Host preferences; never saved in a design.
     pub disabled_plugins: std::collections::BTreeSet<String>,
     /// User resource ceilings; never loaded from or saved in a design.
@@ -2436,7 +2448,10 @@ pub fn thickness_far(min: f64, max: Option<f64>) -> f64 {
 /// in its place.
 pub fn waits_for_rebuild(id: &str) -> bool {
     !(id.starts_with("view.")
-        || matches!(id, "doc.info" | "document.inspect" | "document.revision" | "engine.commands" | "file.new" | "doc.open" | "doc.recover"))
+        || matches!(
+            id,
+            "doc.info" | "document.inspect" | "document.revision" | "engine.commands" | "file.new" | "doc.open" | "cam.job.open" | "doc.recover"
+        ))
 }
 
 pub const PROVISIONAL_REFUSAL: &str = "this design is still being rebuilt by this version of SolidCraft: it shows the model saved in its file, view only (no edits, picks, measurements or exports), until the rebuild is done";
@@ -2736,6 +2751,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -2781,6 +2797,7 @@ impl Session {
             project_construction: false,
             cam_job: Default::default(),
             cam_fixture_folder: None,
+            cam_fixture_files_beside: false,
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
             plugin_state: plugin::AppState::for_process(),
@@ -2904,6 +2921,14 @@ impl Session {
         drop(self.replace_design_keeping_old(fresh));
     }
 
+    /// Whether [`Session::cam_job`] goes on to `fresh`: when nothing is open yet (the empty window
+    /// the job was opened in), when `fresh` is the evaluated design of the saved model shown until
+    /// now, or the same file read again.
+    fn keeps_cam_job(&self, fresh: &Session) -> bool {
+        let empty = self.path.is_none() && self.doc.features.is_empty() && self.doc.params.is_empty() && self.doc.components.is_empty();
+        empty || self.provisional || (self.path.is_some() && self.path == fresh.path)
+    }
+
     /// [`Session::replace_design`], handing back the design that left (stopped, as there), so a
     /// caller that must not wait for its memory to be freed can free it elsewhere.
     #[must_use = "the design that left is freed when this is dropped"]
@@ -2918,7 +2943,7 @@ impl Session {
         }
         let auto_project = self.auto_project;
         let project_construction = self.project_construction;
-        let cam_job = std::mem::take(&mut self.cam_job);
+        let cam_job = if self.keeps_cam_job(&fresh) { std::mem::take(&mut self.cam_job) } else { Default::default() };
         let cam_fixture_folder = self.cam_fixture_folder.take();
         let validation = self.validation();
         let single_surface_analysis = self.single_surface_analysis;
@@ -3075,8 +3100,9 @@ impl Session {
             && self.forms_prototype.is_none()
     }
 
-    /// Remember the design as `doc.open` just made it from another kind of file.
-    pub(crate) fn opened_from_import(&mut self) {
+    /// Remember the design as `doc.open` just made it from another kind of file. The shop build's
+    /// window calls it again once it has put that design in inches (ui-egui `fork_options`).
+    pub fn opened_from_import(&mut self) {
         self.opened_import = Some(self.doc.clone());
     }
 
@@ -3373,6 +3399,15 @@ impl Session {
         self.doc = Arc::new(doc);
     }
 
+    /// Takes a design made elsewhere: one undo goes back to, or one a trial worked out. What is
+    /// kept by [`Self::doc_revision`] is then worked out again.
+    pub(crate) fn take_doc(&mut self, doc: Arc<Document>) {
+        if !Arc::ptr_eq(&self.doc, &doc) {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        self.doc = doc;
+    }
+
     /// Before the document changes: the placement index keeps the document alive with its
     /// answers; let it go, so an in-place edit stays in place (a shared handle would clone the
     /// document to a new address behind the crash journal's back, #7502) and no stale lookup
@@ -3389,8 +3424,9 @@ impl Session {
         self.refreshed_doc = None;
     }
 
-    /// Monotonic counter that changes whenever `self.doc` is mutated or replaced, without changing
-    /// on view-only updates such as selection, visibility or active component changes (#24011).
+    /// Monotonic counter that changes whenever `self.doc` is mutated or replaced, or evaluated
+    /// again for parts an import's checks healed ([`Self::evaluate_shared`]), without changing on
+    /// view-only updates such as selection, visibility or active component changes (#24011).
     pub fn doc_revision(&self) -> u64 {
         self.doc_generation
     }
@@ -3969,9 +4005,21 @@ impl Session {
     /// what a motion study needs after each drive to rebuild the features that read where a part
     /// is placed (a cable's), where a solve would move floating chains the drive kept in place.
     pub(crate) fn evaluate_in_place(&mut self) {
-        if self.model.evaluate_shared(&self.doc) {
+        if self.evaluate_shared() {
             self.evaluations = self.evaluations.saturating_add(1);
         }
+    }
+
+    /// [`solidcraft_doc::Model::evaluate_shared`] on this session's design. One that brings in the
+    /// parts an import's checks healed ([`Self::settle_import_checks`]) gives other bodies from
+    /// the same document, so what is kept by [`Self::doc_revision`] is worked out again.
+    fn evaluate_shared(&mut self) -> bool {
+        let healed = self.model.owes_import_heals();
+        let evaluated = self.model.evaluate_shared(&self.doc);
+        if healed && evaluated {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        evaluated
     }
 
     /// Builds the design again from its first feature, every result made anew and none reused:
@@ -4302,7 +4350,7 @@ impl Session {
     fn refresh_with_joint_report(&mut self, want_joint_report: bool) -> Option<solidcraft_doc::joints::Solution> {
         let mut solved = None;
         self.model.set_background_checks(self.background_checks && !self.is_copy);
-        let evaluated = self.model.evaluate_shared(&self.doc);
+        let evaluated = self.evaluate_shared();
         self.model.set_background_checks(false);
         // A weld change alone does not evaluate the timeline: its beads are laid here.
         if !evaluated {
@@ -5184,6 +5232,30 @@ impl Session {
         }
     }
 
+    /// Sizes the stock that follows the part again; it changes no geometry. `before` is the design
+    /// as it was before the change, where that is known: only setups whose part it changed are
+    /// looked at. An edit left to be evaluated later is followed then.
+    fn follow_part_stock(&mut self, before: Option<Arc<solidcraft_doc::ModelState>>) {
+        let was = self.part_was.take();
+        if self.deferred_dirty {
+            self.part_was = was.or(before);
+            return;
+        }
+        let previous = self.doc.clone();
+        if cmd::manufacture_stock_follow::follow_part(self, before.or(was).as_deref()) {
+            self.refresh_render(&previous);
+        }
+    }
+
+    /// [`Session::follow_part_stock`] for a finished sketch or an edit evaluated only now: the stock
+    /// goes into the change's own undo step. A design saved in between stays saved.
+    pub(crate) fn follow_finished_sketch(&mut self) {
+        let was = self.part_was.take();
+        if self.is_dirty() {
+            self.follow_part_stock(was);
+        }
+    }
+
     /// Only what is shown changed (hidden or shown items, a section or analysis, the selection):
     /// the design and model are untouched, so only the view revision moves and the viewport
     /// redraws. An open feature editor stays valid across it (#10687).
@@ -5760,8 +5832,12 @@ impl Session {
             if reads_model && (self.model.is_stale() || (self.sketch_finish_pending && !leaves_evaluation)) {
                 // Evaluated for the command to read: its checks end before it reads.
                 let background = std::mem::replace(&mut self.background_checks, false);
+                let finished = self.sketch_finish_pending || self.deferred_dirty;
                 self.refresh();
                 self.background_checks = background;
+                if finished {
+                    self.follow_finished_sketch();
+                }
             }
         }
         // Bodies are made with their names trimmed, so a command given one with its spaces finds it.
@@ -5858,6 +5934,10 @@ impl Session {
             && !matches!(spec.id, "edit.undo" | "edit.redo" | "edit.restore_checkpoint" | "file.save" | "file.save_as");
         // Only hold a strong handle when tracking copy appearances on non-live edits: live drag
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
+        // The part as it was, for the stock that follows it. A sketch being edited has the history
+        // rolled back, and a drag has moved the part already: what is built then is not it.
+        let part_before =
+            (track_copy_appearances && !spec.id.starts_with("cam.")).then(|| cmd::manufacture_stock_follow::part_to_follow(self)).flatten();
         let before_state = track_copy_appearances.then(|| self.model.state());
         let previous_copies = if track_copy_appearances { self.snapshot_copy_bodies() } else { std::collections::HashMap::new() };
         // Undo, redo, a rolled-back batch or a cancelled sketch may have put back a design with an
@@ -6105,6 +6185,16 @@ impl Session {
                         if cmd::record_item_numbers(self) {
                             self.refresh_render(&numbered);
                         }
+                        // Stock that follows the part does so in the same undo step. The
+                        // Manufacture commands change no part, and a sketch still to be evaluated
+                        // is followed once it is.
+                        let part_may_change = !render_only && !spec.id.starts_with("cam.");
+                        if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
+                            self.follow_part_stock(part_before);
+                        }
+                    } else if spec.id == "sketch.finish" && outermost && !self.sketch_finish_pending && self.replacements == replacements {
+                        // Finishing makes no undo step: the sketch's own changes made theirs.
+                        self.follow_finished_sketch();
                     }
                     if pin {
                         if !display_only
@@ -6515,6 +6605,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: self.sketch_finish_sequence,
             sketch_finish_pending: self.sketch_finish_pending,
+            part_was: self.part_was.clone(),
             leaves_evaluation: &[],
             sketch_by_person: self.sketch_by_person,
             edit_source_sketch: self.edit_source_sketch,
@@ -6561,6 +6652,7 @@ impl Session {
             project_construction: self.project_construction,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
             plugin_state: {
@@ -6756,6 +6848,7 @@ impl Session {
             deferred_dirty: false,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),
@@ -6769,6 +6862,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -7774,6 +7868,7 @@ impl Session {
         self.kept_sketches = computed.kept_sketches;
         merge_view(&mut self.visibility, &start, own);
         self.sketch_finish_pending = computed.sketch_finish_pending;
+        self.part_was = computed.part_was;
         self.sketch_by_person = computed.sketch_by_person;
         self.prepared_edit_source = computed.prepared_edit_source;
         self.prepared_edit_intent = computed.prepared_edit_intent;

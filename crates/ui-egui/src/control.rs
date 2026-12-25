@@ -349,7 +349,7 @@ pub(crate) fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Val
     let history_may_fit = app.session.undo.len() <= 2
         || SWITCHES_DESIGN.contains(&fit_id)
         || (OPENS_A_TAB.contains(&fit_id) && params.get("new_tab").and_then(Value::as_bool) == Some(true))
-        || matches!(fit_id, "edit.undo" | "edit.restore_checkpoint" | "doc.open" | "doc.recover" | "sketch.finish");
+        || matches!(fit_id, "edit.undo" | "edit.restore_checkpoint" | "doc.open" | "cam.job.open" | "doc.recover" | "sketch.finish");
     // A previewed step (`motion.play` with `preview`) only shows a pose: it adds no body, so it
     // never fits the view. It adds no undo step either, so the history stays short and the check
     // below placed the world, the last step's shown moves included, before every step: about 50
@@ -404,7 +404,7 @@ pub(crate) const MAX_BATCH: usize = 10_000;
 /// Commands that load a file: through `engine.execute` they go to the app's file loader
 /// (`file_load::control`: off the window thread, with progress and Cancel), which a batch would
 /// bypass.
-const LOADS_A_FILE: [&str; 5] = ["doc.open", "file.insert_step", "file.insert_mesh", "pointcloud.insert", "pointcloud.reload"];
+const LOADS_A_FILE: [&str; 6] = ["cam.job.open", "doc.open", "file.insert_step", "file.insert_mesh", "pointcloud.insert", "pointcloud.reload"];
 
 /// Edit in Place, Finish Edit, the next or previous tab, Show Design and Close design change the
 /// active design tab: a batch's rollback, or a script's later steps, would land in the wrong design.

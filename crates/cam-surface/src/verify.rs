@@ -9,7 +9,7 @@
 use solidcraft_cam_model::{Move, MoveKind};
 
 use crate::search::MoveCheck;
-use crate::{search::Surface, Stack, Stop, SurfaceError};
+use crate::{Stack, Stop, SurfaceError, search::Surface};
 
 /// Checks `moves` from `start` (the tool's place before the first move, if known). `region`: the
 /// loops the tool's centre must stay inside on cutting moves, `None` for no boundary.

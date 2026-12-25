@@ -16,19 +16,25 @@
 
 use cad_geom::det::DetMath;
 pub mod features;
+pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
+pub mod naming;
+pub mod open;
+pub mod part_stock;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, Machine, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath,
-    Vec3, WorkOffset,
+    Compensation, Coolant, Finding, FindingKind, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, Stock, Strategy, Tool,
+    ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -49,6 +55,69 @@ pub enum DisplayUnits {
     Inches,
 }
 
+/// How a length is written in the sheet's words: the first unit, and with `dual` the other one
+/// after it in brackets, as a shop print does: `0.4724" [12.000 mm]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheetUnits {
+    pub first: DisplayUnits,
+    pub dual: bool,
+}
+
+impl From<DisplayUnits> for SheetUnits {
+    /// One unit alone.
+    fn from(first: DisplayUnits) -> Self {
+        Self { first, dual: false }
+    }
+}
+
+impl SheetUnits {
+    /// What `one` writes in the first unit, with the other unit's after it when `dual`.
+    pub fn write(self, one: impl Fn(DisplayUnits) -> String) -> String {
+        let first = one(self.first);
+        if !self.dual {
+            return first;
+        }
+        let other = match self.first {
+            DisplayUnits::Millimetres => DisplayUnits::Inches,
+            DisplayUnits::Inches => DisplayUnits::Millimetres,
+        };
+        format!("{first} [{}]", one(other))
+    }
+
+    /// `text` with the first unit's lengths alone, each length [`SheetUnits::write`] put after one
+    /// in brackets left out: the screen's lines, where the sheet's have both. Any other bracket
+    /// (a name's) stays.
+    #[must_use]
+    pub fn first_alone(self, text: &str) -> String {
+        if !self.dual {
+            return text.to_string();
+        }
+        let other: &[&str] = match self.first {
+            DisplayUnits::Inches => &["mm", "cm³", "mm³"],
+            DisplayUnits::Millimetres => &["\"", "in", "in³"],
+        };
+        let is_other = |inner: &str| other.iter().any(|u| inner.strip_suffix(u).is_some_and(|n| n.trim_end().parse::<f64>().is_ok()));
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(" [") {
+            out.push_str(before);
+            rest = match after.split_once(']') {
+                Some((inner, tail)) if is_other(inner) => tail,
+                _ => {
+                    out.push_str(" [");
+                    after
+                }
+            };
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+fn dual_by_default() -> bool {
+    true
+}
+
 /// One setup sheet file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetupSheet {
@@ -59,6 +128,10 @@ pub struct SetupSheet {
     /// What wrote it, such as `SolidCraft 0.9.0`.
     pub generator: String,
     pub display_units: DisplayUnits,
+    /// Print each dimension in both units, `display_units` first (George: always, unless the
+    /// Preferences switch is off). True in a file written before this field.
+    #[serde(default = "dual_by_default")]
+    pub dual_units: bool,
     #[serde(default)]
     pub job: JobContext,
     /// When the sheet was written, ISO 8601 in UTC (`2026-12-05T16:00:00Z`), as the caller gives
@@ -80,13 +153,17 @@ pub struct SetupSheet {
 pub struct Program {
     /// The program number (Haas `O` number), when the post gave one.
     pub number: Option<u32>,
-    /// The program file's name (no folder), written beside this sheet.
+    /// The program file's name (no folder). It is in the folder above the sheet's (the `OP<n>`
+    /// folder): the sheet and its pictures sit in [`naming::SHEET_SUBFOLDER`] beside the program.
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.
@@ -134,6 +211,37 @@ pub struct FixtureGeometry {
     pub top_faces: Vec<f64>,
 }
 
+/// One fixture of the setup's workholding as the machinist fits it: which jaws go on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetFixture {
+    /// Its id in the setup.
+    pub id: String,
+    /// The library's name for it ("6 in Kurt").
+    pub name: String,
+    /// The jaw set fitted ("gripper", "dovetail", "soft"), whether the setup names it or it was
+    /// picked for the stock; `None` for the plain jaws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<String>,
+    /// The work offset its parts run in, as the control reads it ("G55", "G154 P3"), when the
+    /// setup gives it one (three vises on one table, one offset each).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<String>,
+    /// The fixture's record page in ProShop (the library's `proshop` link, `https://` only), so
+    /// the sheet can open it; `None` when the library entry has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
+}
+
+/// What the time worked out from the toolpaths alone does not count (before a program is posted).
+const TOOLPATH_TIME_LEAVES_OUT: [&str; 6] = [
+    "speeding up and slowing down",
+    "tool changes and spindle starts",
+    "moves between home and the part",
+    "table turns",
+    "probing cycles and engraved text",
+    "program stops",
+];
+
 /// What a caller adds to a setup that only the model or the screen knows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetupExtras {
@@ -143,6 +251,13 @@ pub struct SetupExtras {
     pub stock_box: Option<BoxWcs>,
     pub part: Option<PartGeometry>,
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding placed, with the jaws each fixture takes (the caller places it).
+    pub workholding: Vec<SheetFixture>,
+    /// What placing the workholding found that the machinist must know before loading (jaws
+    /// picked for the stock, jaws wanted but missing); shown with the setup's own findings.
+    pub placement_findings: Vec<SetupFinding>,
+    /// The posted program's time on the machine, when one was posted and could be read back.
+    pub program_time: Option<NcTime>,
 }
 
 /// One setup (one clamping of the part).
@@ -178,6 +293,9 @@ pub struct SheetSetup {
     pub part: Option<PartGeometry>,
     #[serde(default)]
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding in the setup's order, each with the jaws it takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding: Vec<SheetFixture>,
     /// Lowest and highest tool tip, mm, in this setup's WCS.
     pub min_z: Option<f64>,
     pub max_z: Option<f64>,
@@ -187,8 +305,17 @@ pub struct SheetSetup {
     pub feed_time: f64,
     /// Time at rapid, s, from the machine's rapid rate; `None` when no machine is known.
     pub rapid_time: Option<f64>,
-    /// `feed_time + rapid_time`; tool changes are not counted. `None` without a rapid time.
+    /// The posted program's time on the machine (`program_time`) when there is one, else
+    /// `feed_time + rapid_time`, `None` without a rapid time. Never the whole time: what it does
+    /// not count is in `cycle_time_leaves_out`, to be shown with it.
     pub cycle_time: Option<f64>,
+    /// What `cycle_time` does not count, in plain words. Never empty.
+    #[serde(default)]
+    pub cycle_time_leaves_out: Vec<String>,
+    /// The posted program's time by operation and by what the machine is doing. Left out before
+    /// a program is posted, or for a control whose programs are not read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_time: Option<NcTime>,
     pub tool_changes: u32,
     /// A picture of the setup written beside this file (a file name, no folder), when there is one.
     pub picture: Option<String>,
@@ -301,6 +428,8 @@ pub struct SheetInput<'a> {
     /// What wrote it, such as `SolidCraft 0.9.0`.
     pub generator: &'a str,
     pub display_units: DisplayUnits,
+    /// Dimensions in both units, `display_units` first.
+    pub dual_units: bool,
     pub job: &'a JobContext,
     pub design: Option<&'a str>,
     pub program: Option<&'a Program>,
@@ -323,6 +452,12 @@ pub struct SheetInput<'a> {
     pub tool_pictures: &'a BTreeMap<String, String>,
 }
 
+impl SheetInput<'_> {
+    fn units(&self) -> SheetUnits {
+        SheetUnits { first: self.display_units, dual: self.dual_units }
+    }
+}
+
 /// Builds a sheet. Nothing in the input makes it fail: what cannot be worked out is left empty
 /// and said in `warnings`.
 pub fn build(input: &SheetInput<'_>) -> SetupSheet {
@@ -333,6 +468,7 @@ pub fn build(input: &SheetInput<'_>) -> SetupSheet {
         version: SHEET_VERSION,
         generator: input.generator.to_string(),
         display_units: input.display_units,
+        dual_units: input.dual_units,
         job: input.job.clone(),
         created: input.created.map(str::to_string),
         design: input.design.map(str::to_string),
@@ -366,7 +502,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -374,7 +513,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
@@ -418,7 +557,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
             finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
-            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.display_units)).collect()).unwrap_or_default(),
+            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -439,19 +578,28 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
         part: extras.part,
         fixtures: extras.fixtures,
+        workholding: extras.workholding,
         min_z: total.z_range.map(|r| r.0),
         max_z: total.z_range.map(|r| r.1),
         cutting_distance: total.cutting_distance,
         rapid_distance: total.rapid_distance,
         feed_time: total.feed_time,
         rapid_time,
-        cycle_time: rapid_time.map(|r| r + total.feed_time),
+        cycle_time: match &extras.program_time {
+            Some(t) => Some(t.total.total_s()),
+            None => rapid_time.map(|r| r + total.feed_time),
+        },
+        cycle_time_leaves_out: match &extras.program_time {
+            Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+        },
+        program_time: extras.program_time,
         tool_changes,
         picture: extras.picture,
         plan_picture: extras.plan_picture,
         tools,
         operations,
-        findings: setup.findings.iter().map(|f| setup_finding(f, input.display_units)).collect(),
+        findings: setup_findings(setup, &extras.placement_findings, input.units()),
         before_loading: saw_steps(input, setup),
     }
 }
@@ -462,7 +610,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
 /// −X side"; any other reads as a plane through a point.
 fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
     let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return Vec::new() };
-    let units = input.display_units;
+    let units = input.units();
     let from = input.setups.iter().find(|s| s.id == *earlier);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     cuts.iter()
@@ -505,9 +653,22 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
         .collect()
 }
 
+/// The setup's own findings, then what placing its workholding found, each said once.
+fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: SheetUnits) -> Vec<SheetFinding> {
+    let mut out: Vec<SheetFinding> = Vec::new();
+    for f in setup.findings.iter().chain(placed) {
+        let line = setup_finding(f, units);
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
-pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
+pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFinding {
+    let units = units.into();
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
@@ -523,24 +684,72 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         }
         SetupFinding::ModelChanged { fixture, path } => ("model_changed", format!("{fixture}: model file {path} changed since the setup was made")),
         SetupFinding::PartInWorkholding { fixture, body, volume } => {
-            let cube = match units {
+            let cube = units.write(|u| match u {
                 DisplayUnits::Inches => format!("{:.4} cu in", volume / (25.4 * 25.4 * 25.4)),
                 DisplayUnits::Millimetres => format!("{volume:.1} mm³"),
-            };
+            });
             ("part_in_workholding", format!("{fixture}: part {body} reaches into the grip ({cube})"))
         }
         SetupFinding::FixtureMissing { fixture } => (
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::StockHeldTwice { fixture, first } => {
+            ("stock_held_twice", format!("Fixture {fixture} holds the same stock as {first}: give it a place on the table, or take it out"))
+        }
+        SetupFinding::FixtureTwiceInTemplate { fixture } => {
+            ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
+        }
+        SetupFinding::ZeroNotFromTemplate { why } => {
+            ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
+        }
         SetupFinding::PreOpMissing { pre_op } => {
             ("pre_op_missing", format!("The setup that makes this stock ({pre_op}) is not in the design: the tenon is not made in this program"))
         }
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
         }
+        SetupFinding::JawSetMissing { fixture, wanted, why } if why.is_empty() => (
+            "jaw_set_missing",
+            format!("Fixture {fixture} has no {wanted} jaws with their height set: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JawSetMissing { fixture, wanted, why } => (
+            "jaw_set_missing",
+            format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
+            "opening_not_on_stock",
+            format!(
+                "{fixture}: the jaws are opened to {}, but the stock is {} across them: set the opening to the stock",
+                length(*opening, units, true),
+                length(*stock, units, true)
+            ),
+        ),
+        SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
+            "offset_differs_from_fixture",
+            format!(
+                "Fixture {fixture} holds the stock and runs in {}, but this setup's program uses {}",
+                work_offset_code(*fixture_offset).unwrap_or_else(|| "an offset that does not exist".into()),
+                work_offset_code(*setup_offset).unwrap_or_else(|| "an offset that does not exist".into())
+            ),
+        ),
+        SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
+        SetupFinding::ParallelsLeftOut { fixture } => {
+            ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
+        }
         SetupFinding::OperationsNotFollowed { operations, why } => {
-            ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+            ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
+        }
+        SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
+        SetupFinding::PartPastStock { by } => {
+            ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
+        }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
         }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
@@ -621,7 +830,8 @@ fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> 
     e
 }
 
-fn work_offset_code(offset: WorkOffset) -> Option<String> {
+/// A work offset as the control reads it ("G55", "G154 P3"); `None` for one that does not exist.
+pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
     if !offset.is_valid() {
         return None;
     }
@@ -633,7 +843,7 @@ fn work_offset_code(offset: WorkOffset) -> Option<String> {
 
 /// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point
 /// that is not finite is said to be unknown rather than the finding being dropped.
-fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> SheetFinding {
+fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFinding {
     let at = motion::to_wcs(toolpath, f.at);
     let place = match at {
         Some(p) => format!("at X{} Y{} Z{}", length(p[0], units, false), length(p[1], units, false), length(p[2], units, false)),
@@ -661,6 +871,12 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::Unreached => ("unreached", format!("Not cut: the tool could not reach this floor {place}")),
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
+        }
+        FindingKind::CoreLeft { diameter, loose } => {
+            // Both units, whatever the sheet shows: read beside the 3D view, which says both.
+            let across = length(*diameter, SheetUnits { dual: true, ..units }, true);
+            let then = if *loose { ": it can come loose" } else { "" };
+            ("core_left", format!("A core {across} across is left standing in the middle of the bore {place}{then}"))
         }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
@@ -703,15 +919,59 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
+        FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
+            "chamfer_width_unconfirmed",
+            format!(
+                "Check Width: saved before it meant the extra past a modeled chamfer, so cut {} from the sharp edge over the model's {} chamfer",
+                length(*width, units, true),
+                length(*modelled, units, true)
+            ),
+        ),
+        FindingKind::DeeperThanFlutes { cut, flutes } => (
+            "deeper_than_flutes",
+            format!(
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                length(*cut, units, true),
+                length(*flutes, units, true)
+            ),
+        ),
+        FindingKind::DrillsIntoFixture { fixture, depth } => (
+            "drills_into_fixture",
+            format!("The drill goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+        ),
+        FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
+        }
+        FindingKind::PartBlocked { body, length: run } => {
+            ("part_blocked", format!("Not cut: part body {body} is in the way {place} ({} left out)", length(*run, units, true)))
         }
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
-            ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
+            ("height_unresolved", format!("The {height} height was not updated ({why}): its last height was used"))
         }
         FindingKind::EngraveCharsLeftOut { cut, left_out } => {
             ("engrave_chars_left_out", format!("{} {place}", solidcraft_cam_model::engrave_left_out_text(cut, left_out)))
@@ -778,12 +1038,17 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
     SheetFinding { kind: kind.to_string(), at, text }
 }
 
-/// A length in mm written in the sheet's display units (3 places in mm, 4 in inches), with the
-/// unit when `unit` is set.
-fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
+/// A length in mm written in the sheet's units (3 places in mm, 4 in inches). With `unit` it names
+/// its unit, and says both when the sheet does; without, it is a position (`X0.5000`) in the first
+/// unit alone, as the control shows it.
+fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
     if !mm.is_finite() {
         return "?".to_string();
     }
+    if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
     let (v, places, name) = match units {
         DisplayUnits::Millimetres => (mm, 3, " mm"),
         DisplayUnits::Inches => (mm / 25.4, 4, "\""),
@@ -791,6 +1056,11 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
     // No "-0.000".
     let v = if (v * 10f64.det_powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: SheetUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {
@@ -916,7 +1186,7 @@ fn strategy_words(op: &Operation) -> String {
 }
 
 /// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
-/// "Comment: ...", "Typed NC lines (3)".
+/// "Comment: ...", "Typed NC lines (3)", "Tool break check".
 fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
     use solidcraft_cam_model::ManualAction as A;
     match a {
@@ -926,6 +1196,7 @@ fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
         A::OptionalStop => "Optional stop".to_string(),
         A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
         A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+        A::BreakCheck { .. } => "Tool break check".to_string(),
     }
 }
 

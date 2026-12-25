@@ -15,14 +15,17 @@
 //! Agreed with the integrator (2026-12-06): this file is the 3D thread's; the toolpath command
 //! only dispatches here.
 
-use solidcraft_cam_sim::process::{conservative_erosion, plane_frame};
+use solidcraft_cam_sim::process::{ConservativeSkin, conservative_erosion, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::band::EdgeBand;
-use solidcraft_cam_surface::parallel::{self, Parallel};
-use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::facets::{Facets, Mixed};
+use solidcraft_cam_surface::parallel::{self, Parallel};
 use solidcraft_cam_surface::search::Surface;
+use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
+use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
+use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
+use solidcraft_cam_toolpath::keep_clear::keep_moves_clear;
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
@@ -38,11 +41,10 @@ use super::manufacture_toolpath::{Frame, RefKind, locate};
 
 /// The largest square a section of the stock left is sampled in when the stock is too big for
 /// the tolerance asked (mm): 4 million squares of it cover 100 m x 100 m.
-#[cfg_attr(not(test), expect(dead_code, reason = "the toolpath command dispatches 3D strategies here in its own PR"))]
 const MAX_SAMPLE: f64 = 50.0;
 
 /// Above a parallel pass's start, how high the plunge feed starts (mm): 0.1 in.
-const PLUNGE_FROM: f64 = 2.54;
+pub(crate) const PLUNGE_FROM: f64 = 2.54;
 
 /// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
 /// plate sat for minutes, one level after another on one core): one level per core on the
@@ -61,7 +63,8 @@ fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync)) 
 /// operations before left, for rest roughing (see [`StockLeft`]); `None` clears everything inside
 /// the boundary. `setups`: the document's setups (for stock left by an earlier one, which links
 /// stay above). `stop` ends it at the next level or pass and hears its progress (0 to 1). An error says why, in the person's
-/// words.
+/// words. Without fixtures: the tests' way in; Generate calls [`generate_3d_with`].
+#[cfg(test)]
 pub(crate) fn generate_3d(
     st: &ModelState,
     setups: &[Setup],
@@ -69,6 +72,42 @@ pub(crate) fn generate_3d(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    stop: Stop<'_>,
+) -> Result<Option<(Toolpath, Vec<String>)>, String> {
+    generate_3d_with(st, setups, setup, op, tool, stock, None, None, stop)
+}
+
+/// The stock a finishing toolpath's rapids are kept out of ([`finish_feed`]).
+pub(crate) enum FinishFrom<'a> {
+    /// The conservative in-process stock before the operation, and the most stock the operations
+    /// before it leave on the part (mm, radial or axial): a wall or floor that thick is the
+    /// pass's own to finish, not stock to keep a retract out of.
+    Left { stock: &'a StockLeft<'a>, leftover: f64 },
+    /// It could not be read: why.
+    Unread(String),
+}
+
+/// How much (mm) a roughed wall may stand proud of where its roughing meant it, past the
+/// conservative copy's skin: 3 × the 0.1 mm roughing tolerance (the fitted outline's most), and
+/// a hundredth for rounding.
+pub(crate) const WALL_LEFT: f64 = 0.31;
+
+/// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
+/// components to be avoided by default using avoid distances set in the setup"): links rise over
+/// them by the axial avoid distance; 3D Adaptive keeps every level, and the column it comes down
+/// through, clear of them by the avoid distances; the finishing strategies drop every stretch that
+/// comes within those distances (one `FixtureBlocked` per fixture, with the cutting length taken)
+/// and link the gaps over them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_3d_with(
+    st: &ModelState,
+    setups: &[Setup],
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    stock: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn Fixtures + Sync)>,
+    finish: Option<FinishFrom<'_>>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -155,6 +194,12 @@ pub(crate) fn generate_3d(
         Some(top) => passes.retract_height.max(top + stack.below_tip() + tolerance),
         None => passes.retract_height,
     };
+    // And over the library fixtures by their axial avoid distance (the ceiling reads only the
+    // design's fixture bodies).
+    let link_z = match fixtures {
+        Some(f) => KeepOut::clearance_over(f, link_z),
+        None => link_z,
+    };
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, .. } => {
@@ -174,7 +219,7 @@ pub(crate) fn generate_3d(
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_spread(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, stop, Some(&levels_at_once))
+            let got = rough3d::rough_among(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
@@ -240,6 +285,44 @@ pub(crate) fn generate_3d(
         }
         _ => return Ok(None),
     };
+    // Finishing passes are made over the part alone: every stretch that comes within the avoid
+    // distances of a fixture is then dropped and the gaps linked over the fixtures. 3D Adaptive
+    // keeps its levels clear as it goes; its moves go through the same guard (Verify Vera on
+    // #549: entries, leads and links too), coming down to a stepdown over a gap's far end so
+    // the feed down is never deeper than a level.
+    let moves = match fixtures {
+        Some(f) => {
+            let plunge_from = match strategy {
+                Strategy::Adaptive3d { .. } => passes.stepdown + tolerance,
+                _ => PLUNGE_FROM,
+            };
+            let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, plunge_from, feeds.plunge).map_err(|e| e.to_string())?;
+            // One FixtureBlocked per fixture: the first, with every length taken added in.
+            for t in taken {
+                let FindingKind::FixtureBlocked { fixture, length } = &t.kind else {
+                    findings.push(t);
+                    continue;
+                };
+                let same = findings.iter_mut().find_map(|g| match &mut g.kind {
+                    FindingKind::FixtureBlocked { fixture: n, length: l } if n == fixture => Some(l),
+                    _ => None,
+                });
+                match same {
+                    Some(l) => *l += *length,
+                    None => findings.push(t),
+                }
+            }
+            kept
+        }
+        None => moves,
+    };
+    // Finishing's rapids kept out of the stock left before it (Verify Vera, 2026-12-10).
+    let mut moves = moves;
+    if let Some(finish) = finish
+        && matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. })
+    {
+        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, &part, &stack, tolerance, feeds.plunge, stop)?;
+    }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     let toolpath = Toolpath {
@@ -250,8 +333,78 @@ pub(crate) fn generate_3d(
         work_plane,
         moves,
         findings,
+        control_profile: None,
     };
     Ok(Some((toolpath, used)))
+}
+
+/// `moves` (a finishing toolpath) with its rapids kept out of the stock `finish` says
+/// ([`finish_feed::feed_into_stock`]), read over the tool's widest radius at every height; an
+/// offset column's feed across onto a pass's start is proved off the part first. Where the stock
+/// left can't be read the raw stock's top stands in (said in a note); with neither, every rapid
+/// down is fed. A rapid fed through the stock left is the tool cutting stock no roughing took:
+/// a red [`FindingKind::UnroughedStock`] at the top.
+#[allow(clippy::too_many_arguments)]
+fn feed_finishing(
+    moves: &mut Vec<solidcraft_doc::manufacture::model::Move>,
+    findings: &mut Vec<Finding>,
+    finish: &FinishFrom<'_>,
+    setup: &Setup,
+    work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>,
+    tool: &Tool,
+    part: &Part3d,
+    stack: &Stack,
+    tolerance: f64,
+    plunge_feed: f64,
+    stop: Stop<'_>,
+) -> Result<(), String> {
+    let Some(first) = moves.first().map(|m| m.to) else { return Ok(()) };
+    // The bare tool, its pieces from the tip up: the widest at or under each height.
+    let bare = Stack::of(tool, 0.0).map_err(|e| e.to_string())?;
+    let widest = |h: f64| bare.pieces.iter().filter(|p| p.lift <= h).map(|p| p.radius).fold(0.0_f64, f64::max);
+    let part_clear = |from: [f64; 3], to: [f64; 3]| {
+        let across = solidcraft_doc::manufacture::model::Move::linear(to, plunge_feed, solidcraft_doc::manufacture::model::MoveRole::LeadIn);
+        solidcraft_cam_surface::verify::verify(part, stack, None, std::slice::from_ref(&across), Some(from), tolerance, stop).is_ok()
+    };
+    let feed_tool = FeedTool { widest: &widest, part_clear: &part_clear };
+    let raw_top = || solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane).ok().map(|(_, hi)| hi[2]);
+    // The stock left, where it can be read in this view (tried at the first point).
+    let left = match finish {
+        FinishFrom::Left { stock, leftover } if stock.top_near(first[0], first[1], widest(0.0)).is_some() => Some((*stock, *leftover)),
+        _ => None,
+    };
+    let unread = match finish {
+        FinishFrom::Unread(why) => Some(why.clone()),
+        FinishFrom::Left { .. } if left.is_none() => Some("the stock can't be read in this toolpath's view".to_string()),
+        FinishFrom::Left { .. } => None,
+    };
+    let fed = match (left, raw_top()) {
+        (Some((stock, leftover)), _) => {
+            let offset = stock.wall_skin() + WALL_LEFT + leftover.max(0.0);
+            finish_feed::feed_into_stock(moves, stock, &feed_tool, PLUNGE_FROM, offset, plunge_feed)
+        }
+        (None, Some(top)) => {
+            findings.push(Finding {
+                at: first,
+                kind: FindingKind::note(
+                    format!(
+                        "The stock left by the toolpaths before could not be read ({}): plunges feed from above the raw stock's top. Check that the roughing has run",
+                        unread.unwrap_or_default()
+                    ),
+                    &[],
+                ),
+            });
+            finish_feed::feed_into_stock(moves, &RawTop(top), &feed_tool, PLUNGE_FROM, 0.0, plunge_feed)
+        }
+        (None, None) => {
+            findings.push(Finding { at: first, kind: FindingKind::note("No stock could be read: every plunge feeds from the link height", &[]) });
+            finish_feed::feed_into_stock(moves, &Unknown, &feed_tool, PLUNGE_FROM, 0.0, plunge_feed)
+        }
+    };
+    if let Some(at) = fed.through {
+        findings.insert(0, Finding { at, kind: FindingKind::UnroughedStock { length: fed.through_length } });
+    }
+    Ok(())
 }
 
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
@@ -330,7 +483,8 @@ fn read_part(
             .iter()
             .take(4)
             .map(|&f| {
-                let kind = all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
+                let kind =
+                    all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
                 let size = rest
                     .patches
                     .iter()
@@ -338,7 +492,9 @@ fn read_part(
                     .map(|p| p.bounds)
                     .chain(rest.unread.iter().filter(|u| u.face == f).map(|u| u.bounds))
                     .reduce(|a, b| a.union(&b))
-                    .map_or_else(String::new, |b| format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]));
+                    .map_or_else(String::new, |b| {
+                        format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2])
+                    });
                 format!("face {f} ({kind}{size})")
             })
             .collect();
@@ -485,7 +641,13 @@ fn use_off_face(
         }
         last = Some(c);
         // The vertex at this end against the face's boundary point there.
-        let end = if k == 0 { ends[0] } else if k == USE_FIRST { ends[1] } else { None };
+        let end = if k == 0 {
+            ends[0]
+        } else if k == USE_FIRST {
+            ends[1]
+        } else {
+            None
+        };
         if let Some(v) = end {
             worst = worst.max(dist(v, q));
         }
@@ -540,7 +702,6 @@ fn lines(lp: &[[f64; 2]]) -> Loop2 {
     Loop2 { segs: (0..lp.len()).map(|k| Seg2::Line { a: v(lp[k]), b: v(lp[(k + 1) % lp.len()]) }).collect() }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
 fn signed_area(lp: &[[f64; 2]]) -> f64 {
     (0..lp.len())
         .map(|k| {
@@ -555,20 +716,39 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
 /// toolpath's frame, as `cam-toolpath`'s [`Remaining`]. Give it the stock of a run with
 /// `StockModel::Conservative` (the copy for decisions: each tool shrunk before it removes
 /// anything), never the centre copy: a strategy trusts it to say where material may be.
-#[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
     /// The stock's grid, mm.
     cell: f64,
+    /// How far the conservative copy's material can reach past the real material in this view.
+    skin: ConservativeSkin,
 }
 
 impl<'a> StockLeft<'a> {
     /// `stock` (a conservative run's stock before the operation) read in the frame of an
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
-    #[cfg_attr(not(test), expect(dead_code, reason = "rest roughing reads it once the 3D adaptive's rest switch (#100) is in"))]
     pub(crate) fn new(stock: &'a InProcessStock, setup: &Setup, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<StockLeft<'a>, String> {
         let frame = plane_frame(&setup.wcs, work_plane).map_err(|e| e.to_string())?;
-        Ok(StockLeft { view: stock.view(&frame), cell: stock.dexels.cell() })
+        // Straight down the stock's own Z the columns are read as they stand; any other view
+        // reads them tilted, which shows more.
+        let (a, b) = (frame.z, stock.frame.z);
+        let straight_down = a.x * b.x + a.y * b.y + a.z * b.z > 1.0 - 1e-9;
+        let cell = stock.dexels.cell();
+        Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down) })
+    }
+
+    /// How far a wall an earlier tool cut can show past where it is, across (the conservative
+    /// copy's skin), a hundredth of a cell more for rounding.
+    pub(crate) fn wall_skin(&self) -> f64 {
+        self.skin.across + 0.01 * self.cell
+    }
+}
+
+impl StockTops for StockLeft<'_> {
+    /// Over the disc (`cam_sim` `StockView::top_near`); a view the stock's top can't be read in
+    /// (a tilted one) can't tell.
+    fn top_near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
+        self.view.top_near(x, y, r).ok()
     }
 }
 

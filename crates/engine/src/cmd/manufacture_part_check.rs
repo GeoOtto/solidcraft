@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
-use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_toolpath::{Frame, toolpath_frame};
@@ -65,7 +65,11 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     };
     let three_d = matches!(
         st,
-        Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Contour3d { .. }
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
 }
@@ -146,7 +150,7 @@ impl Obstacle for Framed<'_> {
 pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     fn strategy_passes(st: &Strategy) -> Option<&Passes> {
         match st {
-            Strategy::Face { passes }
+            Strategy::Face { passes, .. }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
@@ -203,6 +207,33 @@ fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::Surfa
         },
         OperationKind::MultiAxis(_) => &[],
     }
+}
+
+/// What every operation of setup `su` carries as not checked for its fixtures, beyond the
+/// library fixtures themselves: a template's fixture the library did not have or named twice
+/// (said until the finding is cleared), and a second fixture placed on the same stock as
+/// another (it stands somewhere on the table that nothing has checked).
+pub(crate) fn workholding_notes(su: &Setup) -> Vec<String> {
+    let mut notes = Vec::new();
+    for f in &su.findings {
+        match f {
+            SetupFinding::FixtureMissing { fixture } => {
+                notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"))
+            }
+            SetupFinding::FixtureTwiceInTemplate { fixture } => {
+                notes.push(format!("the setup's template named fixture {fixture} twice; the second was left out, so nothing checks against it"))
+            }
+            _ => {}
+        }
+    }
+    if let Ok(placed) = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None) {
+        for f in &placed.findings {
+            if let SetupFinding::StockHeldTwice { fixture, first } = f {
+                notes.push(format!("fixture {fixture} is placed on the same stock as {first}: give it its place on the table, so it can be checked"));
+            }
+        }
+    }
+    notes
 }
 
 /// Checks `toolpaths` (setup `setup`'s, as [`super::manufacture_toolpath::setup_toolpaths`] gives
@@ -310,13 +341,7 @@ fn check_inner(
         // 102936, 2026-12-10: six "not checked against the part" lines on a part that was checked).
         notes.push("it was checked against the part, but not yet against the setup's library fixtures".to_string());
     }
-    // A template's fixture the library did not have: the setup was made without it, so nothing
-    // stands where it would be. Said on every operation until the finding is cleared.
-    for f in &su.findings {
-        if let SetupFinding::FixtureMissing { fixture } = f {
-            notes.push(format!("fixture {fixture} is not in the fixture library, so nothing checks the stock against it"));
-        }
-    }
+    notes.extend(workholding_notes(su));
     let wcs = match Frame::of_wcs(&su.wcs) {
         Ok(f) => f,
         Err(e) => {
@@ -331,7 +356,7 @@ fn check_inner(
             break;
         }
         let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
-            out.unchecked.push((op_id.clone(), "the operation is gone".into()));
+            out.unchecked.push((op_id.clone(), "the toolpath is gone".into()));
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
@@ -347,29 +372,36 @@ fn check_inner(
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
+        // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
+        // chamfer asked for, so only what goes deeper, onto another edge or into a wall or floor
+        // is a gouge. One that can't be read is checked against the part as modelled, and said.
+        let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(why)) => {
+                out.partly.push((
+                    op_id.clone(),
+                    format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
+                ));
+                None
+            }
+            None => None,
+        };
+        let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        let part_now: &(dyn Obstacle + Sync) = match &less {
+            Some(l) => l,
+            None => &placed,
+        };
         let (radial, axial) = stock_to_leave(op);
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions {
-            radial_stock_to_leave: radial,
-            axial_stock_to_leave: axial,
-            flutes_on_feeds: !trusted,
-            ..base.clone()
-        };
+        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(
-            t,
-            tool,
-            Some(&placed as &(dyn Obstacle + Sync)),
-            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
-            &options,
-            cancel,
-        ) {
+        match check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
-                out.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
                 out.cancelled = true;
                 break;
             }

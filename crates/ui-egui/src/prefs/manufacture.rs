@@ -5,7 +5,7 @@
 //! that cuts, posts or simulates reads them. Lengths show in the shop's unit (Design > units
 //! for new designs) and are kept in mm.
 use super::*;
-use solidcraft_cam_library::shop_defaults::ShopDefaults;
+use solidcraft_cam_library::shop_defaults::{MAX_FIRST_OP, ShopDefaults};
 
 /// The file as read and the values being edited.
 #[derive(Default)]
@@ -69,9 +69,11 @@ fn refresh(app: &mut SolveApp) {
     app.prefs_window.cam_defaults = page;
 }
 
-/// Restore Defaults: the built-in values, in the copy being edited (Save writes them).
+/// Restore Defaults: the built-in values, in the copy being edited (Save writes them), and the
+/// built-in word for a toolpath.
 pub(super) fn restore(app: &mut SolveApp) {
     app.prefs_window.cam_defaults.edit = ShopDefaults::default();
+    app.preferences.cam_say_operation = Prefs::default().cam_say_operation;
 }
 
 /// Write the edited values to the shop's file, then read it back.
@@ -99,6 +101,17 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
+            });
+        });
+        ui_kit::settings_section(ui, "cam_words", tr!(app, "prefs.manufacture.words"), |ui| {
+            ui_kit::settings_form(ui, labels, |ui| {
+                let words = [tr!(app, "prefs.manufacture.toolpath_word_toolpath"), tr!(app, "prefs.manufacture.toolpath_word_operation")];
+                let mut word = usize::from(app.preferences.cam_say_operation);
+                let response = ui_kit::choice_row(ui, tr!(app, "prefs.manufacture.toolpath_word"), "prefs_cam_say_operation", &mut word, &words)
+                    .backing_on_hover_text(tr!(app, "prefs.manufacture.toolpath_word_help"));
+                app.preferences.cam_say_operation = word == 1;
+                crate::scenario::publish_target("prefs:cam_say_operation", response.rect);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
@@ -150,6 +163,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                 ui_kit::settings_form(ui, labels, |ui| {
                     length_row(ui, app, "prefs.manufacture.finish_stepover", "cam_finish_stepover", |d| &mut d.finish_stepover);
                     length_row(ui, app, "prefs.manufacture.chamfer_tip_offset", "cam_chamfer_tip_offset", |d| &mut d.chamfer_tip_offset);
+                    length_row(ui, app, "prefs.manufacture.drill_feed_above", "cam_drill_feed_above", |d| &mut d.drill_feed_above);
                     number_row(ui, app, "prefs.manufacture.drill_dwell", "cam_drill_dwell", |d| &mut d.drill_dwell, ("s", 0.0..=60.0));
                     let options = [tr!(app, "prefs.manufacture.heavy_bite_slow"), tr!(app, "prefs.manufacture.heavy_bite_even")];
                     let mut bite = usize::from(app.prefs_window.cam_defaults.edit.heavy_bite.min(1));
@@ -157,6 +171,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                         .backing_on_hover_text(tr!(app, "prefs.manufacture.heavy_bite_help"));
                     app.prefs_window.cam_defaults.edit.heavy_bite = u8::from(bite == 1);
                     crate::scenario::publish_target("prefs:cam_heavy_bite", response.rect);
+                    feed_row(ui, app, "prefs.manufacture.free_feed", "cam_free_feed", |d| &mut d.free_feed);
                     ui_kit::settings_row_help(
                         ui,
                         tr!(app, "prefs.manufacture.bore_finish_turns"),
@@ -187,6 +202,10 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             });
             ui_kit::settings_section(ui, "cam_stock", tr!(app, "prefs.manufacture.stock"), |ui| {
                 ui_kit::settings_form(ui, labels, |ui| {
+                    ui_kit::settings_row_help(ui, tr!(app, "prefs.manufacture.first_op"), tr!(app, "prefs.manufacture.first_op_help"), |ui| {
+                        let response = ui_kit::settings_whole_number(ui, &mut app.prefs_window.cam_defaults.edit.first_op, 1..=MAX_FIRST_OP);
+                        crate::scenario::publish_target("prefs:cam_first_op", response.rect);
+                    });
                     length_row(ui, app, "prefs.manufacture.stock_round_to", "cam_stock_round_to", |d| &mut d.stock_round_to);
                     length_row(ui, app, "prefs.manufacture.tenon_height", "cam_tenon_height", |d| &mut d.tenon_height);
                     length_row(ui, app, "prefs.manufacture.parallels_height", "cam_parallels_height", |d| &mut d.parallels_height);
@@ -231,7 +250,8 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
 
 /// A length kept in mm, shown and typed in the shop's unit.
 fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
-    let (suffix, k) = unit(app);
+    let (unit_name, k) = unit(app);
+    let suffix = unit_word(app, unit_name);
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
@@ -243,8 +263,18 @@ fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        ui_kit::text(ui, suffix, ui_kit::Text::Inline);
+        ui_kit::text(ui, &suffix, ui_kit::Text::Inline);
     });
+}
+
+/// A length unit's short name in the language, where the catalog has one (mm, in); the others
+/// show as written.
+fn unit_word(app: &SolveApp, unit_name: &str) -> String {
+    match unit_name {
+        "mm" => app.tr_by_id("unit.mm.short").to_string(),
+        "in" => app.tr_by_id("unit.inch.short").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// A feed kept in mm/min, shown in in/min or mm/min.

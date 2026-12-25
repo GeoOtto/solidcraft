@@ -9,7 +9,16 @@ use solidcraft_cam_toolpath::trace::{JOIN_TOL, TraceSpec, join_chains, trace};
 use solidcraft_cam_toolpath::{Feeds, Seg2, Stop, ToolpathError, Vec2};
 use solidcraft_math::prelude::*;
 
-const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood };
+const FEEDS: Feeds = Feeds {
+    spindle_rpm: 8000.0,
+    cutting: 500.0,
+    plunge: 150.0,
+    ramp: 250.0,
+    coolant: Coolant::Flood,
+    feed_plane: None,
+    link: 0.0,
+    link_gap: solidcraft_cam_toolpath::FREE_GAP,
+};
 
 fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
     Tool {

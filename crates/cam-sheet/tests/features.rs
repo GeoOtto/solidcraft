@@ -3,8 +3,8 @@
 use solidcraft_cam_model::{Setup, Stock, Wcs, WorkOffset};
 use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::features::{
-    FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION, Feature, FeatureKind, FeatureList, FeatureOp, FeatureSource, FeatureStatus, Gdt, PartId, PrintFile,
-    PrintPlace, PrintUnits, checked, file_name, from_json, picture_name, to_json,
+    FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION, Feature, FeatureKind, FeatureList, FeatureOp, FeaturePlace, FeatureSource, FeatureStatus, Gdt, PartId,
+    PrintFile, PrintPlace, PrintUnits, checked, file_name, from_json, picture_name, to_json,
 };
 
 fn feature(number: u32) -> Feature {
@@ -12,6 +12,9 @@ fn feature(number: u32) -> Feature {
         number,
         kind: FeatureKind::Diameter,
         count: 4,
+        places_list: (1..=4)
+            .map(|sub| FeaturePlace { sub, label: format!("{number}.{sub}"), at: [f64::from(sub), 0.5, 0.0], model_value: Some(0.2505) })
+            .collect(),
         nominal_text: "4X Ø.250".into(),
         tolerance_text: Some("+.002/-.000".into()),
         nominal: Some(0.25),
@@ -34,6 +37,7 @@ fn feature(number: u32) -> Feature {
         source: FeatureSource::Text,
         accepted_by_person: true,
         operation: Some(FeatureOp { setup_id: "s1".into(), op_number: Some(50) }),
+        final_inspection: false,
         picture: Some("ACME-1234_REVB F1.png".into()),
     }
 }
@@ -165,6 +169,7 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
@@ -287,4 +292,27 @@ fn an_angle_tolerance_is_both_sides_on_a_chamfer() {
     ] {
         assert!(w.contains(words), "{words} in {w}");
     }
+}
+
+#[test]
+fn final_inspection_is_a_row_with_no_op() {
+    let mut f = feature(3);
+    f.operation = None;
+    f.final_inspection = true;
+    let text = to_json(list(vec![feature(1), f])).expect("written");
+    assert_eq!(text.matches("\"final_inspection\": true").count(), 1, "written only when true");
+    assert!(!text.contains("\"final_inspection\": false"));
+    let back = from_json(&text).expect("read");
+    assert!(!back.features[0].final_inspection && back.features[1].final_inspection);
+    assert!(back.features[1].operation.is_none());
+    // A file from before the field reads as no final inspection.
+    let older = to_json(list(vec![feature(1)])).expect("written");
+    assert!(!from_json(&older).expect("read").features[0].final_inspection);
+    // Both an op and final inspection: the op stays, final inspection is left out with a warning.
+    let mut both = feature(4);
+    both.final_inspection = true;
+    let l = checked(list(vec![both]));
+    assert!(!l.features[0].final_inspection);
+    assert_eq!(l.features[0].operation.as_ref().map(|o| o.op_number), Some(Some(50)));
+    assert!(l.warnings.iter().any(|w| w.starts_with("F4: both a machining op and final inspection")), "{:?}", l.warnings);
 }

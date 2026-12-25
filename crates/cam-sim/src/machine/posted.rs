@@ -297,6 +297,9 @@ mod tests {
             home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
+            table: None,
+            tool_setter: None,
+            timing: Default::default(),
         }
     }
 
@@ -346,7 +349,7 @@ mod tests {
         twin.number = 13;
         assert!(tool_lengths(&[tool(1, 40.0, &[30.0, 25.0]), twin]).1.is_empty());
         // And the note reaches the report.
-        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0)], findings: Vec::new() };
+        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0)], findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         let mut t13 = tool(1, 99.0, &[]);
         t13.number = 13;
         let r = check_posted(&p, &vertical(), &[tool(1, 40.0, &[30.0, 25.0]), t13], &None, None, &|| false).unwrap();
@@ -356,7 +359,7 @@ mod tests {
     #[test]
     fn with_the_offset_placed_the_full_check_runs_and_without_it_the_windows() {
         // G54 at X −700, Z −300; the tool is 40 + 55 = 95 mm. X−100 reaches −800: past X travel.
-        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0), mv(2, -100.0, 10.0)], findings: Vec::new() };
+        let p = NcReadBack { motions: vec![mv(1, -50.0, 10.0), mv(2, -100.0, 10.0)], findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         let tools = [tool(1, 40.0, &[30.0, 25.0])];
         let placed = Some(vec![(G54, [-700.0, -200.0, -300.0])]);
         let r = check_posted(&p, &vertical(), &tools, &placed, None, &|| false).unwrap();
@@ -427,7 +430,7 @@ mod tests {
         let mut b = mv(2, -50.0, 10.0);
         a.h = None;
         b.h = None;
-        let p = NcReadBack { motions: vec![a, b], findings: Vec::new() };
+        let p = NcReadBack { motions: vec![a, b], findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         let r = check_posted(&p, &m, &[], &Some(vec![(G54, [-300.0, -200.0, -500.0])]), None, &|| false).unwrap();
         let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
         let hits: Vec<(&str, &str, usize)> = check
@@ -464,7 +467,9 @@ mod tests {
         change.kind = NcMotionKind::ToolChange { tool: 2, by_hand: false };
         let motions = vec![on(mv(1, -80.0, 100.0), 1), on(mv(2, -80.0, -10.0), 1), change, on(mv(4, -80.0, 100.0), 2), on(mv(5, -80.0, -10.0), 2)];
         let placed = Some(vec![(G54, [-300.0, -200.0, -500.0])]);
-        let r = check_posted_with(&NcReadBack { motions, findings: Vec::new() }, &vertical(), &tools, &placed, None, &jaw, &|| false).unwrap();
+        let r =
+            check_posted_with(&NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }, &vertical(), &tools, &placed, None, &jaw, &|| false)
+                .unwrap();
         let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
         let hits: Vec<(&str, &str, usize)> = check
             .findings
@@ -491,6 +496,8 @@ mod tests {
                     on(mv(5, -80.0, -10.0), 2),
                 ],
                 findings: Vec::new(),
+                resolution: 0.0,
+                sections: Vec::new(),
             },
             &vertical(),
             &[tool(1, 40.0, &[]), {
@@ -518,7 +525,7 @@ mod tests {
             m.h = None;
             m
         };
-        let p = NcReadBack { motions: vec![bare(1), bare(2)], findings: Vec::new() };
+        let p = NcReadBack { motions: vec![bare(1), bare(2)], findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         // A body whose source says Nominal: the note. A measured one: none.
         let mut m = vertical();
         m.models = vec![body(

@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::path::widened;
 use crate::search;
-use crate::{search::Surface, Stack, Stop, SurfaceError};
+use crate::{Stack, Stop, SurfaceError, search::Surface};
 
 /// Shortest line the straightening makes when it can (mm).
 pub const MIN_SEGMENT: f64 = 0.05;

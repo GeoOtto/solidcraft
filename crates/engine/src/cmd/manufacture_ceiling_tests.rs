@@ -60,6 +60,23 @@ fn a_fixture_body_taller_than_the_stock_sets_the_height() {
     assert_eq!(c.read, vec!["Clamp".to_string()], "the fixture body is named for the toolpath's keeping");
 }
 
+/// Stock of several bodies counts by the highest of them all, whichever is named first, and every
+/// one is named for the toolpath's keeping (Verify Vera on #683).
+#[test]
+fn a_stock_of_several_bodies_counts_by_its_highest() {
+    let (mut s, setup) = plate();
+    for (name, x, height) in [("Low", 0, 12), ("High", 50, 25)] {
+        run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": height, "corner": [x, 0, 0], "operation": "new", "body_name": name}));
+    }
+    let wcs = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    for (first, second) in [("Low", "High"), ("High", "Low")] {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": first, "also": [second]}}));
+        let c = ceiling(&s, &setup, &wcs).unwrap();
+        near(c.top, 25.0);
+        assert_eq!(c.read, vec![first.to_string(), second.to_string()]);
+    }
+}
+
 /// Turned over for a second setup whose stock is what the first left: the first setup's stock
 /// box counts, seen from below (its bottom at Z -2 is the highest point along -Z).
 #[test]

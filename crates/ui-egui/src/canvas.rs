@@ -673,6 +673,7 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
     crate::joint_handles::owns_pointer(app, proj, p)
         || crate::manufacture_engrave_view::owns_pointer(app, proj, p)
         || crate::manufacture_saw_cut_view::owns_pointer(app, proj, p)
+        || crate::manufacture_table_view::owns_pointer(app, proj, p)
         || crate::manufacture_height_view::owns_pointer(app, proj, p)
         || app.dialog.as_ref().and_then(|d| crate::dialogs_move::triad(app, d)).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p))
         || app.dialog.as_ref().and_then(|d| crate::dialogs::section_triad(app, d)).is_some_and(|t| crate::gizmo::contains_pointer(proj, &t, p))
@@ -3639,7 +3640,7 @@ fn measure_line(
     pick_numbers(painter, sa, sb, rect);
     crate::scenario::publish_target("measure:label", rect);
     if app.preferences.measure_axis_distances {
-        measure_components(app, ui, painter, proj, a, b, rect, labels, dual);
+        measure_components(app, ui, painter, proj, solidcraft_engine::cmd::measure_axis_path(r, a, b), rect, labels, dual);
     }
     if rect != own {
         painter.line_segment([mid, rect.clamp(mid)], Stroke::new(1.0, t.manipulator));
@@ -3758,7 +3759,8 @@ fn pick_number_rects(sa: Pos2, sb: Pos2, size: egui::Vec2, label: egui::Rect) ->
     [a, b]
 }
 
-/// A world-axis-aligned chain between the same two measured points. Zero-length and
+/// The chain between the same two measured points along X, then Y, then Z, by its corners: the
+/// design's axes, or a picked toolpath's setup's. Zero-length and
 /// view-aligned legs still get a label; labels move apart when their projections coincide, and
 /// the user can drag each away (`labels` 1 to 3).
 #[allow(clippy::too_many_arguments)]
@@ -3767,15 +3769,12 @@ fn measure_components(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     proj: &Proj,
-    a: Vec3,
-    b: Vec3,
+    [a, x, y, b]: [Vec3; 4],
     total: egui::Rect,
     labels: &mut MeasureLabels,
     dual: bool,
 ) {
     let t = Tokens::get();
-    let x = Vec3::new(b.x, a.y, a.z);
-    let y = Vec3::new(b.x, b.y, a.z);
     let mut occupied = vec![total];
     for (i, (axis, start, end, color)) in [("x", a, x, t.axis_x), ("y", x, y, t.axis_y), ("z", y, b, t.axis_z)].into_iter().enumerate() {
         let color = color.lerp_to_gamma(t.text, 0.25);

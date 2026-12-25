@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "ui.cam.finding.part_blocked": "جسم القطعة {body} في الطريق: استُبعد هنا {length} من القطع."
+  },
+  "de": {
+    "ui.cam.finding.part_blocked": "Teilkörper {body} ist im Weg: {length} Schnittweg werden hier ausgelassen."
+  },
+  "en": {
+    "ui.cam.finding.part_blocked": "Part body {body} is in the way: {length} of cutting is left out here."
+  },
+  "he": {
+    "ui.cam.finding.part_blocked": "גוף החלק {body} מפריע: {length} של חיתוך הושמטו כאן."
+  },
+  "ja": {
+    "ui.cam.finding.part_blocked": "部品ボディ {body} が邪魔になっています: ここでは {length} 分の切削を省いています。"
+  },
+  "ko": {
+    "ui.cam.finding.part_blocked": "부품 바디 {body}이(가) 가로막고 있습니다. 여기서 절삭 {length}을(를) 뺐습니다."
+  },
+  "vi": {
+    "ui.cam.finding.part_blocked": "Khối chi tiết {body} cản đường: {length} đường cắt bị bỏ qua ở đây."
+  },
+  "zh": {
+    "ui.cam.finding.part_blocked": "零件实体 {body} 挡住了刀路：此处略去 {length} 的切削。"
+  }
+}

@@ -17,7 +17,7 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
-use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_stock_view::{STOPPED, ShownStock, Toolpaths, gather, shown};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -81,7 +81,7 @@ pub struct PlaybackJob {
 pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
     let found = s.doc.manufacture.setups.iter().find(|x| x.id == setup).ok_or_else(|| format!("no setup {setup:?}"))?;
     if !found.operations.iter().any(|o| !o.suppressed) {
-        return Err("this setup has no operation to play".into());
+        return Err("this setup has no toolpath to play".into());
     }
     Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
 }
@@ -103,24 +103,22 @@ impl PlaybackJob {
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
-        let gathered = gather(s, &st, si, None, &cancel)?;
+        let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let mut notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {
                 Some(first) => format!("nothing to play: {first}"),
-                None => "nothing to play: this setup has no operation with a toolpath".into(),
+                None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
+        // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
+        let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
         let mut cell = None;
         // A stock too fine to draw many times a second is read again on a grid twice as coarse,
         // twice at most; the grid then stays the same for the whole playback.
         for _ in 0..3 {
-            let options = PlaybackOptions {
-                process: ProcessOptions { cell, ..ProcessOptions::default() },
-                rapid_rate: RAPID_RATE,
-                ..PlaybackOptions::default()
-            };
+            let options = PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate, ..PlaybackOptions::default() };
             let Some(playback) = Playback::build(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
                 return Err(STOPPED.into());
             };
@@ -240,6 +238,7 @@ fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[Play
 fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
     let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
     match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) if super::manufacture_toolpath::is_probing(op) => format!("'{}': the probe's moves are not shown, and they cut nothing", op.name),
         Some(op) => format!("'{}': {rest}", op.name),
         None => note.to_string(),
     }
@@ -346,7 +345,7 @@ impl Player {
         Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
-    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// The stock as cut up to `t`, ready to draw; `stop` is asked while
     /// cutting. Slow: for a thread of its own.
     ///
     /// # Errors
@@ -355,9 +354,9 @@ impl Player {
         let cancel = || stop.load(Ordering::Relaxed);
         let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let picture = stock.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, &mesh, self.cell, Vec::new()))
+        Ok(shown(&operation, picture, self.cell, Vec::new()))
     }
 }
 

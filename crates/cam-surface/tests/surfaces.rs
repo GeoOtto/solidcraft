@@ -1186,30 +1186,48 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64, group: usize) -> solidc
 /// The area inside `loops` (holes run the other way and take theirs off) and their length.
 fn area_and_length(loops: &[Vec<[f64; 2]>]) -> (f64, f64) {
     let area = loops.iter().map(|lp| signed_area2(lp)).sum::<f64>() / 2.0;
-    let length = loops.iter().map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>()).sum();
+    let length = loops
+        .iter()
+        .map(|lp| (0..lp.len()).map(|k| (lp[(k + 1) % lp.len()][0] - lp[k][0]).det_hypot(lp[(k + 1) % lp.len()][1] - lp[k][1])).sum::<f64>())
+        .sum();
     (area, length)
 }
 
 /// Roughing's quick level (every cell at once from the facets) beside the place-by-place one on
 /// the same facets: it never allows more, and at most about two cells less along the outline.
 #[allow(clippy::print_stderr)]
-fn assert_quick_level_within(part: &dyn solidcraft_cam_surface::search::Surface, stack: &Stack, z: f64, half: f64, cell: f64, what: &str) -> waterline::Level {
+fn assert_quick_level_within(
+    part: &dyn solidcraft_cam_surface::search::Surface,
+    stack: &Stack,
+    z: f64,
+    half: f64,
+    cell: f64,
+    what: &str,
+) -> waterline::Level {
     let by_place = waterline::level(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     let quick = waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER).unwrap();
     assert!(quick.unsettled.is_empty(), "{what}: the quick way leaves no cell unsettled");
     assert_eq!(quick.drops, 0, "{what}: the quick way was not taken");
     let ((a_place, len), (a_quick, _)) = (area_and_length(&by_place.loops), area_and_length(&quick.loops));
     assert!(a_quick <= a_place + 1e-6, "{what}: the quick way allows {a_quick} mm2, more than {a_place}");
-    assert!(a_quick >= a_place - 2.0 * cell * len - 1e-6, "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm");
+    assert!(
+        a_quick >= a_place - 2.0 * cell * len - 1e-6,
+        "{what}: the quick way allows {a_quick} mm2 of {a_place}, more than two cells less along {len} mm"
+    );
     assert_eq!(quick.loops.len(), by_place.loops.len(), "{what}: as many loops");
     // No corner of the quick outline is more than one cell (across, along, or both: its diagonal)
     // from the place-by-place one.
     let far = farthest_from(&quick.loops, &by_place.loops);
     eprintln!("{what}: the quick outline is at most {:.2} cells from the place-by-place one", far / cell);
-    assert!(far <= cell * 2f64.sqrt() + 1e-9, "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)");
+    assert!(
+        far <= cell * 2f64.sqrt() + 1e-9,
+        "{what}: the quick outline is {far} from the place-by-place one, more than one cell each way (1.41 x the cell of {cell} on its diagonal)"
+    );
     // The same on one core and on many.
     for cores in [1, 5] {
-        let again = solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER)).unwrap();
+        let again =
+            solidcraft_cam_par::with_threads(cores, || waterline::level_quick(part, stack, z, [-half, -half], [half, half], cell, TOL, Stop::NEVER))
+                .unwrap();
         assert_eq!(again.loops, quick.loops, "{what}: {cores} cores");
     }
     quick
@@ -1280,4 +1298,57 @@ fn the_quick_level_keeps_each_surface_group_s_own_offset() {
     assert!(kept <= 1.5 + 1e-9 && kept >= 1.5 - 3.0 * cell, "the group's faces keep the ball's centre within 1.5: {kept}");
     let plain = reach(&grouped, 0, "group 0");
     assert!(plain <= 2.0 + 1e-9 && plain >= 2.0 - 3.0 * cell, "the same faces in group 0 let it out to 2: {plain}");
+}
+
+#[test]
+fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
+    // SurfCAM rows 188, 236 and 260 (2026-12-23): the -X end of a bar got two corner arcs at each
+    // height and never the wall between them, and nothing was said. +X was cut.
+    use solidcraft_cam_model::MoveKind;
+    use solidcraft_cam_surface::steep::{SteepShallow, steep_shallow};
+    let (lx, ly, h, r) = (152.4, 38.1, 12.7, 6.35);
+    let bar = ok(solidcraft_kernel::box_solid(Vec3::new(-0.5 * lx, -0.5 * ly, 0.0), Vec3::new(0.5 * lx, 0.5 * ly, h)));
+    let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&tool(ToolKind::FlatEndMill, 2.0 * r, 0.0), 0.0).unwrap();
+    let s = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 2.54,
+        stepover: 4.0,
+        overlap: 2.0,
+        shallow_angle: 0.0,
+        top: h,
+        floor: 0.0,
+        tolerance: 0.005,
+        link_z: h + 5.0,
+        plunge_from: 2.54,
+        direction: solidcraft_cam_model::CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: Some(0.005),
+        edge_band: None,
+    };
+    for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
+        let mut face = whole.clone();
+        face.patches.retain(|p| (p.bounds.min[axis] - value).abs() < 1e-6 && (p.bounds.max[axis] - value).abs() < 1e-6);
+        let region = solidcraft_cam_surface::silhouette::outline(&face, r + 0.02, Stop::NEVER).unwrap();
+        let got = steep_shallow(&whole, &stack, &region, &s, Stop::NEVER).unwrap();
+        let wide = if axis == 0 { ly } else { lx };
+        // How far each height's moves run along the wall, the tool a radius off it.
+        let mut along: Vec<(f64, f64)> = Vec::new();
+        let mut at = [f64::NAN; 3];
+        for m in &got.moves {
+            let cuts = !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. });
+            let on = |q: [f64; 3]| ((q[axis] - value).abs() - r).abs() < 0.02;
+            if cuts && (m.to[2] - at[2]).abs() < 1e-9 && on(at) && on(m.to) {
+                let d = (m.to[1 - axis] - at[1 - axis]).abs();
+                match along.iter_mut().find(|(z, _)| (z - m.to[2]).abs() < 1e-6) {
+                    Some(l) => l.1 += d,
+                    None => along.push((m.to[2], d)),
+                }
+            }
+            at = m.to;
+        }
+        let whole_wall = along.iter().filter(|(_, d)| *d > 0.99 * wide).count();
+        assert!(whole_wall >= 5, "axis {axis} at {value}: {along:?}, {:?}", got.findings);
+    }
 }

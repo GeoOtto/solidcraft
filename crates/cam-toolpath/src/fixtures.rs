@@ -24,21 +24,29 @@
 //! holds the program for its own check.
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
+use cad_geom::det::DetMath;
 use cad_values::Region2;
-use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool};
+use solidcraft_cam_model::{Finding, FindingKind, FixtureAvoid, Passes, Tool, ToolKind};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
-use crate::ToolpathError;
+use crate::{Loop2, ToolpathError, Vec2};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+use crate::probe::Obstacle;
+use crate::resolve;
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
 /// .1in"). It was a fixed 1.0 mm before the setting.
 pub const FIXTURE_CLEARANCE: f64 = FixtureAvoid::DEFAULT.radial;
+
+/// The radius of the disc a hole's tool centers are checked in when they all lie on its axis
+/// (a drill): a point, made a region (mm).
+pub(crate) const HOLE_CENTRE: f64 = 0.01;
 
 /// How much wider than the true fixture material a section may be read (mm).
 pub const FIXTURE_SECTION_TOL: f64 = 0.05;
@@ -66,14 +74,276 @@ pub trait Fixtures {
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
     }
+    /// What to call the piece of fixture `name` that is within `reach` of `at` somewhere in the
+    /// heights `low..=high`: a vise's parallels or jaw, not only the vise. `None`: `name` will do.
+    fn piece(&self, _name: &str, _at: Vec2, _reach: f64, _low: f64, _high: f64) -> Option<String> {
+        None
+    }
+    /// The setup's other part bodies (not the ones the operation's picks are on), kept off with
+    /// the fixtures but by [`Fixtures::part_stock`] instead of the avoid distances: a part body
+    /// may stand against the picked one, so only a cut into it is left out.
+    fn parts(&self) -> &[Obstacle] {
+        &[]
+    }
+    /// The part body a 2D contour's or chamfer's own picks are on, where it stands over the picked edges
+    /// ([`OwnSection`]).
+    fn own_part(&self) -> &[OwnSection] {
+        &[]
+    }
+    /// How far past the picked part's own walls the operation cuts on purpose (mm, 0 or less:
+    /// negative stock to leave).
+    fn past_own_part(&self) -> f64 {
+        0.0
+    }
+    /// The radial stock the operation leaves, left on the other part bodies too (mm).
+    fn part_stock(&self) -> f64 {
+        0.0
+    }
+    /// Told that the cut was not kept off `name`, whose outline the kernel could not work with.
+    /// Whether it will be said to the user: where it won't, the operation is refused instead.
+    fn not_kept(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+}
+
+/// The picked part body itself over a slab of heights, for a 2D contour or chamfer: following a
+/// picked loop all the way round can lead through the part (George's comparison parts 8 and 10,
+/// 2026-12-22: two floors either side of a round bar, each one's outline running under the bar
+/// between them; a chamfer on a pocket floor's open side, carried on round into the walls).
+/// Unlike an [`Obstacle`] this is never larger than the body: a wall that slopes or curves is
+/// given as sections at single heights (`bottom` = `top`), so a bull nose is not kept out of the
+/// fillet it is there to cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnSection {
+    pub name: String,
+    pub regions: Vec<Region2>,
+    pub bottom: f64,
+    pub top: f64,
+    /// The height of the edges a chamfer was picked on that this stands over, for a cut along
+    /// those edges alone: picks at several heights have sections for each. None for a contour,
+    /// kept out at every depth.
+    pub over: Option<f64>,
+}
+
+/// The heights over a floor (mm) where a cutter of `corner_radius` is worth checking against a
+/// sloped or curved wall: just over the floor, then up the corner in even steps out from its centre.
+pub fn corner_heights(corner_radius: f64) -> Vec<f64> {
+    let mut heights = vec![1.5 * PART_TOUCH];
+    if corner_radius.is_finite() && corner_radius > 0.0 {
+        let up = (1..=8).map(|k| f64::from(k) / 8.0).map(|x| corner_radius * (1.0 - (1.0 - x * x).max(0.0).sqrt()));
+        heights.extend(up.filter(|h| *h > 2.0 * PART_TOUCH));
+    }
+    heights
+}
+
+/// The cutter's own radius `h` over its tip: its corner or its cone, then its sides, whatever its
+/// flute length. A dovetail narrows going up and a tapered mill widens. None for a cutter that
+/// doesn't cut along a wall (a drill, a tap, a probe).
+fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
+    use ToolKind::{BallEndMill, CenterDrill, ChamferMill, CounterSink, DovetailMill, Drill, LollipopMill, Probe, SpotDrill, Tap};
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    if !ok(tool.diameter) {
+        return None;
+    }
+    let (r, h) = (tool.diameter / 2.0, h.max(0.0));
+    let slope = tool.taper_angle.filter(|a| ok(*a) && *a < std::f64::consts::FRAC_PI_2 - 1e-3).map_or(0.0, DetMath::det_tan);
+    match tool.kind {
+        Drill | CenterDrill | Tap | Probe => return None,
+        ChamferMill | CounterSink | SpotDrill => {
+            let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3)?;
+            let flat = tool.tip_diameter.filter(|d| ok(*d)).unwrap_or(0.0) / 2.0;
+            return Some((flat + h * half.det_tan()).min(r));
+        }
+        // A ball on a neck: over its middle it narrows again.
+        LollipopMill => return Some((r * r - (h - r) * (h - r)).max(0.0).sqrt()),
+        _ => {}
+    }
+    let corner = if tool.kind == BallEndMill { r } else { tool.corner_radius.clamp(0.0, r) };
+    let up = (corner - h).max(0.0);
+    let side = if tool.kind == DovetailMill { -h * slope } else { h * slope };
+    Some((r - corner + (corner * corner - up * up).max(0.0).sqrt() + side).max(0.0))
+}
+
+/// The widest the tool is anywhere from `low` to `high` over its tip: its cutter as far up as the
+/// flutes go, then its body ([`body_radius`]). None where neither is known.
+fn widest(tool: &Tool, low: f64, high: f64) -> Option<f64> {
+    let flutes = if tool.flute_length.is_finite() && tool.flute_length > 0.0 { tool.flute_length } else { f64::INFINITY };
+    let cutter = || {
+        // Every outline here is widest at one end of the stretch, but a lollipop's at its middle.
+        let end = high.min(flutes).max(low);
+        let middle = (tool.kind == ToolKind::LollipopMill).then(|| (tool.diameter / 2.0).clamp(low, end));
+        [Some(low), Some(end), middle].into_iter().flatten().filter_map(|h| cutter_radius_at(tool, h)).reduce(f64::max)
+    };
+    let cut = if low <= flutes { cutter() } else { None };
+    let body = if high > flutes { body_radius(tool, flutes, low) } else { None };
+    match (cut, body) {
+        // A cutter not drawn here: nothing says its body reaches the part where it doesn't.
+        (None, _) if low <= flutes => None,
+        (cut, body) => cut.into_iter().chain(body).reduce(f64::max),
+    }
+}
+
+/// The tool's radius over its flutes: the widest of its neck, what is drawn over it, and its shank,
+/// and no wider than the cutter, or as wide where that is not known. A holder wider than that is
+/// left to Simulate, as a contour down a tall wall is still made with it. A face mill's body is as
+/// wide as its cutter up to its shoulder, or all the way up where no shoulder is given: `low` is
+/// how far over the tip the stretch asked about starts.
+fn body_radius(tool: &Tool, flutes: f64, low: f64) -> Option<f64> {
+    let ok = |d: &f64| d.is_finite() && *d > 0.0;
+    let cutter = Some(tool.diameter).filter(ok)? / 2.0;
+    let cutter = cutter_radius_at(tool, flutes).map_or(cutter, |r| r.max(cutter));
+    let shoulder = Some(tool.shoulder_length).filter(|s| s.is_finite() && *s > flutes);
+    if tool.kind == ToolKind::FaceMill && shoulder.is_none_or(|s| low < s) {
+        return Some(cutter);
+    }
+    let drawn = tool.shaft.iter().flat_map(|s| [s.lower_diameter, s.upper_diameter]);
+    let body = drawn.chain(tool.neck_diameter).chain([tool.shaft_diameter]).filter(ok).reduce(f64::max);
+    Some(body.map_or(cutter, |d| (d / 2.0).min(cutter)))
+}
+
+/// How far a cut may touch an other part body before it counts as in the way (mm): a wall flush
+/// with the picked body's, or a floor at the other body's top, is cut along, not left out. Less
+/// than half a thousandth of an inch.
+pub const PART_TOUCH: f64 = 0.01;
+
+/// How far over the highest other part body the links and rapids run (mm).
+pub const PART_CLEAR_OVER: f64 = 1.0;
+
+/// What one operation keeps out of: the setup's fixtures, when any are given, and its other
+/// part bodies (George's comparison part 3, 2026-12-22: a contour round a plate ran through the
+/// two corner bodies beside it).
+pub(crate) struct Surroundings<'a> {
+    pub fixtures: Option<&'a dyn Fixtures>,
+    pub parts: &'a [Obstacle],
+    pub own: &'a [OwnSection],
+    pub stock: f64,
+    /// What the cut was not kept off after all ([`Fixtures::not_kept`]).
+    pub not_kept: Mutex<BTreeSet<String>>,
+}
+
+impl Surroundings<'_> {
+    /// A red finding for each body and fixture the cut was not kept off.
+    pub fn not_kept_findings(&self, at: [f64; 3]) -> Vec<Finding> {
+        let lost = self.not_kept.lock().map(|l| l.clone()).unwrap_or_default();
+        let part = |n: &str| self.parts.iter().any(|o| o.name == n) || self.own.iter().any(|o| o.name == n);
+        let said = |name: String| {
+            let kind = if part(&name) {
+                let why =
+                    format!("The outline of {name} could not be worked out here, so the tool was not kept out of it: check this toolpath beside it");
+                FindingKind::PartNotKept { body: name, why }
+            } else {
+                let reason = "its outline could not be worked out here, so the tool was not kept out of it".to_string();
+                FindingKind::FixtureUnchecked { fixture: name, reason }
+            };
+            Finding { at, kind }
+        };
+        lost.into_iter().map(said).collect()
+    }
+}
+
+impl Fixtures for Surroundings<'_> {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.fixtures.map_or(Ok(Vec::new()), |f| f.section(low, high, tol))
+    }
+    fn top(&self) -> Option<f64> {
+        self.fixtures.and_then(|f| f.top())
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.fixtures.map_or_else(Vec::new, |f| f.unchecked())
+    }
+    fn names(&self) -> Vec<String> {
+        self.fixtures.map_or_else(Vec::new, |f| f.names())
+    }
+    fn avoid(&self) -> FixtureAvoid {
+        self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
+    }
+    fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
+        self.fixtures.and_then(|f| f.piece(name, at, reach, low, high))
+    }
+    fn parts(&self) -> &[Obstacle] {
+        self.parts
+    }
+    fn own_part(&self) -> &[OwnSection] {
+        self.own
+    }
+    fn past_own_part(&self) -> f64 {
+        if self.stock.is_finite() { self.stock.min(0.0) } else { 0.0 }
+    }
+    fn part_stock(&self) -> f64 {
+        if self.stock.is_finite() { self.stock.max(0.0) } else { 0.0 }
+    }
+    fn not_kept(&self, name: &str) -> bool {
+        self.not_kept.lock().map(|mut l| l.insert(name.to_string())).is_ok()
+    }
+}
+
+/// `new` joined to the first of `sets` the kernel joins it to, or a set of its own: material kept
+/// off in several overlapping pieces is kept off all the same. A join the kernel refuses (faces of
+/// touching bodies a hair apart: George's bar, 2026-12-23) used to lose the whole toolpath. Once
+/// [`JOINS_REFUSED`] sets stand apart no more joins are tried.
+fn join_or_keep<K: Regions>(kernel: &K, sets: &mut Vec<Vec<Region2>>, new: Vec<Region2>) {
+    if new.is_empty() {
+        return;
+    }
+    if sets.len() <= JOINS_REFUSED
+        && let Some(last) = sets.last_mut()
+        && let Ok(both) = kernel.region_boolean(last, &new, BoolOp::Union, BOOLEAN_TOLERANCE)
+    {
+        *last = both;
+        return;
+    }
+    sets.push(new);
+}
+
+/// How many refused joins are met before the rest is kept apart without trying: a refusal is slow.
+const JOINS_REFUSED: usize = 4;
+
+/// `regions` (overlapping or not) grown by `by`: together, else one at a time. The second is whether
+/// one could not be grown at all, and is missing.
+fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Result<(Vec<Vec<Region2>>, bool), ToolpathError> {
+    let (mut out, mut lost) = (Vec::new(), false);
+    for set in sets {
+        match offset_regions(kernel, &set, by) {
+            Ok(grown) => out.push(grown),
+            Err(ToolpathError::Kernel(_)) => {
+                for r in &set {
+                    match offset_regions(kernel, std::slice::from_ref(r), by) {
+                        Ok(grown) => out.push(grown),
+                        Err(ToolpathError::Kernel(why)) => {
+                            log::warn!("an outline to keep off could not be grown by {by:.6} mm: {why}");
+                            lost = true;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    out.retain(|g| !g.is_empty());
+    Ok((out, lost))
+}
+
+/// The height every link and rapid must stay at or above: over the tallest fixture by the axial
+/// avoid distance, and over the highest other part body, or the picked one where it stands over its
+/// edges, by [`PART_CLEAR_OVER`].
+fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
+    let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
+    let tops = fixtures.parts().iter().map(|o| o.top).chain(fixtures.own_part().iter().map(|s| s.top));
+    let parts = tops.map(|t| t + PART_CLEAR_OVER).filter(|t| t.is_finite());
+    over.into_iter().chain(parts).reduce(f64::max)
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
 /// shop's default, never as no clearance).
-fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
+pub(crate) fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
     let a = fixtures.avoid();
     if a.is_valid() { a } else { FixtureAvoid::DEFAULT }
 }
+
+/// How many steps a chamfer mill's cone is read in ([`Column::beside_a_part`]).
+const CONE_STEPS: u32 = 16;
 
 /// One band of the tool column: heights `low..high` above the tip, radius `radius`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +388,33 @@ impl Column {
         }
         Column { bands, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
     }
+
+    /// The column other part bodies are kept out of: as [`Column::of`], with a chamfer mill's
+    /// point as steps up its cone, each as wide as the cone at the step's top (still never
+    /// thinner than the tool). A chamfer only a few thousandths deep then runs along an edge with
+    /// another body beside it, where the full diameter would leave the edge out.
+    pub fn beside_a_part(tool: &Tool) -> Column {
+        let mut column = Column::of(tool);
+        let half = tool.tip_angle.map(|a| a / 2.0).filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::FRAC_PI_2 - 1e-3);
+        let (ToolKind::ChamferMill, Some(half), Some(flutes)) = (tool.kind, half, column.bands.first().copied()) else { return column };
+        let flat = tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0) / 2.0;
+        let cone = ((flutes.radius - flat) / half.det_tan()).min(flutes.high);
+        if !(cone.is_finite() && cone > 0.0) {
+            return column;
+        }
+        let step = cone / f64::from(CONE_STEPS);
+        let mut bands: Vec<Band> = (0..CONE_STEPS)
+            .map(|i| Band {
+                low: f64::from(i) * step,
+                high: f64::from(i + 1) * step,
+                radius: (flat + f64::from(i + 1) * step * half.det_tan()).min(flutes.radius),
+            })
+            .collect();
+        bands.push(Band { low: cone, ..flutes });
+        bands.extend(column.bands.drain(1..));
+        column.bands = bands;
+        column
+    }
 }
 
 /// The fixture a red [`FindingKind::FixtureUnchecked`] names when there was none to check an
@@ -128,6 +425,9 @@ pub const NO_WORKHOLDING: &str = "workholding";
 pub struct KeepOut<'a> {
     fixtures: &'a dyn Fixtures,
     column: Column,
+    /// The column as the other part bodies are kept out of ([`Column::beside_a_part`]).
+    part_column: Column,
+    tool: Tool,
     retract: f64,
     /// How far past each band's radius the keep-out reaches: the radial avoid distance, or the
     /// radial stock where that is more ([`KeepOut::with_stock`]).
@@ -146,6 +446,8 @@ impl<'a> KeepOut<'a> {
         KeepOut {
             fixtures,
             column: Column::of(tool),
+            part_column: Column::beside_a_part(tool),
+            tool: tool.clone(),
             retract: lifted.retract_height,
             margin: avoid.radial,
             axial: avoid.axial,
@@ -160,15 +462,75 @@ impl<'a> KeepOut<'a> {
     pub fn for_holes(fixtures: &'a dyn Fixtures, tool: &Tool, clearance: f64) -> KeepOut<'a> {
         let retract = Self::clearance_over(fixtures, clearance);
         let avoid = avoid_of(fixtures);
-        KeepOut { fixtures, column: Column::of(tool), retract, margin: avoid.radial, axial: avoid.axial, named: BTreeSet::new() }
+        KeepOut {
+            fixtures,
+            column: Column::of(tool),
+            part_column: Column::beside_a_part(tool),
+            tool: tool.clone(),
+            retract,
+            margin: avoid.radial,
+            axial: avoid.axial,
+            named: BTreeSet::new(),
+        }
+    }
+
+    /// This keep-out with no distance kept off: where the tool itself touches a fixture.
+    pub fn touching(&self) -> KeepOut<'a> {
+        KeepOut {
+            fixtures: self.fixtures,
+            column: self.column.clone(),
+            part_column: self.part_column.clone(),
+            tool: self.tool.clone(),
+            retract: self.retract,
+            margin: 0.0,
+            axial: 0.0,
+            named: BTreeSet::new(),
+        }
+    }
+
+    /// The distance kept off the sides of the fixtures (mm).
+    #[must_use]
+    pub fn kept_off(&self) -> f64 {
+        self.margin
+    }
+
+    /// What to call the piece of fixture `name` the tool meets with its tip at `z` within `reach` of
+    /// `at`.
+    #[must_use]
+    pub fn piece(&self, name: String, at: Vec2, reach: f64, z: f64) -> String {
+        let top = self.retract.max(z);
+        let met = |b: &Band| self.fixtures.piece(&name, at, reach + b.radius + self.margin, z + b.low, top + b.high);
+        self.column.bands.iter().find_map(met).unwrap_or(name)
+    }
+
+    /// The first fixture that comes within the distance kept off of what of the tool is over
+    /// `over`, with its tip at `z` or on the way down to it within `reach` of `at`. Under `over` the
+    /// tool is in its own hole, and how near a jaw stands outside the wall doesn't matter.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, reach: f64, z: f64, over: f64) -> Result<Option<String>, ToolpathError> {
+        let area = [Region2 { outer: Loop2::circle(at, reach), holes: Vec::new() }];
+        for band in &self.column.bands {
+            let (low, high) = ((z + band.low).max(over), self.retract.max(z) + band.high);
+            if !(low.is_finite() && high.is_finite()) || high <= low {
+                continue;
+            }
+            for (name, region) in self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
+                let taken = kernel.region_boolean(&area, &grown, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                if !taken.is_empty() {
+                    let piece = self.fixtures.piece(&name, at, reach + band.radius + self.margin, low, high);
+                    return Ok(Some(piece.unwrap_or(name)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// `clearance` raised, where needed, above the tallest fixture plus the axial avoid distance.
     pub fn clearance_over(fixtures: &dyn Fixtures, clearance: f64) -> f64 {
-        match fixtures.top().filter(|t| t.is_finite()) {
-            Some(top) => clearance.max(top + avoid_of(fixtures).axial),
-            None => clearance,
-        }
+        clear_height(fixtures).map_or(clearance, |over| clearance.max(over))
     }
 
     /// The first fixture whose `K(z)` meets the tool centres `area` (on the way down to `z` or
@@ -177,7 +539,15 @@ impl<'a> KeepOut<'a> {
     /// # Errors
     /// As [`KeepOut::at`].
     pub fn blocking<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64) -> Result<Option<String>, ToolpathError> {
+        self.blocking_among(kernel, area, z, None)
+    }
+
+    /// [`Self::blocking`] asking only about the fixtures of these `names`.
+    pub fn blocking_among<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64, names: Option<&[&str]>) -> Result<Option<String>, ToolpathError> {
         for (name, k) in self.at(kernel, z)? {
+            if names.is_some_and(|n| !n.contains(&name.as_str())) {
+                continue;
+            }
             let taken = kernel.region_boolean(area, &k, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
             if !taken.is_empty() {
                 return Ok(Some(name));
@@ -205,8 +575,7 @@ impl<'a> KeepOut<'a> {
     /// every link and rapid. Raising a move is safe and gives no finding.
     pub fn lift(fixtures: &dyn Fixtures, passes: &Passes) -> Passes {
         let mut p = passes.clone();
-        if let Some(top) = fixtures.top().filter(|t| t.is_finite()) {
-            let above = top + avoid_of(fixtures).axial;
+        if let Some(above) = clear_height(fixtures) {
             p.retract_height = p.retract_height.max(above);
             p.clearance_height = p.clearance_height.max(p.retract_height);
         }
@@ -219,11 +588,23 @@ impl<'a> KeepOut<'a> {
     }
 
     /// `K(z)` per fixture: where the tool centre must not be at depth `z` (or on the way down to
-    /// it), each fixture's region grown by the radius of every tool band that meets it.
+    /// it), each fixture's region grown by the radius of every tool band that meets it. One whose
+    /// pieces the kernel can't join comes as several entries of its name.
     ///
     /// # Errors
     /// A section the fixtures refuse ([`ToolpathError::Fixtures`]), or a kernel refusal.
     pub fn at<K: Regions>(&self, kernel: &K, z: f64) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
+        self.at_edges(kernel, z, None)
+    }
+
+    /// [`KeepOut::at`] for a cut along the edges at height `edges` with the tip at `z`: the picked
+    /// part's own metal is what stands over those edges. A chamfer's tip runs under its edge, often
+    /// deeper than another picked edge lies, and what stands over that one is the floor the first
+    /// is on.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub fn at_edges<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
         let mut out: Vec<(String, Vec<Region2>)> = Vec::new();
         for band in &self.column.bands {
             // The band at the tip reads down to the clearance below it too: a fixture top just
@@ -236,20 +617,110 @@ impl<'a> KeepOut<'a> {
             }
             let found = self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)?;
             for (name, region) in found {
-                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
-                if grown.is_empty() {
-                    continue;
-                }
-                match out.iter_mut().find(|(n, _)| *n == name) {
-                    Some((_, k)) => {
-                        let both = kernel.region_boolean(k, &grown, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-                        *k = both;
-                    }
-                    None => out.push((name, grown)),
-                }
+                self.add_grown(kernel, &name, vec![vec![region]], band.radius + self.margin, &mut out)?;
             }
         }
+        self.parts_at(kernel, z, &mut out)?;
+        self.own_at(kernel, z, edges, &mut out)?;
         Ok(out)
+    }
+
+    /// `sets` of `name`'s material grown by `by` and added to `out`.
+    fn add_grown<K: Regions>(
+        &self,
+        kernel: &K,
+        name: &str,
+        sets: Vec<Vec<Region2>>,
+        by: f64,
+        out: &mut Vec<(String, Vec<Region2>)>,
+    ) -> Result<(), ToolpathError> {
+        let sets = sets.into_iter().map(resolve::kept_out).collect();
+        let (grown, lost) = grown_apart(kernel, sets, by)?;
+        if lost && !self.fixtures.not_kept(name) {
+            return Err(ToolpathError::Kernel(format!("the outline of {name} could not be grown")));
+        }
+        let (mut same, others): (Vec<_>, Vec<_>) = std::mem::take(out).into_iter().partition(|(n, _)| n == name);
+        *out = others;
+        let mut sets: Vec<Vec<Region2>> = same.drain(..).map(|(_, k)| k).collect();
+        for g in grown {
+            join_or_keep(kernel, &mut sets, g);
+        }
+        out.extend(sets.into_iter().map(|k| (name.to_string(), k)));
+        Ok(())
+    }
+
+    /// The picked part body's own share of `K(z)`, added to `out`: at each height it was read,
+    /// its material grown by the tool's radius at that height over the tip, a touch not counted,
+    /// so a bull nose still runs in the fillet it is there to cut.
+    fn own_at<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
+        // The material by how far it is grown, so alike radii are grown once.
+        let mut by_radius: Vec<(&str, f64, Vec<Vec<Region2>>)> = Vec::new();
+        // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
+        let past = self.fixtures.past_own_part();
+        // The edges a chamfer's cut is at: those at the height it is given (nothing stands
+        // over them where no section is of that height), and with none given the lowest at or over
+        // its tip.
+        let own = self.fixtures.own_part();
+        let levels = own.iter().filter_map(|s| s.over);
+        let at = match edges {
+            Some(e) => levels
+                .filter(|o| (o - e).abs() <= PART_TOUCH)
+                .reduce(|a, b| if (b - e).abs() < (a - e).abs() { b } else { a })
+                .unwrap_or(f64::INFINITY),
+            None => levels.filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min),
+        };
+        for s in own {
+            // No higher than a touch over the chamfered edges is the face they bound, not a wall over
+            // them: a curved face's box a hair over a flat top has it read there (Verify Vera).
+            if s.top <= z + PART_TOUCH || s.over.is_some_and(|o| o != at || s.top <= o + PART_TOUCH) {
+                continue;
+            }
+            let Some(r) = widest(&self.tool, (s.bottom - z).max(0.0), s.top - z) else { continue };
+            let by = r + past - PART_TOUCH;
+            if by <= 0.0 {
+                continue;
+            }
+            match by_radius.iter_mut().find(|(n, g, _)| *n == s.name && (*g - by).abs() < 1e-9) {
+                Some((_, _, all)) => {
+                    let new: Vec<Region2> = s.regions.iter().filter(|r| !all.iter().any(|a| a.contains(r))).cloned().collect();
+                    join_or_keep(kernel, all, new);
+                }
+                None => by_radius.push((&s.name, by, vec![s.regions.clone()])),
+            }
+        }
+        for (name, by, regions) in by_radius {
+            self.add_grown(kernel, name, regions, by, out)?;
+        }
+        Ok(())
+    }
+
+    /// The other part bodies' share of `K(z)`, added to `out`: each body's prisms standing in a
+    /// band of the tool, a touch not counted, grown by the band's radius and the operation's own
+    /// stock.
+    fn parts_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
+        let parts = self.fixtures.parts();
+        let mut names: Vec<&str> = Vec::new();
+        for o in parts {
+            if !names.contains(&o.name.as_str()) {
+                names.push(&o.name);
+            }
+        }
+        for name in names {
+            for band in &self.part_column.bands {
+                let (low, high) = (z + band.low + PART_TOUCH, self.retract.max(z) + band.high - PART_TOUCH);
+                // A prism's regions may overlap one another, and stacked prisms are often alike.
+                let mut seen: Vec<&Region2> = Vec::new();
+                let mut standing: Vec<Vec<Region2>> = Vec::new();
+                for r in parts.iter().filter(|o| o.name == name && o.top > low && o.bottom < high).flat_map(|o| &o.regions) {
+                    if !seen.contains(&r) {
+                        seen.push(r);
+                        join_or_keep(kernel, &mut standing, vec![r.clone()]);
+                    }
+                }
+                self.add_grown(kernel, name, standing, band.radius + self.fixtures.part_stock() - PART_TOUCH, out)?;
+            }
+        }
+        Ok(())
     }
 
     /// `area` (tool centres at depth `z`) less `K(z)`. The first time a fixture takes some of an
@@ -320,4 +791,73 @@ pub fn not_checked_by(fixtures: &dyn Fixtures, strategy: &str, at: [f64; 3]) -> 
             kind: FindingKind::FixtureUnchecked { fixture, reason: format!("the {strategy} toolpath does not keep out of fixtures yet") },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_cam_model::toolpath::Coolant;
+
+    use super::*;
+
+    /// A 10 mm flat end mill, 25 of flute.
+    fn end_mill() -> Tool {
+        Tool {
+            id: "t1".into(),
+            number: 1,
+            length_offset: 1,
+            diameter_offset: 1,
+            kind: ToolKind::FlatEndMill,
+            description: "10 mm flat end mill".into(),
+            vendor: None,
+            product_id: None,
+            diameter: 10.0,
+            corner_radius: 0.0,
+            tip_angle: None,
+            flute_length: 25.0,
+            shoulder_length: 30.0,
+            body_length: 40.0,
+            overall_length: 75.0,
+            shaft_diameter: 10.0,
+            neck_diameter: None,
+            shaft: Vec::new(),
+            taper_angle: None,
+            flutes: 3,
+            thread_pitch: None,
+            thread_teeth: None,
+            centre_cutting: None,
+            profile_angle: None,
+            tip_diameter: None,
+            material: None,
+            coolant: Coolant::Flood,
+            manual_tool_change: false,
+            holder: None,
+            presets: vec![],
+            extra: Default::default(),
+            source: None,
+        }
+    }
+
+    /// Verify Vera (2026-12-23): a dovetail narrows going up and a tapered mill widens, so beside a
+    /// slab of the part the one is widest at the slab's foot and the other at its top. The 2.5D
+    /// toolpaths take straight tools only so far ([`crate::Cutter::of`]): this is for when they don't.
+    #[test]
+    fn a_dovetail_is_widest_at_the_foot_of_a_wall_and_a_taper_at_its_top() {
+        let slope = |t: f64| Some(t.det_atan());
+        let dovetail = Tool { kind: ToolKind::DovetailMill, taper_angle: slope(0.5), flute_length: 8.0, shaft_diameter: 4.0, ..end_mill() };
+        let tapered = Tool { kind: ToolKind::TaperedMill, taper_angle: slope(0.2), ..end_mill() };
+        for (what, tool, low, high, r) in [
+            ("dovetail's foot", &dovetail, 0.0, 6.0, 5.0),
+            ("dovetail a way up", &dovetail, 4.0, 6.0, 3.0),
+            // A section of the undercut it cuts, leaning out as it narrows: exactly as wide there.
+            ("dovetail at one height", &dovetail, 2.0, 2.0, 4.0),
+            ("dovetail's shank", &dovetail, 7.8, 20.0, 2.0),
+            ("taper from the tip up", &tapered, 0.0, 10.0, 7.0),
+            ("taper past its flutes", &tapered, 20.0, 60.0, 10.0),
+            ("straight mill", &end_mill(), 0.0, 60.0, 5.0),
+        ] {
+            let got = widest(tool, low, high).unwrap();
+            assert!((got - r).abs() < 1e-9, "{what}: {got}, not {r}");
+        }
+        assert_eq!(widest(&Tool { kind: ToolKind::Drill, ..end_mill() }, 0.0, 10.0), None);
+    }
 }

@@ -11,11 +11,15 @@
 //! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
 use solidcraft_cam_model::{Finding, FindingKind, Move};
-use solidcraft_cam_surface::{search::Surface, Stack, SurfaceError, verify::verify, waterline};
+use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
 use crate::adaptive::{Area, Entry, FrontStyle, clear_level};
+use solidcraft_math::Seg2Geom;
+
+use crate::fixtures::{FIXTURE_SECTION_TOL, Fixtures, avoid_of};
+use crate::offset::offset_regions;
 use crate::outline::regions_of;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Region2, Seg2, Stop, ToolpathError};
@@ -183,6 +187,28 @@ pub fn rough_spread<K: Regions + Sync>(
     surface_stop: solidcraft_cam_surface::Stop<'_>,
     spread: Option<Spread<'_>>,
 ) -> Result<Roughed, Rough3dError> {
+    rough_among(kernel, part, stack, cutter, boundary, s, feeds, remaining, None, surface_stop, spread)
+}
+
+/// [`rough_spread`] among the setup's `fixtures`: every level's area, and the column the tool
+/// comes down through into it, keeps each tool part its radius plus the fixtures' radial avoid
+/// distance off every fixture from the axial avoid distance under its tip up to the retract
+/// height (George, 2026-12-16: fixtures avoided by default by the setup's avoid distances). The
+/// links cross at `s.retract_height`, which the caller raises over the fixtures.
+#[allow(clippy::too_many_arguments)]
+pub fn rough_among<K: Regions + Sync>(
+    kernel: &K,
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: Cutter,
+    boundary: &[Region2],
+    s: &Rough3d,
+    feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn Fixtures + Sync)>,
+    surface_stop: solidcraft_cam_surface::Stop<'_>,
+    spread: Option<Spread<'_>>,
+) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
     }
@@ -202,7 +228,7 @@ pub fn rough_spread<K: Regions + Sync>(
     // What a job on another thread is given: the flag without the progress report, which stays on
     // this thread.
     let flag = surface_stop.flag();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent };
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent };
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -276,7 +302,71 @@ pub fn rough_spread<K: Regions + Sync>(
         }
     }
     surface_stop.report(1.0);
+    // One FixtureBlocked per fixture, the first level's (levels may be made at once).
+    let mut named: Vec<String> = Vec::new();
+    out.findings.retain(|f| match &f.kind {
+        FindingKind::FixtureBlocked { fixture, .. } if named.contains(fixture) => false,
+        FindingKind::FixtureBlocked { fixture, .. } => {
+            named.push(fixture.clone());
+            true
+        }
+        _ => true,
+    });
     Ok(out)
+}
+
+/// `area` (tool centres at `z`) less every fixture's cover: for each tool part, the fixtures from
+/// the axial avoid distance under it up to `retract` (and their own top), grown by its radius
+/// plus the radial avoid distance. A point outside is clear for the whole column from `z` up to
+/// the retract height. No fixture named, or none standing that low: `area` as it is. Each fixture
+/// that takes some of the area away is named by a [`FindingKind::FixtureBlocked`] at a point it
+/// took (length 0: an area, not a path); the roughing keeps one per fixture.
+fn keep_off_fixtures<K: Regions>(
+    kernel: &K,
+    fixtures: &(dyn Fixtures + Sync),
+    stack: &Stack,
+    area: Vec<Region2>,
+    z: f64,
+    retract: f64,
+    findings: &mut Vec<Finding>,
+) -> Result<Vec<Region2>, ToolpathError> {
+    if fixtures.names().is_empty() || area.is_empty() {
+        return Ok(area);
+    }
+    let Some(ftop) = fixtures.top().filter(|t| t.is_finite()) else { return Ok(area) };
+    let avoid = avoid_of(fixtures);
+    // One cover per fixture, so a finding can name the one that took the area.
+    let mut covers: Vec<(String, Vec<Region2>)> = Vec::new();
+    for p in &stack.pieces {
+        let low = z + p.lift - avoid.axial;
+        if low >= ftop {
+            continue;
+        }
+        for (name, region) in fixtures.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+            let grown = offset_regions(kernel, &[region], p.radius + avoid.radial)?;
+            match covers.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, c)) => {
+                    *c = kernel.region_boolean(c, &grown, BoolOp::Union, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
+                }
+                None => covers.push((name, grown)),
+            }
+        }
+    }
+    let mut area = area;
+    for (name, cover) in covers {
+        if area.is_empty() {
+            break;
+        }
+        let taken = kernel.region_boolean(&area, &cover, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        if taken.is_empty() {
+            continue;
+        }
+        if let Some(q) = taken.first().and_then(|r| r.outer.segs.first()).map(|g| g.start()) {
+            findings.push(Finding { at: [q.x, q.y, z], kind: FindingKind::FixtureBlocked { fixture: name, length: 0.0 } });
+        }
+        area = kernel.region_boolean(&area, &cover, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    }
+    Ok(area)
 }
 
 /// What every level of one roughing shares.
@@ -289,6 +379,7 @@ struct Job<'a, K: Regions + Sync> {
     s: &'a Rough3d,
     feeds: &'a Feeds,
     remaining: Option<&'a dyn Remaining>,
+    fixtures: Option<&'a (dyn Fixtures + Sync)>,
     extent: ([f64; 2], [f64; 2]),
 }
 
@@ -304,7 +395,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, extent: (lo, hi) } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent: (lo, hi) } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
@@ -387,6 +478,12 @@ impl<K: Regions + Sync> Job<'_, K> {
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
             let Ok(area) = kernel.region_boolean(&here, bounds, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE) else { continue };
+            // Never into a fixture, wherever the tool comes from (a jaw reaching over the
+            // stock's edge, a clamp on top).
+            let area = match fixtures {
+                Some(f) => keep_off_fixtures(kernel, f, stack, area, z, retract, &mut out.findings)?,
+                None => area,
+            };
             if area.is_empty() {
                 out.done = true;
                 break;
