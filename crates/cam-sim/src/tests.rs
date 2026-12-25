@@ -4873,6 +4873,15 @@ fn an_engraving_into_the_part_at_its_depth_is_no_gouge_and_its_strokes_lift_out_
     // Deeper than it was asked to mark: a gouge.
     let r = check_part(&engraving(20.0 - 3.0 * depth), &ball, Some(&block()), None, &marking).unwrap();
     assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
+    // The same under a holder with a groove, narrower over its flange: no one look clears such a
+    // tool, and the lifts read "RAPID into the part" (a shop part, 2026-12-25).
+    let mut grooved = ball.clone();
+    let ring = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    grooved.holder = Some(Holder { description: String::new(), product_id: None, segments: vec![ring(20.0, 40.0), ring(4.0, 30.0), ring(10.0, 40.0)] });
+    let r = check_part(&engraving(20.0 - depth), &grooved, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&engraving(20.0 - 3.0 * depth), &grooved, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
 }
 
 /// The minimum of a convex function on `lo..=hi` by golden-section search.
