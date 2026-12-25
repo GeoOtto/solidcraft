@@ -1404,9 +1404,26 @@ fn rounded<K: Regions>(level: &Level<'_, K>, points: &[Vec2]) -> Result<Vec<Vec2
     Ok(now)
 }
 
+/// `points` with those that run along a wall, held [`KEEP_IN`] off it, on the wall itself: the lines
+/// and arcs along it are then the wall's own and leave nothing.
+fn onto_walls<K: Regions>(level: &Level<'_, K>, points: &[Vec2]) -> Result<Vec<Vec2>, ToolpathError> {
+    points
+        .iter()
+        .map(|&p| {
+            if level.marks.0[level.sq.of(p)] & (MAY | SIDE) == MAY {
+                return Ok(p);
+            }
+            let near = level.room_sides.near(p, 1.5 * KEEP_IN).into_iter().map(|s| s.point_at(s.closest_param(p)));
+            let Some(on) = near.min_by(|a, b| a.dist(p).total_cmp(&b.dist(p))) else { return Ok(p) };
+            Ok(if level.may_stand(on, 0.0)? { on } else { p })
+        })
+        .collect()
+}
+
 /// `points` as lines and arcs within [`FIT`].
 fn fitted<K: Regions>(level: &Level<'_, K>, points: &[Vec2], stop: Stop) -> Result<Vec<Seg2>, ToolpathError> {
-    let flat: Vec<[f64; 3]> = rounded(level, points)?.iter().map(|p| [p.x, p.y, 0.0]).collect();
+    let points = onto_walls(level, points)?;
+    let flat: Vec<[f64; 3]> = rounded(level, &points)?.iter().map(|p| [p.x, p.y, 0.0]).collect();
     let runs = fit_run(&flat, FIT, &InRoom(level), &|| stop.check().is_err()).map_err(|_| ToolpathError::Cancelled)?;
     let mut at = flat.first().copied().unwrap_or_default();
     let mut out = Vec::new();
