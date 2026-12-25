@@ -170,14 +170,21 @@ pub fn tilted_hole(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pla
     let bodies = &s.doc.manufacture.setup(setup)?.part_bodies;
     let faces =
         bodies.iter().filter_map(|name| Some((name, st.body(name)?))).flat_map(|(name, b)| (0..b.body.face_count()).map(move |f| (name, b, f)));
-    faces
+    let mut tilted: Vec<(f64, &ModelBody, usize)> = faces
         .filter_map(|(name, b, f)| {
-            let (_, _, radius) = super::manufacture_casting::hole_wall(st, b, f)?;
-            let tilt = wall_tilt(st, s, setup, plane, name, f).filter(|t| *t > WALL_LEAN)?;
-            // The round of an inside corner is no hole.
-            ((2.0 * radius - diameter).abs() <= within && super::manufacture_fixture_edit::is_hole(&b.body, f)).then_some(tilt)
+            // Its size first: the rest takes longer to read.
+            let Some(FaceSurface::Cylinder { radius, .. }) = true_shape::face_surface(&b.body, f) else { return None };
+            if (2.0 * radius - diameter).abs() > within {
+                return None;
+            }
+            Some((wall_tilt(st, s, setup, plane, name, f).filter(|t| *t > WALL_LEAN)?, b, f))
         })
-        .min_by(f64::total_cmp)
+        .collect();
+    tilted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Only up to the first that is a hole, which takes longest to tell; the round of an inside corner is none.
+    let hole =
+        |b: &ModelBody, f: usize| super::manufacture_casting::hole_wall(st, b, f).is_some() && super::manufacture_fixture_edit::is_hole(&b.body, f);
+    tilted.into_iter().find(|(_, b, f)| hole(b, *f)).map(|(tilt, _, _)| tilt)
 }
 
 /// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
