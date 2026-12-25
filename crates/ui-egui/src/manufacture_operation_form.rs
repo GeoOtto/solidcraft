@@ -6678,7 +6678,9 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             let one_pass = one_pass_hint(doc, form);
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
             match form.contour_passes_said(doc) {
-                Some(said) => ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim),
+                Some(said) => {
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+                }
                 // A typed stepdown or height brings the line up or takes it away.
                 None => note_room(ui),
             }
