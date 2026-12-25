@@ -42,6 +42,12 @@ use crate::{Feeds, Loop2, Stop, ToolpathError};
 /// counts as unreached: rounding, not geometry.
 const REACH_SLACK: f64 = 1e-6;
 
+/// How near a picked edge a point is on it (mm).
+const ON_EDGE: f64 = 1e-6;
+
+/// How many places along each piece of a way on or off are held against the edges not picked.
+const LEAD_LOOKS: usize = 16;
+
 /// How far `p` is from the nearest side of `regions` (infinite with none).
 fn distance_to_sides(regions: &[Region2], p: Vec2) -> f64 {
     regions.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
@@ -174,27 +180,18 @@ pub fn chamfer_around<K: Regions>(
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
     let mut log = crate::comp::CompLog::default();
-    // Each loop is also kept, with its leads, on the side the tool centre may go: outside the
-    // grown regions, inside each shrunk opening. Off the control, out of what the fence holds too.
-    let mut lead_outer = centres.around.clone();
-    lead_outer.extend(fence.iter().flat_map(|(_, regions)| regions.iter().cloned()));
-    let lead_outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((lead_outer, RegionPlace::Outside)), entry: None };
-    let lead_within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside.clone(), RegionPlace::Inside)), entry: None };
+    let leads =
+        leads.filter(|_| comp.is_none()).map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), (offset, width + offset)));
     let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
     let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside, RegionPlace::Inside)), entry: None };
     for cp in paths {
         stop.check()?;
-        if let (None, Some(l), CentrePath::Round(lp, place)) = (comp, leads, &cp) {
-            let kept = if *place == RegionPlace::Inside { &lead_within } else { &lead_outer };
-            if let Some((segs, on)) = crate::contour::comp_start(kernel, lp, kept, l, l.tool_radius)? {
-                let mut all = crate::comp::pieces(&segs, &on);
-                all.extend(segs.iter().copied());
-                let clear = fence.is_empty() || crate::clip::runs(kernel, &all, false, &fence, stop)?.iter().all(|r| r.kept());
-                if clear {
-                    crate::comp::cut_plain(&mut path, &segs, &on, z, (retract, clearance));
-                    continue;
-                }
+        if let Some(Led { on, segs, off }) = leads.as_ref().map(|l| l.led(&cp, stop)).transpose()?.flatten() {
+            if let Some(p) = on.first().or(segs.first()).map(|s| s.start()) {
+                path.retract_and_enter(p, z, retract, clearance);
+                crate::comp::cut_plain(&mut path, &on, &segs, &off, z);
             }
+            continue;
         }
         let segs = cp.segs(None);
         if !fence.is_empty() {
@@ -214,7 +211,7 @@ pub fn chamfer_around<K: Regions>(
                 }
                 log.missed(kept, lp, z);
             }
-            (Some(_), CentrePath::Along(_)) => {
+            (Some(_), CentrePath::Along(..)) => {
                 log.open.get_or_insert([p.x, p.y, z]);
             }
             (None, _) => {}
@@ -268,8 +265,8 @@ enum CentrePath {
     /// Round a whole loop, the tool's centre kept outside the grown regions or inside a shrunk
     /// opening.
     Round(Loop2, RegionPlace),
-    /// Along edges picked on their own, from end to end.
-    Along(Vec<Seg2>),
+    /// Along edges picked on their own, from end to end, and which of the picked runs they are.
+    Along(Vec<Seg2>, usize),
 }
 
 impl CentrePath {
@@ -284,8 +281,113 @@ impl CentrePath {
                 let (i, t) = near.map_or((0, 0.0), |p| crate::contour::nearest_on(lp, p));
                 split_full_circles(restart_loop(lp, i, t))
             }
-            Self::Along(segs) => segs.clone(),
+            Self::Along(segs, _) => segs.clone(),
         }
+    }
+}
+
+fn closest(edge: &Seg2, p: Vec2) -> Vec2 {
+    edge.point_at(edge.closest_param(p))
+}
+
+/// One path with its way on and off: pieces that may be empty, end to end with it.
+struct Led {
+    on: Vec<Seg2>,
+    segs: Vec<Seg2>,
+    off: Vec<Seg2>,
+}
+
+/// Where the ways on and off at one depth have room.
+struct LeadRoom<'a, K> {
+    kernel: &'a K,
+    leads: &'a crate::comp::Comp,
+    fence: &'a [(String, Vec<Region2>)],
+    /// The side the tool centre may go beside a loop: outside the grown regions and what the fence
+    /// holds, inside each shrunk opening.
+    outer: crate::contour::CentreLoops,
+    within: crate::contour::CentreLoops,
+    chains: &'a [OpenChain],
+    /// Every outline of the picks, for the ends of the open runs.
+    outline: Vec<Seg2>,
+    /// The tool centre's offset from the edge, and the tool's radius at the top face.
+    offset: f64,
+    reach: f64,
+}
+
+impl<'a, K: Regions> LeadRoom<'a, K> {
+    fn new(
+        kernel: &'a K,
+        leads: &'a crate::comp::Comp,
+        centres: &Centres,
+        fence: &'a [(String, Vec<Region2>)],
+        (regions, openings, chains): (&[Region2], &[Region2], &'a [OpenChain]),
+        (offset, reach): (f64, f64),
+    ) -> Self {
+        let mut around = centres.around.clone();
+        around.extend(fence.iter().flat_map(|(_, regions)| regions.iter().cloned()));
+        let kept = |keep: Vec<Region2>, place| crate::contour::CentreLoops { loops: Vec::new(), keep: Some((keep, place)), entry: None };
+        let mut outline = Vec::new();
+        if !chains.is_empty() {
+            let areas = regions.iter().chain(openings).chain(chains.iter().map(|c| &c.area));
+            outline.extend(areas.flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().copied()));
+        }
+        let (outer, within) = (kept(around, RegionPlace::Outside), kept(centres.inside.clone(), RegionPlace::Inside));
+        LeadRoom { kernel, leads, fence, outer, within, chains, outline, offset, reach }
+    }
+
+    /// `cp` with its way on and off. `None`: no room for either, or what the fence holds is in the
+    /// way of some of it.
+    fn led(&self, cp: &CentrePath, stop: Stop) -> Result<Option<Led>, ToolpathError> {
+        let led = match cp {
+            CentrePath::Round(lp, place) => {
+                let kept = if *place == RegionPlace::Inside { &self.within } else { &self.outer };
+                let start = crate::contour::comp_start(self.kernel, lp, kept, self.leads, self.leads.tool_radius)?;
+                start.map(|(segs, l)| {
+                    let p = segs.first().map_or(l.start, |s| s.start());
+                    Led { on: l.on(p), off: l.off(p), segs }
+                })
+            }
+            CentrePath::Along(segs, i) => {
+                let picked = self.chains.get(*i).map_or(&[][..], |c| &c.chain);
+                let (on, off) = crate::comp::open_leads(segs, self.leads, |pieces, p| self.clears(pieces, p, picked));
+                Some(Led { on, segs: segs.clone(), off }).filter(|l| !(l.on.is_empty() && l.off.is_empty()))
+            }
+        };
+        let Some(led) = led else { return Ok(None) };
+        if !self.fence.is_empty() {
+            let all: Vec<Seg2> = [&led.on, &led.segs, &led.off].into_iter().flatten().copied().collect();
+            if !crate::clip::runs(self.kernel, &all, false, self.fence, stop)?.iter().all(|r| r.kept()) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(led))
+    }
+
+    /// Whether the straight from `a` to `b` stays on the side the tool centre may go beside a loop.
+    fn between(&self, cp: &CentrePath, a: Vec2, b: Vec2) -> bool {
+        let CentrePath::Round(_, place) = cp else { return false };
+        let kept = if *place == RegionPlace::Inside { &self.within } else { &self.outer };
+        let straight = Seg2::Line { a, b };
+        let mut sides = kept.keep.iter().flat_map(|(regions, _)| regions).flat_map(|r| r.loops()).flat_map(|l| &l.segs);
+        a.dist(b) <= ON_EDGE || !sides.any(|s| crate::grow::seg_gap(&straight, s) <= ON_EDGE)
+    }
+
+    /// Whether `pieces`, on or off at the end `p` of a run along `picked`, stay off every outline:
+    /// no nearer one than `p` is, or than the tool's radius at the top face, and no edge that wasn't picked
+    /// is cut past what the tool's round at `p` already takes.
+    fn clears(&self, pieces: &[Seg2], p: Vec2, picked: &[Seg2]) -> bool {
+        let on_picked = |q: Vec2| picked.iter().any(|s| s.distance_to(q) < ON_EDGE);
+        let points: Vec<Vec2> = pieces.iter().flat_map(|s| (0..=LEAD_LOOKS).map(|k| s.point_at(k as f64 / LEAD_LOOKS as f64))).collect();
+        self.outline.iter().all(|edge| {
+            // From over the part the way off crosses the picked edge itself.
+            let crossed = self.offset < REACH_SLACK && on_picked(closest(edge, p));
+            let need = self.reach.min(edge.distance_to(p)) - REACH_SLACK;
+            (crossed || pieces.iter().all(|s| crate::grow::seg_gap(s, edge) >= need))
+                && points.iter().all(|a| {
+                    let q = closest(edge, *a);
+                    on_picked(q) || a.dist(q) >= self.reach - REACH_SLACK || p.dist(q) <= self.reach + REACH_SLACK
+                })
+        })
     }
 }
 
@@ -331,7 +433,7 @@ fn centre_paths<K: Regions>(
             Err(e) => return Err(e),
         }
     }
-    for oc in chains {
+    for (i, oc) in chains.iter().enumerate() {
         stop.check()?;
         let segs = match open_chain::edge_path(kernel, oc, offset, stop) {
             Ok(segs) => open_chain::off_next_edge(oc, segs, reach, past_end(reach, offset)),
@@ -349,7 +451,7 @@ fn centre_paths<K: Regions>(
             refused.get_or_insert(ToolpathError::TooNarrow { x: at.x, y: at.y, needs });
         }
         if !segs.is_empty() {
-            paths.push(CentrePath::Along(segs));
+            paths.push(CentrePath::Along(segs, i));
         }
     }
     if paths.is_empty() { Err(refused.unwrap_or(ToolpathError::NoGeometry)) } else { Ok((paths, centres)) }
@@ -520,7 +622,9 @@ pub fn edge_steps(profile: EdgeProfile, width: f64, cusp: f64, radius: f64, corn
 /// size and also be able to do a radius"): the steps of [`edge_steps`], each one loop round every
 /// edge at its own offset and depth, top step first, climb. A step's loops follow the last step's
 /// down without lifting when they are as many and start close; otherwise each is entered as in
-/// [`chamfer_around`]. Among fixtures each step is cut where it leaves `keep` at its depth.
+/// [`chamfer_around`]. Among fixtures each step is cut where it leaves `keep` at its depth. With
+/// `leads` each step goes on and off beside the edge ([`crate::comp::plain_leads`]) where there is
+/// room, and round a loop the tool goes down to the next one there, clear of the edge.
 #[allow(clippy::too_many_arguments)]
 pub fn chamfer_stepped<K: Regions>(
     kernel: &K,
@@ -533,6 +637,7 @@ pub fn chamfer_stepped<K: Regions>(
     cusp: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
+    leads: Option<&crate::comp::Comp>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -563,16 +668,35 @@ pub fn chamfer_stepped<K: Regions>(
     for s in &steps {
         stop.check()?;
         narrow.clear();
-        let (paths, _) =
-            centre_paths(kernel, regions, openings, chains, (s.offset, radius_at(radius, tool.corner_radius, s.depth)), top, &mut narrow, stop)?;
+        let at_top = (s.offset, radius_at(radius, tool.corner_radius, s.depth));
+        let (paths, centres) = centre_paths(kernel, regions, openings, chains, at_top, top, &mut narrow, stop)?;
         let z = top - s.depth;
         let fence = match keep {
             Some(k) => k.at_edges(kernel, z, Some(top))?,
             None => Vec::new(),
         };
         let follow = fence.is_empty() && paths.len() == ends.len();
+        let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top));
         let mut next_ends = Vec::new();
         for (i, cp) in paths.iter().enumerate() {
+            if let Some(room) = &room
+                && let Some(Led { on, segs, off }) = room.led(cp, stop)?
+                && let Some(p) = on.first().or(segs.first()).map(|s| s.start())
+            {
+                // From the last step's way off to this one's way on, beside the edge.
+                let near = reach + 2.0 * (room.leads.radius + room.leads.straight.max(room.leads.radius));
+                match path.pos() {
+                    Some([x, y, was])
+                        if follow && (was - z).abs() <= reach && p.dist(Vec2::new(x, y)) <= near && room.between(cp, Vec2::new(x, y), p) =>
+                    {
+                        path.line([p.x, p.y, z], path.plunge_feed());
+                    }
+                    _ => path.retract_and_enter(p, z, retract, clearance),
+                }
+                crate::comp::cut_plain(&mut path, &on, &segs, &off, z);
+                next_ends.push(segs.last().map_or(p, |s| s.end()));
+                continue;
+            }
             let segs = cp.segs(follow.then(|| ends[i]));
             let Some(p) = segs.first().map(|s| s.start()) else { continue };
             if !fence.is_empty() {
