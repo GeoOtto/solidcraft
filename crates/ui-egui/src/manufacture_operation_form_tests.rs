@@ -483,8 +483,19 @@ fn a_3d_adaptives_stepdown_left_alone_keeps_the_shank_off_the_walls() {
     form.stepdown = "4 mm".into();
     form.drive_defaults(doc);
     assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None), "typed: kept");
-    let form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
     assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None));
+    // A new toolpath changed to 3D Adaptive and back, with no preset and no row of the table.
+    let tool = doc.manufacture.tool(&form.tool);
+    for (choice, stepdown) in [(StrategyChoice::Adaptive3d, "3 mm"), (StrategyChoice::Adaptive, "4 mm")] {
+        form.drive_defaults(doc);
+        form.switch_strategy(doc, tool, choice);
+        assert_eq!(form.stepdown, stepdown);
+    }
+    // A typed one goes along as it is.
+    form.stepdown = "3.7 mm".into();
+    form.switch_strategy(doc, tool, StrategyChoice::Adaptive3d);
+    assert_eq!(form.stepdown, "3.7 mm");
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and

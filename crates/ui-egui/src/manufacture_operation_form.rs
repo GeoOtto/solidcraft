@@ -2084,10 +2084,13 @@ impl OperationForm {
             ours[3] = true;
         } else if ours[3]
             && (choice == StrategyChoice::Adaptive3d) != (was == StrategyChoice::Adaptive3d)
-            && let Some((t, s)) = tool.and_then(|t| Some((t, t.presets.first()?.stepdown?)))
+            && choice != StrategyChoice::Contour
+            && let Some(t) = tool.filter(|t| t.diameter > 0.0)
         {
-            // The tool's own depth, which the table's never replaces, held for the new type.
-            self.stepdown = length_input::shown(doc, self.within_tool(t, s));
+            // The tool's own depth, which the table's never replaces, or half its diameter where neither
+            // has one, held for the new type.
+            let own = t.presets.first().and_then(|p| p.stepdown).unwrap_or(t.diameter * 0.5);
+            self.stepdown = length_input::shown(doc, self.within_tool(t, own));
         }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
