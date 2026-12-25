@@ -901,9 +901,9 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     assert_eq!(posted["held"], json!(false), "{posted}");
     assert_eq!(posted["part_hits"][0]["kind"], json!("gouge"), "{posted}");
     assert!(path.is_file() && dir.join("Setup sheet").join("OP10.sheet.json").is_file());
-    assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
+    assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("the tool cuts into the part")), "{posted}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
-    assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    assert!(sheet.contains("the tool cuts into the part"), "the sheet says it: {sheet}");
     // On the screen in the design's unit alone; the sheet's same line has the other one too.
     let line = |of: &Value, what: &str| {
         let all = of.as_array().unwrap().iter().filter_map(Value::as_str);
@@ -1369,6 +1369,27 @@ fn a_rapid_through_a_stock_corner_holds_and_the_same_rapid_above_the_top_does_no
 }
 
 #[test]
+fn a_rapid_a_little_into_an_uncut_plates_side_is_a_hit_not_a_may_touch() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into a plate's edge
+    // over its whole height was only "may touch", no deeper than the stock check's thin layer.
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &setup);
+    // A 24 x 20 in plate: the check's cells are 1 mm or more.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [609.6, 508.0, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let beside = |bite: f64| {
+        path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-5.0 + bite, 254.0, 5.0], 0.0), mv(MoveKind::Rapid, [-5.0 + bite, 254.0, -10.0], 0.0)])
+    };
+    let found = stock_of(&s, &su, vec![beside(0.762)]);
+    let held = holding(&found);
+    assert_eq!(held.len(), 1, "{found:?}");
+    assert!(!held[0].may_touch && !held[0].message.contains("may touch"), "{found:?}");
+    assert!(held[0].move_index == Some(1) && held[0].depth.is_some_and(|d| d > 9.9), "{found:?}");
+    // Just on the plate's side: nothing is called a hit.
+    assert!(holding(&stock_of(&s, &su, vec![beside(0.0)])).iter().all(|i| i.may_touch));
+}
+
+#[test]
 fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let mut thin = end_mill();
@@ -1803,6 +1824,116 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
 }
 
+/// SurfCAM row 196, 2026-12-22: ten drill rapids into solid plate stood behind "15 places (the
+/// first: ... may touch)", and a careful reader missed them.
+#[test]
+fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
+    use crate::schema::manufacture_output::SimulationIssue;
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let hit = |op: &str, move_index, depth, may_touch| {
+        let e = SimEvent {
+            move_index,
+            kind: EventKind::RapidIntoStock { part: ToolPart::Flutes },
+            depth,
+            at: [0.0; 3],
+            within_erosion: false,
+            in_cut_skin: false,
+        };
+        SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
+    };
+    // The edge pass first in the program and its "may touch" the deeper figure; then the drill.
+    let mut stock = vec![hit("Edge", 3, 25.4, true)];
+    stock.extend((0..10).map(|k| hit("Drill", 1 + 4 * k, if k == 6 { 6.5024 } else { 3.0 }, false)));
+    stock.push(hit("Drill", 60, 9.0, true));
+    stock.push(hit("Bore", 2, 1.27, false));
+    let sorted = super::worst_first(stock.clone());
+    assert_eq!((sorted[0].operation.as_str(), sorted[0].move_index), ("Drill", Some(25)));
+    assert!(sorted[..11].iter().all(|h| !h.may_touch) && sorted[11..].iter().all(|h| h.may_touch));
+    // One whose depth is not known is never put behind a known one.
+    let unknown = SimulationIssue { depth: None, ..hit("Tap", 9, 1.0, false) };
+    assert_eq!(super::worst_first([stock.clone(), vec![unknown]].concat())[0].operation, "Tap");
+
+    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+    let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
+    let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
+    assert_eq!(
+        lines,
+        [
+            "RAPID through stock: Drill, move 26, the flutes, 0.2560 in deep (the deepest of 10 rapids like it in this toolpath); other moves of it may touch",
+            "RAPID through stock: Bore, move 3, the flutes, 0.0500 in deep",
+            "Drill, move 1: the tool cuts into the part, 0.0004 in deep",
+            "left out",
+            "travel",
+            "not checked",
+            "RAPID through stock: Edge, move 4, the flutes, 1.0000 in deep",
+        ]
+    );
+}
+
+/// Fusion part 5 op 50, 2026-12-23: "the shank rubs material on a feed move, 0.2223 in deep (the
+/// worst of at least 104 hits)" hid two rapids through stock in the same operation.
+#[test]
+fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
+    use crate::schema::manufacture_output::SimulationIssue;
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let hit = |op: &str, move_index, kind, depth| {
+        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+        issue_of(op, op, &e, DisplayUnits::Inches)
+    };
+    let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
+    let rapid = |op: &str, m, d| hit(op, m, EventKind::RapidIntoStock { part: ToolPart::Flutes }, d);
+    let mut stock: Vec<_> = (100..204).map(|m| rub("Thread1", m)).collect();
+    stock.extend([rapid("Thread1", 80, 2.37998), rapid("Thread1", 90, 1.0)]);
+    let part = [hit("Thread1", 7, EventKind::FixtureCollision { part: ToolPart::Holder }, 1.27), hit("Thread1", 8, EventKind::Gouge, 0.254)];
+    let lines = super::alerts_of(&part, &stock, &[], &[], &[]);
+    assert_eq!(
+        lines,
+        [
+            "RAPID through stock: Thread1, move 81, the flutes, 0.0937 in deep (the deepest of at least 2 rapids like it in this toolpath)",
+            "Thread1, move 101: the shank rubs material on a feed move, 0.2223 in deep (the worst of at least 104 rubs in this toolpath)",
+            "Thread1, move 8: the holder hits a fixture, 0.0500 in deep",
+            "Thread1, move 9: the tool cuts into the part, 0.0100 in deep",
+        ]
+    );
+    // Sixty operations that rub and the rapid in the last: still the first line, and all said.
+    let mut stock: Vec<_> = (0..60).map(|k| rub(&format!("Op {k}"), 3)).collect();
+    stock.push(rapid("Op 59", 1, 0.0254));
+    let lines = super::alerts_of(&[], &stock, &[], &[], &[]);
+    assert!(lines.len() == 61 && lines[0].starts_with("RAPID through stock: Op 59, move 2,"), "{lines:?}");
+    assert!(super::worst_first(stock)[0].rapid, "and the first of the list");
+    // One that only may touch has its own line beside firm hits of another kind.
+    let may = SimulationIssue { may_touch: true, ..rapid("Slot", 4, 9.0) };
+    let lines = super::alerts_of(&[], &[rub("Slot", 3), may], &["not checked".into()], &[], &[]);
+    assert!(lines.len() == 3 && lines[0].contains("rubs") && lines[2].starts_with("RAPID through stock: Slot, move 5"), "{lines:?}");
+    // A holder or fixture hit on a rapid says so.
+    let e = SimEvent {
+        move_index: 1,
+        kind: EventKind::FixtureCollision { part: ToolPart::Holder },
+        depth: 2.54,
+        at: [0.0; 3],
+        within_erosion: false,
+        in_cut_skin: false,
+    };
+    let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
+    assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, 0.1000 in deep", true));
+}
+
+#[test]
+fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
+    use cam_sim::{EventKind, SimEvent, ToolPart};
+    let e = |m| SimEvent {
+        move_index: m,
+        kind: EventKind::RapidIntoStock { part: ToolPart::Flutes },
+        depth: 0.1,
+        at: [0.0; 3],
+        within_erosion: false,
+        in_cut_skin: false,
+    };
+    let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
+    assert!(one.rapid && one.message.starts_with("RAPID Slot: the tool may touch the stock on 3 rapid moves, from move 4"), "{}", one.message);
+}
+
 #[test]
 fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Verify Vera, 2026-12-10: Bill's 102936 run listed a thousand "may touch" lines on one
@@ -1844,7 +1975,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
-    assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, ..lone }));
+    assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
     assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
@@ -1983,6 +2114,30 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     setup.run_on[0].offset_place = typed([at[0] + 2000.0, at[1], at[2]]);
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);
     assert!(found.alerts.iter().any(|a| a.starts_with("X goes past its travel")), "{found:?}");
+}
+
+/// A setup cut in three vises: Simulate and Post list the worst hit in every vise it happens in,
+/// each named by its vise once, a rapid's said first, and another copy's stock as that stock.
+#[test]
+fn a_hit_is_listed_for_every_vise_it_happens_in() {
+    use crate::cmd::manufacture_part_check::tests::{plate_in_three_vises, plunge};
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let name = setup.operations.iter().find(|o| o.id == op).unwrap().name.clone();
+    let y = (jaw.min.y + jaw.max.y) / 2.0;
+    let found = |path: Arc<Toolpath>| part_issues(&s, &setup, &[(op.clone(), path)], &Watch::NONE, false, DisplayUnits::Inches.into());
+    // Down on the holding vise's jaw from vise-2's copy, and on vise-2's from vise-3's.
+    let on_jaws = found(plunge(&op, (jaw.min.x + jaw.max.x) / 2.0 - 200.0, y, jaw.max.z + 30.0, jaw.max.z - 10.0));
+    for vise in ["vise-2 (G55)", "vise-3 (G56)"] {
+        let starts = format!("RAPID into a fixture: {name} in {vise}, move 2, ");
+        assert!(on_jaws.hits.iter().any(|h| h.rapid && h.message.starts_with(&starts)), "{vise}: {:?}", on_jaws.hits);
+    }
+    assert!(!on_jaws.hits.iter().any(|h| h.message.contains(" in in ") || h.message.contains("vise (G54)")), "{:?}", on_jaws.hits);
+    // Down from the holding vise's program into the stock standing in vise-2.
+    let in_stock = found(plunge(&op, 230.0, 20.0, 40.0, 10.0));
+    let starts = format!("RAPID into the stock in vise-2 (G55): {name} in vise (G54), move 2, ");
+    assert!(in_stock.hits.iter().any(|h| h.message.starts_with(&starts)), "{:?}", in_stock.hits);
 }
 
 /// Vera's rule 4 for the shop defaults (plan "Lean forms and shop defaults"): no command that

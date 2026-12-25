@@ -469,6 +469,23 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     (before - after).max(0.0)
 }
 
+/// A tool's pieces along one line, each joined to the one it meets: a drill's point and its body
+/// (or a ball and its shank side) are one length of tool there, not two.
+fn joined(cut: &mut Vec<(f64, f64)>) {
+    if cut.len() < 2 {
+        return;
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cut.dedup_by(|next, kept| {
+        // Pieces that meet can be a rounding apart on a leaning tool.
+        let meets = next.0 <= kept.1 + 1e-6;
+        if meets {
+            kept.1 = kept.1.max(next.1);
+        }
+        meets
+    });
+}
+
 /// The longest overlap of any of `cut` with any of a column's material, when over 1e-9 mm.
 fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
     let mut deepest: Option<f64> = None;
@@ -536,6 +553,7 @@ fn overlap_in(
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+            joined(&mut cut);
             let Some(o) = longest(&cut, col) else { continue };
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
             if inner_clear && let Some(c) = inner {
