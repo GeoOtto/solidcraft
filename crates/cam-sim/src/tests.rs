@@ -2225,30 +2225,43 @@ fn a_climb_past_only_the_skin_of_its_own_wall_is_not_a_hit_on_material() {
     // Bill's 3.5 in tall block (2026-12-24): the stock stood .1 in above the top of a tool with
     // no holder, a level above had opened the column it climbs, and the check still said "RAPID
     // through stock: the holder", on the skin it keeps on that wall itself.
-    let run = |open_above: bool, holder: bool| {
+    let run_to = |open_above: bool, holder: Option<f64>, up: f64| {
         let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 42.0], tenon: None }, 0.5).unwrap();
         let mut t = flat(10.0);
-        if holder {
+        if let Some(wide) = holder {
             // As long in all, its top 5 the holder.
             t.body_length = 25.0;
-            let segments = vec![HolderSegment { height: 5.0, lower_diameter: 10.0, upper_diameter: 10.0 }];
+            let segments = vec![HolderSegment { height: 5.0, lower_diameter: wide, upper_diameter: wide }];
             t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
         }
         let above = [rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 25.0]), line([50.0, 20.0, 25.0]), rapid([50.0, 20.0, 80.0])];
         let mut moves = if open_above { above.to_vec() } else { Vec::new() };
         // The tool is 30 long: its top is at 40, 2 under the top of the stock.
-        moves.extend([rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, 80.0])]);
+        moves.extend([rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, up])]);
         let last = moves.len() - 1;
         let r = crate::sim::simulate_eroded(&path(moves), &t, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap();
         r.events.into_iter().filter(|e| e.move_index == last).collect::<Vec<_>>()
     };
-    let skin = run(true, false);
+    let run = |open_above: bool, holder: Option<f64>| run_to(open_above, holder, 80.0);
+    let skin = run(true, None);
     assert!(skin.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }), "{skin:?}");
     assert!(!skin.is_empty(), "the skin is met: the case is the one Bill saw");
-    let solid = run(false, false);
+    let solid = run(false, None);
     assert!(solid.iter().any(|e| !e.within_erosion && near(e.depth, 2.0, 1e-9)), "real material above the tool stays a hit: {solid:?}");
-    let held = run(true, true);
+    let held = run(true, Some(10.0));
     assert!(held.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Holder }), "a holder is asked whole: {held:?}");
+    // A holder thinner than the flutes is clear of the wall they cut: what passes there above it is
+    // the flutes and the shank, on the skin (Bill's 4.5 in deep pocket said "the holder, 1.0000 in
+    // deep"). So too for a climb that brings them only just past the holder's top.
+    for up in [80.0, 15.5] {
+        let thin = run_to(true, Some(6.0), up);
+        assert!(thin.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }), "{up}: {thin:?}");
+        assert!(!thin.is_empty(), "{up}");
+        // Real material over the tool keeps its line, the holder's too.
+        let solid = run_to(false, Some(6.0), up);
+        let hit = |part| solid.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part });
+        assert!(hit(ToolPart::Holder) && hit(ToolPart::Shank), "{up}: {solid:?}");
+    }
 }
 
 #[test]

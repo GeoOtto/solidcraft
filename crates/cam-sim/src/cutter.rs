@@ -236,17 +236,40 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    /// A cylinder `length` long from its foot, as wide as the tool's widest piece: the column its
-    /// top sweeps when it climbs straight up. It counts as the tool's topmost part: the holder,
-    /// or the shank (or flutes) of a tool that has none.
-    pub(crate) fn column_above(&self, length: f64) -> Cutter {
-        let radius = self.max_radius(|_| true);
-        Cutter {
-            tool: self.tool.clone(),
-            pieces: vec![(self.top_part(), Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
-            bottom: BottomOnce::default(),
-            flute_length: 0.0,
+    /// What climbing `rise` straight up takes this tool through above its top as it stood: for each
+    /// part, a cylinder on that top as wide as the part and as high as the part comes. Its topmost
+    /// part comes highest, so a part no wider than one above it passes nothing of its own and is
+    /// left out. Topmost first.
+    ///
+    /// One cylinder as wide as the whole tool, counted as the topmost part, said a holder thinner
+    /// than its flutes went through the wall those had just cut (Bill's deep pocket, 2026-12-24).
+    pub(crate) fn columns_above(&self, rise: f64) -> Vec<(ToolPart, Cutter)> {
+        let top = self.length();
+        let mut widest = 0.0;
+        let mut columns = Vec::new();
+        for part in [ToolPart::Holder, ToolPart::Shank, ToolPart::Flutes] {
+            let radius = self.max_radius(|k| k == part);
+            let reach = self.pieces.iter().filter(|(k, _)| *k == part).map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
+            let length = rise - (top - reach);
+            if radius <= widest || length <= 0.0 {
+                continue;
+            }
+            widest = radius;
+            let pieces = vec![(part, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })];
+            columns.push((part, Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: 0.0 }));
         }
+        columns
+    }
+
+    /// A column of [`Cutter::columns_above`] `by` less all round and as long as it was; `None` when
+    /// nothing is left of it.
+    pub(crate) fn narrowed(&self, by: f64) -> Option<Cutter> {
+        let less = |&(part, piece): &(ToolPart, Piece)| match piece {
+            Piece::Frustum { h0, h1, r0, r1 } if r0 > by && r1 > by => Some((part, Piece::Frustum { h0, h1, r0: r0 - by, r1: r1 - by })),
+            _ => None,
+        };
+        let pieces = self.pieces.iter().map(less).collect::<Option<Vec<_>>>()?;
+        Some(Cutter { tool: self.tool.clone(), pieces, bottom: BottomOnce::default(), flute_length: self.flute_length })
     }
 
     /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of
@@ -274,11 +297,6 @@ impl Cutter {
         let pieces: Vec<_> = own.map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
         let length = pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
         (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, flute_length: length, bottom: BottomOnce::default() })
-    }
-
-    /// The part at the tool's top: its holder, or what it has without one.
-    pub(crate) fn top_part(&self) -> ToolPart {
-        self.pieces.last().map_or(ToolPart::Holder, |&(part, _)| part)
     }
 }
 

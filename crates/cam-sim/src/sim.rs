@@ -352,17 +352,28 @@ pub(crate) fn simulate_asked(
     // it checked. Only the new part is checked, the column its top sweeps (Verify Vera,
     // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
-    let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, &toolpath.moves, k, &cutter)).collect();
+    let climbs: Vec<Option<f64>> = (0..spans.len()).map(|k| retract_climb(spans, &toolpath.moves, k)).collect();
     // The same columns less the erosion, to tell the check's own skin from material, as the tool's
     // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
-    // the skin at both its ends, of which nothing would be left to meet material.
-    let thin_columns = columns
+    // the skin at both its ends, of which nothing would be left to meet material. A wider part's
+    // under it stands beside the topmost one's, which meets what is overhead: it is less all
+    // round only, so a short one is not asked whole for nothing.
+    let columns = climbs
         .iter()
-        .map(|c| match c {
-            Some(c) if erode > 0.0 && c.top_part() != ToolPart::Holder => c.shrunk(erode, |_| true).map(|c| (c.length() > 0.0).then_some(c)),
-            _ => Ok(None),
+        .map(|rise| {
+            let Some(rise) = rise else { return Ok(None) };
+            let less = |(k, (part, c)): (usize, (ToolPart, Cutter))| {
+                let inner = match part {
+                    _ if erode <= 0.0 => None,
+                    ToolPart::Holder => None,
+                    _ if k > 0 => c.narrowed(erode),
+                    _ => Some(c.shrunk(erode, |_| true)?).filter(|c| c.length() > 0.0),
+                };
+                Ok((part, c, inner))
+            };
+            cutter.columns_above(*rise).into_iter().enumerate().map(less).collect::<Result<Vec<_>, SimError>>().map(Some)
         })
-        .collect::<Result<Vec<Option<Cutter>>, _>>()?;
+        .collect::<Result<Vec<Option<Vec<(ToolPart, Cutter, Option<Cutter>)>>>, SimError>>()?;
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -435,17 +446,16 @@ pub(crate) fn simulate_asked(
             if asked.is_some_and(|a| !a.moves.contains(&span.move_index)) {
                 continue;
             }
-            if let Some(Some(column)) = columns.get(k) {
+            if let Some(Some(columns)) = columns.get(k) {
                 let top = span.from + span.axis_from * cutter.length();
-                let part = column.top_part();
-                let inner = thin_columns.get(k).and_then(Option::as_ref);
-                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
+                for (part, column, inner) in columns {
+                    let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner.as_ref(), first_stock) else { continue };
                     let within = inner.is_some() && inner_clear;
                     let skin = match own_cuts.as_mut() {
                         Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
                         _ => Skin::default(),
                     };
-                    let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
+                    let p = PARTS.iter().position(|q| q == part).unwrap_or(PARTS.len() - 1);
                     found
                         .entry((span.move_index, true, p))
                         .and_modify(|h| {
@@ -692,13 +702,12 @@ const RETRACT_ACROSS: f64 = 1e-6;
 /// How far the tool axis may turn over a retract, radians, and still be unchanged.
 const RETRACT_TURN: f64 = 1e-9;
 
-/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up its own axis
-/// (an axis that does not turn, no move across it, rising along it) that starts where the feed move just before it
-/// ended (not a rapid; only section names between, or the same move's own feed span, as an
-/// engraving's strokes are): a cylinder as wide as the tool's widest piece, as
-/// long as the climb, to stand on the tool's top at the start. `None` for any other span, which
-/// is checked whole.
-fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> Option<Cutter> {
+/// How far span `k` climbs when it is a rapid straight up the tool's own axis (an axis that does not
+/// turn, no move across it, rising along it) that starts where the feed move just before it ended
+/// (not a rapid; only section names between, or the same move's own feed span, as an engraving's
+/// strokes are): only what passes above the tool's top as it stood is looked at then
+/// ([`Cutter::columns_above`]). `None` for any other span, which is checked whole.
+fn retract_climb(spans: &[Span], moves: &[Move], k: usize) -> Option<f64> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
     // Only section names may stand between the cut and the climb: they name a part of the
@@ -727,12 +736,12 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
         && (before.to - span.from).len() <= RETRACT_ACROSS
         && (climb - axis * rise).len() <= RETRACT_ACROSS
         && rise > 0.0;
-    straight_up.then(|| cutter.column_above(rise))
+    straight_up.then_some(rise)
 }
 
 /// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
 /// rising) that starts where `before`, the feed move just before it (or the same move's own feed
-/// span, as an engraving's strokes are), ended. Narrower than [`retract_column`]'s test (no
+/// span, as an engraving's strokes are), ended. Narrower than [`retract_climb`]'s test (no
 /// tilted axis, no section names between): the part check skips a climb only on this one.
 fn straight_up(before: &Span, span: &Span) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
