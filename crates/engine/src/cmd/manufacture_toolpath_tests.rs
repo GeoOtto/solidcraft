@@ -4864,6 +4864,35 @@ fn a_bore_probed_after_the_flip_says_the_skin_still_covers_it() {
     assert_eq!(probed(&mut s), 0);
 }
 
+/// A bore opened from the second side only part of the way: its floor between the ball's tip and
+/// its middle is under the ball's widest, and the ball comes down on it all the same.
+#[test]
+fn a_bore_probed_after_the_flip_says_a_floor_left_under_the_ball() {
+    let (mut s, first) = holed_plate(&[]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2, -2, 0], "max": [62, 62, 20]}}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let probed = |s: &mut Session, bottom: f64| -> (f64, usize) {
+        let passes = json!({"top": 0.0, "bottom": bottom, "stepdown": 1.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        add_op_with(s, &second, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": passes}));
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let tip = moves_of(s, &op).iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).unwrap().to[2];
+        (tip, g.to_string().matches("Stock may still stand over this one").count())
+    };
+    let (tip, said) = probed(&mut s, -1.0);
+    assert_eq!(said, 1);
+    // The ball is 6 mm: its middle is 3 above its tip.
+    assert_eq!(probed(&mut s, tip + 1.0), (tip, 1));
+    assert_eq!(probed(&mut s, tip - 1.0), (tip, 0));
+}
+
 #[test]
 fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();

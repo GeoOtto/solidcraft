@@ -1688,6 +1688,11 @@ impl<'a> StockLeft<'a> {
         answer
     }
 
+    /// Whether the view's X and Y lie along the stock's own.
+    pub(crate) fn is_square(&self) -> bool {
+        self.square
+    }
+
     /// The heights the stock stands at over `(x, y)`, low to high: exact where nothing cut it, and
     /// up to [`Remaining::floor_skin`] more than is there where something did. Not one of the
     /// questions written down ([`StockLeft::asked`]): for a toolpath whose key holds every

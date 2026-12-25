@@ -5392,10 +5392,25 @@ fn stock_before(
     oi: usize,
     stop: Stop<'_>,
 ) -> std::result::Result<(Arc<ProcessEnds>, Vec<(String, String)>), String> {
+    let asked = s.doc.manufacture.setups.get(si).ok_or("the setup is not in the program")?.id.clone();
+    let (made, skipped) = runs_before(s, st, chain, si, oi, stop)?;
+    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+}
+
+/// The toolpaths [`stock_before`] simulates, each made now when it has none, and the operations
+/// left out because they could not be made (name, why). Errs only when `stop` stopped it.
+#[allow(clippy::type_complexity)]
+fn runs_before<'a>(
+    s: &'a Session,
+    st: &ModelState,
+    chain: &[usize],
+    si: usize,
+    oi: usize,
+    stop: Stop<'_>,
+) -> std::result::Result<(Vec<(usize, Vec<CurrentRun<'a>>)>, Vec<(String, String)>), String> {
     let mfg = &s.doc.manufacture;
-    let asked = mfg.setups.get(si).ok_or("the setup is not in the program")?.id.clone();
     let mut skipped = Vec::new();
-    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)> = Vec::new();
+    let mut made = Vec::new();
     for &k in chain {
         let Some(su) = mfg.setups.get(k) else { continue };
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
@@ -5424,7 +5439,7 @@ fn stock_before(
         }
         made.push((k, runs));
     }
-    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+    Ok((made, skipped))
 }
 
 /// [`stock_before`] operation `oi` of `setup`, for a toolpath that is made again whenever an
@@ -5440,6 +5455,53 @@ pub(super) fn stock_before_operation(
     let mfg = &s.doc.manufacture;
     let si = mfg.setups.iter().position(|x| x.id == setup.id).ok_or("the setup is not in the program")?;
     stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop))
+}
+
+/// What the toolpaths before operation `oi` of `setup` leave of a block of solid material round
+/// `corners` (design coordinates), its sides along those of the first stock its own comes from, on
+/// a grid of `cell` mm. Small, so the grid can be far finer than the whole stock's; and each column
+/// is cut where its middle is, so a wall reads within half a cell of where it was cut, not up to a
+/// skin fuller. Shows what a cutter did there, not what stock there was.
+///
+/// # Errors
+/// The simulation's refusal, or [`STOPPED`].
+pub(super) fn block_before_operation(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    corners: &[[f64; 3]],
+    cell: f64,
+    stop: Stop<'_>,
+) -> std::result::Result<ProcessEnds, String> {
+    let mfg = &s.doc.manufacture;
+    let si = mfg.setups.iter().position(|x| x.id == setup.id).ok_or("the setup is not in the program")?;
+    let chain = stock_chain(mfg, si);
+    let (made, _) = runs_before(s, st, &chain, si, oi, only_flag(stop))?;
+    let mut first = chain.first().and_then(|k| mfg.setups.get(*k)).ok_or("the setup is not in the program")?.clone();
+    let into = Frame::new(first.wcs.origin, first.wcs.x_axis, first.wcs.z_axis)?;
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in corners {
+        let q = into.point_in(*c);
+        min = std::array::from_fn(|i| min[i].min(q[i]));
+        max = std::array::from_fn(|i| max[i].max(q[i]));
+    }
+    first.operations.clear();
+    first.stock = Stock::Box { min, max, tenon: None };
+    let setups: Vec<SetupRun<'_>> = made
+        .iter()
+        .filter_map(|(k, runs)| {
+            let own = mfg.setups.get(*k)?;
+            let setup = if own.id == first.id { &first } else { own };
+            Some(SetupRun { setup, operations: runs.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() })
+        })
+        .collect();
+    let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+    let ends = solidcraft_cam_sim::run_ends(&setups, &[], &options, &|| stopped(stop));
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    ends.map_err(|e| e.to_string())
 }
 
 /// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
@@ -7124,26 +7186,37 @@ fn under_short_walls(
         // Clear inside, but the ring next to the wall is not looked at: too wide a one is no answer.
         (stands || p.radius - radius <= RING).then_some(stands)
     };
-    // Any stock at the ball's own height or above it, in the ball's way down.
-    let covered = |(at, ball): &([f64; 3], f64)| -> bool {
-        let Some(left) = &left else { return false };
-        let radius = ball - left.wall_skin() - left.section_spread(SQUARE);
-        if radius <= 0.0 {
-            return false;
+    // Any stock in the ball's way down: from its middle up as wide as the ball is, and under that on
+    // the center line, where a floor left between the tip and the middle would stop it.
+    let covered = |(at, ball): &([f64; 3], f64)| -> Option<bool> {
+        let left = left.as_ref()?;
+        let wide = left.wall_skin() + left.section_spread(SQUARE);
+        let top = Remaining::top(left)?;
+        let meets = |low: f64, radius: f64| -> Option<bool> {
+            if top <= low {
+                return Some(false);
+            }
+            let there = Remaining::section(left, low, top, SQUARE).ok()?;
+            let way = Region2 { outer: Loop2::circle(Vec2::new(at[0], at[1]), radius), holes: Vec::new() };
+            Some(there.iter().any(|r| Solidcore.regions_overlap(r, &way, 1e-6) != Some(false)))
+        };
+        if *ball <= wide {
+            return None;
         }
-        let low = at[2] + ball;
-        let Some(high) = Remaining::top(left).filter(|t| *t > low) else { return false };
-        let Ok(there) = Remaining::section(left, low, high, SQUARE) else { return false };
-        let way = Region2 { outer: Loop2::circle(Vec2::new(at[0], at[1]), radius), holes: Vec::new() };
-        there.iter().any(|r| Solidcore.regions_overlap(r, &way, 1e-6) != Some(false))
+        Some(meets(at[2] + ball, ball - wide)? || meets(at[2] + left.floor_skin(), SQUARE)?)
     };
     let mut said = Vec::new();
-    let covered: Vec<[f64; 3]> = into.iter().filter(|i| covered(i)).map(|(at, _)| *at).collect();
-    for at in &covered {
-        let text = "Stock may still stand over this one, where the probe comes down. Cut it before probing.";
-        said.push(Finding { at: *at, kind: FindingKind::note(text, &[]) });
+    let mut covering: Vec<[f64; 3]> = Vec::new();
+    for i in &into {
+        let text = match covered(i) {
+            Some(false) => continue,
+            Some(true) => "Stock may still stand over this one, where the probe comes down. Cut it before probing.",
+            None => "Couldn't check for stock still standing over this one, where the probe comes down. Cut it before probing.",
+        };
+        covering.push(i.0);
+        said.push(Finding { at: i.0, kind: FindingKind::note(text, &[]) });
     }
-    for p in past.iter().filter(|p| !covered.iter().any(|c| (c[0] - p.center.x).hypot(c[1] - p.center.y) < 1e-3)) {
+    for p in past.iter().filter(|p| !covering.iter().any(|c| (c[0] - p.center.x).hypot(c[1] - p.center.y) < 1e-3)) {
         let text = match stands(p) {
             Some(false) => continue,
             Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
@@ -7844,7 +7917,8 @@ struct Made {
 }
 
 /// Whether operation `(si, oi)` reads the toolpath of `(sj, oj)`: the operations before it in the
-/// setups of its rest chain, or, for an inside bore, the operations before it in its own setup.
+/// setups of its rest chain, or, for one that asks what they left ([`reads_earlier`]), those before
+/// it in its own setup and in every setup its stock comes from.
 pub(super) fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si, oi): (usize, usize), (sj, oj): (usize, usize)) -> bool {
     if let Some(chain) = rest_chain(mfg, si, oi)
         && chain.contains(&sj)
@@ -7852,7 +7926,7 @@ pub(super) fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si
     {
         return true;
     }
-    sj == si && oj < oi && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
+    (if sj == si { oj < oi } else { stock_chain(mfg, si).contains(&sj) }) && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
 }
 
 /// How one operation of a generate came out.

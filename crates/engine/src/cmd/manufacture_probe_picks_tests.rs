@@ -390,6 +390,30 @@ fn a_probing_with_no_cycle_to_make_reads_no_vise_in_slices() {
     assert!((0.0..1e-3).contains(&(top(&boxes) - top(&slices))), "{} {}", top(&boxes), top(&slices));
 }
 
+/// Bill on a Preview, 2026-12-25: 186 s for a web across a whole stock that was no box, in a vise.
+/// Nothing said where the probe goes, so the vise was sliced everywhere, from its foot up.
+#[test]
+fn a_whole_stock_that_is_a_body_reads_the_vise_only_where_the_probe_goes() {
+    let vise_read = |body: bool| {
+        let dir = folder();
+        let mut s = job(blank(), Some(on_parallels()), dir.path());
+        if body {
+            run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "operation": "new_body", "body_name": "Bar"}));
+            Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = Stock::Body { body: "Bar".into(), also: Vec::new() };
+        }
+        let st = s.world_state().unwrap();
+        let (su, tool) = (setup(&s), &s.doc.manufacture.tools[0]);
+        let web = json!({"probe": "web_y", "target": [], "from_stock": true});
+        let web: Probe = serde_json::from_value(web).unwrap();
+        let (frame, mut g) = (Frame::of_wcs(&su.wcs).unwrap(), Geometry::default());
+        read(&s, &st, su, (0, None), &frame, &web, tool, &mut g, &mut Vec::new(), Stop::NEVER).unwrap();
+        g.obstacles.iter().filter(|o| o.kind == ObstacleKind::Fixture).map(|o| (o.name.clone(), o.bottom, o.top)).collect::<Vec<_>>()
+    };
+    let as_a_box = vise_read(false);
+    assert!(!as_a_box.is_empty());
+    assert_eq!(vise_read(true), as_a_box);
+}
+
 #[test]
 fn a_probe_lifted_over_a_jaw_still_sees_the_step_beside_it() {
     // A web across a blank 60 x 50, its tip 7 under the top. The jaw on the -Y side is at -6.5
@@ -606,6 +630,115 @@ fn the_top_after_the_flip_is_touched_off_its_holes_and_not_at_all_once_it_is_cut
     let _ = super::super::manufacture_toolpath::tests::add_op(&mut s, &second, face_off);
     let (_, t) = probe_in(&mut s, &second, "surface_z", top);
     assert!(cycles(&t).is_empty() && format!("{:?}", t.findings).contains("left nothing of the stock +Z"), "{t:?}");
+}
+
+/// Verify Vera, 2026-12-25: a side squared by less than the simulated stock's skin still stands in
+/// it at its full height, so it was taken for the bar's own side and nothing was said.
+#[test]
+fn a_side_of_the_bar_the_first_setup_skimmed_is_said_with_how_much() {
+    use crate::cmd::manufacture_toolpath::tests::passes;
+    let (mut s, contour, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    // Round the part 1.9 off it, down through the whole bar: .1 comes off only a side 2 off it.
+    let mut heights = passes(21.0, -10.0);
+    heights["radial_stock_to_leave"] = json!(1.9);
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = heights;
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind.clone()}));
+    let bar = |s: &mut Session, low: f64, high: f64| {
+        let stock = json!({"kind": "box", "min": [low, -1.9, -10.0], "max": [high, 41.9, 21]});
+        run(s, "cam.setup.update", json!({"setup": first, "stock": stock}));
+    };
+    let said = |s: &mut Session, probe: &str, sides: &[&str]| -> Vec<f64> {
+        let picks: Vec<Value> = sides.iter().map(|n| json!({"on": "stock", "geometry": {"kind": "face", "name": n}})).collect();
+        let (_, t) = probe_in(s, &second, probe, json!({"picks": picks}));
+        assert_eq!(cycles(&t).len(), 1, "{t:?}");
+        let off = t.findings.iter().filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths, .. } if text.contains("cut about {} off the stock") => lengths.first().copied(),
+            _ => None,
+        });
+        off.collect()
+    };
+    let about = |x: &[f64]| {
+        println!("said {x:?}");
+        x.len() == 1 && (x[0] - 0.1).abs() < 0.03
+    };
+    bar(&mut s, -1.9, 62.0);
+    assert!(about(&said(&mut s, "surface_x", &["+x"])));
+    assert!(said(&mut s, "surface_x", &["-x"]).is_empty(), "only rubbed");
+    assert!(about(&said(&mut s, "web_x", &["-x", "+x"])));
+    // Both sides lost the same: the web's middle is where it was, a side alone is not.
+    bar(&mut s, -2.0, 62.0);
+    assert!(said(&mut s, "web_x", &["-x", "+x"]).is_empty());
+    assert!(about(&said(&mut s, "surface_x", &["-x"])));
+    // Skimmed for only some of its height: touched where it was not, and nothing to say.
+    kind["passes"]["bottom"] = json!(0.0);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    assert!(said(&mut s, "surface_x", &["+x"]).is_empty());
+}
+
+/// The skim is found through a setup that cut nothing there, and a Stop is heard in the look.
+#[test]
+fn a_skim_from_two_setups_back_is_said_and_the_look_stops() {
+    use crate::cmd::manufacture_toolpath::tests::passes;
+    let (mut s, contour, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = passes(21.0, -10.0);
+    kind["passes"]["radial_stock_to_leave"] = json!(1.9);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    let bar = json!({"kind": "box", "min": [-1.9, -1.9, -10.0], "max": [62.0, 41.9, 21]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": bar}));
+    // The third setup stands as the first does.
+    let wcs = json!({"origin": [0.0, 0.0, 21.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]});
+    let third = json!({"op_number": 30, "part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": second}});
+    let third = run(&mut s, "cam.setup.create", third)["setup"].as_str().unwrap().to_string();
+    let said = |s: &mut Session, side: &str| {
+        let picks = json!([{"on": "stock", "geometry": {"kind": "face", "name": side}}]);
+        let (_, t) = probe_in(s, &third, "surface_x", json!({"picks": picks}));
+        assert_eq!(cycles(&t).len(), 1, "{t:?}");
+        t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("cut about {} off the stock")))
+    };
+    assert!(said(&mut s, "+x") && !said(&mut s, "-x"));
+    let (st, su) = (s.world_state().unwrap(), second_of(&s, &third));
+    let frame = Frame::new(su.wcs.origin, su.wcs.x_axis, su.wcs.z_axis).unwrap();
+    let flag = AtomicBool::new(false);
+    let skims = Skims { s: &s, st: &st, setup: &su, oi: 0, work_plane: None, frame: &frame, stop: Stop::on(&flag) };
+    let side = [Touch { spots: vec![(62.0, 17.0), (62.0, 23.0)], inward: (-1.0, 0.0) }];
+    let looked = skims.close_up(&side, (-31.0, 0.0), 0.15).unwrap();
+    assert!((looked[0].off((-31.0, 0.0)) - 0.1).abs() < 0.03 && looked[0].whole.is_empty(), "{:?}", looked[0].looks);
+    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(skims.close_up(&side, (-31.0, 0.0), 0.15).err().as_deref(), Some(STOPPED));
+}
+
+#[test]
+fn a_round_wall_is_off_only_when_it_lost_more_on_one_side() {
+    let round = ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 50.0, internal: false, bottom: -10.0, top: 0.0 };
+    assert_eq!(off_by(ProbeKind::Boss, &[(round.clone(), vec![0.2, 0.2, 0.2, 0.2])]), [0.0]);
+    assert_eq!(off_by(ProbeKind::Boss, &[(round, vec![0.0, 0.0, 0.0, 0.3])]), [0.3]);
+}
+
+/// A casting has no "top side" to go by when the whole stock is asked for after the flip.
+#[test]
+fn a_whole_body_stock_after_the_flip_asks_for_a_click_on_its_face() {
+    let (mut s, _, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "body", "body": "Part"}}));
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_z", "target": [], "from_stock": true});
+    let op = json!({"setup": second, "tool": "P", "kind": kind, "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let op = run(&mut s, "cam.operation.create", op)["operation"].clone();
+    let said = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+    assert!(said.contains("say where to probe it: click its face") && !said.contains("pick it again"), "{said}");
+}
+
+/// A probing on what an earlier setup left waits for that setup's toolpaths in a Generate, or each
+/// was made twice, once beside it and once for it.
+#[test]
+fn a_probing_on_the_stock_an_earlier_setup_left_waits_for_its_toolpaths() {
+    let (mut s, contour, second) = flipped(10.0);
+    let (web, _) = probe_in(&mut s, &second, "web_y", json!({"from_stock": true}));
+    let waits = |s: &Session| crate::cmd::manufacture_generate_order::waits_for(s, &web, std::slice::from_ref(&contour));
+    assert_eq!(waits(&s), Some(contour.clone()));
 }
 
 #[test]
