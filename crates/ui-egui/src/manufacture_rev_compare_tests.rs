@@ -232,6 +232,8 @@ fn rows_read_in_shop_words() {
     let flat = || part(RevKind::Flat);
     assert_eq!(row(RevWhat::Resized { from_mm: 25.4, to_mm: 28.575 }, hole(25.4), hole(28.575)), "Hole 1.0000 in is now 1.1250 in");
     assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pocket(), pocket()), "Pocket moved 0.1500 in +X");
+    let pad = || part(RevKind::Pad { width: 12.7, length: 19.05 });
+    assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pad(), pad()), "Pad moved 0.1500 in +X");
     assert_eq!(row(RevWhat::Moved { by: [3.81, -1.27, 0.001] }, hole(6.35), hole(6.35)), "Hole moved 0.1500 in +X, 0.0500 in -Y");
     // A floor that went down is lower, whichever way its metal lies.
     assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [0.0, 0.0, -1.27] }, flat(), flat()), "Face is 0.0500 in lower");

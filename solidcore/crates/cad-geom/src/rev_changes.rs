@@ -24,6 +24,8 @@ pub(crate) const WHOLE_TURN: f64 = 0.7;
 const SLOT: f64 = 2.0;
 /// A bore whose keyway comes this many times its radius from its axis is still told as a bore.
 const KEYED: f64 = 1.6;
+/// The most ways a raised block is looked for along.
+const WAYS: usize = 4;
 /// Of two possible partners the nearer is taken when the other is this many times as far.
 const CLEARLY: f64 = 2.0;
 
@@ -38,6 +40,8 @@ pub enum Kind {
     Slot(f64, f64),
     /// Any other hollow: its width and length.
     Pocket(f64, f64),
+    /// A raised block: its width and length.
+    Pad(f64, f64),
     /// Part of a round: its radius.
     Round(f64),
     /// A cone: a chamfer round a hole, a taper.
@@ -129,6 +133,16 @@ struct Group {
     main: Vec<usize>,
     /// The whole feature.
     whole: Vec<usize>,
+}
+
+/// A raised block.
+pub(crate) struct Pad {
+    /// Its walls, without what they stand on.
+    pub(crate) walls: Vec<usize>,
+    /// Its width and length.
+    size: [f64; 2],
+    /// The way its walls run and the way across it.
+    pub(crate) ways: (Vec3, Vec3),
 }
 
 /// One version, moved where the other lies.
@@ -323,6 +337,9 @@ impl Side<'_> {
         if matches!(ways.len(), 1 | 2) && ways.iter().all(faces_none) {
             return Kind::Flat;
         }
+        if let Some(Pad { size: [w, l], .. }) = self.pad(whole) {
+            return Kind::Pad(w, l);
+        }
         let along = self.down(whole).map(|(d, n)| {
             let size = |way: Vec3| {
                 let [lo, hi] = spread(self, whole, way);
@@ -335,6 +352,82 @@ impl Side<'_> {
             Some((w, l)) => Kind::Pocket(w, l),
             None => Kind::Surface,
         }
+    }
+
+    /// The walls of a raised block, without the floor it stands on, and how far apart they are both
+    /// ways: material lies between each two that face away from each other. `None` when any lie
+    /// across a gap, or there are not two pairs.
+    pub(crate) fn pad(&self, whole: &[usize]) -> Option<Pad> {
+        let forms = whole.iter().filter_map(|f| self.shape.faces.get(*f));
+        let flats: Vec<Vec3> = forms
+            .filter_map(|f| match f.form {
+                Form::Plane { normal, .. } => Some(self.to.vector(normal)),
+                _ => None,
+            })
+            .collect();
+        // The walls may come without the floor: they all run along what is square to two of them.
+        let mut tried: Vec<Vec3> = Vec::new();
+        for n in &flats {
+            for m in flats.iter().filter(|m| m.dot(*n).abs() < 0.01) {
+                let Some(down) = m.cross(*n).normalized() else {
+                    continue;
+                };
+                if tried.len() >= WAYS || tried.iter().any(|d| d.dot(down).abs() >= PARALLEL) {
+                    continue;
+                }
+                tried.push(down);
+                if let Some(pad) = self.pad_down(whole, down, *n) {
+                    return Some(pad);
+                }
+            }
+        }
+        None
+    }
+
+    /// The raised block that stands along `down`, with walls that face along `across`.
+    fn pad_down(&self, whole: &[usize], down: Vec3, across: Vec3) -> Option<Pad> {
+        let upright = |f: &usize| match self.shape.faces.get(*f).map(|f| &f.form) {
+            Some(Form::Plane { normal, .. }) => self.to.vector(*normal).dot(down).abs() < 0.01,
+            Some(Form::Cylinder { axis, .. }) => self.to.vector(*axis).dot(down).abs() >= PARALLEL,
+            _ => false,
+        };
+        let walls: Vec<usize> = whole.iter().copied().filter(upright).collect();
+        let mut wide = [None, None];
+        for f in walls.iter().filter_map(|f| self.shape.faces.get(*f)) {
+            let Form::Plane { normal, point } = f.form else {
+                continue;
+            };
+            let (n, p) = (self.to.vector(normal), self.to.point(point));
+            for g in walls.iter().filter_map(|f| self.shape.faces.get(*f)) {
+                let Form::Plane {
+                    normal: m,
+                    point: q,
+                } = g.form
+                else {
+                    continue;
+                };
+                if n.dot(self.to.vector(m)) > -PARALLEL {
+                    continue;
+                }
+                let between = (p - self.to.point(q)).dot(n);
+                if between <= 0.0 {
+                    return None;
+                }
+                let way = usize::from(n.dot(across).abs() < PARALLEL);
+                if let Some(w) = wide.get_mut(way) {
+                    *w = Some(w.unwrap_or(0.0_f64).max(between));
+                }
+            }
+        }
+        let [Some(w), Some(l)] = wide else {
+            return None;
+        };
+        let across = if w <= l { across } else { across.cross(down) };
+        Some(Pad {
+            walls,
+            size: [w.min(l), w.max(l)],
+            ways: (down, across),
+        })
     }
 
     /// Whether the hollow `whole` is a bore with a keyway or a flat: walls that cut into its round,
@@ -841,9 +934,14 @@ pub fn changes(
         to: Rigid3::IDENTITY,
     };
     let gone = |m: &FaceMatch| m.state == State::Changed;
-    let wrap = |g: Vec<Group>| g.into_iter().map(Some).collect::<Vec<_>>();
-    let mut ours = wrap(groups(&matches.old, old_feature, gone));
-    let mut theirs = wrap(groups(&matches.new, new_feature, gone));
+    let wrap = |s: &Side<'_>, g: Vec<Group>| -> Vec<Option<Group>> {
+        g.into_iter()
+            .flat_map(|g| pads_apart(s, g))
+            .map(Some)
+            .collect()
+    };
+    let mut ours = wrap(&a, groups(&matches.old, old_feature, gone));
+    let mut theirs = wrap(&b, groups(&matches.new, new_feature, gone));
     let mut out = Vec::new();
     unsure(&a, &b, matches, old_feature, new_feature, &mut out);
     let outline = |m: &[FaceMatch], f: usize| m.get(f).is_some_and(|m| m.state == State::Outline);
@@ -908,6 +1006,7 @@ pub fn changes(
         }
     }
     let same = limits.same;
+    with_their_tops(&a, &b, same, &mut out);
     ours.retain(|g| {
         let still = g.as_ref().and_then(|g| {
             still_there(
@@ -959,6 +1058,110 @@ pub fn changes(
     out
 }
 
+/// `g` with each raised block in it as a group of its own: blocks that stand on one face come as one
+/// feature with it. A block nothing changed on is left out.
+fn pads_apart(s: &Side<'_>, mut g: Group) -> Vec<Group> {
+    let Some((down, _)) = s.down(&g.whole) else {
+        return flats_apart(s, g);
+    };
+    let square = |f: usize| {
+        let form = s.shape.faces.get(f).map(|f| &f.form);
+        matches!(form, Some(Form::Plane { normal, .. }) if s.to.vector(*normal).dot(down).abs() >= PARALLEL)
+    };
+    let mut left: Vec<usize> = g.whole.iter().copied().filter(|f| !square(*f)).collect();
+    let mut pads = Vec::new();
+    while let Some(f) = left.pop() {
+        let mut one = vec![f];
+        let mut next = 0;
+        while let Some(f) = one.get(next).copied() {
+            next += 1;
+            for e in s.shape.edges.iter().filter(|e| e.faces.contains(&f)) {
+                for h in &e.faces {
+                    if let Some(i) = left.iter().position(|l| l == h) {
+                        one.push(left.swap_remove(i));
+                    }
+                }
+            }
+        }
+        one.sort_unstable();
+        if s.pad(&one).is_some() {
+            pads.push(one);
+        }
+    }
+    let mut out = Vec::new();
+    for whole in pads {
+        let (main, rest) = g.main.iter().partition(|f| whole.contains(f));
+        g.main = rest;
+        g.whole.retain(|f| !whole.contains(f));
+        out.push(Group { main, whole });
+    }
+    out.extend(flats_apart(s, g));
+    out.retain(|g| !g.main.is_empty());
+    out
+}
+
+/// `g` with each changed face as a group of its own when all of it is flats that face one way: the
+/// tops of blocks and the face they stand on are one feature by nothing else.
+fn flats_apart(s: &Side<'_>, g: Group) -> Vec<Group> {
+    let mut ways = g.whole.iter().map(|f| match s.shape.faces.get(*f)?.form {
+        Form::Plane { normal, .. } => Some(s.to.vector(normal)),
+        _ => None,
+    });
+    let first = ways.next().flatten();
+    if !first.is_some_and(|n| ways.all(|m| m.is_some_and(|m| m.dot(n) >= PARALLEL))) {
+        return vec![g];
+    }
+    let alone = |f: usize| Group {
+        main: vec![f],
+        whole: vec![f],
+    };
+    g.main.into_iter().map(alone).collect()
+}
+
+/// The top of a boss or a pad that moved goes with it: it is no change of its own.
+fn with_their_tops(a: &Side<'_>, b: &Side<'_>, same: f64, out: &mut Vec<Change>) {
+    let raised = |c: &Change| {
+        let kind = c.old.as_ref().map(|p| p.kind);
+        match (kind, c.what) {
+            (Some(Kind::Boss(_) | Kind::Pad(..)), What::Moved(by)) => Some(by),
+            _ => None,
+        }
+    };
+    let meets = |s: &Side<'_>, x: Option<&Part>, y: Option<&Part>| {
+        x.zip(y).is_some_and(|(x, y)| {
+            let on = |e: &crate::rev_match::EdgeShape, p: &Part| {
+                e.faces.iter().any(|f| p.faces.contains(f))
+            };
+            s.shape.edges.iter().any(|e| on(e, x) && on(e, y))
+        })
+    };
+    let (tops, mut rest): (Vec<Change>, Vec<Change>) =
+        std::mem::take(out).into_iter().partition(|c| {
+            matches!(
+                (c.what, c.old.as_ref().map(|p| p.kind)),
+                (What::Moved(_), Some(Kind::Flat))
+            ) && c.also.is_empty()
+        });
+    for top in tops {
+        let What::Moved(to) = top.what else { continue };
+        let its = rest.iter_mut().find(|c| {
+            raised(c).is_some_and(|by| (by - to).len() <= 10.0 * same)
+                && meets(a, c.old.as_ref(), top.old.as_ref())
+                && meets(b, c.new.as_ref(), top.new.as_ref())
+        });
+        let Some(c) = its else {
+            rest.push(top);
+            continue;
+        };
+        for (p, t) in [(&mut c.old, top.old), (&mut c.new, top.new)] {
+            if let (Some(p), Some(t)) = (p, t) {
+                p.faces.extend(t.faces);
+            }
+        }
+    }
+    *out = rest;
+}
+
 /// Of one sort: two holes, two pockets.
 fn sort(k: Kind) -> usize {
     match k {
@@ -969,6 +1172,7 @@ fn sort(k: Kind) -> usize {
         Kind::Cone => 4,
         Kind::Flat => 5,
         Kind::Surface => 6,
+        Kind::Pad(..) => 7,
     }
 }
 
@@ -988,7 +1192,7 @@ fn found_again<'m>(
 /// moved still has its walls.
 fn one_feature(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, old: &[FaceMatch]) -> bool {
     let kind = sort(a.kind(&ga.whole));
-    kind <= 2
+    (kind <= 2 || kind == 7)
         && kind == sort(b.kind(&gb.whole))
         && found_again(&ga.whole, old).any(|f| gb.whole.contains(&f))
 }
