@@ -42,6 +42,13 @@ use crate::{Feeds, Loop2, Stop, ToolpathError};
 /// counts as unreached: rounding, not geometry.
 const REACH_SLACK: f64 = 1e-6;
 
+/// How far (mm) the part's section just under a picked edge may be from the edge itself: read a hair lower
+/// and to the body's own tolerance, on a chamfer already modelled too.
+const READ_OFF: f64 = 0.05;
+
+/// Edges nearer in height than this (mm) are at one level.
+const SAME_LEVEL: f64 = 1e-3;
+
 /// How near a picked edge a point is on it (mm).
 const ON_EDGE: f64 = 1e-6;
 
@@ -86,6 +93,25 @@ pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f6
         return Err(ToolpathError::ToolDoesNotFit);
     }
     Ok((depth, offset))
+}
+
+/// How far below the picked edges `tool`'s tip goes at the lowest, cutting `profile` of `width`. `None`:
+/// it can't cut that, which the toolpath says itself.
+pub fn tip_depth(tool: &Tool, profile: EdgeProfile, width: f64, tip_offset: f64) -> Option<f64> {
+    let radius = tool.diameter / 2.0;
+    match tool.tip_angle {
+        Some(tip) if profile.is_chamfer() => chamfer_geometry(width, tip_offset, tip / 2.0, radius, tip_flat(tool)).ok().map(|(depth, _)| depth),
+        // The last step is down the wall, however fine the steps are.
+        _ => edge_steps(profile, width, width / 2.0, radius, tool.corner_radius).ok()?.0.last().map(|s| s.depth),
+    }
+}
+
+/// The way on and off beside a picked edge, and the picked bodies' metal it keeps off
+/// ([`crate::Geometry::beside`]).
+#[derive(Clone, Copy)]
+pub struct WaysOn<'a> {
+    pub comp: &'a crate::comp::Comp,
+    pub beside: &'a [crate::fixtures::OwnSection],
 }
 
 /// The radius of the flat at `tool`'s tip, 0 for a sharp one. A center drill's tip diameter is its
@@ -151,7 +177,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
-    (comp, leads): (Option<&crate::comp::Comp>, Option<&crate::comp::Comp>),
+    (comp, leads): (Option<&crate::comp::Comp>, Option<WaysOn<'_>>),
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -180,13 +206,22 @@ pub fn chamfer_around<K: Regions>(
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
     let mut log = crate::comp::CompLog::default();
-    let leads =
-        leads.filter(|_| comp.is_none()).map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), (offset, width + offset)));
+    // The cone's radius `up` from the tip, and its body's over that.
+    let wide = |up: f64| (tip_flat(tool) + up * (tip / 2.0).tan()).min(tool.diameter / 2.0);
+    let leads = leads
+        .filter(|_| comp.is_none())
+        .map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), (offset, width + offset)).beside(l.beside, (top, z), wide));
+    // The first place the lead's arc has no room, and the radius asked for.
+    let mut straight = None;
     let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
     let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside, RegionPlace::Inside)), entry: None };
     for cp in paths {
         stop.check()?;
-        if let Some(Led { on, segs, off }) = leads.as_ref().map(|l| l.led(&cp, stop)).transpose()?.flatten() {
+        let led = leads.as_ref().map(|l| l.led(&cp, stop)).transpose()?;
+        if let Some(room) = &leads {
+            straight = straight.or_else(|| room.no_arc(led.as_ref().and_then(Option::as_ref), &cp));
+        }
+        if let Some(Led { on, segs, off }) = led.flatten() {
             if let Some(p) = on.first().or(segs.first()).map(|s| s.start()) {
                 path.retract_and_enter(p, z, retract, clearance);
                 crate::comp::cut_plain(&mut path, &on, &segs, &off, z);
@@ -205,7 +240,7 @@ pub fn chamfer_around<K: Regions>(
         match (comp, &cp) {
             (Some(c), CentrePath::Round(lp, place)) => {
                 let kept = if *place == RegionPlace::Inside { &within } else { &outer };
-                if let Some((segs, leads)) = crate::contour::comp_start(kernel, lp, kept, c, c.tool_radius)? {
+                if let Some((segs, leads)) = crate::contour::comp_start(kernel, lp, kept, c, c.tool_radius, |_, _| true)? {
                     crate::comp::cut(&mut path, &segs, &leads, z, z, None, (retract, clearance), false)?;
                     continue;
                 }
@@ -223,6 +258,7 @@ pub fn chamfer_around<K: Regions>(
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
     findings.extend(log.findings());
+    findings.extend(no_arc_note(straight, z));
     Ok((path.finish(clearance), findings))
 }
 
@@ -244,6 +280,13 @@ fn end_round_notes(chains: &[OpenChain], past: f64, top: f64, findings: &mut Vec
         let text = "The picked edge goes on smoothly past this end, so the tool's round also cuts {} of what comes next. Pick that edge too, or check that it can stay";
         findings.push(Finding { at: [p.x, p.y, top], kind: FindingKind::note(text, &[past]) });
     }
+}
+
+/// The note at the first place (and the radius asked for) where a lead's arc had no room.
+fn no_arc_note(straight: Option<(Vec2, f64)>, z: f64) -> Option<Finding> {
+    let (p, radius) = straight?;
+    let text = "The lead radius of {} does not fit beside this edge, so the tool goes on or off it straight there. A smaller lead radius may fit";
+    Some(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[radius]) })
 }
 
 /// A flat, bull or ball end mill's radius `up` from its tip.
@@ -312,12 +355,14 @@ struct LeadRoom<'a, K> {
     /// The tool centre's offset from the edge, and the tool's radius at the top face.
     offset: f64,
     reach: f64,
+    /// The outlines of the metal beside the edges, each with the tool's radius at its height.
+    beside: Vec<(Seg2, f64)>,
 }
 
 impl<'a, K: Regions> LeadRoom<'a, K> {
     fn new(
         kernel: &'a K,
-        leads: &'a crate::comp::Comp,
+        ways: WaysOn<'a>,
         centres: &Centres,
         fence: &'a [(String, Vec<Region2>)],
         (regions, openings, chains): (&[Region2], &[Region2], &'a [OpenChain]),
@@ -332,7 +377,27 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
             outline.extend(areas.flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().copied()));
         }
         let (outer, within) = (kept(around, RegionPlace::Outside), kept(centres.inside.clone(), RegionPlace::Inside));
-        LeadRoom { kernel, leads, fence, outer, within, chains, outline, offset, reach }
+        LeadRoom { kernel, leads: ways.comp, fence, outer, within, chains, outline, offset, reach, beside: Vec::new() }
+    }
+
+    /// With the metal of `sections` read for edges at `top` to keep off, for a tip at `z` and a tool
+    /// `wide(h)` in radius `h` over it.
+    fn beside(mut self, sections: &[crate::fixtures::OwnSection], (top, z): (f64, f64), wide: impl Fn(f64) -> f64) -> Self {
+        for s in sections.iter().filter(|s| s.over.is_some_and(|o| (o - top).abs() < SAME_LEVEL) && s.top > z) {
+            let radius = wide(s.top - z);
+            self.beside.extend(s.regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|e| (*e, radius)));
+        }
+        self
+    }
+
+    /// Whether `pieces`, on or off at `p` of the run `along`, cut no metal beside it that the run itself
+    /// doesn't come as near.
+    fn off_metal(&self, pieces: &[Seg2], p: Vec2, along: &[Seg2]) -> bool {
+        self.beside.iter().all(|(edge, radius)| {
+            let need = radius.min(edge.distance_to(p)) - REACH_SLACK;
+            pieces.iter().all(|s| crate::grow::seg_gap(s, edge) >= need)
+                || along.iter().any(|s| crate::grow::seg_gap(s, edge) <= self.offset.abs() + READ_OFF)
+        })
     }
 
     /// `cp` with its way on and off. `None`: no room for either, or what the fence holds is in the
@@ -341,7 +406,16 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
         let led = match cp {
             CentrePath::Round(lp, place) => {
                 let kept = if *place == RegionPlace::Inside { &self.within } else { &self.outer };
-                let start = crate::contour::comp_start(self.kernel, lp, kept, self.leads, self.leads.tool_radius)?;
+                // Smaller where metal beside the edge leaves no room for the whole of it anywhere.
+                let mut start = None;
+                for share in [1.0, 0.5, 0.25] {
+                    let comp = crate::comp::Comp { radius: self.leads.radius * share, straight: self.leads.straight * share, ..*self.leads };
+                    start =
+                        crate::contour::comp_start(self.kernel, lp, kept, &comp, comp.tool_radius, |pieces, p| self.off_metal(pieces, p, &lp.segs))?;
+                    if start.is_some() || self.beside.is_empty() {
+                        break;
+                    }
+                }
                 start.map(|(segs, l)| {
                     let p = segs.first().map_or(l.start, |s| s.start());
                     Led { on: l.on(p), off: l.off(p), segs }
@@ -349,7 +423,8 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
             }
             CentrePath::Along(segs, i) => {
                 let picked = self.chains.get(*i).map_or(&[][..], |c| &c.chain);
-                let (on, off) = crate::comp::open_leads(segs, self.leads, |pieces, p| self.clears(pieces, p, picked));
+                let (on, off) =
+                    crate::comp::open_leads(segs, self.leads, |pieces, p| self.clears(pieces, p, picked) && self.off_metal(pieces, p, segs));
                 Some(Led { on, segs: segs.clone(), off }).filter(|l| !(l.on.is_empty() && l.off.is_empty()))
             }
         };
@@ -363,13 +438,26 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
         Ok(Some(led))
     }
 
+    /// Where `cp` starts, and the radius asked for, when the arc on or off has no room in `led`.
+    fn no_arc(&self, led: Option<&Led>, cp: &CentrePath) -> Option<(Vec2, f64)> {
+        let arc = |pieces: &[Seg2]| pieces.iter().any(|s| matches!(s, Seg2::Arc { .. }));
+        let whole = led.is_some_and(|l| arc(&l.on) && (arc(&l.off) || !self.leads.lead_out_arc));
+        // In a round hole a lead is as small as the hole makes it; nothing to say.
+        let hole = matches!(cp, CentrePath::Round(lp, RegionPlace::Inside) if lp.segs.iter().all(|s| matches!(s, Seg2::Arc { .. })));
+        if whole || hole || self.leads.radius <= REACH_SLACK {
+            return None;
+        }
+        let at = led.and_then(|l| l.segs.first()).copied().or_else(|| cp.segs(None).first().copied())?;
+        Some((at.start(), self.leads.radius))
+    }
+
     /// Whether the straight from `a` to `b` stays on the side the tool centre may go beside a loop.
     fn between(&self, cp: &CentrePath, a: Vec2, b: Vec2) -> bool {
-        let CentrePath::Round(_, place) = cp else { return false };
+        let CentrePath::Round(lp, place) = cp else { return false };
         let kept = if *place == RegionPlace::Inside { &self.within } else { &self.outer };
         let straight = Seg2::Line { a, b };
         let mut sides = kept.keep.iter().flat_map(|(regions, _)| regions).flat_map(|r| r.loops()).flat_map(|l| &l.segs);
-        a.dist(b) <= ON_EDGE || !sides.any(|s| crate::grow::seg_gap(&straight, s) <= ON_EDGE)
+        a.dist(b) <= ON_EDGE || (!sides.any(|s| crate::grow::seg_gap(&straight, s) <= ON_EDGE) && self.off_metal(&[straight], b, &lp.segs))
     }
 
     /// Whether `pieces`, on or off at the end `p` of a run along `picked`, stay off every outline:
@@ -637,7 +725,7 @@ pub fn chamfer_stepped<K: Regions>(
     cusp: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
-    leads: Option<&crate::comp::Comp>,
+    leads: Option<WaysOn<'_>>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -664,6 +752,8 @@ pub fn chamfer_stepped<K: Regions>(
     let mut ends: Vec<Vec2> = Vec::new();
     // Where the tool stood after each: past its way off, where it had one.
     let mut stood: Vec<Option<[f64; 3]>> = Vec::new();
+    // The first place the lead's arc has no room, the radius asked for, and the height there.
+    let mut straight = None;
     // How far a loop may start from the last one's end and still be followed down: a little more
     // than the step itself (the steps are centres `step` apart at most).
     let reach = steps.windows(2).map(|w| (w[1].offset - w[0].offset).hypot(w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
@@ -678,12 +768,17 @@ pub fn chamfer_stepped<K: Regions>(
             None => Vec::new(),
         };
         let follow = fence.is_empty() && paths.len() == ends.len();
-        let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top));
+        let wide = |up: f64| radius_at(radius, tool.corner_radius, up);
+        let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top).beside(l.beside, (top, z), wide));
         let mut next_ends = Vec::new();
         let mut next_stood = Vec::new();
         for (i, cp) in paths.iter().enumerate() {
+            let led = room.as_ref().map(|r| r.led(cp, stop)).transpose()?;
+            if let Some(room) = &room {
+                straight = straight.or_else(|| room.no_arc(led.as_ref().and_then(Option::as_ref), cp).map(|(p, radius)| (p, radius, z)));
+            }
             if let Some(room) = &room
-                && let Some(Led { on, segs, off }) = room.led(cp, stop)?
+                && let Some(Led { on, segs, off }) = led.flatten()
                 && let Some(p) = on.first().or(segs.first()).map(|s| s.start())
             {
                 // From this path's own last way off to its next way on, beside the edge. From another
@@ -726,6 +821,9 @@ pub fn chamfer_stepped<K: Regions>(
     }
     let past = steps.iter().map(|s| past_end(radius_at(radius, tool.corner_radius, s.depth), s.offset)).fold(0.0, f64::max);
     end_round_notes(chains, past, top, &mut findings);
+    if let Some((p, radius, z)) = straight {
+        findings.extend(no_arc_note(Some((p, radius)), z));
+    }
     // A narrow spot is named once, as the deepest step (the widest offset) found it.
     findings.append(&mut narrow);
     for (fixture, length, p) in blocked {

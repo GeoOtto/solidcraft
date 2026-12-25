@@ -166,6 +166,10 @@ pub struct Geometry {
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
     /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
     pub own_part: Vec<fixtures::OwnSection>,
+    /// For a 2D chamfer with leads: the picked bodies cut across at a few heights from just under each
+    /// height the picks are at (`over`) down to the tool's tip, so the way on or off beside one edge
+    /// keeps off metal across a narrow slot from it.
+    pub beside: Vec<fixtures::OwnSection>,
     /// For a 2D contour of edges picked at several heights: the lowest, over which `own_part`
     /// stands. Said where that leaves cutting out.
     pub lowest_pick: Option<f64>,
@@ -1273,6 +1277,7 @@ fn made<K: Regions>(
             // With no comp at the control the operation's own leads (George, 2026-12-07: arc on and
             // off); one saved without any goes straight down beside the edge as it did.
             let plain = leads.filter(|_| comp.is_none()).and_then(comp::plain_leads);
+            let plain = plain.as_ref().map(|comp| chamfer::WaysOn { comp, beside: &geometry.beside });
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
@@ -1310,7 +1315,7 @@ fn made<K: Regions>(
                         *tip_offset,
                         heights,
                         keep.as_ref(),
-                        (comp.as_ref(), plain.as_ref()),
+                        (comp.as_ref(), plain),
                         &feeds,
                         stop,
                     )
@@ -1326,7 +1331,7 @@ fn made<K: Regions>(
                         *cusp,
                         heights,
                         keep.as_ref(),
-                        plain.as_ref(),
+                        plain,
                         &feeds,
                         stop,
                     )

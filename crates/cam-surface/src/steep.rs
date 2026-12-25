@@ -3262,8 +3262,8 @@ mod tests {
             let q = [[-x, -40.0, -z], [x, -40.0, z], [x, 40.0, z], [-x, 40.0, -z]];
             crate::facets::Facets::new([([q[0], q[1], q[2]], 0usize), ([q[0], q[2], q[3]], 0)], 1e-4).unwrap()
         };
-        for (deg, want) in [(10.0, false), (27.0, false), (30.5, true), (45.0, true), (80.0, true)] {
-            let part = plane(10.0, 10.0 * f64::from(deg).to_radians().det_tan());
+        for (deg, want) in [(10f64, false), (27.0, false), (30.5, true), (45.0, true), (80.0, true)] {
+            let part = plane(10.0, 10.0 * deg.to_radians().det_tan());
             for n in [[1.0, 0.0], [0.0, 1.0]] {
                 assert_eq!(as_steep(&part, &stack, [0.0, 0.0], n, &s, Stop::NEVER).unwrap(), want, "{deg} degrees, {n:?}");
             }

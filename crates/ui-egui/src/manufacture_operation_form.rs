@@ -2887,6 +2887,8 @@ impl OperationForm {
                         match self.chamfer_leads {
                             // Saved, and its radius not changed: as it was.
                             Some(saved) if (saved.map_or(0.0, |l| l.radius) - radius).abs() <= SAME_WIDTH_MM => saved,
+                            // No radius: straight down on the edge, as one saved with no leads shows.
+                            _ if radius <= SAME_WIDTH_MM => None,
                             // By the tool's size (George, 2026-12-07), with the radius in the box.
                             _ => doc.manufacture.tool(&self.tool).map(|t| Leads { radius, ..Leads::for_tool(t.diameter) }),
                         }
@@ -6431,7 +6433,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         }
         if form.strategy.has_passes() || form.strategy == StrategyChoice::Chamfer {
             my_defaults::row(doc, ui, form, Own::LeadRadius, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
+                let hover = match form.strategy {
+                    StrategyChoice::Chamfer => tr!("ui.cam_op_tip_chamfer_lead_radius"),
+                    _ => tr!("ui.cam_op_tip_lead_radius"),
+                };
+                tip(ui, hover, |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
             });
         }
         if form.strategy == StrategyChoice::Adaptive {
