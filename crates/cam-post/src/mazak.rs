@@ -185,6 +185,8 @@ struct Mazak<'a> {
     feed: Option<String>,
     cycle: Option<String>,
     tool: Option<u32>,
+    /// A tool has run in this program, one typed lines called included.
+    tools_seen: bool,
     coolant: Coolant,
     /// `G68.2` is active.
     inclined: bool,
@@ -228,6 +230,7 @@ impl<'a> Mazak<'a> {
             feed: None,
             cycle: None,
             tool: None,
+            tools_seen: false,
             coolant: Coolant::Off,
             inclined: false,
             shape: false,
@@ -447,6 +450,17 @@ impl<'a> Mazak<'a> {
                 self.w.comment(&line);
             }
         }
+        // And the tools typed lines call, so the operator loads them too.
+        for n in job.setups.iter().flat_map(|s| s.toolpaths).flat_map(crate::haas::typed_tools) {
+            if !listed.contains(&n) {
+                listed.push(n);
+                let line = job.tools.iter().find(|t| t.number == n).map_or_else(
+                    || format!("T{n} - CALLED BY TYPED LINES, NOT IN THE TOOL LIST"),
+                    |t| format!("T{n} D={} CR={} - {}", self.len(t.diameter), self.len(t.corner_radius), t.description),
+                );
+                self.w.comment(&line);
+            }
+        }
         self.w.block(&[match self.units {
             Units::Inch => "G20",
             Units::Millimetre => "G21",
@@ -578,6 +592,7 @@ impl<'a> Mazak<'a> {
                     self.w.typed(line.trim());
                 }
                 self.tool = None;
+                self.tools_seen |= !solidcraft_cam_model::manual::tools_called(lines).is_empty();
                 self.square = false;
                 self.angles = None;
             }
@@ -787,10 +802,11 @@ impl<'a> Mazak<'a> {
         self.retract_z();
         self.park();
         self.square_table();
-        if self.job.options.optional_stop && self.tool.is_some() {
+        if self.job.options.optional_stop && self.tools_seen {
             self.w.block(&["M01"]);
         }
         self.tool = Some(tool.number);
+        self.tools_seen = true;
         self.pos = None;
         if tool.manual_tool_change {
             match self.handover {

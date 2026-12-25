@@ -449,6 +449,18 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
+/// The numbers of the tools a Manual NC entry's typed lines call; none for any other toolpath.
+pub(crate) fn typed_tools(tp: &Toolpath) -> Vec<u32> {
+    tp.moves
+        .iter()
+        .filter_map(|m| match &m.kind {
+            MoveKind::Manual { action: ManualAction::PassThrough { lines } } => Some(solidcraft_cam_model::manual::tools_called(lines)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 /// The first tool a run uses (Manual NC entries, which have none, are passed over).
 fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
     run.ranges.iter().find_map(|(si, from, to)| {
@@ -1043,9 +1055,21 @@ impl<'a> Haas<'a> {
         }
         let mut listed: Vec<u32> = Vec::new();
         // By tool number, as the shop's programs list them.
-        let mut used: Vec<&Tool> = order.iter().flatten().flatten().copied().collect();
-        used.sort_by_key(|t| t.number);
-        for t in used {
+        let used = order.iter().flatten().flatten().copied();
+        // And the tools typed lines call, so the operator loads them too.
+        let paths = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter());
+        let typed: Vec<u32> = paths.filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| typed_tools(tp)).collect();
+        let mut used: Vec<(u32, Option<&Tool>)> =
+            used.map(|t| (t.number, Some(t))).chain(typed.iter().map(|n| (*n, job.tools.iter().find(|t| t.number == *n)))).collect();
+        used.sort_by_key(|(n, _)| *n);
+        for (n, t) in used {
+            let Some(t) = t else {
+                if !listed.contains(&n) {
+                    listed.push(n);
+                    self.w.comment(&format!("T{n} - CALLED BY TYPED LINES, NOT IN THE TOOL LIST"));
+                }
+                continue;
+            };
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let mut line = format!("T{} D={} CR={}", t.number, self.len(t.diameter), self.len(t.corner_radius));
@@ -1053,10 +1077,10 @@ impl<'a> Haas<'a> {
                     line.push_str(&format!(" TIP={}DEG", num(a.to_degrees(), 1).trim_end_matches('.')));
                 }
                 // Left out when any of the tool's offsets has no plain work Z: a part list would
-                // read as the whole.
+                // read as the whole. So is that of a tool typed lines call: how low they go isn't read.
                 let per: Option<Vec<(&str, f64)>> = lowest
                     .iter()
-                    .find(|(n, _)| *n == t.number)
+                    .find(|(n, _)| *n == t.number && !typed.contains(n))
                     .and_then(|(_, offsets)| offsets.iter().map(|(o, z)| z.map(|z| (o.as_str(), z))).collect());
                 match per.as_deref() {
                     Some([(_, z)]) => line.push_str(&format!(" - ZMIN={}", self.len(*z))),
@@ -1654,6 +1678,8 @@ impl<'a> Haas<'a> {
                 }
                 self.tool = None;
                 self.stopped = false;
+                // A tool they called has run: the next tool change gets its optional stop.
+                self.tools_seen |= !solidcraft_cam_model::manual::tools_called(lines).is_empty();
                 // Typed lines may start the spindle: the next tool change writes M05.
                 self.spindle_off = false;
             }
