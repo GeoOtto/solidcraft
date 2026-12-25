@@ -931,12 +931,12 @@ fn together<A: Measured, B: Measured>(
         _ => return (State::Unsure, on, spaced()),
     };
     if !free {
-        let state = if worst <= limits.same {
-            State::Same
-        } else {
-            State::Slight
+        return match on <= limits.same {
+            _ if worst <= limits.same => (State::Same, worst, None),
+            // The surface has not moved: a face beside it did, and says by how much.
+            true => (State::Outline, on, None),
+            false => (State::Slight, worst, None),
         };
-        return (state, worst, None);
     }
     if let ([i], [j]) = (ours, theirs)
         && let (Some(Form::Free(Some(m))), Some(Form::Free(Some(n)))) =

@@ -248,6 +248,18 @@ impl Side<'_> {
         if let Some(d) = full(false).reduce(f64::max) {
             return Kind::Boss(d);
         }
+        // A step is a floor and the wall on one side of it: nothing faces that wall, so it has no
+        // width of its own.
+        let mut ways: Vec<Vec3> = Vec::new();
+        for n in &flats {
+            if !ways.iter().any(|w| w.dot(*n) >= PARALLEL) {
+                ways.push(*n);
+            }
+        }
+        let faces_none = |w: &Vec3| ways.iter().all(|v| v.dot(*w) > -PARALLEL);
+        if matches!(ways.len(), 1 | 2) && ways.iter().all(faces_none) {
+            return Kind::Flat;
+        }
         // Looking down it: along a corner's axis, else square to the most walls.
         let square = |d: Vec3| flats.iter().filter(|n| n.dot(d).abs() < 0.01).count();
         let down = rounds

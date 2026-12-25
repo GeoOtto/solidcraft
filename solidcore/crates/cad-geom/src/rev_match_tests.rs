@@ -429,7 +429,8 @@ fn a_small_change_says_how_much() {
         "{:?}",
         m.old[6]
     );
-    assert_eq!(m.old[1].state, State::Slight);
+    // The flat it goes through has not moved: only its edge has.
+    assert_eq!((m.old[1].state, m.old[1].off(LIMITS)), (State::Outline, false));
     let m = told(&a, &Plate::new([100.0, 60.0, 20.01], &HOLES, None));
     assert!(
         m.old[1].state == State::Slight && (m.old[1].apart - 0.01).abs() < 1e-6,

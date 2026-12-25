@@ -408,11 +408,12 @@ fn small_and_shape_changes_are_told() {
     assert!(lines(&a, &a).is_empty());
 }
 
-/// Two holes swapped for two others as near: no pairing is guessed.
+/// Two holes swapped for two others as near: no pairing is guessed. The plate isn't square, or a
+/// quarter turn would lay both on their partners.
 #[test]
 fn equally_good_partners_are_not_paired() {
     let two =
-        |x: f64, y: f64| made(&[boxed(100.0, 100.0, 20.0), hole(50.0 - x, 50.0 - y, 4.0), hole(50.0 + x, 50.0 + y, 4.0), hole(20.0, 45.0, 3.0)]);
+        |x: f64, y: f64| made(&[boxed(100.0, 110.0, 20.0), hole(50.0 - x, 50.0 - y, 4.0), hole(50.0 + x, 50.0 + y, 4.0), hole(20.0, 45.0, 3.0)]);
     let l = lines(&two(20.0, 0.0), &two(0.0, 20.0));
     assert_eq!(l.iter().filter(|l| l.ends_with("new")).count(), 2, "{l:?}");
     assert_eq!(l.iter().filter(|l| l.ends_with("gone")).count(), 2, "{l:?}");
