@@ -941,6 +941,8 @@ fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s15
             "G65 P9812 X2. Z-0.25 Q0.4 R0.2 S154.03",
             "G65 P9810 X0. Y0. Z-0.25 F40.",
             "G65 P9812 Y1. Q0.4 S154.03",
+            // The web moved the offset, so the bore's start is written again.
+            "G65 P9810 X0. Y0. Z-0.25 F40.",
             "G65 P9814 D0.75 Q0.4 S154.03",
             "G65 P9810 X0. Y0. Z1. F40.",
             "G65 P9810 X3. Y0. Z0.25 F40.",
@@ -4018,6 +4020,17 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     // The tool list names each tool's lowest Z in every offset.
     assert!(text.contains("ZMIN=0.5 G54, 0.5 G55, 0.5 G56"), "{text}");
 
+    // A row of holes goes in one cycle in each vise, and each vise's first hole states its own:
+    // a cycle never carries into another offset (Verify Vera, #530).
+    let hole = |x: f64| cycle(p(x, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0);
+    let holes = path("Holes", "drill", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), hole(0.0), rapid(p(1.0, 0.0, 1.0)), hole(1.0)]);
+    let text = run_setup(&vf2(), &s, &probe_tools(), &[holes], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    for offset in ["G54", "G55", "G56"] {
+        let first = format!("G00 G90 {offset} X0. Y0. S1000 M03");
+        assert_block(&text, &[&first, "G43 H2 Z1. M08", "G98 G81 X0. Y0. Z-0.25 R0.1 F5.", "X1. Y0.", "G80"]);
+    }
+    assert_eq!(text.matches("G98 G81").count(), 3, "{text}");
+
     // By part: every operation in the holding vise, then in each of the others.
     s.run_order = RunOrder::ByPart;
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
@@ -4085,4 +4098,144 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     s.run_on.clear();
     let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert!(!text.contains(" - G5"), "{text}");
+}
+
+/// The 2-10865 line-by-line diff: the shop sets G187 once per operation, P2 on the adaptive and
+/// P3 on the contours, the bore and the chamfer, and never changes it inside an operation; a
+/// contour that leaves stock roughs. The strategies' own "last depth is finishing" mark is
+/// overruled for those operations, and a facing operation keeps its face level.
+#[test]
+fn smoothing_is_set_once_per_operation_by_what_the_operation_does() {
+    let kind = |v: serde_json::Value| -> OperationKind {
+        let mut v = v;
+        if let Some(m) = v.as_object_mut() {
+            let face = operation("x", Compensation::Computer);
+            if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = face.kind {
+                m.insert("passes".into(), serde_json::to_value(passes).unwrap_or_default());
+            }
+        }
+        OperationKind::ThreeAxis(serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}")))
+    };
+    let moves = || {
+        vec![section("depth 1", false), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), section("depth 2", true), line(p(2.0, 0.0, 1.0), 10.0)]
+    };
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let levels = |k: OperationKind| -> Vec<String> {
+        let mut s = setup(54);
+        let mut op = operation("op", Compensation::Computer);
+        op.kind = k;
+        s.operations = vec![op];
+        let text = run_setup(&vf2(), &s, &tools(), &[path("op", "em", 5000.0, moves())], shop.clone(), None).unwrap_or_default();
+        text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b).to_string()).collect()
+    };
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "adaptive2d", "faces": [], "optimal_load": 1.0}))), ["G187 P2"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}))), ["G187 P3"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "chamfer2d", "edges": [], "width": 0.5, "tip_offset": 0.5}))), ["G187 P3"]);
+    // A contour leaving stock for a later pass roughs.
+    let mut rough = kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}));
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) = &mut rough {
+        passes.radial_stock_to_leave = 0.25;
+    }
+    assert_eq!(levels(rough), ["G187 P2"]);
+    // Facing keeps its level; an operation the rule doesn't name follows its sections as before.
+    assert_eq!(levels(operation("op", Compensation::Computer).kind), ["G187 P1"]);
+}
+
+/// The 2-10865 line-by-line diff: the shop drills a row of holes in one cycle, the next hole by
+/// its `X` alone (`G98 G81 X-0.75 ...`, `X0.75`, `G80`). A rapid between two holes of the same
+/// cycle at the level the cycle returns to (G98) is that `X Y` block; any other rapid still
+/// cancels the cycle first.
+#[test]
+fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        cycle(p(0.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        rapid(p(1.0, 0.0, 1.0)),
+        cycle(p(1.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // Up and over: not at the return level, so the cycle ends first.
+        rapid(p(1.0, 0.0, 2.0)),
+        rapid(p(3.0, 0.0, 2.0)),
+        cycle(p(3.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // At the return level but not over the next hole: never an X Y block inside the cycle.
+        rapid(p(4.0, 1.0, 2.0)),
+        cycle(p(5.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+    ];
+    let text = run(&vf2(), &[path("Holes", "drill", 2000.0, moves)]);
+    assert_block(
+        &text,
+        &[
+            "G98 G81 X0. Y0. Z-0.25 R0.1 F5.",
+            "X1. Y0.",
+            "G80",
+            "G00 Z2.",
+            "X3.",
+            "G98 G81 X3. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+            "G00 X4. Y1.",
+            "G98 G81 X5. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+        ],
+    );
+}
+
+/// The 2-10865 diff: between the two webs the toolpath rose to the same clearance twice, and the
+/// post wrote the same `G65 P9810` twice. A protected move to where the probe already is moves
+/// nothing and is not written.
+#[test]
+fn a_protected_move_to_where_the_probe_is_is_not_written() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = post_probe(55, probe_path("Probe top", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9810 X1. Y1. Z0.4 F40.",
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+}
+
+/// Vera on #498: an operation whose name is blank is called by its id, so it still gets a
+/// comment of its own.
+#[test]
+fn an_operation_with_a_blank_name_is_called_by_its_id() {
+    let mut s = setup(54);
+    let mut op = operation("op-8", Compensation::Computer);
+    op.name = "  ".into();
+    s.operations = vec![op];
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let text = run_setup(&vf2(), &s, &tools(), &[path("op-8", "em", 5000.0, moves)], PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(OP-8)"), "{text}");
+}
+
+/// Vera on #498: two posted operations with the same name get the same comment, so the program
+/// can't tell them apart: the later one is named in a warning.
+#[test]
+fn two_operations_with_one_name_are_said() {
+    let mut s = setup(54);
+    let mut a = operation("op-1", Compensation::Computer);
+    a.name = "Face1".into();
+    let mut b = operation("op-2", Compensation::Computer);
+    b.name = "face1 ".into();
+    s.operations = vec![a, b];
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let paths = [path("op-1", "em", 5000.0, moves()), path("op-2", "em", 5000.0, moves())];
+    let (_, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let said: Vec<_> = warnings.iter().filter(|w| w.text.contains("also called")).collect();
+    assert_eq!(said.len(), 1, "{warnings:?}");
+    assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }
