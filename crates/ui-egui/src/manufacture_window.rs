@@ -1906,9 +1906,8 @@ fn program_view(
             if let Some(state) = crate::manufacture_making::row(app, &oid) {
                 let line = match state {
                     Some(done) => {
-                        let line = tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string();
                         let seconds = crate::manufacture_making::seconds(app, &oid);
-                        crate::manufacture_generate::with_seconds(ui.ctx(), &line, seconds)
+                        crate::manufacture_generate::generating_words(ui.ctx(), done, seconds)
                     }
                     None => waiting_text(app, program, &oid),
                 };

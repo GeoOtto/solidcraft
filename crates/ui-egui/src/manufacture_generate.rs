@@ -328,6 +328,11 @@ pub(crate) fn with_seconds(ctx: &egui::Context, line: &str, seconds: Option<f64>
     format!("{line} · {time}")
 }
 
+/// How far one toolpath has got, in the same words on its row and in its open form.
+pub(crate) fn generating_words(ctx: &egui::Context, fraction: f64, seconds: Option<f64>) -> String {
+    with_seconds(ctx, &tr!("ui.cam.generating_row", percent = &percent(fraction)), seconds)
+}
+
 /// A fraction as a whole percentage, for the progress text.
 pub(crate) fn percent(f: f64) -> String {
     format!("{:.0}", (f.clamp(0.0, 1.0) * 100.0).floor())
