@@ -503,8 +503,7 @@ impl<K: Regions> Level<'_, K> {
 
     /// The way from `at` over cut floor to beside the squares `group`, and the cut from there that
     /// takes them.
-    fn over_sliver(&mut self, group: &[usize], at: Option<Vec2>) -> Result<Option<(Vec<Vec2>, Seg2)>, ToolpathError> {
-        let Some(at) = at else { return Ok(None) };
+    fn over_sliver(&mut self, group: &[usize], at: Option<Vec2>, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
         let n = group.len().max(1) as f64;
         let mid = group.iter().fold(Vec2::new(0.0, 0.0), |m, k| m + self.sq.at(*k)) * (1.0 / n);
         let wide = group.iter().map(|k| self.sq.at(*k).dist(mid)).fold(0.0, f64::max) + 0.75 * self.sq.size;
@@ -512,9 +511,7 @@ impl<K: Regions> Level<'_, K> {
             return Ok(None);
         }
         let near = self.r + 4.0 * self.sq.size + wide;
-        let Some(way) = self.way(at, 40.0 * self.r, (&[mid], near), &|sq, k| sq.at(k).dist(mid) <= near) else { return Ok(None) };
-        let link: Vec<Vec2> = std::iter::once(at).chain(way.iter().skip(1).map(|k| self.sq.at(*k))).collect();
-        let link = self.pulled(&link)?;
+        let Some((link, lifted)) = self.over_to(at, mid, near, in_air)? else { return Ok(None) };
         let Some(&from) = link.last() else { return Ok(None) };
         let Some(u) = (mid - from).normalized() else { return Ok(None) };
         let to = from + u * (from.dist(mid) - self.r + wide).max(self.sq.size);
@@ -524,7 +521,61 @@ impl<K: Regions> Level<'_, K> {
                 return Ok(None);
             }
         }
-        Ok(Some((link, Seg2::Line { a: from, b: to })))
+        Ok(Some((link, lifted, vec![Seg2::Line { a: from, b: to }])))
+    }
+
+    /// The way from `at` to an end of a long thin strip, the squares `group`, and a cut down its
+    /// middle. `None` for a short one, or where the tool can't run along it.
+    fn along_sliver(&mut self, group: &[usize], at: Option<Vec2>, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
+        let (Some(at), Some(&first)) = (at, group.first()) else { return Ok(None) };
+        // How many squares along each is, from one end: the farthest from anywhere is an end.
+        let ours: std::collections::HashSet<usize> = group.iter().copied().collect();
+        let steps_from = |k: usize| {
+            let mut seen = std::collections::HashSet::from([k]);
+            let mut out = vec![(k, 0usize)];
+            let mut next = 0;
+            while let Some(&(k, d)) = out.get(next) {
+                next += 1;
+                out.extend(self.sq.beside(k).filter(|n| ours.contains(n) && seen.insert(*n)).map(|n| (n, d + 1)));
+            }
+            out
+        };
+        let end = steps_from(first).last().map_or(first, |e| e.0);
+        let along = steps_from(end);
+        let each = (0.5 * self.r / self.sq.size).ceil().max(1.0) as usize;
+        let count = along.last().map_or(0, |a| a.1) / each + 1;
+        if count < 2 {
+            return Ok(None);
+        }
+        let mut sums = vec![(Vec2::new(0.0, 0.0), 0.0); count];
+        for (k, d) in &along {
+            let s = &mut sums[d / each];
+            *s = (s.0 + self.sq.at(*k), s.1 + 1.0);
+        }
+        let mut middle: Vec<Vec2> = std::iter::once(self.sq.at(end)).chain(sums.iter().map(|s| s.0 * (1.0 / s.1))).collect();
+        middle.extend(along.last().map(|a| self.sq.at(a.0)));
+        if middle[0].dist(at) > middle[middle.len() - 1].dist(at) {
+            middle.reverse();
+        }
+        for w in middle.windows(2) {
+            let n = (w[0].dist(w[1]) / self.sq.size).ceil().max(1.0) as usize;
+            for i in 0..=n {
+                if !self.may_stand(w[0] + (w[1] - w[0]) * (i as f64 / n as f64), 0.0)? {
+                    return Ok(None);
+                }
+            }
+        }
+        let (start, near) = (middle[0], self.r + 4.0 * self.sq.size);
+        let Some((link, lifted)) = self.over_to(Some(at), start, near, in_air)? else { return Ok(None) };
+        let Some(&from) = link.last() else { return Ok(None) };
+        let n = (from.dist(start) / self.sq.size).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            if !self.may_stand(from + (start - from) * (i as f64 / n as f64), 0.0)? {
+                return Ok(None);
+            }
+        }
+        let points: Vec<Vec2> = std::iter::once(from).chain(middle).collect();
+        Ok(Some((link, lifted, points.windows(2).filter(|w| w[0].dist(w[1]) > TOL).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect())))
     }
 
     /// [`Level::refresh`] round `points`, a tile of the level at a time: a pass round a big part
@@ -845,6 +896,26 @@ impl<K: Regions> Level<'_, K> {
         Some(w.into_iter().rev().map(|k| self.sq.at(k)).collect())
     }
 
+    /// The way from `at` over cut floor to a square within `near` of `p`; else down by there, and
+    /// then `true`.
+    fn over_to(&mut self, at: Option<Vec2>, p: Vec2, near: f64, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool)>, ToolpathError> {
+        let there = |sq: &Squares, k: usize| sq.at(k).dist(p) <= near;
+        if let Some(at) = at
+            && let Some(way) = self.way(at, 40.0 * self.r, (&[p], near), &there)
+        {
+            let link: Vec<Vec2> = std::iter::once(at).chain(way.iter().skip(1).map(|k| self.sq.at(*k))).collect();
+            return Ok(Some((self.pulled(&link)?, false)));
+        }
+        let [i0, j0, i1, j1] = self.sq.window(p, p, near);
+        let clear = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i).filter(|k| self.clear(*k));
+        let Some(k) = clear.min_by(|a, b| self.sq.at(*a).dist(p).total_cmp(&self.sq.at(*b).dist(p)).then(a.cmp(b))) else { return Ok(None) };
+        if self.sq.at(k).dist(p) > near {
+            return Ok(None);
+        }
+        let Some(link) = self.landing(self.sq.at(k), in_air) else { return Ok(None) };
+        Ok(Some((self.pulled(&link)?, true)))
+    }
+
     /// Whether the tool goes straight from `a` to `b` without touching stock or leaving the area.
     fn straight(&self, a: Vec2, b: Vec2) -> Result<bool, ToolpathError> {
         let Some(way) = (b - a).normalized() else { return Ok(true) };
@@ -1120,11 +1191,6 @@ impl<'a, K: Regions> Exact<'a, K> {
         }
         Ok(out)
     }
-}
-
-/// Whether the squares `a` and `b` lie side by side, or are the same.
-fn beside(sq: &Squares, a: usize, b: usize) -> bool {
-    a == b || sq.beside(b).any(|n| n == a)
 }
 
 /// The stretches of `area`'s edges along which more than [`WALL_STEP`] of stock is left once `cut`
@@ -1440,21 +1506,11 @@ pub fn clear_level<K: Regions>(
         let Some(i) = (0..steps.len()).min_by(|a, b| far(&steps[*a]).total_cmp(&far(&steps[*b])).then(a.cmp(b))) else { break };
         let segs = steps.remove(i);
         let Some(from) = begin(&segs) else { continue };
-        let k = level.sq.of(from);
         // Over cut floor to a square beside it, and in from there.
-        let way = at.and_then(|p| level.way(p, 40.0 * r, (&[from], 2.0 * size), &|sq, n| beside(sq, n, k)));
-        let lifted = way.is_none();
-        let mut link: Vec<Vec2> = match (&way, at) {
-            (Some(w), Some(p)) => std::iter::once(p).chain(w.iter().skip(1).map(|k| level.sq.at(*k))).collect(),
-            _ => {
-                let Some(w) = level.landing(level.sq.at(k), &in_air) else {
-                    missed.push(segs);
-                    continue;
-                };
-                w
-            }
+        let Some((mut link, lifted)) = level.over_to(at, from, 2.0 * size, &in_air)? else {
+            missed.push(segs);
+            continue;
         };
-        link = level.pulled(&link)?;
         link.push(from);
         at = segs.last().map(|s| s.end());
         level.mark_along(&segs);
@@ -1462,17 +1518,20 @@ pub fn clear_level<K: Regions>(
         cut.push((Run { link: true, lifted, down: None, points: link }, line));
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
     }
-    // Slivers and crumbs between passes: the tool goes out over each and no farther.
+    // Slivers and crumbs between passes: the tool goes out over each and no farther, or along it.
     level.look_for_slivers(&within, stop)?;
     level.refresh(low, high);
-    for group in groups(&level) {
-        stop.check()?;
-        let Some((link, over)) = level.over_sliver(&group, at)? else { continue };
-        at = Some(over.end());
-        level.mark_along(&[over]);
-        let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
-        cut.push((Run { link: true, lifted: false, down: None, points: link }, line));
-        cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, vec![over]));
+    for long in [true, false] {
+        for group in groups(&level) {
+            stop.check()?;
+            let found = if long { level.along_sliver(&group, at, &in_air)? } else { level.over_sliver(&group, at, &in_air)? };
+            let Some((link, lifted, over)) = found else { continue };
+            at = over.last().map(|s| s.end());
+            level.mark_along(&over);
+            let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+            cut.push((Run { link: true, lifted, down: None, points: link }, line));
+            cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, over));
+        }
     }
     // The bites, measured on the lines and arcs, and the moves.
     let bites = Exact::new(kernel, material, r, feeds.link_gap, cut.iter().map(|c| &c.1)).along(cut.iter().map(|c| &c.1), feeds.link_gap, stop)?;

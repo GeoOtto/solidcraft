@@ -192,6 +192,14 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
             from = m.to;
         }
     }
+    if std::env::var("STEER_LEFT").is_ok() {
+        for k in 0..stands.len() {
+            if stands[k] && case.floor.iter().any(|g| holds(g, mid(k % nx, k / nx))) {
+                let p = mid(k % nx, k / nx);
+                println!("LEFT {:.3} {:.3}", p.x / IN, p.y / IN);
+            }
+        }
+    }
     for k in 0..stands.len() {
         if stands[k] && case.floor.iter().any(|g| holds(g, mid(k % nx, k / nx))) {
             out.left += px * px / IN / IN;
