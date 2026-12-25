@@ -57,3 +57,23 @@ fn a_cut_off_the_page_or_of_another_picture_is_refused() {
     assert!(cut_view(&short, &page, &[], &[found([0.0, 0.0, 9.0, 9.0], vec![])], 0).is_err());
     assert!(cut_view(&good, &PageLines::default(), &[], &[found([0.0, 0.0, 9.0, 9.0], vec![])], 0).is_err());
 }
+
+#[test]
+fn a_dimensions_line_goes_with_the_number_over_or_beside_it_and_an_edge_does_not() {
+    // Between two witness lines run past it, and an edge of the part with its neighbours at its ends.
+    let across = [[20.0, 40.0], [60.0, 40.0]];
+    let up = [[80.0, 10.0], [80.0, 30.0]];
+    let witnesses = [[[20.0, 30.0], [20.0, 41.0]], [[60.0, 30.0], [60.0, 41.0]], [[70.0, 10.0], [81.0, 10.0]], [[70.0, 30.0], [81.0, 30.0]]];
+    let edge = [[[20.0, 5.0], [60.0, 5.0]], [[20.0, 5.0], [20.0, 25.0]], [[60.0, 5.0], [60.0, 25.0]]];
+    let lines: Vec<[[f64; 2]; 2]> = [across, up].into_iter().chain(witnesses).chain(edge).collect();
+    let words = |x: f64, y: f64| [[x, y], [x + 6.0, y], [x + 6.0, y + 3.0], [x, y + 3.0]];
+    let by = |k: usize, corners: [[f64; 2]; 4]| {
+        let mid = |a: [f64; 2], b: [f64; 2]| [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1])];
+        runs_by(lines[k], mid(corners[0], corners[3]), mid(corners[1], corners[2]), 3.0) && between_witnesses(k, &lines)
+    };
+    assert!(by(0, words(37.0, 41.0)), "over it");
+    assert!(by(1, words(82.0, 18.0)), "beside it");
+    assert!(!by(0, words(37.0, 48.0)) && !by(1, words(90.0, 18.0)), "words further off are another's");
+    assert!(!by(0, words(64.0, 41.0)), "past its end");
+    assert!(!by(6, words(37.0, 6.0)), "an edge of the part");
+}

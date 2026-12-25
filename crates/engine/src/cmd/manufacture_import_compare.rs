@@ -30,12 +30,12 @@ use solidcraft_cam_sim::Obstacle;
 use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame, wcs_frame};
 use solidcraft_cam_sim::stock::{CANCEL_SPANS, DexelStock, MAX_COLUMNS};
 use solidcraft_cam_sim::{Cutter, SimOptions, motion::Span, spans_through};
-use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, ImportCompare, ImportInAir, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
 };
 use solidcraft_doc::manufacture_locked as locked;
+use solidcraft_doc::{Document, ModelState};
 use solidcraft_geom::Vec3Geom;
 use solidcraft_math::{Rigid3, Vec3};
 
@@ -53,6 +53,12 @@ pub static COMMANDS: &[CommandSpec] =
         .contract(&COMPARE)
         .output(output_schema_for::<ImportCompared>)
         .params("operation: id of an operation rebuilt from an imported job → deeper, leaves, cell (mm), within_tolerance")];
+
+#[cfg(test)]
+thread_local! {
+    /// Compares worked out on this thread, not taken from a copy.
+    pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// How far across a column's match is looked for, mm, whatever the grid: a fixed distance, so a
 /// coarse grid's search can't make a real gouge read small (Verify Vera, #350, who asked for about
@@ -666,10 +672,62 @@ fn across(s: &DexelStock, i: usize, j: usize, depth: f64, nx: usize, ny: usize, 
     best
 }
 
+/// Compares a copy computed ahead for the window ([`crate::Session::ahead`]): a compare takes
+/// seconds to minutes, so the window's own run takes the copy's answer instead of cutting it all
+/// again and freezing meanwhile.
+#[derive(Default)]
+struct KeptCompares(Vec<KeptCompare>);
+
+/// One compare: where it started (the model's evaluation held weakly, so its address can't be
+/// reused while this is kept), and its reply with the program it left, or why it refused.
+struct KeptCompare {
+    params: Value,
+    doc: Arc<Document>,
+    state: Weak<ModelState>,
+    answer: std::result::Result<(Value, Arc<Manufacture>), String>,
+}
+
+impl KeptCompare {
+    /// Whether compare `p` on `s` starts here: the cheap checks first, the design last.
+    fn is(&self, s: &Session, p: &Value) -> bool {
+        self.params == *p
+            && std::ptr::eq(self.state.as_ptr(), Arc::as_ptr(&s.model.state()))
+            && (Arc::ptr_eq(&self.doc, &s.doc) || *self.doc == *s.doc)
+    }
+}
+
+/// `cam.operation.compare_import`. A copy computing ahead keeps its answer, and the window's run
+/// that follows takes it when it starts from the same design.
 fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
+    let Some(kept) = s.model.kept() else { return compare_now(s, p) };
+    if !s.is_copy {
+        let here: &Session = s;
+        let found = kept.with_attached::<KeptCompares, _>(|k| k.0.iter().find(|c| c.is(here, p)).map(|c| c.answer.clone()));
+        return match found.flatten() {
+            Some(Ok((reply, program))) => {
+                s.doc_mut().manufacture = program;
+                Ok(reply)
+            }
+            Some(Err(why)) => Err(EngineError::Other(why)),
+            None => compare_now(s, p),
+        };
+    }
+    let (doc, state) = (s.doc.clone(), Arc::downgrade(&s.model.state()));
+    let answer = compare_now(s, p);
+    // One stopped has no answer to keep.
+    if !s.stop_token().is_stopped() && !solidcraft_doc::progress::cancelled() {
+        let answer = answer.as_ref().map(|reply| (reply.clone(), s.doc.manufacture.clone())).map_err(ToString::to_string);
+        let _ = kept.with_attached::<KeptCompares, _>(|k| k.0.push(KeptCompare { params: p.clone(), doc, state, answer }));
+    }
+    answer
+}
+
+fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.operation.compare_import";
+    #[cfg(test)]
+    COMPARED.with(|n| n.set(n.get() + 1));
     let r: CompareImportParams = crate::schema::read(CMD, p)?;
-    let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, format!("no operation {:?}", r.operation)))?;
+    let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, "that toolpath is no longer in the program"))?;
     let setup = s.doc.manufacture.setups[si].clone();
     let op = setup.operations[oi].clone();
     if op.imported.is_none() {

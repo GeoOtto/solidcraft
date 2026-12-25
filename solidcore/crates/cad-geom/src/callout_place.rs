@@ -19,6 +19,21 @@ const OFF_MM: f64 = 0.05;
 /// How much worse than standing off to the side of what it measures a callout standing past its
 /// ends is: a dimension's number is between its extension lines unless there is no room.
 const PAST_ENDS: f64 = 10.0;
+/// How near a leader's end is to the round it points at, as a share of the letters' height.
+const AT_RIM: f64 = 0.5;
+/// How near its words a leader's end is the one at them, as a share of the letters' height.
+const AT_WORDS: f64 = 1.5;
+/// How far off its words a callout's own dimension line can pass, in letters.
+const BY_WORDS: f64 = 1.0;
+/// A direction's part smaller than this is none.
+const NO_PART: f64 = 1e-6;
+/// How far short of what it measures a dimension's drawn line may stop (its arrow's head is drawn
+/// apart from it), as a share of the letters' height.
+const ARROW: f64 = 1.25;
+/// How nearly along its size a dimension's drawn line runs, as the cosine: about 1 degree.
+const DRAWN_ALONG: f64 = 0.9998;
+/// How square a drawn line runs to a direction: about 1 degree, as the cosine.
+const SQUARE: f64 = 0.02;
 /// Most points given for one thing to be seen by.
 const MAX_SEEN: usize = 24;
 /// Points round a rim it is seen by, and a bolt circle is drawn with.
@@ -98,6 +113,17 @@ impl Sheet {
             middle: bl.lerp(tr, 0.5),
             wide: br.dist(bl),
             high: tl.dist(bl),
+        })
+    }
+
+    /// The top, front and side views, for looking at what each could show and not where.
+    pub fn standard() -> [Self; 3] {
+        [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)].map(|(right, up)| Self {
+            right,
+            up,
+            middle: Vec3::ZERO,
+            wide: 1.0,
+            high: 1.0,
         })
     }
 
@@ -222,10 +248,25 @@ pub fn edge_on(normal: Vec3, n: Vec3) -> bool {
     normal.dot(n).abs() <= 1e-9
 }
 
+/// Whether a circle is round about the line through `at` along `axis` with `p` inside it: turning
+/// what it is the edge of takes `p` to any other place as far from that line.
+pub fn turns_within(rim: &Rim, at: Vec3, axis: Vec3, p: Vec3) -> bool {
+    let off = |q: Vec3| {
+        let v = q - at;
+        (v - axis * v.dot(axis)).len()
+    };
+    parallel(rim.axis, axis) && off(rim.center) <= SAME_MM && off(p) < rim.radius
+}
+
 /// Whether `p` is on the line through `at` along `axis`.
 pub fn on_line(p: Vec3, at: Vec3, axis: Vec3) -> bool {
     let v = p - at;
     (v - axis * v.dot(axis)).len() <= SAME_MM
+}
+
+/// Whether two points are the same.
+pub fn same_point(a: Vec3, b: Vec3) -> bool {
+    a.dist(b) <= SAME_MM
 }
 
 /// The outermost rim toward `n` of those square to it.
@@ -309,17 +350,78 @@ fn leader(place: &mut Place, center: Vec3, radius: f64) {
     }
 }
 
-/// The place of a round's size, its rims given: at the one its callout stands nearest to on the
-/// print, on its end toward the reader, with a leader.
-pub fn round_place(rims: &[Rim], sheet: Sheet) -> Option<Place> {
+/// How far `p` is outside a circle as the sheet sees it; less than 0 inside.
+fn outside(rim: &Rim, p: Vec3, n: Vec3) -> f64 {
+    let across = p - rim.center;
+    (across - n * across.dot(n)).len() - rim.radius
+}
+
+/// The rim a callout's leader ends at, or inside, of those the sheet sees end on. The end at the
+/// words points at nothing. None when rounds on two axes are about as near an end.
+pub fn rim_pointed_at(rims: &[Rim], sheet: &Sheet, leader: &[Vec3]) -> Option<Rim> {
     let n = sheet.toward();
-    let near = |r: &Rim| {
-        let across = sheet.middle - r.center;
-        (across - n * across.dot(n)).len()
+    let letter = sheet.wide.min(sheet.high);
+    let at_words = |p: &Vec3| {
+        let off = |d: Vec3| (*p - sheet.middle).dot(d).abs() - sheet.half(d);
+        off(sheet.right) <= letter * AT_WORDS && off(sheet.up) <= letter * AT_WORDS
     };
+    // A leader too short to tell its two ends apart by that is all there is to go by.
+    let tips: Vec<Vec3> = leader.iter().copied().filter(|p| !at_words(p)).collect();
+    let ends = if tips.is_empty() { leader } else { &tips };
+    let near = letter * AT_RIM;
+    let gap = |r: &Rim| {
+        ends.iter()
+            .map(|p| outside(r, *p, n))
+            .filter(|d| *d <= near)
+            .map(f64::abs)
+            .min_by(f64::total_cmp)
+    };
+    let within: Vec<(Rim, f64)> = rims
+        .iter()
+        .filter(|r| parallel(r.axis, n))
+        .filter_map(|r| Some((*r, gap(r)?)))
+        .collect();
+    let (rim, least) = *within.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let unsure = within
+        .iter()
+        .any(|(r, d)| *d < least * 2.0 + letter * 0.25 && !on_line(r.center, rim.center, n));
+    (!unsure).then_some(rim)
+}
+
+/// The rim a callout stands nearest to, of those the sheet sees end on. `plainly`: none when
+/// another is about as near.
+pub fn nearest_rim(rims: &[Rim], sheet: &Sheet, plainly: bool) -> Option<Rim> {
+    let n = sheet.toward();
+    let near = |r: &Rim| outside(r, sheet.middle, n).max(0.0);
     let own = || rims.iter().copied().filter(|r| parallel(r.axis, n));
     let nearest = own().min_by(|a, b| near(a).total_cmp(&near(b)))?;
-    let rim = outermost(own().filter(|r| on_line(r.center, nearest.center, n)), n)?;
+    let far = near(&nearest) * 1.5 + sheet.wide.min(sheet.high) * 0.5;
+    let unsure = plainly && own().any(|r| !on_line(r.center, nearest.center, n) && near(&r) < far);
+    (!unsure).then_some(nearest)
+}
+
+/// How many rounds these rims are of: the ones on one line are one.
+pub fn count_rounds(rims: &[Rim]) -> usize {
+    let mut apart: Vec<&Rim> = Vec::new();
+    for rim in rims {
+        if !apart
+            .iter()
+            .any(|h| parallel(h.axis, rim.axis) && on_line(rim.center, h.center, h.axis))
+        {
+            apart.push(rim);
+        }
+    }
+    apart.len()
+}
+
+/// The place of a round's size, its rims given: at the one its callout's `leader` ends at on the
+/// print, else the one it stands nearest to, on its end toward the reader, with a leader.
+pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3]) -> Option<Place> {
+    let n = sheet.toward();
+    let nearest =
+        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, false))?;
+    let own = rims.iter().copied().filter(|r| parallel(r.axis, n));
+    let rim = outermost(own.filter(|r| on_line(r.center, nearest.center, n)), n)?;
     let mut place = Place::on(&sheet, rim.center);
     leader(&mut place, rim.center, rim.radius);
     place.seen.push(round_points(
@@ -371,6 +473,18 @@ impl End {
         }
     }
 
+    /// Several faces' at one level, as one.
+    pub fn joined(ends: Vec<Self>) -> Option<Self> {
+        let mut ends = ends.into_iter();
+        let mut all = ends.next()?;
+        for end in ends {
+            all.from.extend(end.from);
+            all.seen.extend(end.seen);
+        }
+        all.seen.truncate(MAX_SEEN);
+        Some(all)
+    }
+
     /// A line nobody sees, such as a turned part's middle.
     pub fn of_axis(at: Vec3) -> Self {
         Self {
@@ -386,21 +500,108 @@ pub fn to_face(at: Vec3, normal: Vec3, point: Vec3, size: f64) -> Option<Vec3> {
     ((apart.abs() - size).abs() <= SAME_MM).then(|| normal * apart.signum())
 }
 
-/// The way from `a` to `b` a size between them is given along: the view's across or up, else
-/// straight.
-pub fn along_which(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Option<Vec3> {
+/// The ways from `a` to `b` a size between them could be given along: the view's across and up,
+/// both when both are that size, else straight.
+pub fn ways_along(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Vec<Vec3> {
     let n = sheet.toward();
     let d = b - a;
     let flat = d - n * d.dot(n);
-    [sheet.right, sheet.up, flat.normalized()?]
+    let way = |w: Vec3| {
+        let far = d.dot(w);
+        ((far.abs() - size).abs() <= SAME_MM).then(|| w * far.signum())
+    };
+    let square: Vec<Vec3> = [sheet.right, sheet.up]
         .into_iter()
-        .find_map(|w| {
-            let far = d.dot(w);
-            ((far.abs() - size).abs() <= SAME_MM).then(|| w * far.signum())
-        })
+        .filter_map(way)
+        .collect();
+    if square.is_empty() {
+        return flat.normalized().and_then(way).into_iter().collect();
+    }
+    square
+}
+
+/// Flat faces that look along one direction, by where they stand along it, low to high.
+#[derive(Clone, Debug)]
+pub struct Levels {
+    /// The way they look.
+    pub dir: Vec3,
+    /// Each level's place along `dir`, and which of the faces are at it.
+    pub at: Vec<(f64, Vec<usize>)>,
+}
+
+impl Levels {
+    /// The levels of flat faces given as their normal and a point.
+    pub fn of(flats: &[(Vec3, Vec3)]) -> Vec<Self> {
+        let mut all: Vec<Self> = Vec::new();
+        for (k, (normal, point)) in flats.iter().enumerate() {
+            let k_dir = all.iter().position(|l| parallel(l.dir, *normal));
+            let k_dir = k_dir.unwrap_or_else(|| {
+                all.push(Self {
+                    dir: *normal,
+                    at: Vec::new(),
+                });
+                all.len() - 1
+            });
+            if let Some(levels) = all.get_mut(k_dir) {
+                levels.at.push((point.dot(levels.dir), vec![k]));
+            }
+        }
+        for levels in &mut all {
+            levels.at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            levels.at.dedup_by(|b, a| {
+                let same = (b.0 - a.0).abs() <= SAME_MM;
+                if same {
+                    a.1.append(&mut b.1);
+                }
+                same
+            });
+        }
+        all
+    }
+
+    /// The level at `at` along them.
+    pub fn level(&self, at: f64) -> Option<usize> {
+        let near = self.at.partition_point(|l| l.0 < at - SAME_MM);
+        let l = self.at.get(near)?;
+        ((l.0 - at).abs() <= SAME_MM).then_some(near)
+    }
+
+    /// Each two levels `size` apart, the lower first.
+    pub fn apart(&self, size: f64) -> Vec<(usize, usize)> {
+        let up = |(i, l): (usize, &(f64, Vec<usize>))| Some((i, self.level(l.0 + size)?));
+        self.at
+            .iter()
+            .enumerate()
+            .filter_map(up)
+            .filter(|(i, j)| i != j)
+            .collect()
+    }
+
+    /// The levels `size` from `p`, with the way there.
+    pub fn from_point(&self, p: Vec3, size: f64) -> Vec<(usize, Vec3)> {
+        let here = p.dot(self.dir);
+        [1.0, -1.0]
+            .into_iter()
+            .filter_map(|side| Some((self.level(here + size * side)?, self.dir * side)))
+            .collect()
+    }
 }
 
 impl Span {
+    /// What tells it from the others of its size: the way it goes and where its two ends stand along
+    /// that. Two holes in line across it are one place: one dimension is for both.
+    fn stand(&self) -> (Vec3, [f64; 2]) {
+        // One way for both senses: its first part plainly not 0 is positive.
+        let back = <[f64; 3]>::from(self.along)
+            .into_iter()
+            .find(|v| v.abs() > NO_PART)
+            .is_some_and(|v| v < 0.0);
+        let along = if back { -self.along } else { self.along };
+        let at = |e: &End| e.from.first().map_or(0.0, |p| p.dot(along));
+        let (a, b) = (at(&self.a), at(&self.b));
+        (along, [a.min(b), a.max(b)])
+    }
+
     /// Where its ends stand along it from the callout, and how far off to the side they are.
     fn stands(&self, sheet: &Sheet) -> (f64, f64, f64) {
         let across = sheet.toward().cross(self.along);
@@ -417,6 +618,165 @@ impl Span {
         let ((a, off_a), (b, off_b)) = (end(&self.a), end(&self.b));
         (a.min(b), a.max(b), (off_a + off_b) * 0.5)
     }
+}
+
+/// Whether two spans stand at one place on the part.
+fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool {
+    parallel(*a, *b) && at.iter().zip(stood).all(|(x, y)| (x - y).abs() <= SAME_MM)
+}
+
+/// How many places these spans are besides those `known`, counted as [`count_spans`] does.
+pub fn count_spans_besides(spans: &[Span], known: &[Span]) -> usize {
+    let known: Vec<(Vec3, [f64; 2])> = known.iter().map(Span::stand).collect();
+    let apart = |s: &&Span| !known.iter().any(|k| same_place(k, &s.stand()));
+    count_spans(&spans.iter().filter(apart).cloned().collect::<Vec<_>>())
+}
+
+/// How many places these spans are, one told twice or either way round being one.
+pub fn count_spans(spans: &[Span]) -> usize {
+    let mut apart: Vec<(Vec3, [f64; 2])> = Vec::new();
+    for stand in spans.iter().map(Span::stand) {
+        if !apart.iter().any(|s| same_place(s, &stand)) {
+            apart.push(stand);
+        }
+    }
+    apart.len()
+}
+
+/// A line of a callout's that passes by its words: over, under or beside them, or straight on from
+/// them. A witness line, off at the end of the dimension, is not one.
+struct ByWords {
+    /// The way it runs.
+    way: Vec3,
+    /// Its two ends along that way from the words' middle, low first.
+    ends: [f64; 2],
+    /// How far off to the side it passes.
+    off: f64,
+}
+
+fn by_words(sheet: &Sheet, lines: &[Vec3]) -> Vec<ByWords> {
+    let letter = sheet.wide.min(sheet.high);
+    let passes = |pair: &[Vec3]| {
+        let &[p, q] = pair else { return None };
+        let way = (q - p).normalized().filter(|_| p.dist(q) > letter * 0.2)?;
+        let across = sheet.toward().cross(way);
+        let (u, w) = ((p - sheet.middle).dot(way), (q - sheet.middle).dot(way));
+        let off = (p - sheet.middle).dot(across);
+        (off.abs() <= sheet.half(across) + letter * BY_WORDS).then_some(ByWords {
+            way,
+            ends: [u.min(w), u.max(w)],
+            off,
+        })
+    };
+    lines.chunks_exact(2).filter_map(passes).collect()
+}
+
+/// The ways a callout's own dimension line runs: a line with the words' middle beside it, or two in
+/// line with the words between them. Empty when no line says (a leader, an ordinate, none drawn).
+pub fn measures_along(sheet: &Sheet, lines: &[Vec3]) -> Vec<Vec3> {
+    let letter = sheet.wide.min(sheet.high);
+    let near = by_words(sheet, lines);
+    let own = |l: &&ByWords| {
+        let [lo, hi] = l.ends;
+        let on = |o: &ByWords| {
+            let same = l.way.dot(o.way);
+            let off = if same < 0.0 { -o.off } else { o.off };
+            same.abs() >= DRAWN_ALONG && (l.off - off).abs() <= letter * 0.3
+        };
+        let past = |o: &ByWords| {
+            if l.way.dot(o.way) < 0.0 {
+                o.ends[1] <= 0.0
+            } else {
+                o.ends[0] >= 0.0
+            }
+        };
+        (lo <= 0.0 && hi >= 0.0) || (hi <= 0.0 && near.iter().any(|o| on(o) && past(o)))
+    };
+    near.iter().filter(own).map(|l| l.way).collect()
+}
+
+/// Whether a callout's own dimension line runs another way than `along`.
+pub fn drawn_another_way(sheet: &Sheet, lines: &[Vec3], along: Vec3) -> bool {
+    let ways = measures_along(sheet, lines);
+    !ways.is_empty() && !ways.iter().any(|w| w.dot(along).abs() >= DRAWN_ALONG)
+}
+
+/// The span the print's own dimension line is drawn between: a line of the callout's, by its words,
+/// ends at each of its ends. `lines` are the two ends of each, over the model. None when no line of
+/// it says, or two places fit about as well.
+pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Option<&'a Span> {
+    let letter = sheet.wide.min(sheet.high);
+    let score = |s: &Span| -> Option<f64> {
+        let (lo, hi, _) = s.stands(sheet);
+        // An arrow's line may stop at the back of its head.
+        let reach = (letter * ARROW).min((hi - lo) * 0.25);
+        // Its witness lines run square to it, and one can be about as long as another size.
+        if drawn_another_way(sheet, lines, s.along) {
+            return None;
+        }
+        let mut ends: Vec<(f64, f64)> = Vec::new();
+        for l in by_words(sheet, lines) {
+            let same = l.way.dot(s.along);
+            if same.abs() >= DRAWN_ALONG {
+                ends.extend(l.ends.map(|u| (u * same.signum(), l.off * same.signum())));
+            }
+        }
+        let mut best: Option<f64> = None;
+        for (u, v) in &ends {
+            for (w, x) in &ends {
+                let off = (u - lo).abs().max((w - hi).abs());
+                if off <= reach && (v - x).abs() <= letter * 0.3 && best.is_none_or(|b| off < b) {
+                    best = Some(off);
+                }
+            }
+        }
+        best
+    };
+    let scored: Vec<(&Span, f64)> = spans.iter().filter_map(|s| Some((s, score(s)?))).collect();
+    let (best, least) = scored.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let stand = best.stand();
+    let unsure = scored
+        .iter()
+        .any(|(s, off)| *off < least * 2.0 + letter * 0.25 && !same_place(&s.stand(), &stand));
+    (!unsure).then_some(*best)
+}
+
+/// The span counted from the print's zero (the place of it along each model axis, where it has
+/// one): the one with an end there. None when that is none or more than one place. Its line, when it
+/// has one by its words, comes from what it is for, square to the way it counts.
+pub fn span_from_zero<'a>(
+    sheet: &Sheet,
+    spans: &'a [Span],
+    lines: &[Vec3],
+    zero: [Option<f64>; 3],
+) -> Option<&'a Span> {
+    let near = by_words(sheet, lines);
+    let own = !measures_along(sheet, lines).is_empty();
+    let counts = |s: &Span| {
+        if own {
+            return !drawn_another_way(sheet, lines, s.along);
+        }
+        near.is_empty() || near.iter().any(|l| l.way.dot(s.along).abs() <= SQUARE)
+    };
+    let from = |s: &&Span| {
+        if !counts(s) {
+            return false;
+        }
+        let (along, at) = s.stand();
+        <[f64; 3]>::from(along)
+            .into_iter()
+            .zip(zero)
+            .any(|(part, zero)| {
+                part > 1.0 - 1e-9
+                    && zero.is_some_and(|z| at.iter().any(|a| (a - z).abs() <= SAME_MM))
+            })
+    };
+    let mut counted = spans.iter().filter(from);
+    let first = counted.next()?;
+    let stand = first.stand();
+    counted
+        .all(|s| same_place(&s.stand(), &stand))
+        .then_some(first)
 }
 
 /// The span the callout stands at on the print: between its ends, or nearest to that. None when
@@ -587,7 +947,7 @@ mod tests {
             axis: Vec3::Z,
             radius: 5.0,
         };
-        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0)).unwrap();
+        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[]).unwrap();
         // On the end toward the reader; from the rim to a little short of the words.
         assert_eq!(place.sheet.middle, Vec3::new(30.0, 0.0, 12.0));
         assert_eq!(
@@ -615,6 +975,67 @@ mod tests {
     }
 
     #[test]
+    fn a_leader_tells_a_round_from_the_one_its_words_stand_nearer_to() {
+        let rim = |x: f64, z: f64| Rim {
+            center: Vec3::new(x, 0.0, z),
+            axis: Vec3::Z,
+            radius: 5.0,
+        };
+        // Two holes, each with both its ends.
+        let two = [
+            rim(0.0, 0.0),
+            rim(0.0, 12.0),
+            rim(60.0, 0.0),
+            rim(60.0, 12.0),
+        ];
+        assert_eq!(count_rounds(&two), 2);
+        // The words by the second, the leader's far end on the first one's rim.
+        let sheet = callout(50.0, 12.0);
+        let ends = [Vec3::new(45.0, 12.0, 0.0), Vec3::new(3.0, 4.0, 0.0)];
+        let at = |r: Option<Rim>| r.map(|r| r.center.x);
+        assert_eq!(at(rim_pointed_at(&two, &sheet, &ends)), Some(0.0));
+        assert_eq!(at(rim_pointed_at(&two, &sheet, &ends[..1])), None);
+        assert_eq!(at(nearest_rim(&two, &sheet, true)), Some(60.0));
+        assert_eq!(at(nearest_rim(&two, &callout(30.0, 12.0), true)), None);
+        assert!(nearest_rim(&two, &callout(30.0, 12.0), false).is_some());
+        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader).unwrap().arrows[0][0].x;
+        assert!(tip(&ends) < 10.0 && tip(&[]) > 50.0);
+    }
+
+    #[test]
+    fn one_place_told_twice_or_the_other_way_round_is_counted_once() {
+        let back = |s: Span| Span {
+            along: -s.along,
+            a: s.b,
+            b: s.a,
+        };
+        let tilted = |shift: f64| {
+            let along = Vec3::new(1.0, -2.0, 0.0).normalized().unwrap();
+            let end = |far: f64| End {
+                from: vec![along * far],
+                seen: Vec::new(),
+            };
+            Span {
+                along,
+                a: end(shift),
+                b: end(shift + 10.0),
+            }
+        };
+        let one = [
+            span(0.0, 40.0, 0.0),
+            span(0.0, 40.0, 25.0),
+            back(span(0.0, 40.0, 0.0)),
+        ];
+        assert_eq!(count_spans(&one), 1, "in line across it, and told back");
+        assert_eq!(
+            count_spans(&[span(0.0, 40.0, 0.0), span(60.0, 100.0, 0.0)]),
+            2
+        );
+        assert_eq!(count_spans(&[tilted(0.0), back(tilted(0.0))]), 1);
+        assert_eq!(count_spans(&[tilted(0.0), tilted(30.0)]), 2);
+    }
+
+    #[test]
     fn along_the_tool_is_within_a_tenth_of_a_degree() {
         let tilted = |deg: f64| {
             Vec3::new(
@@ -633,6 +1054,178 @@ mod tests {
         assert_eq!(
             direction_in(Vec3::Y, Vec3::Z, [0.0, -2.0, 0.0]),
             Some(Vec3::X)
+        );
+    }
+
+    /// A view of a stepped part from above, 1 the letters' height a tenth of what it measures.
+    fn small(x: f64, y: f64) -> Sheet {
+        Sheet {
+            wide: 4.0,
+            high: 2.0,
+            ..callout(x, y)
+        }
+    }
+
+    #[test]
+    fn a_dimension_is_between_the_two_things_its_own_line_ends_at() {
+        // Five slots 10 long, and two the other way: the callout stands nearer the third.
+        let mut spans: Vec<Span> = (0..5)
+            .map(|k| span(f64::from(k) * 14.0, f64::from(k) * 14.0 + 10.0, 0.0))
+            .collect();
+        let up = |y: f64| Span {
+            along: Vec3::Y,
+            ..span(0.0, 0.0, y)
+        };
+        let mut tall = up(0.0);
+        tall.b.from = vec![Vec3::new(0.0, 10.0, 0.0)];
+        spans.push(tall);
+        let sheet = small(34.0, -8.0);
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        let found = |lines: &[Vec3]| {
+            drawn_span(&sheet, &spans, lines).map(|s| (s.a.from[0].x, s.along == Vec3::X))
+        };
+        assert_eq!(found(&[]), None, "nothing drawn, nothing told");
+        // Drawn over the fourth, in one piece or two, its arrows' heads apart from it.
+        let whole = line([42.0, -8.0], [52.0, -8.0]);
+        assert_eq!(found(&whole), Some((42.0, true)));
+        let broken = [
+            line([42.8, -8.0], [44.0, -8.0]),
+            line([50.0, -8.0], [51.2, -8.0]),
+        ]
+        .concat();
+        assert_eq!(found(&broken), Some((42.0, true)));
+        // Up the sheet, by its words: the one that way, and not one across.
+        let beside = small(23.0, 5.0);
+        let up_line = line([20.0, 0.0], [20.0, 10.0]);
+        let up_found = drawn_span(&beside, &spans, &up_line).map(|s| s.along == Vec3::X);
+        assert_eq!(up_found, Some(false));
+        assert_eq!(found(&up_line), None, "nowhere near its words");
+        // One end only, or a slanted leader, tells nothing.
+        assert_eq!(found(&line([42.0, -8.0], [70.0, -8.0])), None);
+        assert_eq!(found(&line([42.0, -8.0], [51.9, -6.0])), None);
+    }
+
+    #[test]
+    fn a_witness_line_from_a_bore_is_not_the_dimension_line() {
+        // A bore 20 up and 20 in from the left: its height is drawn just left of the part, with a
+        // witness line from the bore out to it.
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        let across = span(0.0, 20.0, 20.0);
+        let mut up = Span {
+            along: Vec3::Y,
+            ..span(20.0, 20.0, 0.0)
+        };
+        up.b.from = vec![Vec3::new(20.0, 20.0, 0.0)];
+        let sheet = callout(-3.0, 10.0);
+        let lines = [
+            line([-3.0, 0.0], [-3.0, 7.0]),
+            line([-3.0, 13.0], [-3.0, 20.0]),
+            line([20.0, 20.0], [-4.0, 20.0]),
+            line([-1.0, 0.0], [-4.0, 0.0]),
+        ]
+        .concat();
+        let told = |spans: &[Span]| drawn_span(&sheet, spans, &lines).map(|s| s.along);
+        assert_eq!(told(std::slice::from_ref(&across)), None);
+        assert_eq!(told(&[across, up]), Some(Vec3::Y));
+        assert_eq!(measures_along(&sheet, &lines).len(), 1);
+        assert!(drawn_another_way(&sheet, &lines, Vec3::X));
+        assert!(!drawn_another_way(&sheet, &lines, Vec3::Y));
+        // No line by its words, or a leader's shoulder, says no way.
+        assert!(!drawn_another_way(&sheet, &lines[4..], Vec3::X));
+        let shoulder = line([1.5, 10.0], [9.0, 10.0]);
+        assert!(!drawn_another_way(&sheet, &shoulder, Vec3::Y));
+        // Nor is it counted from the zero the other way; an ordinate's line runs square to it.
+        let zeros = [Some(0.0); 3];
+        let spans = [span(0.0, 20.0, 20.0)];
+        assert!(span_from_zero(&sheet, &spans, &lines, zeros).is_none());
+        let ordinate = line([-3.0, 13.0], [-3.0, 20.0]);
+        assert!(span_from_zero(&sheet, &spans, &ordinate, zeros).is_some());
+    }
+
+    #[test]
+    fn a_length_from_the_zero_face_is_not_the_same_one_further_in() {
+        let spans = [
+            span(20.0, 32.0, 0.0),
+            span(0.0, 12.0, 0.0),
+            span(12.0, 24.0, 0.0),
+        ];
+        let from = |zero: [Option<f64>; 3]| {
+            span_from_zero(&callout(20.0, -8.0), &spans, &[], zero).map(|s| s.a.from[0].x)
+        };
+        assert_eq!(from([Some(0.0), None, None]), Some(0.0));
+        assert_eq!(from([Some(12.0), None, None]), None, "two are at it");
+        assert_eq!(from([None, Some(0.0), None]), None, "the other way's zero");
+        assert_eq!(from([Some(5.0), None, None]), None);
+    }
+
+    #[test]
+    fn a_size_that_is_the_same_across_and_up_goes_both_ways_until_told() {
+        let (a, b) = (Vec3::ZERO, Vec3::new(12.0, 12.0, 5.0));
+        assert_eq!(ways_along(&small(0.0, 0.0), a, b, 12.0), [Vec3::X, Vec3::Y]);
+        assert_eq!(
+            ways_along(&small(0.0, 0.0), b, a, 12.0),
+            [-Vec3::X, -Vec3::Y]
+        );
+        assert_eq!(ways_along(&small(0.0, 0.0), a, b, 9.0), []);
+        let straight = ways_along(&small(0.0, 0.0), a, Vec3::new(3.0, 4.0, 0.0), 5.0);
+        assert!(
+            matches!(straight.as_slice(), [d] if (*d - Vec3::new(0.6, 0.8, 0.0)).len() < 1e-12)
+        );
+    }
+
+    #[test]
+    fn flat_faces_are_found_by_how_far_apart_they_stand() {
+        let at = |x: f64, n: f64| (Vec3::X * n, Vec3::new(x, 3.0, 1.0));
+        // 0, 10 (two faces, one looking back), 20 and one face looking up.
+        let flats = [
+            at(20.0, 1.0),
+            at(0.0, -1.0),
+            at(10.0, 1.0),
+            at(10.0, -1.0),
+            (Vec3::Z, Vec3::ZERO),
+        ];
+        let all = Levels::of(&flats);
+        assert_eq!(all.len(), 2);
+        let levels = &all[0];
+        assert_eq!(
+            levels
+                .at
+                .iter()
+                .map(|(x, f)| (*x, f.len()))
+                .collect::<Vec<_>>(),
+            [(0.0, 1), (10.0, 2), (20.0, 1)]
+        );
+        assert_eq!(levels.apart(10.0), [(0, 1), (1, 2)]);
+        assert_eq!(levels.apart(0.0), []);
+        assert_eq!(
+            levels.from_point(Vec3::new(5.0, 0.0, 0.0), 5.0),
+            [(1, Vec3::X), (0, -Vec3::X)]
+        );
+    }
+
+    #[test]
+    fn a_leader_ends_at_its_arrow_and_not_at_the_hole_its_words_are_beside() {
+        let hole = |x: f64| Rim {
+            center: Vec3::new(x, 0.0, 0.0),
+            axis: Vec3::Z,
+            radius: 3.0,
+        };
+        let holes = [hole(0.0), hole(40.0)];
+        // Words right over the second hole, the leader's end at them nearer its rim than the arrow's
+        // is to the first.
+        let sheet = callout(40.0, 5.5);
+        let words = Vec3::new(35.5, 3.0, 0.0);
+        let at = |leader: &[Vec3]| rim_pointed_at(&holes, &sheet, leader).map(|r| r.center.x);
+        assert_eq!(at(&[Vec3::new(3.6, 0.0, 0.0), words]), Some(0.0));
+        // Ends on two rounds alike tell neither.
+        assert_eq!(
+            at(&[Vec3::new(3.2, 0.0, 0.0), Vec3::new(40.0, -3.1, 0.0)]),
+            None
+        );
+        assert_eq!(
+            at(&[Vec3::new(20.0, 0.0, 0.0), words]),
+            None,
+            "ends at nothing"
         );
     }
 }

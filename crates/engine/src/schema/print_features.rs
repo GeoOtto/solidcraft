@@ -177,6 +177,10 @@ pub struct AcceptedRow {
     /// shows both.
     pub model_mm: f64,
     pub print_mm: Option<f64>,
+    /// Set when this many places on the part have the size and nothing said which is meant, so it
+    /// went on one of them: lay the print on the part, or measure the row on its faces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<u32>,
     /// Set when the row was kept as an OK'd note instead of a dimension: why, in shop words
     /// (`dimension` is then empty, and `model_mm` 0 when the model had no size for it).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,6 +361,9 @@ pub struct PrintRowListed {
     /// Accepted as an OK'd note, not a dimension: it has no model value and no in/out verdict.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub kept_as_note: bool,
+    /// An accepted dimension on one of this many places with its size, when nothing said which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<u32>,
     /// The face a person pointed its note at ("Point at face").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointed: Option<PrintFaceListed>,
