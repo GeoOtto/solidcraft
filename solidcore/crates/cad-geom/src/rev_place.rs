@@ -8,6 +8,7 @@
 //!
 //! Not upstream (Millmold's comparison of a customer's new revision). No recursion.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::det;
@@ -34,6 +35,9 @@ const ONE_TURN: f64 = 1e-3;
 const ONE_SHIFT: f64 = 0.1;
 /// Lying as they are is taken when its share is this close to the best.
 const TIE: f64 = 0.02;
+
+/// Two shares this close say nothing of which way round a part lies that has only edges to go by.
+const HARDLY: f64 = 0.002;
 
 /// Two solids of which less than this is found again are not lined up.
 const LINED_UP: f64 = 0.4;
@@ -118,32 +122,107 @@ pub fn placings<A: Measured, B: Measured>(
     within: f64,
     stop: &dyn Fn() -> bool,
 ) -> Option<Vec<Placing>> {
-    let (a, b) = (Marks::of(old.shape()), Marks::of(new.shape()));
     let reach = reach_of(old.shape());
-    let mut tried = vec![Rigid3::IDENTITY];
-    let found = suggested(&a, &b, stop)?;
-    let halves = found.first().map(|m| halves(&a, &b, m)).unwrap_or_default();
-    let refined = found.iter().map(|m| refined(&a, &b, m));
-    for m in halves.into_iter().chain(refined) {
-        let m = settled(m, reach, limits.same);
-        if tried.len() <= COMPARED
-            && !tried
-                .iter()
-                .any(|t| moves(t, &m, reach) <= 0.1 * limits.same)
-        {
-            tried.push(m);
+    let mut known = vec![Rigid3::IDENTITY];
+    let mut out: Vec<Placing> = Vec::new();
+    // A plate that got thinner has hardly a face of the size it had, but the edges of one side of
+    // it are as they were: only where the faces do not say how the two lie.
+    let mut by_edges = false;
+    for edges in [false, true] {
+        if edges && out.iter().any(Placing::lined_up) {
+            break;
+        }
+        by_edges = edges;
+        let marks = |s: &Shape| {
+            if edges {
+                Marks::with_edges(s)
+            } else {
+                Marks::of(s)
+            }
+        };
+        let (a, b) = (marks(old.shape()), marks(new.shape()));
+        let from = if edges { known.len() } else { 0 };
+        more_ways(&mut known, (&a, &b), reach, limits.same, stop)?;
+        let ways = known.get(from..).unwrap_or_default();
+        compared(&mut out, (old, new), ways, limits, within, stop)?;
+    }
+    let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
+    out.retain(|p| p.share >= best - within.max(TIE) || p.same_outside);
+    let block = out.iter().filter(|p| p.same_outside).map(|p| p.share);
+    let block = block.fold(0.0, f64::max);
+    out.retain(|p| !p.same_outside || p.share >= block - within.max(TIE));
+    let best = if block > 0.0 { block } else { best };
+    let turn = |p: &Placing| p.motion.angle_to(&Rigid3::IDENTITY);
+    let stays = |p: &Placing| p.motion == Rigid3::IDENTITY && p.share >= best - TIE;
+    // With so little to go by a hole that moved tells two ways round apart by hardly anything.
+    let near = |p: &Placing| by_edges && p.share >= best - HARDLY;
+    let slant = |p: &Placing| (turn(p) * 1e6).round();
+    out.sort_by(|p, q| {
+        let level = |p: &Placing| (p.share * 1e9).round();
+        q.same_outside
+            .cmp(&p.same_outside)
+            .then(stays(q).cmp(&stays(p)))
+            .then(near(q).cmp(&near(p)))
+            .then(if near(p) {
+                slant(p).total_cmp(&slant(q))
+            } else {
+                Ordering::Equal
+            })
+            .then(level(q).total_cmp(&level(p)))
+            .then(q.fit.same.cmp(&p.fit.same))
+            .then(turn(p).total_cmp(&turn(q)))
+            .then(p.motion.shift.len().total_cmp(&q.motion.shift.len()))
+    });
+    // Two that lie within `same` of each other are one fit, offered once: the better of them.
+    let mut apart: Vec<Placing> = Vec::new();
+    for p in out {
+        let known = |q: &Placing| moves(&q.motion, &p.motion, reach) <= limits.same;
+        if !apart.iter().any(known) {
+            apart.push(p);
         }
     }
-    // The way they lie first, then the most promising: one that can't come near the best so far
-    // is not compared in full.
+    Some(apart)
+}
+
+/// Adds the motions that landmarks `a` and `b` suggest to `known`, but for those there already.
+fn more_ways(
+    known: &mut Vec<Rigid3>,
+    (a, b): (&Marks, &Marks),
+    reach: f64,
+    same: f64,
+    stop: &dyn Fn() -> bool,
+) -> Option<()> {
+    let found = suggested(a, b, stop)?;
+    let halves = found.first().map(|m| halves(a, b, m)).unwrap_or_default();
+    let refined = found.iter().map(|m| refined(a, b, m));
+    let most = known.len() + COMPARED;
+    for m in halves.into_iter().chain(refined) {
+        let m = settled(m, reach, same);
+        let there = |t: &Rigid3| moves(t, &m, reach) <= 0.1 * same;
+        if known.len() < most && !known.iter().any(there) {
+            known.push(m);
+        }
+    }
+    Some(())
+}
+
+/// Adds the two parts compared in full the ways `tried` to `out`: the first, then the most
+/// promising. One that can't come near the best so far is left out.
+fn compared<A: Measured, B: Measured>(
+    out: &mut Vec<Placing>,
+    (old, new): (&A, &B),
+    tried: &[Rigid3],
+    limits: Limits,
+    within: f64,
+    stop: &dyn Fn() -> bool,
+) -> Option<()> {
     let mut tried: Vec<(f64, Rigid3)> = tried
-        .into_iter()
-        .map(|m| (share_at_most(old, new, &m, limits), m))
+        .iter()
+        .map(|m| (share_at_most(old, new, m, limits), *m))
         .collect();
     if let Some((_, rest)) = tried.split_first_mut() {
         rest.sort_by(|a, b| b.0.total_cmp(&a.0));
     }
-    let mut out: Vec<Placing> = Vec::new();
     for (most, motion) in tried {
         let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
         if !out.is_empty() && most < best - within.max(TIE) {
@@ -160,33 +239,7 @@ pub fn placings<A: Measured, B: Measured>(
             matches,
         });
     }
-    let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
-    out.retain(|p| p.share >= best - within.max(TIE) || p.same_outside);
-    let block = out.iter().filter(|p| p.same_outside).map(|p| p.share);
-    let block = block.fold(0.0, f64::max);
-    out.retain(|p| !p.same_outside || p.share >= block - within.max(TIE));
-    let best = if block > 0.0 { block } else { best };
-    let turn = |p: &Placing| p.motion.angle_to(&Rigid3::IDENTITY);
-    let stays = |p: &Placing| p.motion == Rigid3::IDENTITY && p.share >= best - TIE;
-    out.sort_by(|p, q| {
-        let level = |p: &Placing| (p.share * 1e9).round();
-        q.same_outside
-            .cmp(&p.same_outside)
-            .then(stays(q).cmp(&stays(p)))
-            .then(level(q).total_cmp(&level(p)))
-            .then(q.fit.same.cmp(&p.fit.same))
-            .then(turn(p).total_cmp(&turn(q)))
-            .then(p.motion.shift.len().total_cmp(&q.motion.shift.len()))
-    });
-    // Two that lie within `same` of each other are one fit, offered once: the better of them.
-    let mut apart: Vec<Placing> = Vec::new();
-    for p in out {
-        let known = |q: &Placing| moves(&q.motion, &p.motion, reach) <= limits.same;
-        if !apart.iter().any(known) {
-            apart.push(p);
-        }
-    }
-    Some(apart)
+    Some(())
 }
 
 /// [`Placing::same_outside`] and [`Placing::in_place`].
@@ -249,6 +302,31 @@ impl Mark {
 struct Marks(Vec<Mark>);
 
 impl Marks {
+    /// The faces, and every edge by its length and its middle.
+    fn with_edges(shape: &Shape) -> Marks {
+        let mut out = Marks::of(shape);
+        let edges = shape.edges.iter().filter_map(|e| {
+            let (sum, length) = e.points.windows(2).fold((Vec3::ZERO, 0.0), |(s, n), w| {
+                let [a, b] = [w.first(), w.last()].map(|p| p.copied().unwrap_or(Vec3::ZERO));
+                let l = (b - a).len();
+                (s + (a + b) * (0.5 * l), n + l)
+            });
+            if !(length.is_finite() && length > ALIKE) {
+                return None;
+            }
+            let at = sum * (1.0 / length);
+            let far = e.points.iter().map(|p| (*p - at).len());
+            Some(Mark {
+                kind: 6,
+                size: [0.0, length, far.fold(0.0, f64::max)],
+                at,
+                way: Vec3::ZERO,
+            })
+        });
+        out.0.extend(edges);
+        out
+    }
+
     fn of(shape: &Shape) -> Marks {
         Marks(
             shape

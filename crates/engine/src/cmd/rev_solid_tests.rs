@@ -938,8 +938,8 @@ fn a_keyway_that_stops_partway_is_told() {
     let a = keyed(2.0, 1.0, 2.0, 0.5);
     for (said, b) in [
         ("out -0.1000", keyed(2.0, 1.0, 2.0, 0.6)),
-        ("moved 0.0500 0.0000 0.0000, depth", keyed(2.05, 1.0, 2.0, 0.6)),
-        ("1.0000 to 1.0050, depth", keyed(2.0, 1.005, 2.0, 0.6)),
+        ("moved 0.0500 0.0000 0.0000, deeper 0.1000", keyed(2.05, 1.0, 2.0, 0.6)),
+        ("1.0000 to 1.0050, deeper 0.1000", keyed(2.0, 1.005, 2.0, 0.6)),
         ("moved 0.0500 0.0000 0.0000", keyed(2.05, 1.0, 2.0, 0.5)),
     ] {
         let l = lines(&a, &b);
@@ -1028,4 +1028,49 @@ fn a_hollow_that_grew_keeps_its_word() {
     assert_eq!(l, ["slot 0.5000 x 1.0000 > slot 0.5000 x 1.2500: reshaped, deeper 0.1250"]);
     let l = lines(&cut(0.75, 0.25), &cut(1.25, 0.25));
     assert_eq!(l, ["pocket 0.5000 x 0.7500 > pocket 0.5000 x 1.2500: reshaped"]);
+}
+
+/// A bore with a keyway partway down it that goes on, stops elsewhere, moves or grows with it: one
+/// row for the bore, by how much where one amount says it.
+#[test]
+fn a_keyway_that_got_longer_is_told_by_how_much() {
+    let bored = |x: f64, wide: f64, deep: f64, key: f64| {
+        with_cuts(&[drilled(x, 2.0, wide, deep), cut_box([0.25 * IN, 0.6 * IN, 3.0 * IN], [(x - 0.125) * IN, 2.0 * IN, (1.0 - key) * IN])])
+    };
+    let keyed = |x: f64, key: f64| bored(x, 1.0, 2.0, key);
+    let hole = "hole 1.0000 > hole 1.0000:";
+    for (a, b, said) in [
+        (keyed(2.0, 0.5), keyed(2.0, 2.0), format!("{hole} reshaped")),
+        (keyed(2.0, 2.0), keyed(2.0, 0.5), format!("{hole} reshaped")),
+        (keyed(2.0, 0.5), keyed(2.05, 2.0), format!("{hole} moved 0.0500 0.0000 0.0000, shape")),
+        (keyed(2.0, 0.5), keyed(2.05, 0.6), format!("{hole} moved 0.0500 0.0000 0.0000, deeper 0.1000")),
+        (keyed(2.0, 0.5), keyed(2.05, 0.4), format!("{hole} moved 0.0500 0.0000 0.0000, deeper -0.1000")),
+        (keyed(2.0, 0.5), bored(2.0, 1.005, 2.0, 0.6), "hole 1.0000 > hole 1.0050: 1.0000 to 1.0050, deeper 0.1000".into()),
+        // The bore has a depth of its own there, and it is not that which changed.
+        (bored(2.0, 1.0, 0.7, 0.5), bored(2.05, 1.0, 0.7, 0.6), format!("{hole} moved 0.0500 0.0000 0.0000, depth")),
+    ] {
+        assert_eq!(lines(&a, &b), [said]);
+    }
+}
+
+/// A plate a little thinner with its bore moved and little else to go by, wherever the new one lies.
+#[test]
+fn a_thinner_plate_with_few_holes_is_lined_up() {
+    let part = |h: f64, x: f64, small: &[[f64; 2]], away: bool| {
+        let mut all = vec![boxed(6.0 * IN, 4.0 * IN, h * IN), hole(x * IN, 2.0 * IN, 0.5 * IN)];
+        all.extend(small.iter().map(|[x, y]| hole(x * IN, y * IN, 0.125 * IN)));
+        if away {
+            all.push(moved([0.0, 0.0, 1.0], 40.0, [200.0, 0.0, 3.0]));
+        }
+        made(&all)
+    };
+    for small in [&[[5.0, 1.0], [5.0, 3.0]][..], &[[1.0, 1.0], [5.0, 3.0]], &[[1.0, 2.0], [5.0, 2.0]], &[[0.5, 0.5], [5.5, 0.5]], &[]] {
+        for away in [false, true] {
+            let l = lines(&part(1.0, 2.5, small, false), &part(0.95, 2.55, small, away));
+            // As the new one lies: of two ways round that fit alike, the less turned.
+            let way = if away { "0.0383 0.0321 0.0000" } else { "0.0500 0.0000 0.0000" };
+            let said = ["flat > flat: out -0.0500".to_owned(), format!("hole 1.0000 > hole 1.0000: moved {way}")];
+            assert_eq!(l, said, "{small:?} {away}");
+        }
+    }
 }

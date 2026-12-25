@@ -1011,7 +1011,7 @@ pub fn changes(
     ours.retain(|g| {
         let still = g.as_ref().and_then(|g| {
             still_there(
-                (&a, g),
+                (&a, g, old_feature),
                 (&b, new_feature),
                 [&matches.old, &matches.new],
                 same,
@@ -1023,7 +1023,7 @@ pub fn changes(
     theirs.retain(|g| {
         let still = g.as_ref().and_then(|g| {
             still_there(
-                (&b, g),
+                (&b, g, new_feature),
                 (&a, old_feature),
                 [&matches.new, &matches.old],
                 same,
@@ -1224,7 +1224,7 @@ fn one_feature(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, old: &[FaceMa
 /// The row of the feature `g` of `a`, whose changed faces have no partner, when the rest of it is
 /// still a feature of `b`: a hole whose floor went is still a hole.
 fn still_there(
-    (a, g): (&Side<'_>, &Group),
+    (a, g, own): (&Side<'_>, &Group, &dyn Fn(usize) -> Vec<usize>),
     (b, feature): (&Side<'_>, &dyn Fn(usize) -> Vec<usize>),
     [ours, theirs]: [&Vec<FaceMatch>; 2],
     same: f64,
@@ -1249,17 +1249,30 @@ fn still_there(
         return None;
     }
     let y = Group { main, whole };
-    let kind = sort(a.kind(&g.whole));
-    if kind > 2 || kind != sort(b.kind(&y.whole)) {
+    let other = sort(b.kind(&y.whole));
+    let mut whole = g.whole.clone();
+    // A keyway that stops partway down its bore is a feature of its own, with its floor; one that
+    // goes through is part of the bore: the bore with its keyway in both.
+    if other == 0 && sort(a.kind(&whole)) == 2 {
+        whole.extend(found_again(&y.whole, theirs).flat_map(own));
+        whole.sort_unstable();
+        whole.dedup();
+    }
+    let kind = sort(a.kind(&whole));
+    if kind > 2 || kind != other {
         return None;
     }
-    let (what, also) = told(a, &g.whole, b, &y.whole, same)?
+    let x = Group {
+        main: g.main.clone(),
+        whole,
+    };
+    let (what, also) = told(a, &x.whole, b, &y.whole, same)?
         .row()
         .unwrap_or((What::Reshaped, Vec::new()));
     Some(Change {
         what,
         also,
-        old: Some(a.part(g, g.main.clone())),
+        old: Some(a.part(&x, x.main.clone())),
         new: Some(b.part(&y, y.main.clone())),
     })
 }

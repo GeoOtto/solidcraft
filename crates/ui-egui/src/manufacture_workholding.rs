@@ -70,6 +70,9 @@ pub struct UseFields {
     pub turn: usize,
     /// 0: closed on the stock; 1: the typed opening; 2: closed on the part an earlier setup cut.
     pub opening: usize,
+    /// Closed on the stock, how far that stands past the part in what an earlier setup left, as last
+    /// measured; `None` for the bar as it was.
+    pub stock_left: Option<[f64; 4]>,
     /// Nobody has picked how the jaws close: on the part in what an earlier setup left, which is
     /// smaller than the box round all of it, else on the stock.
     pub opening_follows: bool,
@@ -185,6 +188,10 @@ pub struct WorkholdingFields {
     /// Whether the last setup's toolpaths cut the sides a vise would hold to size; `None` while
     /// that is being read.
     pub sides_cut: Option<bool>,
+    /// How far the stock the last setup's toolpaths leave stands past the part between the jaws
+    /// ([`Opening::ToLeft`]), `Some(None)` where they leave the bar as it was; `None` while that is
+    /// being read, and while a toolpath of it is out of date and the rest cut nothing there.
+    pub on_sides_left: Option<Option<[f64; 4]>>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
 }
@@ -220,7 +227,7 @@ pub(crate) fn plain_config() -> FixtureConfig {
 /// `config` as the library keeps it, for a job of any stock.
 fn on_any_stock(config: &FixtureConfig) -> FixtureConfig {
     let opening = match config.opening {
-        Opening::ToPart => Opening::ToStock,
+        Opening::ToPart | Opening::ToLeft { .. } => Opening::ToStock,
         Opening::ValueOnPart { mm } => Opening::Value { mm },
         own => own,
     };
@@ -265,10 +272,11 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         turns: config.reversed.as_ref().map(|r| r.turns.clone()).unwrap_or_default(),
         turn: turn_index(config.turn),
         opening: match config.opening {
-            Opening::ToStock => 0,
+            Opening::ToStock | Opening::ToLeft { .. } => 0,
             Opening::Value { .. } | Opening::ValueOnPart { .. } => 1,
             Opening::ToPart => 2,
         },
+        stock_left: if let Opening::ToLeft { past } = config.opening { Some(past) } else { None },
         opening_follows: false,
         typed_on_part: matches!(config.opening, Opening::ValueOnPart { .. }),
         opening_value: config.opening.typed().map(len).unwrap_or_default(),
@@ -523,7 +531,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
             1 if u.typed_on_part => Opening::ValueOnPart { mm: mm(&u.opening_value)? },
             1 => Opening::Value { mm: mm(&u.opening_value)? },
             2 => Opening::ToPart,
-            _ => Opening::ToStock,
+            _ => u.stock_left.map_or(Opening::ToStock, |past| Opening::ToLeft { past }),
         },
         grip: if seat && parallels.is_none() { own(&u.grip, &full_jaw(doc, u))? } else { None },
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
@@ -943,6 +951,7 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
 /// [`follow_jaws`] for every fixture of the setup, whether or not its card is in sight.
 pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
     let (height, bar, last, sides_cut) = (f.stock_height, f.bar_under, f.last_stock, f.sides_cut);
+    let left = if last { f.on_sides_left } else { Some(None) };
     f.uses.iter_mut().for_each(|u| {
         // Jaws closed on the part, once the stock is not an earlier setup's, close on the stock.
         if !last && u.opening == 2 {
@@ -952,6 +961,9 @@ pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
         // sides are inside the stock.
         if let Some(cut) = sides_cut.filter(|_| u.opening_follows) {
             u.opening = if last && cut { 2 } else { 0 };
+        }
+        if let Some(left) = left {
+            u.stock_left = left;
         }
         follow_jaws(doc, u, height, bar);
     });
@@ -1122,7 +1134,11 @@ fn jaw_rows(
         }
     }
     let on_part = u.opening == 2 || (u.opening == 1 && u.typed_on_part);
-    for (id, line) in left_lines(doc, u.use_id(), if on_part { left_on } else { &[] }) {
+    // Closed on the stock left, the jaws stand where its sides are; the bed under the part's bottom.
+    let on_left = u.opening == 0 && u.stock_left.is_some();
+    let said = |f: &&SetupFinding| on_part || (on_left && matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: true, .. }));
+    let left_on: Vec<SetupFinding> = left_on.iter().filter(said).cloned().collect();
+    for (id, line) in left_lines(doc, u.use_id(), &left_on) {
         ui_kit::text(ui, &line, ui_kit::Text::Note(id));
     }
     asked

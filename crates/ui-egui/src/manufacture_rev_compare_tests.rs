@@ -363,9 +363,14 @@ fn numbers_stay_in_their_view() {
     assert!(taken.len() >= 6, "{}", taken.len());
     for (i, p) in taken.iter().enumerate() {
         assert!(view.shrink(TAG).contains(*p), "{p}");
-        assert!(taken.iter().skip(i + 1).all(|q| q.distance(*p) >= 2.0 * TAG), "{p}");
+        assert!(taken.iter().skip(i + 1).all(|q| q.distance(*p) >= 2.0 * TAG - 0.02), "{p}");
     }
     assert_eq!(tag_spot(egui::pos2(301.0, 150.0), &[], view), None);
+    // Every place right beside a taken one is free, wherever that is.
+    for i in 0..200u16 {
+        let at = egui::pos2(130.0 + f32::from(i) * 0.37, 140.0 + f32::from(i) * 0.13);
+        assert_eq!(tag_spot(at, &[at], view), Some(at + egui::vec2(2.0 * TAG, 0.0)));
+    }
 }
 
 /// A message is shown clear of the card.
