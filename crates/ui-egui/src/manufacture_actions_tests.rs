@@ -120,6 +120,11 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
+    // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
+    let mut touch = o.hits[0].clone();
+    touch.depth = None;
+    let line = hit_line(&touch, "in");
+    assert!(!line.contains("deep") && line.contains("Pocket 1, move 12") && line.contains("X1.0000 in"), "{line}");
 }
 
 #[test]
@@ -220,13 +225,17 @@ fn a_simulation_whose_part_check_could_not_run_lists_why_and_is_not_done() {
 #[test]
 fn stock_hits_are_listed_with_the_part_hits() {
     crate::i18n::install();
-    let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "message": "Face 1, move 2: a rapid move takes the flutes through material, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let rapid = json!({"operation": "op-1", "kind": "rapid_into_stock", "rapid": true, "message": "RAPID through stock: Face 1, move 2, the flutes, 4.000 mm deep", "at": [0.0, 0.0, 10.0], "depth": 4.0, "design_at": [0.0, 0.0, 10.0]});
+    let may = json!({"operation": "op-0", "kind": "rapid_into_stock", "rapid": true, "message": "Edge 1 may touch", "depth": 9.0, "may_touch": true});
     let o = posted(
         "s",
-        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(1.0, [0.0; 3], [0.0; 3])], "stock_hits": [rapid], "unchecked": []}),
+        &json!({"program": "a.nc", "sheet": "a.sheet.json", "part_hits": [gouge(6.0, [0.0; 3], [0.0; 3])], "stock_hits": [may, rapid], "unchecked": []}),
     );
-    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
-    assert_eq!(o.hits[1].what, "Face 1, move 2: a rapid move takes the flutes through material");
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 3));
+    // Only the first few are shown: a rapid before a deeper gouge at feed, and one that only may
+    // touch last, whatever its figure (SurfCAM row 196, 2026-12-22; Fusion part 5, 2026-12-23).
+    assert_eq!(o.hits[0].what, "RAPID through stock: Face 1, move 2, the flutes");
+    assert!(o.hits[2].may_touch && o.hits[2].depth == Some(9.0), "{:?}", o.hits);
 }
 
 #[test]
@@ -363,8 +372,17 @@ fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
     assert_eq!(seen, vec![("op1", 2, true), ("op1", 4, false), ("op2", 0, true)], "no move, no mark");
     assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
+    // A folded line (the stock check's "may touch" lines, one per operation) marks every move.
+    let v = json!({"issues": [{"operation": "op1", "kind": "holder_hits_stock", "message": "S&S: may touch", "move_index": 9, "also_at": [12, 40]}]});
+    let seen: Vec<usize> = marks_of(&v).iter().map(|m| m.move_index).collect();
+    assert_eq!(seen, vec![9, 12, 40]);
+    assert_eq!(problems_of(&v), vec![("op1".to_string(), 1)], "one line, one problem");
     // Hostile answers never panic.
-    for v in [json!(null), json!({"issues": 3}), json!({"issues": [1, {"move_index": "x"}, {"operation": 4}]})] {
+    for v in [
+        json!(null),
+        json!({"issues": 3}),
+        json!({"issues": [1, {"move_index": "x"}, {"operation": 4}, {"move_index": 1, "also_at": 7}, {"also_at": [-1, "y", 2]}]}),
+    ] {
         let _ = (marks_of(&v), problems_of(&v));
     }
 }

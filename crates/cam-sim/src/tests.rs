@@ -429,7 +429,17 @@ fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
                     let mid = (a + b) / 2.0;
                     assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
                 }
+                // The tool's pieces that meet (the ball and the side above it) are one length of
+                // tool on the line.
+                cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut whole: Vec<(f64, f64)> = Vec::new();
                 for &(p, q) in &cut {
+                    match whole.last_mut() {
+                        Some(w) if p <= w.1 + 1e-6 => w.1 = w.1.max(q),
+                        _ => whole.push((p, q)),
+                    }
+                }
+                for &(p, q) in &whole {
                     for &(a, b) in before.column(i, j) {
                         most = most.max(q.min(b) - p.max(a));
                     }
@@ -1775,6 +1785,103 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     // 4. Moved 0.01 across while climbing: not straight up, checked whole.
     let r = cut_then(vec![rapid([50.01, 20.0, 60.0])], 20.0);
     assert_eq!(rapids_into_stock(&r), vec![3], "{:?}", r.events);
+    // 5. A section name between the cut and the climb (2D Contour names its next depth before
+    // it lifts): the tool does not move, so it is still a retract out of its own cut.
+    let named = mv(MoveKind::Section { name: "depth 2".into(), finishing: false }, [50.0, 20.0, 10.0], 0.0);
+    let r = cut_then(vec![named.clone(), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A rapid between them still makes the climb checked whole.
+    let r = cut_then(vec![named, rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
+    assert_eq!(rapids_into_stock(&r), vec![5], "{:?}", r.events);
+}
+
+#[test]
+fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
+    // Paul's 2-10865 look-alike (2026-12-19): the G47 part mark read "a rapid move takes the
+    // flutes through material" at its depth. Each stroke rapids straight up out of the line it
+    // just cut, within the one engraving move: the retract rule takes it as any other.
+    let engraving = |strokes: Vec<Move>| {
+        mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "I".into() },
+                height: 6.0,
+                angle: 0.0,
+                depth: 0.5,
+                retract: 22.0,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [50.0, 20.0, 20.0],
+            400.0,
+        )
+    };
+    let stroke = |x: f64| {
+        vec![
+            rapid([x, 20.0, 22.0]),
+            mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0),
+            mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0),
+            rapid([x, 26.0, 22.0]),
+        ]
+    };
+    let run = |strokes: Vec<Move>| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+        let tp = path(vec![rapid([50.0, 20.0, 40.0]), engraving(strokes)]);
+        crate::sim::simulate_eroded(&tp, &flat(3.0), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+    };
+    let r = run([stroke(50.0), stroke(60.0)].concat());
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A stroke whose rapid crosses into the next one at depth is still a rapid through material.
+    let mut bad = stroke(50.0);
+    bad.push(rapid([60.0, 26.0, 19.5]));
+    assert_eq!(rapids_into_stock(&run(bad)), vec![1]);
+}
+
+/// Two passes along y 20 with a flat 10 of 4 mm flutes and a shank `shaft` across, on
+/// Conservative stock (eroded 0.6, cell 0.5): at Z16, then at Z13, where the shank rides up the
+/// slot the first pass cut (the stock is 18 tall: the first pass's flutes reach past its top).
+/// `before`: the first pass is a run of its own, before this one.
+fn step_down(shaft: f64, before: bool) -> SimReport {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 18.0], tenon: None }, 0.5).unwrap();
+    let t = tool(ToolKind::FlatEndMill, 10.0, 0.0, 4.0, 30.0, shaft);
+    let first = vec![rapid([-10.0, 20.0, 60.0]), rapid([-10.0, 20.0, 16.0]), line([50.0, 20.0, 16.0]), rapid([50.0, 20.0, 60.0])];
+    let second = vec![rapid([-10.0, 20.0, 60.0]), rapid([-10.0, 20.0, 13.0]), line([50.0, 20.0, 13.0]), rapid([50.0, 20.0, 60.0])];
+    let erode = crate::sim::Erosion::round(0.6);
+    let run = |stock: &mut DexelStock, moves: Vec<Move>| crate::sim::simulate_eroded(&path(moves), &t, stock, &SimOptions::default(), erode).unwrap();
+    if before {
+        run(&mut stock, first);
+        run(&mut stock, second)
+    } else {
+        run(&mut stock, [first, second].concat())
+    }
+}
+
+#[test]
+fn a_shank_no_wider_than_the_cut_brushing_its_own_skin_is_counted_not_red() {
+    // Verify Vera's rule (2026-12-10, Bill's thousand 0.0009 in "the shank rubs material" lines on
+    // 102936): a feed move whose shank is no wider than the cut, within the erosion, in the skin
+    // this run's own cut left, is a brush: counted, not an event.
+    let shank_hits = |r: &SimReport| -> Vec<usize> {
+        r.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Shank })).map(|e| e.move_index).collect()
+    };
+    let r = step_down(10.0, false);
+    assert!(shank_hits(&r).is_empty(), "{:?}", r.events);
+    assert!(
+        r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })),
+        "{:?}",
+        r.skin_brushes
+    );
+    assert!(r.skin_brushes.iter().all(|b| b.within_erosion && b.depth <= 1.2 + 1e-9));
+    // A shank 0.1 wider than the cut reaches past what its own flutes took: red.
+    let r = step_down(10.1, false);
+    assert!(shank_hits(&r).contains(&6), "{:?}", r.events);
+    assert!(r.skin_brushes.is_empty(), "{:?}", r.skin_brushes);
+    // The skin an earlier run left (another operation's cut): red, as before.
+    let r = step_down(10.0, true);
+    assert!(shank_hits(&r).contains(&2), "{:?}", r.events);
+    assert!(r.skin_brushes.is_empty(), "{:?}", r.skin_brushes);
+    // A brush is written only when there is one.
+    assert!(!serde_json::to_string(&step_down(10.1, false)).unwrap().contains("skin_brushes"));
 }
 
 /// A slot 10 deep along X at y 20, then a rapid back along it at `z`.
@@ -3518,6 +3625,76 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     assert!(refused(&cut_short));
 }
 
+#[test]
+fn a_drill_cycles_way_back_out_of_its_own_hole_is_not_a_rapid_into_stock() {
+    // Finn's UMC-750 3+2 run (2026-12-19): on Conservative stock each drill's retract from the
+    // hole bottom read "a rapid move takes the flutes through material, 17.597 mm deep", upright
+    // and in the side work planes alike. The way back out runs up the drill's own axis.
+    let drill = || tool(ToolKind::Drill, 6.0, 0.0, 30.0, 40.0, 6.0);
+    let run = |p: &Toolpath| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [50.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+        crate::sim::simulate_eroded(p, &drill(), &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap()
+    };
+    // `retract` is the R plane's Z in the toolpath's frame, 2 above the hole's top.
+    let cycle = |retract: f64| MoveKind::Cycle { cycle: DrillCycle::Drill { dwell_s: 0.0 }, depth: 12.0, retract };
+    // Upright, into the top.
+    let upright = path(vec![rapid([20.0, 20.0, 40.0]), mv(cycle(22.0), [20.0, 20.0, 20.0], 100.0)]);
+    let r = run(&upright);
+    assert!(r.removed_volume > 0.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // Into the +X face, in the side plane (its Z is WCS +X).
+    let mut side = path(vec![rapid([0.0, 0.0, 20.0]), mv(cycle(2.0), [0.0, 0.0, 0.0], 100.0)]);
+    side.work_plane = side_plane();
+    let r = run(&side);
+    assert!(r.removed_volume > 0.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    // A rapid across at the hole's depth afterwards is still red.
+    side.moves.push(rapid([0.0, 0.0, -8.0]));
+    side.moves.push(rapid([8.0, 0.0, -8.0]));
+    let r = run(&side);
+    assert!(rapids_into_stock(&r).contains(&3), "{:?}", r.events);
+}
+
+#[test]
+fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
+    // Verify Vera (2026-12-19): within the erosion says only that the shrunk tool clears the
+    // Conservative stock; a rapid less than the erosion into stock no cut has touched is within
+    // it too and must stay a problem. Only where every column it meets lies in the skin a cut
+    // left is it the stock check's own extra material.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+    let erode = crate::sim::Erosion::round(0.6);
+    let run = |moves: Vec<Move>, origin: Option<&DexelStock>| {
+        let mut stock = first.clone();
+        crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin).unwrap()
+    };
+    let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
+        r.events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }))
+            .map(|e| (e.move_index, e.within_erosion, e.in_cut_skin))
+            .collect()
+    };
+    // A rapid 0.1 mm into the top no cut has touched: within the erosion, not a cut's skin.
+    let uncut = vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 19.9])];
+    assert_eq!(rapid_hits(&run(uncut.clone(), Some(&first))), vec![(1, true, false)]);
+    // A slot cut 5 deep, then a rapid back along it at the slot's floor: only the skin the cut
+    // left (its floor and walls).
+    let slot = vec![rapid([-10.0, 20.0, 30.0]), rapid([-10.0, 20.0, 15.0]), line([60.0, 20.0, 15.0]), rapid([-10.0, 20.0, 15.0])];
+    assert_eq!(rapid_hits(&run(slot.clone(), Some(&first))), vec![(3, true, true)]);
+    // The same rapid pushed 0.1 mm across into the wall's uncut side still meets only the
+    // skin band beside the cut.
+    let mut beside = slot.clone();
+    beside[3] = rapid([-10.0, 20.1, 15.0]);
+    assert!(rapid_hits(&run(beside, Some(&first))).iter().all(|&(_, w, s)| !w || s));
+    // Running on past the slot's end into stock no cut has touched: not a cut's skin.
+    let mut past = slot.clone();
+    past.push(rapid([80.0, 20.0, 15.0]));
+    let hits = rapid_hits(&run(past, Some(&first)));
+    assert!(hits.iter().any(|&(m, _, s)| m == 4 && !s), "{hits:?}");
+    // Without the setup's first stock nothing is said to be a cut's skin.
+    assert!(rapid_hits(&run(slot, None)).iter().all(|&(_, _, s)| !s));
+}
+
 /// A boss on a plate shares a face with it, and the walk up a column lands on that face, where
 /// the distance is 0: the column is one run through both, not two a step apart (Verify Vera on
 /// #684). A real gap still splits it.
@@ -4022,4 +4199,302 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(gouges(&report).is_empty(), "{:?}", report.events);
     let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
     assert!(!gouges(&report).is_empty());
+}
+
+#[test]
+fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
+    // Verify Vera (2026-12-23): facing lowers every column, so a rapid down into stock below it
+    // read as brushing a cut's skin and was only a plain note.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let erode = crate::sim::Erosion { across: 0.7072, all_round: 0.0 };
+    let mut moves = vec![rapid([-10.0, 0.0, 25.0]), rapid([-10.0, 0.0, 19.0])];
+    for k in 0..=5 {
+        let (y, far) = (8.0 * f64::from(k), if k % 2 == 0 { 110.0 } else { -10.0 });
+        moves.push(line([-far + 100.0, y, 19.0]));
+        moves.push(line([far, y, 19.0]));
+    }
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // 0.6 mm into the plate's side, 10 mm down from the faced top: within the erosion.
+    let down = moves.len();
+    moves.push(rapid([-4.4, 20.0, 9.0]));
+    moves.push(rapid([-4.4, 20.0, 25.0]));
+    // Back down onto the faced top is no hit but the skin at most.
+    moves.push(rapid([50.0, 20.0, 19.0]));
+    let mut stock = first.clone();
+    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first)).unwrap();
+    let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
+    assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
+    assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
+}
+
+/// The sure hits ([`crate::sure_hits`]) of `ops` (each a toolpath and its tool) in a 100 × 40 × 10
+/// box with its top at z 0, every move asked about, at a coarse cell.
+fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<(String, Vec<SimEvent>)> {
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
+    let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    crate::sure_hits(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+}
+
+fn plate() -> SetupStockKind {
+    SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: None }
+}
+
+fn named(op: &str, moves: Vec<Move>) -> Toolpath {
+    Toolpath { operation: op.into(), ..path(moves) }
+}
+
+#[test]
+fn a_rapid_into_a_plates_edge_less_than_the_skin_deep_is_a_sure_hit() {
+    // The home PC, 2026-12-22 (SurfCAM rows 236 and 188): a cutter .03 in into the edge of an
+    // uncut plate over its whole height read only "may touch", because the tool less the skin
+    // cleared it. Here 1.0 mm in, at a cell of 1.5 (a skin of 1.06).
+    let down = named("side", vec![rapid([-4.0, 20.0, 5.0]), rapid([-4.0, 20.0, -10.0])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let tool = flat(10.0);
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &down, tool: &tool }] };
+    let options = ProcessOptions { cell: Some(1.5), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let seen = &p.operation("op1", "side").unwrap().report.as_ref().unwrap().events;
+    assert!(seen.iter().any(|e| e.move_index == 1 && e.within_erosion), "{seen:?}");
+    let sure = sure_in_a_plate(plate(), 1.5, &[(down, tool)]);
+    assert_eq!(sure.len(), 1, "{sure:?}");
+    let e = &sure[0].1[0];
+    // Through the plate's whole height, less what the tool is drawn in by at its tip.
+    assert!(e.move_index == 1 && matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 9.975, 1e-6), "{e:?}");
+}
+
+#[test]
+fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
+    let tool = flat(10.0);
+    for cell in [0.3, 0.7, 1.5] {
+        // Along the plate's side exactly on its face, down to its top exactly, a slot 5 deep and
+        // a rapid back along its floor and walls, and 0.02 mm past them (within the drawings'
+        // own tolerances).
+        let clear = named(
+            "slot",
+            vec![
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([-5.0, 20.0, -10.0]),
+                rapid([-5.0, 20.0, 5.0]),
+                rapid([50.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, 0.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                line([60.0, 20.0, -5.0]),
+                rapid([-10.0, 20.0, -5.0]),
+                rapid([60.0, 20.0, -5.0]),
+                rapid([60.0, 20.02, -5.0]),
+                rapid([60.0, 20.0, -5.02]),
+            ],
+        );
+        let sure = sure_in_a_plate(plate(), cell, &[(clear, tool.clone())]);
+        assert!(sure.is_empty(), "cell {cell}: {sure:?}");
+    }
+}
+
+/// A box that also says, exactly, whether a cylinder standing along Z misses it (as the facets
+/// do), and nothing for any other axis.
+struct SaysMisses(BoxSolid);
+
+impl Obstacle for SaysMisses {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.0.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+    fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, ObstacleError>> {
+        self.0.min_over_disc(center, normal, radius)
+    }
+    fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
+        self.0.box_bounds(min, max)
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        if (axis - Vec3::Z).len() > 1e-12 {
+            return None;
+        }
+        let (lo, hi) = (self.0.min, self.0.max);
+        let apart_z = base.z + h1 < lo.z || base.z + h0 > hi.z;
+        let dx = (lo.x - base.x).max(base.x - hi.x).max(0.0);
+        let dy = (lo.y - base.y).max(base.y - hi.y).max(0.0);
+        Some(Ok(apart_z || dx.det_hypot(dy) > radius))
+    }
+}
+
+#[test]
+fn a_hit_in_a_faced_plate_is_sure_and_one_in_stock_an_operation_took_is_not() {
+    let tool = flat(10.0);
+    // The whole top faced 1 deep: every column has now been cut.
+    let mut moves = vec![rapid([-10.0, 0.0, 5.0]), rapid([-10.0, 0.0, -1.0])];
+    for k in 0..=8 {
+        let y = 5.0 * f64::from(k);
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, y, -1.0]));
+        moves.push(line([if k % 2 == 0 { 110.0 } else { -10.0 }, (y + 5.0).min(40.0), -1.0]));
+    }
+    moves.push(rapid([50.0, 20.0, 5.0]));
+    let face = named("face", moves);
+    // 0.8 deeper than the face, and back on the face.
+    let dip = named("dip", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -1.8]), rapid([50.0, 20.0, 5.0]), rapid([30.0, 20.0, -1.0])]);
+    let sure = sure_in_a_plate(plate(), 1.5, &[(face, tool.clone()), (dip, tool)]);
+    assert!(sure.len() == 1 && sure[0].0 == "dip", "{sure:?}");
+    // The dip and the way back up out of it, never the pass on the faced top.
+    let moves: Vec<usize> = sure[0].1.iter().map(|e| e.move_index).collect();
+    assert_eq!(moves, vec![1, 2], "{sure:?}");
+    assert!(near(sure[0].1[0].depth, 0.775, 1e-6), "{sure:?}");
+}
+
+#[test]
+fn nothing_is_sure_past_a_tilted_operation_or_on_another_setups_stock() {
+    let tool = flat(10.0);
+    let into = || named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]);
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(into(), tool.clone())]).len(), 1);
+    // A cut in a side plane first: what it leaves is sampled.
+    let mut side = named("side", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
+    side.work_plane = side_plane();
+    assert!(sure_in_a_plate(plate(), 1.0, &[(side, tool.clone()), (into(), tool.clone())]).is_empty());
+    let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
+    assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
+}
+#[test]
+fn a_drills_point_counts_in_how_deep_it_goes() {
+    // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read
+    // .1495 deep, short by the length of its point: the point and the body were measured apart
+    // and only the longer one was said.
+    let drill = tool(ToolKind::Drill, 6.75, 0.0, 40.0, 60.0, 6.75);
+    let d = named("drill", vec![rapid([50.4, 20.4, 5.0]), rapid([50.4, 20.4, -6.5])]);
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &d, tool: &drill }] };
+    let options = ProcessOptions { cell: Some(1.0), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let p = process::run(&[run], &[], &options, &|| false).unwrap();
+    let deep = p.operation("op1", "drill").unwrap().report.as_ref().unwrap().events[0].depth;
+    // Within what the point rises over half a cell's diagonal (118 degrees: 0.6 per mm).
+    assert!(deep <= 6.5 + 1e-9 && deep > 6.5 - 0.71 * 0.61, "{deep}");
+}
+
+#[test]
+fn a_hit_beside_a_dovetail_tenon_is_not_sure_and_one_in_the_block_above_it_is() {
+    // A 100 x 40 block, its bottom 4 a tenon 20 wide along X: beside it is air.
+    let tenon = solidcraft_cam_model::Tenon { width: 20.0, height: 4.0, angle: 0.26, along: solidcraft_cam_model::StockAxis::X };
+    let stock = || SetupStockKind::Box { min: [0.0, 0.0, -10.0], max: [100.0, 40.0, 0.0], tenon: Some(tenon) };
+    // Into the side face at the tenon's heights from outside, never above its top.
+    let wedge = named("wedge", vec![rapid([50.0, -20.0, -30.0]), rapid([50.0, -20.0, -26.5]), rapid([50.0, -4.0, -26.5])]);
+    // The flutes are 20 long: their top at Z -6.5, under the block at Z -6.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 20.0, 10.0);
+    assert!(sure_in_a_plate(stock(), 1.0, &[(wedge.clone(), short.clone())]).is_empty());
+    assert_eq!(sure_in_a_plate(plate(), 1.0, &[(wedge, short)]).len(), 1, "with no tenon it is metal");
+    let above = named("above", vec![rapid([50.0, -4.0, 5.0]), rapid([50.0, -4.0, -5.0])]);
+    assert_eq!(sure_in_a_plate(stock(), 1.0, &[(above, flat(10.0))]).len(), 1);
+}
+
+#[test]
+fn nothing_is_sure_after_a_move_that_could_not_be_followed() {
+    let lost = [f64::NAN, 20.0, -5.0];
+    let slot = |first: Vec<Move>| {
+        let mut moves = first;
+        moves.extend([rapid([-10.0, 20.0, 5.0]), rapid([-10.0, 20.0, -5.0]), line(lost), line([60.0, 20.0, 5.0]), rapid([50.0, 20.0, 5.0])]);
+        moves.push(rapid([50.0, 20.0, -5.0]));
+        named("slot", moves)
+    };
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(Vec::new()), flat(10.0))]);
+    assert!(sure.is_empty(), "{sure:?}");
+    // One before it still counts, and a later operation is not looked at.
+    let into = vec![rapid([80.0, 20.0, 5.0]), rapid([80.0, 20.0, -3.0]), line([80.0, 20.0, 5.0])];
+    let next = named("next", vec![rapid([20.0, 20.0, 5.0]), rapid([20.0, 20.0, -4.0])]);
+    let sure = sure_in_a_plate(plate(), 1.0, &[(slot(into), flat(10.0)), (next, flat(10.0))]);
+    assert!(sure.len() == 1 && sure[0].1.iter().map(|e| e.move_index).eq([1]), "{sure:?}");
+}
+
+#[test]
+fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
+    use solidcraft_cam_par::with_threads;
+    // A slot, 1200 rapids back and forth along its floor (each in the skin the cut left), then a
+    // rapid 6 mm into solid stock beside it.
+    let first = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 1.0).unwrap();
+    let mut moves = vec![rapid([-10.0, 10.0, 30.0]), rapid([-10.0, 10.0, 15.0]), line([60.0, 10.0, 15.0])];
+    moves.extend((0..1200).map(|k| rapid([if k % 2 == 0 { 58.0 } else { 60.0 }, 10.0, 15.0])));
+    moves.push(rapid([60.0, 10.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 14.0]));
+    let t = path(moves);
+    let run = |cores: usize| {
+        let mut stock = first.clone();
+        let erode = crate::sim::Erosion::round(0.7072);
+        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first))).unwrap()
+    };
+    let one = run(1);
+    assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
+    // All that was left off is the skin of the slot's own cut.
+    assert!(!one.hits_left_off);
+    let plain: Vec<&SimEvent> = one.events.iter().filter(|e| !e.within_erosion).collect();
+    assert!(plain.len() == 1 && plain[0].move_index == last && near(plain[0].depth, 6.0, 1e-6), "{plain:?}");
+    for cores in [4, 8] {
+        assert_eq!(run(cores), one, "{cores} cores");
+    }
+}
+
+#[test]
+fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
+    // The shank rubs a slot's wall 1200 times at feed, then a rapid clips a corner by .5.
+    let mut moves = vec![rapid([-20.0, 10.0, 30.0]), rapid([-20.0, 10.0, 2.0])];
+    moves.extend((0..1200).map(|k| line([if k % 2 == 0 { 40.0 } else { 41.0 }, 10.0, 2.0])));
+    moves.push(rapid([-20.0, 10.0, 2.0]));
+    moves.push(rapid([-20.0, 30.0, 30.0]));
+    moves.push(rapid([50.0, 30.0, 30.0]));
+    let last = moves.len();
+    moves.push(rapid([50.0, 30.0, 19.5]));
+    let t = path(moves);
+    // Flutes 3 long under a shank as wide: 18 deep, the shank is in the stock on every move.
+    let short = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 30.0, 14.0);
+    let mut stock = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 1.0).unwrap();
+    let options = SimOptions { max_events: 3, ..SimOptions::default() };
+    let r = simulate(&t, &short, &mut stock, &options).unwrap();
+    assert!(r.truncated && r.hits_left_off && r.events.len() == 3, "{:?}", r.events);
+    let clip = r.events.iter().find(|e| e.move_index == last);
+    assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
+}
+
+#[test]
+fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool() {
+    // A flat 10 along the block's y = 0 wall at Z10, touching it, then straight up 20: the climb
+    // below the tool's top at the start (Z40) is inside the pose the cut ended in.
+    let p = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
+    let opts = PartCheckOptions::default();
+    let block = || BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) };
+    let plain = check_part(&p, &flat(10.0), Some(&block()), None, &opts).unwrap();
+    let said = check_part(&p, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert!(plain.events.is_empty() && said.events.is_empty(), "{:?} {:?}", plain.events, said.events);
+    assert!(said.cells_searched < plain.cells_searched, "{} vs {}", said.cells_searched, plain.cells_searched);
+    assert!(plain.min_clearance[3].is_some() && said.min_clearance[3].is_none());
+    assert_eq!(said.min_clearance[2], plain.min_clearance[2]);
+    // A shelf over the wall from Z45: the column the tool's top sweeps (Z40 to 60) meets it, so the
+    // climb is checked whole and the collision is found as before.
+    let shelf = || BoxSolid { min: Vec3::new(35.0, -12.0, 45.0), max: Vec3::new(45.0, 2.0, 50.0) };
+    let plain = check_part(&p, &flat(10.0), Some(&shelf()), None, &opts).unwrap();
+    let said = check_part(&p, &flat(10.0), Some(&SaysMisses(shelf())), None, &opts).unwrap();
+    assert!(plain.events.iter().any(|e| e.move_index == 3 && matches!(e.kind, EventKind::PartCollision { .. })), "{:?}", plain.events);
+    assert_eq!(said.events, plain.events);
+    // A tool necked above its flutes (a 6 shank on a 10 cutter) climbing straight up passes its
+    // flutes through where its shank stood: never left out.
+    let necked = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 6.0);
+    let plain = check_part(&p, &necked, Some(&block()), None, &opts).unwrap();
+    let said = check_part(&p, &necked, Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+    // A holder whose foot is narrower than the shank (a taper holder down to 4 on a 10 shank):
+    // the shank climbs through where the holder's foot stood, so it is never left out either.
+    let mut tapered = flat(10.0);
+    tapered.holder = Some(Holder {
+        description: "taper".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 4.0, upper_diameter: 30.0 }],
+    });
+    let plain = check_part(&p, &tapered, Some(&block()), None, &opts).unwrap();
+    let said = check_part(&p, &tapered, Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+    // After a rapid (not out of a cut) the climb is checked whole too: the same work and answer.
+    let q = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
+    let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
+    let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert!(plain.min_clearance[2].is_some());
+    assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
 }

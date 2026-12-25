@@ -213,6 +213,10 @@ pub(crate) struct Hit {
     pub(crate) at: Option<[f64; 3]>,
     /// The tool tip in the design, mm, to show it in the viewport.
     pub(crate) design_at: Option<[f64; 3]>,
+    /// It may be no hit at all: listed after every plain one.
+    pub(crate) may_touch: bool,
+    /// It is on a rapid: listed before every hit at feed.
+    pub(crate) rapid: bool,
 }
 
 /// The hits listed under the buttons; the rest are counted.
@@ -221,8 +225,9 @@ pub(crate) const SHOWN_HITS: usize = 5;
 /// The warnings listed under the buttons; the rest are counted.
 pub(crate) const SHOWN_NOTES: usize = 3;
 
-/// The red lines listed above the answer; the rest are counted.
-pub(crate) const SHOWN_ALERTS: usize = 8;
+/// The red lines listed above the answer; the rest are counted. There is one for each operation
+/// with a hit, and the panel scrolls, so a whole program's are shown.
+pub(crate) const SHOWN_ALERTS: usize = 40;
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -239,7 +244,7 @@ fn point(v: Option<&Value>) -> Option<[f64; 3]> {
     Some(p)
 }
 
-/// The part and fixture hits in a list of issues, in the order given.
+/// The part, fixture and stock hits in a list of issues, in the order given.
 pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
     let Some(list) = issues.and_then(Value::as_array) else {
         return Vec::new();
@@ -256,7 +261,14 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
                 Some((head, tail)) if depth.is_some() && tail.ends_with(" mm deep") => head.to_string(),
                 _ => message,
             };
-            Hit { what, depth, at: point(i.get("at")), design_at: point(i.get("design_at")) }
+            Hit {
+                what,
+                depth,
+                at: point(i.get("at")),
+                design_at: point(i.get("design_at")),
+                may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
+                rapid: i.get("rapid").and_then(Value::as_bool).unwrap_or(false),
+            }
         })
         .collect()
 }
@@ -338,6 +350,9 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
     let mut hits = hits_of(v.get("part_hits"));
     hits.extend(hits_of(v.get("stock_hits")));
+    // Only the first few are shown: the worst of both, and what may touch after every plain hit.
+    let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
     let warnings = strings(v, "warnings");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
@@ -373,15 +388,19 @@ pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
     if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
-/// One hit as a line: what, how deep and where, in the design's unit.
+/// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
+/// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
+/// words) is said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
-    let depth = hit.depth.map_or_else(|| "–".to_string(), |d| format_length(d, unit, 4));
     let at = hit.at.map_or_else(
         || "–".to_string(),
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
-    tr!("manufacture.output.hit", what = &hit.what, depth = &depth, at = &at).to_string()
+    match hit.depth {
+        Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
+        None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
+    }
 }
 
 /// The box the view frames to show a hit.
@@ -474,11 +493,18 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     let Some(list) = v.get("issues").and_then(Value::as_array) else {
         return Vec::new();
     };
+    // A folded line (the stock check's "may touch" lines, one per operation) marks every move
+    // it stands for: its own and `also_at`'s.
     list.iter()
-        .filter_map(|i| {
-            let move_index = usize::try_from(i.get("move_index")?.as_u64()?).ok()?;
+        .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
-            Some(PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+            let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
+            i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
+                operation: text(i, "operation"),
+                move_index,
+                red,
+                text: text(i, "message"),
+            })
         })
         .collect()
 }
