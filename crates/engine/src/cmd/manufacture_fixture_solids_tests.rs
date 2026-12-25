@@ -767,8 +767,7 @@ fn write_stepped_vise(dir: &std::path::Path) -> String {
 fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let dir = folder();
     let hash = write_stepped_vise(dir.path());
-    let mut s = Session::default();
-    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
     run(&mut s, "solid.box", json!({"length": 60, "width": 210, "height": 30, "body_name": "Part"}));
     // 210 wide: more than the 200 the vise opens as made.
     let mut workholding = serde_json::to_value(FixtureUse {

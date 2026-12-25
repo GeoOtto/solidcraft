@@ -72,6 +72,12 @@ pub fn edit_fields(setup: &Value) -> MaterialFields {
     f
 }
 
+/// A new setup after `last`: the material that one is cut in, when it names any.
+pub fn carried_fields(last: &Value) -> Option<MaterialFields> {
+    let f = edit_fields(last);
+    (f.pick > 0 || !f.text.trim().is_empty()).then_some(MaterialFields { editing: false, ..f })
+}
+
 impl MaterialFields {
     /// The picked material's id.
     pub fn id(&self) -> Option<&str> {

@@ -679,16 +679,21 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b) && !fixtures.contains(b));
     place.earlier = earlier_setups(program, None);
+    // The next side usually runs on the same machine, off the same offset, in the same material.
+    let last = program["setups"].as_array().and_then(|s| s.last()).unwrap_or(&Value::Null);
+    let material =
+        crate::manufacture_material::carried_fields(last).unwrap_or_else(|| crate::manufacture_material::new_fields(&app.session.doc, &place.part));
     SetupForm {
         editing: None,
         shop_reach: Default::default(),
         left_read: crate::manufacture_operation_form::PartRead::default(),
         name: String::new(),
         op_number: solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session).to_string(),
-        offset: "G54".into(),
+        // "G54" for the first setup.
+        offset: offset_text(&last["wcs"]["offset"]),
         offset_place: String::new(),
         offset_place_was: String::new(),
-        material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        material,
         preview: None,
         zero_read: None,
         zero_moved: None,
@@ -698,7 +703,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         refit: false,
         // A plain New Setup on a machine that has templates starts from its first (George's card,
         // 2026-12-06): the machine is the last setup's.
-        machine: program["setups"].as_array().and_then(|s| s.last()).and_then(|s| s["machine"].as_str()).map(str::to_string),
+        machine: last["machine"].as_str().map(str::to_string),
         machines: Vec::new(),
         template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }

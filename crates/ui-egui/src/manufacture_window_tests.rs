@@ -429,6 +429,38 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.run("cam.setup.create", p).unwrap();
 }
 
+/// 2-10865, 2026-12-25: the second side opened on G54 with no material, whatever the first had.
+#[test]
+fn a_later_setup_starts_with_the_last_ones_offset_and_material() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let prog = program(&mut h.app);
+    let mut first = new_setup_form(&h.app, &prog);
+    assert_eq!((first.offset.as_str(), first.material.text.as_str(), first.material.id()), ("G54", "", None));
+    first.offset = "G154 P3".into();
+    first.material.text = "1018 CRS".into();
+    let p = setup_params(&h.app.session.doc, &first).unwrap();
+    h.app.run("cam.setup.create", p).unwrap();
+    let prog = program(&mut h.app);
+    let second = new_setup_form(&h.app, &prog);
+    assert_eq!((second.offset.as_str(), second.material.text.as_str()), ("G154 P3", "1018 CRS"));
+    let p = setup_params(&h.app.session.doc, &second).unwrap();
+    assert_eq!((&p["wcs"]["offset"], &p["material_text"]), (&json!({"kind": "extended", "p": 3}), &json!("1018 CRS")));
+    // Typed over, the second keeps its own and the third follows it. The saved pick comes along.
+    let mut p = p;
+    p["wcs"]["offset"] = json!({"kind": "standard", "number": 56});
+    p["material_text"] = json!("");
+    p["material"] = json!("steel-1018");
+    h.app.run("cam.setup.create", p).unwrap();
+    let prog = program(&mut h.app);
+    let mut third = new_setup_form(&h.app, &prog);
+    assert_eq!((third.offset.as_str(), third.material.id()), ("G56", Some("steel-1018")));
+    // Cleared, a new setup sends no material at all.
+    third.material.pick = 0;
+    assert!(setup_params(&h.app.session.doc, &third).unwrap().get("material").is_none());
+}
+
 /// Verify Vera, 2026-12-25: a form that doesn't read said the last setup's sides were cut, and a
 /// new vise closed on the part. Only an answer may say so, a bar as wide as the part among them.
 #[test]
