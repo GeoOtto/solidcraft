@@ -154,11 +154,12 @@ fn close(st: &mut State) {
 }
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
-/// Simulate looked and found nothing. The marks hold until the design changes or new ones come.
-pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
+/// Simulate looked and found nothing; `None`, that it has not looked at the toolpaths as they are.
+/// The marks hold until the design changes or new ones come.
+pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Option<Vec<PlayMark>>) {
     let revision = (app.session.uid, app.session.doc_revision());
     if let Ok(mut st) = state(ctx).lock() {
-        st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks });
+        st.marks = marks.map(|list| Marks { setup: setup.to_string(), revision, list });
     }
     ctx.request_repaint();
 }
@@ -213,6 +214,13 @@ pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
     let st = shared.lock().ok()?;
     let (_, player) = st.player.as_ref()?;
     Some(player.line(st.at)?.line)
+}
+
+/// How many marks the playback of `setup` has, for tests; `None`: it says "Not checked".
+#[cfg(test)]
+pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
+    let mut st = state(ctx).lock().ok()?;
+    marks_for(&mut st, setup, (app.session.uid, app.session.doc_revision())).map(<[PlayMark]>::len)
 }
 
 /// The speed picked, for tests.
