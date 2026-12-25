@@ -553,7 +553,7 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
     progress.cancel();
     let why = solidcraft_doc::progress::watch(progress, || s.execute("cam.operation.compare_import", &json!({"operation": op}))).unwrap_err();
-    assert!(why.to_string().contains("the compare was stopped"), "{why}");
+    assert!(why.to_string().contains("was cancelled"), "{why}");
     assert!(s.execute("cam.toolpath", &json!({"operation": op})).is_err());
     let kinds = |s: &mut Session| -> Vec<String> {
         run(s, "cam.operation.generate", json!({"operation": op}));
