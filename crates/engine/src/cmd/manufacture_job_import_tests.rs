@@ -515,6 +515,60 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
 }
 
+/// The window works a compare out on a copy beside it, then runs it for real: that run takes the
+/// copy's answer, or its refusal, and cuts nothing again; a design changed since is compared anew.
+#[test]
+fn a_compare_worked_out_ahead_is_taken_by_the_run_that_follows() {
+    use crate::cmd::manufacture_import_compare::COMPARED;
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    const CMD: &str = "cam.operation.compare_import";
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![(
+        "face",
+        "em",
+        json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
+        json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
+    )]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    let original = {
+        let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().original.clone().unwrap()
+    };
+    let compared = |s: &Session| {
+        let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().compared.clone()
+    };
+    let ahead = |s: &mut Session, id: &str| {
+        let ahead = s.ahead();
+        let kept = ahead.kept();
+        let _ = ahead.evaluate(&[(CMD.to_string(), json!({"operation": id}))]);
+        s.model.keep(Some(kept));
+        COMPARED.with(|n| n.set(0));
+    };
+    ahead(&mut s, &op);
+    assert!(compared(&s).is_none(), "only the copy has it so far");
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(COMPARED.with(|n| n.get()), 0, "taken from the copy");
+    let here = compared(&s).unwrap();
+    s.model.keep(None);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(compared(&s).is_none(), "one undo takes it back");
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(compared(&s).unwrap(), here, "the same as worked out here");
+    // A refusal is taken too, in the same words.
+    let plain = s.execute(CMD, &json!({"operation": original})).unwrap_err().to_string();
+    ahead(&mut s, &original);
+    assert_eq!(s.execute(CMD, &json!({"operation": original})).unwrap_err().to_string(), plain);
+    assert_eq!(COMPARED.with(|n| n.get()), 0);
+    // The design changed since the copy was made: worked out here.
+    ahead(&mut s, &op);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Face again"}));
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(COMPARED.with(|n| n.get()), 1);
+    s.model.keep(None);
+}
+
 /// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed
 /// at the setup made here; an out-of-date operation with no top and bottom to rebuild from is
 /// named and left out, never stored with no moves.
