@@ -22,6 +22,8 @@ pub(crate) const PARALLEL: f64 = 1.0 - 1e-6;
 pub(crate) const WHOLE_TURN: f64 = 0.7;
 /// A pocket this many times as long as it is wide is a slot.
 const SLOT: f64 = 2.0;
+/// A bore whose keyway comes this many times its radius from its axis is still told as a bore.
+const KEYED: f64 = 1.6;
 /// Of two possible partners the nearer is taken when the other is this many times as far.
 const CLEARLY: f64 = 2.0;
 
@@ -290,7 +292,7 @@ impl Side<'_> {
         if let Some(d) = holes.iter().copied().reduce(f64::min) {
             // A pocket with a hole in its floor has walls that are not round.
             let axis = rounds.iter().find(|r| r.3).map_or(Vec3::Z, |r| r.1);
-            if !flats.iter().any(|n| n.dot(axis).abs() < 0.1) {
+            if !flats.iter().any(|n| n.dot(axis).abs() < 0.1) || self.keyed(whole, rounds) {
                 return Kind::Hole(d);
             }
         }
@@ -333,6 +335,28 @@ impl Side<'_> {
             Some((w, l)) => Kind::Pocket(w, l),
             None => Kind::Surface,
         }
+    }
+
+    /// Whether the hollow `whole` is a bore with a keyway or a flat: walls that cut into its round,
+    /// and hardly wider than it.
+    fn keyed(&self, whole: &[usize], rounds: &[(Vec3, Vec3, f64, bool, f64)]) -> bool {
+        let full = rounds.iter().filter(|r| r.3 && r.4 >= WHOLE_TURN);
+        let Some((o, axis, r, ..)) = full.max_by(|a, b| a.2.total_cmp(&b.2)) else {
+            return false;
+        };
+        let across = |f: &usize| match self.shape.faces.get(*f)?.form {
+            Form::Plane { normal, point } => {
+                let n = self.to.vector(normal);
+                (n.dot(*axis).abs() < 0.1).then(|| (self.to.point(point) - *o).dot(n).abs())
+            }
+            _ => None,
+        };
+        let away = |p: &Vec3| {
+            let w = *p - *o;
+            (w - *axis * w.dot(*axis)).len()
+        };
+        whole.iter().filter_map(across).any(|d| d < 0.99 * r)
+            && self.points(whole).iter().all(|p| away(p) <= KEYED * r)
     }
 
     /// The way one looks down the hollow `whole`, along a corner's axis, else square to the most
@@ -459,6 +483,18 @@ fn shift(
     within: f64,
 ) -> Option<(Vec3, Vec<(usize, usize)>)> {
     if ga.whole.len() != gb.whole.len() {
+        return None;
+    }
+    // A flat's outline also goes by the holes in it: a flat that moved lies further out or in.
+    let flat = |s: &Side<'_>, g: &Group| match g.whole.as_slice() {
+        [f] => s
+            .shape
+            .faces
+            .get(*f)
+            .is_some_and(|f| matches!(f.form, Form::Plane { .. })),
+        _ => false,
+    };
+    if flat(a, ga) {
         return None;
     }
     let by = b.middle(&gb.whole)? - a.middle(&ga.whole)?;
