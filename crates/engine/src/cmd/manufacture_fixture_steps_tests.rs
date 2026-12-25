@@ -120,8 +120,8 @@ fn whole(body: &Body) -> Corners {
 /// bed, a slot down the middle and rows of bolt holes.
 fn bed(holes: usize) -> Body {
     let up = Vec3::new(0.0, 0.0, 1.0);
-    let mut b = with(BoolOp::Join, &block([0.0; 3], [100.0, 300.0, 60.0]), &block([0.0, 250.0, 60.0], [100.0, 300.0, 88.0]));
-    b = with(BoolOp::Join, &b, &solidcraft_kernel::cylinder(Vec3::new(20.0, 100.0, 50.0), up, 8.0, 25.0).unwrap());
+    let mut b = with(BoolOp::Union, &block([0.0; 3], [100.0, 300.0, 60.0]), &block([0.0, 250.0, 60.0], [100.0, 300.0, 88.0]));
+    b = with(BoolOp::Union, &b, &solidcraft_kernel::cylinder(Vec3::new(20.0, 100.0, 50.0), up, 8.0, 25.0).unwrap());
     b = with(BoolOp::Cut, &b, &block([40.0, -1.0, 20.0], [60.0, 240.0, 61.0]));
     for i in 0..holes {
         let (x, y) = ([10.0, 90.0][i % 2], 15.0 + 230.0 * (i / 2) as f64 / (holes / 2) as f64);
