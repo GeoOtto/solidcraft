@@ -58,6 +58,8 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     let mut draft = saved.clone();
     draft.cutting_feed = 1500.0;
     let draft = (setup.clone(), draft);
+    // Its cut time says so while there is none, never blank: the line is there from the start.
+    assert_eq!(live.cut_time(None).time, tr!("ui.cam.cut_time_none"));
     // Within the pause nothing starts.
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), 0.0, false);
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), PAUSE_S / 2.0, false);
@@ -67,6 +69,11 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     tick_until(&h, &mut live, &draft, &mut now, 0.0, |l| l.shown().is_some_and(|(_, current)| current));
     assert_eq!(live.shown().map(|(t, _)| t.operation.clone()), Some(saved.id.clone()));
     assert!(live.checks(&h.app.session.doc).is_none_or(|c| !c.bad));
+    // How long it cuts is there before Save (George, 2026-12-24).
+    let time = live.shown().map(|(t, _)| t.cut_time).unwrap();
+    assert!(time.total() > 0.5, "{time:?}");
+    let said = live.cut_time(None);
+    assert!(said.time == crate::manufacture_actions::cut_clock(time.total()) && !said.old, "{said:?}");
     // Nothing was saved: the design is as it was and the saved operation has no toolpath.
     assert_eq!(h.app.session.doc_revision(), revision);
     assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty());
@@ -76,6 +83,8 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     changed.1.cutting_feed = 1600.0;
     tick(&h.app, &h.ctx, &mut live, Some(changed.clone()), now, false);
     assert_eq!(live.shown().map(|(_, current)| current), Some(false));
+    let greyed = live.cut_time(None);
+    assert!(greyed.time == said.time && greyed.old, "the old values' time is greyed: {greyed:?}");
     now += PAUSE_S + 0.01;
     tick(&h.app, &h.ctx, &mut live, Some(changed.clone()), now, false);
     let started = live.job.as_ref().map(|j| j.work.stop_flag());

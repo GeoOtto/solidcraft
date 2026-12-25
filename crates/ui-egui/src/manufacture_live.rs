@@ -6,14 +6,14 @@
 //! operation as usual, and the toolpath made for it is then already its own. The form never
 //! waits: a slow operation keeps its last toolpath drawn, faded, with how far the new one has got.
 
-use solidcraft_engine::cmd::manufacture_toolpath::ShownToolpath;
+use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, ShownToolpath};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
 use crate::manufacture_generate::Generating;
 use crate::manufacture_operation_form::StrategyChoice;
-use crate::manufacture_window::Checks;
+use crate::manufacture_window::{Checks, CutTimeNow};
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -101,7 +101,7 @@ impl Live {
                 return Some(Checks { line: why.clone(), ..Checks::default() });
             }
             let items = vec![why.clone()];
-            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, busy: false });
+            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, ..Checks::default() });
         }
         if let Some(line) = &self.away
             && !self.shown.as_ref().is_some_and(|(_, current)| *current)
@@ -127,6 +127,21 @@ impl Live {
             n => tr!("ui.cam_op_check_many", count = &n.to_string()).to_string(),
         };
         Some(Checks { line, items, ..Checks::default() })
+    }
+
+    /// How long the form's toolpath cuts for, for the line over [`Self::checks`]. The last one's
+    /// time stays, greyed, until the one for the form as it is now is made (`saved`: the saved
+    /// toolpath's, while live updates are off); a plain word before there is any.
+    pub(crate) fn cut_time(&self, saved: Option<CutTime>) -> CutTimeNow {
+        let current = self.job.is_none() && self.shown.as_ref().is_some_and(|(_, current)| *current);
+        match self.shown.as_ref().map(|(path, _)| path.cut_time).or(saved) {
+            Some(time) => {
+                let (time, words) = crate::manufacture_toolpath_view::cut_time_words(&time);
+                let hint = if current { words } else { tr!("ui.cam.cut_time_last").to_string() };
+                CutTimeNow { time, hint, old: !current }
+            }
+            None => CutTimeNow { time: tr!("ui.cam.cut_time_none").to_string(), hint: tr!("ui.cam.cut_time_not_yet").to_string(), old: true },
+        }
     }
 
     /// As while the form's toolpath is being made (or not), without making one.

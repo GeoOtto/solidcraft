@@ -125,6 +125,48 @@ fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
     assert!(f[0].kind.holds_post());
 }
 
+/// Three straight cuts 5 mm deep far enough apart to need strips: along X at Y 0 and Y 100, and
+/// along Y at X `x`.
+fn wide(x: f64) -> Toolpath {
+    let cut = |from: [f64; 2], to: [f64; 2]| {
+        [
+            mv(MoveKind::Rapid, [from[0], from[1], 15.0]),
+            mv(MoveKind::Linear, [from[0], from[1], 5.0]),
+            mv(MoveKind::Linear, [to[0], to[1], 5.0]),
+            mv(MoveKind::Rapid, [to[0], to[1], 15.0]),
+        ]
+    };
+    path([cut([0.0, 0.0], [200.0, 0.0]), cut([x, 0.0], [x, 100.0]), cut([200.0, 100.0], [0.0, 100.0])].concat())
+}
+
+#[test]
+fn a_part_too_big_for_one_grid_is_compared_in_strips_at_the_tolerance() {
+    let c = compare(&stock(), &tool(), &tool(), &wide(60.0), &wide(60.0), None).unwrap();
+    assert_eq!((c.deeper, c.leaves, c.cell), (0.0, 0.0, ImportedFrom::COMPARE_TOLERANCE), "{c:?}");
+    // It matches, and isn't "too coarse to say".
+    assert!(findings(&c).iter().all(|f| !f.kind.holds_post()), "{c:?}");
+    // The strips are 212 / 3 mm wide from X -6, so the first ends at X 64.67, inside the cut at
+    // X 60: its wall half a millimetre over is in the next one, and reads as in one grid.
+    let c = compare(&stock(), &tool(), &tool(), &wide(60.5), &wide(60.0), None).unwrap();
+    assert!((c.deeper - 0.5).abs() <= 2.0 * c.cell && c.deeper_at_least, "{c:?}");
+    assert!((c.leaves - 0.5).abs() <= 2.0 * c.cell && c.leaves_at_least, "{c:?}");
+    assert!(c.deeper_at.is_some_and(|p| p[0] > 65.0) && c.leaves_at.is_some_and(|p| p[0] < 55.6), "{c:?}");
+}
+
+#[test]
+fn the_grid_stays_at_the_tolerance_until_the_strips_run_out_and_every_strip_fits() {
+    let tol = ImportedFrom::COMPARE_TOLERANCE;
+    assert_eq!(grid_for(1000.0), (tol / 2.0, 1));
+    assert_eq!(grid_for(212.0 * 112.0), (tol, 3));
+    for side in [90.0, 100.0, 150.0, 320.0, 330.0, 1000.0_f64] {
+        let (cell, strips) = grid_for(side * side);
+        assert_eq!(cell <= tol, side <= 320.0, "{side}: {cell} in {strips}");
+        // With what it overlaps the ones beside it by, on both sides.
+        let across = ((side / strips as f64 + 2.0 * (REACH_MM + cell)).min(side) / cell).ceil();
+        assert!(across * (side / cell).ceil() <= MAX_COLUMNS as f64, "{side}: {strips} strips of {cell}");
+    }
+}
+
 #[test]
 fn each_toolpath_is_cut_with_its_own_tool() {
     // The same centre path: the rebuilt op's 12 mm tool cuts 1 mm wider each side than the
@@ -140,10 +182,10 @@ fn each_toolpath_is_cut_with_its_own_tool() {
 #[test]
 fn on_a_coarse_grid_a_floor_cut_low_beside_a_hole_reads_its_full_depth() {
     // Both drill a hole at (100, 100) to Z 0 and cut the same far corner (to stretch the grid
-    // past its column budget, so it is coarse); the rebuilt one also sinks a 10 mm pocket 4 mm
+    // past what its strips hold, so it is coarse); the rebuilt one also sinks a 10 mm pocket 4 mm
     // into the top at (103, 100), beside the hole. Every low column is within 3 mm of the hole,
     // so a search across of 16 cells would read the gouge as under 3 mm.
-    let far = plunge(1000.0, 1000.0, 9.0);
+    let far = plunge(1800.0, 1800.0, 9.0);
     let hole = plunge(100.0, 100.0, 0.0);
     let original = path([hole.clone(), far.clone()].concat());
     let rebuilt = path([hole, plunge(103.0, 100.0, 6.0), far].concat());
