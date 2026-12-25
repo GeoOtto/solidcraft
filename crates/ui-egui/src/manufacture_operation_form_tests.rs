@@ -5262,7 +5262,8 @@ fn from_outside_ticks_itself_on_the_parts_top_only() {
 
 /// Clicks the one edge of Part whose points are all at height `z` and `r` from the hole's axis.
 fn click_round(app: &mut SolveApp, r: f64, z: f64) {
-    click_edge(app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6);
+    use cad_geom::det::DetMath;
+    click_edge(app, |q: &Vec3| ((q.x - 20.0).det_hypot(q.y - 15.0) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6);
 }
 
 /// The look-alike's walk, 2026-12-25: a through hole countersunk from the far side was drilled only
@@ -5310,6 +5311,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
 /// the part. It starts on the side of the wall the tool can be on; a side chosen by hand stays.
 #[test]
 fn a_new_contour_starts_on_the_air_side_of_its_wall() {
+    use cad_geom::det::DetMath;
     let (mut app, setup) = job();
     run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
     // A boss on the top.
@@ -5331,7 +5333,7 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
         ("the boss's top", &|q| boss(q, 23.0), Side::Outside),
         ("the part's top", &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Outside),
         ("the part's bottom", &|q| q.x < 1e-6 && q.z.abs() < 1e-6, Side::Outside),
-        ("the hole's top", &|q| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Inside),
+        ("the hole's top", &|q| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Inside),
     ];
     for (what, on, side) in cases {
         let mut form = new(&app);
