@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
+use solidcraft_doc::manufacture::model::{DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
 use super::super::manufacture_zero::{ZeroCheck, check_setup};
@@ -308,8 +308,30 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     let now = with_misses(&s, follow(&s, setup(&s)).into_owned());
     assert!(now.findings.iter().any(|f| matches!(f, SetupFinding::JointMisses { miss: JointMiss::PastEnd { .. }, .. })), "{:?}", now.findings);
-    let lines = crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = crate::cmd::manufacture_output::setup_lines(&now, None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().any(|l| l.contains("Vise")), "{lines:?}");
+}
+
+/// The setup sheet lists the vise, its jaws reversed or not, when the stock is a body of the design
+/// too, also where the vise can't be placed.
+#[test]
+fn the_sheet_lists_the_vise_round_a_body_stock() {
+    use solidcraft_doc::manufacture::model::{JawTurn, JawsTurned, ReversedJaws};
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let s = job();
+    let mut su = setup(&s).clone();
+    su.stock = Stock::Body { body: "Part".into(), also: vec![] };
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
+    let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
+    let config = FixtureConfig { reversed: Some(ReversedJaws { fixed: true, moving: true, turns }), ..plain() };
+    su.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+    let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(&s, &su);
+    assert!(stock_box.is_some());
+    for stock_box in [stock_box, None] {
+        let listed = crate::cmd::manufacture_output::workholding_extras(&su, stock_box).workholding;
+        assert!(listed.len() == 1 && listed[0].jaws.as_deref().is_some_and(|j| j.contains("reversed")), "{listed:?}");
+    }
 }
 
 /// Jaws that stand above the stock, and stock off the bed with nothing under it, are said with the
@@ -327,7 +349,7 @@ fn jaw_and_stock_heights_are_said_with_the_setups_warnings() {
         su.workholding =
             vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
         let now = crate::cmd::manufacture_stock_holding::with_heights(&job(), su.clone());
-        crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches)
+        crate::cmd::manufacture_output::setup_lines(&now, None, solidcraft_cam_sheet::DisplayUnits::Inches)
     };
     let high = lines(tall + 2.54, &mut su);
     assert!(high.iter().any(|l| l.contains("Vise") && l.contains("0.1000\" above the top of the stock")), "{high:?}");

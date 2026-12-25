@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 pub use solidcraft_cam_sheet::JobContext;
+use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_sheet::filing::ProgramName;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, SheetUnits, filing, naming};
@@ -30,6 +31,7 @@ use solidcraft_cam_sim as cam_sim;
 
 use super::CommandSpec;
 use super::manufacture_pictures::Pictures;
+use super::manufacture_toolpath::fixture_stock_box;
 use crate::params::bad;
 use crate::schema::manufacture_output::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -594,7 +596,7 @@ fn build_sheet_with(
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup, fixture_stock_box(s, setup)) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -624,27 +626,29 @@ fn build_sheet_with(
 }
 
 /// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
-/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
-/// box; the setup's own findings and the part check say the rest).
-fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
-    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold).
+/// `stock_box` as [`fixture_stock_box`] has it. One that can't be placed is listed all the same,
+/// with the jaws picked for it: the machinist loads it either way.
+pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> sheet::SetupExtras {
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).ok();
     let workholding = setup
         .workholding
         .iter()
-        .zip(&placed.fixtures)
-        .map(|(u, f)| {
-            let set = f.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
-            let how = [f.jaw_set.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
+        .enumerate()
+        .map(|(i, u)| {
+            let fitted = placed.as_ref().map_or_else(|| u.config.jaw_set.clone(), |p| p.fixtures.get(i).and_then(|f| f.jaw_set.clone()));
+            let set = fitted.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
+            let how = [fitted.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
             let how: Vec<String> = how.into_iter().flatten().collect();
             sheet::SheetFixture {
-                id: f.id.clone(),
+                id: u.use_id().to_string(),
                 name: u.def.name.clone(),
                 jaws: (!how.is_empty()).then(|| how.join(", ")),
                 offset: u.offset.and_then(sheet::work_offset_code),
             }
         })
         .collect();
-    sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
+    sheet::SetupExtras { workholding, placement_findings: placed.map(|p| p.findings).unwrap_or_default(), ..sheet::SetupExtras::default() }
 }
 
 /// The simulation report from the setup's sheet numbers and the stock check.
@@ -892,11 +896,11 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
 /// does not hold the stock), each fixture by its own name. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
-/// stock is a plain sheet line, never red on every post.
-pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+/// stock is a plain sheet line, never red on every post. `stock_box` as [`fixture_stock_box`] has it.
+pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<StockBox>, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
     for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
         let line = sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text;
         if !line.is_empty() && !out.contains(&line) {
@@ -1148,7 +1152,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
-    let setup_own = setup_lines(&setup, units);
+    let setup_own = setup_lines(&setup, fixture_stock_box(s, &setup), units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
     let holds = finding_holds_of(&setup, &shared, units);
@@ -1439,7 +1443,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, units));
+    unchecked.extend(setup_lines(&setup, fixture_stock_box(s, &setup), units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
