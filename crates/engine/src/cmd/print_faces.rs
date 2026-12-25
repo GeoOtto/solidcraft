@@ -170,6 +170,9 @@ fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec
             _ => None,
         })
         .collect();
+    // Two holes as far apart across the view as up it could be meant either way.
+    let turned = Sheet { right: sheet.up, up: sheet.right, ..*sheet };
+    let either = |a: Vec3, b: Vec3| [sheet, &turned].into_iter().filter_map(move |s| place::along_which(s, a, b, cand.size));
     let at = |i: usize| cand.at.iter().skip(i).map(|p| Vec3::from(*p));
     match cand.what.as_str() {
         "distance" => {
@@ -183,12 +186,12 @@ fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec
         }
         "hole_spacing" => {
             for (i, a) in at(0).enumerate() {
-                ways.extend(at(i + 1).filter_map(|b| place::along_which(sheet, a, b, cand.size)));
+                ways.extend(at(i + 1).flat_map(|b| either(a, b)));
             }
         }
         _ => {
             for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
-                ways.extend(at(0).filter_map(|p| place::along_which(sheet, place::at_depth(origin, p, axis), p, cand.size)));
+                ways.extend(at(0).flat_map(|p| either(place::at_depth(origin, p, axis), p)));
             }
         }
     }
