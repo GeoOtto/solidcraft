@@ -103,6 +103,20 @@ pub struct Placement {
     /// Parallels under the stock, fixed-jaw one first, fixture by fixture.
     pub parallels: Vec<PlacedParallel>,
     pub findings: Vec<SetupFinding>,
+    /// The other vises the setup runs in (several parts per run, [`place_runs`]), each holding
+    /// its own copy of the stock and part; empty from [`place`].
+    pub runs: Vec<PlacedRun>,
+}
+
+/// A vise that cuts its own copy of the setup's stock and part (several parts per run): set up
+/// as the vise holding the stock is, where it stands on the table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedRun {
+    /// The vise's use id.
+    pub fixture: String,
+    /// The motion, in the WCS, that takes the stock and part held in the holding vise to the
+    /// copy this vise holds.
+    pub motion: Frame,
 }
 
 /// The stock's box in the WCS: min and max corners.
@@ -287,7 +301,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             jaw_set: sets[i].map(|s| s.name.clone()),
         });
     }
-    Ok(Placement { fixtures, bodies, parallels, findings })
+    Ok(Placement { fixtures, bodies, parallels, findings, runs: Vec::new() })
 }
 
 struct ByStock {
@@ -735,6 +749,78 @@ pub fn rigid(f: &Frame, what: &str) -> Result<Rigid3, PlaceError> {
     }
     let Some(x) = (x - z * x.dot(z)).normalized() else { return bad(format!("the {what} frame's axes must be square")) };
     Ok(Rigid3 { x, y: z.cross(x), z, shift: o })
+}
+
+/// [`place`], with each vise of `runs` (use ids; the holding vise and unknown ones are passed
+/// over) set up as the vise holding the stock is: its jaws closed on its own copy of the stock,
+/// the same jaw set, grip and parallels, all where the vise stands on the table (its `at`). Each
+/// is said in [`Placement::runs`] with the motion that takes the stock to its copy. Readers that
+/// have a setup call [`place_setup`].
+///
+/// # Errors
+/// As [`place`].
+pub fn place_runs(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockBox>, runs: &[String]) -> Result<Placement, PlaceError> {
+    let mut p = place(workholding, stock, stock_box)?;
+    let Some(holder) = solidcraft_cam_model::holding_use(workholding).map(|u| u.use_id().to_string()) else { return Ok(p) };
+    let Some(held) = p.fixtures.iter().find(|f| f.id == holder).cloned() else { return Ok(p) };
+    let from = rigid(&held.frame, "fixture")?.inverse();
+    for id in runs {
+        if *id == holder || p.runs.iter().any(|r| r.fixture == *id) {
+            continue;
+        }
+        let Some(copy) = p.fixtures.iter_mut().find(|f| f.id == *id) else { continue };
+        // The vise stands at its own place; what it holds is the holder's, moved there.
+        let motion = from.then(&rigid(&copy.frame, "fixture")?);
+        copy.opening = held.opening;
+        copy.grip = held.grip;
+        copy.jaw_set.clone_from(&held.jaw_set);
+        let mut bodies = Vec::new();
+        for b in p.bodies.iter().filter(|b| b.fixture == holder) {
+            bodies.push(PlacedBody {
+                fixture: id.clone(),
+                body: b.body.clone(),
+                frame: frame_of(&rigid(&b.frame, "body")?.then(&motion)),
+                model: b.model.clone(),
+            });
+        }
+        p.bodies.retain(|b| b.fixture != *id);
+        p.bodies.extend(bodies);
+        let mut parallels = Vec::new();
+        for q in p.parallels.iter().filter(|q| q.fixture == holder) {
+            let (min, max) = moved_box(q.min, q.max, &motion);
+            parallels.push(PlacedParallel { fixture: id.clone(), min, max });
+        }
+        p.parallels.retain(|q| q.fixture != *id);
+        p.parallels.extend(parallels);
+        p.runs.push(PlacedRun { fixture: id.clone(), motion: frame_of(&motion) });
+    }
+    Ok(p)
+}
+
+/// The setup's workholding placed with every vise it runs in ([`place_runs`] for
+/// [`solidcraft_cam_model::Setup::runs`]).
+///
+/// # Errors
+/// As [`place`].
+pub fn place_setup(setup: &solidcraft_cam_model::Setup, stock_box: Option<StockBox>) -> Result<Placement, PlaceError> {
+    let runs: Vec<String> = setup.runs().into_iter().skip(1).map(|r| r.use_id).collect();
+    place_runs(&setup.workholding, &setup.stock, stock_box, &runs)
+}
+
+/// The box around box `min`..`max` moved by `motion`.
+fn moved_box(min: [f64; 3], max: [f64; 3], motion: &Rigid3) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for i in 0..8 {
+        let c =
+            Vec3::new(if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] });
+        let m = motion.point(c);
+        for (k, v) in [m.x, m.y, m.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(v);
+            hi[k] = hi[k].max(v);
+        }
+    }
+    (lo, hi)
 }
 
 /// Where use `use_id`'s mount stands in the WCS in `placement` (made from `workholding`): the

@@ -19,7 +19,7 @@ use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath
 use solidcraft_kernel::Body;
 
 use super::manufacture_stock_check::{ReadStock, read_notes, stock_solid};
-use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_of};
+use super::manufacture_toolpath::{Frame, current_made, current_toolpath_in, is_probing, toolpath_of};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -215,13 +215,59 @@ impl StockViewJob {
             })?;
             let used = stock.dexels.cell();
             match stock.picture(MAX_SHOWN_TRIANGLES) {
-                Ok(picture) => return Ok(shown(&self.operation, picture, used, these)),
+                Ok(picture) => return Ok(in_every_vise(s, si, shown(&self.operation, picture, used, these))),
                 Err(SimError::TooMuchWork(_)) => cell = Some(used * 2.0),
                 Err(e) => return Err(e.to_string()),
             }
         }
         Err("the stock has too much detail to draw".into())
     }
+}
+
+/// Two shown stocks as one.
+pub(crate) fn joined(mut all: ShownStock, more: &ShownStock) -> ShownStock {
+    let base = u32::try_from(all.positions.len()).unwrap_or(u32::MAX);
+    let positions: Vec<[f64; 3]> = all.positions.iter().chain(more.positions.iter()).copied().collect();
+    let triangles: Vec<[u32; 3]> = all.triangles.iter().copied().chain(more.triangles.iter().map(|t| t.map(|k| k.saturating_add(base)))).collect();
+    let normals: Vec<[[f32; 3]; 3]> = all.normals.iter().chain(more.normals.iter()).copied().collect();
+    let edges: Vec<[[f64; 3]; 2]> = all.edges.iter().chain(more.edges.iter()).copied().collect();
+    all.positions = positions.into();
+    all.triangles = triangles.into();
+    all.normals = normals.into();
+    all.edges = edges.into();
+    all
+}
+
+/// A shown stock moved rigidly from frame `from` to frame `to` (design coordinates): what is at
+/// a point of `from` is put at the same point of `to`.
+pub(crate) fn moved_stock(one: &ShownStock, from: &Frame, to: &Frame) -> ShownStock {
+    let moved = |p: [f64; 3]| to.point_out(from.point_in(p));
+    let positions: Vec<[f64; 3]> = one.positions.iter().map(|p| moved(*p)).collect();
+    let edges: Vec<[[f64; 3]; 2]> = one.edges.iter().map(|e| e.map(moved)).collect();
+    let turned = |n: [f32; 3]| to.dir_out(from.dir_in(n.map(f64::from))).map(|v| v as f32);
+    let normals: Vec<[[f32; 3]; 3]> = one.normals.iter().map(|t| t.map(turned)).collect();
+    ShownStock { positions: positions.into(), normals: normals.into(), edges: edges.into(), ..one.clone() }
+}
+
+/// The stock in every vise setup `si` cuts a copy in (several parts per run, plan #608): the
+/// holding vise's stock, and each copy at the same point of its own program, moved into its
+/// vise. A vise left out of the runs is not drawn; one that cannot be placed is said.
+fn in_every_vise(s: &Session, si: usize, one: ShownStock) -> ShownStock {
+    let mfg = &s.doc.manufacture;
+    let Some(setup) = mfg.setups.get(si) else { return one };
+    let setup = solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
+    if setup.runs().len() < 2 {
+        return one;
+    }
+    let Ok(wcs) = Frame::of_wcs(&setup.wcs) else { return one };
+    let runs = super::manufacture_part_check::Runs::of(s, &setup, &mut Vec::new());
+    let mut out = one.clone();
+    out.notes.extend(runs.unplaced().iter().map(|n| format!("the copy in {n} is not shown: its vise could not be placed")));
+    for (_, _, m) in runs.placed().skip(1) {
+        let to = Frame { origin: wcs.point_out(m.origin), x: wcs.dir_out(m.x), y: wcs.dir_out(m.y), z: wcs.dir_out(m.z) };
+        out = joined(out, &moved_stock(&one, &wcs, &to));
+    }
+    out
 }
 
 /// What a run of the stock could not do, in shop words: operations it could not simulate, moves

@@ -196,6 +196,10 @@ fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
     assert_eq!(row.short, clock);
     // No machine on this setup: the hover says rapids are not in it and what to do about it.
     assert_eq!(row.words, format!("{}\n{}", tr!("ui.cam.cut_time_hint_no_machine", time = &clock), tr!("ui.cam.cut_time_longer")));
+    // In several vises it says how many the time is for, and that the moves between aren't in it.
+    assert_eq!(time.vises, 1);
+    let (_, words) = super::cut_time_words(&super::CutTime { vises: 3, ..time });
+    assert!(words.contains(&*tr!("ui.cam.cut_time_vises", count = "3")), "{words}");
     // A setup with one not made yet says its total is not the whole of it.
     let total = made.cut_time(&[op.as_str(), "not-made"]).unwrap();
     assert_eq!(total.short, format!("{clock}+"));

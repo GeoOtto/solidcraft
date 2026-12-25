@@ -721,8 +721,9 @@ pub(crate) fn cut_time_words(time: &CutTime) -> (String, String) {
     let clock = crate::manufacture_actions::cut_clock(time.total());
     let words =
         if time.rapid_s.is_some() { tr!("ui.cam.cut_time_hint", time = &clock) } else { tr!("ui.cam.cut_time_hint_no_machine", time = &clock) };
+    let vises = if time.vises > 1 { format!("\n{}", tr!("ui.cam.cut_time_vises", count = &time.vises.to_string())) } else { String::new() };
     // Short 3D moves never get up to their feed: the real time can be well over this one.
-    (clock, format!("{words}\n{}", tr!("ui.cam.cut_time_longer")))
+    (clock, format!("{words}{vises}\n{}", tr!("ui.cam.cut_time_longer")))
 }
 
 impl Made {
@@ -737,9 +738,10 @@ impl Made {
     /// How long the current toolpaths of `ops` cut for: one operation's time, or a setup's total.
     /// `None` while none of them has moves that take time.
     pub(crate) fn cut_time(&self, ops: &[&str]) -> Option<CutTimeLine> {
-        let mut total = CutTime { feed_s: 0.0, rapid_s: Some(0.0) };
+        let mut total = CutTime { feed_s: 0.0, rapid_s: Some(0.0), vises: 1 };
         for time in ops.iter().filter_map(|o| self.0.get(*o).and_then(|(time, _)| *time)) {
             total.feed_s += time.feed_s;
+            total.vises = total.vises.max(time.vises);
             total.rapid_s = total.rapid_s.zip(time.rapid_s).map(|(a, b)| a + b);
         }
         if !(total.total() > 0.0) {
