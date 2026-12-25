@@ -1241,15 +1241,6 @@ fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
 }
 
-fn sheet_tool(t: &Tool) -> SheetTool {
-    SheetTool {
-        id: t.id.clone(),
-        number: t.number,
-        length_offset: t.length_offset,
-        diameter_offset: t.diameter_offset,
-        kind: t.kind,
-        description: t.description.clone(),
-        vendor: t.vendor.clone(),
 /// `t`'s row in a setup's tool list, added when it is not there yet.
 fn tool_entry<'a>(
     tools: &'a mut Vec<SheetTool>,
@@ -1277,6 +1268,15 @@ fn typed_tools(op: &Operation) -> Vec<u32> {
     }
 }
 
+fn sheet_tool(t: &Tool) -> SheetTool {
+    SheetTool {
+        id: t.id.clone(),
+        number: t.number,
+        length_offset: t.length_offset,
+        diameter_offset: t.diameter_offset,
+        kind: t.kind,
+        description: t.description.clone(),
+        vendor: t.vendor.clone(),
         product_id: t.product_id.clone(),
         diameter: finite(t.diameter),
         corner_radius: finite(t.corner_radius),
