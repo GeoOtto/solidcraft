@@ -13,10 +13,10 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
-use solidcraft_cam_fixture::left_on::CUT_TO_SIZE;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
+use solidcraft_engine::cmd::manufacture_stock_holding::CUT_TO_SIZE;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{

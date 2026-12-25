@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_fixture::holding::{BAR_TO_HOLD, HoldNote, StockHolding, stock_holding as holding_of};
-use solidcraft_cam_fixture::left_on::{CUT_TO_SIZE, Spot, left, take_off};
+pub use solidcraft_cam_fixture::left_on::CUT_TO_SIZE;
+use solidcraft_cam_fixture::left_on::{Spot, left, take_off};
 use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{FixtureUse, Opening, PartRole, Setup, SetupFinding, Stock, Tool, Toolpath, Wcs, holding_use};
