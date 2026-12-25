@@ -242,10 +242,36 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
     Some((g.params.clone(), done.0, stopped))
 }
 
+/// What was being made when the panel last took its window out to draw it ([`take_window`]).
+#[derive(Default)]
+pub(crate) struct MakingNow {
+    operations: Vec<String>,
+    any: bool,
+}
+
+impl MakingNow {
+    fn of(w: &crate::manufacture_window::ManufactureWindow) -> Self {
+        let operations = w.generating.as_ref().map(|job| job.operations.clone()).unwrap_or_default();
+        MakingNow { operations, any: w.generating.is_some() || w.live.generating() }
+    }
+}
+
+/// Takes the Manufacture window out for its panel to draw. What is being made is noted first: the
+/// buttons and the background check ask for it while the window is out.
+pub(crate) fn take_window(app: &mut SolveApp) -> Option<crate::manufacture_window::ManufactureWindow> {
+    let w = app.manufacture.take()?;
+    app.manufacture_actions.making = MakingNow::of(&w);
+    Some(w)
+}
+
 /// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
 /// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
 pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
-    app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
+    let operations = match &app.manufacture {
+        Some(w) => w.generating.as_ref().map(|job| job.operations.as_slice()).unwrap_or_default(),
+        None => app.manufacture_actions.making.operations.as_slice(),
+    };
+    operations.iter().any(|o| o == operation)
 }
 
 /// Whether a Generate is making any operation of `setup`: Post and the background check don't
@@ -256,7 +282,7 @@ pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
 
 /// Whether any toolpath is being made now, a Generate's or the open form's.
 pub(crate) fn making_any(app: &SolveApp) -> bool {
-    app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.live.generating())
+    app.manufacture.as_ref().map_or(app.manufacture_actions.making.any, |w| w.generating.is_some() || w.live.generating())
 }
 
 impl Generating {

@@ -972,6 +972,27 @@ fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done
     simulate_plays_the_setup(false);
 }
 
+/// The panel draws Simulate, Post and the check with its window taken out: the check still sees
+/// that a toolpath is being made and leaves it the computer.
+#[test]
+fn the_check_drawn_in_the_panel_waits_for_a_toolpath_being_made() {
+    let mut h = two_faces();
+    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    wait_for(&mut h, "the toolpaths", &|h| {
+        h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
+            && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+    });
+    let (_made, job) = crate::manufacture_generate::Generating::pretend(&[&first], 0.5);
+    h.app.manufacture.as_mut().unwrap().generating = Some(job);
+    h.app.manufacture_actions.check = Default::default();
+    h.frames_at_rest(3.0, 0.1);
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()), "still being made");
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_none() && c.done.is_none(), "the check started beside it");
+    h.app.manufacture.as_mut().unwrap().generating = None;
+    wait_for(&mut h, "the check after it", &|h| h.app.manufacture_actions.check.done.is_some());
+}
+
 /// A generate that starts or ends while someone reaches for Simulate must not slide Stop under
 /// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
 /// its own row.

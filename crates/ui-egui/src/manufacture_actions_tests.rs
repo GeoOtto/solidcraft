@@ -753,6 +753,26 @@ fn the_stocks_hits_show_while_the_part_is_still_being_checked() {
     assert_eq!(found_counts(&h.app, "s").red, 0);
 }
 
+/// A stopped check is not done: Simulate has it start again; one that finished is left as it is.
+#[test]
+fn simulate_checks_again_after_a_check_that_was_stopped() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true, "unchecked_whole": false}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    simulate_from(&mut h.app, &ctx, "s", None);
+    assert_eq!(h.app.manufacture_actions.check_after, None, "checked already");
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    check_stopped(&mut h.app, &ctx);
+    simulate_from(&mut h.app, &ctx, "s", None);
+    assert_eq!(h.app.manufacture_actions.check_after.as_deref(), Some("s"), "checked again");
+}
+
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
 /// again, though the number of steps is what it was before the edit.
 #[test]
