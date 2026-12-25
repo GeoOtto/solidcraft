@@ -567,19 +567,20 @@ enum Stands {
     Whole,
 }
 
-/// [`SLIVER_LEFT_NOTE`] once, for the most left on any level, and [`UNDER_FIXTURE_NOTE`] once for each
-/// fixture, over all the levels it is in the way of.
+/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`] and [`WALL_SKIN_NOTE`] once, for the most on any level, and
+/// [`UNDER_FIXTURE_NOTE`] once for each fixture, over all the levels it is in the way of.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let one_line = |t: &str| t == SLIVER_LEFT_NOTE || t.ends_with(UNDER_FIXTURE_NOTE);
+        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE].contains(&t);
+        let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
             continue;
         };
         let kept = out.iter_mut().find(|k| one_line(text) && matches!(&k.kind, FindingKind::Note { text: t, .. } if t == text));
         match kept {
-            Some(kept) if text == SLIVER_LEFT_NOTE => {
+            Some(kept) if the_most(text) => {
                 if let FindingKind::Note { lengths: most, .. } = &kept.kind
                     && lengths.first() > most.first()
                 {
@@ -3091,6 +3092,15 @@ mod tests {
     fn block(lo: [f64; 2], hi: [f64; 2]) -> Region2 {
         let c = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]].map(|p| Vec2::new(p[0], p[1]));
         Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
+    }
+
+    /// Of the coarse-cells notes of several levels, the largest sizes are the ones said, once.
+    #[test]
+    fn the_coarsest_level_is_the_one_said() {
+        let note = |text: &str, more: f64| Finding { at: [0.0; 3], kind: FindingKind::note(text, &[more, 2.0 * more]) };
+        let found =
+            vec![note(COARSE_NOTE, 0.2), note(WALL_SKIN_NOTE, 0.1), note(COARSE_NOTE, 0.5), note(WALL_SKIN_NOTE, 0.1), note(COARSE_NOTE, 0.3)];
+        assert_eq!(said_once(found), vec![note(COARSE_NOTE, 0.5), note(WALL_SKIN_NOTE, 0.1)]);
     }
 
     /// Big grids are read a few at a time however many levels ask at once, one over the bound on
