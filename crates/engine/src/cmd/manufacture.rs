@@ -255,7 +255,7 @@ pub(crate) fn from_wcs(w: &Wcs, p: [f64; 3]) -> [f64; 3] {
 }
 
 /// The box around eight corners carried from one WCS into another.
-fn box_in(from: &Wcs, to: &Wcs, (min, max): ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3]) {
+pub(super) fn box_in(from: &Wcs, to: &Wcs, (min, max): ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3]) {
     let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for corner in 0..8 {
         let p = std::array::from_fn(|i| if corner & (1 << i) == 0 { min[i] } else { max[i] });

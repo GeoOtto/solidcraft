@@ -12,7 +12,8 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    ToolKind,
 };
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -489,6 +490,173 @@ fn through(cycle: DrillCycle, tool: &Tool, past: f64) -> (bool, f64) {
     }
 }
 
+/// Past the tool's own reach, how far a place may be from the original's cuts and still count as
+/// cut by it, in tool diameters: what its last pass or a corner leaves.
+const REACH_SLACK: f64 = 0.1;
+/// Places looked at across each side of the stock, at most.
+const AREA_SAMPLES: f64 = 80.0;
+/// Points the original's cuts are read at, at most.
+const CUT_POINTS: f64 = 40_000.0;
+
+/// Where the original cut, seen along its tool axis, to hold the rebuilt cut against: what
+/// limited it in the other program (a picked area, a trimmed or partly cleared chain) is not
+/// always in the job, and its own moves always show it.
+struct CutPlaces {
+    points: Vec<[f64; 2]>,
+    /// Half the distance between two of `points`.
+    half_step: f64,
+}
+
+impl CutPlaces {
+    /// The feed moves of `moves`; with `floor`, only those running at that height, so that a way
+    /// down or a higher pass never stands for the bottom's.
+    fn of(moves: &[Move], tool: &Tool, floor: Option<f64>) -> CutPlaces {
+        let mut kept = Vec::with_capacity(moves.len());
+        let mut last: Option<P> = None;
+        let mut total = 0.0;
+        for m in moves {
+            let at_floor = floor.is_none_or(|z| m.to[2] <= z + MATCH_TOL && last.is_some_and(|l| l[2] <= z + MATCH_TOL));
+            let mut m = m.clone();
+            if !at_floor {
+                m.kind = MoveKind::Rapid;
+            } else if let (Some(l), false) = (last, matches!(m.kind, MoveKind::Rapid)) {
+                total += len(sub(m.to, l));
+            }
+            last = Some(m.to);
+            kept.push(m);
+        }
+        // An arc is longer than its chord: at most a whole turn, so the count stays in bounds.
+        let step = (tool.diameter / 8.0).max(total / CUT_POINTS).max(MATCH_TOL);
+        CutPlaces { points: cutting_points(&kept, step), half_step: step / 2.0 }
+    }
+
+    /// Whether every one of `places` is within `reach` of a cut.
+    fn reach_all(&self, places: impl IntoIterator<Item = [f64; 2]>, reach: f64) -> bool {
+        let r2 = (reach + self.half_step).det_powi(2);
+        places.into_iter().all(|q| self.points.iter().any(|p| (p[0] - q[0]).det_powi(2) + (p[1] - q[1]).det_powi(2) <= r2))
+    }
+
+    /// Whether some cut comes within `distance` of one of `places`, with room for how far along the
+    /// path the point read can stand from the one nearest the place.
+    fn come_within(&self, places: &[[f64; 2]], distance: f64) -> bool {
+        let far = distance.max(0.0) + MATCH_TOL;
+        let r2 = far.det_powi(2) + self.half_step.det_powi(2);
+        places.iter().any(|q| self.points.iter().any(|p| (p[0] - q[0]).det_powi(2) + (p[1] - q[1]).det_powi(2) <= r2))
+    }
+}
+
+/// Points about `step` mm apart along `seg`; `None` for a curve that can't be walked yet.
+fn along(seg: &Seg2, step: f64) -> Option<Vec<[f64; 2]>> {
+    let n = ((seg_length(seg)? / step).ceil() as usize).clamp(1, 2_000);
+    let part = |i: usize| i as f64 / n as f64;
+    match *seg {
+        Seg2::Line { a, b } => Some((0..=n).map(|i| [a.x + (b.x - a.x) * part(i), a.y + (b.y - a.y) * part(i)]).collect()),
+        Seg2::Arc { center, radius, start, sweep } => Some(
+            (0..=n)
+                .map(|i| {
+                    let t = start + sweep * part(i);
+                    [center.x + radius * t.det_cos(), center.y + radius * t.det_sin()]
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// `Err` unless the original faced all of the stock: Millmold's face takes the whole of it, so one
+/// held to an area picked in the other program would cut into what stands beside that area.
+fn faced_all_of(
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    moves: &[Move],
+    low: f64,
+    stock: Option<([f64; 3], [f64; 3])>,
+) -> Result<(), String> {
+    let (min, max) = stock.ok_or("its stock can't be measured, so what it faces can't be held against its original")?;
+    let (wcs, frame) = (manufacture_toolpath::Frame::of_wcs(&setup.wcs)?, manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?);
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for corner in 0..8 {
+        let p = frame.point_in(wcs.point_out(std::array::from_fn(|i| if corner & (1 << i) == 0 { min[i] } else { max[i] })));
+        lo = std::array::from_fn(|i| lo[i].min(p[i]));
+        hi = std::array::from_fn(|i| hi[i].max(p[i]));
+    }
+    // A round bar's corners are air.
+    let round = match (&setup.stock, &original.kind) {
+        (Stock::Cylinder { center, radius, .. } | Stock::Tube { center, outer_radius: radius, .. }, OperationKind::ThreeAxis(_)) => {
+            Some(([center[0], center[1]], *radius))
+        }
+        _ => None,
+    };
+    let count = |i: usize| ((hi[i] - lo[i]) / (tool.diameter / 4.0)).ceil().clamp(1.0, AREA_SAMPLES) as usize;
+    let (nx, ny) = (count(0), count(1));
+    let places = (0..=nx)
+        .flat_map(|i| (0..=ny).map(move |j| (i as f64 / nx as f64, j as f64 / ny as f64)))
+        .map(|(u, v)| [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v])
+        .filter(|q| round.is_none_or(|(c, r)| (q[0] - c[0]).det_powi(2) + (q[1] - c[1]).det_powi(2) <= r * r));
+    if CutPlaces::of(moves, tool, Some(low)).reach_all(places, tool.diameter * (0.5 + REACH_SLACK)) {
+        Ok(())
+    } else {
+        Err("it faces only part of the stock (an area picked in the other program), and Millmold's Face would cut all of it, into what stands beside that area".into())
+    }
+}
+
+/// `Err` unless the original cut along all of the loops Millmold cuts for `edges` (or, for an open
+/// chain, along all of the picked `chain`). In a corner the tool's centre stands further off than
+/// its radius: up to half again as far, which is a square corner and a little more.
+///
+/// `wall_stock` is what a wall cut leaves on its wall, `None` for a cut that makes no wall. A wall
+/// cut whose original stayed further off than that at its bottom (a tapered wall) is an `Err` too:
+/// Millmold's wall is straight down from the picked edges.
+#[allow(clippy::too_many_arguments)]
+fn ran_along_all(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    edges: &[String],
+    chain: Option<&[PickCurve]>,
+    any_level: bool,
+    cuts: &CutPlaces,
+    wall_stock: Option<f64>,
+) -> Result<(), String> {
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let step = tool.diameter / 4.0;
+    let mut places = Vec::new();
+    if let Some(chain) = chain {
+        for c in chain {
+            let ends = samples(c);
+            for w in ends.windows(2) {
+                let n = ((len(sub(w[1], w[0])) / step).ceil() as usize).clamp(1, 2_000);
+                places.extend((0..=n).map(|i| {
+                    let q = frame.point_in(add(w[0], mul(sub(w[1], w[0]), i as f64 / n as f64)));
+                    [q[0], q[1]]
+                }));
+            }
+        }
+    } else {
+        let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, any_level)?;
+        if !found.findings.is_empty() || found.loops.is_empty() {
+            return Err("its picked edges don't join into a closed loop here (a spline edge can't be used yet), so it would make no passes".into());
+        }
+        for (region, _, _) in &found.loops {
+            for seg in &region.outer.segs {
+                places.extend(along(seg, step).ok_or("its loops hold curves that can't be held against its original yet")?);
+            }
+        }
+    }
+    let reach = (tool.diameter / 2.0 + wall_stock.unwrap_or(0.0).max(0.0)) * 1.5 + tool.diameter * REACH_SLACK;
+    let too_far = wall_stock.is_some_and(|left| !cuts.come_within(&places, tool.diameter / 2.0 + left));
+    if cuts.reach_all(places, reach) {
+        if too_far {
+            return Err("at its bottom it stays further from the picked edges than Millmold would (a tapered wall, or an offset set in the other program), and Millmold would cut into what it left there".into());
+        }
+        Ok(())
+    } else {
+        Err("it runs along only part of its picked edges (trimmed in the other program), and Millmold would cut along all of them".into())
+    }
+}
+
 /// What an imported operation is rebuilt as.
 pub(super) struct Rebuilt {
     pub kind: OperationKind,
@@ -502,8 +670,17 @@ fn mm(v: f64) -> String {
 
 /// Rebuilds `original` (an imported locked operation of `setup`) from the exporter's block `r`:
 /// the strategy, and the gaps. `moves` are the original's own, in its frame. `Err` says why it
-/// stays a locked toolpath only.
-pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, moves: &[Move], r: &Rebuild) -> Result<Rebuilt, String> {
+/// stays a locked toolpath only. `stock` is the setup's stock box in its WCS. A rebuilt cut never
+/// goes deeper than the original's, nor to a place the original kept off.
+pub(super) fn rebuild(
+    st: &ModelState,
+    setup: &Setup,
+    stock: Option<([f64; 3], [f64; 3])>,
+    original: &Operation,
+    tool: &Tool,
+    moves: &[Move],
+    r: &Rebuild,
+) -> Result<Rebuilt, String> {
     let bodies = &setup.part_bodies;
     let mut gaps = r.gaps.clone();
     let mut defaults: Vec<&str> = Vec::new();
@@ -526,12 +703,18 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             (Some(t), Some(b)) => (low, high) = (b, t),
             _ => return Err("its toolpath was out of date and the job gave no top and bottom to rebuild it from".into()),
         }
+        if r.kind != RebuildKind::Drill {
+            gaps.push(
+                "whatever held it to part of the job in the other program (a picked area, a trimmed chain) is not known here: look at where it cuts"
+                    .into(),
+            );
+        }
     }
     if !(low.is_finite() && high.is_finite()) {
         return Err("its original toolpath has no cutting moves to rebuild from".into());
     }
     if r.kind == RebuildKind::Chamfer2d {
-        return chamfer(st, setup, original, tool, r, gaps);
+        return chamfer(st, setup, original, tool, moves, r, gaps);
     }
     let top = r.heights.top.unwrap_or_else(|| {
         defaults.push("top");
@@ -541,9 +724,16 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         defaults.push("bottom");
         low
     });
-    // The rebuilt cut must not go deeper than the original did (Verify Vera, #338).
-    if r.kind != RebuildKind::Drill && bottom < low - MATCH_TOL {
-        gaps.push(format!("its bottom is {} below the original's deepest cut", mm(low - bottom)));
+    // The rebuilt cut must not go deeper than the original did (Verify Vera, #338): it stays the
+    // imported toolpath then. One that stops short leaves metal, and says how much.
+    if r.kind != RebuildKind::Drill {
+        let floor = bottom + r.floor_stock.unwrap_or(0.0);
+        if floor < low - MATCH_TOL {
+            return Err(format!("it would cut {} below the original's deepest cut", mm(low - floor)));
+        }
+        if floor > low + MATCH_TOL {
+            gaps.push(format!("it stops {} above the original's deepest cut, and leaves that much there", mm(floor - low)));
+        }
     }
     let d = tool.diameter;
     let preset = tool.presets.first();
@@ -587,7 +777,12 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
     }
     let strategy = match r.kind {
-        RebuildKind::Face => Strategy::Face { passes, ends: None },
+        RebuildKind::Face => {
+            if !moves.is_empty() {
+                faced_all_of(setup, original, tool, moves, low, stock)?;
+            }
+            Strategy::Face { passes, ends: None }
+        }
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
@@ -614,6 +809,10 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                         .map_err(|why| format!("the job did not say which side to cut, and {why}"))?
                 }
             };
+            if !moves.is_empty() {
+                let cuts = CutPlaces::of(moves, tool, Some(low));
+                ran_along_all(st, setup, original, tool, &edges, None, true, &cuts, Some(passes.radial_stock_to_leave))?;
+            }
             defaults.push("leads");
             Strategy::Contour2d {
                 edges,
@@ -638,10 +837,21 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             if unmatched > 0 {
                 gaps.push(format!("{unmatched} of {} picked faces are not all on this model", r.faces.len()));
             }
+            // The job's own points on each floor: a corner's stands further off, as along an edge.
+            if !moves.is_empty() {
+                let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+                let places = r.faces.iter().flatten().map(|p| frame.point_in(*p)).map(|p| [p[0], p[1]]);
+                let reach = (d / 2.0 + passes.radial_stock_to_leave.max(0.0)) * 1.5 + d * REACH_SLACK;
+                if !CutPlaces::of(moves, tool, Some(low)).reach_all(places, reach) {
+                    return Err(
+                        "it clears only part of its picked floor (held to an area in the other program), and Millmold would clear all of it".into()
+                    );
+                }
+            }
             defaults.push("leads");
             Strategy::Pocket2d { faces, passes, rest: false }
         }
-        RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, r, gaps),
+        RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, moves, r, gaps),
         RebuildKind::Drill => {
             if r.holes.is_empty() {
                 return Err("the job gave no holes for its drilling".into());
@@ -719,7 +929,15 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
 /// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip
 /// offset and the tool's tip angle, from the top of the edges it is on, so the job's heights
 /// and step-downs don't apply. The cut is compared with the original's like any other.
-fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r: &Rebuild, mut gaps: Vec<String>) -> Result<Rebuilt, String> {
+fn chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    moves: &[Move],
+    r: &Rebuild,
+    mut gaps: Vec<String>,
+) -> Result<Rebuilt, String> {
     let Some(width) = r.chamfer_width else {
         return Err("the job gave no chamfer width".into());
     };
@@ -737,6 +955,12 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
     if unmatched > 0 {
         gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
     }
+    let open_chain = open_ends(&r.edges) > 0;
+    // Its edges may lie at different heights, so every feed move counts.
+    if !moves.is_empty() {
+        let cuts = CutPlaces::of(moves, tool, None);
+        ran_along_all(st, setup, original, tool, &edges, open_chain.then_some(r.edges.as_slice()), false, &cuts, None)?;
+    }
     let mut defaults = vec!["leads"];
     let tip_offset = r.tip_offset.unwrap_or_else(|| {
         defaults.push("tip offset");
@@ -752,7 +976,7 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
         cusp: DEFAULT_CHAMFER_CUSP,
         past_model: true,
         // Edges that don't close are cut alone, never the whole loop they are on.
-        open_chain: open_ends(&r.edges) > 0,
+        open_chain,
     };
     finish(original, strategy, gaps, &defaults)
 }
