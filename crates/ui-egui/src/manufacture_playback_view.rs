@@ -104,8 +104,10 @@ struct State {
     marks: Option<Marks>,
     /// The operation the playback starts at once it is read (Simulate on an operation's row).
     start_at: Option<String>,
-    /// Whether the posted program is played, not the toolpaths. Kept when the playback closes.
+    /// Whether the posted program is played, not the toolpaths.
     program: bool,
+    /// The one picked by hand, if any. Kept when the playback closes.
+    picked: Option<bool>,
     /// How a playback read again for [`State::program`] goes on.
     go_on: Option<GoOn>,
 }
@@ -148,7 +150,7 @@ fn close(st: &mut State) {
     if let Some(c) = st.cutting.take() {
         c.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, marks: st.marks.take(), program: st.program, ..State::default() };
+    *st = State { speed: st.speed, marks: st.marks.take(), picked: st.picked, ..State::default() };
 }
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
@@ -225,6 +227,10 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on:
     st.go_on = go_on;
     st.on = true;
     let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
+    // Unless picked: the program where there is a machine to post for (George, 2026-12-25). One whose
+    // programs can't be read back plays its toolpaths, and a line says so.
+    let machine = || app.session.doc.manufacture.setup(setup).is_some_and(|s| s.machine.is_some());
+    st.program = st.picked.unwrap_or_else(machine);
     let job = match begin_playback(&app.session, setup) {
         Ok(job) if st.program => job.from_program(),
         Ok(job) => job,
@@ -261,7 +267,7 @@ fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bo
         (o.id.clone(), if long > 0.0 { ((st.at - o.start) / long).clamp(0.0, 1.0) } else { 0.0 })
     });
     let go_on = GoOn { at, playing: st.playing, speed: st.speed };
-    st.program = program;
+    st.picked = Some(program);
     open(app, ctx, st, &key.2, Some(go_on));
 }
 

@@ -812,18 +812,20 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
-    // Played from the G-code, and back from the toolpaths.
+    // With no machine the toolpaths are played; with one, its G-code (George, 2026-12-25).
+    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None);
     h.app.run("cam.machine.add", json!({"machine": "haas-umc-750"})).unwrap();
     h.app.run("cam.setup.update", json!({"setup": setup, "machine": "haas-umc-750"})).unwrap();
     h.frames(2);
     h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
     wait(&mut h, "playing on the machine", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
-    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None, "it starts on the toolpaths");
+    h.frames(2);
+    assert!(crate::manufacture_playback_view::played_line(&h.ctx).is_some(), "it starts on the G-code");
     // At a speed picked by hand, which is kept.
     assert_ne!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0);
     h.step(&json!({"click": {"handle": "dialog:Speed"}})).unwrap();
     h.step(&json!({"click": {"handle": "dialog:Speed:100x"}})).unwrap();
-    for (pick, from_program) in [("G-code", true), ("Toolpath", false)] {
+    for (pick, from_program) in [("Toolpath", false), ("G-code", true), ("Toolpath", false)] {
         h.step(&json!({"click": {"handle": "dialog:Plays"}})).unwrap();
         h.step(&json!({"click": {"handle": format!("dialog:Plays:{pick}")}})).unwrap();
         wait(&mut h, pick, &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
@@ -832,6 +834,11 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         assert_eq!(line.is_some(), from_program, "{pick}: {line:?}");
         assert_eq!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0, "{pick}");
     }
+    // The pick holds for the next Simulate.
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing again", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    h.frames(2);
+    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None);
 }
 
 /// Why Save was refused shows right over Save and Cancel, in view however long the form is and
