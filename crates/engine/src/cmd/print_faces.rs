@@ -169,13 +169,13 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
 pub(super) struct Told {
     /// The two ends of each line of the callout: its leader, or its dimension line.
     pub lines: Vec<Vec3>,
-    /// For a row counted from the print's zero, where that is along each model axis.
-    pub zero: [Option<f64>; 3],
+    /// For a row counted from the print's zero, where that is.
+    pub zero: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, self.zero))
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, &self.zero))
     }
 }
 
@@ -639,7 +639,7 @@ pub(super) fn mouth(st: &Arc<ModelState>, body: &str, center: Vec3, radius: f64,
 }
 
 /// The axis of a round face: a point on it and its direction.
-fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
+pub(super) fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
     match solidcraft_kernel::face_surface(&st.body(body)?.body, face)? {
         FaceSurface::Cylinder { origin, axis, .. } => Some((origin, axis.into())),
         FaceSurface::Cone { apex, axis, .. } => Some((apex, axis.into())),
