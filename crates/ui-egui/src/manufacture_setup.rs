@@ -206,7 +206,8 @@ pub struct ZeroFixture {
     /// The name the setup knows the fixture by.
     pub id: String,
     pub name: String,
-    /// Its named places: id, name, and whether it rides the moving jaw.
+    /// Its places: id, name, and whether the one click that takes a fixture's zero leaves it out
+    /// (it rides the moving jaw, or another place sets that axis).
     pub datums: Vec<(String, String, bool)>,
 }
 

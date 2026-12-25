@@ -167,6 +167,11 @@ pub struct WorkholdingFields {
     /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
     /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
     pub stock_height: Option<f64>,
+    /// The bar under the part there is to hold it by, mm, from the drawn stock: the grip and the
+    /// parallels start within it.
+    pub bar_under: Option<f64>,
+    /// Said once when the folder in Preferences had no library and one was found beside it.
+    pub library_found: Option<String>,
 }
 
 impl WorkholdingFields {
@@ -521,7 +526,12 @@ pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder
                 f.library_note = Some(format!("{} {skipped}", tr!("ui.cam.fix_library_skipped")));
             } else if f.library.is_empty() {
                 // Model files alone are not a library: each fixture is added to its list first.
-                f.library_note = Some(tr!("ui.cam.fix_library_empty").to_string());
+                let listed = std::path::Path::new(folder).join(solidcraft_engine::cmd::manufacture_pick::LIBRARY_FILE).is_file();
+                f.library_note = Some(if listed {
+                    tr!("ui.cam.fix_library_empty").to_string()
+                } else {
+                    tr!("ui.cam.fix_library_not_here", folder = folder).to_string()
+                });
             }
         }
         Err(e) => f.library_note = Some(e.to_string()),
@@ -614,7 +624,12 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
     if f.read && f.folder == folder {
         return;
     }
-    read_library(app, f, &folder);
+    let found = crate::manufacture_fixture_view::settle_folder(app);
+    read_library(app, f, found.as_ref().map_or(&folder, |(_, now)| now));
+    if let Some((was, now)) = found {
+        let count = f.library.len().to_string();
+        f.library_found = Some(tr!("ui.cam.fix_library_one_up", was = &was, now = &now, count = &count).to_string());
+    }
     f.read = true;
     if std::mem::take(&mut f.start_with_default)
         && f.uses.is_empty()
@@ -727,8 +742,9 @@ pub(crate) const PARALLEL_THICKNESS: f64 = 0.125 * 25.4;
 /// Parallels ticked on or off. Ticked on, an empty box starts filled (George, 2026-12-17: nothing
 /// blank): the height is the shop's (`shop`, as shown), else tall enough that the stock
 /// (`stock_height`, mm) stands [`PARALLEL_SHOWS`] above the jaws, kept between 1/8 in and 1/8 in
-/// under the jaw tops; each thickness is [`PARALLEL_THICKNESS`].
-pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stock_height: Option<f64>) {
+/// under the jaw tops, and that the jaws stay on the bar under the part (`bar`, mm); each thickness
+/// is [`PARALLEL_THICKNESS`].
+pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stock_height: Option<f64>, bar: Option<f64>) {
     u.parallels = !u.parallels;
     if !u.parallels {
         return;
@@ -738,7 +754,9 @@ pub(crate) fn tick_parallels(doc: &Document, u: &mut UseFields, shop: &str, stoc
         u.parallel_height = if shop.trim().is_empty() {
             match (seat_of(u).map(|s| s.jaw_height), stock_height) {
                 (Some(jaw), Some(h)) if jaw > 2.0 * PARALLEL_THICKNESS => {
-                    len((jaw + PARALLEL_SHOWS - h).clamp(PARALLEL_THICKNESS, jaw - PARALLEL_THICKNESS))
+                    let deepest = bar.map_or(f64::INFINITY, on_the_bar);
+                    let least = PARALLEL_THICKNESS.min(deepest);
+                    len((jaw - (h - PARALLEL_SHOWS).min(deepest)).clamp(PARALLEL_THICKNESS, jaw - least))
                 }
                 _ => String::new(),
             }
@@ -826,10 +844,20 @@ pub(crate) fn follow(text: &mut String, shown: &mut String, now: Option<String>)
     *shown = now;
 }
 
+/// How far under the part's bottom the jaws start, mm (.010 in), so the tool can finish its sides.
+const UNDER_THE_PART: f64 = 0.254;
+
+/// The deepest the jaws start on the `bar` left under the part to hold it by.
+fn on_the_bar(bar: f64) -> f64 {
+    (bar - UNDER_THE_PART).max(bar / 2.0)
+}
+
 /// The grip nobody typed: the stock stands [`PARALLEL_SHOWS`] above the jaws, so the tool has room
-/// over them; at least half of thin stock is held, and never more than the jaws are high.
-fn starting_grip(jaw_height: f64, stock_height: f64) -> f64 {
-    (stock_height - PARALLEL_SHOWS).max(stock_height / 2.0).min(jaw_height)
+/// over them; at least half of thin stock is held, and never more than the jaws are high. With
+/// `bar` under the part to hold it by, the jaws stay on that, below where its sides get cut.
+fn starting_grip(jaw_height: f64, stock_height: f64, bar: Option<f64>) -> f64 {
+    let grip = (stock_height - PARALLEL_SHOWS).max(stock_height / 2.0).min(jaw_height);
+    bar.map_or(grip, |bar| grip.min(on_the_bar(bar)))
 }
 
 /// The full jaw height as a box shows it; blank without jaws.
@@ -852,9 +880,9 @@ fn follows_stock(u: &UseFields) -> bool {
 }
 
 /// The boxes left alone show what they follow: the grip the stock's height (`stock_height`, mm;
-/// `None` while it doesn't read, which leaves the grip as it is, within the jaws) and the jaws', the parallels'
-/// length the jaws' width.
-pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Option<f64>) {
+/// `None` while it doesn't read, which leaves the grip as it is, within the jaws), the `bar` under
+/// the part and the jaws', the parallels' length the jaws' width.
+pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Option<f64>, bar: Option<f64>) {
     let len = |mm: f64| length_input::shown(doc, mm);
     let (jaw, width) = seat_of(u).map_or((None, None), |s| (Some(s.jaw_height), s.jaw_width.map(len)));
     follow(&mut u.parallel_length, &mut u.length_shown, width);
@@ -866,7 +894,7 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
         u.grip.clone_from(&full);
     }
     let now = match (u.holds(), jaw, stock_height.filter(|h| h.is_finite() && *h > 0.0)) {
-        (true, Some(jaw), Some(h)) => len(starting_grip(jaw, h)),
+        (true, Some(jaw), Some(h)) => len(starting_grip(jaw, h, bar)),
         // Never deeper than the jaws picked: it was worked out for the ones before.
         (true, Some(jaw), None) if alone && length_input::eval(doc, &u.grip, Kind::Length).is_ok_and(|g| g > jaw) => full,
         (true, Some(_), None) if !(alone && u.grip == was) => return,
@@ -877,8 +905,8 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
 
 /// [`follow_jaws`] for every fixture of the setup, whether or not its card is in sight.
 pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
-    let height = f.stock_height;
-    f.uses.iter_mut().for_each(|u| follow_jaws(doc, u, height));
+    let (height, bar) = (f.stock_height, f.bar_under);
+    f.uses.iter_mut().for_each(|u| follow_jaws(doc, u, height, bar));
 }
 
 /// The picture of a kind of fixture.
@@ -992,7 +1020,7 @@ fn jaw_rows(
     ui: &mut egui::Ui,
     u: &mut UseFields,
     shop_height: &str,
-    stock_height: Option<f64>,
+    (stock_height, bar): (Option<f64>, Option<f64>),
     own: &my_defaults::Saved,
     shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>,
 ) -> Option<my_defaults::Ask> {
@@ -1009,7 +1037,7 @@ fn jaw_rows(
         return None;
     }
     if ui_kit::checkbox_row_with_help(ui, "cam_fix_parallels", tr!("ui.cam.fix_parallels"), u.parallels, tr!("ui.cam.fix_parallels_tip")) {
-        tick_parallels(doc, u, shop_height, stock_height);
+        tick_parallels(doc, u, shop_height, stock_height, bar);
     }
     if u.parallels {
         asked = my_defaults::setup_row(doc, own, shop, ui, Own::ParallelsHeight, &mut u.parallel_height, |ui, text| {
@@ -1053,7 +1081,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut hold = None;
     let mut joints_were = None;
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| f.called(o).to_string());
-    let stock_height = f.stock_height;
+    let (stock_height, bar) = (f.stock_height, f.bar_under);
     let main = holder_of(f).map(|(id, _)| id);
     let was_joined = joint::holds(f);
     let (mut back, mut role) = (false, false);
@@ -1067,7 +1095,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
     let (called, folder) = (f.uses.get(i).map(|u| f.called(u).to_string()).unwrap_or_default(), f.folder.clone());
     let Some(u) = f.uses.get_mut(i) else { return false };
-    follow_jaws(doc, u, stock_height);
+    follow_jaws(doc, u, stock_height, bar);
     let remove = card_head(ui, u, (&called, &folder), on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
@@ -1291,14 +1319,14 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     // What a person sets less often, folded: egui keeps each fold as it was left.
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
-    let (shop_height, stock_height) = (&f.parallels_height, f.stock_height);
+    let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
     if u.holds() {
-        parallels = jaw_rows(doc, ui, u, shop_height, stock_height, &own, shop.as_ref());
+        parallels = jaw_rows(doc, ui, u, shop_height, stock_up, &own, shop.as_ref());
     }
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
         if !u.holds() {
-            parallels = jaw_rows(doc, ui, u, shop_height, stock_height, &own, shop.as_ref());
+            parallels = jaw_rows(doc, ui, u, shop_height, stock_up, &own, shop.as_ref());
         }
         if on_table {
             crate::manufacture_on_machine::show_rows(ui, &mut f.build.on_machine, &u.def.name);
@@ -1399,6 +1427,7 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
             Some(match a.over {
                 JawsOver::Stock => tr!("ui.cam.fix_jaws_above_stock", name = name, by = &by).to_string(),
                 JawsOver::Part => tr!("ui.cam.fix_jaws_above_part", name = name, by = &by).to_string(),
+                JawsOver::PartBottom => tr!("ui.cam.fix_jaws_above_bottom", name = name, by = &by).to_string(),
             })
         })
         .collect()
@@ -1489,6 +1518,9 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     let unread = f.folder.is_empty() || f.library_note.is_some();
     if let Some(note) = &f.library_note {
         ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
+    }
+    if let Some(found) = &f.library_found {
+        ui_kit::text(ui, found, ui_kit::Text::Note("cam_fix_library_found"));
     }
     let mut add = |ui: &mut egui::Ui, f: &mut WorkholdingFields| {
         // Its folder is set in Preferences; it is asked for here only while it can't be read
