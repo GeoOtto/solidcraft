@@ -589,7 +589,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         for (k, d) in pieces {
             any = true;
             let button = piece_button(ui, &d.id, d.called());
-            crate::manufacture_fixture_hover::show(ui, button.clone(), &f.folder, d);
+            crate::manufacture_fixture_hover::show(ui, &button, &f.folder, d);
             if button.clicked() {
                 picked = Some(k);
             }
