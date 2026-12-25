@@ -218,16 +218,38 @@ fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
 /// form's cut time is there before Save, from its own toolpath. Kept as pictures on request.
 #[test]
 fn the_panel_and_the_open_form_show_the_cut_time_in_a_narrow_panel() {
+    const IN: f64 = 25.4;
     let mut h = Harness::new();
-    let op = generated(&mut h);
+    h.app.preferences.default_units = "in".into();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 6.0 * IN, "width": 4.0 * IN, "height": IN, "body_name": "Part"})).unwrap();
+    let mut half = tool();
+    for (key, inches) in [
+        ("diameter", 0.5),
+        ("shaft_diameter", 0.5),
+        ("flute_length", 1.0),
+        ("shoulder_length", 1.125),
+        ("body_length", 1.75),
+        ("overall_length", 3.0),
+    ] {
+        half[key] = json!(inches * IN);
+    }
+    half["description"] = json!("1/2 in end mill");
+    h.app.run("cam.tools.add", json!({"tools": [half]})).unwrap();
+    // On a machine, so its rapids are in the time.
+    let setup = json!({"part_bodies": ["Part"], "machine": "haas-vf-2ss", "stock_around": {"side": 0.125 * IN, "top": 0.05 * IN}});
+    let setup = h.app.run("cam.setup.create", setup).unwrap()["setup"].as_str().unwrap().to_string();
+    let mut face = |stepover: f64| {
+        let passes = json!({"top": 1.05 * IN, "bottom": IN, "stepdown": 0.05 * IN, "stepover": stepover * IN, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 2.0 * IN, "retract_height": 1.25 * IN, "ramp_angle": null, "lead_radius": 0.0});
+        let op = json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+            "spindle_rpm": 8000.0, "cutting_feed": 60.0 * IN, "plunge_feed": 20.0 * IN});
+        h.app.run("cam.operation.create", op).unwrap()["operation"].as_str().unwrap().to_string()
+    };
+    let op = face(0.35);
+    face(0.25);
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
-    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
-    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0,
-        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
-    let more = json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
-        "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
-    h.app.run("cam.operation.create", more).unwrap();
+    assert!(shown_toolpaths(&h.app.session)[0].cut_time.rapid_s.is_some_and(|r| r > 0.0));
     crate::manufacture_window::open(&mut h.app);
     // Only the one made is wanted here: with live updates on the other would be made too.
     if let Some(w) = h.app.manufacture.as_mut() {
