@@ -354,20 +354,32 @@ fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
 }
 
 /// Each fixture in the way called by the piece of it that is there, a vise's parallels or jaw,
-/// in place of its id in the setup ([`Fixtures::piece`]).
+/// in place of its id in the setup ([`Fixtures::piece`]). A finding stands at the depth of the
+/// cut, and what holds that cut back may be a jaw just under it, not touched: looked for as low as
+/// the axial avoid distance reaches, then further and further off, so the id is never left.
 pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &Tool) {
     let ids = fixtures.names();
-    let reach = Column::of(tool).bands.iter().map(|b| b.radius).fold(0.0, f64::max) + avoid_of(fixtures).radial;
+    let off = avoid_of(fixtures);
+    let reach = Column::of(tool).bands.iter().map(|b| b.radius).fold(0.0, f64::max) + off.radial;
     for f in findings {
         let [x, y, z] = f.at;
         if let FindingKind::FixtureBlocked { fixture, .. } = &mut f.kind
             && ids.contains(fixture)
-            && let Some(piece) = fixtures.piece(fixture, Vec2::new(x, y), reach, z, f64::INFINITY)
         {
-            *fixture = piece;
+            let at = Vec2::new(x, y);
+            let near = |low: f64| fixtures.piece(fixture, at, reach, low, f64::INFINITY);
+            let wider = || {
+                (0..NAME_REACH_DOUBLINGS).find_map(|i| fixtures.piece(fixture, at, reach * f64::from(1_u32 << i), f64::NEG_INFINITY, f64::INFINITY))
+            };
+            if let Some(piece) = near(z).or_else(|| near(z - off.axial)).or_else(wider) {
+                *fixture = piece;
+            }
         }
     }
 }
+
+/// How often [`call_by_piece`] doubles its reach for a name: from a tool's width past any table.
+const NAME_REACH_DOUBLINGS: u32 = 16;
 
 /// Steps a smaller clearance is offered in, mm: .001".
 const LESS_STEP: f64 = 0.0254;

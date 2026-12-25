@@ -6037,6 +6037,54 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
     }
 }
 
+/// [`Avoiding`] whose vise has a name and jaws, as a setup's has.
+struct Named(Avoiding);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Named {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.0.section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.top()
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.0.unchecked()
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names()
+    }
+    fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+        self.0.avoid()
+    }
+    fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
+        let gap = |a: &[f64; 3], b: &[f64; 3]| (a[0] - at.x).max(at.x - b[0]).max(0.0).hypot((a[1] - at.y).max(at.y - b[1]).max(0.0));
+        let met = |(n, a, b): &&(&str, [f64; 3], [f64; 3])| *n == name && gap(a, b) <= reach && a[2] <= high && b[2] >= low;
+        self.0.0.0.iter().find(met).map(|(_, a, _)| format!("4 in vise {} jaw", if a[1] < 0.0 { "fixed" } else { "moving" }))
+    }
+}
+
+#[test]
+fn a_vise_just_under_the_cut_is_called_by_its_name() {
+    // George's trial part (2026-12-24): jaws .0036" under the cut, inside the clearance but not
+    // touched. Contour, Pocket, Face and Chamfer said the vise's id in the setup, only Adaptive its name.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let top = -10.0 - 0.0036 * 25.4;
+    let jaws = Boxes(vec![("vise", [-20.0, -40.0, -60.0], [80.0, 1.0, top]), ("vise", [-20.0, 39.0, -60.0], [80.0, 80.0, top])], vec![]);
+    let fx = Named(Avoiding(jaws, solidcraft_cam_model::FixtureAvoid { radial: 2.54, axial: 2.54 }));
+    let mut p = passes(0.0, -10.0, 5.0, 4.0);
+    p.axial_stock_to_leave = 0.0;
+    let contour = contour_outside(p.clone());
+    let pocket = Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false };
+    let adaptive =
+        Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    for s in [contour, pocket, adaptive] {
+        let t = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+        let blocked = |f: &Finding| if let FindingKind::FixtureBlocked { fixture, .. } = &f.kind { Some(fixture.clone()) } else { None };
+        let called: Vec<String> = t.findings.iter().filter_map(blocked).collect();
+        assert!(!called.is_empty() && called.iter().all(|n| n.starts_with("4 in vise ") && n.ends_with(" jaw")), "{s:?}: {called:?}");
+    }
+}
+
 #[test]
 fn a_cut_kept_off_low_jaws_names_the_clearance_that_cuts_it() {
     // A look-alike of George's trial part (2026-12-24): cut from outside down to .0036" over the vise's
