@@ -394,20 +394,15 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         note: None,
         feed_colours: false,
         sweep: None,
-        generating: None,
         opened: false,
-        stopped: Vec::new(),
-        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
-        live_generating: false,
         also: Vec::new(),
         drag: None,
-        adopt: None,
         folded: Vec::new(),
-        queued_generate: None,
+        asked: Vec::new(),
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);

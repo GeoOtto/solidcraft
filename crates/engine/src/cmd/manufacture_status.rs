@@ -133,7 +133,7 @@ struct Kept {
 /// The last ones worked out, the newest at the end.
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// How many are kept, for every open design together: two readings of the fixture files each.
+/// How many answers are kept, for every open design together: two readings of the fixture files each.
 const MOST_KEPT: usize = 8;
 
 fn kept() -> std::sync::MutexGuard<'static, Vec<Kept>> {
@@ -288,6 +288,89 @@ pub(super) fn make_room(store: &mut Vec<Entry>, session: u64, op_id: &str, draft
         }
         list.push(LetGoOf { session: e.session, operation: e.operation, setup: e.setup, key: e.key, edits: e.edits, bodies: e.bodies });
     }
+}
+
+/// What one toolpath is made from, as the design was when it was asked: another once its values, its
+/// setup, its hand edits, the toolpaths it reads, a fixture or the model has changed. It says
+/// whether a Stop, or a reason it couldn't be made, still holds. It is asked before the toolpath is
+/// made, so which bodies it reads isn't known yet: any body changed counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeFrom {
+    key: Option<(u64, String)>,
+    edits: Option<u64>,
+    model: u64,
+    off: bool,
+}
+
+impl MadeFrom {
+    /// Whether the toolpath is suppressed.
+    pub fn off(&self) -> bool {
+        self.off
+    }
+}
+
+/// [`MadeFrom`] for each toolpath of the program, in its order.
+pub type MadeFromAll = Vec<(String, MadeFrom)>;
+
+/// [`MadeFrom`] for each toolpath as the design is now, by the fixture files as held. The same `Arc`
+/// is given until the design, its model or those files change, so it is cheap to ask each frame.
+pub fn made_from(s: &Session) -> Arc<MadeFromAll> {
+    static LAST: Mutex<Vec<(u64, Checked, Arc<MadeFromAll>)>> = Mutex::new(Vec::new());
+    if !has_toolpaths(s) {
+        return Arc::default();
+    }
+    let files = Files::held(s);
+    let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((.., all)) = last().iter().find(|(uid, from, _)| *uid == s.uid && from.holds(s, &files.stamps)) {
+        return all.clone();
+    }
+    let model = model_number(s);
+    let ops = s.doc.manufacture.setups.iter().flat_map(|su| &su.operations);
+    let one = |o: &Operation| MadeFrom { key: key_kept(s, &o.id, &files), edits: edits_of(s, &o.id), model, off: o.suppressed };
+    let all: Arc<MadeFromAll> = Arc::new(ops.map(|o| (o.id.clone(), one(o))).collect());
+    let mut last = last();
+    last.retain(|(uid, ..)| *uid != s.uid);
+    if last.len() >= MOST_KEPT {
+        last.remove(0);
+    }
+    last.push((s.uid, Checked::now(s, files.stamps.clone()), all.clone()));
+    all
+}
+
+/// A design's bodies as last numbered.
+struct Numbered {
+    session: u64,
+    state: std::sync::Weak<ModelState>,
+    bodies: Vec<(String, Body)>,
+    number: u64,
+}
+
+/// The number of `s`'s bodies: the same while each is the same shape. A rebuild that gives the same
+/// shapes, or a change to the document that touches none, keeps it.
+fn model_number(s: &Session) -> u64 {
+    static LAST: Mutex<(u64, Vec<Numbered>)> = Mutex::new((0, Vec::new()));
+    let Ok(st) = s.world_state() else { return 0 };
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (count, list) = &mut *last;
+    let at = list.iter().position(|n| n.session == s.uid);
+    if let Some(n) = at.and_then(|i| list.get(i)).filter(|n| std::ptr::eq(n.state.as_ptr(), Arc::as_ptr(&st))) {
+        return n.number;
+    }
+    let bodies: Vec<(String, Body)> = st.bodies.iter().map(|b| (b.name.clone(), b.body.clone())).collect();
+    let was = at.map(|i| list.remove(i));
+    let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && x.same_shape(y)));
+    let number = same.map_or_else(
+        || {
+            *count += 1;
+            *count
+        },
+        |n| n.number,
+    );
+    if list.len() >= MOST_KEPT {
+        list.remove(0);
+    }
+    list.push(Numbered { session: s.uid, state: Arc::downgrade(&st), bodies, number });
+    number
 }
 
 #[cfg(test)]

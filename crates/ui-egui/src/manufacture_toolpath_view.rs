@@ -754,6 +754,11 @@ impl Made {
         Self(made.collect())
     }
 
+    /// Whether `operation` has a current toolpath.
+    pub(crate) fn has(&self, operation: &str) -> bool {
+        self.0.contains_key(operation)
+    }
+
     /// How long the current toolpaths of `ops` cut for: one operation's time, or a setup's total.
     /// `None` while none of them has moves that take time.
     pub(crate) fn cut_time(&self, ops: &[&str]) -> Option<CutTimeLine> {

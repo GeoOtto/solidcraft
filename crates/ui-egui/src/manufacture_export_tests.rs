@@ -161,7 +161,7 @@ fn a_rebuilt_toolpath_is_compared_with_its_original_from_its_right_click_menu() 
     let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let shown = |h: &Harness| {
         let made = h.app.session.doc.manufacture.find_operation(&rebuilt).is_some();
-        made && compared(h).is_some() && h.app.manufacture.as_ref().is_some_and(|w| w.queued_generate.is_none() && w.generating.is_none())
+        made && compared(h).is_some() && !crate::manufacture_making::busy(&h.app) && h.app.manufacture.as_ref().is_some_and(|w| w.asked.is_empty())
     };
     while !shown(&h) && std::time::Instant::now() < until {
         h.frames(1);

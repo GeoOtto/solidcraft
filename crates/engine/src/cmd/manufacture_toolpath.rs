@@ -57,7 +57,7 @@ use crate::{Result, Session};
 
 #[path = "manufacture_status.rs"]
 mod status;
-pub use status::{Has, Status, Statuses, ToPost, statuses, statuses_to_post};
+pub use status::{Has, MadeFrom, MadeFromAll, Status, Statuses, ToPost, made_from, statuses, statuses_to_post};
 
 const GENERATE: TypedContract<GenerateParams> = TypedContract::new();
 const TOOLPATH: TypedContract<ToolpathParams> = TypedContract::new();
@@ -7137,6 +7137,12 @@ pub struct GenerateDone {
     pub answer: Result<Value>,
     /// The operations a stop left unmade (none failed: they are simply not made yet).
     pub stopped: Vec<String>,
+}
+
+/// The operations `cam.operation.generate` with `params` makes, in the program's order: refused, like
+/// the command, when it asks for none.
+pub fn operations_to_generate(s: &Session, params: &Value) -> Result<Vec<String>> {
+    operations_asked(s, &crate::schema::read("cam.operation.generate", params)?)
 }
 
 /// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the

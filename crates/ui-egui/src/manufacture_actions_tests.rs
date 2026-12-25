@@ -608,6 +608,7 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
 fn a_background_check_gives_way_to_a_toolpath_being_made() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
+    let (_, op) = crate::manufacture_generate::tests::faced(&mut h);
     let ctx = egui::Context::default();
     let at = (h.app.session.uid, h.app.session.doc_revision());
     crate::manufacture_window::open(&mut h.app);
@@ -630,8 +631,7 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     // A Generate's.
     let _tx = start(&mut h);
     assert!(running(&mut h));
-    let (_made, job) = crate::manufacture_generate::Generating::pretend(&["op1"], 0.5);
-    h.app.manufacture.as_mut().unwrap().generating = Some(job);
+    let _made = crate::manufacture_making::pretend(&mut h.app, &[&op], 0.5);
     assert!(!running(&mut h));
     // One a person asked for goes on, with the switch off too (Check now is offered then).
     let _tx = start(&mut h);

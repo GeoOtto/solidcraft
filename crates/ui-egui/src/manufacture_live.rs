@@ -192,7 +192,7 @@ impl Live {
         let job = self.job.take()?;
         let seen = self.seen.as_ref().map(|s| &s.0);
         let wanted = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session).contains(&saved);
-        (wanted && seen == Some(&job.for_seen)).then(|| job.work.saved_as(app, &saved))
+        (wanted && seen == Some(&job.for_seen)).then(|| job.work.saved_as(&saved))
     }
 
     /// Forgets the form (closed, or live toolpaths switched off), stopping any work on it.
@@ -210,14 +210,7 @@ thread_local! {
 /// One frame of the open form's toolpath: `draft` is the form's unsaved operation and its setup
 /// (`None` while a value doesn't read), `now` egui's clock. Starts, stops and takes up the work,
 /// and asks for a repaint when the pause ends.
-pub(crate) fn tick(
-    app: &SolveApp,
-    ctx: &egui::Context,
-    live: &mut Live,
-    draft: Option<(String, Operation)>,
-    now: f64,
-    generating: Option<&Generating>,
-) {
+pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: Option<(String, Operation)>, now: f64) {
     // Take up finished work first: a finished draft is shown at once if the form still matches.
     if let Some(job) = &live.job
         && let Some(done) = job.work.finished()
@@ -279,7 +272,7 @@ pub(crate) fn tick(
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
     // again when another toolpath has been made: a form open on the operation a Generate is at
     // waits here for minutes, on every repaint.
-    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some(), files);
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), crate::manufacture_making::busy(app), files);
     if live.looked.as_ref() != Some(&look) {
         #[cfg(test)]
         LOOKS.with(|n| n.set(n.get() + 1));
@@ -302,20 +295,18 @@ pub(crate) fn tick(
     }
     // The toolpath being edited never waits for the others a Generate is making (George,
     // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values
-    // before this edit, stops. Opened and not changed, the one being made is the one wanted.
-    if let Some(job) = generating
-        && job.row(&op.id).is_some()
-    {
+    // before this edit, stops ([`Live::took_over`]). Opened and not changed, the one being made is the
+    // one wanted.
+    if crate::manufacture_making::making(app, &op.id) {
         let mfg = &app.session.doc.manufacture;
         let saved = mfg.find_operation(&op.id).and_then(|(si, oi)| mfg.setups.get(si)?.operations.get(oi));
         if saved == Some(&op) {
             return;
         }
-        job.drop_operation(&op.id);
         live.took_over = Some(op.id.clone());
     }
     live.failed = None;
-    live.job = start(app, ctx, &setup, &op, seen, generating.is_some());
+    live.job = start(app, ctx, &setup, &op, seen, crate::manufacture_making::busy(app));
 }
 
 /// Makes `op` (in `setup`) on a worker thread. `None` in the browser, or when no thread starts:
@@ -342,19 +333,6 @@ pub(crate) struct Saved {
     seen: Option<(u64, f64)>,
     /// The revision last made again for: not again until the design changes.
     tried: Option<u64>,
-}
-
-impl Saved {
-    /// The saved operations of `revision` are being made, since `now`.
-    pub(crate) fn made_for(revision: u64, now: f64) -> Self {
-        Saved { seen: Some((revision, now)), tried: Some(revision) }
-    }
-
-    /// Whether the design changed since `revision` was seen: work started for an older revision is
-    /// stopped and started again from the newest.
-    pub(crate) fn changed_since_tried(&self, revision: u64) -> bool {
-        self.tried.is_some_and(|t| t != revision)
-    }
 }
 
 /// Whether the saved operations' toolpaths are due to be made again now: the design at
