@@ -1207,7 +1207,7 @@ fn front_plane() -> Value {
     json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]})
 }
 
-fn positional(strategy: Value) -> Value {
+pub(crate) fn positional(strategy: Value) -> Value {
     let mut k = front_plane();
     k["kind"] = json!("positional");
     k["strategy"] = strategy;

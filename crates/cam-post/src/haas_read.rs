@@ -178,6 +178,8 @@ struct Reader {
     /// The codes in force that move the coordinates in a way the reader doesn't follow
     /// ([`Reader::shift`]): X Y Z stay unknown under them.
     shifts: Vec<u32>,
+    /// The axes a `G52` has shifted and none has put back to zero yet: as [`Reader::shifts`].
+    shifted: Vec<char>,
     /// The operations whose `G41`/`G42` moves are the tool's centre ([`read_back_posted`]).
     centre_comp: Vec<String>,
     /// `G41`/`G42` is in force on a part edge: X and Y stay unknown until `G40`.
@@ -250,6 +252,7 @@ impl Reader {
             guards: Vec::new(),
             turned_unknown: false,
             shifts: Vec::new(),
+            shifted: Vec::new(),
             centre_comp: Vec::new(),
             comp_edge: false,
             probed: Vec::new(),
@@ -277,13 +280,18 @@ impl Reader {
 
     /// A line not read that shifts, scales, mirrors or turns the coordinates of the moves after it:
     /// X Y Z written after it are not where they say, so they stay not known until it is taken off
-    /// (`G52` at zero, `G50`, `G100`, `G15`). A `G10` or `G92` holds to the end of the program.
+    /// (`G52` at zero in every axis it shifted, `G50`, `G100`, `G15`). A `G10` or `G92` holds to the end of the program.
     fn shift(&mut self, text: &str) {
         let Ok(ws) = words(text) else { return };
-        let zero = ws.iter().all(|w| !matches!(w.letter, 'X' | 'Y' | 'Z') || w.number == Some(0.0));
         for g in ws.iter().filter(|w| w.letter == 'G').filter_map(|w| w.number.and_then(whole)) {
             let (on, off) = match g {
-                52 => (Some(52), Some(52)),
+                52 => {
+                    for w in ws.iter().filter(|w| AXES.contains(&w.letter)) {
+                        self.shifted.retain(|l| *l != w.letter);
+                        self.shifted.extend((w.number != Some(0.0)).then_some(w.letter));
+                    }
+                    continue;
+                }
                 10 | 92 | 51 | 101 | 16 => (Some(g), None),
                 50 => (None, Some(51)),
                 100 => (None, Some(101)),
@@ -291,7 +299,7 @@ impl Reader {
                 _ => continue,
             };
             self.shifts.retain(|s| Some(*s) != off);
-            self.shifts.extend(on.filter(|_| g != 52 || !zero));
+            self.shifts.extend(on);
         }
     }
 
@@ -376,7 +384,7 @@ impl Reader {
         if self.turned_unknown || self.comp_edge {
             self.lose_xy(&mut to);
         }
-        if !self.shifts.is_empty() {
+        if !self.shifts.is_empty() || !self.shifted.is_empty() {
             self.lose_xy(&mut to);
             to.z = None;
             self.lose(&['Z']);

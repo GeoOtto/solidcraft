@@ -427,3 +427,53 @@ fn what_the_program_cannot_be_followed_in_is_played_from_its_toolpath_and_a_prob
     let (a, b) = (own.stock(own.duration(), &go).unwrap(), player.stock(player.duration(), &go).unwrap());
     assert!((volume(&a) - volume(&b)).abs() < 1.0, "{} vs {}", volume(&a), volume(&b));
 }
+
+/// Verify Vera on #869: a toolpath is never played with another one's moves for having its name.
+#[test]
+fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, positional};
+    let go = AtomicBool::new(false);
+    // The first of two is refused by the post (a tilted plane on a vertical): the name in the
+    // program is the second's.
+    let (mut s, setup) = plate();
+    on_the_vf2(&mut s, &setup);
+    run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut", "targets": ["Part"]}));
+    let side = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9));
+    let floor = floor_face(&s);
+    let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let tilted = positional(json!({"strategy": "drill", "holes": [side], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    for kind in [tilted, pocket.clone()] {
+        let op = add_op(&mut s, &setup, kind);
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": "One name"}));
+    }
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    let middle = |k: usize| (player.operations()[k].start + player.operations()[k].end) / 2.0;
+    assert!(player.line(middle(0)).is_none() && player.line(middle(1)).is_some(), "{:?}", player.notes());
+    let said: Vec<&String> = player.notes().iter().filter(|n| n.contains("from its toolpath")).collect();
+    assert!(said.len() == 1 && said[0].contains("left out of the program"), "{:?}", player.notes());
+
+    // Three of one name in three vises, run back and forth between them: none can be told from the
+    // others, so each is played from its own toolpath.
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op, _) = crate::cmd::manufacture_part_check::tests::plate_in_three_vises(library.path());
+    on_the_vf2(&mut s, &setup);
+    let mut ops = vec![op];
+    let kind = serde_json::to_value(&s.doc.manufacture.setup(&setup).unwrap().operations[0].kind).unwrap();
+    ops.extend((0..2).map(|_| add_op(&mut s, &setup, kind.clone())));
+    let mut named = |last: &str| {
+        for (k, op) in ops.iter().enumerate() {
+            run(&mut s, "cam.operation.update", json!({"operation": op, "name": if k == 2 { last } else { "One name" }}));
+        }
+        begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap()
+    };
+    let player = named("One name");
+    assert!(player.programs().is_empty(), "{:?}", player.notes());
+    assert_eq!(player.notes().iter().filter(|n| n.contains("3 toolpaths have this name")).count(), 3, "{:?}", player.notes());
+    // With a name of its own the third is played from the program.
+    let player = named("Its own");
+    assert_eq!(player.notes().iter().filter(|n| n.contains("2 toolpaths have this name")).count(), 2, "{:?}", player.notes());
+    let own = player.operations().iter().find(|o| o.id == ops[2]).unwrap();
+    assert!(player.line((own.start + own.end) / 2.0).is_some(), "{:?}", player.notes());
+}

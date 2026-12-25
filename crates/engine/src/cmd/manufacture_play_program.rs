@@ -8,11 +8,10 @@
 //! played from its toolpath, and said: with only some of its moves the stock after it would be
 //! wrong.
 
-use std::sync::Arc;
-
 use solidcraft_cam_sim::machine::{NotChecked, ProgramMoves, ProgramRun, program_moves};
 use solidcraft_doc::manufacture::model::{Move, Operation, Setup, Toolpath, Vec3};
 
+use super::manufacture_stock_view::STOPPED;
 use crate::Session;
 
 /// A line of the program being played: which of the setup's programs
@@ -63,41 +62,67 @@ impl ProgramRuns {
     ///
     /// # Errors
     /// Why no operation can be played from the program: no machine, a control whose programs
-    /// can't be read back, or nothing the post can write.
-    pub(super) fn of(s: &Session, st: &solidcraft_doc::ModelState, setup: &Setup, notes: &mut Vec<String>) -> Result<ProgramRuns, String> {
+    /// can't be read back, or nothing the post can write; [`STOPPED`] when `cancel` says so.
+    pub(super) fn of(
+        s: &Session,
+        st: &solidcraft_doc::ModelState,
+        setup: &Setup,
+        cancel: &dyn Fn() -> bool,
+        notes: &mut Vec<String>,
+    ) -> Result<ProgramRuns, String> {
         let mfg = &s.doc.manufacture;
         let machine = setup.machine.as_deref().and_then(|id| mfg.machines.iter().find(|m| m.id == id)).ok_or("the setup has no machine")?;
         if machine.post != "haas-ngc" {
             return Err(format!("the {}'s programs can't be read back yet, only a Haas's", machine.name));
         }
         let live: Vec<&Operation> = setup.operations.iter().filter(|o| !o.suppressed).collect();
-        let toolpaths: Vec<Toolpath> = live
-            .iter()
-            .filter_map(|o| super::manufacture_toolpath::toolpath_of(s, st, &o.id).ok())
-            .map(|(t, _, _): (Arc<Toolpath>, _, _)| Toolpath::clone(&t))
-            .collect();
+        let mut toolpaths: Vec<Toolpath> = Vec::new();
+        for o in &live {
+            if cancel() {
+                return Err(STOPPED.into());
+            }
+            if let Ok((t, _, _)) = super::manufacture_toolpath::toolpath_of(s, st, &o.id) {
+                toolpaths.push(Toolpath::clone(&t));
+            }
+        }
         let names = super::manufacture_program_names::program_names(s, setup, None)?;
         let comment = names.name.as_ref().map_or_else(|| setup.name.clone(), ToString::to_string);
-        let (programs, _) = super::manufacture_output::post_what_can_be(mfg, setup, &names.numbers, &names.others, &comment, &toolpaths)?;
+        let (programs, refused) = super::manufacture_output::post_what_can_be(mfg, setup, &names.numbers, &names.others, &comment, &toolpaths)?;
+        if cancel() {
+            return Err(STOPPED.into());
+        }
+        let refusal = |id: &str| refused.iter().find(|(r, _)| r == id).map(|(_, why)| why);
         let compensated: Vec<_> = live.iter().map(|o| (o.name.as_str(), o.compensation)).collect();
         // The operations by the comment each has in the program, in the order they are posted.
+        // (One the post refuses has none.)
         let posted: Vec<(&str, String)> = toolpaths
             .iter()
+            .filter(|t| refusal(&t.operation).is_none())
             .filter_map(|t| live.iter().find(|o| o.id == t.operation))
             .map(|o| (o.id.as_str(), solidcraft_cam_post::haas::operation_comment(&o.name)))
             .collect();
         let mut out = ProgramRuns::default();
-        let mut read = Vec::new();
+        let mut names = Vec::new();
+        let mut moves = Vec::new();
         for p in &programs {
+            if cancel() {
+                return Err(STOPPED.into());
+            }
             let back = solidcraft_cam_post::haas::read_back_posted(&p.text, machine, &compensated);
-            read.push((section_operations(back.sections.iter().map(|s| (s.line, s.name.as_str())), &posted), program_moves(&back, machine.rapid)));
+            moves.push(program_moves(&back, machine.rapid));
+            names.push(back.sections.into_iter().map(|s| (s.line, s.name)).collect::<Vec<_>>());
             out.texts.push(PlayedText { number: p.number, text: p.text.clone() });
         }
+        let read: Vec<_> = section_operations(&names, &posted, setup.runs().len() <= 1).into_iter().zip(moves).collect();
         for t in &toolpaths {
             let Some(op) = live.iter().find(|o| o.id == t.operation) else { continue };
             // The probe cuts nothing and is not shown, from the toolpath or the program: its moves
             // must never reach the stock.
             if super::manufacture_toolpath::is_probing(op) {
+                continue;
+            }
+            if let Some(why) = refusal(&op.id) {
+                notes.push(format!("'{}' is played from its toolpath: {why}", op.name));
                 continue;
             }
             match operation_run(&read, &op.id, setup) {
@@ -132,19 +157,44 @@ impl ProgramRuns {
     }
 }
 
-/// A program's section: its first line, and the operation it is of (`None` when it isn't known).
-type Section = (usize, Option<String>);
+/// A program's section: its first line, and what it is of.
+type Section = (usize, SectionOf);
 
-/// The operation of each section of a program, by its comment: `posted` in the order they were
-/// posted, so two of one name are told apart by which comes first (as
-/// [`NcTime::name_operations`](solidcraft_doc::manufacture::model::NcTime) does).
-fn section_operations<'a>(sections: impl Iterator<Item = (usize, &'a str)>, posted: &[(&str, String)]) -> Vec<Section> {
-    let mut next = 0;
-    sections
-        .map(|(line, name)| {
-            let at = (next..posted.len()).chain(0..next.min(posted.len())).find(|i| posted.get(*i).is_some_and(|(_, c)| c == name));
-            next = at.map_or(next, |i| i + 1);
-            (line, at.and_then(|i| posted.get(i)).map(|(id, _)| (*id).to_string()))
+#[derive(Clone, Debug, PartialEq)]
+enum SectionOf {
+    Operation(String),
+    /// One of these, of one name, with nothing to tell which.
+    OneOf(Vec<String>),
+    /// None that was posted.
+    Unknown,
+}
+
+/// What each section of `programs` (its first line and its comment) is of, by its comment.
+/// `posted` is the operations in the order they were posted, each with its comment.
+///
+/// Those of one name are told apart by which comes first only where that is certain: the setup is
+/// cut in one place (in several vises the order runs back and forth), their sections are all in
+/// one program, and none is missing. Else a toolpath would be played with another one's moves.
+fn section_operations(programs: &[Vec<(usize, String)>], posted: &[(&str, String)], one_run: bool) -> Vec<Vec<Section>> {
+    let ids = |name: &str| -> Vec<String> { posted.iter().filter(|(_, c)| c == name).map(|(id, _)| (*id).to_string()).collect() };
+    programs
+        .iter()
+        .map(|sections| {
+            let same = |name: &str, until: usize| sections.iter().take(until).filter(|(_, n)| n == name).count();
+            let of = |(k, (line, name)): (usize, &(usize, String))| {
+                let mut ids = ids(name);
+                let of = match ids.len() {
+                    0 => SectionOf::Unknown,
+                    1 => SectionOf::Operation(ids.remove(0)),
+                    n if one_run && same(name, sections.len()) == n => match ids.into_iter().nth(same(name, k)) {
+                        Some(id) => SectionOf::Operation(id),
+                        None => SectionOf::Unknown,
+                    },
+                    _ => SectionOf::OneOf(ids),
+                };
+                (*line, of)
+            };
+            sections.iter().enumerate().map(of).collect()
         })
         .collect()
 }
@@ -155,8 +205,12 @@ fn operation_run<'a>(read: &'a [(Vec<Section>, ProgramMoves)], operation: &str, 
     let mut found = None;
     for (program, (sections, moves)) in read.iter().enumerate() {
         for (k, (from, id)) in sections.iter().enumerate() {
-            if id.as_deref() != Some(operation) {
-                continue;
+            match id {
+                SectionOf::Operation(id) if id == operation => {}
+                SectionOf::OneOf(ids) if ids.iter().any(|id| id == operation) => {
+                    return Err(format!("{} toolpaths have this name, and the program doesn't tell which is which", ids.len()));
+                }
+                _ => continue,
             }
             // (In several vises, once in each vise's offset: only the holding one's is played, and
             // the copies are drawn from it.)
@@ -216,3 +270,7 @@ fn matched(own: &[Move], program: &[Move]) -> Vec<usize> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "manufacture_play_program_tests.rs"]
+mod tests;

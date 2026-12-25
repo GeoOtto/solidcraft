@@ -223,6 +223,11 @@ fn moves_under_a_shift_that_is_not_read_are_listed_until_it_is_taken_off() {
         let (moves, left) = runs(&format!("{on}\n{off}\n{cut}"));
         assert!(moves == 3 && left == [6, 7], "{on} {off}: {moves} {left:?}");
     }
+    // A shift in two axes is off only once both are back at zero.
+    let (moves, left) = runs(&format!("G52 X1. Y1.\nG52 X0.\n{cut}"));
+    assert!(moves == 1 && left.contains(&9), "{moves} {left:?}");
+    let (moves, left) = runs(&format!("G52 X1. Y1.\nG52 X0.\nG52 Y0.\n{cut}"));
+    assert!(moves == 3 && left == [6, 7, 8], "{moves} {left:?}");
     for on in ["G92 X1.", "G10 L2 P1 X1. Y1."] {
         let (moves, left) = runs(&format!("{on}\n{cut}"));
         assert!(moves == 1 && left.contains(&8), "{on}: {moves} {left:?}");

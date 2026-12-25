@@ -130,7 +130,7 @@ impl PlaybackJob {
         let Some(setup) = mfg.setups.get(si) else { return Err(format!("no setup {:?}", self.setup)) };
         let setup = &solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
         let program = if self.program {
-            ProgramRuns::of(s, &st, setup, &mut notes).map_err(|why| notes.push(format!("The toolpaths are played, not the program: {why}"))).ok()
+            ProgramRuns::of(s, &st, setup, &cancel, &mut notes).map_err(|why| notes.push(format!("The toolpaths are played, not the program: {why}"))).ok()
         } else {
             None
         };
