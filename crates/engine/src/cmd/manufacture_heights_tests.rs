@@ -464,6 +464,33 @@ mod raw_stock {
         }
     }
 
+    /// A Face comes down onto its depth on an arc past the stock (or over its edge, with less
+    /// extension typed), and both ends of its rows are off the stock.
+    #[test]
+    fn a_face_under_raw_stock_comes_down_clear_of_it_and_says_how_deep_it_cuts() {
+        let (mut s, setup) = job(0.5);
+        for ends in [Value::Null, json!({"extension": 0.0, "arc_radius": 0.3 * IN})] {
+            let own = ends.is_null();
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.0, 0.95, 0.05, 2.2), "ends": ends});
+            let (moves, _, deep, _) = made(&mut s, &setup, "fm", &kind, 1.5);
+            let (over, depth) = deep.expect("the raw stock over its top is said");
+            assert!(near(over, 0.5) && near(depth, 0.55), "{over} over, {depth} deep");
+            assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. })), "it comes down on an arc");
+            // Where the 3 in cutter is over any of the 6 x 4 stock.
+            let on = |p: [f64; 3]| {
+                let out = |v: f64, most: f64| (v / IN - most).max(-v / IN).max(0.0);
+                out(p[0], 6.0).det_hypot(out(p[1], 4.0)) < 1.5
+            };
+            let real: Vec<&Move> = moves.iter().filter(|m| !m.kind.is_marker()).collect();
+            let down = real.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] <= w[0].to[2]).map(|w| w[1].to);
+            let low = down.filter(|p| on(*p)).map(|p| p[2] / IN).fold(f64::INFINITY, f64::min);
+            assert!(low >= 1.5 + 0.09, "a rapid over the stock ends at {low}");
+            assert_eq!(low.is_infinite(), own, "with its own ends it comes down off the stock");
+            let done = s.doc.manufacture.setups[0].operations[0].id.clone();
+            run(&mut s, "cam.operation.delete", json!({"operation": done}));
+        }
+    }
+
     /// The first rapid that goes across and up or down at once.
     fn slant(moves: &[Move]) -> Option<[Move; 2]> {
         let real: Vec<&Move> = moves.iter().filter(|m| !m.kind.is_marker()).collect();

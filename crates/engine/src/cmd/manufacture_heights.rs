@@ -34,7 +34,7 @@ pub static COMMANDS: &[CommandSpec] =
 pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     match kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
-            Strategy::Face { passes }
+            Strategy::Face { passes, .. }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }
@@ -66,7 +66,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
 pub(crate) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
     match kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
-            Strategy::Face { passes }
+            Strategy::Face { passes, .. }
             | Strategy::Contour2d { passes, .. }
             | Strategy::Pocket2d { passes, .. }
             | Strategy::Adaptive2d { passes, .. }

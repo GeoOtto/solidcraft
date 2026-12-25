@@ -1,5 +1,26 @@
 {
+  "ar": {
+    "ui.cam.finding.hole_not_open": "الثقب غير مفتوح هنا: قد تبقى {stands} من المادة قائمة فيه حيث تنزل الأداة. اثقبه أولًا."
+  },
+  "de": {
+    "ui.cam.finding.hole_not_open": "Die Bohrung ist hier nicht offen: Wo das Werkzeug herunterkommt, können noch {stands} Material darin stehen. Zuerst bohren."
+  },
   "en": {
     "ui.cam.finding.hole_not_open": "The hole is not open here: {stands} of material may still stand in it where the tool comes down. Drill it first."
+  },
+  "he": {
+    "ui.cam.finding.hole_not_open": "החור אינו פתוח כאן: ייתכן שנותרו בו {stands} של חומר במקום שבו הכלי יורד. קדחו אותו תחילה."
+  },
+  "ja": {
+    "ui.cam.finding.hole_not_open": "ここは穴が開いていません: 工具が下りる位置に {stands} の材料が残っている可能性があります。先に穴をあけてください。"
+  },
+  "ko": {
+    "ui.cam.finding.hole_not_open": "여기는 구멍이 뚫려 있지 않습니다. 공구가 내려오는 곳에 재료가 {stands} 남아 있을 수 있습니다. 먼저 드릴로 뚫으세요."
+  },
+  "vi": {
+    "ui.cam.finding.hole_not_open": "Lỗ ở đây chưa thông: có thể còn {stands} vật liệu trong lỗ tại chỗ dao đi xuống. Hãy khoan trước."
+  },
+  "zh": {
+    "ui.cam.finding.hole_not_open": "此处的孔未打通：刀具下刀处可能仍留有 {stands} 的材料。请先钻孔。"
   }
 }

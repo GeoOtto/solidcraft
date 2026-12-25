@@ -309,7 +309,7 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 /// would not): an edited or removed library entry, a model swapped on disk, a folder set or
 /// cleared. A toolpath made under another key is out of date.
 pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, wcs_to_frame: &[[f64; 4]; 4]) -> String {
-    let models = setup.workholding.iter().map(super::manufacture_fixture_files::model_path);
+    let models = setup.workholding.iter().flat_map(super::manufacture_fixture_files::models_of);
     let files = folder.filter(|_| !setup.workholding.is_empty()).map(|f| (f, Stamps::read(f, models)));
     fixture_keepout_key_from(setup, files.as_ref().map(|(f, stamps)| (*f, stamps)), stock_box, wcs_to_frame)
 }
@@ -333,7 +333,9 @@ pub(crate) fn fixture_keepout_key_from(
         text.extend(folder.to_string_lossy().as_bytes());
         text.extend(stamps.library.as_bytes());
         for u in &setup.workholding {
-            text.extend(stamps.model(super::manufacture_fixture_files::model_path(u)).as_bytes());
+            for m in super::manufacture_fixture_files::models_of(u) {
+                text.extend(stamps.model(&m.path).as_bytes());
+            }
         }
     }
     sha256_hex(&text)

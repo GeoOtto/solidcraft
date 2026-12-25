@@ -40,6 +40,7 @@
     "manufacture.output.stopped": "Simulation stopped.",
     "manufacture.output.stopping": "Stopping…",
     "manufacture.output.stopping_after": "Stopping once the check of {operation} ends. Nothing is posted.",
+    "manufacture.output.time_leaves_out": "The time does not count: {list}.",
     "prefs.manufacture.check_every_operation": "Check every toolpath for gouges",
     "prefs.manufacture.check_every_operation_help": "Also check 3D toolpaths, which are made against the part and can't cut into it. Slow on a big 3D finish.",
     "prefs.manufacture.simulate": "Simulate"
@@ -85,6 +86,7 @@
     "manufacture.output.stopped": "توقفت المحاكاة.",
     "manufacture.output.stopping": "جارٍ الإيقاف…",
     "manufacture.output.stopping_after": "سيتوقف عند انتهاء فحص {operation}. لن يُخرج أي شيء.",
+    "manufacture.output.time_leaves_out": "لا يشمل الوقت: {list}.",
     "prefs.manufacture.check_every_operation": "فحص كل مسار أداة بحثًا عن الحفر",
     "prefs.manufacture.check_every_operation_help": "افحص أيضًا مسارات الأداة ثلاثية الأبعاد، التي تُصنع على القطعة نفسها ولا يمكنها القطع فيها. بطيء في تشطيب ثلاثي الأبعاد كبير.",
     "prefs.manufacture.simulate": "المحاكاة"
@@ -130,6 +132,7 @@
     "manufacture.output.stopped": "Simulation angehalten.",
     "manufacture.output.stopping": "Halte an…",
     "manufacture.output.stopping_after": "Hält an, sobald die Prüfung von {operation} endet. Es wird nichts ausgegeben.",
+    "manufacture.output.time_leaves_out": "Nicht in der Zeit enthalten: {list}.",
     "prefs.manufacture.check_every_operation": "Jeden Werkzeugweg auf Ausbrüche prüfen",
     "prefs.manufacture.check_every_operation_help": "Auch 3D-Werkzeugwege prüfen, die am Bauteil selbst erzeugt werden und nicht hineinschneiden können. Langsam bei einer großen 3D-Schlichtbearbeitung.",
     "prefs.manufacture.simulate": "Simulieren"
@@ -175,6 +178,7 @@
     "manufacture.output.stopped": "ההדמיה נעצרה.",
     "manufacture.output.stopping": "עוצר…",
     "manufacture.output.stopping_after": "ייעצר כשבדיקת {operation} תסתיים. שום דבר לא ייוצא.",
+    "manufacture.output.time_leaves_out": "הזמן אינו כולל: {list}.",
     "prefs.manufacture.check_every_operation": "בדוק כל מסלול כלי לחיתוך יתר",
     "prefs.manufacture.check_every_operation_help": "בדוק גם מסלולי כלי תלת-ממדיים, שנוצרים מול החלק עצמו ואינם יכולים לחתוך לתוכו. איטי בגימור תלת-ממד גדול.",
     "prefs.manufacture.simulate": "סימולציה"
@@ -220,6 +224,7 @@
     "manufacture.output.stopped": "シミュレーションを停止しました。",
     "manufacture.output.stopping": "停止中…",
     "manufacture.output.stopping_after": "{operation} の確認が終わり次第停止します。何も出力されません。",
+    "manufacture.output.time_leaves_out": "この時間に含まれないもの: {list}。",
     "prefs.manufacture.check_every_operation": "すべてのツールパスの削り込みをチェック",
     "prefs.manufacture.check_every_operation_help": "部品に対して作成され部品に食い込めない3Dツールパスもチェックします。大きな3D仕上げでは時間がかかります。",
     "prefs.manufacture.simulate": "シミュレーション"
@@ -265,6 +270,7 @@
     "manufacture.output.stopped": "시뮬레이션을 멈췄습니다.",
     "manufacture.output.stopping": "멈추는 중…",
     "manufacture.output.stopping_after": "{operation} 확인이 끝나면 멈춥니다. 아무것도 출력되지 않습니다.",
+    "manufacture.output.time_leaves_out": "이 시간에 포함되지 않는 것: {list}.",
     "prefs.manufacture.check_every_operation": "모든 공구 경로의 과삭 검사",
     "prefs.manufacture.check_every_operation_help": "부품에 맞춰 만들어져 부품을 파고들 수 없는 3D 공구 경로도 검사합니다. 큰 3D 정삭에서는 느립니다.",
     "prefs.manufacture.simulate": "시뮬레이션"
@@ -310,6 +316,7 @@
     "manufacture.output.stopped": "Đã dừng mô phỏng.",
     "manufacture.output.stopping": "Đang dừng…",
     "manufacture.output.stopping_after": "Sẽ dừng khi kiểm tra {operation} xong. Không xuất gì cả.",
+    "manufacture.output.time_leaves_out": "Thời gian chưa tính: {list}.",
     "prefs.manufacture.check_every_operation": "Kiểm tra cắt lẹm cho mọi đường chạy dao",
     "prefs.manufacture.check_every_operation_help": "Kiểm tra cả các đường chạy dao 3D, vốn được tạo theo chính chi tiết và không thể cắt vào nó. Chậm với đường chạy dao tinh 3D lớn.",
     "prefs.manufacture.simulate": "Mô phỏng"
@@ -355,6 +362,7 @@
     "manufacture.output.stopped": "仿真已停止。",
     "manufacture.output.stopping": "正在停止…",
     "manufacture.output.stopping_after": "{operation} 的检查结束后停止。不会输出任何程序。",
+    "manufacture.output.time_leaves_out": "该时间不包括：{list}。",
     "prefs.manufacture.check_every_operation": "检查每个刀具路径是否过切",
     "prefs.manufacture.check_every_operation_help": "也检查3D刀具路径；它们按零件本身生成，不会切入零件。大型3D精加工时较慢。",
     "prefs.manufacture.simulate": "仿真"

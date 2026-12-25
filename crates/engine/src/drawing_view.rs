@@ -808,17 +808,23 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
     }
     let state = s.world_state().map_err(|_| Unmeasured::NotPlaced)?;
     // The world state names each placed body as this walk does, so its name finds its path.
-    let mut placed: BTreeMap<String, (Vec<u64>, String)> =
-        s.doc.body_frames_with_source(&s.model.state()).into_iter().map(|(name, body, _, path, _)| (name, (path, body))).collect();
+    let fixtures = crate::cmd::manufacture_fixture_design::fixture_components(&s.doc);
+    let mut placed: BTreeMap<String, (Vec<u64>, String, u64)> =
+        s.doc.body_frames_with_source(&s.model.state()).into_iter().map(|(name, body, component, path, _)| (name, (path, body, component))).collect();
     let references = s.doc.reference_occurrences();
+    // A library fixture shown in the design for a CAM setup is workholding: no view of the design
+    // draws it.
     let bodies: Vec<Shown> = state
         .bodies
         .iter()
         .enumerate()
-        .map(|(index, b)| {
-            let (path, body) = placed.remove(&b.name).unwrap_or_else(|| (Vec::new(), b.definition_name().to_string()));
+        .filter_map(|(index, b)| {
+            let (path, body, component) = placed.remove(&b.name).unwrap_or_else(|| (Vec::new(), b.definition_name().to_string(), 0));
+            if !fixtures.is_empty() && crate::cmd::manufacture_fixture_design::placed_in_fixture(&s.doc, &fixtures, component, &path) {
+                return None;
+            }
             let reference = path.iter().any(|occurrence| references.contains(occurrence));
-            Shown { index, path, body, reference }
+            Some(Shown { index, path, body, reference })
         })
         .collect();
     if bodies.is_empty() {

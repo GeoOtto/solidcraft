@@ -57,7 +57,7 @@ pub(crate) struct Links {
 /// clearance over the raw stock, and the 3D strategies have their own.
 pub(crate) fn links(strategy: &Strategy) -> Option<Links> {
     Some(match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
@@ -306,8 +306,21 @@ pub(crate) fn deep_first_cut(passes: &Passes, moves: &[Move], over: &Standing<'_
     if !over.read() {
         return None;
     }
-    let cuts: Vec<[f64; 3]> =
-        moves.iter().filter(|m| !m.kind.is_marker() && !matches!(m.kind, MoveKind::Rapid) && m.to[2] < passes.top).map(|m| m.to).collect();
+    // Along the lines too, not their ends alone: a facing row's are both off the stock.
+    let mut cuts: Vec<[f64; 3]> = Vec::new();
+    let mut last: Option<[f64; 3]> = None;
+    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+        let from = last.replace(m.to).unwrap_or(m.to);
+        let n = match m.kind {
+            MoveKind::Rapid => continue,
+            MoveKind::Linear => {
+                ((m.to[0] - from[0]).det_hypot(m.to[1] - from[1]) / over.radius.max(LEAST_OVER)).ceil().clamp(1.0, MAX_CUT_SAMPLES as f64) as usize
+            }
+            _ => 1,
+        };
+        let along = (1..=n).map(|k| k as f64 / n as f64).map(|t| std::array::from_fn(|i| from[i] + t * (m.to[i] - from[i])));
+        cuts.extend(along.filter(|p: &[f64; 3]| p[2] < passes.top));
+    }
     let every = cuts.len().div_ceil(MAX_CUT_SAMPLES).max(1);
     let read = cuts.iter().step_by(every).filter_map(|p| over.solid_under(*p).map(|t| (t, *p)));
     let (top, at) = read.max_by(|a, b| a.0.total_cmp(&b.0))?;

@@ -132,7 +132,7 @@ fn context(op: &Operation, tool: &Tool, raw: &Toolpath) -> Context {
         OperationKind::MultiAxis(_) => None,
     };
     let passes = strategy.and_then(|s| match s {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
