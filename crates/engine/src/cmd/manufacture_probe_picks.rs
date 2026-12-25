@@ -861,7 +861,7 @@ fn skimmed(probe: ProbeKind, taken: &[(String, ProbeFeature, Taken)]) -> Vec<Fin
             let text = format!(
                 "Couldn't check whether the toolpaths before this one cut a little off the {name}. If they did, the zero is off by that much"
             );
-            Some(FindingKind::note(text, &[]))
+            Some(FindingKind::ProbeWarning { why: text, lengths: Vec::new() })
         }
         Taken::LessThan(least) => {
             let text = format!("The {name} is too long to check for a cut of less than {{}} by the toolpaths before this one");
@@ -870,7 +870,7 @@ fn skimmed(probe: ProbeKind, taken: &[(String, ProbeFeature, Taken)]) -> Vec<Fin
         Taken::By(_) => {
             let text =
                 format!("The toolpaths before this one cut about {{}} off the {name}, so the zero is off by up to that much. Pick the part there");
-            (off > 0.0).then(|| FindingKind::note(text, &[off]))
+            (off > 0.0).then(|| FindingKind::ProbeWarning { why: text, lengths: vec![off] })
         }
     };
     taken.iter().zip(off).filter_map(say).collect()

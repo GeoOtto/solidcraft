@@ -1119,6 +1119,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::LeftUncut { why, lengths } => {
             ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::ProbeWarning { why, lengths } => {
+            ("probe_warning", format!("Check {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
         }

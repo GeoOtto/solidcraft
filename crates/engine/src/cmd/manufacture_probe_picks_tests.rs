@@ -654,7 +654,7 @@ fn a_side_of_the_bar_the_first_setup_skimmed_is_said_with_how_much() {
         let (_, t) = probe_in(s, &second, probe, json!({"picks": picks}));
         assert_eq!(cycles(&t).len(), 1, "{t:?}");
         let off = t.findings.iter().filter_map(|f| match &f.kind {
-            FindingKind::Note { text, lengths, .. } if text.contains("cut about {} off the stock") => lengths.first().copied(),
+            FindingKind::ProbeWarning { why, lengths } if why.contains("cut about {} off the stock") => lengths.first().copied(),
             _ => None,
         });
         off.collect()
@@ -697,7 +697,7 @@ fn a_skim_from_two_setups_back_is_said_and_the_look_stops() {
         let picks = json!([{"on": "stock", "geometry": {"kind": "face", "name": side}}]);
         let (_, t) = probe_in(s, &third, "surface_x", json!({"picks": picks}));
         assert_eq!(cycles(&t).len(), 1, "{t:?}");
-        t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("cut about {} off the stock")))
+        t.findings.iter().any(|f| matches!(&f.kind, FindingKind::ProbeWarning { why, .. } if why.contains("cut about {} off the stock")))
     };
     assert!(said(&mut s, "+x") && !said(&mut s, "-x"));
     let (st, su) = (s.world_state().unwrap(), second_of(&s, &third));

@@ -4790,7 +4790,7 @@ fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
         let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         findings
             .iter()
-            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter_map(|f| if let FindingKind::ProbeWarning { why, .. } = &f.kind { Some(why.clone()) } else { None })
             .filter(|t| t.contains("under this hole's wall"))
             .collect()
     };
@@ -7636,4 +7636,53 @@ fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
     assert_eq!(tabs(&[], "outside"), None);
     let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [opening], "passes": passes(IN, 0.0)});
     assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));
+}
+
+/// Bill on small-45, 2026-12-25: a hole bored up to the very height the other side is then faced
+/// to kept a layer as thick as a number's last digit, and was said to be covered.
+#[test]
+fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
+    let (mut s, first) = holed_plate(&[]);
+    let at = 0.3 * 25.4;
+    run(&mut s, "solid.box", json!({"length": 76.2, "width": 50.8, "height": 27.94, "corner": [0, 100, at], "operation": "new", "body_name": "Thick"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 8, "height": 32, "base": [40, 125, at + 30.0], "axis": [0, 0, -1], "operation": "cut", "targets": ["Thick"]}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let faces = run(&mut s, "model.faces", json!({"body": "Thick"}))["faces"].clone();
+    let wall = faces.as_array().unwrap().iter().find(|f| f.to_string().to_lowercase().contains("cylind")).unwrap()["name"].clone();
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 60.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    let bar = json!({"kind": "box", "min": [-2.54, -2.54, -38.1], "max": [78.74, 53.34, 1.0]});
+    let wcs = json!({"origin": [0.0, 100.0, at + 27.94], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "part_bodies": ["Thick"], "wcs": wcs, "stock": bar}));
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "passes": heights(1.0, -27.94)}));
+    let wcs = json!({"origin": [0.0, 150.8, at], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Thick"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let covered = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [wall]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        let red: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        red.iter().any(|f| f.kind.holds_post() && format!("{:?}", f.kind).contains("Stock may still stand over this one"))
+    };
+    assert!(covered(&mut s), "the skin is there");
+    // Simulate and Post both say it (Post's program probed there with no word).
+    run(&mut s, "cam.machine.add", json!({"machine": "haas-umc-750"}));
+    let dir = tempfile::Builder::new().prefix("solidcraft-covered-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let posted = json!({"setup": second, "machine": "haas-umc-750", "path": dir.path().join("SECOND.nc")});
+    for (cmd, asked) in [("cam.simulate", json!({"setup": second})), ("cam.post", posted)] {
+        let said = run(&mut s, cmd, asked);
+        assert!(said["alerts"].to_string().contains("Stock may still stand over this one"), "{cmd}: {said}");
+    }
+    // Faced to a skin of .010 in, then .1 mm, then to the hole's own height.
+    for (top, left) in [(10.16, 0.254), (0.254, 0.1)] {
+        add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(top, left)}));
+        assert!(covered(&mut s), "{left} is left");
+    }
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(0.1, 0.0)}));
+    assert!(!covered(&mut s));
 }
