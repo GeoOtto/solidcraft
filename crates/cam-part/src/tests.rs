@@ -1986,6 +1986,45 @@ fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
     assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
 }
 
+/// A block whose top is a fan of triangles about one point, `crowd` of them needles: their short
+/// sides, on the top's edge, get shorter by three times each down to a few millionths of a
+/// millimetre, as the mesher leaves them where a face's edges only just meet.
+fn block_with_needles(crowd: i32) -> Vec<solidcraft_kernel::Body> {
+    let (x, y, z) = (20.0, 10.0, 5.0);
+    let mut points = [(0.0, 0.0), (x, 0.0), (x, y), (0.0, y)].map(|(x, y)| Vec3::new(x, y, 0.0)).to_vec();
+    points.extend([(0.0, 0.0), (x, 0.0), (x, y), (0.0, y)].map(|(x, y)| Vec3::new(x, y, z)));
+    points.push(Vec3::new(8.0, 1.6e-4, z));
+    points.extend((0..crowd).map(|k| Vec3::new(8.0 + 3e-5 * 3f64.powi(-k), 0.0, z)));
+    // The front top edge from the left corner to the right one, by the crowded points.
+    let last = 8 + u32::try_from(crowd).unwrap();
+    let front: Vec<u32> = [4].into_iter().chain((9..=last).rev()).chain([5]).collect();
+    let mut facets =
+        vec![[0, 2, 1], [0, 3, 2], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7], [0, 1, 5], [8, 5, 6], [8, 6, 7], [8, 7, 4]];
+    for e in front.windows(2) {
+        facets.extend([[8, e[0], e[1]], [0, e[1], e[0]]]);
+    }
+    vec![solidcraft_kernel::mesh_body(&points, &facets).unwrap()]
+}
+
+/// A face with triangles too small to have an area by a fixed measure, though each has one for its
+/// size, is read like any other. It used to be given up as flat, so a stock body with one such face
+/// was asked point by point, and Generate and Post never finished.
+#[test]
+fn a_stock_body_with_needles_a_millionth_wide_is_read_on_its_facets() {
+    let read = |crowd| crate::FacetSolid::for_stock(PartSolid::for_stock(block_with_needles(crowd)).unwrap(), 0.01).map_err(|(_, why)| why).unwrap();
+    let (needles, plain) = (read(5), read(0));
+    assert_eq!(needles.triangles(), plain.triangles() + 10, "every one kept");
+    for k in 0..2000 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        // Every other one close about the needles.
+        let near = if k % 2 == 0 { 1.0 } else { 1e-4 };
+        let off = Vec3::new(f(0.618_034) - 0.5, f(0.754_878) - 0.5, f(0.569_840) - 0.5) * (30.0 * near);
+        let p = Vec3::new(8.0, 0.0, 5.0) + off;
+        let (a, b) = (needles.signed_distance(p).unwrap(), plain.signed_distance(p).unwrap());
+        assert!((a - b).abs() < 1e-9, "{p:?}: {a} not {b}");
+    }
+}
+
 /// A body with a face the mesher leaves out is checked as a part with that face bare, but never
 /// read as stock off its facets: a stock does not ask the exact part, and without it the value
 /// beside a bare face stands too low.
