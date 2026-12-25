@@ -965,7 +965,9 @@ fn a_hole_with_part_over_it_is_told_from_one_a_tool_gets_to() {
     round(5.0, 6.0, [20.0, 20.0, 10.0]); // through, under a smaller bore
     round(3.0, 4.0, [20.0, 20.0, 16.0]);
     round(5.0, 10.0, [33.0, 33.0, 10.0]); // closed by a web from Z13 to Z15
+    round(5.0, 10.0, [34.0, 14.0, 10.0]); // through, countersunk from above
     run(&mut s, "solid.box", block([29.0, 29.0, 13.0], [8.0, 8.0, 2.0], "join"));
+    run(&mut s, "solid.chamfer", json!({"edges": [[36.5, 14, 20]], "distance": 2, "body": "Part"}));
     let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
     let st = s.world_state().unwrap();
     let b = st.body("Part").unwrap();

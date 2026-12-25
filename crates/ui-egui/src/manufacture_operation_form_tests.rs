@@ -931,6 +931,33 @@ fn a_new_drilling_leaves_out_a_hole_with_part_over_it() {
     drop_covered(&mut app, None, &mut form);
     assert!(form.geometry.is_empty() && !form.auto_holes);
     assert_eq!(form.note, Some(covered("5 mm")));
+
+    // Looked at from the other side, the tool gets to it (Verify Vera): the form picks again.
+    let look = |app: &mut SolveApp, form: &mut OperationForm| {
+        holes_for_tool(app, form);
+        drop_covered(app, None, form);
+        form.geometry.len()
+    };
+    let under = Some(([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]));
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!((look(&mut app, &mut form), form.note.clone()), (1, None));
+    form.take_plane(&app.session.doc, 0, None);
+    assert_eq!(look(&mut app, &mut form), 0);
+    // One blind from above, gone when looked at from under; nothing picked by hand is
+    // replaced, and a list emptied by hand stays empty.
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 12, "base": [32, 22, 8], "operation": "cut", "targets": ["Part"]}));
+    form.tool = "dr8".into();
+    assert_eq!(look(&mut app, &mut form), 2, "the through one and the one from above");
+    let from_above = form.geometry.clone();
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!(look(&mut app, &mut form), 2, "the through one and the one from under");
+    assert_ne!(form.geometry, from_above);
+    form.auto_holes = false;
+    form.take_plane(&app.session.doc, 0, None);
+    assert_eq!(look(&mut app, &mut form), 0, "picked by hand for the other way");
+    form.clear_picks();
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!(look(&mut app, &mut form), 0, "emptied by hand");
 }
 
 /// A drilling can chamfer its holes' top edges (George, 2026-12-07; contract #236): sized by
@@ -3717,6 +3744,64 @@ fn a_floor_row_says_its_z_and_hovering_a_picked_loop_shows_it_coming_out() {
     preview_hover(&app, &mut form, false);
     assert!(!form.hover_out);
     assert_eq!(form.hover_pick.1.len(), 4);
+}
+
+/// The pick just clicked is lit while the pointer is still on it, and the view draws its highlights
+/// again for it (seen by hand, 2026-12-25: the hole clicked last stayed unlit, as if the click had
+/// done nothing).
+#[test]
+fn a_click_shows_at_once_what_it_did() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let round = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).expect("the hole").0;
+    let Sel::Face { index, .. } = round else { panic!("a face") };
+    let hover = Some(crate::viewport::Hit::Face { body: "Part".into(), index, point: Vec3::new(0.0, 0.0, 0.0) });
+    crate::manufacture_window::open(&mut app);
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    let click = |app: &mut SolveApp| {
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        let mut w = app.manufacture.take().unwrap();
+        let Some(crate::manufacture_window::Form::Operation(form)) = &mut w.form else { panic!("the form") };
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        app.manufacture = Some(w);
+    };
+    let lit = |app: &mut SolveApp| {
+        hover_now(app, false);
+        let lit = highlighted(app).iter().any(|s| matches!(s, Sel::Face { index: i, .. } if *i == index));
+        (lit, crate::viewport::highlight_key(app))
+    };
+    let before = lit(&mut app).0;
+    app.viewport.hover.clone_from(&hover);
+    let on = lit(&mut app);
+    assert_eq!((before, on.0), (false, true), "a click would pick it");
+    click(&mut app);
+    assert!(lit(&mut app).0, "picked, and still under the pointer");
+    app.viewport.hover = None;
+    let off = lit(&mut app);
+    assert!(off.0, "picked, and the pointer is off it");
+    // The view draws its highlights again when only the form's picks change.
+    let with_picks = |app: &mut SolveApp, picks: Vec<String>| {
+        let mut w = app.manufacture.take().unwrap();
+        let Some(crate::manufacture_window::Form::Operation(form)) = &mut w.form else { panic!("the form") };
+        let had = std::mem::replace(&mut form.geometry, picks);
+        refresh_shown(app, form);
+        app.manufacture = Some(w);
+        had
+    };
+    let picks = with_picks(&mut app, Vec::new());
+    let none = lit(&mut app);
+    assert!(!none.0 && none.1 != off.1);
+    with_picks(&mut app, picks);
+    assert_eq!(lit(&mut app), off);
+    // Back on it, it goes unlit: a click takes it out, and then it stays so.
+    app.viewport.hover.clone_from(&hover);
+    assert!(!lit(&mut app).0);
+    click(&mut app);
+    assert!(!lit(&mut app).0, "taken out, and still under the pointer");
+    app.viewport.hover = None;
+    assert!(!lit(&mut app).0);
 }
 
 /// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box

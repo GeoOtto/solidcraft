@@ -561,14 +561,20 @@ pub struct OperationForm {
     pub(crate) hover_pick: (String, Vec<Sel>),
     /// What the pointer is over is picked already: a click takes it out, so it shows unlit.
     pub(crate) hover_out: bool,
+    /// The face or edge the pointer is on, whether it is picked, and whether a click changed that
+    /// since the pointer came onto it ([`preview_hover`]).
+    pub(crate) hover_on: Option<HoverOn>,
     /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
     pub(crate) hole_boxes: Option<egui::Rect>,
-    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool they were picked
-    /// for, and whether the list is still that pick (a hand pick stops the next tool replacing it).
-    pub(crate) auto_holes_for: Option<String>,
+    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool and the way it
+    /// looks they were picked for, and whether the list is still that pick (a hand pick stops the
+    /// next tool replacing it).
+    pub(crate) auto_holes_for: Option<(String, String)>,
     pub(crate) auto_holes: bool,
+    /// That pick found no hole: another way of looking may.
+    auto_holes_none: bool,
     /// How many holes that was and for what tool, for the hover while they are still the form's own
     /// pick. Kept apart from `note`, which is shown on the form.
     pub(crate) auto_holes_said: String,
@@ -1130,10 +1136,12 @@ impl OperationForm {
             hover_row: None,
             hover_pick: (String::new(), Vec::new()),
             hover_out: false,
+            hover_on: None,
             area: None,
             hole_boxes: None,
             auto_holes_for: None,
             auto_holes: false,
+            auto_holes_none: false,
             auto_holes_said: String::new(),
             modelled_chamfer_angle: None,
             focus: None,
@@ -5201,6 +5209,7 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
     let size = app.session.doc.manufacture.tool(&form.tool).map_or_else(String::new, |t| length_input::shown(&app.session.doc, t.diameter));
     let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &size).to_string();
     form.auto_holes = !form.geometry.is_empty();
+    form.auto_holes_none = !form.auto_holes;
     if form.auto_holes {
         let picked = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size);
         form.auto_holes_said = format!("{picked}\n{left_out}");
@@ -5594,6 +5603,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
         form.hover_out = false;
+        form.hover_on = None;
         return;
     };
     let (body, index, edge) = match &item {
@@ -5621,7 +5631,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         return;
     }
     let want = wanted(form);
-    let (sels, out) = if want == Geometry::None {
+    let (sels, picked) = if want == Geometry::None {
         (Vec::new(), false)
     } else {
         let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
@@ -5643,8 +5653,36 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         };
         if refs.is_empty() { (Vec::new(), false) } else { (items, out) }
     };
+    // Right after a click the view shows what it did, not what the next one would do: the hole just
+    // picked is lit under the pointer, one just taken out isn't.
+    let on = (body.clone(), index, edge);
+    let clicked = form.hover_on.as_ref().is_some_and(|h| h.on == on && (h.clicked || h.picked != picked));
+    form.hover_on = Some(HoverOn { on, picked, clicked });
     form.hover_pick = (key, sels);
-    form.hover_out = out;
+    form.hover_out = picked != clicked;
+}
+
+/// [`OperationForm::hover_on`]: the body, the face's or the edge's index, and whether it is an edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HoverOn {
+    on: (String, usize, bool),
+    picked: bool,
+    clicked: bool,
+}
+
+/// The open form's own look at what the pointer is on, as the view has just worked it out: drawn
+/// before the view, the form alone would light the picks a frame late.
+pub(crate) fn hover_now(app: &mut SolveApp, alone: bool) {
+    let Some(mut w) = app.manufacture.take() else { return };
+    if let Some(crate::manufacture_window::Form::Operation(form)) = &mut w.form {
+        preview_hover(app, form, alone);
+    }
+    app.manufacture = Some(w);
+}
+
+/// Whether a form is open whose picks the view lights ([`highlighted`]).
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| matches!(w.form, Some(crate::manufacture_window::Form::Operation(_))))
 }
 
 /// `items` as the view lights them: a hole kept as one piece of its wall shows the whole wall.
@@ -5909,8 +5947,8 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
 const DRILL_FITS: f64 = 0.01;
 
 /// A new drilling picks every hole of its tool's size (George, 2026-12-07: the holes for the
-/// tool, in one operation), once per tool, while its holes are empty or still that pick; holes
-/// picked by hand are never replaced.
+/// tool, in one operation), once per tool and way it looks, while its holes are empty or still
+/// that pick; holes picked by hand are never replaced.
 pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.tool.is_empty() {
         return;
@@ -5924,17 +5962,23 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         form.auto_holes_for = None;
         return;
     }
-    if form.auto_holes_for.as_deref() == Some(form.tool.as_str()) {
-        return;
-    }
-    form.auto_holes_for = Some(form.tool.clone());
-    if !(form.geometry.is_empty() || form.auto_holes) {
+    form.auto_holes_none &= form.geometry.is_empty();
+    let looks = format!("{:?}", (app.session.doc.manufacture.setup(&form.setup).map(|s| &s.wcs), form.plane()));
+    let turned = match &form.auto_holes_for {
+        Some((tool, way)) if *tool == form.tool && *way == looks => return,
+        Some((tool, _)) => *tool == form.tool,
+        None => false,
+    };
+    form.auto_holes_for = Some((form.tool.clone(), looks));
+    // Turned with the same tool, a list emptied by hand stays empty.
+    if !(form.auto_holes || form.geometry.is_empty() && (!turned || form.auto_holes_none)) {
         return;
     }
     let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
     form.geometry = all_holes(app, form).into_iter().filter(|(_, h)| (h - d).abs() <= DRILL_FITS).map(|(r, _)| r).collect();
     measure(app, form);
     form.auto_holes = !form.geometry.is_empty();
+    form.auto_holes_none = !form.auto_holes;
     let size = length_input::shown(&app.session.doc, d);
     // No hole its size is a thing to see; holes found are told in the hover.
     if form.auto_holes {
