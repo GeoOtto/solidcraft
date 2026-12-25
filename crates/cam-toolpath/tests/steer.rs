@@ -140,7 +140,8 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
     let mut hole: Option<Vec2> = None;
     for (i, m) in moves.iter().enumerate() {
         let flat = (m.to[2] - z).abs() < 1e-6 && (from[2] - z).abs() < 1e-6;
-        let len3 = |l: f64| l.hypot(m.to[2] - from[2]);
+        let down = m.to[2] - from[2];
+        let len3 = |l: f64| (l * l + down * down).sqrt();
         match m.kind {
             MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } if i > 0 => {
                 // The stock is taken every eightieth of the radius, so none is left between two looks.
@@ -167,16 +168,6 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
                     out.tiny += usize::from(len < 0.01 * IN);
                     if len < 0.01 * IN && std::env::var("TINY").is_ok() {
                         println!("TINY {i} {:.4} {:?} {:.3} {:.3} feed {:.0}", len / IN, m.role, m.to[0] / IN, m.to[1] / IN, m.feed / IN);
-                        for q in i.saturating_sub(2)..(i + 3).min(moves.len()) {
-                            println!(
-                                "   {q} {:?} {:.4} {:.4} {:?} {:.0}",
-                                moves[q].role,
-                                moves[q].to[0] / IN,
-                                moves[q].to[1] / IN,
-                                moves[q].kind,
-                                moves[q].feed / IN
-                            );
-                        }
                     }
                     let each = len / steps;
                     for points in points.chunks(8) {
@@ -226,18 +217,15 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
             from = m.to;
         }
     }
-    if std::env::var("STEER_LEFT").is_ok() {
-        for k in 0..stands.len() {
-            if stands[k] && case.floor.iter().any(|g| holds(g, mid(k % nx, k / nx))) {
-                let p = mid(k % nx, k / nx);
+    let say = std::env::var("STEER_LEFT").is_ok();
+    for (k, _) in stands.iter().enumerate().filter(|s| *s.1) {
+        let p = mid(k % nx, k / nx);
+        if case.floor.iter().any(|g| holds(g, p)) {
+            if say {
                 println!("LEFT {:.3} {:.3}", p.x / IN, p.y / IN);
             }
-        }
-    }
-    for k in 0..stands.len() {
-        if stands[k] && case.floor.iter().any(|g| holds(g, mid(k % nx, k / nx))) {
             out.left += px * px / IN / IN;
-            let (p, reach) = (mid(k % nx, k / nx), r - 0.001 * IN);
+            let reach = r - 0.001 * IN;
             let near = |g: &Region2| holds(g, p) || g.loops().flat_map(|l| &l.segs).any(|s| s.distance_to(p) <= reach);
             out.missed += if area.iter().any(near) { px * px / IN / IN } else { 0.0 };
         }
