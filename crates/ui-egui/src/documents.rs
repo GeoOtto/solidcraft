@@ -2063,11 +2063,11 @@ pub(crate) fn visible_camera(app: &SolveApp, id: u64) -> Option<Camera> {
     Some(if id == app.docs.views.active().id { app.cam } else { view.spec.map_or(app.cam, |spec| spec.camera) })
 }
 
-/// Draw the views `ids` with one and the same camera, where it looks included (the camera link
-/// leaves that to each view).
-pub(crate) fn share_camera(app: &mut SolveApp, ids: [u64; 2], camera: Camera) {
+/// Draw the views with these cameras, where they look included (the camera link leaves that to
+/// each view).
+pub(crate) fn set_cameras(app: &mut SolveApp, views: [(u64, Camera); 2]) {
     let active = app.docs.views.active().id;
-    for id in ids {
+    for (id, camera) in views {
         if visible_camera(app, id).is_none_or(|now| now == camera) {
             continue;
         }

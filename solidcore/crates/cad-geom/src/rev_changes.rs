@@ -495,10 +495,17 @@ fn besides_moved(
                 shape = true;
             }
         }
-        let long = |[l, h]: [Option<f64>; 2]| l.zip(h).map(|(l, h)| h - l);
-        let p = long(a.ends(&ga.whole, (x.0, x.1, x.2), same));
-        let q = long(b.ends(&gb.whole, (y.0, x.1, y.2), same));
-        if p.zip(q).is_some_and(|(p, q)| (p - q).abs() > same) {
+        // Each square end along the axis, from one place. Both on together only says where the
+        // whole wall now is.
+        let off = (y.0 - x.0).dot(x.1);
+        let p = a.ends(&ga.whole, (x.0, x.1, x.2), same);
+        let q = b.ends(&gb.whole, (y.0, x.1, y.2), same);
+        let [lo, hi] = [0, 1].map(|n| p[n].zip(q[n]).map(|(p, q)| q + off - p));
+        let longer = match (lo, hi) {
+            (Some(lo), Some(hi)) => hi - lo,
+            (one, other) => one.or(other).unwrap_or(0.0),
+        };
+        if longer.abs() > same {
             if whole && x.3 {
                 out.push(Also::Depth);
             } else {

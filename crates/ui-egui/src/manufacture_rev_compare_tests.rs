@@ -115,11 +115,25 @@ fn a_body_a_setup_uses_is_moved_only_by_a_press() {
     settle(&mut h);
     assert_eq!(listed(), ["Hole 8.00 is gone"]);
     assert!(low(&h.app).is_some_and(|x| (x - 150.0).abs() < 1e-6), "{:?}", low(&h.app));
+    // Each view looks at its own body, as large as if they lay on each other.
+    h.frames(6);
+    let [a, b] = shown().views.map(|id| crate::documents::visible_camera(&h.app, id).expect("the view is shown"));
+    assert!((b.target - a.target - Vec3::new(150.0, 30.0, -7.0)).length() < 1e-6 && a.distance == b.distance, "{a:?} {b:?}");
+    h.app.cam.target.x += 5.0;
+    h.frames(3);
+    let [c, d] = shown().views.map(|id| crate::documents::visible_camera(&h.app, id).expect("the view is shown"));
+    assert!((c.target.x - a.target.x - 5.0).abs() < 1e-6 && (d.target.x - b.target.x - 5.0).abs() < 1e-6, "{c:?} {d:?}");
     let mut card = CARD.take().expect("the card is open");
     assert!(bring(&mut h.app, &card, 0));
-    card.used = false;
-    CARD.set(Some(card));
     assert!(low(&h.app).is_some_and(|x| x.abs() < 1e-6), "{:?}", low(&h.app));
+    // Another new rev in the same card, which no setup uses, is lined up by itself.
+    plate(&mut h, "Rev C", [0.0, 200.0, 0.0], 10.0, false);
+    card.picks[1] = Some("Rev C".into());
+    CARD.set(Some(card));
+    settle(&mut h);
+    assert!(CARD.with_borrow(|c| c.as_ref().is_some_and(|c| !c.used)));
+    let c = crate::open_meshing::shown_world(&h.app).body("Rev C").map(|b| b.mesh().bounds().min);
+    assert!(c.is_some_and(|c| c.length() < 1e-6), "{c:?}");
 }
 
 #[test]
@@ -227,10 +241,7 @@ fn rows_read_in_shop_words() {
     assert_eq!(row(RevWhat::Offset { out_mm: 1.27, by: [0.0, 0.0, 1.27] }, hole(6.35), hole(6.35)), "Hole is 0.0500 in shallower");
     let also = vec![RevAlso::Size { from_mm: 6.35, to_mm: 6.858 }, RevAlso::Depth, RevAlso::Shape];
     let moved = RevChange { what: RevWhat::Moved { by: [3.81, 0.0, 0.0] }, also, old: hole(6.35), new: hole(6.858) };
-    assert_eq!(
-        words(&moved, &|mm| format_length(mm, "in", PLACES)),
-        "Hole moved 0.1500 in +X, and its size is now 0.2700 in, and its depth changed, and its shape changed"
-    );
+    assert_eq!(words(&moved, &|mm| format_length(mm, "in", PLACES)), "Hole moved 0.1500 in +X, now 0.2700 in, depth changed, shape changed");
     assert_eq!(row(RevWhat::New, None, hole(12.7)), "Hole 0.5000 in is new");
     assert_eq!(row(RevWhat::Gone, part(RevKind::Slot { width: 6.35, length: 25.4 }), None), "Slot 0.2500 in x 1.0000 in is gone");
 }
