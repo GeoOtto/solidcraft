@@ -198,28 +198,28 @@ fn spans_of(st: &ModelState, rims: &Rims, candidates: &[PrintCandidate], size: f
     spans
 }
 
-/// Which of a row's sizes its callout stands at on the print, and that size with the faces and
-/// centers it stands at first, so a dimension made from it goes there. A round's is where its
-/// `leader` ends, else the one plainly nearest. `pick` keeps to one size. None where the callout
-/// doesn't tell, and for the sizes not told apart (a chamfer, an angle, a bolt circle).
-pub(super) fn stands_at(
-    st: &ModelState,
-    rims: &Rims,
-    row: &PrintRow,
-    pick: Option<usize>,
-    sheet: Sheet,
-    leader: &[Vec3],
-) -> Option<(usize, PrintCandidate)> {
+/// The size and place a callout stands at.
+pub(super) struct Spot {
+    /// Which of the row's sizes.
+    pub index: usize,
+    /// That size with nothing but this place's faces and centers.
+    pub here: PrintCandidate,
+}
+
+/// Which of a row's sizes its callout stands at on the print, and where, so a dimension made from
+/// it goes there. A round's is where its `leader` ends, else the one plainly nearest. `pick` keeps
+/// to one size. None where the callout doesn't tell, and for the sizes not told apart (a chamfer, an angle, a bolt circle).
+pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>, sheet: Sheet, leader: &[Vec3]) -> Option<Spot> {
     let size = row.size.as_ref()?;
     // Measured between faces a person picked, it is for those and no other of its size.
     let pick = pick.or(size.by_hand.then_some(0));
     let first = pick.unwrap_or(0);
     let cand = size.candidates.get(first)?;
-    let first_of = |k: usize, faces: &dyn Fn(usize, &PrintFace) -> bool, at: &dyn Fn(usize, &[f64; 3]) -> bool| {
-        let mut cand = size.candidates.get(k)?.clone();
-        cand.faces = put_first(cand.faces, faces);
-        cand.at = put_first(cand.at, at);
-        Some((k, cand))
+    let spot = |k: usize, faces: &dyn Fn(usize, &PrintFace) -> bool, at: &dyn Fn(usize, &[f64; 3]) -> bool| {
+        let mut here = size.candidates.get(k)?.clone();
+        here.faces = kept(here.faces, faces);
+        here.at = kept(here.at, at);
+        Some(Spot { index: k, here })
     };
     if let Some(radius) = radius_of(cand) {
         let alike: Vec<(usize, &PrintCandidate)> = size
@@ -234,20 +234,55 @@ pub(super) fn stands_at(
         let holds = |c: &PrintCandidate| is_of(rim, &[c], radius);
         let k = if holds(cand) { first } else { alike.iter().find(|(_, c)| holds(c))?.0 };
         let on_axis = |f: &PrintFace| axis_of(st, &f.body, f.index).is_some_and(|(o, a)| parallel(a, rim.axis) && on_line(o, rim.center, a));
-        return first_of(k, &|_, f| on_axis(f), &|_, at| on_line(Vec3::from(*at), rim.center, rim.axis));
+        return spot(k, &|_, f| on_axis(f), &|_, at| on_line(Vec3::from(*at), rim.center, rim.axis));
     }
     if !LINEAR.contains(&cand.what.as_str()) {
         return None;
     }
     let spans = spans_of(st, rims, &size.candidates, cand.size, pick, &sheet);
     let of = &best_span(&sheet, &spans)?.of;
-    first_of(of.cand, &|i, _| of.faces.contains(&i), &|i, _| of.at.contains(&i))
+    spot(of.cand, &|i, _| of.faces.contains(&i), &|i, _| of.at.contains(&i))
 }
 
-/// `all` with the ones `wanted` before the rest, each in the order they were.
-fn put_first<T>(all: Vec<T>, wanted: impl Fn(usize, &T) -> bool) -> Vec<T> {
-    let (first, rest): (Vec<_>, Vec<_>) = all.into_iter().enumerate().partition(|(i, x)| wanted(*i, x));
-    first.into_iter().chain(rest).map(|(_, x)| x).collect()
+/// The ones of `all` that are `wanted`, told by their place in it too.
+fn kept<T>(all: Vec<T>, wanted: impl Fn(usize, &T) -> bool) -> Vec<T> {
+    all.into_iter().enumerate().filter(|(i, x)| wanted(*i, x)).map(|(_, x)| x).collect()
+}
+
+/// How many places on the part have a row's size, as far as [`stands_at`] tells them apart: 1 for a
+/// size at one place, and for the kinds it doesn't (a chamfer, an angle, a bolt circle).
+pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>) -> usize {
+    let Some(size) = row.size.as_ref() else { return 1 };
+    let pick = pick.or(size.by_hand.then_some(0));
+    let Some(cand) = size.candidates.get(pick.unwrap_or(0)) else { return 1 };
+    if let Some(radius) = radius_of(cand) {
+        let same = |(k, c): &(usize, &PrintCandidate)| pick.is_none_or(|p| p == *k) && radius_of(c).is_some_and(|r| (r - radius).abs() <= SAME_MM);
+        let alike: Vec<&PrintCandidate> = size.candidates.iter().enumerate().filter(same).map(|(_, c)| c).collect();
+        let mut holes: Vec<&Rim> = Vec::new();
+        for rim in rims.0.iter().filter(|r| is_of(r, &alike, radius)) {
+            if !holes.iter().any(|h| parallel(h.axis, rim.axis) && on_line(rim.center, h.center, h.axis)) {
+                holes.push(rim);
+            }
+        }
+        return holes.len().max(1);
+    }
+    // Holes one distance from a round part's axis are one place: turning the part takes one to the next.
+    if !LINEAR.contains(&cand.what.as_str()) || cand.what == "hole_from_axis" {
+        return 1;
+    }
+    // Each view sees the ones along it; one seen by two views is one place.
+    let views = [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)];
+    let mut found: Vec<(Vec3, [f64; 2])> = Vec::new();
+    for (right, up) in views {
+        let sheet = Sheet { right, up, middle: Vec3::ZERO, wide: 1.0, high: 1.0 };
+        for span in spans_of(st, rims, &size.candidates, cand.size, pick, &sheet) {
+            let (along, at) = span.place();
+            if !found.iter().any(|(a, b)| parallel(*a, along) && at.iter().zip(b).all(|(x, y)| (x - y).abs() <= SAME_MM)) {
+                found.push((along, at));
+            }
+        }
+    }
+    found.len().max(1)
 }
 
 /// The other end of each numbered hole of a row, by the hole's own rims. A blind one's is its
@@ -495,6 +530,15 @@ struct SpanOf {
 }
 
 impl Span {
+    /// What tells it from the others of its size: the way it goes and where its two ends stand along
+    /// that. Two holes in line across it are one place: one dimension is for both.
+    fn place(&self) -> (Vec3, [f64; 2]) {
+        let along = if self.along.x + self.along.y * 0.5 + self.along.z * 0.25 < 0.0 { -self.along } else { self.along };
+        let at = |e: &End| e.from.first().map_or(0.0, |p| p.dot(along));
+        let (a, b) = (at(&self.a), at(&self.b));
+        (along, [a.min(b), a.max(b)])
+    }
+
     /// Where its ends stand along it from the callout, and how far off to the side they are.
     fn stands(&self, sheet: &Sheet) -> (f64, f64, f64) {
         let across = sheet.toward().cross(self.along);

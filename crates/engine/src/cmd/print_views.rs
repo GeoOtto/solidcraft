@@ -248,22 +248,28 @@ fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> 
     texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
 }
 
-/// The size each asked row's callout stands at on the views laid over the part, with that place's
-/// faces first ([`super::print_faces::stands_at`]), by balloon number. Rows on no view, and those
-/// whose callout doesn't tell, are left out. `asked` is each row's number and the size picked.
-pub(super) fn standing_at(
-    s: &Session,
-    record: &PrintRecord,
-    asked: &[(u32, Option<usize>)],
-) -> std::collections::HashMap<u32, (usize, solidcraft_doc::manufacture_print::PrintCandidate)> {
+/// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
+/// views laid over the part, when that tells, and how many places on the part have its size.
+#[derive(Default)]
+pub(super) struct Standing {
+    pub spot: Option<super::print_faces::Spot>,
+    pub places: usize,
+}
+
+/// [`Standing`] of each asked row by balloon number. `asked` is each row's number and the size
+/// picked.
+pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Option<usize>)]) -> std::collections::HashMap<u32, Standing> {
     let views = views_on(s, record);
-    let Some(st) = (!views.is_empty()).then(|| s.world_state().ok()).flatten() else { return Default::default() };
+    let Ok(st) = s.world_state() else { return Default::default() };
     let rims = super::print_faces::Rims::of(&st);
     let stands = |(number, pick): &(u32, Option<usize>)| {
         let row = record.rows.iter().find(|r| r.number == *number)?;
-        let (view, corners) = box_on(&views, row)?;
-        let sheet = super::print_faces::Sheet::of(corners)?;
-        Some((*number, super::print_faces::stands_at(&st, &rims, row, *pick, sheet, &leader_on(view, *number))?))
+        let told = || {
+            let (view, corners) = box_on(&views, row)?;
+            let sheet = super::print_faces::Sheet::of(corners)?;
+            super::print_faces::stands_at(&st, &rims, row, *pick, sheet, &leader_on(view, *number))
+        };
+        Some((*number, Standing { spot: told(), places: super::print_faces::places_with(&st, &rims, row, *pick) }))
     };
     asked.iter().filter_map(stands).collect()
 }

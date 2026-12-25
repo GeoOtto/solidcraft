@@ -1301,17 +1301,33 @@ fn accept_puts_a_size_in_two_spots_where_the_print_points() {
             assert_eq!(row.size.as_ref().unwrap().status, "matched", "{row:?}");
             let before = curves(&s);
             let mut ask = json!({"number": row.number, "plus_mm": 0.127, "minus_mm": 0.127});
+            if !laid {
+                // With another row, as "Accept all" does it, it is left with its why.
+                let two = run(&mut s, "print.accept", json!({"plane": plane, "rows": [&ask, {"number": 999}]}));
+                assert!(two["accepted"] == json!([]) && two["left"][0]["why"].as_str().unwrap().contains("in 2 places"), "{two}");
+            }
             if spot == 1 {
                 ask["pick"] = json!(0);
             }
             let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask]}));
             let put = &done["accepted"][0];
             assert!(put["kept_as_note"].is_null() && done["left"] == json!([]), "{done}");
+            // The hole's stands at the top of the part, not at the far end of the hole.
+            let on = s.doc.annotations.plane(put["plane"].as_u64().unwrap()).unwrap().on.clone();
+            let solidcraft_doc::annotations::PlaneSource::Plane { plane: solidcraft_doc::PlaneRef::Custom { plane: on } } = on else {
+                panic!("{on:?}")
+            };
+            assert!(text != ".236" || (on.origin.z - 15.0).abs() < 1e-6, "{on:?}");
             // What it was put between: the edges projected for it, from the leftmost to the rightmost.
             let ends = curves(&s).into_iter().filter(|c| !before.contains(c)).fold([f64::MAX, f64::MIN], |e, c| [e[0].min(c.2), e[1].max(c.3)]);
             let at = |w: [f64; 2]| (ends[0] - w[0]).abs() < 1e-6 && (ends[1] - w[1]).abs() < 1e-6;
             let put_right = if laid { at(spots[spot]) } else { spots.into_iter().any(at) };
             assert!(put_right, "spot {spot}, laid {laid}: {text} at {ends:?}: {put} {row:?}");
+            // Not told where, it says so, in the reply and on the row.
+            let said = if laid { serde_json::Value::Null } else { json!(2) };
+            let rows = run(&mut s, "print.rows", json!({"plane": plane}));
+            let row = rows["prints"][0]["rows"].as_array().unwrap().iter().find(|r| r["number"] == json!(row.number)).unwrap().clone();
+            assert!(put["one_of"] == said && row["one_of"] == said, "laid {laid}: {text}: {put} {row}");
         }
     }
 }
