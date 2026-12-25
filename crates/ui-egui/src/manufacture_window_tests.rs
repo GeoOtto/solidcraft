@@ -1456,3 +1456,76 @@ fn a_checked_row_gets_its_mark_and_never_beside_a_count() {
     out.textures_delta.clear();
     assert!(!rooms.is_empty(), "drawn");
 }
+
+/// A form open with something typed in it, and the list used on toolpaths meanwhile: the form and
+/// what is typed stay. It goes only with what it is about.
+#[test]
+fn a_command_in_the_list_keeps_the_open_form_and_what_is_typed_in_it() {
+    let mut h = Harness::new();
+    h.frames(2);
+    h.app.run("solid.box", json!({"length": 100, "width": 80, "height": 25})).unwrap();
+    let mill = json!({
+        "id": "em", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "", "vendor": null, "product_id": null, "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 25.4, "shoulder_length": 30.0, "body_length": 40.0,
+        "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    let new_setup = |h: &mut Harness| h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let (first, second) = (new_setup(&mut h), new_setup(&mut h));
+    let ops: Vec<String> = (0..4)
+        .map(|_| {
+            let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": 1.0, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+                "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+            let p = json!({"setup": first, "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+            h.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string()
+        })
+        .collect();
+    open(&mut h.app);
+    let mut w = h.app.manufacture.take().unwrap();
+    let ctx = h.ctx.clone();
+    let open_on = |h: &mut Harness, w: &mut ManufactureWindow, op: &str| {
+        let program = program(&mut h.app);
+        row_action(&mut h.app, &program, w, RowAction::EditOperation(op.to_string()), &mut None);
+        let Some(Form::Operation(f)) = &mut w.form else { panic!("no form for {op}") };
+        f.name = "Typed by hand".into();
+    };
+    // The form's typed name, and the setup it saves into.
+    let typed = |w: &ManufactureWindow| match &w.form {
+        Some(Form::Operation(f)) => Some((f.name.clone(), f.setup.clone())),
+        _ => None,
+    };
+    let kept = Some(("Typed by hand".to_string(), first.clone()));
+
+    open_on(&mut h, &mut w, &ops[0]);
+    for (id, params) in [
+        ("cam.operation.update", json!({"operation": ops[1], "suppressed": true})),
+        ("cam.operation.move", json!({"operation": ops[1], "setup": first})),
+        ("cam.operation.delete", json!({"operation": ops[1]})),
+        // Its own row: Suppress is not one of the form's boxes, so it stays suppressed on Save.
+        ("cam.operation.update", json!({"operation": ops[0], "suppressed": true})),
+    ] {
+        apply(&mut h.app, &ctx, &mut w, Some((id, params)), AskedBy::List);
+        assert_eq!((w.error.clone(), typed(&w)), (None, kept.clone()), "after {id}");
+    }
+    // Dragged to the other setup, it is saved there.
+    apply(&mut h.app, &ctx, &mut w, Some(("cam.operation.move", json!({"operation": ops[0], "setup": second}))), AskedBy::List);
+    assert_eq!((w.error.clone(), typed(&w)), (None, Some(("Typed by hand".to_string(), second.clone()))));
+    // Its own Save closes it, with what was typed and what the list did.
+    let Some(Form::Operation(f)) = &mut w.form else { panic!("the form is open") };
+    let save = f.command(&h.app.session.doc).unwrap();
+    apply(&mut h.app, &ctx, &mut w, Some(save), AskedBy::Form);
+    assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+    let saved = &h.app.session.doc.manufacture.setups[1].operations[0];
+    assert_eq!((saved.id.as_str(), saved.name.as_str(), saved.suppressed), (ops[0].as_str(), "Typed by hand", true));
+
+    // What it is about deleted, alone or with its setup: nothing is left to save it on.
+    open_on(&mut h, &mut w, &ops[2]);
+    apply(&mut h.app, &ctx, &mut w, Some(("cam.operation.delete", json!({"operation": ops[2]}))), AskedBy::List);
+    assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+    open_on(&mut h, &mut w, &ops[0]);
+    apply(&mut h.app, &ctx, &mut w, Some(("cam.setup.delete", json!({"setup": second}))), AskedBy::List);
+    assert!(w.form.is_none() && w.error.is_none(), "{:?}", w.error);
+}
