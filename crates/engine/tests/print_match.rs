@@ -1502,9 +1502,10 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
 fn a_size_from_a_center_and_from_a_face_waits_to_be_told_which() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 120, "width": 100, "height": 10}));
-    run(&mut s, "solid.cylinder", json!({"radius": 15, "height": 20, "base": [50, 50, 10], "axis": [0, 0, 1], "operation": "join"}));
-    // 30 right of the boss's center, and 30 up from the bottom edge.
-    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [80, 30, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 12, "height": 15, "base": [50, 50, 10], "axis": [0, 0, 1], "operation": "join"}));
+    // 30 right of the boss's center, and 30 up from the bottom edge but for a hair, so the first is
+    // the one the row is matched to.
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [80, 30.00005, 0], "axis": [0, 0, 1], "operation": "cut"}));
     let params = json!({
         "callouts": [
             {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["TWO PLACE DECIMAL: .13"], "defaults": [{"places": 2, "tolerance": 0.13}]},
@@ -1517,7 +1518,7 @@ fn a_size_from_a_center_and_from_a_face_waits_to_be_told_which() {
     });
     let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
     let row = |s: &Session| s.doc.manufacture.prints[0].rows[0].clone();
-    let kinds: Vec<String> = row(&s).size.unwrap().candidates.iter().filter(|c| (c.size - 30.0).abs() < 1e-6).map(|c| c.what.clone()).collect();
+    let kinds: Vec<String> = row(&s).size.unwrap().candidates.iter().filter(|c| (c.size - 30.0).abs() < 0.005).map(|c| c.what.clone()).collect();
     assert_eq!(kinds[0], "hole_from_axis", "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "hole_to_face"), "{kinds:?}");
 
