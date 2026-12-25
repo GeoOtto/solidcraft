@@ -230,7 +230,7 @@ fn every_strategy_makes_an_operation_the_program_takes() {
         (pick(std::slice::from_ref(&edge), Geometry::Edges), pick(&all, Geometry::Floors), pick(&all, Geometry::Holes))
     };
     for &choice in StrategyChoice::ALL {
-        if choice == StrategyChoice::Probe {
+        if choice.is_probe() {
             continue; // needs a probe: its own test
         }
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
@@ -404,9 +404,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     form.bottom = "12 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"]["ramp_angle"].is_null());
-    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    assert_eq!(params["kind"]["passes"]["stepdown"], 0.0, "left alone: Generate works the passes out");
     form.stepdown = "0".into();
-    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 0.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p2 = program(&mut app);
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
@@ -423,6 +423,48 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
+}
+
+/// George, 2026-12-23: a stepdown never opens deeper than the flutes. A contour left alone shows
+/// the even passes and is saved as 0 for Generate to work out; one typed, or saved past the
+/// flutes, stays as it is.
+#[test]
+fn a_stepdown_left_alone_is_held_to_the_flutes() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "3 mm", "9 mm deep on 4 mm of flute: three passes");
+    let saved = |form: &OperationForm, doc: &Document| form.command(doc).unwrap().1["kind"]["passes"]["stepdown"].as_f64().unwrap();
+    assert_eq!(saved(&form, doc), 0.0);
+    form.bottom = "17 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "4 mm", "exactly the flutes: one pass");
+    form.bottom = "12 mm".into();
+    form.stepdown = "9 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(saved(&form, doc), 9.0, "typed past the flutes: kept");
+    let (id, params) = form.command(doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+    back.drive_defaults(doc);
+    assert_eq!((back.stepdown.as_str(), saved(&back, doc)), ("9 mm", 9.0), "saved past the flutes: kept");
+    for strategy in [StrategyChoice::Pocket, StrategyChoice::Adaptive, StrategyChoice::Face, StrategyChoice::Slot] {
+        let form = OperationForm::new(doc, &p, &setup, strategy);
+        assert_eq!(form.stepdown, "4 mm", "{strategy:?}: half the tool is 5 mm");
+    }
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
@@ -1672,24 +1714,62 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
     assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
 
-    // A bore can correct the tool that cut it instead: the tool is named, with its null band.
-    back.probe_update = 1;
+    // Probe Geometry on the same bore checks its size (George, 2026-12-22: the plain use), and
+    // changes nothing on the control.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::ProbeGeometry);
+    assert_eq!((back.probe_kind, back.geometry.len()), (8, 0));
+    back.geometry = picked;
+    back.tool = "probe6".into();
+    let update = |f: &OperationForm, app: &SolveApp| f.command(&app.session.doc).unwrap().1["kind"]["update"].clone();
+    let u = update(&back, &app);
+    assert_eq!(u["set"], "check_size");
+    assert!((u["tolerance"].as_f64().unwrap() - 0.127).abs() < 1e-9, ".005 in");
+    // Or it corrects the tool that cut it: the tool is named, past .010 in the machine stops.
+    back.probe_corrects = true;
     assert_eq!(back.command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_probe_update_no_tool"));
     back.probe_update_tool = "em10".into();
     back.probe_null_band = "0.001".into();
+    back.probe_stock_left = "0.005".into();
     let (id, params) = back.command(&app.session.doc).unwrap();
-    assert_eq!(params["kind"]["update"]["set"], "tool_offset");
-    assert_eq!(params["kind"]["update"]["tool"], "em10");
-    assert!((params["kind"]["update"]["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    let u = &params["kind"]["update"];
+    assert_eq!((u["set"].as_str(), u["tool"].as_str()), (Some("tool_offset"), Some("em10")));
+    assert!((u["null_band"].as_f64().unwrap() - 0.0254).abs() < 1e-9);
+    assert!((u["limit"].as_f64().unwrap() - 0.254).abs() < 1e-9);
+    assert!((params["kind"]["stock_left"].as_f64().unwrap() - 0.127).abs() < 1e-9);
     run(&mut app, id, params);
     let p = program(&mut app);
     let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!((again.probe_update, again.probe_update_tool.as_str(), again.probe_null_band.as_str()), (1, "em10", "0.001 in"));
-    // Any other type sets the work offset, whatever the choice was left at; the corners are offered.
+    assert_eq!((again.strategy, again.probe_corrects), (StrategyChoice::ProbeGeometry, true));
+    assert_eq!(
+        [&again.probe_update_tool, &again.probe_null_band, &again.probe_limit, &again.probe_stock_left].map(String::as_str),
+        ["em10", "0.001 in", "0.01 in", "0.005 in"]
+    );
+    // A rectangle is two sizes: they are checked, never both corrected.
+    back.probe_kind = 2;
+    assert_eq!(update(&back, &app)["set"], "check_size");
+    back.probe_kind = 8;
+    // Print result: off on a new operation and left out of the file; a choice is saved and read back.
+    assert_eq!(again.probe_print, solidcraft_engine::doc::manufacture::model::ProbePrint::Off);
+    assert!(back.command(&app.session.doc).unwrap().1["kind"].get("print").is_none(), "off is left out");
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["print"], "next_component");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert_eq!(
+        OperationForm::edit(&app.session.doc, &p, &op).unwrap().probe_print,
+        solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent
+    );
+    back.probe_print = solidcraft_engine::doc::manufacture::model::ProbePrint::Off;
+    // Probe sets the work offset, whatever Probe Geometry was left at; the corners are offered.
+    let picked = back.geometry.clone();
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Probe);
+    back.geometry = picked;
     back.probe_kind = 1;
     let (_, params) = back.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["probe"], "corner_external");
-    assert!(params["kind"].get("update").is_none());
+    assert!(params["kind"].get("update").is_none() && params["kind"].get("stock_left").is_none());
     back.probe_kind = 14;
     assert_eq!(back.command(&app.session.doc).unwrap().1["kind"]["probe"], "corner_internal");
 
@@ -1698,6 +1778,66 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     let probe_tool: solidcraft_engine::doc::manufacture::model::Tool = serde_json::from_value(probe_tool).unwrap();
     back.switch_strategy(&app.session.doc, Some(&probe_tool), StrategyChoice::Pocket);
     assert_eq!((back.tool.as_str(), back.geometry.len()), ("", 0));
+}
+
+/// Correcting the tool starts on the last cut of a wall before the probe, never a drill or a
+/// chamfer after it: its tool, and the stock it left (George, 2026-12-22: probe after the
+/// semi-finish, then finish with the same end mill). The stock follows the tool, and goes back to
+/// 0 for a check, unless it was typed.
+#[test]
+fn probe_geometry_starts_on_the_last_wall_cut_before_it() {
+    let (mut app, setup) = job();
+    let mut em12 = end_mill();
+    em12["id"] = json!("em12");
+    em12["number"] = json!(12);
+    run(&mut app, "cam.tools.add", json!({"tools": [em12]}));
+    let edge = level_edges(&app, &setup).remove(0);
+    let edges = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs
+    };
+    let p = program(&mut app);
+    let probe = |p: &Value, app: &SolveApp| OperationForm::new(&app.session.doc, p, &setup, StrategyChoice::ProbeGeometry);
+    assert_eq!(super::last_cut(&super::program_of(&p), &probe(&p, &app), None), None);
+    let cut = |app: &mut SolveApp, tool: &str, left: &str| {
+        let p = program(app);
+        let mut sfn = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        sfn.geometry = edges.clone();
+        sfn.tool = tool.into();
+        sfn.radial_stock = left.into();
+        let (id, params) = sfn.command(&app.session.doc).unwrap();
+        run(app, id, params);
+    };
+    cut(&mut app, "em12", "0.254 mm");
+    cut(&mut app, "em10", "0.127 mm");
+    // The holes drilled between the semi-finish and the probe: never the tool to correct.
+    run(
+        &mut app,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "drill", "holes": ["part::hole"], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+    );
+    let p = super::program_of(&program(&mut app));
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &serde_json::to_value(&p).unwrap(), &setup, StrategyChoice::ProbeGeometry);
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, crate::length_input::shown(doc, 0.0));
+    super::fill_correction(&p, &mut form, doc, true);
+    assert_eq!((form.probe_update_tool.as_str(), form.probe_stock_left.clone()), ("em10", crate::length_input::shown(doc, 0.127)));
+    // Another tool chosen: its own cut's stock.
+    form.probe_update_tool = "em12".into();
+    form.probe_tool_offered = false;
+    super::fill_correction(&p, &mut form, doc, true);
+    assert_eq!((form.probe_update_tool.as_str(), form.probe_stock_left.clone()), ("em12", crate::length_input::shown(doc, 0.254)));
+    // Back to checking a size: a finished one.
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, crate::length_input::shown(doc, 0.0));
+    // Typed: kept through both.
+    form.probe_stock_left = "0.05 mm".into();
+    super::fill_correction(&p, &mut form, doc, true);
+    form.probe_update_tool = "em10".into();
+    super::fill_correction(&p, &mut form, doc, true);
+    super::fill_correction(&p, &mut form, doc, false);
+    assert_eq!(form.probe_stock_left, "0.05 mm");
 }
 
 #[test]
@@ -1872,6 +2012,140 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
+/// box saved and read back; tabs saved at picked places stay there; unticked, they are gone.
+#[test]
+fn contour_tabs_are_off_until_ticked_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    let tabs = |app: &SolveApp, form: &OperationForm| form.command(&app.session.doc).map(|(_, params)| params["kind"]["tabs"].clone());
+    assert!(tabs(&app, &form).unwrap().is_null());
+    form.contour_tabs.on = true;
+    let start = json!({"placement": {"kind": "even", "count": 4}, "width": 6.35, "height": 1.016, "ramp": true});
+    assert_eq!(tabs(&app, &form).unwrap(), start);
+    // Typed over. The tool is 10 mm across, and a box can be typed by it.
+    (form.contour_tabs.count, form.contour_tabs.width, form.contour_tabs.ramp) = ("6".into(), "dia / 2".into(), false);
+    let typed = json!({"placement": {"kind": "even", "count": 6}, "width": 5.0, "height": 1.016, "ramp": false});
+    assert_eq!(tabs(&app, &form).unwrap(), typed);
+    for bad in ["0", "2.5", "101", ""] {
+        let good = std::mem::replace(&mut form.contour_tabs.count, bad.into());
+        assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_count")), "{bad}");
+        form.contour_tabs.count = good;
+    }
+    let good = std::mem::replace(&mut form.contour_tabs.height, "0".into());
+    assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_height")));
+    form.contour_tabs.height = good;
+
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(back.contour_tabs.on);
+    assert_eq!(tabs(&app, &back).unwrap(), typed);
+
+    let picked = json!({"placement": {"kind": "at", "points": [[1.0, 2.0, 0.0]]}, "width": 5.0, "height": 1.016, "ramp": false});
+    let mut kind = back.kind(&app.session.doc).unwrap();
+    kind["tabs"] = picked.clone();
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(tabs(&app, &back).unwrap(), picked);
+
+    back.contour_tabs.on = false;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(p["setups"][0]["operations"][0]["kind"]["tabs"].is_null());
+    assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
+}
+
+/// Taller tabs on a thick part, more of them round a long outline; a typed number and a saved one stay.
+#[test]
+fn contour_tabs_start_by_the_part_until_typed() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 900, "width": 300, "height": 60, "corner": [0, 0, 0], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let mm =
+        |app: &SolveApp, form: &OperationForm, text: &str| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    let small = (form.contour_tabs.count.clone(), form.contour_tabs.height.clone());
+    assert_eq!(small.0, "4");
+    assert!((mm(&app, &form, &small.1) - 0.04 * 25.4).abs() < 1e-3, "{}", small.1);
+    let shown = |app: &SolveApp, form: &mut OperationForm| {
+        refresh_tool_fit(app, None, form);
+        refresh_starting_tabs(app, form);
+        (form.contour_tabs.count.clone(), form.contour_tabs.height.clone())
+    };
+    assert_eq!(shown(&app, &mut form), small, "nothing picked");
+    // 2400 mm round, 60 thick: 16 tabs, and the tallest a tab starts at, .125 in.
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let (count, height) = shown(&app, &mut form);
+    assert_eq!(count, "16");
+    assert!((mm(&app, &form, &height) - 0.125 * 25.4).abs() < 1e-3, "{height}");
+    // Typed: it stays, and the other box still follows.
+    form.contour_tabs.count = "10".into();
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), ("10".into(), small.1.clone()), "nothing picked any more");
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(shown(&app, &mut form), ("10".into(), height));
+    // Saved with its own numbers: they stay, whatever is picked after.
+    let saved = solidcraft_engine::doc::manufacture::model::Tabs::starting(0.0, 0.0);
+    form.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(&app.session.doc, Some(&saved));
+    assert_eq!(shown(&app, &mut form), small);
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), small);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(!form.geometry.is_empty());
+    assert_eq!(shown(&app, &mut form), small);
+}
+
+/// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
+/// click at another height over a place is that place. With the last out they are even again.
+#[test]
+fn contour_tabs_stand_where_the_part_is_clicked() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let cut = form.geometry.clone();
+    assert_eq!(cut.len(), 4);
+    form.contour_tabs.on = true;
+    form.pick_into = PickInto::Tabs;
+    let click = |app: &mut SolveApp, form: &mut OperationForm, at: [f64; 3]| {
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": 0, "point": at}]}));
+        live_pick(app, form, false);
+        assert!(app.session.selection.is_empty());
+        assert_eq!(form.pick_into, PickInto::Tabs, "until Done");
+        let tabs = form.contour_tabs.tabs(|text| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length));
+        serde_json::to_value(tabs.unwrap()).unwrap()["placement"].clone()
+    };
+    let at = |points: Value| json!({"kind": "at", "points": points});
+    assert_eq!(click(&mut app, &mut form, [5.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0]])));
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0], [20.0, 0.0, 10.0]])));
+    // Inside the first tab's .25 in, and lower down the wall.
+    assert_eq!(click(&mut app, &mut form, [8.0, 0.0, 1.0]), at(json!([[20.0, 0.0, 10.0]])));
+    let even = json!({"kind": "even", "count": 4});
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), even);
+    assert_eq!(form.geometry, cut);
+    // Unticked with a place picked: ticked again, they start evenly spaced, and clicks pick edges.
+    click(&mut app, &mut form, [20.0, 0.0, 10.0]);
+    form.contour_tabs.on = false;
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| crate::manufacture_contour_tabs::draw(ui, &mut form)).textures_delta.clear();
+    assert_eq!(form.pick_into, PickInto::Geometry);
+    form.contour_tabs.on = true;
+    assert_eq!(form.kind(&app.session.doc).unwrap()["tabs"]["placement"], even);
+}
+
 /// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
 /// when the operation turns into one that can't place it.
 #[test]
@@ -1895,6 +2169,7 @@ fn cutter_comp_is_chosen_on_walls_and_read_back() {
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!(back.compensation, 1);
     assert_eq!(StrategyChoice::Chamfer.compensations().len(), 3, "a chamfer has no Control");
+    assert_eq!(StrategyChoice::Bore.compensations().len(), 3, "nor has a bore");
     back.switch_strategy(&app.session.doc, None, StrategyChoice::Face);
     assert_eq!(back.compensation(), solidcraft_engine::doc::manufacture::model::Compensation::Computer);
 }
@@ -2000,6 +2275,36 @@ fn cutter_comp_waits_in_the_more_fold() {
     for &strategy in &offered {
         put(&mut h, strategy, 1);
         assert!(h.widget(row).is_some(), "{strategy:?}: the open fold has the row");
+    }
+}
+
+/// Probe Geometry on one page: what to measure, what to do after and the size up front; the feed,
+/// the overtravel and the clearance in the closed More fold.
+#[test]
+fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::ProbeGeometry);
+    form.probe_corrects = true;
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.settle();
+    let front = [tr!("ui.cam_op_probe_kind"), tr!("ui.cam_op_probe_after"), tr!("ui.cam_op_probe_stock_left"), tr!("ui.cam_op_probe_limit")];
+    let rare = [tr!("ui.cam_op_probe_null_band"), tr!("ui.cam_op_overtravel"), tr!("ui.cam_op_probe_clearance"), tr!("ui.cam_op_probe_print")];
+    for row in front {
+        assert!(h.widget(row).is_some(), "{row} is on the page");
+    }
+    for row in rare {
+        assert!(h.widget(row).is_none(), "{row} waits in the closed fold");
+    }
+    assert!(h.widget(tr!("ui.cam_op_probe_from_stock")).is_none(), "a size is measured on the part");
+    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    for row in rare {
+        assert!(h.widget(row).is_some(), "{row} is in the open fold");
     }
 }
 
@@ -3032,6 +3337,69 @@ fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
     assert!(chamfer.geometry.iter().all(|r| (height(r, &app) - 20.0).abs() < 1e-9));
 }
 
+/// A pocket or 2D adaptive takes an edge of an opening where there is no floor: one click clears
+/// everything inside its loop, another edge of the same loop takes it out, and floors mix in.
+#[test]
+fn an_edge_of_an_opening_clears_everything_inside_it() {
+    let (mut app, setup) = job();
+    // A square window through the part, away from the hole.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 20, "corner": [30, 5, 0], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all = st.body("Part").unwrap().body.edge_faces_and_points();
+    let inside = |(_, pts): &(Vec<u32>, Vec<Vec3>), x: [f64; 2], y: [f64; 2]| {
+        pts.iter().all(|p| p.z.abs() < 1e-9 && p.x > x[0] - 1e-6 && p.x < x[1] + 1e-6 && p.y > y[0] - 1e-6 && p.y < y[1] + 1e-6)
+    };
+    let of = |x: [f64; 2], y: [f64; 2]| -> Vec<usize> { (0..all.len()).filter(|i| inside(&all[*i], x, y)).collect() };
+    let (window, hole) = (of([30.0, 36.0], [5.0, 13.0]), of([16.0, 24.0], [11.0, 19.0]));
+    assert_eq!(window.len(), 4);
+    let upright = (0..all.len()).find(|i| all[*i].1.iter().any(|p| p.z > 1.0) && all[*i].1.iter().any(|p| p.z < 1e-9)).unwrap();
+    let click = |app: &mut SolveApp, index: usize| {
+        run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    };
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        // Pointing at one side lights all four.
+        app.viewport.hover = Some(crate::viewport::Hit::Edge {
+            body: "Part".into(),
+            index: window[0],
+            mid: Vec3::new(0.0, 0.0, 0.0),
+            point: Vec3::new(0.0, 0.0, 0.0),
+        });
+        preview_hover(&app, &mut form, false);
+        assert_eq!(form.hover_pick.1.len(), 4);
+        click(&mut app, window[0]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
+        refresh_shown(&app, &mut form);
+        assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind, form.shown.rows[0].sels.len()), (1, RowKind::Loop, 4));
+        assert!(form.shown.rows[0].label.starts_with("Inside edge loop 1 at Z 0"), "{}", form.shown.rows[0].label);
+        // The round hole's edge and a floor beside it.
+        click(&mut app, hole[0]);
+        live_pick(&mut app, &mut form, false);
+        let Sel::Face { index, .. } = top(&app) else { panic!("a face") };
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 3, "{:?} {:?}", form.geometry, form.note);
+        // Another side of the window takes the window out.
+        click(&mut app, window[2]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        // All four sides selected together are one pick, and once more take it out.
+        let sides: Vec<Value> = window.iter().map(|i| json!({"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]})).collect();
+        for picked in [3, 2] {
+            run(&mut app, "select.set", json!({"items": sides}));
+            live_pick(&mut app, &mut form, false);
+            assert_eq!(form.geometry.len(), picked, "{:?}", form.geometry);
+        }
+        // An upright edge says why it is not taken.
+        click(&mut app, upright);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_edge_not_level").as_ref()));
+    }
+}
+
 /// One click on an edge of a slot open at the part's side takes the smooth chain round its end
 /// (George, 2026-12-20): one row, "Chain 1"; a second click takes it out. The slot (6 wide, 5
 /// deep, its closed end's corners rounded r 2) comes in from the right side; its top edges are
@@ -3297,7 +3665,8 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     for kind in kinds {
         app.start("cam.setup.create");
         if let Some(choice) = kind {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            form.contour_tabs.on = true;
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
         }
         let ctx = egui::Context::default();
@@ -3460,17 +3829,27 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
         (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
+        (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
     ] {
         for width in [300.0, 340.0, 368.0, 440.0_f32] {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
                 &app.session.doc,
                 &p,
                 Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
             );
+            form.contour_tabs.on = true;
+            if kind == StrategyChoice::Pocket {
+                // The through hole has no floor: an edge of it is picked.
+                let edges = app.session.world_state().unwrap().body("Part").unwrap().edge_points();
+                let hole = edges.iter().position(|(_, pts)| pts.iter().all(|p| p.z.abs() < 1e-9 && p.x > 15.0 && p.x < 25.0)).unwrap();
+                run(&mut app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": hole, "point": [0.0, 0.0, 0.0]}]}));
+                live_pick(&mut app, &mut form, false);
+                assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+            }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1300.0));
             let mut textures = Default::default();
             for step in 0..6 {
                 let mut events = Vec::new();
@@ -3884,4 +4263,123 @@ fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
     run(&mut app, id, params);
     let p = program(&mut app);
     assert!(last(&p)["kind"]["ends"].is_null(), "{}", last(&p));
+}
+
+/// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
+/// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
+#[test]
+fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let rims = level_edges(&app, &setup);
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "nothing picked");
+    let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+    let shut: Vec<Vec<String>> = rims
+        .iter()
+        .filter_map(|e| {
+            form.geometry = refs(e);
+            refresh_tool_fit(&app, None, &mut form);
+            form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()).then(|| said(&form))
+        })
+        .collect();
+    let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
+    assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // In inches too: a measured width reads as a shop number.
+    let e = rims.iter().find(|e| {
+        form.geometry = refs(e);
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
+    });
+    assert!(e.is_some());
+    crate::length_input::with_unit("in", || {
+        assert!(said(&form)[0].contains("0.315 in"), "{:?}", said(&form));
+    });
+    // The same edge picked to clear everything inside it: the hole is as narrow for a pocket.
+    let rim = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e.unwrap()), Geometry::Floors).refs;
+    assert_eq!(rim.len(), 1);
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut inside = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        inside.bottom = "12 mm".into();
+        inside.radial_stock = "0 mm".into();
+        inside.geometry = rim.clone();
+        refresh_tool_fit(&app, None, &mut inside);
+        assert_eq!(said(&inside), std::slice::from_ref(&line), "{choice:?}");
+    }
+    // Round the block from outside its corners stand out: nothing to say.
+    form.side = 0;
+    refresh_tool_fit(&app, None, &mut form);
+    assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
+    form.geometry.clear();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
+/// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
+/// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
+/// picks taken back never shows, whether it lands before or after the change.
+#[test]
+fn an_answer_about_other_picks_never_shows_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    // The hole's rim, which the tool doesn't go into, and the picks it has nothing to say of.
+    let mut read = |g: Vec<String>| {
+        form.geometry = g;
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
+    };
+    let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
+    let (hole, block) = (shut[0].clone(), other[0].clone());
+    let ended = |form: &OperationForm| {
+        let since = std::time::Instant::now();
+        while form.tool_fit.job.as_ref().is_some_and(|j| j.answer.get().is_none()) {
+            assert!(since.elapsed().as_secs() < 60, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    for lands_first in [true, false] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.side = 1;
+        form.bottom = "12 mm".into();
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none() && form.tool_fit.job.is_some(), "read on the window's thread");
+        if lands_first {
+            ended(&form);
+        }
+        form.geometry = block.clone();
+        for _ in 0..3 {
+            refresh_tool_fit(&app, Some(&ctx), &mut form);
+            assert!(form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()), "the hole's answer for the block");
+            ended(&form);
+        }
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()));
+        // And back: the hole's own answer comes, once.
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none(), "an answer before it was read");
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()));
+        // Taken back while it is read: nothing said, whatever lands.
+        form.geometry = block.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        form.geometry.clear();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none());
+    }
 }

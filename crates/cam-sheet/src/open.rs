@@ -5,6 +5,7 @@
 
 use crate::filing::{is_fixture_program, parse_program_name};
 use crate::job::JobContext;
+use crate::naming::{lettered_op, part_with_letter};
 
 /// A part folder found under the jobs folder: `customer` is the folder it sits in
 /// (`K:\Current Projects\<customer>\<part>`).
@@ -91,47 +92,76 @@ pub struct SetupNames {
     pub left_alone: Vec<(String, String)>,
 }
 
+/// The name a setup starts with for op `op` of `part`: `<part>_OP<op>-1A`, the letter of an op like
+/// OP50.a on the part ([`part_with_letter`]). `None` when the part already ends in a piece's letter.
+pub fn setup_name(part: &str, op: u32, letter: Option<&str>) -> Option<String> {
+    let part = letter.map_or_else(|| Some(part.to_string()), |l| part_with_letter(part, l))?;
+    Some(format!("{part}_OP{op}-1A"))
+}
+
 /// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine
-/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup already set
-/// for an OP number or named from one of the job's ops, and a fixture setup, keeps its name (plan
-/// #201: "never touching a setup that already has an op"); every other setup takes the next op no
-/// setup has claimed, as `<part>_OP<op>-1A`. Nothing is proposed without a part number.
+/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order, OP50.a after OP50. A
+/// setup already set for an OP number or named from one of the job's ops, and a fixture setup, keeps
+/// its name (plan #201: "never touching a setup that already has an op"); every other setup takes
+/// the next op no setup has claimed ([`setup_name`]). When that op has a letter and the part number
+/// already ends in one, no name can be made, so that setup and those after it are left to the
+/// person: offered OP60, the setup for OP50.a would be posted as OP60's. Nothing is proposed
+/// without a part number.
 pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
     let mut out = SetupNames::default();
     let Some(part) = job.part_number.as_deref() else {
         out.left_alone = setups.iter().map(|s| (s.name.clone(), "no part number: open the part from ProShop".to_string())).collect();
         return out;
     };
-    let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
-    for o in &job.op_names {
-        if is_dovetail(&o.name) {
-            ops.push(o.op);
-        }
-    }
-    ops.sort_unstable();
+    // Each op as its number and the letter as the shop writes it.
+    type Op = (u32, Option<String>);
+    let shown = |op: &Op| match &op.1 {
+        Some(l) => format!("OP{}.{l}", op.0),
+        None => format!("OP{}", op.0),
+    };
+    let mut ops: Vec<Op> = job.machines.iter().filter_map(|m| m.op).map(|op| (op, None)).collect();
+    ops.extend(job.op_names.iter().filter(|o| is_dovetail(&o.name)).map(|o| (o.op, None)));
+    ops.extend(job.ops.iter().filter(|o| o.is_lettered_setup_op()).map(|o| (o.op, o.letter.clone())));
+    ops.sort_by_key(|(op, l)| (*op, l.as_deref().map(str::to_ascii_lowercase)));
     ops.dedup();
-    let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
-    let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
-    let mut free = ops.iter().copied().filter(|op| !claimed.contains(op));
-    for s in setups {
+    // The op a setup is for already, from its set OP number and its name.
+    let own_op = |s: &SetupNow| -> Option<Op> {
+        if let Some(o) = lettered_op(job, &s.name, s.op_number) {
+            return Some((o.op, o.letter.clone()));
+        }
+        let named = || parse_program_name(&s.name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|n| ops.iter().any(|(op, _)| op == n));
+        let op = s.op_number.or_else(named)?;
+        // Set for OP50 on a Work Order with only OP50.a: it is that one's.
+        let plain = (op, None);
+        if ops.contains(&plain) { Some(plain) } else { ops.iter().find(|(n, _)| *n == op).cloned().or(Some(plain)) }
+    };
+    let owned: Vec<Option<Op>> = setups.iter().map(|s| if is_fixture_program(&s.name) { None } else { own_op(s) }).collect();
+    let mut free = ops.iter().filter(|op| !owned.iter().flatten().any(|o| o == *op)).peekable();
+    for (s, own) in setups.iter().zip(&owned) {
         let name = &s.name;
+        let mut leave = |why: String| out.left_alone.push((name.clone(), why));
         if is_fixture_program(name) {
-            out.left_alone.push((name.clone(), "a fixture program".to_string()));
-        } else if let Some(op) = s.op_number {
-            out.left_alone.push((name.clone(), format!("already set for OP{op}")));
-        } else if let Some(op) = own_op(name) {
-            out.left_alone.push((name.clone(), format!("already named for OP{op}")));
-        } else if let Some(op) = free.next() {
-            out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
+            leave("a fixture program".to_string());
+        } else if let Some(op) = own {
+            let how = if s.op_number.is_some() { "set" } else { "named" };
+            leave(format!("already {how} for {}", shown(op)));
+        } else if let Some(&next) = free.peek() {
+            match setup_name(part, next.0, next.1.as_deref()) {
+                Some(to) => {
+                    free.next();
+                    out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to, op: next.0 });
+                }
+                None => leave(format!("{} comes next, and {part} already ends in a letter: name this one by hand", shown(next))),
+            }
         } else {
-            out.left_alone.push((name.clone(), "no op left for it on the Work Order".to_string()));
+            leave("no op left for it on the Work Order".to_string());
         }
     }
     out
 }
 
 /// "DT" as a word, or "dovetail", in an op's description.
-fn is_dovetail(name: &str) -> bool {
+pub(crate) fn is_dovetail(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("dovetail") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "dt")
 }

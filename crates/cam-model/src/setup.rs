@@ -163,7 +163,7 @@ impl Setup {
 
     /// Adds `operations` (ids) to this setup's [`crate::SetupFinding::OperationsNotFollowed`]
     /// warning, making it when there is none; `why` is the latest reason.
-    fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
+    pub fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
         if operations.is_empty() {
             return;
         }
@@ -193,8 +193,9 @@ impl Setup {
     }
 
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
-    /// holds a fixture with that id (it was added to the library and the setup placed again).
-    /// Kinds this build does not know are kept.
+    /// holds a fixture with that id (it was added to the library and the setup placed again), a
+    /// zero the template could not set once the setup's zero comes from picks. Kinds this build
+    /// does not know are kept.
     pub fn clear_settled_findings(&mut self) {
         let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
         for f in &mut self.findings {
@@ -203,8 +204,10 @@ impl Setup {
             }
         }
         let workholding = &self.workholding;
+        let picked = self.zero_from.as_ref().is_some_and(|z| !z.is_empty());
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::ZeroNotFromTemplate { .. } => !picked,
             crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
         });
@@ -238,8 +241,15 @@ pub enum Stock {
     /// A tube along the WCS Z axis: material between the two radii (`0 < inner_radius <
     /// outer_radius`).
     Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
-    /// A body of the design (a casting, or the previous setup's result).
-    Body { body: String },
+    /// Bodies of the design taken together as one stock: a casting, a blank and its tabs, a
+    /// weldment, or the previous setup's result.
+    Body {
+        body: String,
+        /// The other bodies of the stock, when it is more than `body` alone. A component picked
+        /// as the stock is saved as its bodies.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+    },
     /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
     /// between the two setups.
     FromSetup {
@@ -249,6 +259,24 @@ pub enum Stock {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cuts: Vec<SawCut>,
     },
+}
+
+impl Stock {
+    /// The design bodies a [`Stock::Body`] is made of, in the order saved; empty for any other
+    /// stock.
+    pub fn bodies(&self) -> Vec<String> {
+        match self {
+            Stock::Body { body, also } => std::iter::once(body).chain(also).cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the solid of a [`Stock::Body`] goes by in the simulation: the body's name, or every
+    /// name on its own line when there are several (two setups may share one body of many).
+    /// `None` for any other stock.
+    pub fn solid_name(&self) -> Option<String> {
+        matches!(self, Stock::Body { .. }).then(|| self.bodies().join("\n"))
+    }
 }
 
 /// A cut made by hand off the machine: everything on the `normal` side of the plane through

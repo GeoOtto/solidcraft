@@ -1,6 +1,6 @@
 //! The Manufacture window's operation form: one form per strategy (Face, 2D Contour, 2D Pocket,
 //! 2D Adaptive, Drill, Thread Mill, Slot, 2D Chamfer, Engrave, 3D Adaptive, Parallel, Steep and
-//! Shallow, Probe), the tool and its speeds and feeds, the passes and heights, and the
+//! Shallow, Probe, Probe Geometry), the tool and its speeds and feeds, the passes and heights, and the
 //! design geometry the strategy cuts, taken from the shared selection.
 //!
 //! The form only builds parameters: OK runs `cam.operation.create` or `cam.operation.update`.
@@ -24,21 +24,25 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
-use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
+use solidcraft_engine::doc::manufacture::model::probe::{
+    DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE,
+};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
     Engrave, EngraveContent, FaceEnds, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
-    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
-    WorkOffset,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksRead, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -55,6 +59,9 @@ use crate::ui_kit::BackingTooltipExt as _;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrategyChoice {
     Probe,
+    /// The same probing cycles, checking a cut size or correcting the tool that cut it instead of
+    /// setting the work offset.
+    ProbeGeometry,
     Face,
     Contour,
     Pocket,
@@ -81,6 +88,7 @@ impl StrategyChoice {
     #[cfg(test)]
     pub(crate) const ALL: &[StrategyChoice] = &[
         StrategyChoice::Probe,
+        StrategyChoice::ProbeGeometry,
         StrategyChoice::Face,
         StrategyChoice::Contour,
         StrategyChoice::Pocket,
@@ -111,6 +119,7 @@ impl StrategyChoice {
             StrategyChoice::Bore => tr!("ui.cam_op_strategy_bore"),
             StrategyChoice::Trace => tr!("ui.cam_op_strategy_trace"),
             StrategyChoice::Probe => tr!("ui.cam_op_strategy_probe"),
+            StrategyChoice::ProbeGeometry => tr!("ui.cam_op_strategy_probe_geometry"),
             StrategyChoice::Adaptive3d => tr!("ui.cam_op_strategy_adaptive3d"),
             StrategyChoice::Parallel => tr!("ui.cam_op_strategy_parallel"),
             StrategyChoice::SteepShallow => tr!("ui.cam_op_strategy_steep_shallow"),
@@ -126,16 +135,20 @@ impl StrategyChoice {
             StrategyChoice::Engrave => Geometry::Surface,
             // A bore's round wall: a hole's or a boss's (George, 2026-12-07).
             StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
-            StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
+            StrategyChoice::Adaptive3d
+            | StrategyChoice::Parallel
+            | StrategyChoice::SteepShallow
+            | StrategyChoice::Probe
+            | StrategyChoice::ProbeGeometry => Geometry::Surfaces,
         }
     }
 
     /// The cutter compensation choices the strategy offers: the ones that place G41/G42 on their
-    /// walls (contour, pocket and chamfer), and Computer alone on every other.
+    /// walls (contour, pocket, chamfer and bore), and Computer alone on every other.
     fn compensations(self) -> &'static [Compensation] {
         let n = match self {
             StrategyChoice::Contour | StrategyChoice::Pocket => 4,
-            StrategyChoice::Chamfer => 3,
+            StrategyChoice::Chamfer | StrategyChoice::Bore => 3,
             _ => 1,
         };
         COMPENSATIONS.get(..n).unwrap_or(&COMPENSATIONS)
@@ -145,14 +158,24 @@ impl StrategyChoice {
     pub(crate) fn has_passes(self) -> bool {
         !matches!(
             self,
-            StrategyChoice::Drill | StrategyChoice::Chamfer | StrategyChoice::Engrave | StrategyChoice::ThreadMill | StrategyChoice::Probe
+            StrategyChoice::Drill
+                | StrategyChoice::Chamfer
+                | StrategyChoice::Engrave
+                | StrategyChoice::ThreadMill
+                | StrategyChoice::Probe
+                | StrategyChoice::ProbeGeometry
         )
+    }
+
+    /// Whether the strategy runs a spindle probe: no speeds, no coolant, faces to touch.
+    pub(crate) fn is_probe(self) -> bool {
+        matches!(self, StrategyChoice::Probe | StrategyChoice::ProbeGeometry)
     }
 
     /// Whether the strategy can use `tool`: a probing operation only a probe, every other one
     /// anything but a probe (the program refuses the rest).
     pub(crate) fn takes_tool(self, tool: &Tool) -> bool {
-        (self == StrategyChoice::Probe) == (tool.kind == ToolKind::Probe)
+        self.is_probe() == (tool.kind == ToolKind::Probe)
     }
 
     /// Whether `tool` is the kind of tool this strategy is usually run with (George, 2026-12-07:
@@ -160,7 +183,7 @@ impl StrategyChoice {
     pub(crate) fn suits(self, tool: &Tool) -> bool {
         use ToolKind as K;
         let kinds: &[ToolKind] = match self {
-            StrategyChoice::Probe => &[K::Probe],
+            StrategyChoice::Probe | StrategyChoice::ProbeGeometry => &[K::Probe],
             StrategyChoice::Face => &[K::FaceMill, K::FlatEndMill, K::BullNoseEndMill],
             StrategyChoice::Contour | StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
                 &[K::FlatEndMill, K::BullNoseEndMill]
@@ -191,7 +214,7 @@ impl StrategyChoice {
     /// types the table does not cover (a probe, engraving).
     pub(crate) fn model_word(self) -> Option<&'static str> {
         Some(match self {
-            StrategyChoice::Probe | StrategyChoice::Engrave => return None,
+            StrategyChoice::Probe | StrategyChoice::ProbeGeometry | StrategyChoice::Engrave => return None,
             StrategyChoice::Face => "face",
             StrategyChoice::Contour => "contour2d",
             StrategyChoice::Pocket => "pocket2d",
@@ -229,7 +252,8 @@ impl StrategyChoice {
             Strategy::ThreadMill { .. } => StrategyChoice::ThreadMill,
             Strategy::Bore { .. } => StrategyChoice::Bore,
             Strategy::Trace { .. } => StrategyChoice::Trace,
-            Strategy::Probe(_) => StrategyChoice::Probe,
+            Strategy::Probe(p) if p.update == ProbeUpdate::WorkOffset => StrategyChoice::Probe,
+            Strategy::Probe(_) => StrategyChoice::ProbeGeometry,
             Strategy::Adaptive3d { .. } => StrategyChoice::Adaptive3d,
             Strategy::Parallel3d { .. } => StrategyChoice::Parallel,
             Strategy::SteepShallow3d { .. } => StrategyChoice::SteepShallow,
@@ -329,6 +353,16 @@ const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::PocketY,
     ProbeKind::RectPocket,
     ProbeKind::CornerInternal,
+];
+
+/// What Probe Geometry starts on: a bore (index into [`PROBE_KINDS`]).
+const SIZE_KIND: usize = 8;
+
+/// The probe form's print choices, in the order shown (the manual's W: none, W1., W2.).
+const PROBE_PRINTS: &[solidcraft_engine::doc::manufacture::model::ProbePrint] = &[
+    solidcraft_engine::doc::manufacture::model::ProbePrint::Off,
+    solidcraft_engine::doc::manufacture::model::ProbePrint::NextFeature,
+    solidcraft_engine::doc::manufacture::model::ProbePrint::NextComponent,
 ];
 
 /// The surface groups' roles, in the Role list's order.
@@ -589,13 +623,16 @@ pub struct OperationForm {
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
+    /// How the tool goes with the picked walls, and the tabs a contour round them starts with
+    /// ([`refresh_tool_fit`]).
+    pub(crate) tool_fit: PartRead<PicksRead>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
     pub axial_offset: String,
     pub trace_chamfer: bool,
-    /// A contour's holding tabs, carried as the operation has them until the form shows them.
-    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's holding tabs.
+    pub contour_tabs: crate::manufacture_contour_tabs::TabRows,
     /// A contour's picked start (design coordinates, mm), carried as the operation has it until
     /// the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
@@ -679,16 +716,27 @@ pub struct OperationForm {
     pub probe_feed: String,
     pub probe_clearance: String,
     pub from_stock: bool,
-    /// Probing a bore or a boss: what the measurement corrects (0 the work offset, 1 a tool's
-    /// offset), the tool whose offset it is (never a probe) and the null band (a length).
-    pub probe_update: usize,
+    /// Probe Geometry: whether the measurement corrects the tool that cut the feature (else it
+    /// only checks the size), that tool (never a probe; empty until one is known), the null band
+    /// and the most it may be corrected by (lengths on the whole size).
+    pub probe_corrects: bool,
     pub probe_update_tool: String,
     pub probe_null_band: String,
+    pub probe_limit: String,
+    /// Probe Geometry: how far the whole size may be out when it is only checked, and the stock
+    /// still on each measured wall (lengths).
+    pub probe_size_tolerance: String,
+    pub probe_stock_left: String,
+    /// What the form itself put in for those two, so a value the person gives stays: the tool is
+    /// still the form's pick, and the stock text it filled in with the tool it was read from
+    /// (`None` while only checking).
+    probe_tool_offered: bool,
+    probe_stock_filled: (Option<String>, String),
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
-    /// Whether each measuring cycle prints its result (the manual's W), kept as the operation has
-    /// it; the form has no row for it yet.
+    /// Whether each measuring cycle prints its result (the manual's W): the "Print result" row,
+    /// Off on a new operation.
     pub probe_print: solidcraft_engine::doc::manufacture::model::ProbePrint,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
@@ -831,6 +879,16 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
         field.clone_from(&value);
         *last = Some(value);
     }
+}
+
+/// The flute length of the job's tool `id`, mm; `None` where it has none on record.
+fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
+    doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
+}
+
+/// `stepdown` (mm) held to the flutes of `tool`, where it has a flute length on record.
+fn within_flutes(tool: &Tool, stepdown: f64) -> f64 {
+    if tool.flute_length > 0.0 { stepdown.min(tool.flute_length) } else { stepdown }
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -1002,13 +1060,14 @@ impl OperationForm {
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
+            tool_fit: PartRead::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
             hole_chamfer: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(small_chamfer(doc)),
-            contour_tabs: None,
+            contour_tabs: crate::manufacture_contour_tabs::TabRows::new(doc),
             contour_entry: None,
             contour_open_chain: false,
             open_chain_set: false,
@@ -1066,10 +1125,15 @@ impl OperationForm {
             boundary_faces: Vec::new(),
             boundary_region: None,
             groups: Vec::new(),
-            probe_kind: 0,
-            probe_update: 0,
+            probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
+            probe_corrects: false,
             probe_update_tool: String::new(),
             probe_null_band: len(0.0),
+            probe_limit: len(DEFAULT_CORRECTION_LIMIT),
+            probe_size_tolerance: len(DEFAULT_SIZE_TOLERANCE),
+            probe_stock_left: len(0.0),
+            probe_tool_offered: true,
+            probe_stock_filled: (None, len(0.0)),
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: String::new(),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
@@ -1275,11 +1339,15 @@ impl OperationForm {
                 // A contour saved with no finishing passes stores stepover 0; show the default so
                 // adding a pass later doesn't run it on the same line (Bench Ben).
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
-                self.contour_tabs = tabs.clone();
+                self.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(doc, tabs.as_ref());
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
-                if passes.stepdown <= 0.0 || passes.stepdown >= passes.top - passes.bottom - 1e-6 {
+                // One pass at full depth is left to follow the heights. One saved deeper than the
+                // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
+                let deep = passes.top - passes.bottom;
+                let past = flutes_of(doc, &self.tool).and_then(|f| flute_passes(deep, f)).is_some_and(|(n, _)| n > 1);
+                if passes.stepdown <= 0.0 || (passes.stepdown >= deep - 1e-6 && !past) {
                     self.stepdown.clear();
                 }
             }
@@ -1420,12 +1488,19 @@ impl OperationForm {
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
                 self.probe_print = probe.print;
+                self.probe_stock_left = len(probe.stock_left);
+                self.probe_corrects = false;
+                self.probe_stock_filled = (None, self.probe_stock_left.clone());
                 match &probe.update {
-                    ProbeUpdate::WorkOffset => self.probe_update = 0,
-                    ProbeUpdate::ToolOffset { tool, null_band } => {
-                        self.probe_update = 1;
+                    ProbeUpdate::WorkOffset => {}
+                    ProbeUpdate::CheckSize { tolerance } => self.probe_size_tolerance = len(*tolerance),
+                    ProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                        self.probe_corrects = true;
                         self.probe_update_tool = tool.clone();
+                        self.probe_tool_offered = false;
+                        self.probe_stock_filled.0 = Some(tool.clone());
                         self.probe_null_band = len(*null_band);
+                        self.probe_limit = len(*limit);
                     }
                 }
                 self.probe_angle = probe.angle;
@@ -1530,7 +1605,7 @@ impl OperationForm {
             self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
-        if self.strategy == StrategyChoice::Probe {
+        if self.strategy.is_probe() {
             self.spindle_rpm = "0".into();
             self.coolant = 0;
             return;
@@ -1548,9 +1623,9 @@ impl OperationForm {
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
-                (_, Some(s)) => len(s),
+                (_, Some(s)) => len(within_flutes(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(d * 0.5),
+                (_, None) => len(within_flutes(tool, d * 0.5)),
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
@@ -1690,7 +1765,7 @@ impl OperationForm {
     /// half the speed at the full feed is twice the chip). A typed feed stays, and so do an
     /// engraving's and a probe's, which go with no speed.
     pub(crate) fn follow_speed(&mut self, doc: &Document) {
-        if matches!(self.strategy, StrategyChoice::Engrave | StrategyChoice::Probe) {
+        if self.strategy == StrategyChoice::Engrave || self.strategy.is_probe() {
             return;
         }
         let Some(rpm) = self.typed_rpm(doc) else { return };
@@ -1835,7 +1910,8 @@ impl OperationForm {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
             if let (Ok(t), Ok(b)) = (top, bottom) {
-                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)), typing);
+                let each = self.contour_passes(doc).map_or((t - b).max(0.0), |(_, each)| each);
+                drive(&mut self.stepdown, &mut self.filled.stepdown, shown(each), typing);
             }
         }
         if self.strategy == StrategyChoice::ThreadMill {
@@ -1849,6 +1925,19 @@ impl OperationForm {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
             drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d), typing);
         }
+    }
+
+    /// The even passes a contour left alone goes down in where its tool's flutes are shorter than
+    /// the cut: how many, and how deep each (mm). `None` where one pass does it.
+    fn contour_passes(&self, doc: &Document) -> Option<(usize, f64)> {
+        let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+        let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
+        flute_passes(deep, flutes_of(doc, &self.tool)?).filter(|(n, _)| *n > 1)
+    }
+
+    /// Whether a contour's stepdown is the form's own, not one the person typed.
+    fn stepdown_left_alone(&self) -> bool {
+        self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
     }
 
     /// Cleared and left, a bore's Bottom box goes back to the holes' own bottoms.
@@ -1944,9 +2033,9 @@ impl OperationForm {
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
-                (_, Some(s), _) => length_input::shown(doc, s),
+                (_, Some(s), Some(t)) => length_input::shown(doc, within_flutes(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, within_flutes(t, t.diameter * 0.5)),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
@@ -1955,12 +2044,19 @@ impl OperationForm {
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
             self.tolerance = length_input::shown(doc, choice.tolerance());
         }
-        if tool.is_some_and(|t| !choice.takes_tool(t)) || (choice == StrategyChoice::Probe) != (was == StrategyChoice::Probe) {
+        if tool.is_some_and(|t| !choice.takes_tool(t)) || choice.is_probe() != was.is_probe() {
             // Probes and cutters don't swap: the tool row takes the first one that fits.
             self.tool.clear();
         }
-        if choice.geometry() != was.geometry() || choice == StrategyChoice::Probe || was == StrategyChoice::Probe {
+        if choice.geometry() != was.geometry() || choice.is_probe() || was.is_probe() {
             self.geometry.clear();
+        }
+        if choice == StrategyChoice::ProbeGeometry {
+            // A size is measured on the part's own walls, never on the stock box.
+            self.from_stock = false;
+            if !PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.measures_size()) {
+                self.probe_kind = SIZE_KIND;
+            }
         }
         if (choice == StrategyChoice::Engrave) != (was == StrategyChoice::Engrave) {
             match (choice, tool.and_then(|t| t.presets.first())) {
@@ -2133,14 +2229,14 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
-        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
+        let alone = self.strategy == StrategyChoice::Probe && self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
+        if self.strategy.is_probe() && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if self.nothing_picked() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-                Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+                Geometry::Floors => tr!("ui.cam_op_need_floors_or_edges").to_string(),
                 _ => tr!("ui.cam_op_need_holes").to_string(),
             });
         }
@@ -2156,13 +2252,11 @@ impl OperationForm {
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
             let bottom = len(self.bottom_text(), tr!("ui.cam_op_bottom").to_string())?;
-            // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
+            // A contour's stepdown left alone is saved as 0: one pass at full depth (George,
+            // 2026-12-07), or as few even ones as the tool's flutes reach (2026-12-23).
             let stepdown = match self.strategy {
-                StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
-                StrategyChoice::Contour => match len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())? {
-                    s if s <= 0.0 => (top - bottom).max(0.0),
-                    s => s,
-                },
+                StrategyChoice::Contour if self.stepdown_left_alone() => 0.0,
+                StrategyChoice::Contour => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?.max(0.0),
                 // A bore drops by its pitch and shows no stepdown: keep what was saved (Bench Ben).
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
@@ -2206,7 +2300,7 @@ impl OperationForm {
                     stepovers,
                     finish_passes,
                     finish_stepover,
-                    tabs: self.contour_tabs.clone(),
+                    tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
                 }
@@ -2262,7 +2356,7 @@ impl OperationForm {
                     chamfer,
                 }
             }
-            StrategyChoice::Probe => Strategy::Probe(self.probe(doc, geometry)?),
+            StrategyChoice::Probe | StrategyChoice::ProbeGeometry => Strategy::Probe(self.probe(doc, geometry)?),
             StrategyChoice::Adaptive3d => {
                 let optimal_load = len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
@@ -2379,15 +2473,22 @@ impl OperationForm {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
         };
         let probe = PROBE_KINDS.get(self.probe_kind).copied().unwrap_or(ProbeKind::SurfaceZ);
-        // A tool's offset is corrected only from a bore or a boss; on any other type the choice
-        // is not shown and the work offset is what is set.
-        let update = if self.probe_update == 1 && updates_tool(probe) {
+        let sizes = self.strategy == StrategyChoice::ProbeGeometry;
+        // Two sizes in one operation (a rectangle) are only checked: correcting the tool from both
+        // would move it twice, and the choice is not shown on them.
+        let update = if !sizes {
+            ProbeUpdate::WorkOffset
+        } else if self.probe_corrects && probe.corrects_tool() {
             if self.probe_update_tool.trim().is_empty() {
                 return Err(tr!("ui.cam_op_probe_update_no_tool").to_string());
             }
-            ProbeUpdate::ToolOffset { tool: self.probe_update_tool.clone(), null_band: len(&self.probe_null_band, tr!("ui.cam_op_probe_null_band"))? }
+            ProbeUpdate::ToolOffset {
+                tool: self.probe_update_tool.clone(),
+                null_band: len(&self.probe_null_band, tr!("ui.cam_op_probe_null_band"))?,
+                limit: len(&self.probe_limit, tr!("ui.cam_op_probe_limit"))?,
+            }
         } else {
-            ProbeUpdate::WorkOffset
+            ProbeUpdate::CheckSize { tolerance: len(&self.probe_size_tolerance, tr!("ui.cam_op_probe_size_tolerance"))? }
         };
         Ok(Probe {
             probe,
@@ -2398,6 +2499,7 @@ impl OperationForm {
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.from_stock,
+            stock_left: if sizes { len(&self.probe_stock_left, tr!("ui.cam_op_probe_stock_left"))? } else { 0.0 },
             update,
             angle: self.probe_angle,
             print: self.probe_print,
@@ -2681,6 +2783,11 @@ impl OperationForm {
             .collect()
     }
 
+    /// Whether the size measured corrects a tool, rather than only being checked.
+    fn corrects_tool(&self) -> bool {
+        self.probe_corrects && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.corrects_tool())
+    }
+
     /// Why the surface speed or chip load being typed can't be read: the speed and feed would be
     /// saved without it.
     fn unread_link(&self) -> Result<(), String> {
@@ -2721,7 +2828,7 @@ impl OperationForm {
         let feed = |which: SpeedBox, label: String| {
             self.read_speed(doc, which).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let (rpm, cutting, plunge, coolant) = if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
+        let (rpm, cutting, plunge, coolant) = if self.strategy.is_probe() && self.kept_kind.is_none() {
             // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
             // The boxes it does not show are not read, or Save would stop on one nobody can see.
             let probe_feed = feed(SpeedBox::ProbeFeed, tr!("ui.cam_op_probe_feed").to_string())?;
@@ -2774,7 +2881,7 @@ impl OperationForm {
             // Speeds and feeds are shown rounder than they are saved, so these go by the text.
             for ((key, was), now) in ["spindle_rpm", "cutting_feed", "plunge_feed"].into_iter().zip(&saved.speeds).zip(self.speeds_shown()) {
                 if *was == now
-                    && self.strategy != StrategyChoice::Probe
+                    && !self.strategy.is_probe()
                     && let (Some(v), Some(o)) = (saved.op.get(key), p.as_object_mut())
                 {
                     o.insert(key.into(), v.clone());
@@ -2912,6 +3019,8 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     use solidcraft_engine::doc::naming;
     let st = at.state;
     let mut out = Picked::default();
+    // The openings taken so far, by their edges: two sides of one selected together are one pick.
+    let mut openings: Vec<(&str, Vec<usize>)> = Vec::new();
     for item in selection {
         let named = match (item, want) {
             (Sel::Edge { body, index, .. }, Geometry::Edges) => {
@@ -2927,6 +3036,23 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                     out.why = Some(if floor { tr!("ui.cam_op_why_floor_for_walls") } else { tr!("ui.cam_op_why_face_for_walls") }.to_string());
                 }
                 None
+            }
+            // An edge of an opening stands for its whole closed loop: everything inside it is
+            // cleared (George's comparison parts, 2026-12-22: no floor to pick).
+            (Sel::Edge { body, index, .. }, Geometry::Floors) => {
+                if openings.iter().any(|(b, edges)| b == body && edges.contains(index)) {
+                    continue;
+                }
+                let round = opening_loop(at, body, *index);
+                if round.is_none() && out.why.is_none() {
+                    let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
+                    out.why = Some(if level { tr!("ui.cam_op_why_edge_no_loop") } else { tr!("ui.cam_op_why_edge_not_level") }.to_string());
+                }
+                round.and_then(|round| {
+                    let name = naming::edge_names(st.body(body)?).get(*index).cloned()?;
+                    openings.push((body.as_str(), round));
+                    Some(format_geometry_ref(body, &name))
+                })
             }
             (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
                 st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
@@ -2959,6 +3085,23 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
         }
     }
     out
+}
+
+/// The closed loop at one height edge `edge` lies in, the edges of an opening (or a boss) cleared
+/// inside; `None` for an edge that is not level or whose loop does not close.
+fn opening_loop(at: &Level, body: &str, edge: usize) -> Option<Vec<usize>> {
+    if !edge_is_level(at.state, at.session, at.setup, at.plane, body, edge) {
+        return None;
+    }
+    let round = solidcraft_engine::cmd::manufacture_plane::edge_loop(at.state, at.session, at.setup, at.plane, body, edge);
+    if round.len() > 1 {
+        return Some(round);
+    }
+    // One edge all the way round: a round opening.
+    let all = at.state.body(body)?.edge_points();
+    let (_, points) = all.get(edge)?;
+    let (a, b) = (points.first()?, points.last()?);
+    (points.len() > 2 && (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) < 1e-6).then_some(round)
 }
 
 /// Why a clicked face is not a floor the tool looks straight down on: not flat, underneath, or
@@ -3013,7 +3156,7 @@ pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState,
     for item in selection {
         let named = match item {
             Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
-                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                matches!(solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
                     .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
                     .flatten()
             }),
@@ -3121,6 +3264,7 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
         StrategyChoice::Parallel => tr!("ui.cam_op_name_parallel"),
         StrategyChoice::SteepShallow => tr!("ui.cam_op_name_steep_shallow"),
         StrategyChoice::Probe => tr!("ui.cam_op_name_probe"),
+        StrategyChoice::ProbeGeometry => tr!("ui.cam_op_strategy_probe_geometry"),
     }
 }
 
@@ -3467,21 +3611,28 @@ pub(crate) fn show(
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
         pick_plane(app, form, PlaneChange::Check);
     }
+    crate::frame_watch::step(app, "toolpath form: measured, plane");
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
     form.follow_values(&app.session.doc, typing);
+    crate::frame_watch::step(app, "toolpath form: values followed");
     read_shop_feeds(app, Some(ui.ctx()), form);
     read_clear(app, Some(ui.ctx()), form);
     read_library(app, form);
+    crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
     refresh_shown(app, form);
+    crate::frame_watch::step(app, "toolpath form: picks shown");
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    crate::frame_watch::step(app, "toolpath form: Bore passes");
+    refresh_tool_fit(app, Some(ui.ctx()), form);
+    refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_)) {
+    if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -3493,7 +3644,9 @@ pub(crate) fn show(
     let focus = form.focus;
     let top = ui.next_widget_position();
     form.hole_boxes = None;
+    crate::frame_watch::step(app, "toolpath form: before its rows");
     let mut press = draw(app, ui, program, form);
+    crate::frame_watch::step(app, "toolpath form: its rows");
     let does = enter_does(ui, form, focus);
     let enter = does != EnterDoes::Nothing && enter_pressed(ui);
     if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
@@ -3625,6 +3778,8 @@ pub enum PickInto {
     /// One click on a face or edge sets this height, then back to the geometry. The toolpaths
     /// are hidden meanwhile, so they don't take the click (George, 2026-12-09).
     Height(HeightPick),
+    /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
+    Tabs,
 }
 
 /// The height a click on the model sets.
@@ -3658,6 +3813,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             form.pick_into = PickInto::Geometry;
             pick_height(app, form, which);
         }
+        PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
         PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) => toggle_picks(app, form, alone || form.single_edges),
     }
@@ -3718,7 +3874,7 @@ fn small_chamfer(doc: &Document) -> f64 {
 fn need_note(want: Geometry) -> String {
     match want {
         Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
-        Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
+        Geometry::Floors => tr!("ui.cam_op_need_floors_or_edges").to_string(),
         Geometry::Surface => tr!("ui.cam_op_need_face").to_string(),
         Geometry::Surfaces => tr!("ui.cam_op_need_any_face").to_string(),
         _ => tr!("ui.cam_op_need_holes").to_string(),
@@ -3839,6 +3995,15 @@ fn expand_click(
             let level = form.strategy != StrategyChoice::Trace;
             (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level).edges, *point), None, None)
         }
+        // Another edge of a loop picked already stands for the one that was picked, so a second
+        // click takes the loop out.
+        Sel::Edge { body, index, point } if want == Geometry::Floors => {
+            let at = Level { session, state: st, setup, plane, walls: false };
+            let names = st.body(body).map(solidcraft_engine::doc::naming::edge_names).unwrap_or_default();
+            let picked = |e: &usize| names.get(*e).is_some_and(|n| form.geometry.contains(&format_geometry_ref(body, n)));
+            let edge = opening_loop(&at, body, *index).and_then(|round| round.into_iter().find(picked)).unwrap_or(*index);
+            (vec![Sel::Edge { body: body.clone(), index: edge, point: *point }], None, None)
+        }
         Sel::Face { body, index, point } if walls => match wall_click(st, session, setup, plane, body, *index, chamfering) {
             Ok(edges) => (edges_of(body, edges, *point), None, None),
             Err(why) => {
@@ -3865,7 +4030,7 @@ fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, it
     use solidcraft_engine::doc::naming;
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
-    let one = want == Geometry::Holes || (into_geometry && form.strategy == StrategyChoice::Probe);
+    let one = want == Geometry::Holes || (into_geometry && form.strategy.is_probe());
     if !one && want != Geometry::Surfaces {
         return items.to_vec();
     }
@@ -4123,6 +4288,194 @@ fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     }
 }
 
+/// Something read off the part for the form's values, and what it was read from.
+#[derive(Clone, Debug)]
+pub(crate) struct PartRead<T> {
+    pub(crate) read: Option<T>,
+    built_from: Option<ReadKey>,
+    /// Being read, for the values it was started on.
+    pub(crate) job: Option<Arc<ReadJob<T>>>,
+}
+
+impl<T> Default for PartRead<T> {
+    fn default() -> Self {
+        Self { read: None, built_from: None, job: None }
+    }
+}
+
+/// The session, its revision, the tool, and what of the operation a read goes by.
+pub(crate) type ReadKey = (u64, u64, String, Value);
+
+/// A read of the part on a worker thread; stopped when nobody waits for it any more.
+#[derive(Debug)]
+pub(crate) struct ReadJob<T> {
+    of: ReadKey,
+    stop: Arc<AtomicBool>,
+    pub(crate) answer: Arc<OnceLock<Option<T>>>,
+}
+
+impl<T> Drop for ReadJob<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts `job` on a worker thread, which has the form drawn again when it is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_read<T, J>(ctx: &egui::Context, of: ReadKey, job: J) -> Option<ReadJob<T>>
+where
+    T: Send + Sync + 'static,
+    J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let (stop, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::new()));
+    let (quit, put, ctx) = (Arc::clone(&stop), Arc::clone(&answer), ctx.clone());
+    std::thread::Builder::new()
+        .name("form's read of the part".into())
+        .spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&quit))).unwrap_or(None);
+            let _ = put.set(read);
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(ReadJob { of, stop, answer })
+}
+
+impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Nothing to read: no answer, and the one being read is stopped.
+    fn clear(&mut self) {
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The answer for `key`, read again when that changed: on a worker thread with `ctx`, so a big
+    /// part never holds the form up, else at once. `begin` takes what is read off the design. No
+    /// answer while there is none for the values as they are now, never one of others (Verify
+    /// Vera, 2026-12-23).
+    pub(crate) fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
+    where
+        J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    {
+        if self.built_from.as_ref() == Some(&key) {
+            return;
+        }
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            let Some(answer) = job.answer.get().cloned() else {
+                // One read at a time: an older one is stopped, and the next starts when it has ended.
+                if job.of != key {
+                    job.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            };
+            let current = job.of == key && !job.stop.load(Ordering::Relaxed);
+            self.job = None;
+            if current {
+                self.read = answer;
+                self.built_from = Some(key);
+                return;
+            }
+        }
+        let Some(job) = begin() else {
+            self.built_from = Some(key);
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = ctx {
+            match start_read(ctx, key.clone(), job) {
+                Some(job) => self.job = Some(Arc::new(job)),
+                // No thread to be had: no line rather than a form held up.
+                None => self.built_from = Some(key),
+            }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        self.read = job(&AtomicBool::new(false));
+        self.built_from = Some(key);
+    }
+}
+
+/// `kind` with only the values a read of the picks goes by, `passes` those of its passes.
+fn read_by(kind: &Value, passes: &[&str]) -> Value {
+    let mut by = kind.clone();
+    let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
+    if let Some(at) = strategy.and_then(Value::as_object_mut) {
+        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "passes"].contains(&k.as_str()));
+        if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
+            p.retain(|k, _| passes.contains(&k.as_str()));
+        }
+    }
+    by
+}
+
+/// Read again how the tool goes with the picks when either changed ([`PartRead::follow`]).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else { return form.tool_fit.clear() };
+    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+    let by = read_by(&kind, &["bottom", "axial_stock_to_leave", "radial_stock_to_leave"]);
+    let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
+    form.tool_fit.follow(ctx, key, || {
+        let kind = serde_json::from_value::<OperationKind>(kind).ok()?;
+        let job = begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
+        Some(move |stop: &AtomicBool| job.run(stop))
+    });
+}
+
+/// A contour's tab boxes nobody typed in follow the picks. Between two reads they stay as they are.
+pub(crate) fn refresh_starting_tabs(app: &SolveApp, form: &mut OperationForm) {
+    let start = match &form.tool_fit.read {
+        Some(PicksRead { tabs: Some(tabs), .. }) => tabs.clone(),
+        None if !form.geometry.is_empty() => return,
+        _ => Tabs::starting(0.0, 0.0),
+    };
+    form.contour_tabs.follow(&app.session.doc, &start);
+}
+
+/// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
+/// then the stock it leaves in corners, which is everyday roughing.
+pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
+    let (Some(fit), Some(tool)) = (form.tool_fit.read.as_ref().map(|r| r.fit), doc.manufacture.tool(&form.tool)) else { return Vec::new() };
+    let len = |mm: f64| length_input::shown(doc, mm);
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
+    let needs = len(tool.diameter + 2.0 * stock);
+    let mut out = Vec::new();
+    // Which pockets it is about, when there are several.
+    let of = |line: String, count: usize| {
+        if fit.pockets < 2 {
+            line
+        } else {
+            tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()).to_string()
+        }
+    };
+    // Read off the picks: shown to .0001 in or .001 mm, not to the last digit of the arithmetic.
+    let scale = solidcraft_engine::doc::expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
+    let places = if length_input::unit(doc) == "in" { 1e4 } else { 1e3 };
+    let read = |mm: f64| len((mm / scale * places).round() / places * scale);
+    if let Some((count, width)) = fit.shut {
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    if let Some((count, width)) = fit.necked {
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
+    }
+    let corners = match (fit.tight, fit.sharp) {
+        (None, 0) => return out,
+        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = &sharp.to_string()),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &read(radius)),
+        (Some((tight, radius)), sharp) => {
+            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &read(radius), sharp = &sharp.to_string())
+        }
+    };
+    out.push((of(corners.to_string(), fit.cornered), ui_kit::StatusTone::Dim));
+    out
+}
+
 /// A round hole's number of passes, and how many All takes.
 fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_bore_passes"), |ui| {
@@ -4139,9 +4492,15 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 pub(crate) struct BoreCount {
     pub(crate) read: Option<BorePasses>,
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
-    /// landed), the tool and the operation as the form had it.
-    built_from: Option<(u64, u64, u64, String, Value)>,
+    /// landed) and changes of the fixture files, the tool and the operation as the form had it.
+    built_from: Option<(u64, u64, (u64, u64), String, Value)>,
+    /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
+    tries: u8,
 }
+
+/// How often a count that came back with nothing is read, so one failed read never leaves the row
+/// blank until the form changes, and a lasting one costs three reads and not one a frame.
+const BORE_COUNT_TRIES: u8 = 3;
 
 /// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
 /// be read, only the row stays as it was: a count of the old values would be wrong.
@@ -4157,10 +4516,14 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         form.bore_count.built_from = None;
         return;
     };
-    let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
-    if form.bore_count.built_from.as_ref() == Some(&key) {
+    // The fixture files are read beside the window: asked again once they are in.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    let key = (app.session.uid, app.session.revision, (toolpaths_made(), files), form.tool.clone(), kind);
+    let same = form.bore_count.built_from.as_ref() == Some(&key);
+    if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
         return;
     }
+    form.bore_count.tries = if same { form.bore_count.tries + 1 } else { 1 };
     form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
         .ok()
         .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
@@ -4195,7 +4558,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                         .map(|body| {
                             if edges {
                                 (naming::edge_names(body), Vec::new())
-                            } else if holes {
+                            } else if holes || floors {
                                 (naming::face_names(body).to_vec(), naming::edge_names(body))
                             } else {
                                 (naming::face_names(body).to_vec(), Vec::new())
@@ -4290,6 +4653,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 }
                 _ => None,
             }
+        } else if floors && *is_edge {
+            edge_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|[lo, _]| length_input::shown(doc, lo))
         } else if floors {
             face_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|h| length_input::shown(doc, h))
         } else {
@@ -4310,6 +4675,14 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             let label = match &z {
                 Some(z) => tr!("ui.cam_op_row_loop_z", n = &n, count = &count, z = z).to_string(),
                 None => tr!("ui.cam_op_row_loop", n = &n, count = &count).to_string(),
+            };
+            (label, RowKind::Loop)
+        } else if floors && *is_edge {
+            loops += 1;
+            let n = loops.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_inside_loop_z", n = &n, z = z).to_string(),
+                None => tr!("ui.cam_op_row_inside_loop", n = &n).to_string(),
             };
             (label, RowKind::Loop)
         } else {
@@ -4334,8 +4707,15 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             label
         };
         let label = if several { format!("{body}: {label}") } else { label };
+        let round = if floors && *is_edge {
+            opening_loop(&Level { session: &app.session, state: st, setup: &form.setup, plane: form.plane(), walls: false }, body, *index)
+        } else {
+            None
+        };
         let sels = if pieces.len() > 1 {
             pieces.iter().map(|&f| sel(body, f, false)).collect()
+        } else if let Some(round) = round {
+            round.into_iter().map(|e| sel(body, e, true)).collect()
         } else {
             members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
         };
@@ -4401,6 +4781,10 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         let lit = items.into_iter().flat_map(|i| match i {
             Sel::Face { body, index, point } if want != Geometry::Floors => {
                 whole_of(&st, &body, index).into_iter().map(|index| Sel::Face { body: body.clone(), index, point }).collect()
+            }
+            // An opening's edge lights its whole loop.
+            Sel::Edge { body, index, point } if want == Geometry::Floors => {
+                opening_loop(&at, &body, index).unwrap_or_default().into_iter().map(|e| Sel::Edge { body: body.clone(), index: e, point }).collect()
             }
             other => vec![other],
         });
@@ -4820,7 +5204,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     let (lib_suited, lib_others): (Vec<&Tool>, Vec<&Tool>) = library.iter().partition(|t| strategy.suits(t));
     let lib_all: Vec<&Tool> = lib_suited.into_iter().chain(lib_others).collect();
     if suited.is_empty() && others.is_empty() && lib_all.is_empty() {
-        let none = if strategy == StrategyChoice::Probe { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
+        let none = if strategy.is_probe() { tr!("ui.cam_op_no_probes") } else { tr!("ui.cam_op_no_tools") };
         ui_kit::status_line(ui, none, ui_kit::StatusTone::Warning);
     } else {
         let current = suited.iter().chain(&others).find(|t| t.id == form.tool);
@@ -4880,7 +5264,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     // Speeds and feeds change on nearly every operation, so they are at the top, by the tool they
     // go with (George, 2026-12-23).
-    if form.strategy != StrategyChoice::Probe {
+    if !form.strategy.is_probe() {
         draw_feeds(app, ui, form);
     }
 
@@ -4890,7 +5274,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if orientation_here || form.strategy.geometry() != Geometry::None {
         let what = match form.strategy.geometry() {
             Geometry::Holes => tr!("ui.cam_op_section_holes"),
-            _ if form.strategy == StrategyChoice::Probe => tr!("ui.cam_op_section_probe"),
+            _ if form.strategy.is_probe() => tr!("ui.cam_op_section_probe"),
             _ => tr!("ui.cam_op_section_cut"),
         };
         layout::section(ui, what);
@@ -4906,7 +5290,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     let how = match form.strategy {
         StrategyChoice::Drill => tr!("ui.cam_op_section_cycle"),
-        StrategyChoice::Probe => tr!("ui.cam_op_section_touch"),
+        StrategyChoice::Probe | StrategyChoice::ProbeGeometry => tr!("ui.cam_op_section_touch"),
         s if s.has_passes() => tr!("ui.cam_op_section_depths"),
         _ => tr!("ui.cam_op_section_size"),
     };
@@ -4951,10 +5335,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             });
         }
         rare_rows(doc, &p, ui, form, &off);
-        if form.strategy == StrategyChoice::Probe {
-            tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
-                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
-            });
+        if form.strategy.is_probe() {
+            draw_probe_more(doc, ui, form);
         }
         if form.strategy.has_passes() {
             clear_rows(doc, ui, form);
@@ -5006,19 +5388,28 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) ->
         let what = match geometry {
             Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
-            Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
+            Geometry::Floors => {
+                let loops = form.shown.rows.iter().filter(|r| r.kind == RowKind::Loop).count();
+                if loops == 0 {
+                    tr!("ui.cam_op_floors_picked", count = &count).to_string()
+                } else {
+                    let floors = form.geometry.len().saturating_sub(loops).to_string();
+                    tr!("ui.cam_op_floors_loops_picked", floors = &floors, loops = &loops.to_string()).to_string()
+                }
+            }
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
             Geometry::Surface => tr!("ui.cam_op_face_picked").to_string(),
-            Geometry::Surfaces if form.geometry.is_empty() && form.strategy == StrategyChoice::Probe => {
-                tr!("ui.cam_op_probe_none_picked").to_string()
-            }
+            Geometry::Surfaces if form.geometry.is_empty() && form.strategy.is_probe() => tr!("ui.cam_op_probe_none_picked").to_string(),
             Geometry::Surfaces if form.geometry.is_empty() => tr!("ui.cam_op_all_faces").to_string(),
             Geometry::Surfaces => tr!("ui.cam_op_faces_picked", count = &count),
             _ => tr!("ui.cam_op_holes_picked", count = &count),
         };
-        tip(ui, tr!("ui.cam_op_tip_geometry"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
+        let help = if geometry == Geometry::Floors { tr!("ui.cam_op_tip_floors_or_edges") } else { tr!("ui.cam_op_tip_geometry") };
+        tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_geometry"), &what));
         let how = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             tr!("ui.cam_op_pick_geometry_back")
+        } else if form.pick_into == PickInto::Tabs {
+            tr!("ui.cam_op_tabs_picking")
         } else if form.pick_into != PickInto::Geometry {
             tr!("ui.cam_op_pick_elsewhere")
         } else if geometry == Geometry::Edges {
@@ -5035,7 +5426,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) ->
         let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
         let takes_faces =
             form.pick_into != PickInto::Geometry || walls || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
-        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
+        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::Tabs) {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
                 if let Some(c) = draw_colours(ui, &colours, form.colour) {
@@ -5080,6 +5471,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) ->
             if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
                 press = Press::DiameterRange;
             }
+        }
+        for (line, tone) in tool_fit_lines(&app.session.doc, form) {
+            ui_kit::status_line(ui, &line, tone);
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
@@ -5158,7 +5552,7 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 });
             }
         }
-        StrategyChoice::Probe => draw_probe(app, ui, p, form),
+        StrategyChoice::Probe | StrategyChoice::ProbeGeometry => draw_probe(app, ui, p, form),
         StrategyChoice::Parallel => {
             tip(ui, tr!("ui.cam_op_tip_parallel_angle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_parallel_angle"), &mut form.parallel_angle));
         }
@@ -5335,9 +5729,14 @@ fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
                 tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
                     ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
                 });
+                if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
+                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+                }
             }
         },
     );
+    crate::manufacture_contour_tabs::draw(ui, form);
 }
 
 /// Whether the tool orientation rows sit on the form: when the setup's machine has a rotary axis,
@@ -5544,7 +5943,7 @@ fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f6
 }
 
 /// A button on a row of its own, which says on hover what it does (George, 2026-12-05).
-fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
+pub(crate) fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
     tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
 }
 
@@ -5753,15 +6152,66 @@ fn offset_name(offset: WorkOffset) -> String {
     }
 }
 
-/// Whether a probe of this type can correct a tool's offset instead of the work offset: a bore
-/// or a boss only (`ProbeUpdate::check`).
-fn updates_tool(probe: ProbeKind) -> bool {
-    matches!(probe, ProbeKind::Bore | ProbeKind::Boss)
+/// The last operation before `form`'s own place in its setup that cuts walls to size (with
+/// `tool`, or any): the tool whose size a Probe Geometry measures, and the stock it leaves on the
+/// walls (mm). One that cuts a face the form has picked comes first; a drill, a chamfer or a face
+/// is never one.
+fn last_cut(p: &Manufacture, form: &OperationForm, tool: Option<&str>) -> Option<(String, f64)> {
+    let ops = &p.setup(&form.setup)?.operations;
+    let end = form.editing.as_ref().and_then(|id| ops.iter().position(|o| &o.id == id)).unwrap_or(ops.len());
+    // A contour picks edges, named by the two faces they lie between.
+    let cuts_pick = |picked: &[String]| {
+        picked.iter().any(|cut| {
+            let (body, name) = parse_geometry_ref(cut);
+            form.geometry.iter().any(|g| {
+                let (pick_body, face) = parse_geometry_ref(g);
+                body == pick_body && name.split('~').next().unwrap_or(name).split('|').any(|n| n == face)
+            })
+        })
+    };
+    let mut cuts = ops
+        .iter()
+        .take(end)
+        .rev()
+        .filter(|o| !o.suppressed && tool.is_none_or(|t| o.tool == t))
+        .filter_map(|o| o.kind.strategy()?.wall_cut().map(|(left, picked)| (o, left, cuts_pick(picked))));
+    let last = cuts.next()?;
+    let (o, left, _) = if last.2 { last } else { cuts.find(|c| c.2).unwrap_or(last) };
+    Some((o.tool.clone(), left.max(0.0)))
+}
+
+/// Fills in what the form can tell when a probe corrects a tool: the tool that cut the walls it
+/// measures, until one is chosen, and the stock that tool's cut leaves on them, again when the
+/// tool changes. Checking a size only goes back to 0. A stock the person typed stays.
+fn fill_correction(p: &Manufacture, form: &mut OperationForm, doc: &Document, corrects: bool) {
+    if corrects && form.probe_tool_offered {
+        // With no such cut yet: the first tool that could make one.
+        let first = || p.tools.iter().find(|t| cuts_walls(t.kind)).map(|t| t.id.clone());
+        form.probe_update_tool = last_cut(p, form, None).map(|(tool, _)| tool).or_else(first).unwrap_or_default();
+    }
+    let tool = corrects.then(|| form.probe_update_tool.clone());
+    if form.probe_stock_filled.0 == tool {
+        return;
+    }
+    let typed = form.probe_stock_left != form.probe_stock_filled.1;
+    form.probe_stock_filled.0 = tool;
+    if typed {
+        return;
+    }
+    let left = form.probe_stock_filled.0.as_deref().and_then(|t| last_cut(p, form, Some(t))).map_or(0.0, |(_, left)| left);
+    form.probe_stock_left = length_input::shown(doc, left);
+    form.probe_stock_filled.1 = form.probe_stock_left.clone();
+}
+
+/// Whether a tool of this kind cuts walls to size with its side.
+fn cuts_walls(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::BallEndMill | ToolKind::SlotMill | ToolKind::TaperedMill)
 }
 
 /// The probe's rows: what it measures, from the model or the stock box, the work offset it
 /// updates (the setup's own, shown, not chosen), the overtravel and the feed.
 fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) {
+    let doc = &app.session.doc;
     let kinds = [
         tr!("ui.cam_op_probe_surface_z"),
         tr!("ui.cam_op_probe_corner_external"),
@@ -5779,47 +6229,96 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
         tr!("ui.cam_op_probe_rect_pocket"),
         tr!("ui.cam_op_probe_corner_internal"),
     ];
-    tip(ui, tr!("ui.cam_op_tip_probe_kind"), |ui| {
-        ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut form.probe_kind, &kinds)
-    });
+    let sizes = form.strategy == StrategyChoice::ProbeGeometry;
+    // Probe Geometry offers only the types that measure a size.
+    let offered: Vec<usize> = PROBE_KINDS.iter().enumerate().filter(|(_, k)| !sizes || k.measures_size()).map(|(i, _)| i).collect();
+    let labels: Vec<&str> = offered.iter().filter_map(|i| kinds.get(*i).copied()).collect();
+    let mut at = offered.iter().position(|i| *i == form.probe_kind).unwrap_or(0);
+    let help = if sizes { tr!("ui.cam_op_tip_probe_size_kind") } else { tr!("ui.cam_op_tip_probe_kind") };
+    tip(ui, help, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels));
+    if let Some(i) = offered.get(at) {
+        form.probe_kind = *i;
+    }
     if matches!(PROBE_KINDS.get(form.probe_kind), Some(ProbeKind::AngleX | ProbeKind::AngleY)) {
         ui_kit::status_line(ui, tr!("ui.cam_op_probe_angle_not_posted"), ui_kit::StatusTone::Warning);
     }
-    tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
-    let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
-    // A bore or a boss can correct the tool that cut it instead (Post thread, 2026-12-08).
-    let tool_offset = PROBE_KINDS.get(form.probe_kind).is_some_and(|k| updates_tool(*k));
-    if tool_offset {
-        let updates = [tr!("ui.cam_op_probe_update_work"), tr!("ui.cam_op_probe_update_tool")];
-        tip(ui, tr!("ui.cam_op_tip_probe_update"), |ui| {
-            ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update"), "cam_op_probe_update", &mut form.probe_update, &updates)
-        });
-    }
-    if tool_offset && form.probe_update == 1 {
-        let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
-        let names: Vec<String> = cutters.iter().map(|t| format!("T{} {}", t.number, t.description)).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        if cutters.is_empty() {
-            ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
-        } else {
-            // The first cutting tool until one is chosen, so what is shown is what is saved.
-            let mut at = cutters.iter().position(|t| t.id == form.probe_update_tool).unwrap_or(0);
-            tip(ui, tr!("ui.cam_op_tip_probe_update_tool"), |ui| {
-                ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names)
-            });
-            if let Some(t) = cutters.get(at) {
-                form.probe_update_tool = t.id.clone();
-            }
-        }
-        tip(ui, tr!("ui.cam_op_tip_probe_null_band"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_null_band"), &mut form.probe_null_band));
+    if sizes {
+        draw_probe_size(ui, p, form, doc);
     } else {
+        tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
+        let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
         tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+        probe_travel_rows(doc, ui, form);
     }
-    let unit = length_input::unit(&app.session.doc).to_string();
+}
+
+/// How far past the surface the probe goes, and its feed.
+fn probe_travel_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let unit = length_input::unit(doc).to_string();
     tip(ui, tr!("ui.cam_op_tip_overtravel"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_overtravel"), &mut form.overtravel));
     tip(ui, tr!("ui.cam_op_tip_probe_feed"), |ui| {
         ui_kit::expr_row_positive(ui, &tr!("ui.cam_op_probe_feed_unit", unit = &unit), &mut form.probe_feed)
     });
+}
+
+/// A probe's rarely changed rows, in the More fold.
+fn draw_probe_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    if form.strategy == StrategyChoice::ProbeGeometry {
+        if form.corrects_tool() {
+            tip(ui, tr!("ui.cam_op_tip_probe_null_band"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_null_band"), &mut form.probe_null_band));
+        }
+        probe_travel_rows(doc, ui, form);
+    }
+    tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance));
+    // Off unless chosen: the shop's probing lines print nothing (Post thread, 2026-12-20).
+    let prints = [tr!("ui.cam_op_probe_print_off"), tr!("ui.cam_op_probe_print_next_feature"), tr!("ui.cam_op_probe_print_next_component")];
+    let mut print = PROBE_PRINTS.iter().position(|p| *p == form.probe_print).unwrap_or(0);
+    tip(ui, tr!("ui.cam_op_tip_probe_print"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_print"), "cam_op_probe_print", &mut print, &prints));
+    form.probe_print = PROBE_PRINTS.get(print).copied().unwrap_or_default();
+}
+
+/// Probe Geometry's own rows: check the size or correct the tool (George, 2026-12-22), and what
+/// each needs.
+fn draw_probe_size(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm, doc: &Document) {
+    if PROBE_KINDS.get(form.probe_kind).is_some_and(|k| k.corrects_tool()) {
+        let after = [tr!("ui.cam_op_probe_after_check"), tr!("ui.cam_op_probe_after_correct")];
+        let mut at = usize::from(form.probe_corrects);
+        tip(ui, tr!("ui.cam_op_tip_probe_after"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_after"), "cam_op_probe_after", &mut at, &after));
+        form.probe_corrects = at == 1;
+    }
+    let corrects = form.corrects_tool();
+    fill_correction(p, form, doc, corrects);
+    if corrects {
+        let cutters: Vec<&Tool> = p.tools.iter().filter(|t| t.kind != ToolKind::Probe).collect();
+        if cutters.is_empty() {
+            ui_kit::status_line(ui, tr!("ui.cam_op_no_tools"), ui_kit::StatusTone::Warning);
+        } else {
+            // None fits yet: "Pick a tool" first, so no tool is offered that didn't cut the wall.
+            let was = cutters.iter().position(|t| t.id == form.probe_update_tool);
+            let blank = usize::from(was.is_none());
+            let names = cutters.iter().map(|t| format!("T{} {}", t.number, t.description));
+            let names: Vec<String> = std::iter::repeat_n(tr!("ui.cam_op_hint_pick_tool").to_string(), blank).chain(names).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut at = was.unwrap_or(0);
+            let help = format!("{}\n{}", tr!("ui.cam_op_tip_probe_update_tool"), tr!("ui.cam_op_probe_needs_comp"));
+            tip(ui, &help, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_update_tool_pick"), "cam_op_probe_update_tool", &mut at, &names));
+            if at != was.unwrap_or(0)
+                && let Some(t) = at.checked_sub(blank).and_then(|at| cutters.get(at))
+            {
+                form.probe_update_tool = t.id.clone();
+                form.probe_tool_offered = false;
+                fill_correction(p, form, doc, corrects);
+            }
+        }
+    }
+    tip(ui, tr!("ui.cam_op_tip_probe_stock_left"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_stock_left"), &mut form.probe_stock_left));
+    if corrects {
+        tip(ui, tr!("ui.cam_op_tip_probe_limit"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_limit"), &mut form.probe_limit));
+    } else {
+        tip(ui, tr!("ui.cam_op_tip_probe_size_tolerance"), |ui| {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_size_tolerance"), &mut form.probe_size_tolerance)
+        });
+    }
 }
 
 /// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool

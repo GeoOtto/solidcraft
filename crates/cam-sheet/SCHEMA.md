@@ -14,6 +14,13 @@ are the definition.
 - Every number is in fixed units, whatever the design shows: **millimetres**, **degrees**,
   **seconds**, **mm/min**, **rpm**. `display_units` (`"mm"` or `"in"`) says which units the
   printed sheet should use; converting is the reader's job (25.4 mm to the inch).
+- `dual_units` true (or missing) means the printed sheet says every dimension in both units,
+  `display_units` first and the other in brackets: `0.4724" [12.000 mm]`, 4 places in inches and
+  3 in millimetres. That is lengths, diameters, stock and part sizes, depths and stick-outs.
+  An axis's travel limit in a finding (`goes past its travel`) is a length too, so it says both.
+  Positions in a finding's text (`X0.5000`), feeds and speeds stay in `display_units` alone, as
+  the control shows them. The text in `findings`, `warnings` and `before_loading` is already
+  written that way: print it as it is.
 - A value that is not known is `null`, never a guess. Every coordinate (stock, part, fixtures,
   Z values) is in that setup's work coordinate system; Z values of tools are the tool tip.
 - Text (names, descriptions, warnings) is typed by people. Escape it before putting it in HTML.
@@ -35,6 +42,7 @@ are the definition.
 | `version` | integer | `1` |
 | `generator` | string | What wrote it, such as `"SolidCraft 0.56.0"` |
 | `display_units` | `"mm"` or `"in"` | Units to print in |
+| `dual_units` | boolean | Print each dimension in both units (rule above); missing in an older file: true |
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
 | `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |
@@ -70,7 +78,9 @@ a setup's machine is not the planned one.
 | `cutting_distance`, `rapid_distance` | number | mm |
 | `feed_time` | number | Seconds at the programmed feeds (dwells included) |
 | `rapid_time` | number or null | Seconds at the machine's rapid rate; null when no machine is set |
-| `cycle_time` | number or null | `feed_time + rapid_time`; tool changes not counted |
+| `cycle_time` | number or null | Seconds. The posted program's time on the machine (`program_time`'s total: tool changes, dwells and moves between operations included), else `feed_time + rapid_time`. Never the whole time: show `cycle_time_leaves_out` with it |
+| `cycle_time_leaves_out` | array of strings | What `cycle_time` does not count, in plain words to follow "Does not count": `"speeding up and slowing down"`, `"3 spindle starts"`. Never empty |
+| `program_time` | object, left out when there is none | The posted program's time: `total` and, per operation in program order, `sections[]` (`name`: the comment in the program, or null before the first; `operation`: its id in `operations[]`; `parts`), each with `feed_s`, `rapid_s`, `rotary_s`, `tool_change_s`, `dwell_s`; `tool_changes` (the first tool's load counted); `not_timed[]` (`kind`, `count`) |
 | `tool_changes` | integer | Tool changes inside the setup (the first tool's load not counted) |
 | `picture` | string or null | A picture of the setup written beside this file, by name |
 | `plan_picture` | string or null | A second picture straight down the WCS Z |
@@ -136,7 +146,7 @@ folder), on its own, and this file and its pictures into `OP<n>\Setup sheet\` (G
 2026-12-22).
 
 Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
-Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `7501-201.a_OP50-2B`: the part
+Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `1234-501.a_OP50-2B`: the part
 is the name of the folder above G-Code, and the stage and revision are the setup name's own, else
 `-1A` (`-0A` for a setup that only probes); this
 file is `<name>.sheet.json`, and its pictures `<name> setup.png`, `<name> top.png`,

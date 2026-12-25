@@ -84,7 +84,13 @@ pub(crate) struct Check {
     /// Preferences' "Check every operation for gouges", as of this frame: a check made with the
     /// other setting is not this one (Bench Ben on #481).
     pub(crate) every: bool,
+    /// The next check waits for memory, and when (frame time) that was last looked at: on a
+    /// computer low on it the check would take what the window and the toolpaths need.
+    pub(crate) waits: Option<f64>,
 }
+
+/// How often, s, a check waiting for memory looks again.
+const MEMORY_LOOK_S: f64 = 1.0;
 
 /// A background check that is running, and what it was started on.
 pub(crate) struct Started {
@@ -307,7 +313,13 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
         words = format!("{words} {w}.");
     }
     // The red lines say what was not checked; the notes keep only what they don't.
-    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    let mut notes: Vec<String> = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    // The time is never shown as the whole time.
+    let leaves_out = strings(v, "cycle_time_leaves_out");
+    if !leaves_out.is_empty() {
+        // First, so it is never among the notes folded away.
+        notes.insert(0, tr!("manufacture.output.time_leaves_out", list = &leaves_out.join(", ")));
+    }
     Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 
@@ -605,7 +617,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app);
     let (toolpaths, _) = toolpaths_of(app, setup);
     let every = app.preferences.cam_check_every_operation;
-    let params = json!({ "setup": setup, "check_every_operation": every });
+    let params = output_params(app, setup);
     app.manufacture_actions.check.running = None;
     app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params) {
@@ -682,10 +694,20 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if let Some((id, marks)) = remark {
         crate::manufacture_playback_view::set_marks(app, ctx, &id, marks);
     }
+    let c = &mut app.manufacture_actions.check;
+    let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
+    if !due {
+        c.waits = None;
+    } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
+        c.waits = solidcraft_engine::cmd::manufacture_memory::low().then_some(time);
+    }
+    if c.waits.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(MEMORY_LOOK_S));
+        return;
+    }
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
-        && !making
-        && should_start(c, setup, has_operations, at, time)
+        && due
     {
         check_now(app, ctx, id);
         app.manufacture_actions.check.asked = false;
@@ -742,10 +764,20 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// What Simulate and Post are both told: the setup, and what Preferences says of the check and of
+/// dimensions in both units (the switch the model's own dimensions use).
+fn output_params(app: &SolveApp, setup: &str) -> Value {
+    json!({
+        "setup": setup,
+        "check_every_operation": app.preferences.cam_check_every_operation,
+        "dual_units": app.preferences.dimension_dual_units
+    })
+}
+
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
+    let mut params = output_params(app, setup);
     if let Some(path) = &path {
         params["path"] = json!(path);
     } else {
@@ -921,12 +953,15 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         outcome_lines(app, ui, &done.outcome);
         return;
     }
-    let (off, all_made) = (c.off, c.all_made);
+    let (off, all_made, waits) = (c.off, c.all_made, c.waits.is_some());
     let mut now = false;
     ui.horizontal(|ui| {
         if off {
             now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
             ui_kit::status_line(ui, tr!("manufacture.output.check_off"), ui_kit::StatusTone::Dim);
+        } else if waits {
+            now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, tr!("ui.cam.check_low_memory"), ui_kit::StatusTone::Dim);
         } else if !all_made {
             ui_kit::status_line(ui, tr!("manufacture.output.check_waiting"), ui_kit::StatusTone::Dim);
         } else {

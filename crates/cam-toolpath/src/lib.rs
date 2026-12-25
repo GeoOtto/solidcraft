@@ -43,6 +43,7 @@ mod error;
 pub mod face;
 pub mod figures;
 pub mod finish_feed;
+pub mod fit;
 pub mod fixtures;
 mod geom2;
 mod grow;
@@ -76,8 +77,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side,
-    Stock, Strategy, TabPlacement, Tool, Toolpath, worked_out_free_feed,
+    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, ProbeLeftOut,
+    Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath, worked_out_free_feed,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -133,6 +134,10 @@ pub struct Geometry {
     /// diameter, what is there now and whether the face is a whole cylinder (the engine fills
     /// them).
     pub bores: Vec<bore::BoreHole>,
+    /// The highest material standing over the round holes to bore, read over each whole hole from
+    /// the stock left before this operation (the engine fills it). `None`: not read, and the whole
+    /// stock's top counts instead.
+    pub bore_material_top: Option<f64>,
     /// Loops of walls to bore round that are not one round hole (a slot, any closed pocket
     /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
     /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
@@ -174,6 +179,10 @@ pub struct Feeds {
     /// Feed for ramps (helical or along the profile).
     pub ramp: f64,
     pub coolant: Coolant,
+    /// Where a descent stops rapiding and goes on at the plunge feed (Z, the operation's frame):
+    /// [`feed_plane`]. `None`, or at or above the retract height, feeds down from the retract
+    /// height.
+    pub feed_plane: Option<f64>,
     /// Feed for an adaptive's links while the tool is clear of the stock (mm/min): the
     /// operation's `free_feed`, or worked out from `cutting`.
     pub link: f64,
@@ -181,6 +190,18 @@ pub struct Feeds {
     /// [`FREE_GAP`] off the flutes, and more where the shank or holder is wider than the flutes
     /// and reaches below the retract height.
     pub link_gap: f64,
+}
+
+/// The feed height when an operation sets none (mm above the top): 0.2 in.
+pub const DEFAULT_FEED_HEIGHT: f64 = 5.08;
+
+/// The Z a descent rapids down to before it feeds (INTERFACES, `Passes.feed_height`): the feed
+/// height above the higher of the operation's top and the highest material, `material_top`.
+/// `None` when the material's top is not known (stock given as a body with no in-process stock):
+/// the descent then feeds from the retract height, as before.
+pub fn feed_plane(passes: &Passes, material_top: Option<f64>) -> Option<f64> {
+    let top = passes.top.max(material_top?);
+    Some(top + passes.feed_height.unwrap_or(DEFAULT_FEED_HEIGHT))
 }
 
 /// The least gap between the tool and the stock a link runs at the free feed with: 0.004 in, off
@@ -208,6 +229,7 @@ impl Feeds {
                 plunge: op.plunge_feed,
                 ramp: op.plunge_feed,
                 coolant: op.coolant,
+                feed_plane: None,
                 link: 0.0,
                 link_gap: FREE_GAP,
             },
@@ -219,6 +241,7 @@ impl Feeds {
                     plunge: p.plunge_feed,
                     ramp: p.ramp_feed,
                     coolant: p.coolant,
+                    feed_plane: None,
                     link: 0.0,
                     link_gap: FREE_GAP,
                 }
@@ -289,12 +312,6 @@ impl<'a> Stop<'a> {
             _ => Ok(()),
         }
     }
-}
-
-/// Whether the setup models anything under or around the stock (design fixture bodies or
-/// library workholding).
-fn has_workholding(setup: &Setup) -> bool {
-    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
 }
 
 /// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
@@ -368,12 +385,62 @@ pub fn generate_with<K: Regions>(
             }
             Ok(not_made(op, tool, geometry, &e))
         }
-        Ok(t) => Ok(t),
+        Ok(mut t) => {
+            say_nothing_cut(&mut t);
+            Ok(t)
+        }
+    }
+}
+
+/// An empty toolpath always says so in red before anything else, and what stopped it (George,
+/// 2026-12-24: "i want toolpaths to be clear about why they are not generating when they fail").
+fn say_nothing_cut(t: &mut Toolpath) {
+    let cuts = t.moves.iter().any(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid));
+    if cuts || t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return;
+    }
+    let in_the_way: Vec<(&Finding, &String)> = t
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture: what, .. } | FindingKind::PartBlocked { body: what, .. } => Some((f, what)),
+            _ => None,
+        })
+        .collect();
+    let mut names: Vec<&str> = in_the_way.iter().map(|(_, what)| what.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let why = match names.as_slice() {
+        [] => "Nothing cut: no moves are left to make".to_string(),
+        [one] => format!("Nothing cut: {one} is in the way"),
+        [most @ .., last] => format!("Nothing cut: {} and {last} are in the way", most.join(", ")),
+    };
+    let probed = t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::ProbeCycleLeftOut { why, .. } => Some(*why),
+        _ => None,
+    });
+    let why = probed.map_or(why, |p| nothing_probed(p).to_string());
+    // A name's own braces would read as a length.
+    let why = why.replace(['{', '}'], "");
+    let at = in_the_way.first().map(|(f, _)| f.at).or(t.findings.first().map(|f| f.at)).unwrap_or_default();
+    t.findings.insert(0, Finding { at, kind: FindingKind::NotMade { why, lengths: Vec::new() } });
+}
+
+/// Why a probe toolpath with every pick left out measures nothing, from the first one left out.
+fn nothing_probed(why: ProbeLeftOut) -> &'static str {
+    match why {
+        ProbeLeftOut::NoClearApproach => "Nothing probed: something is in the way where the probe comes down. Move what it measures, or the fixture",
+        ProbeLeftOut::WallTooShort => {
+            "Nothing probed: the wall is too short for the probe at this depth. Measure nearer its top, or use a smaller ball"
+        }
+        ProbeLeftOut::Collision => "Nothing probed: the probe would touch something besides what it measures, a jaw or another wall",
+        ProbeLeftOut::TooNarrow => "Nothing probed: the picked feature is too narrow for the probe. Use a smaller ball",
+        ProbeLeftOut::NotSupported => "Nothing probed: this kind of probing can't be posted yet. Pick another",
     }
 }
 
 /// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]
-/// saying why in shop words ("No toolpath made: ..."), its lengths kept out of the words so each
+/// saying why in shop words ("Nothing cut: ..."), its lengths kept out of the words so each
 /// reader writes them in the design's units; Post holds it. A hole too narrow, a piece with no
 /// room to enter or floor not reached also keep their own kind at their own place.
 pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
@@ -381,46 +448,72 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
     let note = |text: String, lengths: &[f64]| (text, lengths.to_vec(), None);
     let (why, lengths, own): (String, Vec<f64>, Option<Finding>) = match e {
         ToolpathError::TooNarrow { x, y, needs } => (
-            "Nothing cut: the picked area is too narrow for the tool (it needs {})".into(),
-            vec![*needs],
+            format!("Nothing cut: the picked area is too narrow for tool {} ({{}} across). It needs {{}} of room: use a smaller tool", tool.number),
+            vec![tool.diameter, *needs],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::TooNarrow { needs: *needs } }),
         ),
         ToolpathError::NoEntry { x, y, helix_diameter } => (
-            "Nothing cut: there is no room to enter (the smallest helix tried cuts a {} hole)".into(),
+            "Nothing cut: there is no room to helix in. The smallest helix tried needs a {} hole: drill a start hole, or use a smaller tool".into(),
             vec![*helix_diameter],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::NoEntry { helix_diameter: *helix_diameter } }),
         ),
         ToolpathError::Unreached { x, y } => (
-            "Nothing cut: the tool could not reach the picked floor".into(),
-            Vec::new(),
+            format!("Nothing cut: tool {} ({{}} across) can't get to the picked floor. Use a smaller tool, or check the stock to leave", tool.number),
+            vec![tool.diameter],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::Unreached }),
         ),
-        ToolpathError::Parameter { name, .. } => note(format!("No toolpath made: the {name} can't be used"), &[]),
-        ToolpathError::NoPreset { tool, preset } => {
-            note(format!("No toolpath made: tool {tool} has no preset {}, so its feeds and speeds are unknown", preset + 1), &[])
+        // The names say what a value has to be where it isn't plain: "bottom (not below the top)".
+        ToolpathError::Parameter { name, value } => {
+            let is = match *value {
+                _ if name.contains('(') => "",
+                v if !v.is_finite() => ": it is not a number",
+                0.0 => ": it is 0",
+                v if v < 0.0 => ": it is below 0",
+                _ => "",
+            };
+            note(format!("Nothing cut: check the {name}{is}"), &[])
         }
-        ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
-        ToolpathError::FreeForm => {
-            note("No toolpath made: the picked geometry has a free-form curve; this toolpath follows lines and arcs".into(), &[])
+        ToolpathError::NoPreset { .. } => {
+            note(format!("Nothing cut: tool {} no longer has the speeds and feeds picked here. Pick them again, or type them", tool.number), &[])
         }
+        ToolpathError::Unsupported(what) => note(format!("Nothing cut: this can't be made yet: {what}"), &[]),
+        ToolpathError::FreeForm => note(
+            "Nothing cut: a picked edge is a free curve, and this toolpath follows lines and arcs only. Pick other edges, or use a 3D toolpath"
+                .into(),
+            &[],
+        ),
         ToolpathError::TaperedTool { number, .. } => {
-            note(format!("No toolpath made: tool {number} is tapered; this toolpath takes straight tools"), &[])
+            note(format!("Nothing cut: tool {number} is tapered, and this toolpath needs a straight one"), &[])
         }
-        ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
-        ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
-        ToolpathError::NotAThreadMill { number, .. } => note(format!("No toolpath made: tool {number} is not a thread mill"), &[]),
-        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => {
-            note(format!("No toolpath made: tool {number}'s teeth are {{}} apart, and the thread's pitch is {{}}"), &[*tooth_pitch, *pitch])
+        ToolpathError::NoGeometry if nothing_read(geometry) && has_picks(op) => {
+            note("Nothing cut: none of the picks could be read. Pick them again".into(), &[])
         }
+        ToolpathError::NoGeometry if nothing_read(geometry) => note("Nothing cut: nothing is picked".into(), &[]),
+        ToolpathError::NoGeometry => note("Nothing cut: nothing is left to cut where you picked".into(), &[]),
+        ToolpathError::ToolDoesNotFit => note(
+            format!("Nothing cut: tool {} ({{}} across) fits nowhere in the picked area. Use a smaller tool, or leave less stock", tool.number),
+            &[tool.diameter],
+        ),
+        ToolpathError::NotAThreadMill { number, .. } => note(format!("Nothing cut: tool {number} is not a thread mill. Pick a thread mill"), &[]),
+        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => note(
+            format!(
+                "Nothing cut: tool {number}'s teeth are {{}} apart, and this thread's pitch is {{}}. Pick a thread mill of that pitch, or one with a single tooth"
+            ),
+            &[*tooth_pitch, *pitch],
+        ),
         ToolpathError::ProfileAngle { number, degrees, .. } => {
-            note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
+            note(format!("Nothing cut: tool {number} cuts a {degrees}° thread, and the depth is figured for 60°. Type the thread depth"), &[])
         }
-        ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
-        ToolpathError::Kernel(_) => note("No toolpath made: the tool's path along the picked shape could not be worked out".into(), &[]),
-        ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
-        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the toolpaths before could not be read ({why})"), &[]),
-        ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
-        ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
+        ToolpathError::TooManyPasses => note("Nothing cut: it would take too many passes. Type a bigger stepdown or stepover".into(), &[]),
+        ToolpathError::Kernel(_) => {
+            note("Nothing cut: the tool's path along this shape could not be worked out. Leaving a little more or less stock may get past it. Please report it".into(), &[])
+        }
+        ToolpathError::Probe(why) => note(format!("Nothing probed: {why}"), &[]),
+        ToolpathError::Remaining(why) => {
+            note(format!("Nothing cut: the stock left by the toolpaths before this one could not be worked out ({why})"), &[])
+        }
+        ToolpathError::Fixtures(why) => note(format!("Nothing cut: the setup's fixtures could not be read ({why})"), &[]),
+        ToolpathError::Cancelled => note("Nothing cut: stopped".into(), &[]),
     };
     let mut t = nothing_made(op, tool, geometry, why, lengths);
     if let Some(own) = own {
@@ -430,6 +523,37 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         t.findings.push(own);
     }
     t
+}
+
+/// Whether the operation names faces, edges, holes or curves to cut.
+fn has_picks(op: &Operation) -> bool {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = &op.kind else { return false };
+    match strategy {
+        Strategy::Contour2d { edges: picks, .. }
+        | Strategy::Slot { edges: picks, .. }
+        | Strategy::Chamfer2d { edges: picks, .. }
+        | Strategy::Pocket2d { faces: picks, .. }
+        | Strategy::Adaptive2d { faces: picks, .. }
+        | Strategy::Drill { holes: picks, .. }
+        | Strategy::ThreadMill { holes: picks, .. }
+        | Strategy::Bore { holes: picks, .. }
+        | Strategy::Trace { curves: picks, .. } => !picks.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether there is nothing for the strategies to cut: nothing picked, or nothing picked could be
+/// read.
+fn nothing_read(g: &Geometry) -> bool {
+    g.regions.is_empty()
+        && g.holes.is_empty()
+        && g.paths.is_empty()
+        && g.threads.is_empty()
+        && g.openings.is_empty()
+        && g.bores.is_empty()
+        && g.wall_loops.is_empty()
+        && g.open_slots.is_empty()
+        && g.open_chains.is_empty()
 }
 
 /// The empty toolpath of `op` (no moves, spindle 0, coolant off, the op's work plane) with one
@@ -669,17 +793,41 @@ fn made<K: Regions>(
             control_profile: None,
         });
     }
-    // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
+    // A contour nobody typed a stepdown for (0) goes down in as few even passes as the flutes
+    // reach (George, 2026-12-23); one pass where they reach the bottom.
+    let mut held = None;
+    if let Strategy::Contour2d { passes, .. } = strategy
+        && passes.stepdown == 0.0
+        && let Some(flutes) = flutes_of(tool)
+    {
+        let mut within = strategy.clone();
+        if let Strategy::Contour2d { passes, .. } = &mut within {
+            passes.stepdown = flutes + FLUTE_SLACK;
+        }
+        held = Some(within);
+    }
+    let strategy = held.as_ref().unwrap_or(strategy);
+    let mut feeds = Feeds::of(op, tool)?;
+    // The feed height: descents rapid to it, then feed (INTERFACES, `Passes.feed_height`).
     if let Strategy::Face { passes, .. }
     | Strategy::Contour2d { passes, .. }
     | Strategy::Slot { passes, .. }
     | Strategy::Pocket2d { passes, .. }
-    | Strategy::Adaptive2d { passes, .. } = strategy
-        && passes.feed_height.is_some()
+    | Strategy::Adaptive2d { passes, .. }
+    | Strategy::Bore { passes, .. } = strategy
     {
-        return Err(ToolpathError::Unsupported("a set feed height (until the strategies are built for it)"));
+        if let Some(h) = passes.feed_height
+            && !(h.is_finite() && h >= 0.0)
+        {
+            return Err(ToolpathError::Parameter { name: "feed height", value: h });
+        }
+        // Carried stock (Vera, #184): the Conservative stock's highest point, which is at or
+        // above its top under the tool anywhere; a stock with nothing known feeds from retract.
+        // A bore's tool comes down inside its own hole, so only what stands over the holes counts:
+        // one down in a counterbore already cut feeds from just over its own top.
+        let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
+        feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
-    let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
     // Whether the strategy placed cutter compensation leads for a compensation at the control;
@@ -774,6 +922,7 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
+                    flutes_of(tool),
                     &run,
                     keep.as_ref(),
                     &feeds,
@@ -847,6 +996,7 @@ fn made<K: Regions>(
                     *stepovers,
                     *finish_passes,
                     *finish_stepover,
+                    flutes_of(tool),
                     shared.as_ref().and_then(|s| s.get(k)?.as_ref()),
                     start.filter(|_| start_on == Some(k)),
                     keep.as_ref(),
@@ -936,6 +1086,7 @@ fn made<K: Regions>(
                 *stepovers,
                 *finish_passes,
                 *finish_stepover,
+                flutes_of(tool),
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
@@ -1023,13 +1174,16 @@ fn made<K: Regions>(
             // Material standing over a hole lifts its R plane; the rapids between stay over it.
             let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
             findings.extend(drill::standing_findings(&deep));
-            findings.extend(drill::through_findings(&reached, extra, stock_bottom, has_workholding(setup)));
+            findings.extend(drill::through_findings(&reached, extra, stock_bottom));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    let way = |h: &drill::Hole| {
+                        Ok(Some(HoleWay { at: h.at, reach: MIN_HOLE_REACH, start: h.r_plane(above), top: h.top, bottom: h.top - h.depth }))
+                    };
+                    let kept = holes_cut_among(kernel, &deep, way, &keep, &parts, &mut findings, stop)?;
                     if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
@@ -1109,7 +1263,8 @@ fn made<K: Regions>(
                         // never a surprise and Simulate's check knows it was asked for (Verify
                         // Vera): the width past it, and the whole chamfer from the sharp edge.
                         if *modelled > 0.0 && !m.is_empty() {
-                            let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first().and_then(probe::seg_start));
+                            let outlines = regions.iter().chain(openings).filter_map(|r| r.outer.segs.first());
+                            let at = outlines.chain(chains.iter().filter_map(|c| c.chain.first())).find_map(probe::seg_start);
                             let at = at.map_or([0.0, 0.0, *top], |p| [p.x, p.y, *top]);
                             let kind = match past_model {
                                 true => FindingKind::note(PAST_MODELLED_NOTE, &[*width, whole]),
@@ -1199,7 +1354,8 @@ fn made<K: Regions>(
                     // comes down beside the stock with (at the deepest level): that ring is the
                     // air the levels are entered from.
                     let reach = beside.reach(passes.bottom).max(cutter.radius);
-                    let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
+                    let grown =
+                        offset::offset_regions_until(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT, stop)?;
                     // The part whole: a pocket inside it is not this operation's. The picks, and
                     // every slab of the part's own prisms that the levels reach (from the
                     // bottom up: the tool's column stands over each level), so a part reaching
@@ -1365,7 +1521,12 @@ fn made<K: Regions>(
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    holes_clear_of(kernel, &geometry.threads, |h| h.at, |one| mill(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                    let way = |h: &thread::ThreadHole| Ok(HoleWay::of(&mill(std::slice::from_ref(h))?.0, h.at, h.top));
+                    if *internal {
+                        holes_cut_among(kernel, &geometry.threads, way, &keep, &parts, &mut findings, stop)?
+                    } else {
+                        holes_clear_of(kernel, &geometry.threads, way, &keep, &mut findings, stop)?
+                    }
                 }
                 None => geometry.threads.clone(),
             };
@@ -1395,36 +1556,67 @@ fn made<K: Regions>(
                 climb,
                 ae_limit: preset_stepover(op, tool),
             };
-            // Among fixtures: the heights raised over them, and each hole cut only when every
-            // tool centre of its own moves stays out of the keep-out at its deepest point, as
-            // drilled and thread-milled holes are ([`holes_clear_of`]).
+            // Among fixtures: the heights raised over them, and holes cut as drilled ones are
+            // ([`holes_cut_among`]); a boss only when every tool centre round it stays out of the
+            // keep-out ([`holes_clear_of`]).
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
-            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
+            // The wall's ring of each round hole or boss. Control's part edge isn't worked out for
+            // a helix, so it is cut as Computer and named, as slots' and pockets' walls are.
+            let comp = match op.compensation {
+                Compensation::Wear | Compensation::InverseWear => comp::Comp::of(op.compensation, passes, tool.diameter / 2.0),
+                _ => None,
+            };
+            comp_placed = comp.is_some();
+            let cut = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>| bore::bore(holes, &spec, passes, tool, &feeds, comp, stop);
+            // The bosses with room beside the fixtures for the cut but not for its compensation
+            // leads, which are longer: cut without them and named, never left out for them.
+            let mut without = Vec::new();
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    holes_clear_of(kernel, &geometry.bores, |h| h.at, |one| cut(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                    // Each hole's or boss's own way in, less the compensation leads of those in `without`.
+                    let clear = |holes: &[bore::BoreHole], without: &[bore::BoreHole], findings: &mut Vec<Finding>| {
+                        let way = |h: &bore::BoreHole| {
+                            let comp = comp.as_ref().filter(|_| !without.contains(h)).map(bore::BoreComp::all);
+                            Ok(HoleWay::of(&cut(std::slice::from_ref(h), comp)?.0, h.at, passes.top))
+                        };
+                        if *internal {
+                            holes_cut_among(kernel, holes, way, &keep, &parts, findings, stop)
+                        } else {
+                            holes_clear_of(kernel, holes, way, &keep, findings, stop)
+                        }
+                    };
+                    // Inside a hole the leads run between its center and the wall's ring, never
+                    // farther out than the cut itself: only a boss can lose its leads to a fixture.
+                    if comp.is_some() && !*internal {
+                        // The fixtures one boss's tool runs into, cut with its leads or without.
+                        let hits = |h: &bore::BoreHole, without: &[bore::BoreHole]| -> Result<Vec<Finding>, ToolpathError> {
+                            let mut found = Vec::new();
+                            clear(std::slice::from_ref(h), without, &mut found)?;
+                            found.retain(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::DrillsIntoFixture { .. }));
+                            Ok(found)
+                        };
+                        for h in &geometry.bores {
+                            let with = hits(h, &[])?;
+                            if !with.is_empty() && with != hits(h, std::slice::from_ref(h))? {
+                                without.push(*h);
+                            }
+                        }
+                    }
+                    clear(&geometry.bores, &without, &mut findings)?
                 }
                 None => geometry.bores.clone(),
             };
+            let comp = comp.as_ref().map(|comp| bore::BoreComp { comp, without: &without });
             // Every hole skipped for a fixture: the operation is still made, with no moves.
             let mut moves = if kept.is_empty() {
                 Vec::new()
             } else {
-                let (moves, found) = cut(&kept)?;
+                let (moves, found) = cut(&kept, comp)?;
                 findings.extend(found);
                 moves
             };
-            // A cone is short lines the control can't offset: cut as Computer, and said.
-            if op.compensation != solidcraft_cam_model::Compensation::Computer
-                && let Some(h) = kept.iter().find(|h| h.cone.is_some())
-            {
-                findings.push(Finding {
-                    at: [h.at.x, h.at.y, passes.top],
-                    kind: FindingKind::note("Cutter compensation at the control can't be used on a cone: it is cut with the computer's", &[]),
-                });
-            }
             if radial_passes.is_some()
                 && let Some(first) = geometry
                     .wall_loops
@@ -1480,6 +1672,12 @@ fn made<K: Regions>(
                     }
                 }
                 walls = kept;
+            }
+            // Only round holes and bosses are compensated.
+            if comp_placed && let Some(p) = walls.first().and_then(|((w, _), _)| w.outer.segs.first()) {
+                use solidcraft_math::prelude::*;
+                let p = p.start();
+                findings.push(comp::not_built([p.x, p.y, passes.top]));
             }
             // Those that go to one depth together, in the order their depths come up.
             let mut depths: Vec<(Option<f64>, Vec<Wall>)> = Vec::new();
@@ -1576,6 +1774,9 @@ fn made<K: Regions>(
         let text = "The stock to leave on the sides was not used: the tool runs on the picked line. To cut one side of an edge, use a 2D Contour with Open chain";
         fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
+    if let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+        fixture_findings.extend(flute_findings(strategy, tool, m.to)?);
+    }
     if let Some(fx) = fixtures {
         let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
@@ -1650,60 +1851,164 @@ enum Around<'a> {
     },
 }
 
-/// The holes of a drilling or thread-milling operation clear of the fixtures (cam-plan "Plan -
-/// Fixture keep-out", holes): each hole's own moves (`one`) are made alone, and the hole is kept
-/// only when the disc round its centre holding every tool centre of those moves (orbit and lead
-/// arcs included) stays out of `K` at its deepest point, which covers every height from the
-/// links down. A blocked hole is skipped whole, never cut partway, with one
-/// [`FindingKind::FixtureBlocked`] finding at its centre at that depth.
-fn holes_clear_of<K: Regions, H: Clone>(
-    kernel: &K,
-    holes: &[H],
-    centre: impl Fn(&H) -> Vec2,
-    one: impl Fn(&[H]) -> Result<Vec<Move>, ToolpathError>,
-    keep: &fixtures::KeepOut<'_>,
-    findings: &mut Vec<Finding>,
-    stop: Stop,
-) -> Result<Vec<H>, ToolpathError> {
-    use solidcraft_math::prelude::*;
-    let mut kept = Vec::with_capacity(holes.len());
-    for h in holes {
-        stop.check()?;
-        let c = centre(h);
-        let moves = one(std::slice::from_ref(h))?;
-        let mut reach: f64 = 0.0;
-        let mut bottom = f64::INFINITY;
-        for m in &moves {
+/// How the tool goes into one hole, or round one boss.
+#[derive(Clone, Copy, Debug)]
+struct HoleWay {
+    at: Vec2,
+    /// The radius round `at` that holds every tool center (orbits and lead arcs included).
+    reach: f64,
+    /// Where the tool comes down to before it cuts: over the hole, or in it where it rapids
+    /// further down (a thread mill, down the middle of a drilled hole).
+    start: f64,
+    /// The hole's top, and the deepest the tool's tip goes.
+    top: f64,
+    bottom: f64,
+}
+
+impl HoleWay {
+    /// Read off the `moves` that cut the one at `at`; `None` when they cut nothing.
+    fn of(moves: &[Move], at: Vec2, top: f64) -> Option<Self> {
+        use solidcraft_math::prelude::*;
+        let (mut reach, mut start, mut bottom) = (MIN_HOLE_REACH, f64::INFINITY, f64::INFINITY);
+        for m in moves {
             let to = Vec2::new(m.to[0], m.to[1]);
             match &m.kind {
                 MoveKind::Section { .. } | MoveKind::Compensation { .. } => continue,
-                // Every point of an arc lies within its radius of its centre.
+                // Every point of an arc lies within its radius of its center.
                 MoveKind::Arc { center, .. } => {
                     let o = Vec2::new(center[0], center[1]);
-                    reach = reach.max(o.dist(c) + to.dist(o));
+                    reach = reach.max(o.dist(at) + to.dist(o));
                 }
                 MoveKind::Cycle { depth, .. } => bottom = bottom.min(m.to[2] - depth),
                 _ => {}
             }
-            reach = reach.max(to.dist(c));
+            reach = reach.max(to.dist(at));
             bottom = bottom.min(m.to[2]);
+            if m.to[2] >= top || m.kind == MoveKind::Rapid {
+                start = start.min(m.to[2]);
+            }
         }
-        if !bottom.is_finite() {
-            kept.push(h.clone());
-            continue;
-        }
-        let disc = [Region2 { outer: Loop2::circle(c, reach.max(MIN_HOLE_REACH)), holes: Vec::new() }];
-        match keep.blocking(kernel, &disc, bottom)? {
-            Some(fixture) => findings.push(Finding { at: [c.x, c.y, bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }),
+        bottom.is_finite().then_some(Self { at, reach, start: if start.is_finite() { start } else { top.max(bottom) }, top, bottom })
+    }
+
+    fn disc(&self) -> [Region2; 1] {
+        [Region2 { outer: Loop2::circle(self.at, self.reach), holes: Vec::new() }]
+    }
+}
+
+/// The bosses of a boring or thread-milling operation clear of the fixtures (cam-plan "Plan -
+/// Fixture keep-out", holes): one is kept only when the disc holding every tool center of its own
+/// moves ([`HoleWay`]) stays out of `K` at its deepest point, which covers every height from the
+/// links down. A blocked one is skipped whole, never cut partway, with one
+/// [`FindingKind::FixtureBlocked`] finding at its center at that depth.
+fn holes_clear_of<K: Regions, H: Clone>(
+    kernel: &K,
+    holes: &[H],
+    way: impl Fn(&H) -> Result<Option<HoleWay>, ToolpathError>,
+    keep: &fixtures::KeepOut<'_>,
+    findings: &mut Vec<Finding>,
+    stop: Stop,
+) -> Result<Vec<H>, ToolpathError> {
+    let mut kept = Vec::with_capacity(holes.len());
+    for h in holes {
+        stop.check()?;
+        let blocked = match way(h)? {
+            Some(w) => keep.blocking(kernel, &w.disc(), w.bottom)?.map(|fixture| (fixture, w)),
+            None => None,
+        };
+        match blocked {
+            Some((fixture, w)) => {
+                findings.push(Finding { at: [w.at.x, w.at.y, w.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+            }
             None => kept.push(h.clone()),
         }
     }
     Ok(kept)
 }
 
-/// The radius of the disc a hole's tool centres are checked in when they all lie on its axis
-/// (a drill): a point, made a region (mm).
-const MIN_HOLE_REACH: f64 = 0.01;
+/// The holes of a drilling, boring or thread-milling operation cut among fixtures. In a hole the
+/// tool has nowhere else to go, so one it can start is cut to its bottom (George, 2026-12-24:
+/// through holes over the parallels and close inside the jaws were left out, and with every hole
+/// so the operation made nothing):
+/// - the tool goes into a fixture as it feeds down: in red, how far
+///   ([`FindingKind::DrillsIntoFixture`]).
+/// - over the hole's top the tool or its holder comes closer than the distance kept off: one note
+///   for all such holes. Inside the part a jaw beside the hole or a parallel right under it is not
+///   in the way, and nothing is said.
+///
+/// Left out is only a hole the tool can't come down to: it would touch a fixture on the rapid way
+/// to [`HoleWay::start`], a clamp on top. And, as every strategy keeps out of them, one that would
+/// go into another part body (`parts`).
+fn holes_cut_among<K: Regions, H: Clone>(
+    kernel: &K,
+    holes: &[H],
+    way: impl Fn(&H) -> Result<Option<HoleWay>, ToolpathError>,
+    keep: &fixtures::KeepOut<'_>,
+    parts: &[&str],
+    findings: &mut Vec<Finding>,
+    stop: Stop,
+) -> Result<Vec<H>, ToolpathError> {
+    let touching = keep.touching();
+    let mut close: Vec<(String, [f64; 3])> = Vec::new();
+    let mut kept = Vec::with_capacity(holes.len());
+    for h in holes {
+        stop.check()?;
+        let Some(w) = way(h)? else {
+            kept.push(h.clone());
+            continue;
+        };
+        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it,
+        // at rapid too, goes nowhere into it.
+        let (bottom, disc) = (w.bottom, w.disc());
+        let start = w.start.max(bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL);
+        let at = |z: f64| [w.at.x, w.at.y, z];
+        let Some(mut hit) = touching.blocking(kernel, &disc, bottom)? else {
+            kept.push(h.clone());
+            if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
+                close.push((near, at(w.top)));
+            }
+            continue;
+        };
+        let mut on_top = touching.blocking(kernel, &disc, start)?;
+        if on_top.is_none() && !parts.is_empty() {
+            on_top = touching.blocking_among(kernel, &disc, bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL, Some(parts))?;
+        }
+        if let Some(name) = on_top {
+            let fixture = touching.piece(name, w.at, w.reach, start);
+            findings.push(Finding { at: at(start), kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+            continue;
+        }
+        kept.push(h.clone());
+        // Where it first touches on the way down: clear at `clear`, touching at `into`.
+        let (mut clear, mut into) = (start, bottom);
+        while clear - into > fixtures::FIXTURE_SECTION_TOL / 4.0 {
+            stop.check()?;
+            let middle = 0.5 * (clear + into);
+            match touching.blocking(kernel, &disc, middle)? {
+                Some(first) => (into, hit) = (middle, first),
+                None => clear = middle,
+            }
+        }
+        if into - bottom > fixtures::FIXTURE_SECTION_TOL {
+            let fixture = touching.piece(hit, w.at, w.reach, into);
+            findings.push(Finding { at: at(into), kind: FindingKind::DrillsIntoFixture { fixture, depth: into - bottom } });
+        } else if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
+            close.push((near, at(w.top)));
+        }
+    }
+    if let Some((name, at)) = close.first() {
+        let name = name.replace(['{', '}'], "");
+        let text = match close.len() {
+            1 => format!("The tool comes closer to {name} than the {{}} kept off fixtures, and does not touch it"),
+            n => format!("At {n} holes the tool comes closer to {name} than the {{}} kept off fixtures, without touching it"),
+        };
+        findings.push(Finding { at: *at, kind: FindingKind::note(text, &[keep.kept_off()]) });
+    }
+    Ok(kept)
+}
+
+/// The least radius of the disc a hole's tool centers are checked in (mm).
+const MIN_HOLE_REACH: f64 = fixtures::HOLE_CENTRE;
 
 /// Area clearing among fixtures. The retract and clearance heights are raised over the tallest
 /// fixture ([`fixtures::KeepOut::lift`]). Where no fixture reaches the tool centres at any level,
@@ -1728,7 +2033,7 @@ fn clear_around<K: Regions>(
     if matches!(how, Around::Pocket(_)) {
         keep = keep.with_stock(passes.radial_stock_to_leave);
     }
-    let centres = offset::offset_regions(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave))?;
+    let centres = offset::offset_regions_until(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave), stop)?;
     let reaches = keep.reaches(kernel, &centres, &depth_levels(&lifted)?)?;
     let (keep, mut findings) = if reaches { (Some(&mut keep), Vec::new()) } else { (None, Vec::new()) };
     let (moves, found) = match (how, remaining, keep) {
@@ -1827,7 +2132,7 @@ fn face_around<K: Regions>(
         let found = [Finding { at: [x0, y0, passes.top], kind: note }].into_iter().chain(over_stock(area, cutter, passes, short)).collect();
         return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
     }
-    let floor = offset::offset_regions(kernel, &centres, cutter.radius + passes.radial_stock_to_leave)?;
+    let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
@@ -1880,7 +2185,7 @@ fn floors_run_off<K: Regions>(
 ) -> Result<FloorsRunOff, ToolpathError> {
     let outline = face::stock_outline(&setup.stock, work_plane).ok();
     let as_picked = |note| FloorsRunOff { regions: geometry.regions.clone(), ran_off: false, outline, note };
-    if !geometry.floors.contains(&FloorSides::Open) {
+    if !geometry.floors.iter().any(|f| f.run_off()) {
         return Ok(as_picked(None));
     }
     // What stands over the depth being cut (the tool's column passes through every height above
@@ -1979,16 +2284,18 @@ fn opened_ends<K: Regions>(
             let far = n * (beyond + reach);
             let (ia, ib) = (a + t * HAIR, b - t * HAIR);
             let probe = polygon(vec![ia + n * HAIR, ia + far, ib + far, ib + n * HAIR]);
-            let mut blocked = false;
-            for o in part {
-                let met = kernel
-                    .region_boolean(std::slice::from_ref(&probe), &o.regions, solidcraft_kernel_api::BoolOp::Intersect, offset::BOOLEAN_TOLERANCE)
-                    .map_err(ToolpathError::kernel)?;
-                if !met.is_empty() {
-                    blocked = true;
-                    break;
-                }
-            }
+            // One region at a time, as a prism's may overlap one another, which the kernel refuses; one
+            // it can't read counts as in the way, the safe side.
+            let blocked = part.iter().flat_map(|o| &o.regions).any(|r| {
+                kernel
+                    .region_boolean(
+                        std::slice::from_ref(&probe),
+                        std::slice::from_ref(r),
+                        solidcraft_kernel_api::BoolOp::Intersect,
+                        offset::BOOLEAN_TOLERANCE,
+                    )
+                    .map_or(true, |met| !met.is_empty())
+            });
             let mid = a + (b - a) * 0.5;
             if blocked {
                 out.notes.push(Finding {
@@ -2157,6 +2464,95 @@ pub fn depth_levels(passes: &Passes) -> Result<Vec<f64>, ToolpathError> {
     }
     let n = n as usize;
     Ok((1..=n).map(|i| if i == n { last } else { passes.top - span * i as f64 / n as f64 }).collect())
+}
+
+/// How far past the flutes (mm) a pass may go and still count as within them: 1.000 of depth on
+/// 1.000 of flute is one pass, whatever the last digits of either say.
+pub const FLUTE_SLACK: f64 = 0.01;
+
+/// The deepest one pass of `tool` goes, mm: its flutes. `None` where the tool has no flute length on record.
+fn flutes_of(tool: &Tool) -> Option<f64> {
+    Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0)
+}
+
+/// How many even passes, and how deep each (mm), take `deep` (mm) with none past `flutes` (mm).
+/// `None` where either is not a length above zero.
+pub fn flute_passes(deep: f64, flutes: f64) -> Option<(usize, f64)> {
+    let n = (deep / (flutes + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
+    (deep > 0.0 && flutes > 0.0 && n.is_finite() && n <= MAX_LEVELS as f64).then(|| (n as usize, deep / n))
+}
+
+/// The Z levels of a cut nobody typed a stepdown for: one at full depth where the `flutes` (mm)
+/// reach, else as few even ones as stay within them (George, 2026-12-23).
+pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>) -> Result<Vec<f64>, ToolpathError> {
+    depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| f + FLUTE_SLACK), ..passes.clone() })
+}
+
+/// What the flutes say about the passes of a cut, at `at`: red where a pass is deeper than they are,
+/// and a note where the tool has no flute length to check against. For a contour also how a finish
+/// goes down in several depths, and how much of the wall a shank as wide as the cutter runs beside.
+fn flute_findings(strategy: &Strategy, tool: &Tool, at: [f64; 3]) -> Result<Vec<Finding>, ToolpathError> {
+    let passes = match strategy {
+        Strategy::Face { passes, .. }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. } => passes,
+        _ => return Ok(Vec::new()),
+    };
+    let found = |kind| Finding { at, kind };
+    let Some(flutes) = flutes_of(tool) else {
+        return Ok(vec![found(FindingKind::note("No flute length on this tool, so the depth of the passes is not checked", &[]))]);
+    };
+    let deepest = |levels: &[f64]| {
+        let above = std::iter::once(passes.top).chain(levels.iter().copied());
+        above.zip(levels).map(|(a, z)| a - z).fold(0.0, f64::max)
+    };
+    let cut = deepest(&depth_levels(passes)?);
+    if cut > flutes + FLUTE_SLACK + 1e-6 {
+        return Ok(vec![found(FindingKind::DeeperThanFlutes { cut, flutes })]);
+    }
+    let Strategy::Contour2d { side, finish_passes, .. } = strategy else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    let finish = flute_levels(passes, Some(flutes))?;
+    if *finish_passes > 0 && finish.len() > 1 {
+        let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
+        out.push(found(FindingKind::note(&text, &[deepest(&finish), flutes])));
+    }
+    let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
+    let rubs = rubbing(tool, deep);
+    if *side != Side::On && rubs > FLUTE_SLACK {
+        let text = "The shank is as wide as the cutter or wider, and runs beside {} of the wall above the flutes: it can rub there";
+        out.push(found(FindingKind::note(text, &[rubs])));
+    }
+    Ok(out)
+}
+
+/// How much of a wall `deep` (mm) the tool's body above its flutes runs beside at the full
+/// depth, being as wide as the cutter or wider: 0 where a neck or a thinner shank clears it.
+fn rubbing(tool: &Tool, deep: f64) -> f64 {
+    let wide = |d: f64| d >= tool.diameter - FLUTE_SLACK;
+    let mut from = tool.flute_length;
+    let mut rubs = 0.0;
+    let mut body = |to: f64, d: f64| {
+        let to = to.min(deep);
+        if to > from {
+            if wide(d) {
+                rubs += to - from;
+            }
+            from = to;
+        }
+    };
+    if let Some(neck) = tool.neck_diameter {
+        body(tool.shoulder_length, neck);
+    }
+    let mut z = tool.shoulder_length.max(tool.flute_length);
+    for s in &tool.shaft {
+        z += s.height;
+        body(z, s.lower_diameter.max(s.upper_diameter));
+    }
+    body(deep, tool.shaft_diameter);
+    rubs
 }
 
 /// The shortest arc a toolpath holds (chord and length, mm): a shorter one is written as a line,

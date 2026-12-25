@@ -216,6 +216,16 @@ pub enum OperationKind {
     MultiAxis(MultiAxisStrategy),
 }
 
+impl OperationKind {
+    /// The strategy a 3-axis or 3+2 operation runs; `None` for simultaneous multi-axis.
+    pub fn strategy(&self) -> Option<&Strategy> {
+        match self {
+            OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. } => Some(strategy),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+}
+
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through
 /// `kernel-api` by the strategy crate. `Engrave` is text cut on a flat face ([`Engrave`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -231,8 +241,10 @@ pub enum Strategy {
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
-    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
-    /// on the edge at every depth, as before.
+    /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
+    /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
+    /// A `passes.stepdown` of 0 is one pass at full depth, or as few even ones as the flutes reach
+    /// (George, 2026-12-23).
     /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
     /// button to select the position"): a point in design coordinates, mm, so it stays put when
     /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
@@ -1175,6 +1187,19 @@ impl Default for TabPlacement {
 /// Most tabs on one loop.
 pub const MAX_TABS: u32 = 100;
 
+impl Tabs {
+    /// The tabs a contour starts with, for a part `plate` thick and an outline `outline` long (mm):
+    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never over .125 in
+    /// tall (they are cleaned off by hand), and never fewer or smaller than 4 of .250 x .040 in
+    /// (George, 2026-12-06), which is also what a length that is no number gives.
+    pub fn starting(plate: f64, outline: f64) -> Tabs {
+        const IN: f64 = 25.4;
+        let height = if plate.is_finite() { (plate * 0.1).clamp(0.04 * IN, 0.125 * IN) } else { 0.04 * IN };
+        let along = if outline.is_finite() { (outline / (6.0 * IN)).round().clamp(4.0, f64::from(MAX_TABS)) } else { 4.0 };
+        Tabs { placement: TabPlacement::Even { count: along as u32 }, width: 0.25 * IN, height, ramp: true }
+    }
+}
+
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
 /// so the limit holds, at a longer cycle time (and still slows any span left over the limit).
@@ -1218,6 +1243,22 @@ pub enum Side {
     Outside,
     Inside,
     On,
+}
+
+impl Strategy {
+    /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
+    /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
+    /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
+    /// what the last such cut left and corrects its tool.
+    pub fn wall_cut(&self) -> Option<(f64, &[String])> {
+        let (passes, picked) = match self {
+            Strategy::Contour2d { passes, edges, .. } | Strategy::Slot { passes, edges, .. } => (passes, edges),
+            Strategy::Pocket2d { passes, faces, .. } | Strategy::Adaptive2d { passes, faces, .. } => (passes, faces),
+            Strategy::Bore { passes, holes, .. } => (passes, holes),
+            _ => return None,
+        };
+        Some((passes.radial_stock_to_leave, picked))
+    }
 }
 
 /// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;

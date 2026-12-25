@@ -16,13 +16,13 @@ use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::Value;
-use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
 
 use super::CommandSpec;
+use super::manufacture_stock_check::{ReadStock, stock_solid_to_grow};
 use super::remove_history::{Frozen, FrozenPayload, freeze};
 use crate::params::bad;
 use crate::schema::manufacture_stock::{StockToBody, StockToBodyParams};
@@ -55,7 +55,7 @@ struct Planned {
     /// The stock asked for: after this operation of the last setup, else after the whole setup.
     operation: Option<String>,
     /// The bodies a body stock names, as solids.
-    bodies: Vec<(String, PartSolid)>,
+    bodies: Vec<ReadStock>,
     /// "OP10 Pocket1" or "OP10".
     label: String,
 }
@@ -108,11 +108,9 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
     let st = s.world_state()?;
     let mut bodies = Vec::new();
     for (su, _) in &setups {
-        if let Stock::Body { body } = &su.stock {
-            let b = st.body(body).ok_or_else(|| bad(CMD, format!("setup {:?}: its stock body {body:?} is not in the design", su.id)))?;
-            let solid = PartSolid::new(vec![b.body.clone()]).map_err(|e| bad(CMD, format!("setup {:?}: its stock body {body:?}: {e}", su.id)))?;
-            bodies.push((body.clone(), solid));
-        }
+        // Grown stock is wherever the body is nearer than the growth, so its distance has to be
+        // exact that far out, not its box's: that put thin slabs of material off the body.
+        bodies.extend(stock_solid_to_grow(&st, &su.stock).map_err(|e| bad(CMD, format!("setup {:?}: {e}", su.id)))?);
     }
     let target = setups.last().map(|(su, _)| su).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
     let op_name = operation.and_then(|op| target.operations.iter().find(|o| o.id == op)).map(|o| o.name.clone());
@@ -134,7 +132,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
             operations: if with_operations { ops.iter().map(|(t, tool)| OperationRun { toolpath: t, tool }).collect() } else { Vec::new() },
         })
         .collect();
-    let bodies: Vec<(&str, &dyn Obstacle)> = p.bodies.iter().map(|(n, b)| (n.as_str(), b as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = p.bodies.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let options = ProcessOptions { cell: Some(cell), grow, ..ProcessOptions::default() };
     let done = process::run(&runs, &bodies, &options, cancel).map_err(|e| bad(CMD, e.to_string()))?;
     if !done.complete {
@@ -181,6 +179,15 @@ fn fit_bound(cell: f64, diagonal: f64) -> f64 {
     (2.0 * cell).max(1e-3 * diagonal)
 }
 
+/// The most the body stands outside the real stock: its growth, the fit, how far a point can be
+/// from its column's centre line, and what [`DexelStock::joined_where_it_touches`] adds (heights
+/// rounded out a quarter of a cell, and a cell filled where the stock only touched itself).
+///
+/// [`DexelStock::joined_where_it_touches`]: solidcraft_cam_sim::DexelStock::joined_where_it_touches
+fn oversize(cell: f64, grow: f64, fit: f64) -> f64 {
+    grow + fit + std::f64::consts::SQRT_2 * cell / 2.0 + 1.25 * cell
+}
+
 /// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
 /// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
 /// from the stock before any cut (which holds every later stock), then checked on the mesh.
@@ -189,13 +196,15 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
     // Growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
+    // Joining rounds the heights out by at most a quarter of a cell more.
     let mut fit = fit_bound(cell, d0);
     for _ in 0..3 {
-        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * snapshot_growth(cell, fit));
+        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, fit) + cell / 4.0));
     }
     let grow = snapshot_growth(cell, fit);
     let stock = simulate(p, cell, grow, true, cancel)?;
-    let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
+    // A sloping or rounded surface touches itself at corners of the grid, which no solid can.
+    let mesh = stock.body_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
     let (lo, hi) = mesh_box(&mesh);
     let d = diagonal(lo, hi);
     if fit_bound(cell, d) > fit {
@@ -328,7 +337,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         cell,
         grown_by: grow,
         fit,
-        oversize: grow + fit + std::f64::consts::SQRT_2 * cell / 2.0,
+        oversize: oversize(cell, grow, fit) + planned.bodies.iter().map(|b| b.proud).fold(0.0, f64::max),
         triangles,
         faces,
         volume,

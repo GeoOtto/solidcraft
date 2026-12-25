@@ -17,7 +17,7 @@ pub const ARCHIVE_FOLDER: &str = "Archive G-code";
 pub const MAX_NAME_LEN: usize = 120;
 
 /// A program name read by the shop standard: `<part>_OP<op><stage><rev><try>`, for example
-/// `7501-201.a_OP50-2B` or `00STD-4800-0004_OP50-1AR3`.
+/// `1234-501.a_OP50-2B` or `00STD-4800-0004_OP50-1AR3`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramName {
     /// The customer's part number as they write it, with their subitem style; a fixture
@@ -240,7 +240,7 @@ pub fn o_word(number: u32) -> String {
     format!("O{number:05}")
 }
 
-/// A fixture's program (`7501-201.a-FX50_OP10-1A`, `FX-0123_OP10A`, or a name with "fixture" in
+/// A fixture's program (`1234-501.a-FX50_OP10-1A`, `FX-0123_OP10A`, or a name with "fixture" in
 /// it): never filed under the part's op. The same rule as ProShop's G-code drop box.
 pub fn is_fixture_program(name: &str) -> bool {
     if name.to_ascii_lowercase().contains("fixture") {
@@ -397,7 +397,7 @@ pub fn filing_plan(
 
 /// The program's file and its setup sheet's, side by side in the op folder, from the program's
 /// name (kept as typed) and the post's extension (`nc` for every Haas, `eia` for the Mazak):
-/// `7501-201.a_OP50-2B.nc` and `7501-201.a_OP50-2B.sheet.json`. Its pictures take the same stem
+/// `1234-501.a_OP50-2B.nc` and `1234-501.a_OP50-2B.sheet.json`. Its pictures take the same stem
 /// (`crate::pictures::picture_names`). `None` when nothing is left of the name.
 pub fn program_files(name: &str, extension: &str) -> Option<(String, String)> {
     let stem = file_stem(name)?;

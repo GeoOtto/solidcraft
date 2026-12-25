@@ -57,15 +57,15 @@ fn pf(customer: &str, folder: &str) -> PartFolder {
 #[test]
 fn part_folders_by_the_filers_rule() {
     let listing = vec![
-        pf("ACME", "2-12783-04"),
-        pf("ACME", "2-12783-04 A"),
+        pf("ACME", "9-99999-04"),
+        pf("ACME", "9-99999-04 A"),
         pf("TP Co", "TP-1000 (ProShop Import)"),
         pf("TP Co", "TP-100"),
         pf("Beta", "X-1"),
         pf("Gamma", "x-1"),
     ];
-    assert_eq!(find_part_folder("2-12783-04", &listing), Ok(FolderMatch::One(pf("ACME", "2-12783-04"))));
-    assert_eq!(find_part_folder("2-12783-04 a", &listing), Ok(FolderMatch::One(pf("ACME", "2-12783-04 A"))));
+    assert_eq!(find_part_folder("9-99999-04", &listing), Ok(FolderMatch::One(pf("ACME", "9-99999-04"))));
+    assert_eq!(find_part_folder("9-99999-04 a", &listing), Ok(FolderMatch::One(pf("ACME", "9-99999-04 A"))));
     assert_eq!(find_part_folder("TP-1000", &listing), Ok(FolderMatch::One(pf("TP Co", "TP-1000 (ProShop Import)"))));
     assert_eq!(find_part_folder("TP-100", &listing), Ok(FolderMatch::One(pf("TP Co", "TP-100"))));
     // The same part under two customers: both listed, nothing guessed.
@@ -104,14 +104,14 @@ fn setups(names: &[&str]) -> Vec<SetupNow> {
 #[test]
 fn name_setups_from_the_jobs_ops() {
     // A dovetail op on the saw (no machine) still gets a setup, first; then the CNC ops.
-    let j = job(Some("7501-201.a"), &[50, 60], &["OP40=DT on saw", "OP30=Saw cut"]);
+    let j = job(Some("1234-501.a"), &[50, 60], &["OP40=DT on saw", "OP30=Saw cut"]);
     let p = propose_setup_names(&j, &setups(&["Setup1", "Setup2", "Setup3", "Setup4"]));
     assert_eq!(
         p.renames,
         vec![
-            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "7501-201.a_OP40-1A".into(), op: 40 },
-            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "7501-201.a_OP50-1A".into(), op: 50 },
-            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "7501-201.a_OP60-1A".into(), op: 60 },
+            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "1234-501.a_OP40-1A".into(), op: 40 },
+            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "1234-501.a_OP50-1A".into(), op: 50 },
+            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "1234-501.a_OP60-1A".into(), op: 60 },
         ]
     );
     assert_eq!(p.left_alone, vec![("Setup4".to_string(), "no op left for it on the Work Order".to_string())]);
@@ -130,6 +130,60 @@ fn named_and_fixture_setups_are_left_alone() {
     );
     let none = propose_setup_names(&job(None, &[50], &[]), &setups(&["Setup1"]));
     assert!(none.renames.is_empty() && none.left_alone[0].1.contains("no part number"));
+}
+
+/// A job for `part` with these `ops` rows from a job file.
+fn job_with(part: &str, ops: &[&str]) -> JobContext {
+    use solidcraft_cam_sheet::job_file::{from_json, merge_into};
+    let mut j = JobContext::default();
+    let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "{part}"}}, "ops": [{}]}}"#, ops.join(","));
+    merge_into(&mut j, from_json(&file).unwrap(), None).unwrap();
+    j
+}
+
+fn cut(op: &str) -> String {
+    format!(r#"{{"op": "{op}", "machining": true, "resource": "VF-2SS"}}"#)
+}
+
+fn names(j: &JobContext, s: &[SetupNow]) -> Vec<String> {
+    propose_setup_names(j, s).renames.into_iter().map(|r| r.to).collect()
+}
+
+/// OP50.a is a separate piece: its letter goes on the part, in lower case, and it comes after OP50
+/// (George, 2026-12-24, proshop-project #27).
+#[test]
+fn an_op_with_a_letter_puts_it_on_the_part() {
+    let three = setups(&["Setup1", "Setup2", "Setup3"]);
+    let j = job_with("P", &[&cut("60"), &cut("50.B"), &cut("50")]);
+    assert_eq!(names(&j, &three), ["P_OP50-1A", "P.b_OP50-1A", "P_OP60-1A"]);
+    assert!(!j.notes.iter().any(|n| n.contains("50")), "{:?}", j.notes);
+    // Named already, on the part or on the op, or set for OP50 too: kept, and offered to no other.
+    let mut some = setups(&["Setup1", "p.B_OP50-1A", "Setup3"]);
+    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    some[1].op_number = Some(50);
+    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(propose_setup_names(&j, &some).left_alone, [("p.B_OP50-1A".to_string(), "already set for OP50.B".to_string())]);
+    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.b-1A", "Setup3"])), ["P_OP50-1A", "P_OP60-1A"]);
+    // Set for OP50 where only OP50.a is planned: that one's, so no other setup gets it.
+    let mut rough = setups(&["Rough", "Setup2"]);
+    rough[0].op_number = Some(50);
+    assert_eq!(names(&job_with("P", &[&cut("50.a"), &cut("60")]), &rough), ["P_OP60-1A"]);
+    // One that is not cut on a machine names nothing.
+    let deburr = r#"{"op": "60.a", "machining": false, "resource": "BENCH"}"#;
+    assert_eq!(names(&job_with("P", &[&cut("50"), deburr, &cut("70")]), &three), ["P_OP50-1A", "P_OP70-1A"]);
+}
+
+/// A part that is one piece already (`P.a`) gets no second letter: OP50.b's setup is left to the
+/// person, and is not handed to OP60 (Verify Vera, #775).
+#[test]
+fn a_part_that_ends_in_a_letter_leaves_a_lettered_op_to_the_person() {
+    let three = setups(&["Setup1", "Setup2", "Setup3"]);
+    let j = job_with("P-1.a", &[&cut("50"), &cut("50.b"), &cut("60")]);
+    assert_eq!(names(&j, &three), ["P-1.a_OP50-1A"]);
+    let left = propose_setup_names(&j, &three).left_alone;
+    assert!(left.len() == 2 && left.iter().all(|(_, why)| why.contains("OP50.b comes next")), "{left:?}");
+    // Named by hand, the next one is OP60 again.
+    assert_eq!(names(&j, &setups(&["Setup1", "P-1.a_OP50.B-1A", "Setup3"])), ["P-1.a_OP50-1A", "P-1.a_OP60-1A"]);
 }
 
 /// A setup already set for an OP number keeps its name, whatever it is called, and its op is

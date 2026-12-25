@@ -171,7 +171,8 @@ pub struct SetupCreateParams {
     /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
     /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "body", "body", "also": [...]}` (a design body, such as a casting, and any more
+    /// bodies that make up the stock with it) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
@@ -523,6 +524,21 @@ pub struct SetupUpdated {
     /// fit the operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds_kept: Vec<String>,
+    /// The later setups whose zero was taken from this one's and followed it (George, 2026-12-21:
+    /// "i would like it to follow").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedZero>,
+}
+
+/// A setup whose zero followed an earlier setup's zero it was taken from.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowedZero {
+    pub setup: String,
+    /// How far its zero moved, mm (0 when it could not follow).
+    pub by: f64,
+    /// Why it could not follow, in words; its zero then stayed where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The result of the operation commands that make or change one.

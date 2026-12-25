@@ -579,6 +579,8 @@ mod tests {
             proshop_resources: Vec::new(),
             tool_library: None,
             table: None,
+            tool_setter: None,
+            timing: Default::default(),
         }
     }
 
@@ -605,7 +607,7 @@ mod tests {
 
     fn run(m: &Machine, motions: Vec<NcMotion>) -> PostedFit {
         let options = ReplayOptions { tool_lengths: vec![(1, 100.0)], ..ReplayOptions::default() };
-        fit(&NcReadBack { motions, findings: Vec::new(), resolution: 0.0 }, m, &options, &|| false).unwrap()
+        fit(&NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }, m, &options, &|| false).unwrap()
     }
 
     fn near(w: &OffsetWindow, lowest: f64, highest: f64) -> bool {
@@ -707,7 +709,7 @@ mod tests {
             mv(4, dwo, -150.0, 80.0, 60.0, Some((-30.0, 0.0))),
             mv(5, dwo, 150.0, -80.0, -30.0, Some((-30.0, 0.0))),
         ];
-        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0 };
+        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         let f = run(&m, motions);
         assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
         assert!(f.windows.iter().all(OffsetWindow::fits), "{:?}", f.windows);
@@ -788,7 +790,7 @@ mod tests {
             mv(3, dwo, 150.0, 60.0, 40.0, Some((90.0, 0.0))),
             mv(4, dwo, 150.0, -60.0, -20.0, Some((90.0, 0.0))),
         ];
-        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0 };
+        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0, sections: Vec::new() };
         let flat = run(&m, vec![motions[0].clone()]);
         let f = run(&m, motions);
         assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);

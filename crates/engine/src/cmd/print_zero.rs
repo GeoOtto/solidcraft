@@ -213,7 +213,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Setups go with their part (George's rules: nothing in a setup is locked, nothing refuses).
     // A setup is carried when one of its part bodies moves: all its part bodies, its picked
-    // stock body and its design fixture bodies move too, the rest of it is carried by
+    // stock bodies and its design fixture bodies move too, the rest of it is carried by
     // `Setup::carry_with_part`, and its toolpaths go out of date (the setup is in their key). A
     // setup on another part stays exactly as it is, and so does a body it shares with a carried
     // one (both are named). Vera on #593.
@@ -225,11 +225,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             setup.part_bodies.clone()
         };
-        let stock = match &setup.stock {
-            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body.clone()),
-            _ => None,
-        };
-        (part, setup.fixture_bodies.iter().cloned().chain(stock).collect())
+        (part, setup.fixture_bodies.iter().cloned().chain(setup.stock.bodies()).collect())
     };
     let voting = bodies.clone();
     let carried: Vec<bool> = s.doc.manufacture.setups.iter().map(|x| named_by(x).0.iter().any(|b| voting.contains(b))).collect();
@@ -261,7 +257,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
 
     let planes: Vec<u64> = std::iter::once(record.plane).chain(record.views.iter().map(|v| v.plane)).collect();
     carry_annotations(s.doc_mut(), &planes, &bodies, t);
-    // The print's places and its waiting notes go with the part.
+    // The print's places, its waiting notes and its views laid over the part go with the part.
     let shift = |a: &mut [f64; 3]| {
         for k in 0..3 {
             a[k] += t[k];
@@ -269,9 +265,11 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut moved = record;
     for row in &mut moved.rows {
+        row.places.iter_mut().for_each(|p| shift(&mut p.at));
         if let Some(size) = &mut row.size {
             for c in &mut size.candidates {
                 c.at.iter_mut().for_each(shift);
+                c.places.iter_mut().for_each(|p| shift(&mut p.at));
             }
         }
         if let Some(id) = row.note
@@ -282,6 +280,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
             note.anchor.z += t[2];
         }
     }
+    super::print_views::carry(s, &moved.laid, t);
     let mfg = super::manufacture::manufacture(s);
     mfg.prints[index] = moved;
     for (setup, carry) in mfg.setups.iter_mut().zip(&carried) {

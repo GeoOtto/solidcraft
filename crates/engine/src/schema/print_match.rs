@@ -160,7 +160,7 @@ pub const MAX_CANDIDATES: usize = 8;
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Candidate {
     /// `hole` (a hole's diameter), `counterbore`, `countersink`, `distance` (between parallel
-    /// flat faces), `diameter` or `radius` (of a round face), `angle`.
+    /// flat faces), `diameter` or `radius` (of a round face), `angle`, `chamfer` (a leg).
     pub what: String,
     /// The size, mm (degrees for an angle).
     pub size: f64,
@@ -168,12 +168,12 @@ pub struct Candidate {
     pub off: f64,
     /// Whether it is within the callout's limits.
     pub within: bool,
-    /// How many holes of this size there are, for a hole.
+    /// How many holes, or chamfers, of this size there are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
     /// The faces it is measured between or on: body and face index (and name when it has one).
     pub faces: Vec<FaceRef>,
-    /// For a hole: where each hole starts.
+    /// For a hole: where each hole starts. For a chamfer: a point on each one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<[f64; 3]>,
     /// For a chamfer: its angle to the face its leg is measured along, degrees.

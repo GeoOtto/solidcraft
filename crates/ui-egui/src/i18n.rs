@@ -1732,6 +1732,10 @@ mod tests {
             for name in names {
                 rest = rest.replace(name, "");
             }
+            // A `{placeholder}` is a name in the code, never shown.
+            for name in placeholders(text) {
+                rest = rest.replace(&format!("{{{name}}}"), "");
+            }
             let words = rest.split(|c: char| !c.is_ascii_alphabetic()).map(str::to_ascii_lowercase);
             if let Some(word) = words.into_iter().find(|w| british.contains(&w.as_str())) {
                 found.push(format!("{id}: {word}"));

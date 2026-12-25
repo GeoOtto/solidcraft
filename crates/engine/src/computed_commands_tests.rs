@@ -998,6 +998,44 @@ fn edit_start_cache_catchup_keeps_worker_prepared_occurrences() {
     assert_eq!(s.evaluations, evaluations + 1);
 }
 
+/// A part an import's checks healed while the sketch was open comes in with the catch-up: other
+/// bodies from the same document, so what is kept by the design's revision is worked out again.
+#[test]
+fn edit_start_cache_catchup_with_a_healed_import_raises_the_design_revision() {
+    use solidcraft_doc::display_quality::DisplayQuality;
+    use solidcraft_kernel::{HealedBody, ImportChecks, ImportReport, box_solid};
+    use solidcraft_kernel_api::Vec3;
+    for healed in [false, true] {
+        let dir = std::env::temp_dir().join(format!("solidcraft-catchup-healed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let step = dir.join("block.step");
+        let mut made = Session::default();
+        made.execute("solid.box", &json!({"length":60,"width":40,"height":20})).unwrap();
+        made.execute("file.export", &json!({"path":step})).unwrap();
+        let mut s = Session::default();
+        let import = s.execute("file.insert_step", &json!({"path":step,"link":false})).unwrap()["feature"].as_u64().unwrap();
+        s.execute("sketch.create", &json!({})).unwrap();
+        s.mark_sketch_entered_by_person();
+        s.prepare_view_close(1).unwrap();
+        assert!(s.needs_sketch_finish_evaluation());
+        if healed {
+            let body = box_solid(Vec3::ZERO, Vec3::new(60.0, 20.0, 20.0)).unwrap();
+            let faces = body.face_count();
+            let body = HealedBody { index: 0, body, face_origin: vec![0; faces], face_source: (0..faces).collect() };
+            let checks = ImportChecks::ended_for_tests(Vec::new(), vec![body]);
+            let result = s.model.results.iter_mut().find(|r| r.id == import).unwrap();
+            result.import_report =
+                Some(Arc::new(ImportReport { parts: 1, solids: 1, issues: Vec::new(), single_root: true, split_edges: 0, checks }));
+            assert!(s.model.settle_import_checks());
+        }
+        let revision = s.doc_revision();
+        let ready = s.ahead().refresh_sketch_model(DisplayQuality::Normal).unwrap();
+        assert!(s.accept_refreshed_sketch_model(ready));
+        assert_eq!(s.doc_revision() != revision, healed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn edit_start_component_restore_does_not_evaluate_the_pending_suffix() {
     let mut s = Session::default();

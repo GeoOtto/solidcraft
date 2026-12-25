@@ -15,15 +15,15 @@ fn full() -> String {
       "written": "2026-12-09T08:00:00-05:00",
       "work_order": {"number": "26-1238", "quantity": 40, "due": "2026-12-18", "leave_by": "2026-12-16", "status": "Active",
                      "link": "https://shop.example.com/workorders/26-1238"},
-      "part": {"number": "7501-201", "rev": "A", "name": "Cover plate"},
+      "part": {"number": "1234-501", "rev": "A", "name": "Cover plate"},
       "stock": [{"material": "Aluminum", "grade": "6061-T6", "shape": "plate", "size": {"x": 4.25, "y": 2.5, "z": 0.75},
                  "inventory_id": "MAT-45", "note": "saw cut 4.25", "ops": [50, 50, 60]},
                 {"material": "Aluminum", "shape": "bar_round", "diameter": 1.0, "length": 6.0}],
       "ops": [{"op": 10, "description": "Plan", "kind": "Planning"},
               {"op": 50, "description": "Mill top", "kind": "CNC", "resource": "VM-05", "setup_minutes": 30.0, "run_minutes": 4.5}],
       "fixtures": [{"id": "FX-0123", "ops": [50], "link": "https://shop.example.com/fixtures/FX-0123"}],
-      "folders": {"part": "K:\\Current Projects\\ACME\\7501-201", "designs": "K:\\Current Projects\\ACME\\7501-201\\CAM_Data",
-                  "programs": "K:\\Current Projects\\ACME\\7501-201\\G-Code"},
+      "folders": {"part": "K:\\Current Projects\\ACME\\1234-501", "designs": "K:\\Current Projects\\ACME\\1234-501\\CAM_Data",
+                  "programs": "K:\\Current Projects\\ACME\\1234-501\\G-Code"},
       "future_key": {"ignored": true}
     }"#
     .to_string()
@@ -39,7 +39,7 @@ fn a_full_file_reads_every_key_in_mm() {
     assert_eq!(f.work_order.as_deref(), Some("26-1238"));
     assert_eq!(f.quantity, Some(40));
     assert_eq!((f.due.as_deref(), f.leave_by.as_deref(), f.status.as_deref()), (Some("2026-12-18"), Some("2026-12-16"), Some("Active")));
-    assert_eq!((f.part_number.as_deref(), f.revision.as_deref(), f.part_name.as_deref()), (Some("7501-201"), Some("A"), Some("Cover plate")));
+    assert_eq!((f.part_number.as_deref(), f.revision.as_deref(), f.part_name.as_deref()), (Some("1234-501"), Some("A"), Some("Cover plate")));
     let plate = &f.stock[0];
     assert_eq!(plate.shape, StockShape::Plate);
     let size = plate.size.unwrap();
@@ -53,7 +53,7 @@ fn a_full_file_reads_every_key_in_mm() {
     assert_eq!(f.ops[1].resource.as_deref(), Some("VM-05"));
     assert_eq!(f.ops[1].run_minutes, Some(4.5));
     assert_eq!(f.fixtures[0].id, "FX-0123");
-    assert_eq!(f.programs_folder.as_deref(), Some("K:\\Current Projects\\ACME\\7501-201\\G-Code"));
+    assert_eq!(f.programs_folder.as_deref(), Some("K:\\Current Projects\\ACME\\1234-501\\G-Code"));
     assert_eq!(f.written_at, Some(NOW), "08:00 at -05:00 is 13:00 UTC");
     assert!(f.notes.is_empty(), "{:?}", f.notes);
 }
@@ -161,17 +161,46 @@ fn long_lists_are_cut_and_bad_rows_dropped() {
 }
 
 #[test]
+fn a_lettered_op_is_its_own_op_and_only_machining_ops_name_setups() {
+    let rows = r#", "part": {"number": "1234-501"}, "written": "2026-12-09T08:00:00-05:00", "ops": [
+        {"op": "50", "description": "Side 1", "machining": true, "resource": "VF-2SS"},
+        {"op": "50.a", "description": "Side 2", "machining": true, "resource": "VM-Small"},
+        {"op": "50.A", "resource": "VM-05"},
+        {"op": "60.a", "description": "Deburr", "machining": false, "resource": "BENCH"},
+        {"op": 70, "description": "Inspect", "machining": false, "resource": "INSPECT-01"},
+        {"op": 80, "resource": "VM-05", "machining": "yes"},
+        {"op": "a"}, {"op": "90."}, {"op": "90.1"}, {"op": "90.abcde"}, {"op": 90.5}, {"op": "99999999999"}]"#;
+    let f = from_json(&head(rows)).unwrap();
+    assert_eq!(f.ops.iter().map(|o| o.number()).collect::<Vec<_>>(), ["50", "50.a", "60.a", "70", "80"]);
+    assert_eq!(f.ops.iter().map(|o| o.machining).collect::<Vec<_>>(), [Some(true), Some(true), Some(false), Some(false), None]);
+    assert!(f.notes.iter().any(|n| n.contains("OP50.A is listed twice")), "{:?}", f.notes);
+    assert_eq!(f.notes.iter().filter(|n| n.contains("no usable op number")).count(), 6, "{:?}", f.notes);
+    let mut job = JobContext::default();
+    merge_into(&mut job, f, Some(NOW)).unwrap();
+    // OP50 keeps its own machine and name; the inspection op's work center names no setup.
+    let planned = |op, resource: &str| PlannedMachine { op: Some(op), resource: resource.into() };
+    assert_eq!(job.machines, vec![planned(50, "VF-2SS"), planned(80, "VM-05")]);
+    assert_eq!(job.op_names[0], PlannedOp { op: 50, name: "Side 1".into() });
+    assert_eq!(job.ops.iter().filter(|o| o.is_lettered_setup_op()).map(|o| o.number()).collect::<Vec<_>>(), ["50.a"]);
+    // A row's own `ops`: text reads as a number, and an op left out is said, never dropped quietly.
+    let f = from_json(&head(r#", "stock": [{"ops": ["50", 60, "50.a", "x"]}], "fixtures": [{"id": "FX-1", "ops": ["50.b"]}]"#)).unwrap();
+    assert_eq!((f.stock[0].ops.clone(), f.fixtures[0].ops.len()), (vec![50, 60], 0));
+    assert_eq!(f.notes.len(), 3, "{:?}", f.notes);
+    assert!(f.notes[0].contains("stock row 1 is for OP50.a") && f.notes[2].contains("fixture FX-1 is for OP50.b"), "{:?}", f.notes);
+}
+
+#[test]
 fn the_file_adds_to_the_flags_and_must_agree_with_them() {
     let flags = |args: &[&str]| take_job_args_with(args.iter().map(|a| a.to_string()), &|_| from_json(&full()), Some(NOW));
     // Agreeing flags, in another case and with the folder's separators turned: loaded.
     let (job, rest) = flags(&[
         "--work-order",
         " 26-1238 ",
-        "--part=7501-201",
+        "--part=1234-501",
         "--rev",
         "a",
         "--sheet-folder",
-        "k:/current projects/acme/7501-201/g-code/",
+        "k:/current projects/acme/1234-501/g-code/",
         "--job",
         "x.json",
         "part.step",
@@ -189,7 +218,7 @@ fn the_file_adds_to_the_flags_and_must_agree_with_them() {
     // Each disagreeing flag refuses the whole job and names both values.
     for (args, both) in [
         (vec!["--work-order", "26-1239"], ["26-1239", "26-1238"]),
-        (vec!["--part", "7501-202"], ["7501-202", "7501-201"]),
+        (vec!["--part", "1234-502"], ["1234-502", "1234-501"]),
         (vec!["--rev", "B"], ["B", "A"]),
         (vec!["--sheet-folder", "K:\\Other\\G-Code"], ["K:\\\\Other\\\\G-Code", "G-Code"]),
         (vec!["--machine", "OP50=VF-2SS"], ["VF-2SS", "VM-05"]),

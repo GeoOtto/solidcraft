@@ -112,9 +112,14 @@ pub(crate) fn raw_stock_top(st: &ModelState, setups: &[Setup], setup: &Setup, fr
                     .ok_or_else(|| format!("the stock comes from setup {earlier:?}, which is not in the document"))?;
                 seen.push(earlier.as_str());
             }
-            Stock::Body { body } => {
+            stock @ Stock::Body { .. } => {
                 let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
-                return Ok((body_top(st, frame, &surface_frame, body)?, vec![body.clone()]));
+                let bodies = stock.bodies();
+                let mut top: Option<f64> = None;
+                for body in &bodies {
+                    top = top.into_iter().chain(body_top(st, frame, &surface_frame, body)?).reduce(f64::max);
+                }
+                return Ok((top, bodies));
             }
             stock => return Ok((Some(shape_top(stock, &Frame::of_wcs(&owner.wcs)?, frame)?), Vec::new())),
         }
