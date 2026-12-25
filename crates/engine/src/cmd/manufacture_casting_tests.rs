@@ -468,7 +468,8 @@ fn a_hole_in_line_with_the_one_clicked_is_named() {
     let ears: Vec<super::Gone> = (0..b.body.face_count()).filter_map(|f| super::hole_wall(&st, b, f).map(|(o, a, r)| super::hole(&st, b, (f, o, a, r)))).collect();
     assert_eq!(ears.len(), 2);
     let mut both = super::workbench(&s, Some(&copy), "test").unwrap();
-    let faces: Vec<String> = ears.iter().flat_map(|g| &g.faces).map(|f| format!("{copy}::{}", solidcraft_doc::naming::face_names(b)[*f])).collect();
+    let faces = ears.iter().flat_map(|g| &g.faces).filter_map(|f| super::face_of(&st, b, *f));
+    let faces: Vec<[f64; 3]> = faces.map(|p| [p.point.x, p.point.y, p.point.z]).collect();
     run(&mut both, "face.delete", json!({"faces": faces, "body": copy}));
     let map = super::FeatureMap::of(&b.body);
     let lost = super::gone_along(&st, b, &both, &ears[..1], Some(&map));

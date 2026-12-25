@@ -74,6 +74,8 @@ fn a_mill_along_a_side_leaves_what_it_stands_off_it() {
     take_off(&mut spots, FRONT, &along(-5.762, -20.0), &tool);
     take_off(&mut spots, FRONT, &path(&[(-10.0, -5.0, -20.0), (30.0, -5.0, -20.0)]), &tool);
     assert!(near(left(&spots), 0.762));
+    // A pass along the part's back, 30 behind.
+    assert_eq!(leaves(front(), FRONT, &along(35.0, -20.0), &tool), None);
     // A drill's flank leaves no flat.
     assert_eq!(leaves(front(), FRONT, &along(-5.0, -20.0), &mill(ToolKind::Drill)), None);
 }

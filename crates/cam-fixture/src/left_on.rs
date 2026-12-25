@@ -144,6 +144,10 @@ fn pass(spots: &mut [Spot], out: Vec3, (a, b): (Vec3, Vec3), axis: Vec3, r: f64,
         if !(left < s.left && left <= FAR) {
             continue;
         }
+        // Along the part's other side the tool never meets this one.
+        if !by_end && left <= -2.0 * r {
+            continue;
+        }
         let covers = if by_end {
             let o = off(p);
             o.dot(o) <= r * r
