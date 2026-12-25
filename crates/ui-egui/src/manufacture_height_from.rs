@@ -131,7 +131,7 @@ pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows:
     let [top, bottom, clearance, retract] = follows;
     let one = |height: Height, now: f64, follows: bool| {
         let m = form.heights_from.of(height);
-        let typed = HeightRef { from: HeightFrom::Absolute, offset: now, follows };
+        let typed = HeightRef { from: HeightFrom::Absolute, offset: now, follows, lost_over_top: None };
         if m.from == HeightFrom::Absolute {
             return typed;
         }
@@ -146,7 +146,7 @@ pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows:
                 None => return typed,
             },
         };
-        HeightRef { from: m.from.clone(), offset, follows: false }
+        HeightRef { from: m.from.clone(), offset, follows: false, lost_over_top: None }
     };
     let [t, b, c, r] = now;
     let made = HeightRefs {

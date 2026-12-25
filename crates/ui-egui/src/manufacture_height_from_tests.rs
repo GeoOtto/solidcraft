@@ -188,6 +188,29 @@ fn automatic_is_still_automatic_when_the_toolpath_is_opened_again() {
     assert_eq!(edit.top, form.top);
 }
 
+/// A toolpath saved before Automatic was kept has plain heights: they open as typed, and stay so
+/// when it is saved again, though the form would fill in the same numbers.
+#[test]
+fn an_older_toolpaths_heights_open_as_typed() {
+    let (mut app, _, mut form) = job();
+    let doc = app.session.doc.clone();
+    crate::manufacture_operation_form::measure(&mut app, &mut form);
+    let (id, mut params) = form.command(&doc).unwrap();
+    params["kind"]["passes"].as_object_mut().unwrap().remove("height_refs");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    let saved = (edit.top.clone(), edit.bottom.clone(), edit.clearance.clone(), edit.retract.clone());
+    read_clear(&app, None, &mut edit);
+    next_frame(&app, &mut edit, false);
+    for height in [Height::Top, Height::Bottom, Height::Clearance, Height::Retract] {
+        assert_eq!(chosen_now(&edit, height), Choice::Typed, "{height:?}");
+    }
+    assert_eq!((edit.top.clone(), edit.bottom.clone(), edit.clearance.clone(), edit.retract.clone()), saved);
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
+}
+
 /// Saved in the moment a new plane's levels are being read: what a height is
 /// measured from is kept, and the toolpath measures it there.
 #[test]
