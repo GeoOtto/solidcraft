@@ -115,12 +115,13 @@ fn marks_hold_for_their_setup_until_the_design_changes() {
 
 #[test]
 fn the_lines_round_the_one_being_run_are_always_as_many() {
-    let program = "%\nO00020\nG20\nG0 X1.\nG1 Z-.1\nX2.\nM30\n%";
-    let rows = |line| lines_round(program, line).split('\n').map(str::to_string).collect::<Vec<_>>();
+    let program = PlayedText::new(20, "%\nO00020\nG20\nG0 X1.\nG1 Z-.1\nX2.\nM30\n%".into());
+    let rows = |line| lines_round(Some((&program, line))).split('\n').map(str::to_string).collect::<Vec<_>>();
     assert_eq!(rows(5), ["      3  G20", "      4  G0 X1.", ">     5  G1 Z-.1", "      6  X2.", "      7  M30"]);
     assert_eq!(rows(1), ["", "", ">     1  %", "      2  O00020", "      3  G20"]);
     assert_eq!(rows(2), ["", "      1  %", ">     2  O00020", "      3  G20", "      4  G0 X1."]);
     assert_eq!(rows(8), ["      6  X2.", "      7  M30", ">     8  %", "", ""]);
     assert_eq!(rows(0), vec![""; LINES_SHOWN]);
     assert_eq!(rows(usize::MAX), vec![""; LINES_SHOWN]);
+    assert_eq!(lines_round(None).split('\n').count(), LINES_SHOWN);
 }

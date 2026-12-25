@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
+use solidcraft_engine::cmd::manufacture_play_program::PlayedText;
 use solidcraft_engine::cmd::manufacture_playback::{Player, ToolOutline, begin_playback};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
 use solidcraft_kernel::api::Vec3;
@@ -260,15 +261,13 @@ fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bo
     st.go_on = go_on;
 }
 
-/// The lines of `program` round `line` (from 1), the one being run marked with an arrow: what the
-/// control's screen shows. Always [`LINES_SHOWN`] of them, so the panel under it holds still.
-pub(crate) fn lines_round(program: &str, line: usize) -> String {
-    let before = LINES_SHOWN / 2;
-    let mut text = program.lines().zip(1usize..).skip(line.saturating_sub(before + 1)).peekable();
+/// The lines of a program round the one being run (from 1), that one marked with an arrow: what
+/// the control's screen shows. Always [`LINES_SHOWN`] of them, so the panel under it holds still.
+pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>) -> String {
     let rows = (0..LINES_SHOWN).map(|k| {
-        let at = line.checked_add(k)?.checked_sub(before).filter(|_| line > 0)?;
-        let (row, _) = text.next_if(|(_, n)| *n == at)?;
-        Some(format!("{} {at:>5}  {row}", if at == line { '>' } else { ' ' }))
+        let (program, line) = run.filter(|(_, line)| *line > 0)?;
+        let at = line.checked_add(k)?.checked_sub(LINES_SHOWN / 2)?;
+        Some(format!("{} {at:>5}  {}", if at == line { '>' } else { ' ' }, program.row(at)?))
     });
     rows.map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n")
 }
@@ -475,8 +474,8 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     )
     .on_hover_text(tr!("help.cam.playback_plays"));
     if !player.programs().is_empty() {
-        let run = player.line(st.at).and_then(|l| Some((l.line, player.programs().get(l.program)?)));
-        let lines = run.map_or_else(|| lines_round("", 0), |(line, p)| lines_round(&p.text, line));
+        let run = player.line(st.at).and_then(|l| Some((player.programs().get(l.program)?, l.line)));
+        let lines = lines_round(run);
         ui_kit::text(ui, &lines, ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(tr!("help.cam.playback_lines"));
     }
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.

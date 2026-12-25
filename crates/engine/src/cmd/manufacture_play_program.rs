@@ -28,6 +28,24 @@ pub struct PlayedText {
     /// Its O number.
     pub number: u32,
     pub text: String,
+    /// Where each line starts in `text`, so a line of a long program is found at once.
+    starts: Vec<usize>,
+}
+
+impl PlayedText {
+    #[must_use]
+    pub fn new(number: u32, text: String) -> PlayedText {
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+        PlayedText { number, text, starts }
+    }
+
+    /// Line `line` of it, from 1. Cheap.
+    #[must_use]
+    pub fn row(&self, line: usize) -> Option<&str> {
+        let from = *self.starts.get(line.checked_sub(1)?)?;
+        self.text.get(from..)?.lines().next()
+    }
 }
 
 /// How far apart a toolpath's place and the program's may be to be the same place, mm: a little
@@ -104,14 +122,14 @@ impl ProgramRuns {
         let mut out = ProgramRuns::default();
         let mut names = Vec::new();
         let mut moves = Vec::new();
-        for p in &programs {
+        for p in programs {
             if cancel() {
                 return Err(STOPPED.into());
             }
             let back = solidcraft_cam_post::haas::read_back_posted(&p.text, machine, &compensated);
             moves.push(program_moves(&back, machine.rapid));
             names.push(back.sections.into_iter().map(|s| (s.line, s.name)).collect::<Vec<_>>());
-            out.texts.push(PlayedText { number: p.number, text: p.text.clone() });
+            out.texts.push(PlayedText::new(p.number, p.text));
         }
         let read: Vec<_> = section_operations(&names, &posted, setup.runs().len() <= 1).into_iter().zip(moves).collect();
         for t in &toolpaths {
