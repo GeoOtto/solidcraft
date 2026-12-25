@@ -196,7 +196,7 @@
     "ui.cam_op_probe_kind": "Measure",
     "ui.cam_op_probe_none_picked": "Nothing picked yet",
     "ui.cam_op_probe_null_band": "Null band",
-    "ui.cam_op_probe_offset": "Updates work offset",
+    "ui.cam_op_probe_offset": "Updates offset",
     "ui.cam_op_probe_pocket_x": "Channel in X (pocket)",
     "ui.cam_op_probe_pocket_y": "Channel in Y (pocket)",
     "ui.cam_op_probe_print": "Print result",
