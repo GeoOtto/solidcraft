@@ -5909,6 +5909,8 @@ fn measure_front<K: Regions>(
     spacing: f64,
     stop: Stop,
 ) -> Result<Vec<Sample>, ToolpathError> {
+    // Each front's grids take a while to fill on a big area, and thousands of fronts wait their turn.
+    stop.check()?;
     check_regions(prev)?;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -5928,10 +5930,10 @@ fn measure_front<K: Regions>(
     for (ci, chain) in chains.iter().enumerate() {
         let mut along = 0.0;
         for s in &chain.segs {
-            stop.check()?;
             let len = s.length();
             let n = (len / spacing).ceil().max(1.0) as usize;
             for j in 1..=n {
+                stop.check()?;
                 let t = j as f64 / n as f64;
                 // The sweep up to just behind the tool, so the circle ahead is in material.
                 let behind = t - (1e-3 / len.max(TOL)).min(t);
@@ -6697,6 +6699,16 @@ mod tests {
         assert_eq!(floor_beside(&k, &[], &all, on, 5.0).unwrap(), None);
         // Farther across than asked: the way there would be a cut of its own.
         assert_eq!(floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 1.5).unwrap(), None);
+    }
+
+    /// On a very big block Stop waited for every pass left to be made ready to
+    /// measure (9 s, a blank saved 157 in long, 2026-12-24).
+    #[test]
+    fn a_stop_is_heard_before_a_pass_is_made_ready_to_measure() {
+        let stopped = std::sync::atomic::AtomicBool::new(true);
+        // The radius is no use, which is only found once the work has begun.
+        let got = measure_front(&solidcraft_kernel::backend::Solidcore, &[], &[], 0, &[], 0.0, 1.0, Stop::on(&stopped));
+        assert!(matches!(got, Err(ToolpathError::Cancelled)), "{got:?}");
     }
 
     #[test]
