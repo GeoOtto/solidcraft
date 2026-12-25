@@ -115,13 +115,15 @@ pub(crate) struct Split {
     steep_grown: Vec<bool>,
     /// Lowest and highest tip height at the corners of the steep cells.
     steep_z: Option<(f64, f64)>,
+    /// The tip heights at the cells' corners, as far as they are known.
+    heights: crate::waterline::Heights,
 }
 
 impl Split {
     #[cfg(test)]
     pub(crate) fn for_tests(origin: [f64; 2], cell: f64, n: usize, m: usize, shallow: Vec<bool>) -> Self {
         let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
-        Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None }
+        Split { origin, cell, n, m, shallow_grown: shallow.clone(), shallow, steep_grown: steep, steep_z: None, heights: Default::default() }
     }
     pub(crate) fn index_of(&self, p: [f64; 2]) -> Option<usize> {
         self.index(p)
@@ -189,15 +191,25 @@ fn split(part: &dyn Surface, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &St
         |i| {
             let stop = Stop::quiet(flag);
             stop.check()?;
+            // Each looked for from the one before it: the same answer, found sooner.
+            let mut near = None;
             (0..=m)
                 .map(|j| {
-                    let d = part.drop(stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
-                    Ok(d.z.map_or(s.floor, |z| z.max(s.floor)))
+                    let (x, y) = (min[0] + i as f64 * cell, min[1] + j as f64 * cell);
+                    let d = match near {
+                        Some(near) => part.drop_near(stack, x, y, near, dtol, stop)?,
+                        None => part.drop(stack, x, y, dtol, stop)?,
+                    };
+                    near = d.z;
+                    let known = d.z.filter(|_| d.settled).unwrap_or(f64::NEG_INFINITY);
+                    Ok((d.z.map_or(s.floor, |z| z.max(s.floor)), known))
                 })
-                .collect::<Result<Vec<f64>, SurfaceError>>()
+                .collect::<Result<(Vec<f64>, Vec<f64>), SurfaceError>>()
         },
         &mut |started| stop.report(0.1 * started as f64 / (n + 1) as f64),
     )?;
+    let (rows, known): (Vec<Vec<f64>>, Vec<Vec<f64>>) = rows.into_iter().unzip();
+    let heights = crate::waterline::Heights { origin: min, cell, rows: known, within: dtol };
     let height = |i: usize, j: usize| -> Result<f64, SurfaceError> {
         rows.get(i).and_then(|r| r.get(j)).copied().ok_or(SurfaceError::Parameter { name: "slope grid", value: cell })
     };
@@ -221,7 +233,7 @@ fn split(part: &dyn Surface, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &St
     let steep: Vec<bool> = shallow.iter().map(|&b| !b).collect();
     let shallow_grown = grow(&shallow, n, m, cell, reach);
     let steep_grown = grow(&steep, n, m, cell, reach);
-    Ok(Split { origin: min, cell, n, m, shallow, shallow_grown, steep_grown, steep_z })
+    Ok(Split { origin: min, cell, n, m, shallow, shallow_grown, steep_grown, steep_z, heights })
 }
 
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
@@ -1243,7 +1255,7 @@ fn steep_passes(
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
         let z = zhi - dz * k as f64;
         clock.lap("other");
-        let level = crate::waterline::level(part, &wide, z, lo, hi, sp.cell, s.tolerance, stop)?;
+        let level = crate::waterline::level_over(part, &wide, z, lo, hi, sp.cell, s.tolerance, &sp.heights, stop)?;
         clock.lap("waterline levels");
         let unsettled = level.unsettled.first().map(|&p| Finding { at: [p[0], p[1], z], kind: FindingKind::Unreached });
         let loops = level
@@ -1961,10 +1973,18 @@ fn shallow_passes(
     // The tip height's slope at a point over the steep slope's, from four exact drops a small
     // step apart (central differences); nothing under the tool reads as the floor, as the split.
     let tan = s.slope.tan();
+    // Where the tip rests, looked for from the height the split found beside it: the same answer.
+    let resting = |p: [f64; 2], tolerance: f64, stop: Stop| -> Result<Option<f64>, SurfaceError> {
+        let d = match sp.heights.about(p) {
+            Some(near) => part.drop_near(stack, p[0], p[1], near, tolerance, stop)?,
+            None => part.drop(stack, p[0], p[1], tolerance, stop)?,
+        };
+        Ok(d.z)
+    };
     let steepness = |p: [f64; 2], stop: Stop| -> Result<f64, SurfaceError> {
         let h = EDGE_STEP;
         let dtol = 0.05 * s.tolerance;
-        let z = |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(part.drop(stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
+        let z = |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(resting([x, y], dtol, stop)?.map_or(s.floor, |z| z.max(s.floor))) };
         let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
         Ok(gx.hypot(gy) / tan)
@@ -1998,7 +2018,7 @@ fn shallow_passes(
         for k in 0..=(2.0 * far / span) as usize {
             let off = k as f64 * span;
             let p = [on[0] + off * up[0], on[1] + off * up[1]];
-            let Some(z) = part.drop(stack, p[0], p[1], 0.1 * s.tolerance, stop)?.z else { break };
+            let Some(z) = resting(p, 0.1 * s.tolerance, stop)? else { break };
             // Not up a wall, nor out of the heights cut.
             if z <= s.floor || z > s.top || before.is_some_and(|b: f64| (z - b).abs() > 4.0 * span) {
                 break;
@@ -2033,7 +2053,7 @@ fn shallow_passes(
     let undipped = |run: Vec<[f64; 2]>, stop: Stop| -> Result<Vec<[f64; 2]>, SurfaceError> {
         let Some(roll) = corner else { return Ok(run) };
         let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
-            match part.drop(stack, p[0], p[1], s.tolerance, stop)?.z {
+            match resting(p, s.tolerance, stop)? {
                 Some(z) => roll.rolls(part, stack, [p[0], p[1], z], stop),
                 None => Ok(false),
             }

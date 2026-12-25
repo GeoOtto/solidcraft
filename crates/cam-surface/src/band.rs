@@ -648,14 +648,23 @@ fn steep_edge(sp: &Split, tol: f64, steepness: Option<Steepness>, stop: Stop) ->
                 let g = |t: f64| steep(on(t), stop).map(|x| x - 1.0);
                 const STEPS: usize = 12;
                 let t_of = |j: usize| -1.5 + 0.25 * j as f64;
-                let mut vals = [0.0; STEPS + 1];
-                for (j, val) in vals.iter_mut().enumerate() {
-                    *val = g(t_of(j))?;
+                // Asked nearest the outline first, each place once, and no further than the answer.
+                let mut nearest: [usize; STEPS] = std::array::from_fn(|j| j);
+                nearest.sort_by(|&x, &y| (t_of(x) + 0.125).abs().total_cmp(&(t_of(y) + 0.125).abs()));
+                let mut vals = [None; STEPS + 1];
+                let mut found = None;
+                for j in nearest {
+                    for (k, val) in vals.iter_mut().enumerate().skip(j).take(2) {
+                        if val.is_none() {
+                            *val = Some(g(t_of(k))?);
+                        }
+                    }
+                    if vals[j].is_some_and(|v| v > 0.0) && vals[j + 1].is_some_and(|v| v <= 0.0) {
+                        found = Some(j);
+                        break;
+                    }
                 }
-                let Some(j) = (0..STEPS)
-                    .filter(|&j| vals[j] > 0.0 && vals[j + 1] <= 0.0)
-                    .min_by(|&x, &y| (t_of(x) + 0.125).abs().total_cmp(&(t_of(y) + 0.125).abs()))
-                else {
+                let Some(j) = found else {
                     return Ok(p);
                 };
                 let (mut lo, mut hi) = (t_of(j), t_of(j + 1));
