@@ -319,6 +319,9 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
         .filter(|(c, _, _)| c.opacity > 0.0)
         .flat_map(|(c, corners, region)| {
             // A print's leftover words read backward from behind.
+            if c.id.number().is_some_and(|id| crate::manufacture_print_dims::of_print_off(app, id)) {
+                return Vec::new();
+            }
             let [bl, br, _, tl] = corners;
             let words_only = c.id.number().is_some_and(|id| crate::manufacture_print_dims::picture_texts(app, id).is_some());
             if words_only && (br - bl).cross(tl - bl).dot(app.cam.back()) <= 0.0 {
