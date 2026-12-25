@@ -1629,3 +1629,30 @@ fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
         }
     }
 }
+
+/// A top rim beside another wall: with a small slope typed, that wall's passes above and below
+/// read as the rim's own, and the pass that only rolls over it came back (Verify Vera, 2026-12-25).
+#[test]
+fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
+    // The other wall set back behind the rim, and across a way as wide as two tools.
+    let behind = [[0.0, 30.0], [0.0, 20.0], [8.0, 20.0], [8.0, 0.0]];
+    let across = [[0.0, 20.0], [0.0, 5.0], [20.0, 5.0], [20.0, 30.0]];
+    for (name, side, top) in [("behind", &behind, 30.0), ("across", &across, 30.0)] {
+        for down in [1.7, 2.4] {
+            let part = long_wall(side);
+            let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+            let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0), 0.0).unwrap();
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.5;
+            let s = SteepShallow { top, floor, stepdown: down, slope: 5f64.to_radians(), tolerance: TOL, ..settings() };
+            let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+            // Rolling over the rim the tip runs 2 to 0 under it, up to a radius out from it.
+            let rim = if name == "behind" { 8.0 } else { 0.0 };
+            let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
+            let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
+            assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
+            let said =
+                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("One pass is left out here")));
+            assert!(!said, "{name}, down {down}: {:?}", made.findings);
+        }
+    }
+}
