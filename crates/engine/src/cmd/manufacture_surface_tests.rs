@@ -935,15 +935,15 @@ fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
     );
 }
 
-/// Flow and Blend keep their rapids out of the stock left, and off the setup's fixtures, as the
-/// other finishing strategies do: with nothing roughed, every rapid stops 2.54 over the stock's
+/// Flow and Blend keep their rapids out of the stock left as the other finishing strategies do: with nothing roughed, every rapid stops 2.54 over the stock's
 /// top (21) and a red warning says the finishing cuts stock no roughing took.
 #[test]
 fn flow_and_blend_rapids_stop_over_the_stock_left() {
     use crate::cmd::manufacture_toolpath::toolpath_of;
-    let (mut s, setup) = boss();
-    let top = level_face(&s, 20.0);
     for strategy in ["flow3d", "blend3d"] {
+        // A setup each: after the first, the second would find the top already cut.
+        let (mut s, setup) = boss();
+        let top = level_face(&s, 20.0);
         let op = add_op(&mut s, &setup, blend(&top, json!({"strategy": strategy})));
         let (bare, _) = made(&s, &op).unwrap().expect("a 3D strategy");
         let low = lowest_rapid_down(&bare).expect("rapids down");
