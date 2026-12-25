@@ -1583,7 +1583,24 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     }
     // Its width under it.
     more += &format!("0.5 w {left} 495 m {left} 465 l S {0} 495 m {0} 465 l S {left} 472 m {0} 472 l S ", left + w);
-    let words = [(line - 34.0, 428.0, "B"), (line - 34.0, 578.0, "B"), (left + 20.0, 440.0, "SECTION B-B"), (left + 45.0, 462.0, "1.575")];
+    // Its height beside it, as long as the hole is from the side.
+    let side = left + w;
+    more += &format!(
+        "{0} {bottom} m {1} {bottom} l S {0} {2} m {1} {2} l S {3} {bottom} m {3} {2} l S ",
+        side + 6.0,
+        side + 36.0,
+        bottom + h,
+        side + 30.0
+    );
+    let words = [
+        (line - 34.0, 428.0, "B"),
+        (line - 34.0, 578.0, "B"),
+        (left + 20.0, 440.0, "SECTION B-B"),
+        (left + 45.0, 462.0, "1.575"),
+        (side + 34.0, bottom + h / 2.0 - 3.0, ".787"),
+        // Again, with no line of its own.
+        (left - 110.0, bottom + h / 2.0 - 3.0, ".787"),
+    ];
     let words = words.map(|(x, y, t)| (x as f32, y as f32, t));
     std::fs::write(&print, block_pages_with(1, &more, &words)).unwrap();
     let pdf = print.to_string_lossy().to_string();
@@ -1615,6 +1632,16 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     // The way it runs, for the app to leave out what a tool from above doesn't make.
     let runs: [f64; 3] = serde_json::from_value(row["runs"].clone()).unwrap_or_else(|e| panic!("{e}: {row}"));
     assert!(runs[1].abs() > 0.999, "{runs:?}");
+    // Up the part or across to the hole, both the same size: its own line tells, and with none
+    // neither is taken for the other.
+    let heights: Vec<_> = s.doc.manufacture.prints[0].rows.iter().filter(|r| r.text.contains(".787")).collect();
+    assert!(heights.iter().all(|r| r.size.as_ref().is_some_and(|z| z.status == "matched" && z.candidates.len() > 1)), "{heights:?}");
+    let height_runs =
+        |number: u32| rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).unwrap_or_else(|| panic!("{rows}"))["runs"].clone();
+    let (told, untold): (Vec<Value>, Vec<Value>) = heights.iter().map(|r| height_runs(r.number)).partition(|r| !r.is_null());
+    assert_eq!((told.len(), untold.len()), (1, 1), "{heights:?}");
+    let up: [f64; 3] = serde_json::from_value(told[0].clone()).unwrap();
+    assert!(up[2].abs() > 0.999, "{up:?}");
     show(&mut s, false);
     assert!(s.section.is_empty());
     // A cut a person made is theirs: hiding the print's leaves it.

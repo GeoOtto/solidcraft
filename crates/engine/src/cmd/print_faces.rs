@@ -341,14 +341,62 @@ pub(super) fn in_doubt(st: &ModelState, rims: &Rims, row: &PrintRow) -> Option<u
 }
 
 /// The way a row's linear size runs in the model, as the view its box `corners` is on shows it: by
-/// the place the print tells, else the way every place of that size runs. None when they differ.
+/// the place the print's lines tell, else only when every place of that size runs the same way (the
+/// nearest alone could be another one's).
 pub(super) fn runs(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], told: &Told) -> Option<[f64; 3]> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
     let cand = size.candidates.first().filter(|c| is_linear(&c.what))?;
-    let Spans { spans, more, .. } = Spans::of(st, rims, size, cand.size, size.by_hand.then_some(0), &sheet);
-    let one_way = || spans.first().filter(|a| !more && spans.iter().all(|b| parallel(a.along, b.along)));
-    told.span(&sheet, &spans).filter(|_| !more).or_else(one_way).map(|s| s.along.into())
+    let all = Spans::of(st, rims, size, cand.size, size.by_hand.then_some(0), &sheet);
+    if all.more {
+        return None;
+    }
+    if let Some(span) = told.span(&sheet, &all.spans) {
+        return Some(span.along.into());
+    }
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let meant = if size.by_hand { 1 } else { size.candidates.len() };
+    let mut ways: Vec<Vec3> = all.spans.iter().map(|s| s.along).collect();
+    for c in size.candidates.iter().take(meant).filter(|c| (c.size - cand.size).abs() <= SAME_MM) {
+        // It could be a bore's diameter, which has no way of its own.
+        if !is_linear(&c.what) {
+            return None;
+        }
+        ways_of(st, c, &sheet, &mut ways);
+    }
+    let first = *ways.first()?;
+    ways.iter().all(|w| parallel(first, *w)).then(|| first.into())
+}
+
+/// The ways a size to a hole's center could run across the view. Unlike its places ([`Spans::of`]),
+/// a hole seen from the side counts: a section gives sizes to its center.
+fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec<Vec3>) {
+    let n = sheet.toward();
+    let at = |i: usize| cand.at.iter().skip(i).map(|p| Vec3::from(*p));
+    let either = |a: Vec3, b: Vec3| place::ways_along(sheet, a, b, cand.size);
+    match cand.what.as_str() {
+        "hole_to_face" => {
+            let flats = cand.faces.iter().filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
+                FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| place::edge_on(*normal, n)),
+                _ => None,
+            });
+            for (normal, point) in flats {
+                ways.extend(at(0).filter_map(|p| place::to_face(p, normal, point, cand.size)));
+            }
+        }
+        "hole_spacing" => {
+            for (i, a) in at(0).enumerate() {
+                ways.extend(at(i + 1).flat_map(|b| either(a, b)));
+            }
+        }
+        "hole_from_axis" => {
+            for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
+                ways.extend(at(0).flat_map(|p| either(place::at_depth(origin, p, axis), p)));
+            }
+        }
+        // Between flat faces or edges: every place is looked at.
+        _ => {}
+    }
 }
 
 /// A place as the command gives it.

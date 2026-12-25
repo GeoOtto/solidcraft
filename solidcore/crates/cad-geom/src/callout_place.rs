@@ -480,6 +480,12 @@ impl End {
     }
 }
 
+/// The way from `at` square to a flat face through `point`, when they are `size` apart.
+pub fn to_face(at: Vec3, normal: Vec3, point: Vec3, size: f64) -> Option<Vec3> {
+    let apart = (point - at).dot(normal);
+    ((apart.abs() - size).abs() <= SAME_MM).then(|| normal * apart.signum())
+}
+
 /// The ways from `a` to `b` a size between them could be given along: the view's across and up,
 /// both when both are that size, else straight.
 pub fn ways_along(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Vec<Vec3> {
