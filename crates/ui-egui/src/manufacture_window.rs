@@ -1143,6 +1143,15 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
                 result
             }
         }
+    } else if id == COMPARE_COMMAND {
+        // Seconds to minutes: worked out beside the window, with its Cancel, and `Null` until it is
+        // in ([`compared`]). Done at once, it is taken up here: the window is not in `app` now.
+        let answer = app.run_heavy(id, params.clone());
+        w.error = answer.as_ref().err().cloned();
+        if answer.is_ok_and(|v| !v.is_null()) {
+            w.queued_generate = Some(params);
+        }
+        return;
     } else {
         app.run(id, params.clone())
     };
@@ -1314,6 +1323,34 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
         RowAction::Run("cam.operation.delete", json!({ "operation": id })),
     ));
     menu
+}
+
+/// How a toolpath rebuilt from an imported job is compared with its original.
+pub(crate) const COMPARE_COMMAND: &str = "cam.operation.compare_import";
+
+/// Compare With Original for an operation's right-click menu: only on one rebuilt from an
+/// imported job whose original is still in the program.
+pub(crate) fn compare_item(app: &SolveApp, id: &str) -> Option<(ui_kit::Item, RowAction)> {
+    let program = &app.session.doc.manufacture;
+    let (si, oi) = program.find_operation(id)?;
+    let original = program.setups.get(si)?.operations.get(oi)?.imported.as_ref()?.original.as_deref()?;
+    program.find_operation(original)?;
+    let item = ui_kit::Item::action("cam:compare_import", tr!("cmd.cam.operation.compare_import"), "cam_locked");
+    Some((item, RowAction::Run(COMPARE_COMMAND, json!({ "operation": id }))))
+}
+
+/// A compare worked out beside the window has come in. What it found shows with the toolpath's
+/// other findings, so the toolpath is asked for again; a refusal says why in the panel.
+pub(crate) fn compared(app: &mut SolveApp, params: &Value, answer: &Result<Value, String>) {
+    let document = app.session.document_id.clone();
+    let Some(w) = app.manufacture.as_mut().filter(|w| w.document == document) else { return };
+    match answer {
+        Ok(_) => {
+            w.error = None;
+            w.queued_generate = Some(params.clone());
+        }
+        Err(e) => w.error = Some(e.clone()),
+    }
 }
 
 /// The right-click menu of an operation picked with others: what can be done to all of them at
@@ -1784,7 +1821,10 @@ fn program_view(
                 let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
                 several_menu(&together, &id, first, suppressed)
             } else {
-                operation_menu(&oid, &id, suppressed, &ops)
+                let mut menu = operation_menu(&oid, &id, suppressed, &ops);
+                // After Edit, Generate and Simulate.
+                menu.splice(3..3, compare_item(app, &oid));
+                menu
             };
             if let Some(a) = row_menu(&row, menu) {
                 asked = Some(a);
