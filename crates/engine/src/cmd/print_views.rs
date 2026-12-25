@@ -225,14 +225,27 @@ fn views_on<'a>(s: &Session, record: &'a PrintRecord) -> Vec<ViewOn<'a>> {
     record.laid.iter().filter_map(on).collect()
 }
 
+/// Whether a callout's middle is on the piece of the sheet a laid view shows.
+fn holds(v: &LaidView, page: u32, [x0, y0, x1, y1]: [f64; 4]) -> bool {
+    let (cx, cy, a) = (f64::midpoint(x0, x1), f64::midpoint(y0, y1), v.area);
+    v.page == page && cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3]
+}
+
+/// Whether one of the views `laid` on the part shows a row's callout; `None` when none is laid, or
+/// the row has no place on the sheet.
+pub(super) fn on_view(s: &Session, laid: &[LaidView], row: &PrintRow) -> Option<bool> {
+    let (page, area) = (row.page?, row.area?);
+    let mut there = laid.iter().filter(|v| s.doc.canvases.iter().any(|c| c.id.number() == Some(v.canvas))).peekable();
+    there.peek()?;
+    Some(there.any(|v| holds(v, page, area)))
+}
+
 /// The view a callout is on, and its box over the model, cornered as the view is.
 fn box_on<'v, 'a>(views: &'v [ViewOn<'a>], row: &PrintRow) -> Option<(&'v ViewOn<'a>, [[f64; 3]; 4])> {
     let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
     let size = |a: &[f64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
-    let holds = |a: &[f64; 4]| cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3];
-    let view = views.iter().filter(|(v, _, _)| v.page == page && holds(&v.area)).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
+    let view = views.iter().filter(|(v, _, _)| holds(v, page, [x0, y0, x1, y1])).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
     let (a, corners) = (view.0.area, view.2);
     let at = |x: f64, y: f64| {
         let (u, w) = ((x - a[0]) / (a[2] - a[0]), (a[3] - y) / (a[3] - a[1]));
@@ -249,21 +262,16 @@ fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> 
     texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
 }
 
-/// The print's zero along each model axis, and the rows counted from it.
-type Zero = ([Option<f64>; 3], Vec<u32>);
+/// The print's zero for each row counted from one.
+type Zero = std::collections::HashMap<u32, cad_geom::callout_place::Zero>;
 
 fn zero_told(s: &Session, record: &PrintRecord) -> Zero {
-    if record.ordinates.is_empty() {
-        return Default::default();
-    }
-    let counted = record.ordinates.iter().flat_map(|o| o.before.iter().chain(&o.after)).copied().collect();
-    (super::print_zero::zero_of(s, record).map_or([None; 3], |z| z.zero_mm), counted)
+    if record.ordinates.is_empty() { Zero::new() } else { super::print_zero::of_rows(s, record) }
 }
 
 /// What a laid view says of where a row's callout is.
-fn told(view: &ViewOn, number: u32, (zero, counted): &Zero) -> super::print_faces::Told {
-    let zero = if counted.contains(&number) { *zero } else { [None; 3] };
-    super::print_faces::Told { lines: leader_on(view, number), zero }
+fn told(view: &ViewOn, number: u32, zero: &Zero) -> super::print_faces::Told {
+    super::print_faces::Told { lines: leader_on(view, number), zero: zero.get(&number).copied().unwrap_or_default() }
 }
 
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
@@ -312,13 +320,26 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
         let rims = super::print_faces::Rims::of(&st);
         let numbers: Vec<(u32, Option<usize>)> = asked.iter().map(|r| (r.number, None)).collect();
         let standing = standing_at(s, record, &numbers);
+        let sized = |r: &PrintRow, k: usize| r.size.as_ref().and_then(|z| z.candidates.get(k)).map(|c| c.size);
+        // The print's lines tell the size it was accepted with (that one is first).
+        let its_size = |r: &PrintRow| {
+            let told = standing.get(&r.number).and_then(|t| t.spot.as_ref()).and_then(|spot| sized(r, spot.index));
+            told.zip(sized(r, 0)).is_some_and(|(told, own)| (told - own).abs() <= cad_geom::callout_place::SAME_MM)
+        };
         // A round's leader tells the same as when it was accepted.
-        let led = |r: &PrintRow| standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
+        let led = |r: &PrintRow| its_size(r) && standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
+        // Another size of the part reads the same on the print, and neither its lines nor a person
+        // said this one.
+        let picked = |r: &PrintRow| r.size.as_ref().is_some_and(|z| z.picked);
+        let reads_same = |r: &PrintRow| {
+            let t = standing.get(&r.number).filter(|t| t.laid && !picked(r) && !its_size(r) && super::print_faces::another_reads_same(r))?;
+            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first())))
+        };
         let elsewhere = |r: &PrintRow| {
-            let places = r.size.as_ref().map_or(1, |z| z.count.max(1));
+            let places = r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first()));
             standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
         };
-        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r))?));
+        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r)).or_else(|| reads_same(r))?));
         asked.into_iter().filter(|r| !led(r)).filter_map(doubt).collect::<Vec<(u32, u32)>>()
     };
     if doubts.is_empty() {
