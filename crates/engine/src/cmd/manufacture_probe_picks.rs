@@ -29,7 +29,7 @@ use solidcraft_kernel_api::Vec3;
 use super::manufacture::{from_wcs, stock_box};
 use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
-use super::manufacture_toolpath::{Frame, STOPPED, fixture_stock_box, prisms, probe_target, same_bore, stopped};
+use super::manufacture_toolpath::{Frame, STOPPED, Window, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stopped};
 use crate::Session;
 
 /// The round side of a cylinder or tube stock, as a pick's axis name.
@@ -422,9 +422,9 @@ impl<'a> Standing<'a> {
     /// Adds what stands round the probe in every other vise the setup runs in (`Setup::runs`), as
     /// seen from the vise the cycles are planned in: each copy is the same part in the same vise,
     /// only moved, so what is near the probe there is what is near it here once that is moved
-    /// back. A fixture of the library, a body of the design used as a fixture, and the stock and
-    /// parallels of the other copies, the stock as the box it is before anything is cut. Each is named with the vise the
-    /// probe is in, so a line about it says where to look.
+    /// back. That is the library's fixtures, the design's fixture bodies, and the stock (as the
+    /// box it is before anything is cut) and parallels of the other copies. Each is named with the
+    /// vise the probe is in, so a line about it says where to look.
     ///
     /// Answers one finding for each vise that can't be placed, and for each fixture that can't be
     /// read near the probe there: not checked.
@@ -438,7 +438,8 @@ impl<'a> Standing<'a> {
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Vec<FindingKind>, String> {
         let runs = self.setup.runs();
-        if runs.len() < 2 {
+        // With no cycle to make, nothing goes near the other vises.
+        if runs.len() < 2 || around.idle {
             return Ok(Vec::new());
         }
         let named = |r: &Run| format!("{} ({})", if r.use_id.is_empty() { "the setup's own place" } else { &r.use_id }, r.offset.name());
@@ -602,9 +603,13 @@ fn corners(low: Point, high: Point) -> impl Iterator<Item = Point> {
 struct Around<'a> {
     frame: &'a Frame,
     /// Seen from above, where the probe can be: the tip's box and the probe's widest part.
-    reach: Option<([f64; 2], [f64; 2])>,
+    reach: Option<Window>,
     /// The lowest the tip goes: nothing below it is met.
     floor: f64,
+    /// Whether no cycle can be made, so nothing moves and boxes, for their heights, are enough.
+    idle: bool,
+    /// Asked while a body is read, which can take long where the kernel refuses its sections.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
     obstacles: Vec<Obstacle>,
 }
 
@@ -648,11 +653,11 @@ impl Around<'_> {
             let xs = || whole.regions.iter().flat_map(|r| r.outer.segs.iter().map(|s| s.start()));
             xs().any(|q| q.x >= low[0]) && xs().any(|q| q.x <= high[0]) && xs().any(|q| q.y >= low[1]) && xs().any(|q| q.y <= high[1])
         });
-        if !near {
+        if self.idle || !near {
             self.obstacles.push(whole);
             return Ok(());
         }
-        match prisms(self.frame, b, kind, self.floor) {
+        match prisms_above(self.frame, b, kind, self.floor, self.reach, self.stop) {
             Ok(exact) => self.obstacles.extend(exact),
             Err(why) => refused(self, whole, why)?,
         }
@@ -724,11 +729,17 @@ pub(super) fn read(
         g.probe_targets.clone()
     };
     let tip = probe::tip_box(&Solidcore, settings, &touched, &bands);
-    let wide = bands.iter().map(|b| b.radius).fold(0.0, f64::max);
+    // Asked again with what stands round it, the plan is the same one: a cycle is only ever left
+    // out for that. A blank asked for as a whole may still be found further on, where it is known.
+    // Without this, a wall too short for the probe had the whole vise read at every height before
+    // it was said: 127.6 s (2026-12-24).
+    let idle = tip.is_none() && !whole_stock;
     let mut around = Around {
         frame,
-        reach: tip.map(|(low, high)| ([low[0] - wide, low[1] - wide], [high[0] + wide, high[1] + wide])),
+        reach: tip.map(|(low, high)| probe_window(low, high, &bands)),
         floor: tip.map_or(f64::NEG_INFINITY, |(low, _)| low[2]),
+        idle,
+        stop,
         obstacles: Vec::new(),
     };
     let at = tip.map_or([0.0; 3], |(low, _)| low);
