@@ -337,6 +337,16 @@ pub(crate) fn simulate_asked(
     // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
     let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, &toolpath.moves, k, &cutter)).collect();
+    // The same columns less the erosion, to tell the check's own skin from material, as the tool's
+    // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
+    // the skin at both its ends, of which nothing would be left to meet material.
+    let thin_columns = columns
+        .iter()
+        .map(|c| match c {
+            Some(c) if erode > 0.0 && c.top_part() != ToolPart::Holder => c.shrunk(erode, |_| true).map(|c| (c.length() > 0.0).then_some(c)),
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<Option<Cutter>>, _>>()?;
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -389,15 +399,22 @@ pub(crate) fn simulate_asked(
             }
             if let Some(Some(column)) = columns.get(k) {
                 let top = span.from + span.axis_from * cutter.length();
-                if let Some((depth, _)) = strip.overlap(column, top, span.axis_from, |_| true, None) {
-                    let p = PARTS.iter().position(|&q| q == ToolPart::Holder).unwrap_or(PARTS.len() - 1);
-                    found.entry((span.move_index, true, p)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(Hit {
-                        first: (k, 0),
-                        depth,
-                        within: false,
-                        own: false,
-                        skin: false,
-                    });
+                let part = column.top_part();
+                let inner = thin_columns.get(k).and_then(Option::as_ref);
+                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner) {
+                    let within = inner.is_some() && inner_clear;
+                    let skin = within
+                        && cut_from
+                            .is_some_and(|(origin, at_start)| strip.in_cut_skin(column, top, span.axis_from, |_| true, band, origin, at_start));
+                    let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
+                    found
+                        .entry((span.move_index, true, p))
+                        .and_modify(|h| {
+                            h.depth = h.depth.max(depth);
+                            h.within &= within;
+                            h.skin &= skin;
+                        })
+                        .or_insert(Hit { first: (k, 0), depth, within, own: false, skin });
                 }
                 continue;
             }
@@ -523,7 +540,7 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
         && (before.to - span.from).len() <= RETRACT_ACROSS
         && (climb - axis * rise).len() <= RETRACT_ACROSS
         && rise > 0.0;
-    straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), rise))
+    straight_up.then(|| cutter.column_above(rise))
 }
 
 /// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
