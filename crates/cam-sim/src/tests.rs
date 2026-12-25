@@ -4455,6 +4455,13 @@ fn a_flat_end_mill_leaves_its_floors_exact_in_the_conservative_stock() {
         }
     }
     assert!(on_ramp > 300 && on_level > 500, "{on_ramp} {on_level}");
+    // A face mill of the same shape leaves the same: the facing that opens a bore from the other
+    // side left δ over it, and the bore read as covered (Bill on small-47, 2026-12-25).
+    let mill = flat(10.0);
+    let face = run_box(&tp, &Tool { kind: ToolKind::FaceMill, ..mill }, cell, StockModel::Conservative);
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        assert_eq!(face.dexels.column(i, j), s.column(i, j), "column ({i}, {j})");
+    }
     // The same passes with a ball end mill: shrunk all round, its floor sits δ up.
     let ball = tool(ToolKind::BallEndMill, 10.0, 5.0, 20.0, 30.0, 10.0);
     let cons = run_box(&tp, &ball, cell, StockModel::Conservative);
