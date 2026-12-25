@@ -677,6 +677,53 @@ fn a_side_of_the_bar_the_first_setup_skimmed_is_said_with_how_much() {
     assert!(said(&mut s, "surface_x", &["+x"]).is_empty());
 }
 
+/// Bill on small-46, 2026-12-25: .010 in off a side was said in X, and the same cut in Y left
+/// nothing to probe, by where the grid's rows fell.
+#[test]
+fn the_same_cut_off_any_side_says_the_same() {
+    use crate::cmd::manufacture_toolpath::tests::passes;
+    let (mut s, contour, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = passes(21.0, -10.0);
+    kind["passes"]["radial_stock_to_leave"] = json!(1.5);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    let bar = |s: &mut Session, off: f64| {
+        let out = 1.5 + off;
+        let stock = json!({"kind": "box", "min": [-out, -out, -10.0], "max": [60.0 + out, 40.0 + out, 21]});
+        run(s, "cam.setup.update", json!({"setup": first, "stock": stock}));
+    };
+    let probed = |s: &mut Session, name: &str| {
+        let probe = if name.ends_with('x') { "surface_x" } else { "surface_y" };
+        let picks = json!([{"on": "stock", "geometry": {"kind": "face", "name": name}}]);
+        probe_in(s, &second, probe, json!({"picks": picks})).1
+    };
+    // Only met: nothing came off, whichever side it is.
+    bar(&mut s, 0.0);
+    for name in ["+x", "-x", "+y", "-y"] {
+        let t = probed(&mut s, name);
+        assert!(cycles(&t).len() == 1 && !format!("{:?}", t.findings).contains("cut about"), "{name}: {t:?}");
+    }
+    for off in [0.127, 0.254, 0.381, 0.508, 0.762] {
+        bar(&mut s, off);
+        for name in ["+x", "-x", "+y", "-y"] {
+            let t = probed(&mut s, name);
+            let said = t.findings.iter().find_map(|f| match &f.kind {
+                FindingKind::ProbeWarning { why, lengths } if why.contains("cut about {} off the stock") => lengths.first().copied(),
+                _ => None,
+            });
+            println!("{off} off {name}: {said:?}");
+            assert!(cycles(&t).len() == 1 && said.is_some_and(|x| (x - off).abs() < 0.06), "{off} off {name}: {t:?}");
+        }
+    }
+    // A sixteenth off: that side of the bar is gone, whichever it is.
+    bar(&mut s, 1.5875);
+    for name in ["+x", "-x", "+y", "-y"] {
+        let t = probed(&mut s, name);
+        assert!(cycles(&t).is_empty() && format!("{:?}", t.findings).contains("left nothing of the stock"), "{name}: {t:?}");
+    }
+}
+
 /// The skim is found through a setup that cut nothing there, and a Stop is heard in the look.
 #[test]
 fn a_skim_from_two_setups_back_is_said_and_the_look_stops() {

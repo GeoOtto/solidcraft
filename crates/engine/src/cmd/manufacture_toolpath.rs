@@ -5495,6 +5495,11 @@ pub(super) fn block_before_operation(
         max = std::array::from_fn(|i| max[i].max(q[i]));
     }
     first.operations.clear();
+    // A hair smaller: a block a whole number of cells wide but for the last digit got a column more,
+    // which put the first one's middle on the wall itself, and a tool that only met the wall was
+    // said to cut into it.
+    let hair = 1e-6 * cell;
+    let (min, max) = (min.map(|x| x + hair), max.map(|x| x - hair));
     first.stock = Stock::Box { min, max, tenon: None };
     let setups: Vec<SetupRun<'_>> = made
         .iter()
