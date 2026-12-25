@@ -30,6 +30,10 @@ pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
 /// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
 /// anything a programmer would mean as a different surface.
 pub const TOUCH_TOL: f64 = 0.1;
+/// How far a wall must run below the ball's widest point, and how far below the wall's top the
+/// ball's top stays, mm, where the depth is worked out: the tip is then the ball's diameter and
+/// this much below the top.
+pub const WALL_MARGIN: f64 = 1.0;
 
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
@@ -334,6 +338,11 @@ pub struct Probe {
     /// write unchanged.
     #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
     pub print: ProbePrint,
+    /// How far the tip goes below the top of the walls measured (the lowest of their tops), mm.
+    /// `None`: worked out from the ball, the wall and the fixtures under it. Not used on a Z
+    /// surface. Left out of the file when `None`, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
 }
 
 /// The most faces a probing may pick on the stock and the workholding: a cycle takes four at most,

@@ -25,7 +25,7 @@ use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{
-    DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE,
+    DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE, WALL_MARGIN,
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
@@ -791,6 +791,10 @@ pub struct OperationForm {
     pub overtravel: String,
     pub probe_feed: String,
     pub probe_clearance: String,
+    /// How far the ball's tip goes below the top of the walls measured: worked out, or what the
+    /// box says. The box holds the last depth typed, or the default for the probe picked.
+    pub probe_depth_typed: bool,
+    pub probe_depth: String,
     /// What the probe touches: the part, or the stock and the fixtures
     /// (`manufacture_probe_pick`), whose faces are not in `geometry`. Probe Geometry measures what
     /// a tool cut, so it stays on the part.
@@ -1258,6 +1262,8 @@ impl OperationForm {
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: String::new(),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
+            probe_depth_typed: false,
+            probe_depth: String::new(),
             probe_on: Default::default(),
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
@@ -1682,6 +1688,8 @@ impl OperationForm {
                 self.overtravel = len(probe.overtravel);
                 self.put_speed(doc, SpeedBox::ProbeFeed, probe.feed);
                 self.probe_clearance = len(probe.clearance);
+                self.probe_depth_typed = probe.depth.is_some();
+                self.probe_depth = probe.depth.map(len).unwrap_or_default();
                 self.probe_on = crate::manufacture_probe_pick::ProbePicks::read(probe);
                 self.probe_print = probe.print;
                 self.probe_stock_left = len(probe.stock_left);
@@ -2824,6 +2832,11 @@ impl OperationForm {
             update,
             angle: self.probe_angle,
             print: self.probe_print,
+            depth: if self.probe_depth_typed && probe != ProbeKind::SurfaceZ {
+                Some(len(&self.probe_depth, tr!("ui.cam_op_probe_depth"))?)
+            } else {
+                None
+            },
         })
     }
 
@@ -7060,10 +7073,34 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     }
     if sizes {
         draw_probe_size(ui, p, form, doc);
+        draw_probe_depth(ui, p, form, doc);
     } else {
         let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
         tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+        draw_probe_depth(ui, p, form, doc);
         probe_travel_rows(doc, ui, form);
+    }
+}
+
+/// How deep the probe goes beside a wall: worked out from the wall and the vise, or typed. A
+/// face touched from above has none.
+fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm, doc: &Document) {
+    if PROBE_KINDS.get(form.probe_kind) == Some(&ProbeKind::SurfaceZ) {
+        return;
+    }
+    let ways = [tr!("ui.cam_op_probe_depth_auto"), tr!("ui.cam_op_probe_depth_typed")];
+    let mut at = usize::from(form.probe_depth_typed);
+    tip(ui, tr!("ui.cam_op_tip_probe_depth"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_depth"), "cam_op_probe_depth", &mut at, &ways));
+    form.probe_depth_typed = at == 1;
+    if form.probe_depth_typed {
+        // Never blank: it starts at what a tall wall is given.
+        if form.probe_depth.is_empty() {
+            let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
+            form.probe_depth = length_input::shown(doc, ball + WALL_MARGIN);
+        }
+        tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)
+        });
     }
 }
 

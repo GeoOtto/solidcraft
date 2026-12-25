@@ -1084,6 +1084,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ProbeTurnedJaw { jaw } => {
             ("probe_turned_jaw", format!("Probes the back of {jaw}: that jaw is reversed, so another face holds the stock"))
         }
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",
