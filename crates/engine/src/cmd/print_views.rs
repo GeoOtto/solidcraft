@@ -262,21 +262,16 @@ fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> 
     texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
 }
 
-/// The print's zero along each model axis, and the rows counted from it.
-type Zero = ([Option<f64>; 3], Vec<u32>);
+/// The print's zero for each row counted from one.
+type Zero = std::collections::HashMap<u32, cad_geom::callout_place::Zero>;
 
 fn zero_told(s: &Session, record: &PrintRecord) -> Zero {
-    if record.ordinates.is_empty() {
-        return Default::default();
-    }
-    let counted = record.ordinates.iter().flat_map(|o| o.before.iter().chain(&o.after)).copied().collect();
-    (super::print_zero::zero_of(s, record).map_or([None; 3], |z| z.zero_mm), counted)
+    if record.ordinates.is_empty() { Zero::new() } else { super::print_zero::of_rows(s, record) }
 }
 
 /// What a laid view says of where a row's callout is.
-fn told(view: &ViewOn, number: u32, (zero, counted): &Zero) -> super::print_faces::Told {
-    let zero = if counted.contains(&number) { *zero } else { [None; 3] };
-    super::print_faces::Told { lines: leader_on(view, number), zero }
+fn told(view: &ViewOn, number: u32, zero: &Zero) -> super::print_faces::Told {
+    super::print_faces::Told { lines: leader_on(view, number), zero: zero.get(&number).copied().unwrap_or_default() }
 }
 
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
