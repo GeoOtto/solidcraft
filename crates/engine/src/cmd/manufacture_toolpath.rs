@@ -5200,38 +5200,53 @@ fn made_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec
     Some((setups, runs))
 }
 
-/// The box, in `setup`'s WCS, of what the setups before it left of its stock, for its setup sheet;
-/// `None` for a stock of its own. The flag says whether what they cut is taken off: only when a
-/// stock already simulated for exactly their toolpaths is kept (Generate, Simulate and Post keep
-/// one), since nothing is simulated here. Else it is the box of the stock they started from.
+/// What the setups before one left of its stock, for its setup sheet ([`stock_left`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StockLeft {
+    /// Its box in the setup's WCS.
+    pub size: solidcraft_cam_fixture::StockBox,
+    /// Whether what those setups cut is taken off; else it is the stock they started from.
+    pub cut: bool,
+    /// How much smaller than `size` the stock can be, mm: the simulation's grid never shows less
+    /// than is there. `None` where that isn't known (a stock turned to this setup at an angle).
+    pub within: Option<f64>,
+}
+
+/// What the setups before `setup` left of its stock; `None` for a stock of its own. What they cut
+/// is taken off only when a stock already simulated for exactly their toolpaths is kept (Generate,
+/// Simulate and Post keep one), since nothing is simulated here.
 ///
-/// The kept stock is a grid that never shows less than is there, so a side within its spread of
-/// the part's own side, or of the starting stock's, is given as that side.
-pub(crate) fn stock_left_box(s: &Session, setup: &Setup) -> Option<(solidcraft_cam_fixture::StockBox, bool)> {
+/// No side is moved to the part's or the bar's near it: .030 left for this setup must not read as
+/// the finished size (Vera, 2026-12-25).
+pub(crate) fn stock_left(s: &Session, setup: &Setup) -> Option<StockLeft> {
     let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return None };
     let (mut lo, mut hi) = super::manufacture::stock_box("cam.post", s, &setup.wcs, &setup.stock, 0).ok()?;
     let left = kept_stock_after(s, earlier).and_then(|ends| {
         let stock = ends.after_setup(earlier)?;
         let (a, b) = stock.dexels.bounds()?;
-        let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for k in 0..8 {
+        let corner = |k: usize| {
             let pick = |bit: usize, a: f64, b: f64| if k & bit == 0 { a } else { b };
             let p = stock.frame.point(Vec3::new(pick(1, a.x, b.x), pick(2, a.y, b.y), pick(4, a.z, b.z)));
-            let q = super::manufacture::to_wcs(&setup.wcs, [p.x, p.y, p.z]);
+            super::manufacture::to_wcs(&setup.wcs, [p.x, p.y, p.z])
+        };
+        let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in (0..8).map(corner) {
             out = (std::array::from_fn(|i| out.0[i].min(q[i])), std::array::from_fn(|i| out.1[i].max(q[i])));
         }
+        // Square to this setup: each edge of the grid's box goes along one axis.
+        let from = corner(0);
+        let square = [1, 2, 4].into_iter().all(|k| (0..3).filter(|&i| (corner(k)[i] - from[i]).abs() > 1e-6).count() <= 1);
         let skin = solidcraft_cam_sim::process::conservative_skin(stock.dexels.cell(), true);
-        Some((out, skin.across.max(skin.along) + stock.dexels.cell()))
+        // The size, so both sides of it: each can be out by the skin and a cell.
+        let within = 2.0 * (skin.across.max(skin.along) + stock.dexels.cell());
+        Some((out, square.then_some(within)))
     });
-    let known = left.is_some();
-    if let Some(((min, max), spread)) = left {
-        let part = super::manufacture::part_bounds("cam.post", s, &setup.wcs, &setup.part_bodies).ok();
+    let cut = left.is_some();
+    let within = left.and_then(|(_, w)| w);
+    if let Some(((min, max), _)) = left {
         for i in 0..3 {
-            let near = |side: f64, whole: f64, part: Option<f64>| {
-                [Some(whole), part].into_iter().flatten().find(|v| (v - side).abs() <= spread).unwrap_or(side)
-            };
-            lo[i] = near(min[i], lo[i], part.map(|p| p.0[i])).max(lo[i]);
-            hi[i] = near(max[i], hi[i], part.map(|p| p.1[i])).min(hi[i]);
+            lo[i] = lo[i].max(min[i]);
+            hi[i] = hi[i].min(max[i]);
         }
     }
     // What was sawn off between the setups, where the cut is square to an axis of this setup.
@@ -5248,7 +5263,7 @@ pub(crate) fn stock_left_box(s: &Session, setup: &Setup) -> Option<(solidcraft_c
             }
         }
     }
-    (0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && hi[i] > lo[i]).then_some(((lo, hi), known))
+    (0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && hi[i] > lo[i]).then_some(StockLeft { size: (lo, hi), cut, within })
 }
 
 /// The kept stock that ran every operation of setup `id`, and of the setups its own stock comes

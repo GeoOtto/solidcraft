@@ -611,8 +611,8 @@ fn build_sheet_with(
     let generator = generator();
     let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup, fixture_stock_box(s, setup)) };
     // A body's box, or what the setups before left of theirs.
-    let left = super::manufacture_toolpath::stock_left_box(s, setup);
-    let boxed = left.map(|(b, _)| b).or_else(|| fixture_stock_box(s, setup));
+    let left = super::manufacture_toolpath::stock_left(s, setup);
+    let boxed = left.map(|l| l.size).or_else(|| fixture_stock_box(s, setup));
     setup_extras.stock_box = boxed.map(|(min, max)| sheet::BoxWcs { min, max });
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
@@ -640,9 +640,16 @@ fn build_sheet_with(
         extras: &extras,
         tool_pictures: &tool_pictures,
     });
-    if left.is_some_and(|(_, cut)| !cut) {
-        out.warnings
-            .push(format!("{}: the stock size is from before the last setup cut it. Simulate, then post again, for what is left", setup.name));
+    match left {
+        Some(l) if !l.cut => {
+            out.warnings
+                .push(format!("{}: the stock size is from before the last setup cut it. Simulate, then post again, for what is left", setup.name));
+        }
+        Some(l) => {
+            let within = l.within.map_or_else(String::new, |w| format!(" and can be up to {} too big", length_words(w, units)));
+            out.warnings.push(format!("{}: the stock size is from the simulation{within}: measure it", setup.name));
+        }
+        None => {}
     }
     out
 }
