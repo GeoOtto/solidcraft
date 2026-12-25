@@ -223,7 +223,8 @@ fn setup_scene(s: &Session, setup: &Setup) -> Result<SetupScene, String> {
             }
         }
         Stock::FromSetup { setup: from, .. } => {
-            notes.push(format!("The stock {from} leaves is not drawn in the pictures yet"));
+            let name = s.doc.manufacture.setup(from).map_or(from, |x| &x.name);
+            notes.push(format!("The stock {name} leaves is not drawn in the pictures yet"));
         }
     }
     let mut points: Vec<[f64; 3]> = scene.meshes.iter().flat_map(|m| m.mesh.positions.iter().map(|p| [p.x, p.y, p.z])).collect();

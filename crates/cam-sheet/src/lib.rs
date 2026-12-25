@@ -943,6 +943,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             "probe_empty_fixture",
             "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into(),
         ),
+        FindingKind::ProbeWarning { why, lengths } => {
+            ("probe_warning", format!("Check {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::ProbeNearFixture { fixture, gap } => {
             ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }

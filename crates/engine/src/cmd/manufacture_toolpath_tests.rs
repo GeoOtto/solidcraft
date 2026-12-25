@@ -3023,7 +3023,7 @@ fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
         let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         findings
             .iter()
-            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter_map(|f| if let FindingKind::ProbeWarning { why, .. } = &f.kind { Some(why.clone()) } else { None })
             .filter(|t| t.contains("under this hole's wall"))
             .collect()
     };
@@ -4052,6 +4052,97 @@ fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
         .map(|f| f.kind)
         .filter(|k| matches!(k, FindingKind::ImportGap { .. } | FindingKind::ImportNotCompared | FindingKind::ImportOriginalActive { .. }))
         .collect()
+}
+
+/// The bar's bottom is on top after the flip, over a hole the first side cut only to the part's
+/// own bottom: a bore probed there goes into metal, and says so until the skin is faced off.
+#[test]
+fn a_bore_probed_after_the_flip_says_the_skin_still_covers_it() {
+    let (mut s, first) = holed_plate(&[]);
+    let bar = json!({"kind": "box", "min": [-2, -2, -3], "max": [62, 62, 20]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": bar}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 5.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights(20.0, 0.0)}));
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]});
+    let probed = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", kind.clone());
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        g.to_string().matches("Stock may still stand over this one").count()
+    };
+    assert_eq!(probed(&mut s), 1);
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(3.0, 0.0)}));
+    assert_eq!(probed(&mut s), 0);
+}
+
+/// Verify Vera, 2026-12-25: on a stock over some 40 in across, a square of the simulated stock is
+/// bigger than the probe's ball, and every bore probed there was "couldn't check". It is looked at
+/// again on a small block: covered, and open once the skin is faced off.
+#[test]
+fn a_bore_of_a_very_big_stock_is_looked_at_close_up() {
+    let (mut s, first) = holed_plate(&[]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-600, -600, -3], "max": [700, 700, 20]}}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 5.0, "stepover": 8.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights(20.0, 0.0)}));
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let probed = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        let said = g.to_string();
+        (said.matches("Stock may still stand over this one").count(), said.matches("Couldn't check for stock").count())
+    };
+    assert_eq!(probed(&mut s), (1, 0));
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(3.0, 0.0)}));
+    assert_eq!(probed(&mut s), (0, 0));
+}
+
+/// A bore opened from the second side only part of the way: its floor between the ball's tip and
+/// its middle is under the ball's widest, and the ball comes down on it all the same.
+#[test]
+fn a_bore_probed_after_the_flip_says_a_floor_left_under_the_ball() {
+    let (mut s, first) = holed_plate(&[]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2, -2, 0], "max": [62, 62, 20]}}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let probed = |s: &mut Session, bottom: f64| -> (f64, usize) {
+        let passes = json!({"top": 0.0, "bottom": bottom, "stepdown": 1.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        add_op_with(s, &second, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": passes}));
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let tip = moves_of(s, &op).iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).unwrap().to[2];
+        (tip, g.to_string().matches("Stock may still stand over this one").count())
+    };
+    let (tip, said) = probed(&mut s, -1.0);
+    assert_eq!(said, 1);
+    // The ball is 6 mm: its middle is 3 above its tip.
+    assert_eq!(probed(&mut s, tip + 1.0), (tip, 1));
+    assert_eq!(probed(&mut s, tip - 1.0), (tip, 0));
 }
 
 #[test]
@@ -7031,4 +7122,120 @@ fn a_first_3d_adaptive_from_a_plain_box_body_is_the_one_from_box_stock() {
         let (b, ..) = roughed(&mut boxed, &boxed_setup, rest);
         assert!(same_moves(&a, &b), "rest {rest}: {} moves against {}", a.moves.len(), b.moves.len());
     }
+}
+
+/// Verify Vera, 2026-12-25: a look at one spot of the bar ran every earlier toolpath whole. Without
+/// the moves that never come near it, the spot is cut just the same.
+#[test]
+fn a_block_is_cut_the_same_without_the_moves_that_stay_clear_of_it() {
+    use solidcraft_cam_sim::{OperationRun, ProcessOptions, SetupRun, run_ends};
+    let (s, _) = plate();
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    setup.wcs = Wcs { origin: [3.0, -2.0, 1.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0], ..setup.wcs };
+    let tool = &s.doc.manufacture.tools[0];
+    let go = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
+    let mut moves = vec![go(MoveKind::Rapid, [-20.0, -20.0, 30.0])];
+    // Back and forth, stepping down, with an arc at each end and a rapid home between levels.
+    for level in 0..6 {
+        let z = 8.0 - 2.0 * f64::from(level);
+        for row in 0..12 {
+            let y = 4.0 * f64::from(row);
+            let (from, to) = if row % 2 == 0 { (0.0, 50.0) } else { (50.0, 0.0) };
+            moves.push(go(MoveKind::Linear, [from, y, z]));
+            moves.push(go(MoveKind::Linear, [to, y, z - 0.5]));
+            let arc = MoveKind::Arc { center: [to, y + 2.0, z - 0.5], normal: [0.0, 0.0, 1.0], ccw: row % 2 == 0 };
+            moves.push(go(arc, [to, y + 4.0, z - 0.5]));
+        }
+        moves.push(go(MoveKind::Rapid, [50.0, 48.0, 30.0]));
+        moves.push(go(MoveKind::Rapid, [-20.0, -20.0, 30.0]));
+    }
+    let whole = Arc::new(Toolpath {
+        operation: "o".into(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    });
+    let cell = 0.2;
+    for (min, max) in [([-3.0, 20.0, -5.0], [-1.0, 24.0, 9.0]), ([20.0, 45.0, -5.0], [26.0, 50.0, 3.0]), ([24.0, 18.0, -20.0], [26.0, 20.0, 9.0])] {
+        let into = Frame::new(setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis).unwrap();
+        let block: Vec<[f64; 3]> = box_corners(min, max).map(|c| into.point_out(c)).collect();
+        let near = near_block(&whole, tool, &setup.wcs, &block, cell);
+        assert!(near.moves.len() < whole.moves.len(), "{} of {}", near.moves.len(), whole.moves.len());
+        setup.stock = Stock::Box { min, max, tenon: None };
+        let end = |t: &Toolpath| {
+            let run = [SetupRun { setup: &setup, operations: vec![OperationRun { toolpath: t, tool }] }];
+            let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+            run_ends(&run, &[], &options, &|| false).unwrap().after_setup(&setup.id).unwrap().clone()
+        };
+        let cut = end(&whole);
+        assert!(cut == end(&near), "{min:?}");
+        assert!(cut != end(&Toolpath { moves: whole.moves[..1].to_vec(), ..(*whole).clone() }), "nothing cut it: {min:?}");
+    }
+    // Far off, all that is left is where it starts; a tool that tips is left whole.
+    let far = near_block(&whole, tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell);
+    assert_eq!(far.moves.len(), 1);
+    let mut tipped = (*whole).clone();
+    tipped.moves[5].axis = [0.6, 0.0, 0.8];
+    assert_eq!(near_block(&Arc::new(tipped), tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell).moves.len(), whole.moves.len());
+}
+
+/// Bill on small-45, 2026-12-25: a hole bored up to the very height the other side is then faced
+/// to kept a layer as thick as a number's last digit, and was said to be covered.
+#[test]
+fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
+    let (mut s, first) = holed_plate(&[]);
+    let at = 0.3 * 25.4;
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 76.2, "width": 50.8, "height": 27.94, "corner": [0, 100, at], "operation": "new", "body_name": "Thick"}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 8, "height": 32, "base": [40, 125, at + 30.0], "axis": [0, 0, -1], "operation": "cut", "targets": ["Thick"]}),
+    );
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let faces = run(&mut s, "model.faces", json!({"body": "Thick"}))["faces"].clone();
+    let wall = faces.as_array().unwrap().iter().find(|f| f.to_string().to_lowercase().contains("cylind")).unwrap()["name"].clone();
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 60.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    let bar = json!({"kind": "box", "min": [-2.54, -2.54, -38.1], "max": [78.74, 53.34, 1.0]});
+    let wcs = json!({"origin": [0.0, 100.0, at + 27.94], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "part_bodies": ["Thick"], "wcs": wcs, "stock": bar}));
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "passes": heights(1.0, -27.94)}));
+    let wcs = json!({"origin": [0.0, 150.8, at], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Thick"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let covered = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [wall]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        let red: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        red.iter().any(|f| f.kind.holds_post() && format!("{:?}", f.kind).contains("Stock may still stand over this one"))
+    };
+    assert!(covered(&mut s), "the skin is there");
+    // Simulate and Post both say it (Post's program probed there with no word).
+    run(&mut s, "cam.machine.add", json!({"machine": "haas-umc-750"}));
+    let dir = tempfile::Builder::new().prefix("solidcraft-covered-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let posted = json!({"setup": second, "machine": "haas-umc-750", "path": dir.path().join("SECOND.nc")});
+    for (cmd, asked) in [("cam.simulate", json!({"setup": second})), ("cam.post", posted)] {
+        let said = run(&mut s, cmd, asked);
+        assert!(said["alerts"].to_string().contains("Stock may still stand over this one"), "{cmd}: {said}");
+    }
+    // Faced to a skin of .010 in, then .1 mm, then to the hole's own height.
+    for (top, left) in [(10.16, 0.254), (0.254, 0.1)] {
+        add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(top, left)}));
+        assert!(covered(&mut s), "{left} is left");
+    }
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(0.1, 0.0)}));
+    assert!(!covered(&mut s));
 }

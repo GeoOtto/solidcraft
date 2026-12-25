@@ -115,6 +115,15 @@ pub enum FindingKind {
     /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
     /// 2026-12-25 (George's trial part: .003 in over the jaws, with nothing said).
     ProbeNearFixture { fixture: String, gap: f64 },
+    /// The probe may come down on metal, or the zero it sets may be off, for what the toolpaths
+    /// before it cut or left: `why` one plain sentence written like a [`FindingKind::Note`]'s, its
+    /// lengths in `lengths` (mm). Red, so that Simulate and Post say it too. Decided 2026-12-25
+    /// (Verify Vera: a posted program probed a covered bore with no word).
+    ProbeWarning {
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lengths: Vec<f64>,
+    },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -354,6 +363,7 @@ impl FindingKind {
             | Self::ProbeCycleLeftOut { .. }
             | Self::ProbeEmptyFixture
             | Self::ProbeNearFixture { .. }
+            | Self::ProbeWarning { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
