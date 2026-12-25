@@ -2825,9 +2825,10 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
         None => left_read.clear(),
     }
     workholding.left_on = left_read.read.clone().unwrap_or_default();
-    // Nothing to read is nothing left: the bar itself ended at the part's sides.
+    // Only an answer says so: a setup that doesn't read, or a read that failed, tells nothing of
+    // the sides (Verify Vera, 2026-12-25).
     let on_sides = |f: &SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: false, .. });
-    workholding.sides_cut = left_read.job.is_none().then(|| !workholding.left_on.iter().any(on_sides));
+    workholding.sides_cut = left_read.read.as_ref().map(|left| !left.iter().any(on_sides));
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
