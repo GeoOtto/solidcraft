@@ -42,7 +42,7 @@ use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
 pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::ProbeAxis;
+use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeKind};
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
 };
@@ -1808,6 +1808,37 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
         return Err(format!("`{reference}` is not a straight, level edge: slots along curved edges are not wired up yet"));
     }
     Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
+}
+
+/// The probing that measures the one face `reference` names (in `setup`; `plane` `None` = its
+/// WCS): a bore or a boss for a round wall, a surface for a flat one. `None` for a face no probe
+/// measures on its own.
+pub fn probe_kind_of(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> Option<ProbeKind> {
+    let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+    Some(match probe_target(&frame, b, face, reference).ok()? {
+        ProbeFeature::Top { .. } => ProbeKind::SurfaceZ,
+        ProbeFeature::Side { axis: ProbeAxis::X, .. } => ProbeKind::SurfaceX,
+        ProbeFeature::Side { .. } => ProbeKind::SurfaceY,
+        ProbeFeature::Cylinder { internal: true, .. } => ProbeKind::Bore,
+        ProbeFeature::Cylinder { .. } => ProbeKind::Boss,
+    })
+}
+
+/// How far (mm) a drill can go on past the floor of every one of `holes` before the part is under
+/// it: 0 as soon as one is blind. `None` with no hole, or one that can't be read.
+pub fn open_under(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, holes: &[String]) -> Option<f64> {
+    let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let mut least = None;
+    for reference in holes {
+        let (h, ..) = drill_hole(st, &setup.part_bodies, &frame, reference, false).ok()?;
+        let open = open_to_the_bottom(st, &setup.part_bodies, &frame, &h);
+        if open <= 0.0 {
+            return Some(0.0);
+        }
+        least = Some(least.map_or(open, |l: f64| l.min(open)));
+    }
+    least
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.

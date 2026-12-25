@@ -832,7 +832,7 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     form.tool = "dr5".into();
     holes_for_tool(&mut app, &mut form);
     assert!(form.geometry.is_empty());
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_holes_for_tool", count = "0", size = "5 mm").as_ref()));
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_no_hole_for_tool", size = "5 mm").as_ref()));
     form.tool = "dr8".into();
     holes_for_tool(&mut app, &mut form);
     assert_eq!(form.geometry.len(), 1);
@@ -863,15 +863,29 @@ fn a_drilling_chamfers_its_holes_top_edges() {
     holes_for_tool(&mut app, &mut form);
     assert!(form.geometry.is_empty(), "an 8 mm spot drill picks no 8 mm holes while it chamfers");
 
-    // A click on the hole's top edge picks it, shown as a hole's top edge.
+    // A click on the hole's top edge picks it, by its wall.
     let top = |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6;
     click_edge(&mut app, top);
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
-    assert!(form.geometry[0].starts_with("Part::") && form.geometry[0].contains('|'), "an edge name: {}", form.geometry[0]);
+    assert!(form.geometry[0].starts_with("Part::") && !form.geometry[0].contains('|'), "a face name: {}", form.geometry[0]);
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.shown.rows.iter().map(|r| r.kind).collect::<Vec<_>>(), vec![RowKind::Hole]);
+    // A top edge a toolpath was saved with is shown as one, and a click on it takes it out.
+    let wall = std::mem::take(&mut form.geometry);
+    click_edge(&mut app, top);
+    form.geometry = {
+        let st = app.session.world_state().unwrap();
+        let at = Level { session: &app.session, state: &st, setup: &setup, plane: None, walls: false };
+        hole_rims(&at, &app.session.selection)
+    };
     refresh_shown(&app, &mut form);
     assert_eq!(form.shown.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec![tr!("ui.cam_op_row_hole_top", n = "1").as_str()]);
-    // Unticked, the top edge still stands for its hole (the engine drills the wall it meets);
+    click_edge(&mut app, top);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+    form.geometry = wall;
+    // Unticked, the top edge still stands for its hole;
     // a second click takes it out, a third puts it back.
     form.hole_chamfer = false;
     let before = form.geometry.clone();
@@ -4979,6 +4993,40 @@ fn a_pocket_or_adaptive_on_the_parts_top_starts_at_the_stocks_top() {
     near(inch(&app, &form.top), part);
 }
 
+/// On stock left by another setup a face, and a 3D toolpath, start at that stock's top: the face
+/// went in at the finished height in one pass, under an inch of raw stock.
+#[test]
+fn a_face_on_the_last_setups_stock_starts_at_its_top() {
+    let (mut app, first) = job();
+    // 10 mm of stock under the part, over it once the part is turned over.
+    run(&mut app, "cam.setup.update", json!({"setup": first, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 10.0}}));
+    let flipped = json!({"part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first},
+        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}});
+    let setup = run(&mut app, "cam.setup.create", flipped)["setup"].as_str().unwrap().to_string();
+    let mm = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap();
+    let p = program(&mut app);
+    for strategy in [StrategyChoice::Face, StrategyChoice::Adaptive3d] {
+        // Both orders the answers come in.
+        for clear_first in [true, false] {
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            if clear_first {
+                read_clear(&app, None, &mut form);
+            }
+            measure(&mut app, &mut form);
+            read_clear(&app, None, &mut form);
+            form.drive_defaults(&app.session.doc);
+            assert!((mm(&app, &form.top) - 10.0).abs() < 1e-3, "{strategy:?}: {}", form.top);
+            // A typed top stays.
+            form.top = "4 mm".into();
+            form.drive_defaults(&app.session.doc);
+            assert_eq!(form.top, "4 mm");
+        }
+    }
+    let mut face = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut face);
+    assert!(mm(&app, &face.bottom).abs() < 1e-6, "down to the part: {}", face.bottom);
+}
+
 /// Theo and Bill, 2026-12-24: From outside ticks itself on the part's top with the bottom below
 /// it, and nowhere else; a tick by hand stays, and a saved toolpath keeps its own.
 #[test]
@@ -5054,4 +5102,151 @@ fn from_outside_ticks_itself_on_the_parts_top_only() {
     pick(&mut app, &mut form, &island);
     form.bottom = "5 mm".into();
     assert!(!form.clears_outside(&app.session.doc));
+}
+
+/// Clicks the one edge of Part whose points are all at height `z` and `r` from the hole's axis.
+fn click_round(app: &mut SolveApp, r: f64, z: f64) {
+    click_edge(app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6);
+}
+
+/// The look-alike's walk, 2026-12-25: a through hole countersunk from the far side was drilled only
+/// to where the countersink starts, and a plain one left its point's cone in the bottom. A new
+/// drilling goes through where every hole is open below; a box unticked by hand stays off.
+#[test]
+fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("dr8")), ("number", json!(5)), ("kind", json!("drill")), ("diameter", json!(8.0)), ("tip_angle", json!(118f64.to_radians()))]
+    {
+        drill[key] = value;
+    }
+    let form_of = |app: &mut SolveApp, setup: &str| {
+        run(app, "cam.tools.add", json!({"tools": [drill.clone()]}));
+        let p = program(app);
+        let mut form = OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Drill);
+        form.tool = "dr8".into();
+        holes_for_tool(app, &mut form);
+        assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+        my_defaults::tip_by_holes(&app.session.doc, &mut form);
+        form
+    };
+    // Plain through, and with a countersink all round its bottom.
+    for countersunk in [false, true] {
+        let (mut app, setup) = job();
+        if countersunk {
+            run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 0]], "distance": 3.0, "body": "Part"}));
+        }
+        let mut form = form_of(&mut app, &setup);
+        assert!(form.tip_through, "countersunk {countersunk}: open {:?}", form.open_under);
+        form.hole_chamfer = true;
+        my_defaults::tip_by_holes(&app.session.doc, &mut form);
+        assert!(!form.tip_through, "a hole chamfer's depth is its own");
+    }
+    // A blind one: the part closes it 5 mm up.
+    let (mut app, setup) = job();
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 5, "base": [20, 15, 0], "operation": "join", "targets": ["Part"]}));
+    let form = form_of(&mut app, &setup);
+    assert!(!form.tip_through, "open {:?}", form.open_under);
+}
+
+/// The look-alike's walk, 2026-12-25: a contour picked by a slot's floor edge started on Outside, in
+/// the part. It starts on the side of the wall the tool can be on; a side chosen by hand stays.
+#[test]
+fn a_new_contour_starts_on_the_air_side_of_its_wall() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    // A boss on the top.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 3, "corner": [4, 5, 20], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let pocket = |q: &Vec3, z: f64| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let boss = |q: &Vec3, z: f64| q.x > 3.9 && q.x < 10.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let pick = |app: &mut SolveApp, form: &mut OperationForm, on: &dyn Fn(&Vec3) -> bool| {
+        click_edge(app, on);
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        assert_eq!(form.shown.rows.len(), 1, "{:?} {:?}", form.shown.rows, form.note);
+    };
+    let new = |app: &SolveApp| OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let cases: [(&str, &dyn Fn(&Vec3) -> bool, Side); 7] = [
+        ("the pocket's floor", &|q| pocket(q, 10.0), Side::Inside),
+        ("the pocket's top", &|q| pocket(q, 20.0), Side::Inside),
+        ("the boss's foot", &|q| boss(q, 20.0), Side::Outside),
+        ("the boss's top", &|q| boss(q, 23.0), Side::Outside),
+        ("the part's top", &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Outside),
+        ("the part's bottom", &|q| q.x < 1e-6 && q.z.abs() < 1e-6, Side::Outside),
+        ("the hole's top", &|q| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Inside),
+    ];
+    for (what, on, side) in cases {
+        let mut form = new(&app);
+        pick(&mut app, &mut form, on);
+        assert_eq!(SIDES[form.side], side, "{what}");
+    }
+    let mut form = new(&app);
+    (form.side, form.side_set) = (0, true);
+    pick(&mut app, &mut form, &|q| pocket(q, 10.0));
+    assert_eq!(form.side, 0, "the person's own side stays");
+}
+
+/// The look-alike's walk, 2026-12-25: from straight above, all there is of a bore to click is its
+/// rim, which a probe refused; and its wall left Measure on Surface Z, which measures no bore.
+#[test]
+fn a_probe_takes_a_bores_rim_as_its_wall_and_measures_a_bore() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe);
+    form.pick_into = PickInto::Geometry;
+    click_round(&mut app, 4.0, 20.0);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+    assert_eq!(PROBE_KINDS[form.probe_kind], ProbeKind::Bore);
+    let (body, name) = parse_geometry_ref(&form.geometry[0]);
+    let st = app.session.world_state().unwrap();
+    let names = solidcraft_engine::doc::naming::face_names(st.body(body.unwrap()).unwrap());
+    assert!(names.iter().any(|n| n == name), "the wall, a face: {name}");
+    // The rim again takes it out, and a flat face is a surface again.
+    click_round(&mut app, 4.0, 20.0);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty());
+    let Sel::Face { index, .. } = top(&app) else { panic!("a face") };
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(PROBE_KINDS[form.probe_kind], ProbeKind::SurfaceZ);
+    // The part's own outline is no bore.
+    form.clear_picks();
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+}
+
+/// A drill no hole fits says which size it looked for and what to do, not "0 holes ... picked".
+#[test]
+fn a_drill_that_fits_no_hole_says_so() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "em10".into();
+    holes_for_tool(&mut app, &mut form);
+    let note = form.note.clone().unwrap_or_default();
+    assert!(form.geometry.is_empty() && note.starts_with("No hole here is 10 mm"), "{note}");
+}
+
+/// Programming 2-sided plates by hand, 2026-12-25: looking straight down, a click on a hole's edge
+/// took its bottom edge, in two halves, and the drill then cut nothing. Any rim is the hole.
+#[test]
+fn a_click_on_either_rim_of_a_hole_is_the_hole() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore] {
+        for z in [0.0, 20.0] {
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            click_round(&mut app, 4.0, z);
+            live_pick(&mut app, &mut form, false);
+            assert_eq!(form.geometry.len(), 1, "{choice:?} at {z}: {:?}", form.note);
+            assert_eq!(form.diameters.len(), 1, "read as a hole");
+            // The other rim is the same hole: it goes out again.
+            click_round(&mut app, 4.0, 20.0 - z);
+            live_pick(&mut app, &mut form, false);
+            assert!(form.geometry.is_empty(), "{choice:?} at {z}: {:?}", form.geometry);
+        }
+    }
 }
