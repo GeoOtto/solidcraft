@@ -239,3 +239,14 @@ fn a_tool_break_check_takes_the_tool_before_it() {
     ManualNc::with_tool_before(&mut named, Some("drill"));
     assert_eq!(tool_of(&named).as_deref(), Some("em"));
 }
+
+/// The tools typed lines put in the spindle: `T` with `M06`, never a macro's own `T` or a comment.
+#[test]
+fn typed_lines_say_which_tools_they_call() {
+    assert_eq!(lines(&["T24 M06", "G65 P9832", "G65 P9814 D.5 T4. S3.", "(T9 M06)", "M05"]).tools_called(), [24]);
+    assert_eq!(lines(&["t3", "G53 Z0.", "m6 T0", "M06 T12", "T7 T8 M6"]).tools_called(), [12, 7]);
+    // Made ready but never changed to, no tool typed, a variable, not a whole number.
+    assert_eq!(lines(&["T5", "G04 P1."]).tools_called(), [0u32; 0]);
+    assert_eq!(lines(&["M06", "T#1 M06", "T2.5 M06"]).tools_called(), [0u32; 0]);
+    assert_eq!(ManualNc { action: ManualAction::OptionalStop }.tools_called(), [0u32; 0]);
+}

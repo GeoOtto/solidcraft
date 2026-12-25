@@ -428,8 +428,13 @@ fn a_setup_sheet_from_a_document() {
         sheet_folder: None,
         ..JobContext::default()
     };
-    let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
+    let program = Program {
+        number: Some(1001),
+        file: Some("O1001.nc".into()),
+        post: Some("haas-ngc".into()),
+        comment: Some("ACME-1234 OP50".into()),
+        try_mark: None,
+    };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
@@ -1270,4 +1275,140 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     // No workholding: the field is left out.
     let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();
     assert!(!bare.contains("workholding"), "{bare}");
+}
+
+/// Typed lines that call a tool: it is in the setup's tool list with their name, counts as a tool
+/// change, and one the design doesn't have is said.
+#[test]
+fn a_tool_typed_lines_call_is_on_the_sheet() {
+    let (mut setups, mut tools, mut paths, _) = sample();
+    tools.push(tool("probe", 24, 6.0));
+    let typed = |t: u32| Strategy::ManualNc(ManualNc { action: ManualAction::PassThrough { lines: vec![format!("T{t} M06"), "G65 P9832".into()] } });
+    setups[0].operations.insert(0, op("typed", "Probe bore", "", typed(24)));
+    paths.push(path("typed", "", Vec::new()));
+    let sheet = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let s = sheet(&setups);
+    let row = s.setups[0].tools.iter().find(|t| t.number == 24).expect("T24 is on the sheet");
+    assert_eq!((row.operations.as_slice(), row.min_z), (&["Probe bore".to_string()][..], None));
+    assert_eq!((s.setups[0].tool_changes, s.setups[0].operations[0].tool_number), (2, Some(24)));
+    setups[0].operations[0].kind = OperationKind::ThreeAxis(typed(25));
+    let s = sheet(&setups);
+    assert!(s.warnings.iter().any(|w| w.ends_with("Probe bore calls T25, which is not in the tool list")), "{:?}", s.warnings);
+}
+
+#[test]
+fn a_contours_tabs_are_named_on_the_sheet_in_its_units() {
+    use solidcraft_cam_model::{TabPlacement, Tabs};
+    let (mut setups, tools, paths, _) = sample();
+    let tabs = Tabs { placement: TabPlacement::Even { count: 4 }, width: 6.35, height: 1.016, ramp: true };
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { tabs: t, .. }) = &mut setups[0].operations[2].kind {
+        *t = Some(tabs.clone());
+    }
+    let job = JobContext::default();
+    let sheet = |setups: &[Setup], units| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: units,
+            dual_units: false,
+            job: &job,
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let inch = sheet(&setups, DisplayUnits::Inches);
+    let ops = &inch.setups[0].operations;
+    assert_eq!(ops[2].tabs.as_deref(), Some("4 tabs on each loop, 0.2500\" wide, 0.0400\" tall, ramped over at 45°"));
+    assert_eq!(ops[1].tabs, None, "a pocket has no tabs");
+    let text = to_json(&inch).unwrap_or_default();
+    assert_eq!(text.matches("\"tabs\"").count(), 1, "left out where there are none");
+    assert_eq!(from_json(&text), Ok(inch.clone()));
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { tabs: t, .. }) = &mut setups[0].operations[2].kind {
+        *t = Some(Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0], [3.0, 4.0, 0.0]] }, ramp: false, ..tabs });
+    }
+    let mm = sheet(&setups, DisplayUnits::Millimetres);
+    assert_eq!(
+        mm.setups[0].operations[2].tabs.as_deref(),
+        Some("2 tabs at picked spots, 6.350 mm wide, 1.016 mm tall, square (straight up and down)")
+    );
+}
+
+/// A setup that runs in several vises: before a program is posted its cycle time is every vise's,
+/// as the toolpath's row and the playback have it, and it says the moves between aren't in it.
+#[test]
+fn the_time_of_a_setup_in_several_vises_counts_each_that_runs() {
+    let (mut setups, tools, paths, machines) = sample();
+    setups[0].machine = Some(machines[0].id.clone());
+    let sheet = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+        .setups
+        .remove(0)
+    };
+    let one = sheet(&setups);
+    let between = |s: &solidcraft_cam_sheet::SheetSetup| s.cycle_time_leaves_out.iter().any(|w| w == "moves between vises");
+    let vise = |id: &str, number: u8, x: f64| {
+        let v = serde_json::json!({
+            "id": id,
+            "def": {
+                "id": "kurt", "name": "6 in Kurt", "kind": "vise", "source": "test",
+                "model": {"path": "vise.step", "sha256": ""},
+                "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}],
+                "seat": {"frame": {"origin": [0, 0, 50], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 40},
+                "mounts": [{"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}]
+            },
+            "config": {"name": ""},
+            "at": {"origin": [x, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]},
+        });
+        let mut u: solidcraft_cam_model::FixtureUse = serde_json::from_value(v).unwrap();
+        u.offset = Some(WorkOffset::Standard { number });
+        u
+    };
+    setups[0].wcs.offset = WorkOffset::Standard { number: 54 };
+    setups[0].workholding = vec![vise("kurt", 54, 0.0), vise("kurt-2", 55, 250.0), vise("kurt-3", 56, 500.0)];
+    setups[0].workholding[0].at = None;
+    // One the setup does not have is left out.
+    setups[0].run_on = ["kurt-2", "kurt-3", "gone"].map(|id| solidcraft_cam_model::RunOn { use_id: id.into(), offset_place: None }).to_vec();
+    assert_eq!(setups[0].runs().len(), 3, "{:?}", setups[0].run_findings());
+    let three = sheet(&setups);
+    assert!((three.cycle_time.unwrap() - 3.0 * one.cycle_time.unwrap()).abs() < 1e-9);
+    assert!(between(&three) && !between(&one));
 }

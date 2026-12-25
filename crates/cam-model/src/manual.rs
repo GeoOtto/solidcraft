@@ -175,6 +175,31 @@ pub fn moves(lines: &[String]) -> bool {
     })
 }
 
+/// The numbers of the tools `lines` put in the spindle, in order: each `M06` with the `T` before
+/// it (on its line or an earlier one). A `T` in a macro call (`G65`, `G66`) is that macro's own
+/// and is passed over, as is an `M06` with no `T` typed before it and a line that does not read.
+#[must_use]
+pub fn tools_called(lines: &[String]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut next = None;
+    for ws in lines.iter().filter_map(|l| words(l).ok()) {
+        if ws.iter().any(|w| is(w, 'G', &[65.0, 66.0])) {
+            continue;
+        }
+        // The first `T` of a line is the tool to load; a Mazak's second is the one to make ready.
+        let whole = |w: &Word| w.number.filter(|n| *n >= 1.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0).map(|n| n as u32);
+        if let Some(t) = ws.iter().find(|w| w.letter == 'T') {
+            next = whole(t);
+        }
+        if ws.iter().any(|w| is(w, 'M', &[6.0]))
+            && let Some(t) = next.take()
+        {
+            out.push(t);
+        }
+    }
+    out
+}
+
 fn check_text(name: &str, text: &str, may_be_empty: bool) -> Result<(), String> {
     if !may_be_empty && text.trim().is_empty() {
         return Err(format!("`{name}` must say something"));
@@ -189,6 +214,16 @@ fn check_text(name: &str, text: &str, may_be_empty: bool) -> Result<(), String> 
 }
 
 impl ManualNc {
+    /// The numbers of the tools the entry's typed lines put in the spindle ([`tools_called`]);
+    /// none for any other entry.
+    #[must_use]
+    pub fn tools_called(&self) -> Vec<u32> {
+        match &self.action {
+            ManualAction::PassThrough { lines } => tools_called(lines),
+            _ => Vec::new(),
+        }
+    }
+
     /// Checks the entry, saying the first thing wrong in words.
     ///
     /// # Errors
