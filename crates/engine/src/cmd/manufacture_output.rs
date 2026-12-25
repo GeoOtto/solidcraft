@@ -835,6 +835,8 @@ pub(super) fn workholding_extras(setup: &Setup, stock_box: Option<StockBox>) -> 
                 name: u.def.name.clone(),
                 jaws: (!how.is_empty()).then(|| how.join(", ")),
                 offset: u.offset.and_then(sheet::work_offset_code),
+                // Only a link the library would keep: the sheet makes it one to press.
+                proshop: u.def.proshop.clone().filter(|l| solidcraft_cam_fixture::edit::proshop_link_is_valid(l)),
             }
         })
         .collect();

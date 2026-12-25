@@ -73,7 +73,7 @@ a setup's machine is not the planned one.
 | `stock_box` | `{"min":[x,y,z],"max":[x,y,z]}` or null | The stock's bounding box in the WCS, for every stock kind (a `body` or `from_setup` stock's comes from the model) |
 | `part` | object or null | The part in the WCS: `bounds` (a box), `flats` (`point`, unit outward `normal`), `rounds` (`center`, unit `axis`, `diameter`, `internal`: hole or boss) |
 | `fixtures` | array | Fixture bodies in the WCS: `name`, `bounds` (a box), `top_faces` (Z of each face pointing up the WCS Z) |
-| `workholding` | array, left out when empty | The fixtures in the setup's order, as fitted: `id` (in the setup), `name` (the library's), `jaws` (the jaw set fitted, e.g. `"gripper"` or `"dovetail"`; left out for the plain jaws). A set picked for the stock also has a `jaw_set_picked` finding |
+| `workholding` | array, left out when empty | The fixtures in the setup's order, as fitted: `id` (in the setup), `name` (the library's), `jaws` (the jaw set fitted, e.g. `"gripper"` or `"dovetail"`; left out for the plain jaws), `offset` (its work offset, e.g. `"G55"`, when it has one), `proshop` (its ProShop fixture record page, `https://` only, left out when the library entry has none: open it as a link, never fetch it). A set picked for the stock also has a `jaw_set_picked` finding |
 | `min_z`, `max_z` | number or null | Lowest and highest tool tip over the setup |
 | `cutting_distance`, `rapid_distance` | number | mm |
 | `feed_time` | number | Seconds at the programmed feeds (dwells included) |
@@ -120,6 +120,11 @@ known) and `text`, ready to print in the display units, such as
 `Heavier bite in corner at X12.700 Y3.175 Z-6.350 (94°)`,
 `Not cut: no room to helix in at X5.000 Y6.000 Z-3.000 (needs a 12.000 mm hole)` or
 `Warning at X0.000 Y4.000 Z13.000`. Print every one under its operation; never drop one.
+
+`tabs` (left out when there are none): a 2D contour's holding tabs, ready to print in the display
+units, such as `4 tabs on each loop, 0.2500" wide, 0.0400" tall, ramped over at 45°` or
+`2 tabs at picked spots, 6.350 mm wide, 1.016 mm tall, square (straight up and down)`. Print it
+under the operation: the operator needs to know the part is still held after the cut.
 
 ## How the numbers are worked out
 

@@ -227,6 +227,10 @@ pub struct SheetFixture {
     /// setup gives it one (three vises on one table, one offset each).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<String>,
+    /// The fixture's record page in ProShop (the library's `proshop` link, `https://` only), so
+    /// the sheet can open it; `None` when the library entry has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
 }
 
 /// What the time worked out from the toolpaths alone does not count (before a program is posted).
@@ -408,6 +412,11 @@ pub struct SheetOperation {
     /// Each place the toolpath could not hold a limit or left uncut, in the strategy's order.
     #[serde(default)]
     pub findings: Vec<SheetFinding>,
+    /// A 2D contour's holding tabs in plain shop words, in the sheet's display units, ready to
+    /// print, since the operator must know the part stays held: `4 tabs on each loop,
+    /// 0.2500" wide, 0.0400" tall, ramped over at 45°`. Left out with no tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<String>,
 }
 
 /// One problem spot a strategy reported about its toolpath, for the person at the machine.
@@ -569,6 +578,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             note: op.note.trim().to_string(),
             finding_count: path.map_or(0, |t| u32::try_from(for_the_sheet(t).count()).unwrap_or(u32::MAX)),
             findings: path.map(|t| for_the_sheet(t).map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
+            tabs: tabs_words(op, input.units()),
         });
     }
     let rapid_time = total.rapid_time(rapid);
@@ -603,7 +613,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         },
         cycle_time_leaves_out: match &extras.program_time {
             Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
-            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().copied().chain((runs > 1).then_some("moves between vises")).map(str::to_string).collect(),
         },
         program_time: extras.program_time,
         tool_changes,
@@ -1551,6 +1561,24 @@ fn sets_z_first(op: &Operation, path: Option<&Toolpath>) -> bool {
     };
     let on_top = |m: &Move| matches!(m.kind, MoveKind::Probe { cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, .. }, .. });
     p.probe != ProbeKind::SurfaceZ && path.is_some_and(|t| t.moves.iter().any(on_top))
+}
+
+/// A contour's tabs in shop words, `None` without tabs.
+fn tabs_words(op: &Operation, units: SheetUnits) -> Option<String> {
+    use solidcraft_cam_model::TabPlacement;
+    let (OperationKind::ThreeAxis(Strategy::Contour2d { tabs: Some(t), .. })
+    | OperationKind::Positional { strategy: Strategy::Contour2d { tabs: Some(t), .. }, .. }) = &op.kind
+    else {
+        return None;
+    };
+    let where_ = match &t.placement {
+        TabPlacement::Even { count: 1 } => "1 tab on each loop".to_string(),
+        TabPlacement::Even { count } => format!("{count} tabs on each loop"),
+        TabPlacement::At { points } if points.len() == 1 => "1 tab at a picked spot".to_string(),
+        TabPlacement::At { points } => format!("{} tabs at picked spots", points.len()),
+    };
+    let over = if t.ramp { "ramped over at 45°" } else { "square (straight up and down)" };
+    Some(format!("{where_}, {} wide, {} tall, {over}", length(t.width, units, true), length(t.height, units, true)))
 }
 
 fn strategy_words(op: &Operation) -> String {
