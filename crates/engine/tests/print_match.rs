@@ -1624,6 +1624,47 @@ fn a_size_with_more_places_than_it_names_is_in_doubt_whatever_its_count() {
     assert_eq!(s.doc.manufacture.prints[0].rows[0].one_of, Some(5), "{done}");
 }
 
+/// The size of a hole that starts on a step is drawn at the step, not floating at the part's top
+/// (seen on a stepped block, 2026-12-25); one drilled from below, closed on top, stays on the top.
+#[test]
+fn a_holes_size_is_drawn_at_the_hole_it_is_for() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 90, "width": 40, "height": 50}));
+    for (from, floor) in [(30, 25), (60, 10)] {
+        run(&mut s, "solid.box", json!({"length": 30, "width": 40, "height": 50, "corner": [from, 0, floor], "operation": "cut"}));
+    }
+    // From the top, from each step, a second from the first step, and one from below.
+    let holes = [
+        (8.0, 10.0, 3.0, 0.0, 50.0),
+        (45.0, 10.0, 4.0, 0.0, 25.0),
+        (75.0, 20.0, 5.0, 0.0, 10.0),
+        (45.0, 30.0, 2.0, 0.0, 25.0),
+        (20.0, 30.0, 2.5, 0.0, 12.0),
+    ];
+    for (x, y, r, base, height) in holes {
+        run(&mut s, "solid.cylinder", json!({"radius": r, "height": height, "base": [x, y, base], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let hole = |n: u64, d: f64| json!({"number": n, "page": 1, "kind": "hole", "value": d, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": [format!("\u{00D8}{d:.1}")]});
+    let asked = json!([hole(1, 6.0), hole(2, 8.0), hole(3, 10.0), hole(4, 4.0), hole(5, 5.0)]);
+    let plane = run(&mut s, "print.to_model", print_of(asked, "mm"))["plane"].as_u64().unwrap();
+    // The step's first, so the top's own plane isn't taken to the step.
+    let mut on = std::collections::BTreeMap::new();
+    for n in [2, 1, 3, 4, 5] {
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": n}]}));
+        assert!(done["left"] == json!([]) && done["accepted"][0]["kept_as_note"].is_null(), "{done}");
+        let id = done["accepted"][0]["plane"].as_u64().unwrap();
+        let at = s.doc.annotations.plane(id).unwrap().on.clone();
+        let solidcraft_doc::annotations::PlaneSource::Plane { plane: solidcraft_doc::PlaneRef::Custom { plane: at } } = at else { panic!("{at:?}") };
+        on.insert(n, (id, at.origin.z));
+    }
+    let heights: Vec<f64> = on.values().map(|(_, z)| *z).collect();
+    assert_eq!(heights, [50.0, 25.0, 10.0, 25.0, 50.0], "{on:?}");
+    assert!(on[&2].0 == on[&4].0 && on[&1].0 == on[&5].0, "one plane a level: {on:?}");
+    // The step ones are kept beside the view's own.
+    let names: std::collections::BTreeSet<&str> = s.doc.manufacture.prints[0].views.iter().map(|v| v.view.as_str()).collect();
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["top", "top step"]);
+}
+
 /// Slots across a block, inches: `[from, width]` each, .3 deep.
 fn slotted(length: f64, slots: &[[f64; 2]]) -> Session {
     const IN: f64 = 25.4;
