@@ -15,6 +15,55 @@ thread_local! {
     static GUARDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Answers whether the work it was given for is still wanted.
+pub type Stop = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+thread_local! {
+    /// The stop the current thread's meshing listens to ([`stopping`]).
+    static STOP: std::cell::RefCell<Option<Stop>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `f`, whose meshing ends soon after `stop` first answers true, on this thread and the workers
+/// it hands faces to: a plan stopped so is [`TessError::Failed`] with [`STOPPED`], never a mesh
+/// with faces missing. Without it nothing stops a mesh.
+pub fn stopping<R>(stop: Stop, f: impl FnOnce() -> R) -> R {
+    under(Some(stop), f)
+}
+
+/// Triangles or points between two looks for a stop within one face.
+pub(crate) const LOOK_EVERY: usize = 1024;
+
+/// The words of a plan that was stopped ([`stopping`]).
+pub const STOPPED: &str = "the mesh was stopped";
+
+/// `f` with `stop` as this thread's, and the one before it put back after.
+fn under<R>(stop: Option<Stop>, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<Stop>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            STOP.with(|s| *s.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(STOP.with(|s| s.replace(stop)));
+    f()
+}
+
+/// Whether this thread's meshing was stopped ([`stopping`]): what [`crate::TessPlan::evaluate`]
+/// gave then may lack faces.
+#[must_use]
+pub fn stopped() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|stop| stop()))
+}
+
+/// An error once this thread's meshing was stopped.
+pub(crate) fn unless_stopped() -> Result<()> {
+    if stopped() {
+        Err(TessError::Failed(STOPPED.into()))
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether the current thread runs inside the mesher's [`guard`]: a panic there is caught and
 /// becomes that item's error, so a panic hook may treat it as handled.
 #[must_use]
@@ -72,7 +121,16 @@ pub(crate) fn map<T: Sync, R: Send>(
     parallel: bool,
     f: impl Fn(&T) -> Result<R> + Sync,
 ) -> Vec<Result<R>> {
-    let one = |item: &T| guard(what, || f(item));
+    // A worker may be another mesh's: it takes this one's stop (or none) for the item.
+    let stop = STOP.with(|s| s.borrow().clone());
+    let one = |item: &T| {
+        under(stop.clone(), || {
+            guard(what, || {
+                unless_stopped()?;
+                f(item)
+            })
+        })
+    };
     // The browser build: over its worker pool where it has one (solidcore_par), else here.
     #[cfg(target_arch = "wasm32")]
     if parallel && items.len() > 1 && solidcore_par::threads() > 1 {
@@ -122,6 +180,26 @@ mod tests {
                 Err(_) => assert_eq!(i, 500),
             }
         }
+    }
+
+    #[test]
+    fn a_stop_reaches_every_worker_and_ends_with_its_work() {
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&on);
+        let stop: Stop =
+            std::sync::Arc::new(move || flag.load(std::sync::atomic::Ordering::Relaxed));
+        let items: Vec<u32> = (0..64).collect();
+        let done = |r: Vec<Result<u32>>| r.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(
+            stopping(stop.clone(), || done(map("test", &items, true, |x| Ok(*x)))),
+            64
+        );
+        on.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            stopping(stop, || done(map("test", &items, true, |x| Ok(*x)))),
+            0
+        );
+        assert_eq!(done(map("test", &items, true, |x| Ok(*x))), 64);
     }
 
     #[test]

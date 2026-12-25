@@ -153,6 +153,10 @@ pub(crate) fn generate_3d_with(
     // Said on the toolpath: what was asked for and done another way.
     let mut asked: Vec<String> = Vec::new();
     let (part, facets, bodies) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    // Stopped while meshing there are no facets: the exact faces are not the way on.
+    if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string());
+    }
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     // The faces Flow or Blend follows, whichever surface groups they are in, and how low the tip
@@ -486,7 +490,7 @@ fn guide_facets(st: &ModelState, bodies: &[String], follow: &[FlowFace], frame: 
         let faces = b.body.record().faces.len();
         if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
             // The same facets the tool is dropped on, so where faces meet they share their points.
-            let mesh = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+            let mesh = b.body.mesh_stopping(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
             let at = |i: u32| {
                 let (p, n) = (mesh.positions.get(i as usize)?, mesh.normals.get(i as usize)?);
                 let (p, n) = (frame.map([p.x, p.y, p.z, 1.0]), frame.map([n.x, n.y, n.z, 0.0]));
@@ -587,10 +591,11 @@ fn feed_finishing(
         FinishFrom::Left { .. } if left.is_none() => Some("the stock can't be read in this toolpath's view".to_string()),
         FinishFrom::Left { .. } => None,
     };
+    let stop = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
     let fed = match (left, raw_top()) {
         (Some((stock, leftover)), _) => {
             let offset = stock.wall_skin() + WALL_LEFT + leftover.max(0.0);
-            finish_feed::feed_into_stock(moves, stock, &feed_tool, PLUNGE_FROM, offset, plunge_feed)
+            finish_feed::feed_into_stock(moves, stock, &feed_tool, PLUNGE_FROM, offset, plunge_feed, stop)
         }
         (None, Some(top)) => {
             findings.push(Finding {
@@ -603,13 +608,14 @@ fn feed_finishing(
                     &[],
                 ),
             });
-            finish_feed::feed_into_stock(moves, &RawTop(top), &feed_tool, PLUNGE_FROM, 0.0, plunge_feed)
+            finish_feed::feed_into_stock(moves, &RawTop(top), &feed_tool, PLUNGE_FROM, 0.0, plunge_feed, stop)
         }
         (None, None) => {
             findings.push(Finding { at: first, kind: FindingKind::note("No stock could be read: every plunge feeds from the link height", &[]) });
-            finish_feed::feed_into_stock(moves, &Unknown, &feed_tool, PLUNGE_FROM, 0.0, plunge_feed)
+            finish_feed::feed_into_stock(moves, &Unknown, &feed_tool, PLUNGE_FROM, 0.0, plunge_feed, stop)
         }
-    };
+    }
+    .map_err(|e| e.to_string())?;
     if let Some(at) = fed.through {
         findings.insert(0, Finding { at, kind: FindingKind::UnroughedStock { length: fed.through_length } });
     }
@@ -729,8 +735,10 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
     // What the facets really stand within: the chord asked, or the mesher's floor on a long body.
     let mut stands_within = bound;
     let mut edge_gap: f64 = 0.0;
+    let stop = solidcraft_kernel::stop_token();
+    let stopped = |n: usize| n.is_multiple_of(4096) && stop.as_ref().is_some_and(|s| s.is_cancelled());
     for (body, groups) in bodies {
-        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+        let mesh = body.mesh_stopping(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
         // The mesher puts a face's edge nodes on the edge's own curve, which on an imported body
         // may stand off the face's own edge by up to the edge's tolerance: measured, never
         // assumed (Verify Vera on #582), and added on top of the facets' own bound.
@@ -747,7 +755,10 @@ fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceF
             let q = frame.map([p.x, p.y, p.z, 1.0]);
             Some([q[0], q[1], q[2]])
         };
-        for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        for (n, (t, face)) in mesh.triangles.iter().zip(&mesh.tri_face).enumerate() {
+            if stopped(n) {
+                return Err("stopped".into());
+            }
             let face = *face as usize;
             let (Some(mark), Some(a), Some(b), Some(c)) = (seen.get_mut(face), at(t[0]), at(t[1]), at(t[2])) else {
                 return Err("the mesher gave a triangle that names no face or corner".into());

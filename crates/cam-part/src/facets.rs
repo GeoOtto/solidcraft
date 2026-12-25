@@ -275,6 +275,25 @@ impl FacetSolid {
     }
 }
 
+/// The kernel's stop over the work of this thread, asked while a part's facets are put together:
+/// a casting has hundreds of thousands, a second or more of work after the mesher has ended
+/// (George, 2026-12-24: "Stop still doesn't work").
+struct Stopping(Option<Box<dyn Fn() -> bool>>);
+
+/// Facets, corners or edges between two looks for a stop.
+const LOOK_EVERY: usize = 4096;
+
+impl Stopping {
+    fn here() -> Stopping {
+        Stopping(solidcraft_kernel::stop_token().map(|t| -> Box<dyn Fn() -> bool> { Box::new(move || t.is_cancelled()) }))
+    }
+
+    /// An error once stopped; asked at every [`LOOK_EVERY`]th `n`.
+    fn look(&self, n: usize) -> Result<(), String> {
+        if n.is_multiple_of(LOOK_EVERY) && self.0.as_ref().is_some_and(|stopped| stopped()) { Err("stopped".into()) } else { Ok(()) }
+    }
+}
+
 impl Facets {
     /// `body`'s mesh at `chord`, closed and consistently turned, or why not. `diagonal` is the
     /// body's exact box's.
@@ -432,11 +451,13 @@ impl Facets {
         if triangles.is_empty() {
             return Err("the part has no facets".into());
         }
+        let stop = Stopping::here();
         // Weld the nodes neighbouring faces share.
         let mut welded: HashMap<[i64; 3], u32> = HashMap::new();
         let mut nodes_at: Vec<Vec3> = Vec::new();
         let mut index = Vec::with_capacity(points.len());
-        for p in points {
+        for (n, p) in points.iter().enumerate() {
+            stop.look(n)?;
             if !p.is_finite() {
                 return Err("a facet's corner is not finite".into());
             }
@@ -467,6 +488,7 @@ impl Facets {
         // Every edge between exactly two triangles, once each way.
         let mut edges: HashMap<(u32, u32), (usize, usize)> = HashMap::with_capacity(tris.len() * 3);
         for (n, t) in tris.iter().enumerate() {
+            stop.look(n)?;
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 if edges.insert((a, b), (n, k)).is_some() {
@@ -486,7 +508,8 @@ impl Facets {
             return Err("the facets enclose no volume (turned inside out)".into());
         }
         let mut edge_normal = vec![[Vec3::default(); 3]; tris.len()];
-        for (&(a, b), &(n, k)) in &edges {
+        for (looked, (&(a, b), &(n, k))) in edges.iter().enumerate() {
+            stop.look(looked)?;
             let &(m, _) = edges.get(&(b, a)).ok_or_else(|| "the facets have a gap (an edge with one triangle)".to_string())?;
             let sum = face_normal.get(n).copied().unwrap_or_default() + face_normal.get(m).copied().unwrap_or_default();
             if let Some(e) = edge_normal.get_mut(n).and_then(|e| e.get_mut(k)) {
@@ -494,7 +517,8 @@ impl Facets {
             }
         }
         let mut node_normal = vec![Vec3::default(); nodes_at.len()];
-        for (t, n) in tris.iter().zip(&face_normal) {
+        for (looked, (t, n)) in tris.iter().zip(&face_normal).enumerate() {
+            stop.look(looked)?;
             for k in 0..3 {
                 let (p, q, r) = (at(t[k]), at(t[(k + 1) % 3]), at(t[(k + 2) % 3]));
                 let angle = match ((q - p).normalized(), (r - p).normalized()) {
@@ -521,7 +545,7 @@ impl Facets {
             given,
         };
         f.extra = vec![0.0; f.triangles.len()];
-        f.build_tree();
+        f.build_tree(&stop)?;
         Ok(f)
     }
 
@@ -530,7 +554,7 @@ impl Facets {
         self.triangles.get(t).map_or([Vec3::default(); 3], |t| [at(t[0]), at(t[1]), at(t[2])])
     }
 
-    fn build_tree(&mut self) {
+    fn build_tree(&mut self, stop: &Stopping) -> Result<(), String> {
         let n = self.triangles.len();
         let boxes: Vec<(Vec3, Vec3, Vec3)> = (0..n)
             .map(|t| {
@@ -545,6 +569,8 @@ impl Facets {
         // (node, range of `order`) still to split.
         let mut todo = vec![(0usize, 0usize, n)];
         while let Some((node, start, end)) = todo.pop() {
+            // The top splits go over every facet each.
+            stop.look(if end - start > LOOK_EVERY { 0 } else { tree.len() })?;
             let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
             let mut hi = -lo;
             let mut clo = lo;
@@ -595,6 +621,7 @@ impl Facets {
         }
         self.tree = tree;
         self.order = order;
+        Ok(())
     }
 
     /// The signed distance from `p` to the mesh, exact for its closed surface.

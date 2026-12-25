@@ -1317,7 +1317,10 @@ fn refine_sag(
             })
         };
         let region = region(cdt, slits);
-        for face in cdt.inner_faces() {
+        for (n, face) in cdt.inner_faces().enumerate() {
+            if n % crate::par::LOOK_EVERY == 0 && crate::par::stopped() {
+                return (added, false);
+            }
             if !region.get(face.index()).copied().unwrap_or(false) {
                 continue;
             }
@@ -1471,8 +1474,8 @@ fn refine_sag(
                 .then(b.1.cmp(&a.1))
         });
         todo.dedup_by(|a, b| a.0 == b.0);
-        for (p, located) in todo {
-            if added >= budget {
+        for (n, (p, located)) in todo.into_iter().enumerate() {
+            if added >= budget || (n % crate::par::LOOK_EVERY == 0 && crate::par::stopped()) {
                 return (added, false);
             }
             // The boundary's nodes are its edges', shared with the neighbouring face: a point that

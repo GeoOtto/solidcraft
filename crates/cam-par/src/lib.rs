@@ -255,6 +255,15 @@ pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_millis(20)
 /// are all done; `work` runs here instead when no worker can be started.
 #[cfg(not(target_arch = "wasm32"))]
 fn watched<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync), poll: &mut dyn FnMut()) -> Vec<D> {
+    /// Counts its worker as done however it ends: one that panicked was waited for forever, with
+    /// every stop asked and none heard.
+    struct Done<'a>(&'a AtomicUsize, std::thread::Thread);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Release);
+            self.1.unpark();
+        }
+    }
     let finished = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let me = std::thread::current();
@@ -265,10 +274,8 @@ fn watched<D: Send>(threads: usize, work: &(impl Fn() -> D + Sync), poll: &mut d
                     .name(format!("cam-worker-{k}"))
                     .stack_size(STACK)
                     .spawn_scoped(scope, move || {
-                        let d = with_threads(1, work);
-                        finished.fetch_add(1, Ordering::Release);
-                        me.unpark();
-                        d
+                        let _done = Done(finished, me);
+                        with_threads(1, work)
                     })
                     .ok()
             })
@@ -516,6 +523,16 @@ mod tests {
     #[test]
     fn a_panic_in_a_piece_reaches_the_caller() {
         let r = std::panic::catch_unwind(|| with_threads(4, || map(64, |i| assert!(i != 40, "piece 40"))));
+        assert!(r.is_err());
+    }
+
+    /// The thread that only watches is told of it too: it waited for the worker forever, asking
+    /// for a stop nobody was left to hear.
+    #[test]
+    fn a_panic_in_a_polled_piece_reaches_the_caller() {
+        let r = std::panic::catch_unwind(|| {
+            with_threads(4, || try_map_polled(64, |i| if i == 40 { panic!("piece 40") } else { Ok::<_, ()>(i) }, &mut || {}))
+        });
         assert!(r.is_err());
     }
 }

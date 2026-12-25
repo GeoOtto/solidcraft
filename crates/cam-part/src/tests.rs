@@ -1198,3 +1198,17 @@ fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
     let check = crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01);
     assert!(check.is_ok(), "{:?}", check.map_err(|e| e.1).err());
 }
+
+/// A stock body's facets hear the kernel's stop, in the mesher and in putting them together: they
+/// are refused, never fewer facets than the body has.
+#[test]
+fn a_stop_ends_the_reading_of_a_stock_body() {
+    let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
+    let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());
+    let stop = solidcraft_kernel::Stop::new();
+    let whole = stop.within(read).map_err(|(_, why)| why).unwrap();
+    stop.stop();
+    // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
+    assert!(stop.within(read).is_err());
+    assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+}
