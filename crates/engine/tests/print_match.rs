@@ -1333,6 +1333,168 @@ fn accept_puts_a_size_in_two_spots_where_the_print_points() {
     }
 }
 
+/// The print's own lines tell which place a size is: one of seven slots alike, a depth from the top
+/// and not the same depth further in, a hole halfway along from the end it is measured from, and a
+/// size that is the same across and up the way it is drawn. One with no line of its own is left, with
+/// its why, and Accept all doesn't take it again.
+#[test]
+fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
+    const IN: f64 = 25.4;
+    const SLOTS: [f64; 7] = [0.65, 1.0, 1.35, 2.3, 2.65, 3.0, 3.35];
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 4.0 * IN, "width": 1.8 * IN, "height": 1.5 * IN}));
+    // The last slot is twice as deep: the same depth again under the first.
+    let depth = |x: f64| if x > 3.3 { 0.6 } else { 0.3 };
+    for x in SLOTS {
+        let d = depth(x);
+        let corner = [x * IN, 0.0, (1.5 - d) * IN];
+        run(&mut s, "solid.box", json!({"length": 0.25 * IN, "width": 1.8 * IN, "height": d * IN, "corner": corner, "operation": "cut"}));
+    }
+    // One hole halfway along; one as far from the end as from the front.
+    let holes = [([2.0, 1.0], 0.125), ([0.5, 0.5], 0.1)];
+    for ([x, y], r) in holes {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": r * IN, "height": 1.5 * IN, "base": [x * IN, y * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+        );
+    }
+    // The front view under the top view, at 1:1.
+    let (x, y, z) = (|v: f64| 200.0 + v * 72.0, |v: f64| 420.0 + v * 72.0, |v: f64| 200.0 + v * 72.0);
+    let mut drawn = format!("1 w {} {} {} {} re S {} {} m ", x(0.0), y(0.0), 4.0 * 72.0, 1.8 * 72.0, x(0.0), z(0.0));
+    for from in SLOTS {
+        let floor = z(1.5 - depth(from));
+        for (at, up) in [(from, z(1.5)), (from, floor), (from + 0.25, floor), (from + 0.25, z(1.5))] {
+            if at < SLOTS[0] + 0.01 && up > floor {
+                drawn += &format!("{} {up} l ", x(0.0));
+            }
+            drawn += &format!("{} {up} l ", x(at));
+        }
+    }
+    drawn += &format!("{0} {1} l {0} {2} l h S ", x(4.0), z(1.5), z(0.0));
+    let line = |a: [f64; 2], b: [f64; 2]| format!("0.5 w {} {} m {} {} l S ", a[0], a[1], b[0], b[1]);
+    for at in SLOTS.into_iter().flat_map(|x| [x, x + 0.25]) {
+        drawn += &line([x(at), y(0.0)], [x(at), y(1.8)]);
+    }
+    for ([cx, cy], r) in holes {
+        drawn += &circle([x(cx), y(cy)], r * 72.0);
+    }
+    // The fifth slot's width, its number over an unbroken line.
+    let over = z(1.5) + 24.0;
+    for at in [2.65, 2.9] {
+        drawn += &line([x(at), z(1.5) + 4.0], [x(at), over + 4.0]);
+    }
+    drawn += &line([x(2.65), over], [x(2.9), over]);
+    // The slots' depth from the top, its number beside the line.
+    let beside = x(4.0) + 30.0;
+    for up in [1.5, 1.2] {
+        drawn += &line([x(4.0) + 4.0, z(up)], [beside + 4.0, z(up)]);
+    }
+    drawn += &line([beside, z(1.5)], [beside, z(1.2)]);
+    // The hole halfway along, from the right end.
+    let under = y(0.0) - 24.0;
+    drawn += &line([x(2.0), y(1.0)], [x(2.0), under - 4.0]);
+    drawn += &line([x(4.0), y(0.0) - 4.0], [x(4.0), under - 4.0]);
+    drawn += &line([x(2.0), under], [x(3.0) - 14.0, under]);
+    drawn += &line([x(3.0) + 14.0, under], [x(4.0), under]);
+    // The other hole up from the front.
+    let left = x(0.0) - 34.0;
+    drawn += &line([x(0.0) - 4.0, y(0.0)], [left - 4.0, y(0.0)]);
+    drawn += &line([x(0.5), y(0.5)], [left - 4.0, y(0.5)]);
+    drawn += &line([left, y(0.0)], [left, y(0.25) - 8.0]);
+    drawn += &line([left, y(0.25) + 8.0], [left, y(0.5)]);
+    let words = [
+        (x(2.775) - 10.0, over + 4.0, ".250"),
+        (beside + 6.0, z(1.35) - 3.5, ".300"),
+        (x(3.0) - 12.0, under - 3.5, "2.000"),
+        (left - 10.0, y(0.25) - 3.5, ".500"),
+        // The slots' pitch, with no line of its own.
+        (x(1.7), z(0.4), ".350"),
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99993_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words.map(|(x, y, t)| (x as f32, y as f32, t)), &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
+
+    // What a dimension was put between, on its plane, in inches: left, right, bottom and top.
+    let reach = |s: &Session| -> Vec<(String, [f64; 4])> {
+        let planes = s.doc.annotations.planes.iter();
+        let of = |pl: &solidcraft_doc::annotations::AnnotationPlane| {
+            let box_of = |c: &solidcraft_sketch::Curve| {
+                let [x0, x1, y0, y1] = match &c.kind {
+                    solidcraft_sketch::CurveKind::Line { a, b } => {
+                        let (a, b) = (pl.sketch.points[*a].pos, pl.sketch.points[*b].pos);
+                        [a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y)]
+                    }
+                    solidcraft_sketch::CurveKind::Circle { c, r } => {
+                        let c = pl.sketch.points[*c].pos;
+                        [c.x - r, c.x + r, c.y - r, c.y + r]
+                    }
+                    other => panic!("{other:?}"),
+                };
+                (format!("{}/{}", pl.id, c.id), [x0, x1, y0, y1].map(|v| v / IN))
+            };
+            pl.sketch.curves.iter().map(box_of).collect::<Vec<_>>()
+        };
+        planes.flat_map(of).collect()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let number = |s: &Session, text: &str| {
+        s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text}")).number
+    };
+    let ask = |n: u32| json!({"number": n, "plus_mm": 0.127, "minus_mm": 0.127});
+    for (text, side, from, to) in [(".250", 0, 2.65, 2.9), (".300", 2, 1.2, 1.5), ("2.000", 0, 1.875, 4.0), (".500", 2, 0.0, 0.6)] {
+        let n = number(&s, text);
+        let before = reach(&s);
+        // With another, as Accept all does it.
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask(n), {"number": 999}]}));
+        let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.number == n).unwrap().clone();
+        assert_eq!(done["accepted"].as_array().unwrap().len(), 1, "{text}: {done} {row:?}");
+        assert!(done["accepted"][0]["kept_as_note"].is_null() && done["accepted"][0]["one_of"].is_null(), "{text}: {done}");
+        let put =
+            reach(&s).into_iter().filter(|c| !before.contains(c)).fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[side]), e[1].max(c[side + 1])]);
+        assert!(near(put[0], from) && near(put[1], to), "{text} between {put:?}: {row:?}");
+    }
+    let untold = number(&s, ".350");
+    let two = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask(untold), {"number": 999}]}));
+    let why = two["left"][0]["why"].as_str().unwrap();
+    assert!(two["accepted"] == json!([]) && why.contains("the print's lines don't tell which"), "{two}");
+    let listed = |s: &mut Session, n: u32| {
+        let rows = run(s, "print.rows", json!({"plane": plane}));
+        rows["prints"][0]["rows"].as_array().unwrap().iter().find(|r| r["number"] == n).unwrap().clone()
+    };
+    let row = listed(&mut s, untold);
+    assert!(row["one_of"].as_u64().is_some_and(|n| n > 1) && row["confirmed"] != true && row["state"] == "waiting", "{row}");
+
+    // One accepted before the print's lines were gone by stays, and says it is one of several when the
+    // print is laid again; the ones told don't.
+    let slot = number(&s, ".250");
+    {
+        let faces: Vec<_> = {
+            let b = &s.model.state().bodies[0];
+            let side = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if normal.x.abs() > 0.999);
+            let face = |k: usize| solidcraft_doc::manufacture_print::PrintFace { body: b.name.clone(), index: k, name: None };
+            (0..b.body.face_count()).filter(side).map(face).collect()
+        };
+        let manufacture = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        let row = manufacture.prints[0].rows.iter_mut().find(|r| r.number == slot).unwrap();
+        row.size.as_mut().unwrap().candidates[0].faces = faces;
+    }
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let old = listed(&mut s, slot);
+    assert!(old["state"] == "accepted" && old["one_of"] == 7, "{old}");
+    for text in [".300", "2.000", ".500"] {
+        let n = number(&s, text);
+        let row = listed(&mut s, n);
+        assert!(row["state"] == "accepted" && row["one_of"].is_null(), "{row}");
+    }
+    // Laid again, it is asked again.
+    assert!(listed(&mut s, untold)["one_of"].is_null());
+}
+
 /// Not told which place is meant, a size still isn't in doubt when one dimension is for all of them
 /// (holes in line across it) or a person picked its faces. And a print's plane stays where it is once
 /// a dimension is on it, whatever is accepted next.

@@ -25,10 +25,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use cad_geom::callout_place::{self as place, End, Place, SAME_MM, Sheet, Span, parallel};
+use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintFace, PrintPlace, PrintRow};
+use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_match::MAX_FACES;
@@ -37,7 +37,9 @@ use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 /// The sizes measured straight from one thing to another.
 const LINEAR: [&str; 4] = ["distance", "hole_to_face", "hole_spacing", "hole_from_axis"];
 /// Most places on the part one linear size is looked for at.
-const MAX_SPANS: usize = 200;
+const MAX_SPANS: usize = 400;
+/// Most flat faces at one level looked at.
+const MAX_AT_LEVEL: usize = 8;
 /// Most rims and corners of a part looked at.
 const MAX_RIMS: usize = 20_000;
 /// Most points of one face's edges read.
@@ -50,8 +52,38 @@ struct Rim {
     circle: place::Rim,
 }
 
-/// The part's circle edges, read once for all of a print's callouts.
-pub(super) struct Rims(Vec<Rim>);
+/// The part's circle edges and flat faces, read once for all of a print's callouts.
+pub(super) struct Rims {
+    rims: Vec<Rim>,
+    flats: Flats,
+}
+
+/// Flat faces, and how far each stands along the way it looks.
+#[derive(Default)]
+struct Flats {
+    faces: Vec<PrintFace>,
+    levels: Vec<Levels>,
+}
+
+impl Flats {
+    fn of(faces: Vec<(PrintFace, Vec3, Vec3)>) -> Self {
+        let levels = Levels::of(&faces.iter().map(|(_, normal, point)| (*normal, *point)).collect::<Vec<_>>());
+        Self { faces: faces.into_iter().map(|(f, ..)| f).collect(), levels }
+    }
+
+    /// The ones a size was measured on.
+    fn of_size(st: &ModelState, cand: &PrintCandidate) -> Self {
+        Self::of(cand.faces.iter().filter_map(|f| flat(st, f.clone())).collect())
+    }
+}
+
+/// A face with its normal and a point of it, when it is flat.
+fn flat(st: &ModelState, face: PrintFace) -> Option<(PrintFace, Vec3, Vec3)> {
+    match solidcraft_kernel::face_surface(&st.body(&face.body)?.body, face.index)? {
+        FaceSurface::Plane { normal, point } => Some((face, normal.into(), point)),
+        _ => None,
+    }
+}
 
 thread_local! {
     /// The rims of the part looked at last: read again only when its bodies change.
@@ -75,10 +107,11 @@ impl Rims {
     }
 
     fn read(st: &ModelState) -> Self {
-        let mut rims = Vec::new();
+        let (mut rims, mut flats) = (Vec::new(), Vec::new());
         for b in &st.bodies {
             let topology = b.body.topology();
             for face in 0..b.body.face_count().min(MAX_FACES) {
+                flats.extend(flat(st, PrintFace { body: b.name.clone(), index: face, name: None }));
                 let Some(loops) = topology.face_edge_loops(face) else { continue };
                 for (edge, _) in loops.iter().flatten() {
                     let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
@@ -90,13 +123,13 @@ impl Rims {
                 }
             }
         }
-        Self(rims)
+        Self { rims, flats: Flats::of(flats) }
     }
 }
 
 /// The place or places of a row's callout on the part, `off` mm off the faces; none when the print's
-/// picture shows it. `corners` are its box's on its laid view, `leader` the ends of its leader's lines.
-pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], leader: &[Vec3], off: f64) -> Vec<PrintFacePlace> {
+/// picture shows it. `corners` are its box's on its laid view, `told` what the print says of where it is.
+pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], told: &Told, off: f64) -> Vec<PrintFacePlace> {
     let Some(sheet) = Sheet::of(corners.map(Vec3::from)) else { return Vec::new() };
     let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
     let Some(cand) = size.candidates.first() else { return Vec::new() };
@@ -109,17 +142,19 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
     // On a sheet of the round's own the leader is not where it was drawn.
-    let leader = if parallel(view, sheet.toward()) { leader } else { &[] };
+    let lines = if parallel(view, sheet.toward()) { told.lines.as_slice() } else { &[] };
     let sides = sides_of(&row.text);
     [(sheet, sides.0), (sheet.from_behind(), sides.1)]
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(_), _) => place::round_place(&own, sheet, leader),
+            (Some(_), _) => place::round_place(&own, sheet, lines),
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
-                let spans = Spans::of(st, rims, &size.candidates, cand.size, only, &sheet).spans;
-                place::best_span(&sheet, &spans).and_then(|s| place::between(&sheet, s.along, &s.a, &s.b))
+                let spans = Spans::of(st, rims, size, cand.size, only, &sheet).spans;
+                // Where the print's lines end; those not read, where the callout stands.
+                let span = told.span(&sheet, &spans).or_else(|| place::best_span(&sheet, &spans));
+                span.and_then(|s| place::between(&sheet, s.along, &s.a, &s.b))
             }
             _ => None,
         })
@@ -127,47 +162,69 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .collect()
 }
 
+/// What a print laid over the part says of where a callout is.
+#[derive(Default)]
+pub(super) struct Told {
+    /// The two ends of each line of the callout: its leader, or its dimension line.
+    pub lines: Vec<Vec3>,
+    /// For a row counted from the print's zero, where that is along each model axis.
+    pub zero: [Option<f64>; 3],
+}
+
+impl Told {
+    fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(spans, self.zero))
+    }
+}
+
 /// Every place on the part a linear size could be, and what each was measured on.
 #[derive(Default)]
 struct Spans {
     spans: Vec<Span>,
     of: Vec<SpanOf>,
+    /// There may be more places than these.
+    more: bool,
 }
 
-/// The size a span is one place of: which of the row's, and which of its faces and centers.
+/// The size a span is one place of: which of the row's, and its faces and centers.
 #[derive(Clone, Default)]
 struct SpanOf {
     cand: usize,
-    faces: Vec<usize>,
-    at: Vec<usize>,
+    faces: Vec<PrintFace>,
+    at: Vec<[f64; 3]>,
 }
 
 impl Spans {
-    /// Those of the linear sizes of `candidates` that are `size`; `only` keeps to one of them. The
-    /// same size elsewhere is told apart by where the callout stands.
-    fn of(st: &ModelState, rims: &Rims, candidates: &[PrintCandidate], size: f64, only: Option<usize>, sheet: &Sheet) -> Self {
+    /// Those of the linear sizes of a row that are `size`; `only` keeps to one of them. Every flat
+    /// face of the bodies it was found on is looked at, for a size names the first few of its places;
+    /// one measured by hand keeps to its own faces.
+    fn of(st: &ModelState, rims: &Rims, row: &PrintSize, size: f64, only: Option<usize>, sheet: &Sheet) -> Self {
         let mut spans = Self::default();
         let picked = |k: usize| only.is_none_or(|o| o == k);
-        let linear = |c: &PrintCandidate| LINEAR.contains(&c.what.as_str()) && (c.size - size).abs() <= SAME_MM;
-        for (k, c) in candidates.iter().enumerate().filter(|(k, c)| picked(*k) && linear(c)) {
+        let linear = |c: &PrintCandidate| is_linear(&c.what) && (c.size - size).abs() <= SAME_MM;
+        for (k, c) in row.candidates.iter().enumerate().filter(|(k, c)| picked(*k) && linear(c)) {
             let before = spans.of.len();
-            if c.what == "distance" {
-                flat_spans(st, c, sheet, &mut spans)
-            } else {
-                position_spans(st, rims, c, sheet, &mut spans)
+            let own = row.by_hand.then(|| Flats::of_size(st, c));
+            let near = Near { st, rims, flats: own.as_ref().unwrap_or(&rims.flats), cand: c, sheet };
+            match c.what.as_str() {
+                "distance" => near.flat_spans(&mut spans),
+                "edge_distance" => near.edge_spans(&mut spans),
+                "hole_to_face" => near.to_flats(&mut spans),
+                _ => near.hole_spans(&mut spans),
             }
             spans.of.iter_mut().skip(before).for_each(|of| of.cand = k);
+            spans.more |= !row.by_hand && c.what != "distance" && c.at.len() >= MAX_CANDIDATE_PARTS;
         }
         spans
     }
 
-    fn push(&mut self, span: Span, faces: Vec<usize>, at: Vec<usize>) {
+    fn push(&mut self, span: Span, faces: Vec<PrintFace>, at: Vec<[f64; 3]>) {
+        if self.spans.len() >= MAX_SPANS {
+            self.more = true;
+            return;
+        }
         self.spans.push(span);
         self.of.push(SpanOf { cand: 0, faces, at });
-    }
-
-    fn full(&self) -> bool {
-        self.spans.len() >= MAX_SPANS
     }
 }
 
@@ -175,7 +232,7 @@ impl Spans {
 fn rounds_of(rims: &Rims, candidates: &[PrintCandidate], radius: f64, only: Option<usize>) -> Vec<place::Rim> {
     let same = |(k, c): &(usize, &PrintCandidate)| only.is_none_or(|o| o == *k) && radius_of(c).is_some_and(|r| (r - radius).abs() <= SAME_MM);
     let alike: Vec<&PrintCandidate> = candidates.iter().enumerate().filter(same).map(|(_, c)| c).collect();
-    rims.0.iter().filter(|r| is_of(r, &alike, radius)).map(|r| r.circle).collect()
+    rims.rims.iter().filter(|r| is_of(r, &alike, radius)).map(|r| r.circle).collect()
 }
 
 /// The size and place a callout stands at.
@@ -184,47 +241,67 @@ pub(super) struct Spot {
     pub index: usize,
     /// That size with nothing but this place's faces and centers.
     pub here: PrintCandidate,
+    /// The way a length goes: one between two centers can be the same across and up.
+    pub along: Option<Vec3>,
 }
 
-/// Which of a row's sizes its callout stands at on the print, and where, so a dimension made from
-/// it goes there. A round's is where its `leader` ends, else the one plainly nearest. `pick` keeps
-/// to one size. None where the callout doesn't tell, and for the sizes not told apart (a chamfer,
-/// an angle, a bolt circle).
-pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>, corners: [[f64; 3]; 4], leader: &[Vec3]) -> Option<Spot> {
+/// Which of a row's sizes the print's callout is for, and where, so a dimension made from it goes
+/// there: a round's is where its leader ends, a length's where its dimension line does, or the one
+/// counted from the print's zero. `pick` keeps to one size. None where the print doesn't tell (never
+/// the nearest: a right size on the wrong place looks right), and for the sizes not told apart (a
+/// chamfer, an angle, a bolt circle).
+pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>, corners: [[f64; 3]; 4], told: &Told) -> Option<Spot> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref()?;
     // Measured between faces a person picked, it is for those and no other of its size.
     let pick = pick.or(size.by_hand.then_some(0));
     let first = pick.unwrap_or(0);
     let cand = size.candidates.get(first)?;
-    let spot = |k: usize, faces: &dyn Fn(usize, &PrintFace) -> bool, at: &dyn Fn(usize, &[f64; 3]) -> bool| {
+    let spot = |k: usize, faces: &dyn Fn(&PrintFace) -> bool, at: &dyn Fn(&[f64; 3]) -> bool| {
         let mut here = size.candidates.get(k)?.clone();
-        here.faces = kept(here.faces, faces);
-        here.at = kept(here.at, at);
-        Some(Spot { index: k, here })
+        here.faces.retain(faces);
+        here.at.retain(at);
+        Some(Spot { index: k, here, along: None })
+    };
+    // A length's place, told by the print; none when a place meant may be one not listed.
+    let length = |mm: f64| {
+        let all = Spans::of(st, rims, size, mm, pick, &sheet);
+        let span = told.span(&sheet, &all.spans).filter(|_| !all.more)?;
+        let of = all.of.get(all.spans.iter().position(|s| std::ptr::eq(s, span))?)?;
+        let here = PrintCandidate { faces: of.faces.clone(), at: of.at.clone(), ..size.candidates.get(of.cand)?.clone() };
+        Some(Spot { index: of.cand, here, along: Some(span.along) })
     };
     if let Some(radius) = radius_of(cand) {
+        // Taken for a round with no sign on the print, but drawn between two faces.
+        if let Some(spot) = maybe_length(row, pick).and_then(&length) {
+            return Some(spot);
+        }
         let own = rounds_of(rims, &size.candidates, radius, pick);
-        let rim = place::rim_pointed_at(&own, &sheet, leader).or_else(|| place::nearest_rim(&own, &sheet, true))?;
+        let rim = place::rim_pointed_at(&own, &sheet, &told.lines)?;
         let on_rim = |p: Vec3, axis: Vec3| parallel(axis, rim.axis) && place::on_line(p, rim.center, rim.axis);
         // The size the row is matched to stays when it has that place.
         let holds = |k: &usize| rounds_of(rims, &size.candidates, radius, Some(*k)).iter().any(|r| on_rim(r.center, r.axis));
         let k = std::iter::once(first).chain((0..size.candidates.len()).filter(|k| pick.is_none_or(|p| p == *k))).find(holds)?;
         let on_axis = |f: &PrintFace| axis_of(st, &f.body, f.index).is_some_and(|(o, a)| on_rim(o, a));
-        return spot(k, &|_, f| on_axis(f), &|_, at| on_rim(Vec3::from(*at), rim.axis));
+        return spot(k, &on_axis, &|at| on_rim(Vec3::from(*at), rim.axis));
     }
-    if !LINEAR.contains(&cand.what.as_str()) {
+    if !is_linear(&cand.what) {
         return None;
     }
-    let all = Spans::of(st, rims, &size.candidates, cand.size, pick, &sheet);
-    let best = place::best_span(&sheet, &all.spans)?;
-    let of = all.of.get(all.spans.iter().position(|s| std::ptr::eq(s, best))?)?;
-    spot(of.cand, &|i, _| of.faces.contains(&i), &|i, _| of.at.contains(&i))
+    length(cand.size)
 }
 
-/// The ones of `all` that are `wanted`, told by their place in it too.
-fn kept<T>(all: Vec<T>, wanted: impl Fn(usize, &T) -> bool) -> Vec<T> {
-    all.into_iter().enumerate().filter(|(i, x)| wanted(*i, x)).map(|(_, x)| x).collect()
+/// The size of a length a row could be though it is matched to a round one: the print shows no
+/// diameter sign, and the part has a length of that size too.
+fn maybe_length(row: &PrintRow, pick: Option<usize>) -> Option<f64> {
+    let size = row.size.as_ref().filter(|z| pick.is_none() && z.kind == "diameter")?;
+    let first = size.candidates.first().filter(|_| super::print_rows::no_sign(row))?;
+    size.candidates.iter().find(|c| is_linear(&c.what) && (c.size - first.size).abs() <= SAME_MM).map(|c| c.size)
+}
+
+/// Whether a size is a length from one thing to another.
+fn is_linear(what: &str) -> bool {
+    LINEAR.contains(&what) || what == "edge_distance"
 }
 
 /// How many places on the part have a row's size, as far as [`stands_at`] tells them apart: 1 for a
@@ -233,17 +310,34 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
     let Some(size) = row.size.as_ref() else { return 1 };
     let pick = pick.or(size.by_hand.then_some(0));
     let Some(cand) = size.candidates.get(pick.unwrap_or(0)) else { return 1 };
+    // Each view sees the lengths along it; one seen by two views is one place.
+    let lengths = |mm: f64| {
+        let seen: Vec<Spans> = Sheet::standard().iter().map(|sheet| Spans::of(st, rims, size, mm, pick, sheet)).collect();
+        // A list cut short is never sure of one.
+        let least = if seen.iter().any(|s| s.more) { 2 } else { 1 };
+        place::count_spans(&seen.into_iter().flat_map(|s| s.spans).collect::<Vec<_>>()).max(least)
+    };
     let count = match radius_of(cand) {
-        Some(radius) => place::count_rounds(&rounds_of(rims, &size.candidates, radius, pick)),
+        Some(radius) => place::count_rounds(&rounds_of(rims, &size.candidates, radius, pick)) + maybe_length(row, pick).map_or(0, lengths),
         // Holes one distance from a round part's axis are one place: turning the part takes one to the next.
-        None if !LINEAR.contains(&cand.what.as_str()) || cand.what == "hole_from_axis" => 1,
-        // Each view sees the ones along it; one seen by two views is one place.
-        None => {
-            let seen = Sheet::standard().into_iter().flat_map(|sheet| Spans::of(st, rims, &size.candidates, cand.size, pick, &sheet).spans);
-            place::count_spans(&seen.collect::<Vec<_>>())
-        }
+        None if !is_linear(&cand.what) || cand.what == "hole_from_axis" => 1,
+        None => lengths(cand.size),
     };
     count.max(1)
+}
+
+/// How many places have the size of a row accepted before, when nothing kept says it was put on the
+/// one the print means: the size it was accepted with names several of them.
+pub(super) fn in_doubt(st: &ModelState, rims: &Rims, row: &PrintRow) -> Option<u32> {
+    let size = row.size.as_ref()?;
+    let mut own = row.clone();
+    if let Some(z) = own.size.as_mut() {
+        z.by_hand = true;
+    }
+    if places_with(st, rims, &own, None) < 2 {
+        return None;
+    }
+    u32::try_from(places_with(st, rims, row, None)).ok().filter(|n| *n > size.count.max(1))
 }
 
 /// A place as the command gives it.
@@ -270,7 +364,7 @@ pub(super) fn far_ends(rims: &Rims, row: &PrintRow) -> Vec<PrintFarEnd> {
         return Vec::new();
     }
     let end = |p: &PrintPlace| {
-        let own = rims.0.iter().filter(|r| p.faces.iter().any(|f| f.index == r.face && f.body == r.body)).map(|r| r.circle);
+        let own = rims.rims.iter().filter(|r| p.faces.iter().any(|f| f.index == r.face && f.body == r.body)).map(|r| r.circle);
         Some(PrintFarEnd { sub: p.sub, at: place::far_end(own, p.at.into(), p.out.into())?.into() })
     };
     row.places.iter().filter(|p| p.sub > 0).filter_map(end).collect()
@@ -305,7 +399,7 @@ fn is_of(rim: &Rim, alike: &[&PrintCandidate], radius: f64) -> bool {
 /// The rim of a hole at `at`, seen end on, nearest its mouth on the side looked at.
 fn hole_at(rims: &Rims, cand: &PrintCandidate, at: Vec3, n: Vec3) -> Option<place::Rim> {
     let on_part = |r: &&Rim| cand.faces.is_empty() || cand.faces.iter().any(|f| f.body == r.body);
-    place::outermost(rims.0.iter().filter(on_part).map(|r| r.circle).filter(|r| place::on_line(r.center, at, n)), n)
+    place::outermost(rims.rims.iter().filter(on_part).map(|r| r.circle).filter(|r| place::on_line(r.center, at, n)), n)
 }
 
 /// The axis of a round face: a point on it and its direction.
@@ -340,76 +434,109 @@ fn face_end(st: &ModelState, body: &str, face: usize, sheet: &Sheet) -> Option<E
     End::of_face(from, sheet)
 }
 
-fn flat_spans(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, spans: &mut Spans) {
-    let n = sheet.toward();
-    let flats: Vec<(&str, usize, Vec3, Vec3, usize)> = cand
-        .faces
-        .iter()
-        .enumerate()
-        .filter_map(|(k, f)| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
-            // Seen side on, or this view can't show it.
-            FaceSurface::Plane { normal, point } if place::edge_on(normal.into(), n) => {
-                Some((f.body.as_str(), f.index, Vec3::from(normal), point, k))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut ends: Vec<Option<Option<End>>> = vec![None; flats.len()];
-    let mut end = |i: usize| ends.get_mut(i)?.get_or_insert_with(|| flats.get(i).and_then(|f| face_end(st, f.0, f.1, sheet))).clone();
-    for (i, a) in flats.iter().enumerate() {
-        for (j, b) in flats.iter().enumerate().skip(i + 1) {
-            if !spans.full()
-                && parallel(a.2, b.2)
-                && let Some(along) = place::to_face(a.3, a.2, b.3, cand.size)
-                && let (Some(from), Some(to)) = (end(i), end(j))
-            {
-                spans.push(Span { along, a: from, b: to }, vec![a.4, b.4], Vec::new());
-            }
-        }
-    }
+/// What one of a row's sizes is looked for by, on a view.
+struct Near<'a> {
+    st: &'a ModelState,
+    rims: &'a Rims,
+    flats: &'a Flats,
+    cand: &'a PrintCandidate,
+    sheet: &'a Sheet,
 }
 
-fn position_spans(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: &Sheet, spans: &mut Spans) {
-    let n = sheet.toward();
-    let holes: Vec<(usize, place::Rim)> =
-        cand.at.iter().enumerate().filter_map(|(k, at)| Some((k, hole_at(rims, cand, Vec3::from(*at), n)?))).collect();
-    if cand.what == "hole_spacing" {
-        for (i, (ka, a)) in holes.iter().enumerate() {
-            for (kb, b) in &holes[i + 1..] {
-                if !spans.full()
-                    && let Some(along) = place::along_which(sheet, a.center, b.center, cand.size)
-                {
-                    spans.push(Span { along, a: End::of_hole(*a, sheet), b: End::of_hole(*b, sheet) }, Vec::new(), vec![*ka, *kb]);
+impl Near<'_> {
+    /// The directions of flat faces this view sees side on.
+    fn levels(&self) -> impl Iterator<Item = &Levels> {
+        let n = self.sheet.toward();
+        self.flats.levels.iter().filter(move |l| place::edge_on(l.dir, n))
+    }
+
+    /// The faces of the size's bodies at a level, and where they may be measured from.
+    fn level(&self, levels: &Levels, i: usize) -> Option<(End, Vec<PrintFace>)> {
+        let (_, at) = levels.at.get(i)?;
+        let of_size = |f: &&PrintFace| self.cand.faces.is_empty() || self.cand.faces.iter().any(|g| g.body == f.body);
+        let faces: Vec<PrintFace> = at.iter().filter_map(|k| self.flats.faces.get(*k)).filter(of_size).take(MAX_AT_LEVEL).cloned().collect();
+        let ends = faces.iter().filter_map(|f| face_end(self.st, &f.body, f.index, self.sheet)).collect();
+        Some((End::joined(ends)?, faces))
+    }
+
+    fn flat_spans(&self, spans: &mut Spans) {
+        for levels in self.levels() {
+            for (i, j) in levels.apart(self.cand.size) {
+                if let (Some((a, mut faces)), Some((b, others))) = (self.level(levels, i), self.level(levels, j)) {
+                    faces.extend(others);
+                    spans.push(Span { along: levels.dir, a, b }, faces, Vec::new());
                 }
             }
         }
-        return;
     }
-    for (kf, f) in cand.faces.iter().enumerate() {
-        if cand.what == "hole_to_face" {
-            let Some(FaceSurface::Plane { normal, point }) = st.body(&f.body).and_then(|b| solidcraft_kernel::face_surface(&b.body, f.index)) else {
-                continue;
-            };
-            let normal = Vec3::from(normal);
-            if !place::edge_on(normal, n) {
-                continue;
+
+    /// From a center to each flat level the size away.
+    fn from_center(&self, a: &End, at: [f64; 3], levels: &Levels, spans: &mut Spans) {
+        for (i, along) in levels.from_point(Vec3::from(at), self.cand.size) {
+            if let Some((b, faces)) = self.level(levels, i) {
+                spans.push(Span { along, a: a.clone(), b }, faces, vec![at]);
             }
-            let Some(face) = face_end(st, &f.body, f.index, sheet) else { continue };
-            for (k, hole) in &holes {
-                if !spans.full()
-                    && let Some(along) = place::to_face(hole.center, normal, point, cand.size)
-                {
-                    spans.push(Span { along, a: End::of_hole(*hole, sheet), b: face.clone() }, vec![kf], vec![*k]);
+        }
+    }
+
+    /// The holes a size names that this view sees end on.
+    fn holes(&self) -> Vec<([f64; 3], place::Rim)> {
+        let n = self.sheet.toward();
+        self.cand.at.iter().filter_map(|at| Some((*at, hole_at(self.rims, self.cand, Vec3::from(*at), n)?))).collect()
+    }
+
+    fn to_flats(&self, spans: &mut Spans) {
+        for (at, hole) in self.holes() {
+            for levels in self.levels() {
+                self.from_center(&End::of_hole(hole, self.sheet), at, levels, spans);
+            }
+        }
+    }
+
+    /// Between two holes, or from a round part's axis to one.
+    fn hole_spans(&self, spans: &mut Spans) {
+        let holes = self.holes();
+        let ways = |a: Vec3, b: Vec3| place::ways_along(self.sheet, a, b, self.cand.size);
+        if self.cand.what == "hole_spacing" {
+            for (i, (at, a)) in holes.iter().enumerate() {
+                for (to, b) in &holes[i + 1..] {
+                    for along in ways(a.center, b.center) {
+                        let (a, b) = (End::of_hole(*a, self.sheet), End::of_hole(*b, self.sheet));
+                        spans.push(Span { along, a, b }, Vec::new(), vec![*at, *to]);
+                    }
                 }
             }
-        } else {
-            let Some((origin, axis)) = axis_of(st, &f.body, f.index).filter(|(_, a)| parallel(*a, n)) else { continue };
-            for (k, hole) in &holes {
+            return;
+        }
+        let n = self.sheet.toward();
+        for f in &self.cand.faces {
+            let Some((origin, axis)) = axis_of(self.st, &f.body, f.index).filter(|(_, a)| parallel(*a, n)) else { continue };
+            for (at, hole) in &holes {
                 let axis_at = place::at_depth(origin, hole.center, axis);
-                if !spans.full()
-                    && let Some(along) = place::along_which(sheet, axis_at, hole.center, cand.size)
-                {
-                    spans.push(Span { along, a: End::of_axis(axis_at), b: End::of_hole(*hole, sheet) }, vec![kf], vec![*k]);
+                for along in ways(axis_at, hole.center) {
+                    spans.push(Span { along, a: End::of_axis(axis_at), b: End::of_hole(*hole, self.sheet) }, vec![f.clone()], vec![*at]);
+                }
+            }
+        }
+    }
+
+    /// From a round edge where no flat face is, to a flat level or another such edge.
+    fn edge_spans(&self, spans: &mut Spans) {
+        let edge = |at: &[f64; 3]| {
+            let here = |r: &&Rim| place::same_point(r.circle.center, Vec3::from(*at));
+            Some((*at, self.rims.rims.iter().find(here)?.circle.axis))
+        };
+        let edges: Vec<([f64; 3], Vec3)> = self.cand.at.iter().filter_map(edge).collect();
+        for (i, (at, axis)) in edges.iter().enumerate() {
+            let a = End::of_axis(Vec3::from(*at));
+            for levels in self.levels().filter(|l| parallel(l.dir, *axis)) {
+                self.from_center(&a, *at, levels, spans);
+            }
+            for (to, _) in edges.iter().skip(i + 1).filter(|(_, other)| parallel(*axis, *other)) {
+                for along in place::ways_along(self.sheet, Vec3::from(*at), Vec3::from(*to), self.cand.size) {
+                    if parallel(along, *axis) {
+                        spans.push(Span { along, a: a.clone(), b: End::of_axis(Vec3::from(*to)) }, Vec::new(), vec![*at, *to]);
+                    }
                 }
             }
         }

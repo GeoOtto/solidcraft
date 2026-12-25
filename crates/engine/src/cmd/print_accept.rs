@@ -141,7 +141,7 @@ fn accept_one(
     if row.asks_count() {
         return Err("the print says TYP and no number: say how many places it covers first".into());
     }
-    let Some(size) = row.size.clone() else {
+    let Some(mut size) = row.size.clone() else {
         let why = row.why.clone().unwrap_or_else(|| "the model has no size for it".into());
         return as_note(s, record, i, None, None, why, alone);
     };
@@ -151,6 +151,10 @@ fn accept_one(
         _ => stands.spot.as_ref().map_or(0, |at| at.index),
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
+    // Taken for a diameter with no sign on the print: its line between two faces says it is a length.
+    if size.kind == "diameter" && stands.spot.as_ref().is_some_and(|at| at.index == pick && at.along.is_some()) {
+        size.kind = "linear".into();
+    }
     // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
     // outside the tolerance typed for it. Where the print gives none, the typed one is the limit,
     // not the places the number is written to.
@@ -194,15 +198,21 @@ fn accept_one(
 
     // Where it goes on the model, from the exact faces it was measured on: the ones the callout
     // stands at, else any of the same size a view can show.
-    let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here).ok());
+    let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here, at.along.map(<[f64; 3]>::from)).ok());
+    let on_its_spot = there.is_some();
     // On one of several places and nothing said which: told, so a person looks.
     let one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > size.count.max(1));
     if let Some(places) = one_of.filter(|_| !alone) {
-        return Err(format!(
-            "its size is in {places} places on the part and the print doesn't tell which: lay the print on the part, or accept it by itself"
-        ));
+        let todo = if stands.laid {
+            "the print's lines don't tell which: pick its faces, or accept it by itself"
+        } else {
+            "nothing tells which: lay the print on the part, or accept it by itself"
+        };
+        // Its row says so, and Accept all doesn't take it again.
+        record.rows[i].one_of = Some(places);
+        return Err(format!("its size is in {places} places on the part and {todo}"));
     }
-    let placed = match there.map_or_else(|| place(s, &size.kind, &cand), Ok) {
+    let placed = match there.map_or_else(|| place(s, &size.kind, &cand, None), Ok) {
         Ok(placed) => placed,
         Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
     };
@@ -227,7 +237,17 @@ fn accept_one(
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
     kept.one_of = one_of;
+    if let Some(z) = kept.size.as_mut() {
+        z.kind.clone_from(&size.kind);
+    }
     first_goes(kept, &cand);
+    // The row then lights the faces it is really between.
+    let one = size.count < 2;
+    if let Some(at) = stands.spot.filter(|at| on_its_spot && (at.along.is_some() || one))
+        && let Some(first) = kept.size.as_mut().and_then(|z| z.candidates.first_mut())
+    {
+        (first.faces, first.at) = (named(s, at.here.faces), at.here.at);
+    }
     kept.accepted = true;
     super::print_places::settle(kept, &[]);
     kept.left_off = false;
@@ -241,6 +261,17 @@ fn accept_one(
         one_of,
         kept_as_note: None,
     })
+}
+
+/// Faces with their names, so a model changed since is found out.
+fn named(s: &Session, mut faces: Vec<PrintFace>) -> Vec<PrintFace> {
+    if let Ok(st) = s.world_state() {
+        for f in &mut faces {
+            f.name = st.body(&f.body).and_then(|b| solidcraft_doc::naming::face_names(b).get(f.index).cloned());
+        }
+    }
+    faces.truncate(solidcraft_doc::manufacture_print::MAX_CANDIDATE_PARTS);
+    faces
 }
 
 /// The size a person picked goes first: the feature list takes the model's value from it, and its
@@ -489,7 +520,8 @@ pub(super) fn makes_dimension(kind: &str, what: &str) -> bool {
     )
 }
 
-fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+/// `along` is the way a length between two centers goes, when the print tells.
+fn place(s: &Session, kind: &str, cand: &PrintCandidate, along: Option<[f64; 3]>) -> std::result::Result<Placed, String> {
     match (kind, cand.what.as_str()) {
         // Keep `makes_dimension` in step.
         ("diameter", "diameter" | "hole" | "counterbore") => round(s, cand, true),
@@ -497,8 +529,8 @@ fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<
         ("linear", "distance") => between_flats(s, cand),
         ("linear", "edge_distance") => edge_distance(s, cand),
         ("linear", "hole_to_face") => hole_to_face(s, cand),
-        ("linear", "hole_spacing") => hole_spacing(s, cand),
-        ("linear", "hole_from_axis") => hole_from_axis(s, cand),
+        ("linear", "hole_spacing") => hole_spacing(s, cand, along),
+        ("linear", "hole_from_axis") => hole_from_axis(s, cand, along),
         ("diameter" | "linear", "bolt_circle") => bolt_circle(s, cand),
         _ => Err(format!("a {} can't be shown as a dimension yet", measured_as(kind, &cand.what))),
     }
@@ -699,11 +731,11 @@ fn hole_to_face(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
 
 /// The spacing between two holes' centres, both seen end on in one view: along the view's across
 /// or up when that is the spacing, else straight between them.
-fn hole_spacing(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+fn hole_spacing(s: &Session, cand: &PrintCandidate, along: Option<[f64; 3]>) -> std::result::Result<Placed, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     for (i, a) in cand.at.iter().enumerate() {
         for b in &cand.at[i + 1..] {
-            if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand)) {
+            if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand), along) {
                 return Ok(placed);
             }
         }
@@ -713,13 +745,13 @@ fn hole_spacing(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
 
 /// A hole's centre from a round part's axis (an ordinate from the centre line), the axis and the
 /// hole seen end on in one view.
-fn hole_from_axis(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+fn hole_from_axis(s: &Session, cand: &PrintCandidate, along: Option<[f64; 3]>) -> std::result::Result<Placed, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     for f in &cand.faces {
         check_face(s, f)?;
         let Some((origin, _)) = axis_of(&st, f) else { continue };
         for at in &cand.at {
-            if let Some(placed) = centre_to_centre(&st, origin, *at, cand.size, &bodies_of(cand)) {
+            if let Some(placed) = centre_to_centre(&st, origin, *at, cand.size, &bodies_of(cand), along) {
                 return Ok(placed);
             }
         }
@@ -740,7 +772,7 @@ fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed
                 if off_axis_sq(origin, axis, middle) > SAME_MM * SAME_MM {
                     continue;
                 }
-                if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand)) {
+                if let Some(placed) = centre_to_centre(&st, *a, *b, cand.size, &bodies_of(cand), None) {
                     return Ok(placed);
                 }
             }
@@ -751,12 +783,21 @@ fn bolt_circle(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed
 
 /// Two centres `size` apart in a view that sees both end on: along the view's across or up when
 /// that is the size, else straight between them.
-fn centre_to_centre(st: &solidcraft_doc::ModelState, a: [f64; 3], b: [f64; 3], size: f64, bodies: &[String]) -> Option<Placed> {
+fn centre_to_centre(
+    st: &solidcraft_doc::ModelState,
+    a: [f64; 3],
+    b: [f64; 3],
+    size: f64,
+    bodies: &[String],
+    along: Option<[f64; 3]>,
+) -> Option<Placed> {
     let d = sub(b, a);
     for view in View::ALL {
         let Some(plane) = super::annotation::view_plane(view.word()) else { continue };
         let (dx, dy) = (dot(d, arr(plane.x)), dot(d, arr(plane.y)));
-        let ty = if (dx.abs() - size).abs() <= SAME_MM {
+        // Told to go up, it isn't the one across.
+        let up = along.is_some_and(|w| parallel(w, arr(plane.y)));
+        let ty = if (dx.abs() - size).abs() <= SAME_MM && !up {
             if dy.abs() <= SAME_MM { "distance" } else { "horizontal" }
         } else if (dy.abs() - size).abs() <= SAME_MM {
             if dx.abs() <= SAME_MM { "distance" } else { "vertical" }
@@ -987,7 +1028,7 @@ pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     let fits = |z: &solidcraft_doc::manufacture_print::PrintSize| {
         z.status == "matched" && z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))
     };
-    !row.accepted && !row.scan && !row.asks_count() && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+    !row.accepted && row.one_of.is_none() && !row.scan && !row.asks_count() && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
 }
 
 /// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.
@@ -995,7 +1036,7 @@ pub(super) fn only_a_note(s: &Session, kind: &str, cand: &PrintCandidate) -> boo
     // The faces were read off this very model: without their names nothing is checked again.
     let mut fresh = cand.clone();
     fresh.faces.iter_mut().for_each(|f| f.name = None);
-    place(s, kind, &fresh).is_err()
+    place(s, kind, &fresh, None).is_err()
 }
 
 /// The round faces of `radius` whose axis passes through `at`: a hole found by its centre.
