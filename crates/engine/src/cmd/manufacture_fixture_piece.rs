@@ -22,6 +22,7 @@ use solidcraft_doc::manufacture::model::{
 use solidcraft_kernel::{Body, ExportBody, ExportProduct, FaceSurface, ImportedBody, StepHeader, StepImport, face_surface};
 
 use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture, sha256_hex};
+use super::manufacture_same_part::same_part;
 use crate::params::bad;
 use crate::{Result, Session};
 
@@ -128,7 +129,7 @@ fn as_model(bodies: &[Body]) -> StepImport {
 
 /// `bodies` kept, and the name they are kept under.
 pub(super) fn keep(bodies: Vec<Body>) -> std::result::Result<(String, Arc<StepImport>), String> {
-    let same = |k: &Kept| k.bodies.len() == bodies.len() && k.bodies.iter().zip(&bodies).all(|(a, b)| a.same_shape(b));
+    let same = |k: &Kept| k.bodies.len() == bodies.len() && k.bodies.iter().zip(&bodies).all(|(a, b)| same_part(a, b));
     if let Some(found) = PIECES.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| (k.digest.clone(), k.import.clone()))) {
         return Ok(found);
     }

@@ -33,6 +33,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 use super::manufacture_fixture_files::{Stamps, model_paths};
 use super::manufacture_fixture_solids::{design_to_wcs, sha256_hex, solids_to_keep_off, stock_inside};
 use super::manufacture_fixture_steps::{self, Corners};
+use super::manufacture_same_part::same_part;
 use super::manufacture_soft_jaws::{Held, pockets};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
@@ -93,7 +94,7 @@ pub struct JawPocket {
 
 impl PartialEq for JawPocket {
     fn eq(&self, other: &Self) -> bool {
-        self.jaw == other.jaw && self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| a.same_shape(b))
+        self.jaw == other.jaw && self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| same_part(a, b))
     }
 }
 

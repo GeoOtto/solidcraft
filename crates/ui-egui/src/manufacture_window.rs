@@ -913,7 +913,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // Stop is for the Generate waiting behind this one too, not just the one in hand.
         if job.take_press() {
             w.queued_generate = None;
-            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
+            w.stop_held = Some((app.session.uid, app.session.work_revision()));
         }
         if job.stopping() {
             // Looked at again soon, so one that doesn't hear the Stop is let go on time.
@@ -980,7 +980,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // (Verify Vera): one a person asked for is never left out with nothing said.
             // One waiting behind another Generate stays until that one has started.
             let asks = !w.live_on;
-            let held = w.stop_held == Some((app.session.uid, app.session.doc_revision()));
+            let held = w.stop_held == Some((app.session.uid, app.session.work_revision()));
             if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
                 w.live_saved = crate::manufacture_live::Saved::default();
                 if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
@@ -999,7 +999,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                     w.live_generating = true;
                     // As live updates' own run of this revision: an edit stops it and starts
                     // over, a Stop pressed holds.
-                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
+                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.work_revision(), ctx.input(|i| i.time));
                 }
             }
             let waits = w.live.took_over.take();
@@ -1018,7 +1018,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.
-    let revision = app.session.doc_revision();
+    let revision = app.session.work_revision();
     // Nothing is made by itself while the fixture folder can't be reached: it would keep clear of
     // no vise and replace a toolpath that does (Verify Vera).
     use solidcraft_engine::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
@@ -1216,7 +1216,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A slow toolpath need not be waited for.
         Some(Then::Stop) => {
             w.live.stop();
-            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
+            w.stop_held = Some((app.session.uid, app.session.work_revision()));
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
@@ -1996,7 +1996,7 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
     use solidcraft_engine::cmd::manufacture_zero::ZeroCheck;
     use solidcraft_engine::doc::manufacture::model::SetupFinding;
     let id = egui::Id::unique("sc_cam_setup_warnings");
-    let now = (app.session.uid, app.session.doc_revision());
+    let now = (app.session.uid, app.session.work_revision());
     let last = ctx.data(|d| d.get_temp::<SetupWarnings>(id)).filter(|(was, _)| was.0 == now.0);
     if let Some((was, lines)) = &last
         && *was == now
@@ -2766,7 +2766,7 @@ fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
     use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
     f.place.zero_was.as_ref()?;
     let id = f.editing.clone()?;
-    let key = (app.session.uid, app.session.doc_revision(), id);
+    let key = (app.session.uid, app.session.work_revision(), id);
     if let Some((was, words)) = &f.zero_moved
         && *was == key
     {
@@ -2829,7 +2829,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
     // The bore follows a typed diameter and a dovetail blank's height its tenon, so both count too.
     // So does ProShop's answer, whenever the drive gives it.
-    let from = json!([app.session.doc_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
+    let from = json!([app.session.work_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
     if f.stock.filled.from.as_ref() == Some(&from) {
         return;
     }
@@ -2841,7 +2841,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
         extra.clone_from(&none);
     }
-    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
+    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.work_revision(), p]));
     if part_from.is_none() || f.stock.filled.part_from != part_from {
         f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
         f.stock.filled.part_from = part_from;

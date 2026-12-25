@@ -3180,9 +3180,9 @@ fn the_form_gives_its_unsaved_operation_for_a_live_toolpath() {
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    let before = app.session.doc_revision();
+    let before = app.session.work_revision();
     let (s, op) = form.draft(&app.session.doc, &p).expect("a new face reads");
-    assert_eq!(app.session.doc_revision(), before, "drafting writes nothing");
+    assert_eq!(app.session.work_revision(), before, "drafting writes nothing");
     assert_eq!((s.as_str(), op.id.as_str(), op.tool.as_str()), (setup.as_str(), "draft", form.tool.as_str()));
     form.cutting_feed = "nonsense".into();
     assert!(form.draft(&app.session.doc, &p).is_none(), "a value that doesn't read gives no draft");

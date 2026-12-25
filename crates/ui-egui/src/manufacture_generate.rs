@@ -168,7 +168,7 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, work, session: app.session.uid, pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
+    Some(Generating { params, operations, stop, work, session: app.session.uid, pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.work_revision()), at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// Workers making toolpaths, each by its operations' stops.
@@ -354,7 +354,7 @@ impl Generating {
     /// old values is never shown as current anyway; this frees the cores. Looks only when the
     /// design's revision moved.
     pub(crate) fn stop_changed(&mut self, app: &SolveApp) {
-        let revision = app.session.doc_revision();
+        let revision = app.session.work_revision();
         if self.looked_at == Some(revision) {
             return;
         }
@@ -410,7 +410,7 @@ impl Generating {
     pub(crate) fn saved_as(mut self, app: &SolveApp, id: &str) -> Self {
         self.operations = vec![id.to_string()];
         self.started_as = vec![op_text(app, id)];
-        self.looked_at = Some(app.session.doc_revision());
+        self.looked_at = Some(app.session.work_revision());
         self.params = serde_json::json!({"operation": id});
         self
     }
@@ -909,7 +909,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             each: Arc::new(vec![AtomicBool::new(false), AtomicBool::new(false)]),
             started_as: vec![op_text(&h.app, &op), None],
-            looked_at: Some(h.app.session.doc_revision()),
+            looked_at: Some(h.app.session.work_revision()),
             at: Arc::new(Mutex::new(vec![Some(0.4), Some(0.2)])),
             began: Arc::default(),
             asked: web_time::Instant::now(),

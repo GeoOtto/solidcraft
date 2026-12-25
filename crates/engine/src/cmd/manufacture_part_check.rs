@@ -15,6 +15,7 @@ use solidcraft_doc::manufacture::model::{
 };
 use solidcraft_kernel_api::Vec3;
 
+use super::manufacture_same_part::same_part;
 use super::manufacture_toolpath::{Frame, toolpath_frame};
 use crate::{Result, Session};
 
@@ -997,7 +998,7 @@ impl CheckKey {
             && self.spindle == other.spindle
             && self.no_spindle == other.no_spindle
             && self.bodies.len() == other.bodies.len()
-            && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && same_part(is, was))
             && (Arc::ptr_eq(&self.toolpath, &other.toolpath) || *self.toolpath == *other.toolpath)
     }
 }

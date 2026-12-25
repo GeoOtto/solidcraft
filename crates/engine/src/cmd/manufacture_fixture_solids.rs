@@ -24,6 +24,8 @@ use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, 
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
+use super::manufacture_same_part::same_part;
+
 /// Common volume over which a part body counts as reaching into the workholding, mm³.
 pub const PART_IN_WORKHOLDING_VOLUME: f64 = 1e-3;
 
@@ -843,7 +845,7 @@ pub(crate) fn stock_inside(
 ) -> Inside {
     let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
     let key = sha256_hex(&serde_json::to_vec(&(super::manufacture_fixture_piece::uses_text(&setup.workholding), &setup.stock, &setup.wcs, checked)).unwrap_or_default());
-    let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| a.same_shape(b));
+    let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| same_part(a, b));
     if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
         return kept;
     }

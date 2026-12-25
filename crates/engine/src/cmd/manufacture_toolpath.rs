@@ -57,6 +57,7 @@ use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
 use super::manufacture_generate_order::Order;
+use super::manufacture_same_part::same_part;
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -5313,7 +5314,7 @@ impl KeptStock {
             && self.runs.len() <= runs.len()
             && self.setups.iter().zip(setups).all(|(a, b)| a == b)
             && self.bodies.len() <= shapes.len()
-            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && same_part(is, was))
             && self.runs.iter().zip(runs).enumerate().all(|(i, (was, is))| {
                 let last = i + 1 == self.runs.len();
                 (if last { was.len() <= is.len() } else { was.len() == is.len() }) && same(was, is)
@@ -5330,7 +5331,7 @@ impl KeptStock {
             && setups.len() == runs.len()
             && self.setups.get(..setups.len()) == Some(setups)
             && self.bodies.len() >= shapes.len()
-            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+            && self.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && same_part(is, was))
             && self.runs.get(..runs.len()).is_some_and(|was| {
                 was.iter().zip(runs).all(|(was, is)| {
                     was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
@@ -5640,7 +5641,7 @@ pub(crate) fn kept_process(
                 && e.skipped == skipped
                 && &e.setups == setups
                 && e.bodies.len() == shapes.len()
-                && e.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && is.same_shape(was))
+                && e.bodies.iter().zip(shapes).all(|((a, was), (b, is))| a == b && same_part(is, was))
                 && e.runs.len() == runs.len()
                 && e.runs.iter().zip(runs).all(|(was, is)| {
                     was.len() == is.len() && was.iter().zip(is).all(|((a, ta, pa), (b, tb, pb))| a == b && ta == tb && same_cut(pa, pb))
@@ -5886,7 +5887,7 @@ fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
 }
 
 fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
-    bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| b.body.same_shape(shape)))
+    bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| same_part(&b.body, shape)))
 }
 
 /// The fixture library's files as an answer about toolpaths takes them. Got before the store is

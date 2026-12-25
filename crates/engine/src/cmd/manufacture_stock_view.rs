@@ -18,6 +18,7 @@ use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath};
 use solidcraft_kernel::Body;
 
+use super::manufacture_same_part::same_part;
 use super::manufacture_stock_check::{ReadStock, read_notes, stock_solid};
 use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_until};
 use crate::Session;
@@ -92,7 +93,7 @@ impl StockToolpaths {
     }
 
     fn same_bodies(&self, other: &StockToolpaths) -> bool {
-        self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| a.same_shape(b))
+        self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| same_part(a, b))
     }
 }
 
