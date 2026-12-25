@@ -4376,13 +4376,16 @@ pub struct ShownToolpath {
 
 /// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
 /// program is posted: its moves at their feeds, and its rapids at the setup's machine's rapid rate.
-/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it.
+/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it. In a
+/// setup cut in several vises it is the time for all of them, without the moves between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CutTime {
     /// The moves at feed, s.
     pub feed_s: f64,
     /// The rapids, s; `None` while the setup has no machine to give their rate.
     pub rapid_s: Option<f64>,
+    /// How many vises the setup is cut in, each in the times above; a vise left out isn't one.
+    pub vises: usize,
 }
 
 impl CutTime {
@@ -4395,13 +4398,15 @@ impl CutTime {
 /// `e`'s toolpath for the viewport, with what its setup's machine takes for it now.
 fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
     let rapid = rapid_rate(&s.doc.manufacture, &e.setup);
+    let vises = s.doc.manufacture.setups.iter().find(|x| x.id == e.setup).map_or(1, |x| x.runs().len());
+    let times = vises as f64;
     ShownToolpath {
         operation: e.operation.clone(),
         setup: e.setup.clone(),
         paths: e.paths.clone(),
         axis: e.axis,
         findings: e.findings.clone(),
-        cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
+        cut_time: CutTime { feed_s: e.motion.feed_time * times, rapid_s: e.motion.rapid_time(rapid).map(|r| r * times), vises },
     }
 }
 

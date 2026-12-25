@@ -256,6 +256,33 @@ fn a_mesh_kept_by_record_is_the_mesh_made_afresh() {
     assert!(same_mesh(&other.mesh(&ot).unwrap(), &other.mesh_of(&other.mesh_plan(&ot).unwrap()).unwrap()));
 }
 
+/// `Body::triangles_and_strays` gives `Body::mesh`'s triangles and names those farther off their
+/// face than the chord, the same whether a mesh of the record was kept first or not: a cross hole
+/// that ends a thousandth past a drill point's tip leaves some, a plate none.
+#[test]
+fn the_triangles_far_off_their_face_are_named_whatever_was_kept_before() {
+    let t = crate::MeshTolerance::chord(0.0025);
+    let (mesh, strays) = plate().triangles_and_strays(&t).unwrap();
+    assert!(strays.is_empty() && !mesh.triangles.is_empty());
+
+    let tip = -26.0 - 3.0 * 59.0_f64.to_radians().det_cos() / 59.0_f64.to_radians().det_sin();
+    let y = (9.999_f64.det_powi(2) - (tip + 29.0).det_powi(2)).sqrt();
+    let drill = crate::build::revolve_about_axis(Vec3::ZERO, -Vec3::Z, &[[0.0, 1.0], [0.0, tip], [3.0, -26.0], [3.0, 1.0]]).remove(0);
+    let cross = crate::build::cylinder(Vec3::new(-60.0, y, -29.0), Vec3::X, 10.0, 120.0).unwrap();
+    let body = crate::ops::boolean(&drill, &cross, crate::BoolOp::Cut).unwrap().unwrap();
+    let (mesh, strays) = body.triangles_and_strays(&t).unwrap();
+    assert!(!strays.is_empty() && strays.iter().all(|(i, far)| *i < mesh.triangles.len() && far.unwrap() > 0.0025), "{strays:?}");
+    let cone = mesh.tri_face[strays[0].0];
+    assert!(strays.iter().all(|(i, _)| mesh.tri_face[*i] == cone), "all on the cone");
+
+    // The same body read again, its display mesh kept first.
+    let other = Body::from_record(body.record().clone()).unwrap();
+    let shown = other.mesh(&t).unwrap();
+    let (again, named) = other.triangles_and_strays(&t).unwrap();
+    assert!(again.triangles == mesh.triangles && shown.triangles == mesh.triangles && again.positions == mesh.positions);
+    assert_eq!(named, strays);
+}
+
 /// `Body::faces` reads the triangles of `Body::mesh` at its tolerance, to the bit, without the
 /// display edges' flags: its areas and centroids are those of the flagged mesh, the unflagged
 /// triangles kept by record never stand in for a mesh (the next `mesh` is the flagged one made

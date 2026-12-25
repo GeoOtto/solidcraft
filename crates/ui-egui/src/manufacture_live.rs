@@ -60,6 +60,18 @@ impl Live {
         self.job.is_some()
     }
 
+    /// Whether the form changed less than the pause before `now`, so its own toolpath is about to
+    /// be made. Over by itself when the pause is, whatever comes of it: nothing waits for good. Asks
+    /// for a repaint then, which a form with a value that doesn't read does not.
+    pub(crate) fn about_to(&self, ctx: &egui::Context, now: f64) -> bool {
+        let left = self.seen.as_ref().map_or(0.0, |(.., since)| PAUSE_S - (now - since));
+        let pausing = left > 0.0 && left <= PAUSE_S;
+        if pausing {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        pausing
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
