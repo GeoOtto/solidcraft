@@ -3171,6 +3171,8 @@ fn smoothing_class(s: &Strategy) -> Option<bool> {
         | Strategy::Bore { passes, .. }
         | Strategy::Trace { passes, .. }
         | Strategy::Parallel3d { passes, .. }
+        | Strategy::Flow3d { passes, .. }
+        | Strategy::Blend3d { passes, .. }
         | Strategy::Scallop3d { passes, .. }
         | Strategy::Pencil3d { passes, .. }
         | Strategy::Contour3d { passes, .. }

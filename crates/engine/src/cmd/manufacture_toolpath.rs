@@ -1844,7 +1844,13 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 /// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
 /// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
 /// body it is on.
-pub(super) fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+pub(super) fn drill_hole(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    reference: &str,
+    chamfer: bool,
+) -> std::result::Result<(Hole, f64, String), String> {
     if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
         let (mut h, d) = hole(frame, b, face, reference)?;
         if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {
@@ -4992,7 +4998,7 @@ fn starts_over_stock(strategy: &Strategy) -> bool {
 }
 
 /// For an operation that reads the stock the operations before it leave (`oi` of setup `si`):
-/// 3D finishing (Parallel, Steep and shallow; their rapids keep out of it, see
+/// 3D finishing (Parallel, Flow, Blend, Steep and shallow; their rapids keep out of it, see
 /// [`super::manufacture_surface::FinishFrom`]), 3D Adaptive with rest on (it cuts only where that
 /// stock is) and one that comes down over holes ([`starts_over_stock`]), the setups whose
 /// operations make that stock, first to run first: its own, and before it each setup whose
@@ -5001,7 +5007,7 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     let op = mfg.setups.get(si)?.operations.get(oi)?;
     let reads = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
-            Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } => true,
+            Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } => true,
             // Rest roughing first in a setup that starts from its own stock clears that stock
             // as ordinary roughing: the raw stock read as a rest area only adds little circles
             // round its edge skin.
@@ -6118,9 +6124,14 @@ fn surface_toolpath(
         OperationKind::MultiAxis(_) => None,
     };
     let fixtures = match strategy {
-        Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
-            fixtures_of(s, st, setup, op, stop)
-        }
+        Some(
+            Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
+            | Strategy::SteepShallow3d { .. }
+            | Strategy::Contour3d { .. },
+        ) => fixtures_of(s, st, setup, op, stop),
         _ => None,
     };
     let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));

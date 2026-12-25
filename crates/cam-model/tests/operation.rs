@@ -1,6 +1,8 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand};
+use solidcraft_cam_model::{
+    Boundary3d, CutDirection, DrillCycle, FlowLines, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand,
+};
 
 #[test]
 fn passes_saved_before_feed_height_read_with_none() {
@@ -554,6 +556,19 @@ fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
         panic!("not a dovetail flanks operation");
     };
     assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
+}
+
+#[test]
+fn a_flow_reads_its_defaults_and_round_trips() {
+    let s: Strategy = serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES}}}"#)).unwrap();
+    let Strategy::Flow3d { along, cusp, tolerance, direction, surfaces, .. } = &s else { panic!("{s:?}") };
+    assert_eq!((*along, *cusp, *tolerance, *direction), (FlowLines::Longer, None, 0.01016, CutDirection::Climb));
+    assert!(surfaces.is_empty());
+    let s: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES},"along":"v","cusp":0.005,"direction":"both"}}"#))
+            .unwrap();
+    assert!(matches!(s, Strategy::Flow3d { along: FlowLines::V, cusp: Some(0.005), direction: CutDirection::Both, .. }), "{s:?}");
+    assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
 }
 
 #[test]

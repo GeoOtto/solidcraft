@@ -825,7 +825,9 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Adaptive2d { passes: p, .. }
         | S::Slot { passes: p, .. }
         | S::Bore { passes: p, .. }
-        | S::Trace { passes: p, .. } => passes(p),
+        | S::Trace { passes: p, .. }
+        | S::Flow3d { passes: p, .. }
+        | S::Blend3d { passes: p, .. } => passes(p),
         // A region boundary is drawn in the WCS's XY, so it moves with the zero.
         S::Adaptive3d { passes: p, boundary: b, .. }
         | S::Parallel3d { passes: p, boundary: b, .. }
@@ -859,10 +861,7 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         // Heights and places come from the picked geometry each time the toolpath is made.
         // A scribe's heights are distances above the top of the stock and part, not WCS heights.
         // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
-        S::Chamfer2d { .. }
-        | S::Drill { .. }
-        | S::Scribe { .. }
-        | S::Probe(_) => {}
+        S::Chamfer2d { .. } | S::Drill { .. } | S::Scribe { .. } | S::Probe(_) => {}
         // A Manual NC entry has no place or height.
         S::ManualNc(_) => {}
         // Refused by `shift_operation` before it gets here (its moves are a stored item).

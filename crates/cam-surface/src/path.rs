@@ -2,7 +2,7 @@
 //! of tip points whose every move is proved clear of the part. The building block of the 3D
 //! strategies (parallel passes, links, ramps).
 
-use crate::search::MoveCheck;
+use crate::search::{Drop, MoveCheck};
 use crate::stack::{Part, Stack};
 use crate::{Stop, SurfaceError, search::Surface};
 use cad_geom::det::DetMath;
@@ -33,6 +33,31 @@ pub(crate) fn widened(stack: &Stack, d: f64) -> Stack {
 /// clear; a stretch that can't be proved by halving is bridged: up at its start, across at a height
 /// proved above the whole stretch, down at its end.
 pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor: f64, tolerance: f64, stop: Stop) -> Result<Followed, SurfaceError> {
+    follow_known(part, stack, a, b, &Known::default(), floor, tolerance, stop)
+}
+
+/// What a caller of [`follow_known`] has already worked out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known {
+    /// The point over `a` the last stretch ended at, proved: this one goes on from it.
+    pub from: Option<[f64; 3]>,
+    /// The drops at `a` and `b`, to half the tolerance.
+    pub drops: Option<[Drop; 2]>,
+}
+
+/// [`follow`], with what is already known of its ends not worked out again: a pass followed chord
+/// by chord then asks once for each point, not three times.
+#[allow(clippy::too_many_arguments)]
+pub fn follow_known(
+    part: &dyn Surface,
+    stack: &Stack,
+    a: [f64; 2],
+    b: [f64; 2],
+    known: &Known,
+    floor: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Followed, SurfaceError> {
     if !(tolerance.is_finite() && tolerance > 0.0) {
         return Err(SurfaceError::Parameter { name: "tolerance", value: tolerance });
     }
@@ -48,8 +73,7 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
     let flute_radius = stack.pieces.iter().filter(|p| p.part == Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
     let sample = (0.5 * flute_radius).max(tolerance);
     let mut out = Followed::default();
-    let tip = |x: f64, y: f64, out: &mut Followed| -> Result<[f64; 3], SurfaceError> {
-        let d = part.drop(stack, x, y, half, stop)?;
+    let lifted = |x: f64, y: f64, d: Drop, out: &mut Followed| -> [f64; 3] {
         // Lifted by half the tolerance, so a move between neighbours has room to be proved.
         let z = d.z.map_or(floor, |z| (z + half).max(floor));
         let p = [x, y, z];
@@ -59,7 +83,12 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
         if d.by != Part::Flutes && d.z.is_some_and(|z| z + half >= floor) {
             out.held.push(p);
         }
-        Ok(p)
+        p
+    };
+    // The tip half way between two points, looked for about half way between their heights.
+    let middle = |p: [f64; 3], q: [f64; 3], out: &mut Followed| -> Result<[f64; 3], SurfaceError> {
+        let m = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.5 * (p[2] + q[2])];
+        Ok(lifted(m[0], m[1], part.drop_near(stack, m[0], m[1], m[2], half, stop)?, out))
     };
     // A point the last check could not prove (a placement within its quarter-tolerance of a steep
     // side, where the drop's half-tolerance lift does not move the tool's side off it) is lifted
@@ -82,8 +111,17 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
         let d = part.drop(&wide, p[0], p[1], 0.25 * tolerance, stop)?;
         Ok([p[0], p[1], d.z.map_or(floor, |z| (z + room).max(floor)).max(p[2])])
     };
-    let pa = proved(tip(a[0], a[1], &mut out)?)?;
-    let pb = tip(b[0], b[1], &mut out)?;
+    let end = |c: [f64; 2], k: usize| -> Result<Drop, SurfaceError> {
+        match known.drops {
+            Some(d) => Ok(d[k]),
+            None => part.drop(stack, c[0], c[1], half, stop),
+        }
+    };
+    let pa = match known.from {
+        Some(p) => p,
+        None => proved(lifted(a[0], a[1], end(a, 0)?, &mut out))?,
+    };
+    let pb = lifted(b[0], b[1], end(b, 1)?, &mut out);
     out.points.push(pa);
     // Depth-first halving, keeping the order. `moved`: a point a bridge had to put higher, which
     // the next stretch starts from instead.
@@ -95,13 +133,21 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
             Some((old, new)) if old == p => new,
             _ => p,
         };
+        // A stretch longer than `sample` is halved whatever the check says (clear or not, its
+        // middle is dropped and both halves followed, below), so it is not asked.
+        if depth < MAX_SPLIT && (q[0] - p[0]).det_hypot(q[1] - p[1]) > sample {
+            let m = middle(p, q, &mut out)?;
+            work.push((m, q, depth + 1));
+            work.push((p, m, depth + 1));
+            continue;
+        }
         match part.check_move(stack, p, q, half * 0.5, stop)? {
             // Clear, but in a hollow the chord can stand off the surface by more than the
             // tolerance between its ends (it sags away from a concave surface, into the air):
             // halve it too, so the path keeps the tolerance both ways.
             MoveCheck::Clear if depth < MAX_SPLIT && (q[0] - p[0]).det_hypot(q[1] - p[1]) > tolerance => {
                 let mut seen = Followed::default();
-                let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut seen)?;
+                let m = middle(p, q, &mut seen)?;
                 let long = (q[0] - p[0]).det_hypot(q[1] - p[1]) > sample;
                 if long || 0.5 * (p[2] + q[2]) - m[2] > half {
                     out.unsettled.extend(seen.unsettled);
@@ -116,7 +162,7 @@ pub fn follow(part: &dyn Surface, stack: &Stack, a: [f64; 2], b: [f64; 2], floor
             // Halve, unless the stretch is already shorter than the tolerance across (a steep wall,
             // where lifting the tip by the tolerance doesn't move the tool's side off it).
             _ if depth < MAX_SPLIT && (q[0] - p[0]).det_hypot(q[1] - p[1]) > tolerance => {
-                let m = tip(0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), &mut out)?;
+                let m = middle(p, q, &mut out)?;
                 work.push((m, q, depth + 1));
                 work.push((p, m, depth + 1));
             }

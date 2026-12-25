@@ -684,6 +684,8 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         | Strategy::Adaptive2d { passes, .. }
         | Strategy::Adaptive3d { passes, .. }
         | Strategy::Parallel3d { passes, .. }
+        | Strategy::Flow3d { passes, .. }
+        | Strategy::Blend3d { passes, .. }
         | Strategy::Scallop3d { passes, .. }
         | Strategy::Pencil3d { passes, .. }
         | Strategy::Contour3d { passes, .. }
@@ -870,6 +872,29 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, .. } => {
             finite("angle", *angle)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
+        }
+        Strategy::Flow3d { faces, passes, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
+        Strategy::Blend3d { faces, passes, extension, curves, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = curves {
+                refs("curves.start", &c.start)?;
+                refs("curves.end", &c.end)?;
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if !(extension.is_finite() && *extension >= 0.0) {
+                return Err("`extension` must be a length, 0 or more".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
@@ -2116,7 +2141,8 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None, plain_jaws: false,
+            jaw_set: None,
+            plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -2272,7 +2298,11 @@ mod tests {
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
-                FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
+                FixtureUse {
+                    id: "vise-2".into(),
+                    offset: Some(WorkOffset::Standard { number: 55 }),
+                    ..held(plain(), Some(Frame::IDENTITY)).remove(0)
+                },
             ],
             vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
             vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],
