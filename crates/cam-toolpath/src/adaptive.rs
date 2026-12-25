@@ -5033,12 +5033,10 @@ fn cut_worked<K: Regions>(
                         && piece.seed.is_some()
                         && let Some(h) = here0
                         && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
-                    {
-                        if let Some((straight, arc)) =
+                        && let Some((straight, arc)) =
                             roll_in(kernel, std::slice::from_ref(&piece.region), cleared, h, (q, t1), cutter.radius, backs[1])?
-                        {
-                            (rolled, start_arc) = (straight, Some(arc));
-                        }
+                    {
+                        (rolled, start_arc) = (straight, Some(arc));
                     }
                     let q = rolled.or(start_arc).map(|a| a.start()).unwrap_or(q);
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
