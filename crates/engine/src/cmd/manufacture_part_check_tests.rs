@@ -262,6 +262,39 @@ fn a_rapid_into_a_library_vise_is_a_collision_shown_in_the_design_or_not() {
     assert!(hits_fixture(&check, x, y), "{check:?}");
 }
 
+/// A clamp 15 mm lower than the vise's jaw beside it: a hit on it is as deep as the tool is in the
+/// clamp, never measured from the taller vise, and over the clamp is over it (Verify Vera, 2026-12-25).
+#[test]
+fn a_hit_on_a_low_clamp_beside_a_tall_vise_is_as_deep_as_it_is_in_the_clamp() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup}));
+    let (_, jaw) = fixed_jaw_in_design(&s, &setup);
+    let (left, y, top) = (jaw.max.x + 30.0, (jaw.min.y + jaw.max.y) / 2.0, jaw.max.z - 15.0);
+    let clamp = json!({"length": 30, "width": 30, "height": 20, "corner": [left, y - 15.0, top - 20.0], "body_name": "Clamp"});
+    run(&mut s, "solid.box", clamp);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let x = left + 15.0;
+    let fixture_hits = |t: Arc<Toolpath>| -> Vec<f64> {
+        let check = coarse(&s, &setup, &[(op.clone(), t)], &never);
+        check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.depth).collect()
+    };
+    let hits = fixture_hits(plunge(&op, x, y, top + 60.0, top - 2.0));
+    assert!(!hits.is_empty() && hits.iter().all(|d| (d - 2.0).abs() <= 0.1), "2 mm into the clamp: {hits:?}");
+    // Between the clamp's top and the jaw's.
+    assert_eq!(fixture_hits(plunge(&op, x, y, top + 60.0, top + 2.0)), [0.0; 0]);
+    // Level over the clamp, then sloping down past it to below its top.
+    let past = Toolpath {
+        moves: vec![
+            mv(MoveKind::Rapid, [x, y, top + 60.0]),
+            mv(MoveKind::Rapid, [x, y, top + 40.0]),
+            mv(MoveKind::Linear, [left + 80.0, y, top - 10.0]),
+        ],
+        ..(*through_the_plate(&op, 0.0)).clone()
+    };
+    assert_eq!(fixture_hits(Arc::new(past)), [0.0; 0]);
+}
+
 #[test]
 fn a_linked_vise_is_checked_where_the_design_has_it() {
     let library = crate::cmd::manufacture_fixture_solids::tests::folder();
