@@ -323,6 +323,9 @@ pub struct PrintSize {
     /// Measured between faces a person picked: reading the print again measures the same faces.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// A person picked this size of those it could be: nothing asks which is meant again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
     /// The sizes of the model it could be, best first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<PrintCandidate>,

@@ -374,7 +374,7 @@ fn print_size(s: &Session, f: &Feature, m: &Matched) -> PrintSize {
         })
         .map(|c| PrintCandidate { note_only: makes_dimension(&kind, &c.what) && only_a_note(s, &kind, &c), ..c })
         .collect();
-    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), by_hand: false, candidates }
+    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates, ..PrintSize::default() }
 }
 
 /// Why a size that was looked for is not on the model. A chamfer says so in its own words: builds
