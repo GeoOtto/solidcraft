@@ -1259,7 +1259,11 @@ impl<K: Regions> Level<'_, K> {
         let squares = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i);
         let lands: std::collections::HashSet<usize> =
             squares.filter(|k| f64::from(self.off[*k]) >= self.r + self.sq.size && self.marks.has(*k, AIR | CUT)).collect();
-        let w = self.way(start, most, (&[], 0.0), &|_, k| lands.contains(&k))?;
+        // On the spot, or far enough off that the way in is no crumb of a move; else anywhere.
+        let (own, off) = (self.sq.of(start), 1.2 * CRUMB);
+        let w = self
+            .way(start, most, (&[], 0.0), &|sq, k| lands.contains(&k) && (k == own || sq.at(k).dist(start) >= off))
+            .or_else(|| self.way(start, most, (&[], 0.0), &|_, k| lands.contains(&k)))?;
         Some(w.into_iter().rev().map(|k| self.sq.at(k)).collect())
     }
 
@@ -1450,12 +1454,15 @@ fn fitted<K: Regions>(level: &Level<'_, K>, points: &[Vec2], stop: Stop) -> Resu
     Ok(without_crumbs(level, out))
 }
 
-/// The line or arc from the start of `a` to the end of `b`, by the middle of the two.
-fn as_one(a: &Seg2, b: &Seg2) -> Option<Seg2> {
+/// The line or arc from the start of `a` to the end of `b`, by the middle of the two, which `bulge`
+/// under 1 brings that much nearer the straight way.
+fn as_one(a: &Seg2, b: &Seg2, bulge: f64) -> Option<Seg2> {
     let (la, lb) = (a.length(), b.length());
     let half = 0.5 * (la + lb);
     let mid = if la >= half { a.point_at(half / la) } else { b.point_at((half - la) / lb) };
     let (from, to) = (a.start(), b.end());
+    let half_way = (from + to) * 0.5;
+    let mid = half_way + (mid - half_way) * bulge;
     let (u, v) = (mid - from, to - from);
     let cross = u.x * v.y - u.y * v.x;
     let chord = v.length();
@@ -1492,7 +1499,9 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
         }
         let join = |a: usize| {
             let (a, b) = (segs.get(a)?, segs.get(a + 1)?);
-            as_one(a, b).filter(|one| near(one, a) && near(one, b) && one.length() < 1.2 * (a.length() + b.length()) && in_room(one))
+            let fits = |one: &Seg2| near(one, a) && near(one, b) && one.length() < 1.2 * (a.length() + b.length()) && in_room(one);
+            // Flatter where the arc through all three places would dip into the wall it runs out on.
+            [1.0, 0.75, 0.5, 0.25].into_iter().find_map(|bulge| as_one(a, b, bulge).filter(fits))
         };
         let found = i.checked_sub(1).and_then(|p| join(p).map(|one| (p, one))).or_else(|| join(i).map(|one| (i, one)));
         match found {
@@ -1511,7 +1520,7 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
                         let at = if ahead { take / whole } else { 1.0 - take / whole };
                         let (first, second) = (other.part(0.0, at), other.part(at, 1.0));
                         let (bit, rest) = if ahead { (first, second) } else { (second, first) };
-                        let one = if ahead { as_one(crumb, &bit) } else { as_one(&bit, crumb) }?;
+                        let one = if ahead { as_one(crumb, &bit, 1.0) } else { as_one(&bit, crumb, 1.0) }?;
                         let fits = one.length() >= CRUMB && near(&one, crumb) && near(&one, &bit) && one.length() < 1.2 * (short + take);
                         (fits && in_room(&one)).then_some((one, rest))
                     })
