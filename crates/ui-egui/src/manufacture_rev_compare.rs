@@ -909,11 +909,20 @@ fn list(ui: &mut egui::Ui, rows: &[RevChange], lit: &mut Option<Lit>, hovered: &
     });
 }
 
+/// What the two were lined up on, in words. A plate made thinner has every face in place or
+/// moved, but none the same all over: each ends a little differently.
+fn lined_up_words(same: usize) -> String {
+    if same == 0 {
+        return tr!("ui.rev_compare.lined_up_on_place").to_string();
+    }
+    tr!("ui.rev_compare.lined_up_on", count = &same.to_string()).to_string()
+}
+
 /// What the two were lined up on.
 fn notes(ui: &mut egui::Ui, p: &Placing, hovered: &mut Option<Lit>) {
     let same = p.matches.new.iter().filter(|m| m.state == State::Same).count();
-    let on = ui_kit::text(ui, &tr!("ui.rev_compare.lined_up_on", count = &same.to_string()), ui_kit::Text::Note("rev_compare_lined_up_on"));
-    if on.hovered() {
+    let on = ui_kit::text(ui, &lined_up_words(same), ui_kit::Text::Note("rev_compare_lined_up_on"));
+    if same > 0 && on.hovered() {
         *hovered = Some(Lit::Same);
     }
     let points = p.matches.new.iter().filter(|m| m.state == State::AtPoints).count();
