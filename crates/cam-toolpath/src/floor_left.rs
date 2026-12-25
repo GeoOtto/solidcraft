@@ -13,8 +13,9 @@ use solidcraft_cam_surface::{Stop, SurfaceError, search::Surface};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::Seg2Geom;
 
+use crate::fixtures::Fixtures;
 use crate::remaining::Remaining;
-use crate::rough3d::{FLAT_ABOVE, Rough3d, Rough3dError};
+use crate::rough3d::{FLAT_ABOVE, Rough3d, Rough3dError, fixtures_cover};
 
 /// Most places looked at along the longer way.
 const ACROSS: f64 = 64.0;
@@ -39,7 +40,8 @@ pub struct FloorLeft {
 /// for and what a level just off a floor leaves, among those the whole tool can stand on inside
 /// `centres`, the area its centre may be in; `None` where every one was cut. `stock` is what stands
 /// there before the operation. `flats`: every flat is meant to be cut; else one between two
-/// levels keeps up to a stepdown, as asked.
+/// levels keeps up to a stepdown, as asked. `fixtures`: those the roughing kept off; where one of
+/// them keeps the tool's center out at a floor's height is left out here, since the roughing names it.
 #[allow(clippy::too_many_arguments)]
 pub fn floor_left<K: Regions>(
     kernel: &K,
@@ -48,6 +50,7 @@ pub fn floor_left<K: Regions>(
     radius: f64,
     centres: &[Region2],
     stock: &dyn Remaining,
+    fixtures: Option<&dyn Fixtures>,
     s: &Rough3d,
     flats: bool,
     moves: &[Move],
@@ -89,8 +92,9 @@ pub fn floor_left<K: Regions>(
         let off = z + (FLAT_ABOVE + 1.0) * s.tolerance + LEVEL;
         if flats || z <= s.bottom + s.tolerance { off } else { off + s.stepdown }
     };
-    // The stock standing over each floor's height, read once a height.
-    let mut read: Vec<(f64, Option<Vec<Region2>>)> = Vec::new();
+    // Each floor's height, the stock standing over it and where a fixture keeps the tool out there,
+    // read once a height.
+    let mut read: Vec<(f64, Option<Vec<Region2>>, Vec<Region2>)> = Vec::new();
     let mut open: Vec<(Vec2, f64, f64)> = Vec::new();
     // Which of them each place of the grid is, so a move is held against those near it alone.
     let mut grid: Vec<Option<usize>> = vec![None; nx * ny];
@@ -98,19 +102,26 @@ pub fn floor_left<K: Regions>(
         let at = |i: usize, n: usize, a: f64, b: f64| a + (b - a) * (i as f64 + 0.5) / n as f64;
         let p = Vec2::new(at(cell % nx, nx, lo[0], hi[0]), at(cell / nx, ny, lo[1], hi[1]));
         let Some(z) = stands(p)? else { continue };
-        let k = match read.iter().position(|(h, _)| (h - z).abs() <= LEVEL) {
+        let k = match read.iter().position(|(h, ..)| (h - z).abs() <= LEVEL) {
             Some(k) => k,
             None if read.len() < MOST_FLOORS => {
                 let low = high(z) + stock.floor_skin();
                 let up = stock.top().unwrap_or(s.top).max(s.top);
-                read.push((z, if low < up { stock.section(low, up, s.tolerance).ok() } else { Some(Vec::new()) }));
+                let over = if low < up { stock.section(low, up, s.tolerance).ok() } else { Some(Vec::new()) };
+                // Fixtures that can't be read kept the roughing off nothing either.
+                let kept_out = fixtures.and_then(|f| fixtures_cover(kernel, stack, f, z, s.retract_height).ok()).unwrap_or_default();
+                read.push((z, over, kept_out));
                 read.len() - 1
             }
             None => continue,
         };
+        let on = |regions: &[Region2], q: Vec2| regions.iter().any(|r| !matches!(crate::place::place_of(kernel, r, q), Ok(RegionPlace::Outside)));
+        if read.get(k).is_some_and(|(_, _, kept_out)| on(kept_out, p)) {
+            continue;
+        }
         // Stock that can't be read is taken as standing.
         let stock_at = |q: Vec2| match read.get(k) {
-            Some((_, Some(section))) => section.iter().any(|r| !matches!(crate::place::place_of(kernel, r, q), Ok(RegionPlace::Outside))),
+            Some((_, Some(section), _)) => on(section, q),
             _ => true,
         };
         if stock_at(p) && near(p).into_iter().all(stock_at) {

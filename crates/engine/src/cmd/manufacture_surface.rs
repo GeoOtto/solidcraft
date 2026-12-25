@@ -76,7 +76,7 @@ pub(crate) fn generate_3d(
     stock: Option<&dyn Remaining>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    generate_3d_with(st, setups, setup, op, tool, stock, None, None, stop)
+    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, stop)
 }
 
 /// The stock a finishing toolpath's rapids are kept out of ([`finish_feed`]).
@@ -99,7 +99,8 @@ pub(crate) const WALL_LEFT: f64 = 0.31;
 /// them by the axial avoid distance; 3D Adaptive keeps every level, and the column it comes down
 /// through, clear of them by the avoid distances; the finishing strategies drop every stretch that
 /// comes within those distances (one `FixtureBlocked` per fixture, with the cutting length taken)
-/// and link the gaps over them.
+/// and link the gaps over them. `body_stock`: a stock body as it came, where `stock` doesn't read
+/// it (rest off); no path follows it, going straight down into it is judged on it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_3d_with(
     st: &ModelState,
@@ -108,6 +109,7 @@ pub(crate) fn generate_3d_with(
     op: &Operation,
     tool: &Tool,
     stock: Option<&dyn Remaining>,
+    body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn Fixtures + Sync)>,
     finish: Option<FinishFrom<'_>>,
     stop: Stop<'_>,
@@ -267,7 +269,7 @@ pub(crate) fn generate_3d_with(
             let known = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
             // A region the person drew holds the tool's center: no coming in past it.
             let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
-            let outside = known.map(|stock| rough3d::Outside { stock, standing: None, past_boundary });
+            let outside = known.map(|stock| rough3d::Outside { stock, standing: body_stock, past_boundary });
             // Rest on with nothing cut before reads box stock too: round a blank close to the part
             // the passes went all the way round it where only its corners held stock (George,
             // 2026-12-24).
@@ -277,11 +279,22 @@ pub(crate) fn generate_3d_with(
                 .map_err(|e| e.to_string())?;
             let mut found = got.findings;
             // A floor left high is red whatever the reason, read from the moves and the part itself.
-            // A fixture in the way is named already.
+            // Where a fixture keeps the tool out is named already, and left out of it.
             if let Some(standing) = known
-                && !found.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
-                && let Some(floor) = floor_left(&Solidcore, part, &stack, cutter.radius, &regions, standing, &s, every_flat, &got.moves, stop)
-                    .map_err(|e| e.to_string())?
+                && let Some(floor) = floor_left(
+                    &Solidcore,
+                    part,
+                    &stack,
+                    cutter.radius,
+                    &regions,
+                    standing,
+                    fixtures.map(|f| f as &dyn Fixtures),
+                    &s,
+                    every_flat,
+                    &got.moves,
+                    stop,
+                )
+                .map_err(|e| e.to_string())?
             {
                 let why = "stock is left standing on a flat floor here: no roughing pass goes over it at the depth asked".to_string();
                 found.insert(0, Finding { at: floor.at, kind: FindingKind::PickLeftOut { pick: String::new(), why } });

@@ -1352,7 +1352,32 @@ struct Beside {
     checked: bool,
 }
 
-/// The area of `regions` (mm2).
+/// Where the center of `stack`'s tool would come nearer one of the fixtures `f` than its avoid distance,
+/// with the tip at `z` or anywhere from there up to `retract`.
+pub(crate) fn fixtures_cover<K: Regions>(
+    kernel: &K,
+    stack: &Stack,
+    f: &dyn crate::fixtures::Fixtures,
+    z: f64,
+    retract: f64,
+) -> Result<Vec<Region2>, ToolpathError> {
+    let mut cover: Vec<Region2> = Vec::new();
+    let Some(ftop) = f.top().filter(|t| t.is_finite()) else { return Ok(cover) };
+    let avoid = avoid_of(f);
+    for p in &stack.pieces {
+        let low = z + p.lift - avoid.axial;
+        if low < ftop {
+            for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                let grown = offset_regions(kernel, &[region], p.radius + avoid.radial)?;
+                if !grown.is_empty() {
+                    cover = if cover.is_empty() { grown } else { crate::remaining::combine(kernel, &cover, &grown, BoolOp::Union)? };
+                }
+            }
+        }
+    }
+    Ok(cover)
+}
+
 /// `rest` less its small pieces (each under [`SKIN_PIECE_TOOLS`] of the cutter's disc) where all
 /// the material of `section` the cutter reaches from the piece is thinner than `skin` across:
 /// nothing of it is left once it is shrunk by half the skin. A piece that can't be measured is
@@ -1382,6 +1407,7 @@ fn thick_enough<K: Regions>(kernel: &K, rest: Vec<Region2>, section: &[Region2],
 /// larger one is kept as it is.
 const SKIN_PIECE_TOOLS: f64 = 4.0;
 
+/// The area of `regions` (mm2).
 fn area_of(regions: &[Region2]) -> f64 {
     use solidcraft_math::Region2Geom;
     regions.iter().map(|r| r.area()).sum()
@@ -2775,21 +2801,7 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// Where the tool's center would come nearer a fixture than its avoid distance with the tip at `z`.
     fn fixtures_at(&self, f: &dyn crate::fixtures::Fixtures, z: f64, retract: f64) -> Result<Vec<Region2>, ToolpathError> {
-        let mut cover: Vec<Region2> = Vec::new();
-        let Some(ftop) = f.top().filter(|t| t.is_finite()) else { return Ok(cover) };
-        let avoid = avoid_of(f);
-        for p in &self.stack.pieces {
-            let low = z + p.lift - avoid.axial;
-            if low < ftop {
-                for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
-                    let grown = offset_regions(self.kernel, &[region], p.radius + avoid.radial)?;
-                    if !grown.is_empty() {
-                        cover = if cover.is_empty() { grown } else { crate::remaining::combine(self.kernel, &cover, &grown, BoolOp::Union)? };
-                    }
-                }
-            }
-        }
-        Ok(cover)
+        fixtures_cover(self.kernel, self.stack, f, z, retract)
     }
 
     /// Each fixture that keeps the tool off some of `area` with its tip at `z`, and where. What can't
@@ -2804,10 +2816,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 continue;
             }
             for (name, region) in f.section(low, top.max(retract), FIXTURE_SECTION_TOL).unwrap_or_default() {
-                let Some(c) = region.outer.segs.first().map(|s| s.start()) else { continue };
                 let near =
                     offset_regions(self.kernel, &[region], p.radius + avoid.radial).and_then(|g| crate::remaining::meet(self.kernel, area, &g));
-                if near.is_ok_and(|n| !n.is_empty()) {
+                // A point of what it took, not of the fixture: a long jaw's own corner can be far from it.
+                let taken = near.ok().and_then(|n| n.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()));
+                if let Some(c) = taken {
                     named.entry(name).or_insert([c.x, c.y, z]);
                 }
             }

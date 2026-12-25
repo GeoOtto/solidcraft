@@ -1844,7 +1844,13 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 /// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
 /// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
 /// body it is on.
-pub(super) fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+pub(super) fn drill_hole(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    reference: &str,
+    chamfer: bool,
+) -> std::result::Result<(Hole, f64, String), String> {
     if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
         let (mut h, d) = hole(frame, b, face, reference)?;
         if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {
@@ -6190,6 +6196,22 @@ fn surface_toolpath(
         }
         _ => None,
     };
+    // Rest off: the whole block is roughed, but going straight down into it is judged on the stock
+    // body's own shape, as it is with rest on. As the body stands before any toolpath, never less
+    // than is there.
+    let as_it_came = if rough && chain.is_none() && matches!(setup.stock, Stock::Body { .. }) && !box_body(st, setup) {
+        match mfg.setups.iter().position(|su| su.id == setup.id).map(|si| stock_before(s, st, &[si], si, 0, stop)) {
+            Some(Ok((ends, ..))) => Some(ends),
+            Some(Err(_)) if stopped(stop) => return Err(STOPPED.into()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let body_stock = as_it_came
+        .as_ref()
+        .and_then(|p| p.after_setup(&setup.id))
+        .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
     let finish = match (&chain, &left) {
         (None, _) => None,
         _ if rough => None,
@@ -6211,7 +6233,18 @@ fn surface_toolpath(
         _ => None,
     };
     let cut_setup = boxed.as_ref().unwrap_or(setup);
-    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, cut_setup, op, tool, rest, keep, finish, surface_stop)?;
+    let made = super::manufacture_surface::generate_3d_with(
+        st,
+        &mfg.setups,
+        cut_setup,
+        op,
+        tool,
+        rest,
+        body_stock.as_ref().map(|l| l as &dyn solidcraft_cam_toolpath::remaining::Remaining),
+        keep,
+        finish,
+        surface_stop,
+    )?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }

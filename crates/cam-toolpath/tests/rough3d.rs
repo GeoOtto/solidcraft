@@ -1964,7 +1964,7 @@ fn a_floor_left_high_is_found_from_the_moves() {
     let part = Part3d::read(&[plate.record()], &Frame::IDENTITY).unwrap();
     let stack = Stack::of(&flat_tool(10.0), 0.0).unwrap();
     let left = |s: &Rough3d, moves: &[solidcraft_cam_model::Move], stock: f64, flats: bool| {
-        floor_left(&K, &part, &stack, 5.0, &[square(30.0)], &Block(stock), s, flats, moves, Stop::NEVER).unwrap()
+        floor_left(&K, &part, &stack, 5.0, &[square(30.0)], &Block(stock), None, s, flats, moves, Stop::NEVER).unwrap()
     };
     let s = Rough3d { floors: vec![[4.0, 4.0]], ..settings() };
     let good = rough_with(&part, &s);
@@ -1976,6 +1976,11 @@ fn a_floor_left_high_is_found_from_the_moves() {
     // At the bottom height it is said with flats off too, and not where no stock stands.
     assert!(left(&s, &high, s.top, false).is_some());
     assert_eq!(left(&s, &high, 4.1, true), None);
+    // A jaw over one end is no reason to say nothing of the rest, and what it covers is not said.
+    let beside = |jaw: Jaws| floor_left(&K, &part, &stack, 5.0, &[square(30.0)], &Block(s.top), Some(&jaw), &s, true, &high, Stop::NEVER).unwrap();
+    let f = beside(Jaws(vec![([-40.0, -40.0, 4.0], [0.0, 40.0, 30.0])])).expect("the end without the jaw is left high");
+    assert!(f.at[0] > 5.0 + 2.5, "under the jaw: {f:?}");
+    assert_eq!(beside(Jaws(vec![([-40.0, -40.0, 4.0], [40.0, 40.0, 30.0])])), None);
     // The floor missing from the list: its level is dropped, and that is found.
     let s = settings();
     let got = rough_with(&part, &s);
