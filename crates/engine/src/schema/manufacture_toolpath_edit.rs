@@ -109,7 +109,8 @@ pub struct PartDistance {
     /// touches, as a finishing pass on its wall does (to within `resolution`).
     pub clearance: f64,
     /// How finely it was measured, mm: the clearance is at most this above the true one (the
-    /// search's resolution on the tool plus half the step between the poses checked).
+    /// search's resolution on the tool plus half the step between the poses checked), and at most
+    /// this below it (where the part is measured on facets, which stand off its faces).
     pub resolution: f64,
     /// Whether the clearance is only "at least this" (measured no further than this out).
     pub at_least: bool,
