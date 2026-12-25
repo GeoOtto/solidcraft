@@ -9,7 +9,7 @@ The reader treats every folder as hostile.
   - any `bodies` or `programs` entry that can't be read or breaks its limits;
   - a setup's `part_bodies`, `fixture_bodies`, fixture `body` or stock `body` naming a body that is not in the job's `bodies`;
   - a `preceding_setup` stock that doesn't name an earlier setup.
-- After the job reads, the design is checked against it: a listed body the *design* doesn't have, or a machine it doesn't have, becomes a note, not a refusal.
+- After the job reads, the design is checked against it: a listed body the *design* doesn't have, or a machine that is neither the design's nor the shop's, becomes a note, not a refusal.
 - A problem with one operation leaves that operation out, names why in the report, and the rest of the job still imports.
 - A `rebuild` block that can't be read leaves its operation locked only.
 - Nothing the job says is trusted as checked. Every imported toolpath is red until Millmold's own part check passes.
@@ -61,7 +61,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `work_offset` | string | yes | `"G54"` to `"G59"`, `"G154 P1"` to `"G154 P99"` (`"G54.1 P1"` is accepted too). |
 | `stock` | object | no | See *Stock*. Left out: Millmold sizes a box around the part and says so. |
 | `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
-| `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
+| `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. One of the shop's machines the design doesn't have yet is added to it. Any other id becomes a note, and no machine is set. |
 | `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. A STEP file keeps a solid once however often it is placed, so one name stands for every placement: in `fixture_bodies` all of them become fixtures, with a note; in `part_bodies` it is one of them, the first unless `part_placement` says which. |
 | `part_placement` | whole number from 1 | no | Which placement of the setup's part body this setup cuts, counted in the model file's order. Only with exactly one name in `part_bodies`; leave it out for the first; when there are several, a note then says that only the first is the setup's part. |
 | `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |

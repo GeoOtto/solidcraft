@@ -282,10 +282,18 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
         }
         let machine = match theirs.machine {
             Some(m) if program.machines.iter().any(|x| x.id == m) => Some(m),
-            Some(m) => {
-                notes.push(format!("Setup {name:?}: machine {m:?} is not in this design's machines, so none is set"));
-                None
-            }
+            // A new design has no machines yet: one of the shop's is added, as picking it on the
+            // setup does.
+            Some(m) => match super::manufacture_machines::shop_machines().into_iter().find(|x| x.id == m) {
+                Some(shop) if program.machines.len() < mfg::MAX_MACHINES => {
+                    program.machines.push(shop);
+                    Some(m)
+                }
+                _ => {
+                    notes.push(format!("Setup {name:?}: machine {m:?} is not one of this design's or the shop's machines, so none is set"));
+                    None
+                }
+            },
             None => None,
         };
         let mut theirs_stock = theirs.stock;

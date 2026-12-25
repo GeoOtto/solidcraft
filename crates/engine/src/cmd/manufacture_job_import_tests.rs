@@ -799,6 +799,7 @@ fn export_of_a_plate(root: &std::path::Path, name: &str) -> std::path::PathBuf {
     job["model"] = json!("model.step");
     job["bodies"] = json!([{"name": "Part", "role": "part", "source": "t"}]);
     job["setups"][0]["part_bodies"] = json!(["Part"]);
+    job["setups"][0]["machine"] = json!("haas-vf-2ss");
     let (mut plate, _) = plate();
     run(&mut plate, "file.export_step", json!({"path": folder.join("model.step").to_string_lossy()}));
     std::fs::write(folder.join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
@@ -828,6 +829,8 @@ fn an_export_opens_as_a_new_unsaved_design_with_its_model_and_its_toolpaths() {
 
     let setup = &s.doc.manufacture.setups[0];
     assert_eq!((setup.part_bodies.as_slice(), setup.operations.len()), (["Part".to_string()].as_slice(), 3), "live, its original, held");
+    assert_eq!(setup.machine.as_deref(), Some("haas-vf-2ss"), "a new design has no machines, so the shop's is added: {r}");
+    assert_eq!(s.doc.manufacture.machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["haas-vf-2ss"]);
     assert!(s.path.is_none() && s.undo.is_empty() && s.is_dirty(), "a new design nobody has saved yet");
     assert_eq!(s.doc.name, "Plate v2");
 
