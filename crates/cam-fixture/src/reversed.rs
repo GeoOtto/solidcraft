@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use solidcraft_cam_model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, JawSet, JawTurn, QuarterTurn, Seat, SetupFinding, Slide};
+use solidcraft_cam_model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, JawSet, JawTurn, PartRole, QuarterTurn, Seat, SetupFinding, Slide};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::edit::{FlatFace, HoleAxis, SQUARE_TOL_DEG};
@@ -236,6 +236,26 @@ pub fn turned_away(u: &FixtureUse, datum: &FixtureDatum) -> Option<&'static str>
     };
     let on_face = seats.any(|s| (own.shift - s.shift).dot(axis).abs() <= HOLE_TOL);
     (fixed && !slide.centering && says && on_face).then_some("fixed")
+}
+
+/// The bodies of the jaw across from `body`, when `body` is on a jaw of `u` that is turned end for
+/// end with `set` fitted; `None` for any other body.
+#[must_use]
+pub fn across_from<'a>(u: &'a FixtureUse, set: Option<&'a JawSet>, body: &str) -> Option<Vec<&'a str>> {
+    let moving = [false, true].into_iter().find(|m| body_turn(u, set, *m, body).is_some())?;
+    let role = if moving { PartRole::FixedJaw } else { PartRole::MovingJaw };
+    let own = u.def.parts.iter().filter(|p| p.role == role).flat_map(|p| &p.bodies);
+    let fitted = set.map(|s| if moving { &s.fixed_bodies } else { &s.moving_bodies });
+    Some(own.chain(fitted.into_iter().flatten()).map(String::as_str).collect())
+}
+
+/// Whether a wall facing `outward` on a jaw in the middle at `here` looks away from the jaw across
+/// from it, in the middle at `across`: the stock is not on that side. A wall on the jaw's end does
+/// not.
+#[must_use]
+pub fn looks_away(outward: [f64; 3], here: [f64; 3], across: [f64; 3]) -> bool {
+    let (out, way) = (v(outward), v(across) - v(here));
+    out.dot(way) < -0.5 * out.length() * way.length()
 }
 
 /// The least the jaws close to: 0 as they are made, more once turned.

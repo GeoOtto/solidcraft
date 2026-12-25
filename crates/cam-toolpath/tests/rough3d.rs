@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, MoveRole, Tool, ToolKind};
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
 use solidcraft_cam_toolpath::Stop as KeepStop;
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
@@ -749,6 +749,58 @@ impl Remaining for WideStock {
     }
     fn top(&self) -> Option<f64> {
         Some(16.0)
+    }
+}
+
+/// The last ring round the middle, .012 and .046 farther out than the tool's radius, left a thread
+/// standing at every level: the round after it was taken for one that cuts nothing (2026-12-24).
+#[test]
+fn no_thread_of_stock_is_left_standing_in_the_middle() {
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, -1.0)));
+    let part = facets_of(&[&floor], 0.01);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for (half, ae) in [(18.0, 2.0), (18.0, 3.0), (28.034, 4.0)] {
+        let stock = BoxStock { half, top: 16.0 };
+        let s = Rough3d { bottom: 12.0, ae, ramp_angle: None, ..settings() };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let area = [square(half + 6.0)];
+        let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        let near = level_points(&got.moves).iter().map(|q| q[0].hypot(q[1])).fold(f64::INFINITY, f64::min);
+        assert!(near <= 5.0, "stock {half}, load {ae}: the nearest cut is {near} from the middle");
+    }
+}
+
+/// A step 4 wide down one whole side of an 80 square block, each side in turn: the tool comes down
+/// where the first pass starts, not at the far end of the air beside it to feed all the way back at
+/// every level (2026-12-24).
+#[test]
+fn the_tool_comes_down_beside_where_its_first_pass_starts() {
+    let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+    let stock = BoxStock { half: 40.0, top: 16.0 };
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let s = Rough3d { bottom: 6.5, stepdown: 3.5, ramp_angle: None, ..settings() };
+    for side in 0..4 {
+        let mut half = [[-40.0, -40.0], [40.0, 40.0]];
+        half[side / 2][side % 2] *= 0.9;
+        let (low, up) = (block([-40.0, -40.0, 0.0], [40.0, 40.0, 6.0]), block([half[0][0], half[0][1], 6.0], [half[1][0], half[1][1], 16.0]));
+        let part = facets_of(&[&low, &up], 0.01);
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let got =
+            rough_outside(&K, &part, &stack, cutter, &[square(50.0)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        // How far it feeds level from where it comes down to the first cut, at each level.
+        let (mut last, mut fed, mut down) = ([0.0f64; 3], None, Vec::new());
+        for m in got.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            let level = (m.to[0] - last[0]).hypot(m.to[1] - last[1]);
+            match m.role {
+                _ if m.to[2] < last[2] - 1.0 => fed = Some(0.0),
+                MoveRole::Cut => down.extend(fed.take()),
+                _ => fed = fed.map(|f: f64| f + level),
+            }
+            last = m.to;
+        }
+        assert!(down.len() >= 2 && down.iter().all(|&f| f < 25.0), "side {side}: {down:?}");
     }
 }
 
@@ -2993,6 +3045,40 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
     }
 }
 
+/// Vera, 2026-12-24: a tall boss with floor round it at 10 and a ledge down to 0 far from it. The lowest
+/// level is only the ledge, clear of the boss; the floor over it is where the holder has no room.
+#[test]
+fn a_boss_the_holder_would_hit_over_a_clear_ledge_is_said() {
+    use solidcraft_cam_toolpath::rough3d::HOLDER_PART_LEFT;
+    let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+    let bodies = [
+        block([-50.0, -50.0, -5.0], [50.0, 50.0, 0.0]),
+        block([-50.0, -50.0, 0.0], [20.0, 50.0, 10.0]),
+        block([-40.0, -10.0, 10.0], [-20.0, 10.0, 50.0]),
+    ];
+    let [floor, step, boss] = &bodies;
+    let part = facets_of(&[floor, step, boss], 0.01);
+    let stock = BoxStock { half: 50.0, top: 50.0 };
+    let tool = flat_tool(10.0);
+    let said = |lift: f64, threads: Option<Spread>| {
+        let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ae: 4.5, ..settings() };
+        let mut stack = Stack::of(&tool, 0.0).unwrap();
+        stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(15.0, lift, solidcraft_cam_surface::Part::Holder));
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
+        let cutter = Cutter::of(&tool).unwrap();
+        let got = rough_outside(&K, &part, &stack, cutter, &[square(60.0)], &s, &feeds(), None, Stop::NEVER, threads, None, Some(outside)).unwrap();
+        got.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text == HOLDER_PART_LEFT => Some((f.at, lengths.clone())),
+            _ => None,
+        })
+    };
+    let (at, short) = said(20.0, None).expect("the boss is named, in a note");
+    assert!(at[0] < -10.0, "beside the boss: {at:?}");
+    assert!((25.0..=30.0).contains(&short[0]), "{short:?}");
+    assert!((15.0..=20.6).contains(&short[1]), "what clears it over the floor at 10, not over the ledge: {short:?}");
+    assert_eq!(said(20.0 + short[1], None), None, "that much more clears it");
+}
+
 /// A bull nose leaves more at the foot of each level: the holder stays off that too, and what that
 /// alone leaves uncut is said as well.
 #[test]
@@ -3004,6 +3090,35 @@ fn the_holder_stays_off_what_a_bull_nose_leaves_at_the_foot_of_a_level() {
         let hit = deep.hit(&got, 0.0);
         assert!(hit < 0.1 && holder_red(&got).is_some(), "holder at {lift}: {hit}: {:?}", got.findings);
     }
+}
+
+/// George's 1 in cutter, .300 of flute and a .079 corner, at .300 a level: what the corner leaves over
+/// each floor stands beside the shank at the next one, and nothing said so (2026-12-24).
+#[test]
+fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
+    use solidcraft_cam_toolpath::rough3d::{SHANK_ON_FOOT_NOTE, shank_on_foot};
+    let tool = |flutes: f64, shank: f64, corner: f64| Tool { corner_radius: corner, flute_length: flutes, shaft_diameter: shank, ..flat_tool(10.0) };
+    let said = |tool: &Tool, levels: &[f64]| match shank_on_foot(tool, levels) {
+        Some(FindingKind::Note { text, lengths }) if text == SHANK_ON_FOOT_NOTE => Some([lengths[0], lengths[1]]),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    let near = |got: Option<[f64; 2]>, want: [f64; 2]| got.is_some_and(|g| g.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
+    // 5 a level, a corner of 2: a shank as wide as the cutter meets all 2 of the foot, one .5 slimmer
+    // each side 2 - sqrt(4 - 1.5^2) of it, one 2 slimmer none.
+    let down = [10.0, 5.0, 0.0];
+    assert!(near(said(&tool(5.0, 10.0, 2.0), &down), [2.0, 3.0]));
+    let slim = said(&tool(5.0, 9.0, 2.0), &down);
+    assert!(near(slim, [0.677_124_344, 4.322_875_656]), "{slim:?}");
+    assert_eq!(said(&tool(5.0, 6.0, 2.0), &down), None);
+    // With the flutes over the foot, a sharp corner, the stepdown it asks for, or one level alone: nothing.
+    assert_eq!(said(&tool(7.0, 10.0, 2.0), &down), None);
+    assert_eq!(said(&tool(5.0, 10.0, 0.0), &down), None);
+    assert_eq!(said(&tool(5.0, 10.0, 2.0), &[6.0, 3.0, 0.0]), None);
+    assert_eq!(said(&tool(5.0, 10.0, 2.0), &[5.0]), None);
+    // A neck clears it; the shank over the neck is out of reach.
+    let necked = Tool { neck_diameter: Some(6.0), shoulder_length: 20.0, ..tool(5.0, 10.0, 2.0) };
+    assert_eq!(said(&necked, &down), None);
 }
 
 /// The stock over a clamp, up to the lowest level that may go over it, still stands: a holder high

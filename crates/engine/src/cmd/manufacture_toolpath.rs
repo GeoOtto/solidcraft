@@ -34,7 +34,7 @@ use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
-use solidcraft_cam_toolpath::fit::tool_fit;
+use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
@@ -44,7 +44,7 @@ pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEP
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -279,7 +279,7 @@ impl Frame {
         add(add(scale(self.x, d[0]), scale(self.y, d[1])), scale(self.z, d[2]))
     }
 
-    fn height(&self, p: Vec3) -> f64 {
+    pub(super) fn height(&self, p: Vec3) -> f64 {
         self.point_in(arr(p))[2]
     }
 
@@ -690,10 +690,20 @@ pub(crate) fn floor_picks(
 
 /// How tool `tool` goes with the picks of `kind` in setup `setup`, for an operation that may not be
 /// saved yet: the inside corners it can't reach into, and the places too narrow for it (2D
-/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them). Generates nothing.
+/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them), and the tabs a
+/// contour round them starts with. Generates nothing.
 /// `None`: another operation, an open contour, or picks that can't be read.
-pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<ToolFit> {
+pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<PicksRead> {
     begin_picks_fit(s, setup, editing, tool, kind)?.run(&AtomicBool::new(false))
+}
+
+/// What [`picks_fit`] reads off the picks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicksRead {
+    pub fit: ToolFit,
+    /// The tabs a 2D Contour round these picks starts with ([`Tabs::starting`]): by the height of
+    /// the tallest part body picked on, and the longest outline picked. `None`: another operation.
+    pub tabs: Option<Tabs>,
 }
 
 /// What [`picks_fit`] reads, taken off the design so it can be worked out away from the window's
@@ -725,15 +735,23 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
 
 impl PicksFitJob {
     /// The answer; `None` as [`picks_fit`] says, or once `stop` is set.
-    pub fn run(&self, stop: &AtomicBool) -> Option<ToolFit> {
+    pub fn run(&self, stop: &AtomicBool) -> Option<PicksRead> {
         fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, stop)
     }
 }
 
-fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<ToolFit> {
-    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else { return None };
+fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<PicksRead> {
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
+        return None;
+    };
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
+    let mut tabs = None;
+    let starting_tabs = |used: &[String], loops: &mut dyn Iterator<Item = &Region2>| {
+        let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
+        let plate = used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+        Tabs::starting(plate, loops.map(|r| outline_length(&r.outer)).fold(0.0, f64::max))
+    };
     match strategy {
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
@@ -746,11 +764,15 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         }
         Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+            tabs = Some(starting_tabs(&read.used, &mut read.loops.iter().map(|(r, _, _)| r)));
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         // Whole loops picked with Open chain on are cut round, each on its own air side.
         Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
             let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+            if !(read.closed.is_empty() && read.closed_openings.is_empty()) {
+                tabs = Some(starting_tabs(&read.used, &mut read.closed.iter().chain(&read.closed_openings)));
+            }
             let round = if *side == Side::On { Side::On } else { Side::Outside };
             areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
             areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
@@ -771,7 +793,7 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, quit).ok()?;
         fit = fit.with(one);
     }
-    (fit.pockets > 0).then_some(fit)
+    (fit.pockets > 0 || tabs.is_some()).then_some(PicksRead { fit, tabs })
 }
 
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
@@ -1963,7 +1985,7 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
 /// chamfering drill a picked wall's top is carried up a modelled countersink to the face above,
 /// so the chamfer is sized where it meets the top face. The hole, its wall's diameter and the
 /// body it is on.
-fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
+pub(super) fn drill_hole(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str, chamfer: bool) -> std::result::Result<(Hole, f64, String), String> {
     if let Ok((b, face)) = locate(st, bodies, reference, RefKind::Face) {
         let (mut h, d) = hole(frame, b, face, reference)?;
         if chamfer && let Some(top) = countersink_top(frame, b, face, h.at, h.top) {

@@ -128,8 +128,8 @@ pub struct ImportCompare {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
     /// Where the two cuts differ only in air: above the Conservative in-process stock the
-    /// operations before it leave, grown by the larger tool's radius and
-    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// operations before it leave, grown by [`ImportedFrom::COMPARE_TOLERANCE`], or beside it
+    /// (leads, links and overruns that differ, Verify Vera on #570 and 2026-12-24).
     /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
     /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1372,6 +1372,19 @@ impl Default for TabPlacement {
 
 /// Most tabs on one loop.
 pub const MAX_TABS: u32 = 100;
+
+impl Tabs {
+    /// The tabs a contour starts with, for a part `plate` thick and an outline `outline` long (mm):
+    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never over .125 in
+    /// tall (they are cleaned off by hand), and never fewer or smaller than 4 of .250 x .040 in
+    /// (George, 2026-12-06), which is also what a length that is no number gives.
+    pub fn starting(plate: f64, outline: f64) -> Tabs {
+        const IN: f64 = 25.4;
+        let height = if plate.is_finite() { (plate * 0.1).clamp(0.04 * IN, 0.125 * IN) } else { 0.04 * IN };
+        let along = if outline.is_finite() { (outline / (6.0 * IN)).round().clamp(4.0, f64::from(MAX_TABS)) } else { 4.0 };
+        Tabs { placement: TabPlacement::Even { count: along as u32 }, width: 0.25 * IN, height, ramp: true }
+    }
+}
 
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path

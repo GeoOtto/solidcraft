@@ -17,8 +17,10 @@
 pub mod features;
 pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
 pub mod naming;
+pub mod open;
 pub mod part_stock;
 pub mod pictures;
 pub mod tries;
@@ -32,7 +34,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_math::prelude::*;
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -1078,6 +1080,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
+        }
+        FindingKind::ProbeTurnedJaw { jaw } => {
+            ("probe_turned_jaw", format!("Probes the back of {jaw}: that jaw is reversed, so another face holds the stock"))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (

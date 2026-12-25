@@ -52,7 +52,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     manufacture_print_rows::close(&mut h.app);
     h.frames(1);
     let tile = Rect::from_center_size(PLATE_CENTRE, vec2(100.0, 100.0));
-    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, (keys[0], None), square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
     let none = egui::Modifiers::NONE;
     // Not while a form picks on the model, nor with a key held that adds to the selection.
     h.app.start("cam.setup.create");
@@ -61,7 +61,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     crate::manufacture_window::close_form(&mut h.app);
     assert!(!click(&h.app, PLATE_CENTRE, egui::Modifiers::CTRL) && !click(&h.app, PLATE_CENTRE, egui::Modifiers::SHIFT));
     assert!(!click(&h.app, pos2(40.0, 40.0), none));
-    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, (keys[0], None), square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
     assert!(click(&h.app, PLATE_CENTRE, none));
     h.frames(3);
     assert!(manufacture_print_rows::open(&h.app));
@@ -216,6 +216,99 @@ fn a_callout_shows_only_while_nothing_stands_in_front_of_what_it_measures() {
     assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]).1, 1);
     h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [90, 90, 0]})).unwrap();
     assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]), (true, 0), "a changed design is looked at again");
+    // Two views side by side each keep their own.
+    SIGHT.with(|k| k.borrow_mut().clear());
+    let beside = Rect::from_min_size(pos2(800.0, 0.0), vec2(800.0, 600.0));
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    for t in [tile, beside, tile, beside] {
+        Sight::of(&h.app, &proj, t, &[]).keep();
+    }
+    assert_eq!(SIGHT.with(|k| k.borrow().len()), 2);
     h.app.cam.pitch = 0.1;
     assert_eq!(sees(&mut h.app, 1.1, vec![top, bottom]), (false, 0), "both ends of a length have to show");
+}
+
+#[test]
+fn each_place_of_a_callout_with_several_has_its_own_tag() {
+    let _one = one_at_a_time();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 40, "height": 20})).unwrap();
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let place = |sub, at: [f64; 3], out: [f64; 3]| json!({"sub": sub, "at": at, "out": out});
+    let up = [0.0, 0.0, 1.0];
+    let row = json!({"number": 24, "text": "3X R.25", "places": [
+        place(1, [5.0, 5.0, 20.0], up), place(2, [35.0, 35.0, 20.0], up), place(3, [20.0, 20.0, 0.0], [0.0, 0.0, -1.0])]});
+    let row: PrintRow = serde_json::from_value(row).unwrap();
+    let dim = |key, numbered| Dim {
+        key,
+        text: row.text.clone(),
+        other: None,
+        state: "waiting",
+        status: None,
+        on_view: None,
+        on_faces: Vec::new(),
+        numbered,
+        note: None,
+        annotation: None,
+    };
+    let known = Known {
+        document: String::new(),
+        revision: 0,
+        canvases_hidden: false,
+        dual: false,
+        dims: vec![
+            dim((1, 24), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+            dim((1, 25), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+        ],
+        notes: HashSet::new(),
+        dimensions: HashSet::new(),
+        annotations: HashSet::new(),
+        texts: HashMap::new(),
+    };
+    let tags = |app: &mut SolveApp, pitch: f64, axis: Option<Vec3>, open: Option<Key>| -> Vec<(usize, String)> {
+        (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
+        let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+        let mut sight = Sight::of(app, &proj, tile, &[]);
+        let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[]);
+        for (i, a) in found.iter().enumerate() {
+            assert!(found[..i].iter().all(|b| !b.rect.intersects(a.rect)), "{} on another tag", a.label);
+        }
+        found.into_iter().map(|t| (t.dim, t.label.to_owned())).collect()
+    };
+    let named = |dims: [usize; 2], labels: &[&str]| -> Vec<_> { dims.iter().flat_map(|d| labels.iter().map(|l| (*d, (*l).to_owned()))).collect() };
+    // From above the two on top, from below the one there; two callouts at the same places keep off
+    // each other, the open one's going first.
+    assert_eq!(tags(&mut h.app, 1.2, None, None), named([0, 1], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, 1.2, None, Some((1, 25))), named([1, 0], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, -1.2, None, None), named([0, 1], &["24.2", "24.3"]), "the one through is tagged from behind too");
+    // Off a callout's words when there is room beside them.
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    let mut sight = Sight::of(&h.app, &proj, tile, &[]);
+    let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[])[0].rect;
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
+    assert!(!moved.intersects(first), "{first:?} {moved:?}");
+    // Words at a slant are kept off by their own box: beside them there is room, though the upright
+    // box round them reaches over every corner.
+    let (a, b) = (first.center(), first.center() + vec2(80.0, 80.0));
+    let slanted = [a + vec2(-3.0, 3.0), b + vec2(-3.0, 3.0), b + vec2(3.0, -3.0), a + vec2(3.0, -3.0)];
+    let wide = |q: [Pos2; 4]| q.map(|p| p - vec2(50.0, 50.0));
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, wide(slanted))], &[])[0].rect;
+    assert!(!moved.intersects(first) && Rect::from_points(&wide(slanted)).intersects(moved), "{first:?} {moved:?}");
+    // Along the tool: only what the tool looks at.
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named([0, 1], &[]));
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 4);
+
+    // A click on one says which.
+    DRAWN.with(|d| {
+        *d.borrow_mut() = vec![
+            (tile, ((1, 24), None), corners_of(tile)),
+            (tile, ((1, 24), Some(2)), square(Rect::from_center_size(pos2(50.0, 50.0), vec2(20.0, 10.0)))),
+        ]
+    });
+    KNOWN.with(|k| *k.borrow_mut() = Some(Known { document: h.app.session.document_id.clone(), ..known }));
+    assert!(click(&h.app, pos2(50.0, 50.0), egui::Modifiers::NONE));
+    assert_eq!(clicked(), Some(((1, 24), Some(2))));
+    assert!(click(&h.app, pos2(400.0, 400.0), egui::Modifiers::NONE));
+    assert_eq!(clicked(), Some(((1, 24), None)));
+    KNOWN.with(|k| *k.borrow_mut() = None);
 }

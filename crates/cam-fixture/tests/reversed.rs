@@ -1,6 +1,6 @@
 //! Jaws turned end for end on a made-up vise: read off its faces and holes, and placed.
 use solidcraft_cam_fixture::edit::{FlatFace, HoleAxis};
-use solidcraft_cam_fixture::reversed::{JawBody, JawHole, sides, turn_of, turned_away, words};
+use solidcraft_cam_fixture::reversed::{JawBody, JawHole, across_from, looks_away, sides, turn_of, turned_away, words};
 use solidcraft_cam_fixture::{Placement, jaw_points, place};
 use solidcraft_cam_model::{
     DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawTurn, JawsTurned, ModelRef, PartRole,
@@ -209,4 +209,19 @@ fn a_zero_on_a_turned_jaws_face_is_known() {
     }
     assert_eq!(said(false, both, &at([0.0, 0.0, 90.0], up, DatumKind::Plane, true, false)), None, "the top of the jaw");
     assert_eq!(said(false, both, &at([50.0, 0.0, 60.0], side, DatumKind::Plane, true, false)), Some("fixed"), "the end of the jaw");
+}
+
+#[test]
+fn a_wall_of_a_turned_jaw_that_looks_away_from_the_other_jaw_is_known() {
+    let use_of = |fixed: bool, moving: bool| held(false, fixed, moving, 60.0).0.remove(0);
+    let across = |fixed: bool, moving: bool, body: &str| across_from(&use_of(fixed, moving), None, body).map(|b| b.iter().map(|b| (*b).to_string()).collect::<Vec<_>>());
+    // Only a jaw that is turned has one across from it.
+    assert_eq!(across(false, false, "Jaw 2"), None);
+    assert_eq!(across(true, false, "Jaw 2"), None);
+    assert!(across(false, true, "Jaw 2").is_some_and(|b| b.contains(&"Jaw 1".to_string())));
+    assert!(across(true, true, "Jaw 1").is_some_and(|b| b.contains(&"Jaw 2".to_string())));
+    let (here, there) = ([0.0, -10.0, 5.0], [8.0, 90.0, 0.0]);
+    assert!(looks_away([0.0, -1.0, 0.0], here, there) && !looks_away([0.0, 1.0, 0.0], here, there));
+    // The jaw's ends are neither.
+    assert!(!looks_away([1.0, 0.0, 0.0], here, there) && !looks_away([-1.0, 0.0, 0.0], here, there));
 }

@@ -426,6 +426,9 @@ fn plan_centres<K: Regions>(
     let planned = |piece: Region2, at: &dyn Fn(f64), air: Option<&[Region2]>| {
         let mut p = piece_plan(kernel, piece, r, ae, radii, style, lanes, stop, at, air)?;
         p.ridge = ridge_left(kernel, &p, r, corner, ae, stop)?;
+        if let Some(at) = nearer_way_down(&p, r) {
+            p.centre = at;
+        }
         Ok(p)
     };
     let made = spread_jobs(l0.len(), spread, &|i| {
@@ -3536,6 +3539,12 @@ pub fn next_front<K: Regions>(
     ae: f64,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Chain>), ToolpathError> {
+    #[cfg(test)]
+    if let Some((at, radius)) = REFUSED_ROUND.get()
+        && boundary_segs(prev).iter().any(|s| s.point_at(s.closest_param(at)).dist(at) < radius + ae)
+    {
+        return Err(ToolpathError::Kernel("refused for a test".into()));
+    }
     if let Some(grown) = crate::grow::grow_exactly(prev, ae) {
         return front_from(kernel, &grown, prev, piece);
     }
@@ -3579,6 +3588,13 @@ pub fn next_front<K: Regions>(
         },
     };
     front_from(kernel, &grown, prev, piece)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// On this thread, no front grows nearer to this point than this: a lump the kernel won't let the
+    /// fronts over, which no small shape was found to do by itself.
+    pub(crate) static REFUSED_ROUND: std::cell::Cell<Option<(Vec2, f64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// `regions` grown by `d`: exactly without booleans where [`crate::grow`] can, else by booleans.
@@ -4029,6 +4045,29 @@ const AIR_MIN_AREA: f64 = 0.05;
 fn air_entry(seed: &[Region2], r: f64, stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
     let Some(biggest) = seed.iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(None) };
     Ok(deepest_point(biggest, r, stop)?.into_iter().find(|&(_, depth)| depth > 0.0).map(|(c, _)| c))
+}
+
+/// How deep in the air a tool still comes down, as a share of the deepest there ([`nearer_way_down`]).
+const NEARER_DEPTH: f64 = 0.7;
+
+/// Where in the air the tool of `p` had better come down than at its deepest point: as near the start
+/// of its first pass as leaves it [`NEARER_DEPTH`] as deep. The deepest point of a long strip of air
+/// can be at its far end, and the tool fed back along it at every level (80 mm beside an 80 mm
+/// step, 2026-12-24). `None`: no such place, or `p` is not entered from the air.
+fn nearer_way_down(p: &Piece, r: f64) -> Option<Vec2> {
+    let to = p.fronts.iter().flat_map(|f| &f.chains).chain(&p.ring).find_map(|c| c.segs.first())?.start();
+    let (places, segs, deep) = p.seed.as_deref()?.iter().find_map(|g| {
+        let (places, segs) = (crate::place::Places::new(g), boundary_segs(std::slice::from_ref(g)));
+        let deep = depth_in(&places, &segs, p.centre);
+        (deep > 0.0).then_some((places, segs, deep))
+    })?;
+    const ROUND: usize = 24;
+    let step = r / 2.0;
+    let rings = ((p.centre.dist(to) / step).floor().min(1e3) as usize).saturating_sub(1);
+    let ring = |k: usize| {
+        (0..if k == 0 { 1 } else { ROUND }).map(move |i| to + Vec2::from_angle(std::f64::consts::TAU * i as f64 / ROUND as f64) * (k as f64 * step))
+    };
+    (0..rings).flat_map(ring).find(|&q| depth_in(&places, &segs, q) >= NEARER_DEPTH * deep)
 }
 
 /// The most grid points [`deepest_point`] measures.
@@ -4734,7 +4773,7 @@ fn leave_out_idle<K: Regions>(
                 if !piece.open.is_empty() && !left.is_empty() {
                     left = cut(kernel, &left, &grow(kernel, &piece.open, r, stop)?)?;
                 }
-                let left: Vec<Region2> = left.into_iter().filter(|g| area_of(g) > POST_LEAST).collect();
+                let left: Vec<Region2> = left.into_iter().filter(|g| area_of(g) > POST_LEAST || is_thread(g)).collect();
                 if left.is_empty() { Ok(left) } else { grow(kernel, &left, r, stop) }
             })();
             let near = match near {
@@ -4752,6 +4791,17 @@ fn leave_out_idle<K: Regions>(
     *steps = kept;
     Ok(())
 }
+
+/// Whether `g`, however small, is a thread of stock and not a crumb of rounding, a hair wide: a ring
+/// .0005 in farther out than the tool's radius left one standing in the middle, and the shank met it
+/// levels down (Bill's clamp job, 2026-12-24).
+fn is_thread(g: &Region2) -> bool {
+    let round: f64 = g.loops().flat_map(|l| &l.segs).map(Seg2::length).sum();
+    area_of(g) > THREAD_LEAST / 2.0 * round
+}
+
+/// The least width (mm) of a thread of stock ([`is_thread`]).
+const THREAD_LEAST: f64 = 1e-3;
 
 /// Whether the whole of `chain` runs outside `near`; not when `near` isn't known or the kernel can't
 /// tell.
@@ -5047,19 +5097,7 @@ fn cut_worked<K: Regions>(
                     } else if down
                         && let Some(floor) = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?
                         && let far = reach(path.pos(), floor, z)
-                        && stay_down_within(
-                            kernel,
-                            &mut path,
-                            before,
-                            None,
-                            floor,
-                            z,
-                            passes,
-                            &link_feeds,
-                            far,
-                            front.links.is_some(),
-                            Some(split),
-                        )?
+                        && stay_down_within(kernel, &mut path, before, None, floor, z, passes, &link_feeds, far, front.links.is_some(), Some(split))?
                     {
                         // Back over cut floor alone, and across into the pass beside its start. A route
                         // straight to the start goes slantwise through the pass's own stock where the

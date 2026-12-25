@@ -28,12 +28,12 @@ use std::sync::{Arc, Weak};
 
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintFace, PrintRow};
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintFace, PrintPlace, PrintRow};
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_match::MAX_FACES;
-use crate::schema::print_features::PrintFacePlace;
+use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 
 /// How near a measured place or size must be to count as the same, mm.
 const SAME_MM: f64 = 1e-3;
@@ -148,9 +148,12 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet,
     let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
     let Some(cand) = size.candidates.first() else { return Vec::new() };
     let round = radius_of(cand);
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let only = size.by_hand.then_some(0);
+    let meant = if size.by_hand { 1 } else { size.candidates.len() };
     // Every round of that size: the callout's is told by where it stands.
     let alike: Vec<&PrintCandidate> =
-        size.candidates.iter().filter(|c| round.zip(radius_of(c)).is_some_and(|(a, b)| (a - b).abs() <= SAME_MM)).collect();
+        size.candidates.iter().take(meant).filter(|c| round.zip(radius_of(c)).is_some_and(|(a, b)| (a - b).abs() <= SAME_MM)).collect();
     let view = sheet.toward();
     let sheet = match round {
         Some(radius) => match round_sheet(rims, &alike, radius, sheet) {
@@ -169,7 +172,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet,
             (Some(radius), _) => round_place(rims, &alike, radius, sheet, leader),
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
-                let spans = spans_of(st, rims, &size.candidates, cand.size, &sheet);
+                let spans = spans_of(st, rims, &size.candidates, cand.size, only, &sheet);
                 best_span(&sheet, &spans).and_then(|s| between(&sheet, s.along, &s.a, &s.b))
             }
             _ => None,
@@ -178,10 +181,11 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet,
 }
 
 /// Every place on the part a linear size of these could be. The same size elsewhere is told apart by
-/// where the callout stands.
-fn spans_of(st: &ModelState, rims: &Rims, candidates: &[PrintCandidate], size: f64, sheet: &Sheet) -> Vec<Span> {
+/// where the callout stands. `only` keeps to one of them.
+fn spans_of(st: &ModelState, rims: &Rims, candidates: &[PrintCandidate], size: f64, only: Option<usize>, sheet: &Sheet) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    let same = candidates.iter().enumerate().filter(|(_, c)| LINEAR.contains(&c.what.as_str()) && (c.size - size).abs() <= SAME_MM);
+    let picked = |k: usize| only.is_none_or(|o| o == k);
+    let same = candidates.iter().enumerate().filter(|(k, c)| picked(*k) && LINEAR.contains(&c.what.as_str()) && (c.size - size).abs() <= SAME_MM);
     for (k, c) in same {
         let before = spans.len();
         if c.what == "distance" {
@@ -207,6 +211,8 @@ pub(super) fn stands_at(
     leader: &[Vec3],
 ) -> Option<(usize, PrintCandidate)> {
     let size = row.size.as_ref()?;
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let pick = pick.or(size.by_hand.then_some(0));
     let first = pick.unwrap_or(0);
     let cand = size.candidates.get(first)?;
     let first_of = |k: usize, faces: &dyn Fn(usize, &PrintFace) -> bool, at: &dyn Fn(usize, &[f64; 3]) -> bool| {
@@ -233,8 +239,7 @@ pub(super) fn stands_at(
     if !LINEAR.contains(&cand.what.as_str()) {
         return None;
     }
-    let mut spans = spans_of(st, rims, &size.candidates, cand.size, &sheet);
-    spans.retain(|s| pick.is_none_or(|p| p == s.of.cand));
+    let spans = spans_of(st, rims, &size.candidates, cand.size, pick, &sheet);
     let of = &best_span(&sheet, &spans)?.of;
     first_of(of.cand, &|i, _| of.faces.contains(&i), &|i, _| of.at.contains(&i))
 }
@@ -243,6 +248,22 @@ pub(super) fn stands_at(
 fn put_first<T>(all: Vec<T>, wanted: impl Fn(usize, &T) -> bool) -> Vec<T> {
     let (first, rest): (Vec<_>, Vec<_>) = all.into_iter().enumerate().partition(|(i, x)| wanted(*i, x));
     first.into_iter().chain(rest).map(|(_, x)| x).collect()
+}
+
+/// The other end of each numbered hole of a row, by the hole's own rims. A blind one's is its
+/// bottom, which nobody sees from behind.
+pub(super) fn far_ends(rims: &Rims, row: &PrintRow) -> Vec<PrintFarEnd> {
+    let what = row.size.as_ref().and_then(|z| z.candidates.first()).map(|c| c.what.as_str());
+    if !matches!(what, Some("hole" | "diameter")) {
+        return Vec::new();
+    }
+    let end = |place: &PrintPlace| {
+        let (at, back) = (Vec3::from(place.at), -Vec3::from(place.out));
+        let own = |r: &&Rim| place.faces.iter().any(|f| f.index == r.face && f.body == r.body) && on_line(r.center, at, r.axis);
+        let far = outermost(rims.0.iter().filter(own), back)?;
+        ((far.center - at).dot(back) > SAME_MM).then(|| PrintFarEnd { sub: place.sub, at: far.center.into() })
+    };
+    row.places.iter().filter(|p| p.sub > 0).filter_map(end).collect()
 }
 
 /// The radius of a round size; none for any other.

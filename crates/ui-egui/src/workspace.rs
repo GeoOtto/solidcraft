@@ -1166,6 +1166,8 @@ pub const SECTIONS: &[Section] = &[
         ids: &["inspect.measure", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows"],
     },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.library", "cam.fixtures.library", "cam.tools.import", "cam.operation.manual_nc"] },
+    // The shop job the design was opened for: its Work Order page, setups named from its ops.
+    Section { tab: "MANUFACTURE", panel: "JOB", promoted: 2, ids: &["cam.job.work_order", "cam.setups.name"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =

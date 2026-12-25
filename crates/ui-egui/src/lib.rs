@@ -221,6 +221,7 @@ mod manufacture_clear_heights;
 mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
+mod manufacture_export;
 pub mod manufacture_feeds;
 mod manufacture_figure_words;
 mod manufacture_fixture_build;
@@ -235,6 +236,7 @@ mod manufacture_height_view;
 pub mod manufacture_inspect;
 mod manufacture_joint_make;
 mod manufacture_label_icons;
+pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
@@ -1169,6 +1171,10 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
+    /// Open Work Order, Open Job and Name Setups (`manufacture_job`).
+    pub(crate) manufacture_job: manufacture_job::State,
+    /// Open Fusion Export: the export being opened and the card of what came in (`manufacture_export`).
+    pub(crate) manufacture_export: manufacture_export::State,
     /// The docked Tools panel's state, once opened.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1720,6 +1726,8 @@ impl SolveApp {
             design_report: None,
             manufacture: None,
             manufacture_actions: Default::default(),
+            manufacture_job: Default::default(),
+            manufacture_export: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -3187,10 +3195,10 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
-                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                if matches!(id, "doc.open" | "cam.job.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
                     fork_options::opened(&mut self.session);
                 }
-                if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
+                if matches!(id, "file.new" | "doc.open" | "cam.job.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
                     documents::forget_sketch_views(self);
@@ -4157,6 +4165,9 @@ impl SolveApp {
         }
         if id == "document.inspect" {
             design_report::open(self);
+            return;
+        }
+        if manufacture_job::start(self, id) || manufacture_export::start(self, id) {
             return;
         }
         if id == "ui.key_tips" {
@@ -6746,6 +6757,8 @@ impl SolveApp {
         frame_watch::step(self, "panels and dialogs");
         manufacture_window::show(self, ui.ctx());
         manufacture_warnings::show(self, ui.ctx());
+        manufacture_job::show(self, ui.ctx());
+        manufacture_export::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]

@@ -413,6 +413,46 @@ pub const HOLDER_OVER_RIDGES_NOTE: &str =
 /// Said where what the holder meets could not be worked out.
 pub const HOLDER_NOT_CHECKED: &str = "The holder could not be checked against the stock still standing from height {} down: watch for it in Simulate";
 
+/// Said where the shank runs through what the tool's rounded corner leaves at the foot of the level
+/// above.
+pub const SHANK_ON_FOOT_NOTE: &str = "The corner radius leaves a foot of stock along the walls at each depth, and the shank just over the flutes rubs up to {} of it at the next depth. A stepdown of {} or less keeps the shank over it";
+
+/// The most heights looked at for the part standing in the way, before the ones between two of them.
+const PART_LOOKS: usize = 24;
+
+/// Less of the foot than this, mm (.002 in), is not worth a line.
+const SHANK_ON_FOOT_LEAST: f64 = 0.05;
+
+/// The note for levels whose stepdown is about as deep as `tool`'s flutes are long. Its rounded corner
+/// leaves a foot of stock along each wall over a level's floor, and at the next level the body just over
+/// the flutes runs through that: how much of its height, and the deepest stepdown that keeps the body
+/// over it. `None` where it stays clear, or there is no level below another.
+pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Option<FindingKind> {
+    let (r, c) = (tool.diameter / 2.0, tool.corner_radius);
+    let step = levels.windows(2).filter_map(|w| Some(w.first()? - w.last()?)).fold(0.0, f64::max);
+    // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
+    let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).det_powi(2)).max(0.0).sqrt();
+    let mut from = tool.flute_length;
+    let mut most = f64::INFINITY;
+    let mut body = |to: f64, across: f64| {
+        if to > from {
+            most = most.min(from - foot(across));
+            from = to;
+        }
+    };
+    if let Some(neck) = tool.neck_diameter {
+        body(tool.shoulder_length, neck);
+    }
+    let mut top = tool.shoulder_length.max(tool.flute_length);
+    for s in &tool.shaft {
+        top += s.height;
+        body(top, s.lower_diameter.max(s.upper_diameter));
+    }
+    body(f64::INFINITY, tool.shaft_diameter);
+    let known = c > 0.0 && c <= r && most > 0.0 && most.is_finite();
+    (known && step > most + SHANK_ON_FOOT_LEAST).then(|| FindingKind::note(SHANK_ON_FOOT_NOTE, &[step - most, most]))
+}
+
 /// How far the shank and holder stay off stock still standing, mm (.02 in).
 pub const HOLDER_CLEARANCE: f64 = 0.508;
 
@@ -1419,10 +1459,15 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// (less is a sliver the next level takes along), which the levels below keep off. Whether
     /// there are any.
     fn lumps_after(&self, o: &LevelOut, z: f64, high: f64) -> Result<bool, Rough3dError> {
-        let Some(stock) = self.stock().filter(|_| !o.unreached.is_empty()) else { return Ok(false) };
+        if o.unreached.is_empty() {
+            return Ok(false);
+        }
         let work = || -> Result<bool, ToolpathError> {
-            let section = section_of(stock, z, high.max(z), self.s.tolerance)?;
-            let left = crate::remaining::meet(self.kernel, &o.unreached, &section)?;
+            // With no stock handed over there may be some anywhere the level did not reach.
+            let left = match self.stock() {
+                Some(stock) => crate::remaining::meet(self.kernel, &o.unreached, &section_of(stock, z, high.max(z), self.s.tolerance)?)?,
+                None => o.unreached.clone(),
+            };
             Ok(!left.is_empty() && !offset_regions(self.kernel, &left, -self.s.ae / 2.0)?.is_empty())
         };
         match work() {
@@ -1432,15 +1477,13 @@ impl<K: Regions + Sync> Job<'_, K> {
             Ok(true) | Err(_) => {}
         }
         let off = crate::remaining::grown(self.kernel, &o.unreached, self.s.tolerance).unwrap_or_else(|_| o.unreached.clone());
-        if let Ok(mut lumps) = self.standing.lumps.lock() {
-            lumps.push((z, off));
-        }
+        self.standing.lumps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((z, off));
         Ok(true)
     }
 
     /// Where the tool's center may not be at `z` for the lumps the levels above could not reach.
     fn lumps_off(&self, z: f64) -> Result<Vec<Region2>, ToolpathError> {
-        let lumps = self.standing.lumps.lock().map(|l| l.clone()).unwrap_or_default();
+        let lumps = self.standing.lumps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let mut off = Vec::new();
         for (_, lump) in lumps.into_iter().filter(|(at, _)| *at > z + TOL_LINK) {
             off = self.joined(off, lump)?;
@@ -1524,13 +1567,16 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(most.and_then(|m| m.outer.segs.first()).map(Seg2::start))
     }
 
-    /// Said in red where the part itself keeps the shank, holder or spindle out of stock the
+    /// Said where the part itself keeps the shank, holder or spindle out of stock the
     /// cutter alone would reach (George, 2026-12-24: "It didn't even tell me"). The levels keep
-    /// off it, but only see less room. Read at the lowest level, then at the few it takes to find
-    /// the highest one.
+    /// off it, but only see less room. `zs`: the levels' heights, from the top down.
     fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<Vec<Finding>, Rough3dError> {
         use solidcraft_cam_surface::Part;
         let (Some(top), Some(&low)) = (self.part.bounds().map(|b| b.max[2]), zs.last()) else { return Ok(Vec::new()) };
+        // The flat floors between the levels are cut to as well.
+        let mut zs: Vec<f64> = zs.iter().chain(self.s.flats.iter().filter(|&&f| f > low && f < self.s.top)).copied().collect();
+        zs.sort_by(|a, b| b.total_cmp(a));
+        zs.dedup_by(|a, b| (*a - *b).abs() < TOL_LINK);
         let at = self.looked_at(self.boundary);
         let slack = 2.0 * self.s.tolerance;
         let cell = waterline::cell_for(at.0, at.1, self.s.tolerance.max(waterline::MIN_SEGMENT));
@@ -1555,7 +1601,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 continue;
             }
             let left_at = |k: usize| -> Result<Option<solidcraft_math::Vec2>, Rough3dError> {
-                let Some(&z) = zs.get(k).filter(|&&z| z + lift <= top + slack) else { return Ok(None) };
+                let Some(&z) = zs.get(k) else { return Ok(None) };
                 let (all, kept) = (room(z, &before)?, room(z, &with)?);
                 let lost = crate::remaining::combine(self.kernel, &all, &kept, BoolOp::Cut)?;
                 if area_of(&lost) < HELD_LEAST {
@@ -1564,18 +1610,40 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let from = k.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(self.s.top);
                 Ok(self.left_of(z, from, &lost, &kept, 2.0 * (slack + cell))?)
             };
-            let (mut clear, mut hit) = (None, zs.len() - 1);
-            let Some(mut p) = left_at(hit)? else { continue };
-            while hit > clear.map_or(0, |c: usize| c + 1) {
-                let mid = clear.map_or(0, |c| c + 1).midpoint(hit);
-                match left_at(mid)? {
-                    Some(q) => (hit, p) = (mid, q),
-                    None => clear = Some(mid),
+            // From the first height low enough down, not only the lowest: a ledge at the bottom may
+            // be clear where the floor round a tall boss over it is not (Vera, 2026-12-24).
+            let first = zs.partition_point(|&z| z + lift > top + slack);
+            let stride = (zs.len() - first).div_ceil(PART_LOOKS).max(1);
+            let mut looks: Vec<usize> = (first..zs.len()).step_by(stride).chain(zs.len().checked_sub(1)).collect();
+            looks.dedup();
+            // How far down the trouble goes.
+            let mut deepest = low;
+            let (mut hit, mut next) = (None, first);
+            for &k in &looks {
+                if let Some(p) = left_at(k)? {
+                    hit = Some((k, p));
+                    break;
+                }
+                next = k + 1;
+            }
+            let Some((seen, mut p)) = hit else { continue };
+            let mut k = seen;
+            for i in next..seen {
+                if let Some(q) = left_at(i)? {
+                    (k, p) = (i, q);
+                    break;
                 }
             }
-            let z = zs.get(hit).copied().unwrap_or(low);
+            // The heights not looked at under it count as hit too.
+            for &i in looks.iter().rev().take_while(|&&i| i >= k) {
+                if left_at(i)?.is_some() {
+                    deepest = zs.get(i + stride - 1).copied().unwrap_or(low);
+                    break;
+                }
+            }
+            let z = zs.get(k).copied().unwrap_or(low);
             // A note, not red: the part leaves that stock to a longer tool or another setup.
-            found.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(why, &[z, top - (low + lift) + HOLDER_CLEARANCE]) });
+            found.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(why, &[z, top - (deepest + lift) + HOLDER_CLEARANCE]) });
         }
         Ok(found)
     }
@@ -2724,59 +2792,93 @@ mod tests {
         assert_eq!(stands(-11.0, 0.1), None, "past the lowest read");
     }
 
+    use solidcraft_cam_model::{Coolant, Tool, ToolKind};
+    use solidcraft_kernel_api::record::Vec3;
+
+    fn flat_tool(d: f64) -> Tool {
+        Tool {
+            id: "t".into(),
+            number: 1,
+            length_offset: 1,
+            diameter_offset: 1,
+            kind: ToolKind::FlatEndMill,
+            description: String::new(),
+            vendor: None,
+            product_id: None,
+            diameter: d,
+            corner_radius: 0.0,
+            tip_angle: None,
+            flute_length: 25.0,
+            shoulder_length: 30.0,
+            body_length: 40.0,
+            overall_length: 75.0,
+            shaft_diameter: d,
+            neck_diameter: None,
+            taper_angle: None,
+            flutes: 3,
+            centre_cutting: None,
+            thread_teeth: None,
+            profile_angle: None,
+            tip_diameter: None,
+            thread_pitch: None,
+            material: None,
+            coolant: Coolant::Flood,
+            shaft: Vec::new(),
+            source: None,
+            manual_tool_change: false,
+            holder: None,
+            presets: vec![],
+            extra: Default::default(),
+        }
+    }
+    /// Stock 50 x 40 up to 20.
+    struct Bar;
+    impl Remaining for Bar {
+        fn section(&self, low: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
+            Ok(if low > 20.0 { Vec::new() } else { vec![block([-25.0, -20.0], [25.0, 20.0])] })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(20.0)
+        }
+    }
+
+    fn feeds() -> Feeds {
+        Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Coolant::Flood,
+            feed_plane: None,
+            light_cuts: 1.5,
+            both_ways: false,
+        }
+    }
+
+    /// Three levels in the bar.
+    fn bar_settings() -> Rough3d {
+        Rough3d {
+            top: 20.0,
+            bottom: 8.0,
+            stepdown: 4.0,
+            ae: 3.0,
+            tolerance: 0.1,
+            ramp_angle: None,
+            helix_diameter: None,
+            retract_height: 25.0,
+            clearance_height: 30.0,
+            style: FrontStyle::Sharp,
+            fine_stepdown: None,
+            flats: Vec::new(),
+            floors: Vec::new(),
+        }
+    }
+
     /// Heights that share one set of passes make, move for move and note for note, what each makes
     /// on its own, also where a jaw beside the stock reaches only the lower ones: their air is
     /// another, so they share only among themselves (asked by Vera, 2026-12-23).
     #[test]
     fn heights_that_share_passes_cut_as_each_does_alone_beside_a_jaw() {
-        use solidcraft_cam_model::{Coolant, Tool, ToolKind};
-        use solidcraft_kernel_api::record::Vec3;
-        fn flat_tool(d: f64) -> Tool {
-            Tool {
-                id: "t".into(),
-                number: 1,
-                length_offset: 1,
-                diameter_offset: 1,
-                kind: ToolKind::FlatEndMill,
-                description: String::new(),
-                vendor: None,
-                product_id: None,
-                diameter: d,
-                corner_radius: 0.0,
-                tip_angle: None,
-                flute_length: 25.0,
-                shoulder_length: 30.0,
-                body_length: 40.0,
-                overall_length: 75.0,
-                shaft_diameter: d,
-                neck_diameter: None,
-                taper_angle: None,
-                flutes: 3,
-                centre_cutting: None,
-                thread_teeth: None,
-                profile_angle: None,
-                tip_diameter: None,
-                thread_pitch: None,
-                material: None,
-                coolant: Coolant::Flood,
-                shaft: Vec::new(),
-                source: None,
-                manual_tool_change: false,
-                holder: None,
-                presets: vec![],
-                extra: Default::default(),
-            }
-        }
-        /// Stock 50 x 40 up to 20.
-        struct Bar;
-        impl Remaining for Bar {
-            fn section(&self, low: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
-                Ok(if low > 20.0 { Vec::new() } else { vec![block([-25.0, -20.0], [25.0, 20.0])] })
-            }
-            fn top(&self) -> Option<f64> {
-                Some(20.0)
-            }
-        }
         /// A jaw against one side of it, up to `0`.
         struct Jaw(f64);
         impl Fixtures for Jaw {
@@ -2797,38 +2899,14 @@ mod tests {
         let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
-        let feeds = Feeds {
-            spindle_rpm: 8000.0,
-            cutting: 1000.0,
-            plunge: 300.0,
-            ramp: 500.0,
-            coolant: Coolant::Flood,
-            feed_plane: None,
-            light_cuts: 1.5,
-            both_ways: false,
-        };
-        let s = Rough3d {
-            top: 20.0,
-            bottom: 8.0,
-            stepdown: 4.0,
-            ae: 3.0,
-            tolerance: 0.1,
-            ramp_angle: None,
-            helix_diameter: None,
-            retract_height: 25.0,
-            clearance_height: 30.0,
-            style: FrontStyle::Sharp,
-            fine_stepdown: None,
-            flats: Vec::new(),
-            floors: Vec::new(),
-        };
+        let s = bar_settings();
         let area = [block([-31.0, -26.0], [31.0, 26.0])];
         let kernel = solidcraft_kernel::backend::Solidcore;
         let made = |jaw: f64, kept: &Kept| {
             let jaw = Jaw(jaw);
             let outside = Outside { stock: &Bar, standing: None, fixtures: Some(&jaw), past_boundary: true };
             let stop = solidcraft_cam_surface::Stop::NEVER;
-            rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds, None, stop, None, None, Some(outside), kept).unwrap()
+            rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds(), None, stop, None, None, Some(outside), kept).unwrap()
         };
         // Under every level, up to between two of them, and over them all.
         for (jaw, sets) in [(-10.0, [1, 1]), (10.0, [2, 2]), (18.0, [1, 1])] {
@@ -2838,6 +2916,57 @@ mod tests {
             assert_eq!(shared.moves, alone.moves, "jaw up to {jaw}");
             assert_eq!(shared.findings, alone.findings, "jaw up to {jaw}");
             assert_eq!(kept.sets(), sets, "jaw up to {jaw}");
+        }
+    }
+
+    /// A lump the fronts could not get over at one level (refused here, at the first of three) is named
+    /// in red and the levels below keep off it, whether any stock is handed over or not (Vera, 2026-12-24).
+    #[test]
+    fn a_lump_left_at_one_level_is_kept_off_by_the_levels_below() {
+        let body = solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+        let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let (s, area) = (bar_settings(), [block([-31.0, -26.0], [31.0, 26.0])]);
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        // With no stock to come in from beside, the first fronts grow round the way in without asking: a corner.
+        for (stock, lump) in [(true, Vec2::new(16.0, 10.0)), (false, Vec2::new(31.0, 26.0))] {
+            let made = |radius: Option<f64>| {
+                let refused = &crate::adaptive::REFUSED_ROUND;
+                refused.set(radius.map(|r| (lump, r)));
+                // From the second level on nothing is refused.
+                let below = |share: f64| {
+                    if share > 0.3 {
+                        refused.set(None);
+                    }
+                };
+                let stop = solidcraft_cam_surface::Stop::NEVER.with_progress(&below);
+                let outside = stock.then_some(Outside { stock: &Bar, standing: None, fixtures: None, past_boundary: true });
+                let got = rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds(), None, stop, None, None, outside, &Kept::alone()).unwrap();
+                refused.set(None);
+                // How near the cutting comes to the lump's middle at each level.
+                let near = [16.0, 12.0, 8.0].map(|z| {
+                    let mut on = Vec::new();
+                    for w in got.moves.windows(2).filter(|w| w.iter().all(|m| (m.to[2] - z).abs() < 1e-6)) {
+                        crate::landing::feed_along(&w[1].kind, w[0].to, w[1].to, cutter.radius, &mut on);
+                    }
+                    on.iter().map(|&(a, ..)| Vec2::new(a[0], a[1]).dist(lump)).fold(f64::INFINITY, f64::min)
+                });
+                let red: Vec<f64> = got
+                    .findings
+                    .iter()
+                    .filter_map(|f| match &f.kind {
+                        FindingKind::LeftUncut { why, lengths } if why == LUMP_LEFT => lengths.first().copied(),
+                        _ => None,
+                    })
+                    .collect();
+                (near, red)
+            };
+            let (near, red) = made(None);
+            assert!(near.iter().all(|&d| d < 5.0) && red.is_empty(), "stock {stock}: cut everywhere: {near:?} {red:?}");
+            let (near, red) = made(Some(7.0));
+            assert_eq!(red, [16.0], "stock {stock}: named once, where it was left: {near:?}");
+            assert!(near.iter().all(|&d| d > 6.0), "stock {stock}: all three keep off it: {near:?}");
         }
     }
 }

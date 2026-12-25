@@ -595,7 +595,7 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
         .filter_map(|e| {
             form.geometry = refs(e);
             refresh_tool_fit(&app, None, &mut form);
-            form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
+            form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()).then(|| said(&form))
         })
         .collect();
     let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
@@ -687,7 +687,7 @@ fn an_answer_about_other_picks_never_shows_on_the_form() {
     let mut read = |g: Vec<String>| {
         form.geometry = g;
         refresh_tool_fit(&app, None, &mut form);
-        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
     };
     let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
     let (hole, block) = (shut[0].clone(), other[0].clone());
@@ -711,18 +711,18 @@ fn an_answer_about_other_picks_never_shows_on_the_form() {
         form.geometry = block.clone();
         for _ in 0..3 {
             refresh_tool_fit(&app, Some(&ctx), &mut form);
-            assert!(form.tool_fit.read.is_none_or(|f| f.shut.is_none()), "the hole's answer for the block");
+            assert!(form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()), "the hole's answer for the block");
             ended(&form);
         }
         refresh_tool_fit(&app, Some(&ctx), &mut form);
-        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.is_none_or(|f| f.shut.is_none()));
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()));
         // And back: the hole's own answer comes, once.
         form.geometry = hole.clone();
         refresh_tool_fit(&app, Some(&ctx), &mut form);
         assert!(form.tool_fit.read.is_none(), "an answer before it was read");
         ended(&form);
         refresh_tool_fit(&app, Some(&ctx), &mut form);
-        assert!(form.tool_fit.read.is_some_and(|f| f.shut.is_some()));
+        assert!(form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()));
         // Taken back while it is read: nothing said, whatever lands.
         form.geometry = block.clone();
         refresh_tool_fit(&app, Some(&ctx), &mut form);
@@ -2181,6 +2181,49 @@ fn contour_tabs_are_off_until_ticked_and_read_back() {
     let p = program(&mut app);
     assert!(p["setups"][0]["operations"][0]["kind"]["tabs"].is_null());
     assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
+}
+
+/// Taller tabs on a thick part, more of them round a long outline; a typed number and a saved one stay.
+#[test]
+fn contour_tabs_start_by_the_part_until_typed() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 900, "width": 300, "height": 60, "corner": [0, 0, 0], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let mm =
+        |app: &SolveApp, form: &OperationForm, text: &str| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    let small = (form.contour_tabs.count.clone(), form.contour_tabs.height.clone());
+    assert_eq!(small.0, "4");
+    assert!((mm(&app, &form, &small.1) - 0.04 * 25.4).abs() < 1e-3, "{}", small.1);
+    let shown = |app: &SolveApp, form: &mut OperationForm| {
+        refresh_tool_fit(app, None, form);
+        refresh_starting_tabs(app, form);
+        (form.contour_tabs.count.clone(), form.contour_tabs.height.clone())
+    };
+    assert_eq!(shown(&app, &mut form), small, "nothing picked");
+    // 2400 mm round, 60 thick: 16 tabs, and the tallest a tab starts at, .125 in.
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let (count, height) = shown(&app, &mut form);
+    assert_eq!(count, "16");
+    assert!((mm(&app, &form, &height) - 0.125 * 25.4).abs() < 1e-3, "{height}");
+    // Typed: it stays, and the other box still follows.
+    form.contour_tabs.count = "10".into();
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), ("10".into(), small.1.clone()), "nothing picked any more");
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(shown(&app, &mut form), ("10".into(), height));
+    // Saved with its own numbers: they stay, whatever is picked after.
+    let saved = solidcraft_engine::doc::manufacture::model::Tabs::starting(0.0, 0.0);
+    form.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(&app.session.doc, Some(&saved));
+    assert_eq!(shown(&app, &mut form), small);
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), small);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(!form.geometry.is_empty());
+    assert_eq!(shown(&app, &mut form), small);
 }
 
 /// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
