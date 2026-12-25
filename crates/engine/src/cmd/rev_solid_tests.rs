@@ -1096,6 +1096,22 @@ fn a_block_with_one_size_changed_is_the_same_block() {
             assert_eq!(lines(&old, &part(size, 0.06, away)), said, "{size:?} {away}");
         }
     }
+    // Drawn standing on its side, or a quarter turn round: the side that changed faces another way.
+    let laid = |[l, w, h]: [f64; 3], more: f64, turn: Option<[f64; 3]>| {
+        let mut all = vec![boxed(l * IN, w * IN, h * IN), hole((2.3 + more) * IN, 1.7 * IN, 0.6 * IN), hole(0.6 * IN, 0.6 * IN, 0.125 * IN)];
+        all.push(hole(5.1 * IN, 3.2 * IN, 0.1875 * IN));
+        all.extend(turn.map(|axis| moved(axis, 90.0, [IN, 0.0, 0.0])));
+        made(&all)
+    };
+    for size in [[6.0, 4.0, 0.7], [6.1, 4.0, 0.75]] {
+        for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            let new = laid(size, 0.06, Some(axis));
+            for (a, b) in [(&old, &new), (&new, &old)] {
+                let l = lines(a, b);
+                assert!(l.len() == 2 && l[0].starts_with("flat > flat: out") && l[1].starts_with("hole 1.2000 > hole 1.2000: moved"), "{size:?} {axis:?}: {l:?}");
+            }
+        }
+    }
     // A pocket in its top tells which face stayed: the pocket is as it was, whichever is the old one.
     let deep = |h: f64, more: f64, z: f64| {
         made(&[
