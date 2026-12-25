@@ -492,7 +492,7 @@ fn a_setup_finding_is_said_in_red_on_post_and_simulate() {
     su.findings.push(SetupFinding::FixtureMissing { fixture: "vise-1".into() });
     // A jaw set picked for the stock is a plain sheet line, never red.
     su.findings.push(SetupFinding::JawSetPicked { fixture: "vise-1".into(), set: "gripper".into() });
-    let lines = super::setup_lines(su, solidcraft_cam_sheet::DisplayUnits::Inches);
+    let lines = super::setup_lines(su, None, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let picked = |v: &Value| v["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("gripper jaws"));
     let said =
