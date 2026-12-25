@@ -958,6 +958,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Engrave(e) => check_engrave(e),
         Strategy::Probe(p) => {
             refs("target", &p.target)?;
+            if p.picks.len() > solidcraft_cam_model::MAX_PROBE_PICKS {
+                return Err(format!("`picks` must be at most {} faces", solidcraft_cam_model::MAX_PROBE_PICKS));
+            }
+            if p.picks.iter().any(|k| solidcraft_cam_model::Probe::pick_name(k).is_none_or(|n| n.trim().is_empty())) {
+                return Err("`picks` must each be a face or a round wall of the stock or a fixture; part faces go in `target`".into());
+            }
             for (name, v) in [("overtravel", p.overtravel), ("clearance", p.clearance)] {
                 length(name, v)?;
                 if v <= 0.0 {
@@ -971,6 +977,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             p.update.check(p.probe)?;
             p.angle.check()?;
             non_negative_length("stock_left", p.stock_left)?;
+            if let Some(depth) = p.depth {
+                length("depth", depth)?;
+                if depth <= 0.0 {
+                    return Err("`depth` must be above zero".into());
+                }
+            }
             match &p.update {
                 solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
                 solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
@@ -1591,6 +1603,7 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
@@ -1678,10 +1691,12 @@ mod tests {
                 feed,
                 clearance,
                 from_stock: false,
+                picks: Vec::new(),
                 stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
                 print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1693,6 +1708,26 @@ mod tests {
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
         }
+        // A pick on the stock or a fixture is a face or a round wall; the part's go in `target`.
+        let picked = |pick: serde_json::Value| {
+            let mut s = probe(10.16, 1016.0, 5.08, "part::top");
+            if let Strategy::Probe(p) = &mut s {
+                p.target.clear();
+                p.picks = vec![serde_json::from_value(pick).unwrap()];
+            }
+            check_strategy(&s)
+        };
+        let face = json!({"kind": "face", "name": "+x"});
+        assert!(picked(json!({"on": "stock", "geometry": face})).is_ok());
+        assert!(picked(json!({"on": "fixture", "fixture": "vise", "body": "Jaw", "geometry": face})).is_ok());
+        for bad in [
+            json!({"on": "part", "body": "part", "geometry": face}),
+            json!({"on": "stock", "geometry": {"kind": "edge", "name": "+x+y"}}),
+            json!({"on": "stock", "geometry": {"kind": "face", "name": " "}}),
+            json!({"on": "datum", "fixture": "vise", "datum": "bed"}),
+        ] {
+            assert!(picked(bad.clone()).is_err(), "{bad}");
+        }
         // A tool offset is updated only from a bore or a boss, by a named tool, with a null band
         // that is a length not below 0.
         let updating = |probe: ProbeKind, tool: &str, null_band: f64| {
@@ -1703,10 +1738,12 @@ mod tests {
                 feed: 1016.0,
                 clearance: 5.08,
                 from_stock: false,
+                picks: Vec::new(),
                 stock_left: 0.0,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
                 print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());

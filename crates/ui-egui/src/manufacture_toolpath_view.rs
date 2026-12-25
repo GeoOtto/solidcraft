@@ -565,6 +565,10 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
             solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length)
         }
+        FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            tr!("ui.cam.finding.probe_near_fixture", fixture = fixture, gap = &length(*gap)).to_string()
+        }
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::DeeperThanFlutes { cut, flutes } => {
             tr!("ui.cam.finding.deeper_than_flutes", cut = &length(*cut), flutes = &length(*flutes)).to_string()

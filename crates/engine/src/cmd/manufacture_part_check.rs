@@ -969,7 +969,7 @@ fn chained(g: &Frame, f: impl Fn([f64; 3]) -> [f64; 3]) -> Frame {
 
 /// The stock's box in the WCS before anything is cut: a box stock's own, a cylinder's or a
 /// tube's box, a body's or an earlier setup's measured box; `None` when it can't be measured.
-fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn stock_box_wcs(s: &Session, su: &Setup) -> Option<([f64; 3], [f64; 3])> {
     use solidcraft_doc::manufacture::model::Stock;
     match &su.stock {
         Stock::Box { min, max, .. } => Some((*min, *max)),

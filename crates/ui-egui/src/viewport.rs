@@ -13689,6 +13689,9 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
+    // Not the click that closes a menu lying over the view.
+    let probe_click = (resp.clicked() && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
+    crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);

@@ -49,8 +49,9 @@
 use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
-    Passes, PostLeftOut, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset, post_slot,
+    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, FindingKind, Machine, ManualAction, Move, MoveKind,
+    OperationKind, Passes, PostLeftOut, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset,
+    post_slot,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -2211,6 +2212,11 @@ impl<'a> Haas<'a> {
         self.flat_plane();
         self.rpm = 0.0;
         self.clamp_noted = false;
+
+        // The one at the machine is the one who must know (Verify Vera).
+        if tp.findings.iter().any(|f| f.kind == FindingKind::ProbeEmptyFixture) {
+            self.w.comment("FIXTURE MUST BE EMPTY - NO STOCK IN IT");
+        }
 
         // Approach as any tool, without spindle or coolant: offset (and the rotaries at zero),
         // X Y, then G43 H with Z.
