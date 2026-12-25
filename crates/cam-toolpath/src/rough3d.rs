@@ -2042,6 +2042,13 @@ impl<K: Regions + Sync> Job<'_, K> {
             (m, _) => m,
         };
         sums.lap(&mut t, "stock band (entered from outside)");
+        // Over the stock's top (a top height set above it, a tilted block's low side) there is
+        // only air: a level there is no pass, with rest milling off too.
+        if rest.is_none() && material.as_ref().is_some_and(Vec::is_empty) {
+            out.done = true;
+            out.quiet = Some(Quiet::NoMaterial);
+            return Ok(out);
+        }
         let bounds = rest.as_deref().unwrap_or(boundary);
         // Room beside the area for the tool to come down outside the stock: the extent reaches
         // that far too, so the level's outline covers it.
