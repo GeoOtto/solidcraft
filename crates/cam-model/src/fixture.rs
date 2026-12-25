@@ -450,6 +450,11 @@ pub enum Opening {
     /// sides that setup cut to size: only the box of the bar is known, and the part stands loose
     /// in it (the shop's 2-10865, 2026-12-24). As [`Opening::ToStock`] for any other stock.
     ToPart,
+    /// Closed on what an earlier setup left of the bar, where its toolpaths took some off but not
+    /// all: how far the stock still stands past the part, mm, on its -X, -Y, +X and +Y sides in the
+    /// setup's WCS, as measured when the setup was saved. As [`Opening::ToStock`] for any other
+    /// stock.
+    ToLeft { past: [f64; 4] },
     /// A typed opening, mm. On a centering vise (`Slide::centering`) it may go below 0: the jaws
     /// past closed, which is how the shop draws jaws flipped 180° to grip small stock (George,
     /// 2026-12-09); their grip on the stock is then the programmer's, not checked. Decided
@@ -466,14 +471,25 @@ impl Opening {
     pub fn typed(self) -> Option<f64> {
         match self {
             Opening::Value { mm } | Opening::ValueOnPart { mm } => Some(mm),
-            Opening::ToStock | Opening::ToPart => None,
+            Opening::ToStock | Opening::ToPart | Opening::ToLeft { .. } => None,
         }
     }
 
-    /// Whether the jaws go to the part in what an earlier setup left, not to the box of the bar.
+    /// Whether the jaws go to the part in what an earlier setup left, or to the stock measured on
+    /// it, not to the box of the bar.
     #[must_use]
     pub fn on_part(self) -> bool {
-        matches!(self, Opening::ToPart | Opening::ValueOnPart { .. })
+        matches!(self, Opening::ToPart | Opening::ToLeft { .. } | Opening::ValueOnPart { .. })
+    }
+
+    /// How far past the part's -X, -Y, +X and +Y sides the stock the jaws close on stands, mm: 0
+    /// but for [`Opening::ToLeft`], and never less.
+    #[must_use]
+    pub fn past_part(self) -> [f64; 4] {
+        match self {
+            Opening::ToLeft { past } => past.map(|by| by.max(0.0)),
+            _ => [0.0; 4],
+        }
     }
 }
 
@@ -485,6 +501,8 @@ enum SavedOpening {
     ToStock {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         on_part: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        past: Option<[f64; 4]>,
     },
     Value {
         mm: f64,
@@ -496,8 +514,9 @@ enum SavedOpening {
 impl From<SavedOpening> for Opening {
     fn from(saved: SavedOpening) -> Self {
         match saved {
-            SavedOpening::ToStock { on_part: false } => Opening::ToStock,
-            SavedOpening::ToStock { on_part: true } => Opening::ToPart,
+            SavedOpening::ToStock { on_part: false, .. } => Opening::ToStock,
+            SavedOpening::ToStock { on_part: true, past: None } => Opening::ToPart,
+            SavedOpening::ToStock { on_part: true, past: Some(past) } => Opening::ToLeft { past },
             SavedOpening::Value { mm, on_part: false } => Opening::Value { mm },
             SavedOpening::Value { mm, on_part: true } => Opening::ValueOnPart { mm },
         }
@@ -507,8 +526,9 @@ impl From<SavedOpening> for Opening {
 impl From<Opening> for SavedOpening {
     fn from(opening: Opening) -> Self {
         match opening {
-            Opening::ToStock => SavedOpening::ToStock { on_part: false },
-            Opening::ToPart => SavedOpening::ToStock { on_part: true },
+            Opening::ToStock => SavedOpening::ToStock { on_part: false, past: None },
+            Opening::ToPart => SavedOpening::ToStock { on_part: true, past: None },
+            Opening::ToLeft { past } => SavedOpening::ToStock { on_part: true, past: Some(past) },
             Opening::Value { mm } => SavedOpening::Value { mm, on_part: false },
             Opening::ValueOnPart { mm } => SavedOpening::Value { mm, on_part: true },
         }
@@ -854,6 +874,9 @@ pub enum SetupFinding {
     /// earlier setup left, and that setup's toolpaths leave `by` mm of stock on the side there;
     /// `None` when none that is up to date cuts it to size.
     StockLeftWhereHeld { fixture: String, on_bed: bool, by: Option<f64> },
+    /// The jaws of `fixture` are closed on another width than the toolpaths of the setups the stock
+    /// comes from leave now: on the old bar's, or on what was left when this setup was saved.
+    JawsNotOnStockLeft { fixture: String },
     /// The stock sits `by` mm above the bed of `fixture` with no parallels given to carry it.
     StockAboveBed { fixture: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
@@ -941,7 +964,7 @@ impl SetupFinding {
             // The library's least grip is a guide, not a limit: the shop's 2-10865 runs .096 in the
             // jaws, with .100 of bar under the part (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
-            SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } => false,
+            SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })

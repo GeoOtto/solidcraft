@@ -639,10 +639,9 @@ pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
     if let Some(right) = crate::shell::left_panels(app).iter().map(|r| r.right()).reduce(f32::max) {
         bounds.min.x = bounds.min.x.max(right).min(bounds.max.x);
     }
-    ui_kit::comparison_badge(ui, bounds, &label, false);
     let t = solidcraft_theme::Tokens::get();
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(proj.rect));
-    let mut taken: Vec<egui::Pos2> = Vec::new();
+    let (mut taken, mut crowded): (Vec<egui::Pos2>, bool) = (Vec::new(), false);
     let (.., toward) = proj.cam.basis();
     // The row pointed at or clicked has its number first where they crowd.
     let picked =
@@ -651,11 +650,17 @@ pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
     for tag in first.into_iter().chain(rest) {
         let [a, b] = tag.at[n];
         let near = if (b - a).dot(toward) > 0.0 { b } else { a };
-        let Some(at) = proj.to_screen(near).and_then(|p| tag_spot(p, &taken, proj.rect)) else { continue };
+        let Some(p) = proj.to_screen(near).filter(|p| proj.rect.contains(*p)) else { continue };
+        let Some(at) = tag_spot(p, &taken, proj.rect) else {
+            crowded = true;
+            continue;
+        };
         taken.push(at);
         painter.circle(at, TAG, t.panel, egui::Stroke::new(1.5, tag.tone.color()));
         painter.text(at, egui::Align2::CENTER_CENTER, tag.number.to_string(), egui::FontId::proportional(t.font_small), t.text);
     }
+    let label = if crowded { tr!("ui.rev_compare.numbers_left_off", view = &label).to_string() } else { label.to_string() };
+    ui_kit::comparison_badge(ui, bounds, &label, false);
 }
 
 /// Where a number for `at` goes in the view `rect`: there, else at the first free place beside it.
@@ -668,7 +673,7 @@ fn tag_spot(at: egui::Pos2, taken: &[egui::Pos2], rect: Rect) -> Option<egui::Po
     }
     let step = 2.0 * TAG;
     let at = inside.clamp(at);
-    let free = |p: &egui::Pos2| inside.contains(*p) && taken.iter().all(|q| q.distance(*p) >= step);
+    let free = |p: &egui::Pos2| inside.contains(*p) && taken.iter().all(|q| q.distance(*p) >= step - 0.01);
     BESIDE.iter().map(|[x, y]| at + egui::vec2(x * step, y * step)).find(free)
 }
 

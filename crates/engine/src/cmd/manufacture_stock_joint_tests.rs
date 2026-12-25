@@ -512,9 +512,12 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
         assert!(now.findings.iter().filter(|f| matches!(f, SetupFinding::StockLeftWhereHeld { .. })).all(|f| !f.is_red()));
         // The setup form reads the same beside the window.
         let left = |f: &&SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { .. });
-        let shown = crate::cmd::manufacture_stock_holding::begin_left_in_view(s, later).and_then(|job| job.run(&Default::default())).unwrap_or_default();
-        if later.workholding[0].config.opening.on_part() {
-            assert_eq!(shown.iter().collect::<Vec<_>>(), now.findings.iter().filter(left).collect::<Vec<_>>());
+        let shown = crate::cmd::manufacture_stock_holding::begin_left_in_view(s, later).and_then(|job| job.run(&Default::default())).map(|left| left.findings).unwrap_or_default();
+        let opening = later.workholding[0].config.opening;
+        if opening.on_part() {
+            // Closed on what is left, its sides are where the jaws stand: only the bottom is said.
+            let told = |f: &&SetupFinding| !matches!(opening, Opening::ToLeft { .. }) || matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: true, .. });
+            assert_eq!(shown.iter().filter(told).collect::<Vec<_>>(), now.findings.iter().filter(left).collect::<Vec<_>>());
         }
         let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(s, &now);
         let placed = solidcraft_cam_fixture::place(&now.workholding, &now.stock, stock_box).unwrap().findings;
@@ -542,6 +545,38 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     let (found, lines) = said(&s, &later);
     assert_eq!(found, [(false, Some(0.762))]);
     assert!(lines.iter().any(|l| l.contains("finished sides, but the last setup leaves 0.0300\" on them")), "{lines:?}");
+
+    // Saved closed on the stock, a vise stands on the old bar's sides, and that is said. The setup
+    // form reads what is left, and closed on that it holds the stock and nothing is said.
+    let not_on = |lines: &[String]| lines.iter().any(|l| l.contains("not closed on the width the last setup leaves now"));
+    let read = |s: &Session, later: &Setup| {
+        crate::cmd::manufacture_stock_holding::begin_left_in_view(s, later).and_then(|job| job.run(&Default::default())).unwrap()
+    };
+    let mut on_left = later.clone();
+    on_left.workholding[0].config.opening = Opening::ToStock;
+    let (found, lines) = said(&s, &on_left);
+    assert!(found.is_empty() && not_on(&lines), "{lines:?}");
+    let left = read(&s, &on_left);
+    assert!(left.narrower && left.whole && left.past.iter().zip([10.0, 0.762, 10.0, 0.762]).all(|(a, b)| (a - b).abs() < 1e-3), "{left:?}");
+    let boxed = |s: &Session, at: &Setup| crate::cmd::manufacture_toolpath::fixture_stock_box(s, at).unwrap();
+    let bar = boxed(&s, &on_left);
+    on_left.workholding[0].config.opening = Opening::ToLeft { past: left.past };
+    let (min, max) = boxed(&s, &on_left);
+    assert!((max[1] - min[1] - 31.524).abs() < 2e-3, "{min:?} {max:?}");
+    // Along the jaws the vise stays where it was.
+    assert!((min[0] - bar.0[0]).abs() < 1e-9 && (max[0] - bar.1[0]).abs() < 1e-9, "{min:?} {max:?} {bar:?}");
+    let (found, lines) = said(&s, &on_left);
+    assert!(found.is_empty() && !not_on(&lines), "{lines:?}");
+    assert_eq!(read(&s, &on_left), left, "the form reads the same from there");
+    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.254)}));
+    // Out of date it tells nothing of what is left, so nothing is said that pressing OK can't put
+    // right; made again, the jaws stand off the sides.
+    let left = read(&s, &on_left);
+    assert!(!left.narrower && !left.whole, "{left:?}");
+    let (_, lines) = said(&s, &on_left);
+    assert!(!not_on(&lines), "{lines:?}");
+    generate(&mut s, &round);
+    assert!(not_on(&said(&s, &on_left).1));
     run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.0)}));
     run(&mut s, "cam.operation.update", json!({"operation": face, "kind": top(0.762)}));
     generate(&mut s, &round);

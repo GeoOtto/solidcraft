@@ -32,7 +32,8 @@ pub fn bar_under(stock: &StockBox, part: &StockBox) -> Option<f64> {
 
 /// The box the vises of `workholding` close on, for a stock an earlier setup left, of which only
 /// the box round all of it (`bar`) is known: the `part`'s sides and bottom in it when the vise that
-/// holds it is on the part ([`Opening::on_part`]). Both boxes in the setup's WCS.
+/// holds it is on the part ([`Opening::on_part`]), or as far past those sides as the stock was
+/// measured to stand ([`Opening::past_part`]). Both boxes in the setup's WCS.
 #[must_use]
 pub fn on_the_part(workholding: &[FixtureUse], bar: StockBox, part: &StockBox) -> StockBox {
     let Some(u) = holding_use(workholding) else { return bar };
@@ -40,9 +41,10 @@ pub fn on_the_part(workholding: &[FixtureUse], bar: StockBox, part: &StockBox) -
         return bar;
     }
     let (min, max) = bar;
+    let past = u.config.opening.past_part();
     let held = (
-        std::array::from_fn(|i| min[i].max(part.0[i])),
-        [max[0].min(part.1[0]), max[1].min(part.1[1]), max[2]],
+        [min[0].max(part.0[0] - past[0]), min[1].max(part.0[1] - past[1]), min[2].max(part.0[2])],
+        [max[0].min(part.1[0] + past[2]), max[1].min(part.1[1] + past[3]), max[2]],
     );
     // A part outside the bar, or one that can't be measured, holds nothing.
     if (0..3).all(|i| held.1[i] - held.0[i] > FRAME_TOL) { held } else { bar }
