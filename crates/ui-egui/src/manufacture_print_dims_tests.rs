@@ -259,10 +259,14 @@ fn along_the_tool_takes_a_sections_other_distances_off_its_picture() {
         texts: HashMap::new(),
         section_texts: HashMap::from([(7, vec![text(Some(1), 0.1), text(Some(2), 0.2), text(Some(3), 0.3), text(None, 0.4)])]),
     };
-    let left = |axis: [f64; 3], canvas: u64| section_along(&known, canvas, axis.into()).map(|s| s.iter().map(|q| q[0]).collect::<Vec<_>>());
-    assert_eq!(left([0.0, 0.0, 1.0], 7), Some(vec![0.2, 0.3, 0.4]));
-    assert_eq!(left([1.0, 0.0, 0.0], 7), Some(vec![0.1, 0.3, 0.4]));
-    assert_eq!(left([0.0, 0.0, 1.0], 8), None, "another picture is as it was");
+    let shows = |axis: [f64; 3], canvas: u64| section_along(&known, canvas, axis.into());
+    let without = |out: &[f64], kept: &[f64]| {
+        let strips = |at: &[f64]| Arc::new(at.iter().map(|a| [*a; 5]).collect::<Vec<_>>());
+        Some(Shows::Without(strips(out), strips(kept)))
+    };
+    assert_eq!(shows([0.0, 0.0, 1.0], 7), without(&[0.1], &[0.2, 0.3, 0.4]));
+    assert_eq!(shows([1.0, 0.0, 0.0], 7), without(&[0.2], &[0.1, 0.3, 0.4]));
+    assert_eq!(shows([0.0, 0.0, 1.0], 8), None, "another picture is as it was");
 }
 
 fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {

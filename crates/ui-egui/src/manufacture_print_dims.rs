@@ -12,7 +12,7 @@
 //!   either side (George, 2026-12-24: "I would kind of like all the dimensions to like project onto
 //!   the face they're for, even if they're showing on the reverse side"), and only while what it
 //!   measures can be seen ("hiding and showing dimensions, based on what you can actually see"). The
-//!   view's picture then shows only its other texts ([`picture_texts`]); the panel's "Print lines"
+//!   view's picture then shows only its other texts ([`picture_shows`]); the panel's "Print lines"
 //!   brings the whole picture back.
 //! - Any other callout is drawn in the same ink ([`crate::print_look`]): one waiting for a person
 //!   beside its point on the part, an accepted one as its dimension.
@@ -179,7 +179,7 @@ struct Known {
     notes: HashSet<u64>,
     dimensions: HashSet<(u64, String)>,
     annotations: HashSet<u64>,
-    /// For each laid view not shown whole, the strips of its picture that are ([`picture_texts`]).
+    /// For each laid view not shown whole, the strips of its picture that are ([`picture_shows`]).
     texts: HashMap<u64, Arc<Vec<[f64; 5]>>>,
     /// For each section laid, its texts by the callout they are.
     section_texts: HashMap<u64, Vec<LaidText>>,
@@ -295,22 +295,39 @@ pub(crate) fn hides_annotation(app: &SolveApp, id: u64) -> bool {
     with_known(app, |k| k.annotations.contains(&id)) == Some(true)
 }
 
-/// The strips of a laid view's picture to show, its other texts and their leaders, when the matched
-/// callouts are drawn on their faces, or a section's when some of its distances don't run along the
-/// tool; none when the whole picture shows.
-pub(crate) fn picture_texts(app: &SolveApp, canvas: u64) -> Option<Arc<Vec<[f64; 5]>>> {
-    let axis = only_along(app);
-    with_known(app, |k| k.texts.get(&canvas).cloned().or_else(|| section_along(k, canvas, axis?))).flatten()
+/// Strips of a laid view's picture, as [`LaidText::strips`].
+pub(crate) type Strips = Vec<[f64; 5]>;
+
+/// What shows of the picture of a laid view that isn't shown whole.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shows {
+    /// These alone: its other texts and their leaders, when the matched callouts are drawn on their faces.
+    Only(Arc<Strips>),
+    /// All but the first, save where the second are: a section without the distances that don't run
+    /// along the tool.
+    Without(Arc<Strips>, Arc<Strips>),
 }
 
-/// The strips of a section's picture left with the distances that don't run along the tool taken
-/// out; none when there are no such.
-fn section_along(k: &Known, canvas: u64, axis: Vec3) -> Option<Arc<Vec<[f64; 5]>>> {
-    let texts = k.section_texts.get(&canvas)?;
+/// What shows of a laid view's picture; none when all of it does.
+pub(crate) fn picture_shows(app: &SolveApp, canvas: u64) -> Option<Shows> {
+    let axis = only_along(app);
+    with_known(app, |k| k.texts.get(&canvas).cloned().map(Shows::Only).or_else(|| section_along(k, canvas, axis?))).flatten()
+}
+
+/// Whether only the words left over of a laid view show.
+pub(crate) fn words_only(app: &SolveApp, canvas: u64) -> bool {
+    with_known(app, |k| k.texts.contains_key(&canvas)).unwrap_or(false)
+}
+
+/// A section's picture with the distances that don't run along the tool taken out; none when there
+/// are no such.
+fn section_along(k: &Known, canvas: u64, axis: Vec3) -> Option<Shows> {
     let across = |d: &&Dim| d.on_view.as_ref().is_some_and(|v| v.canvas == canvas && v.across(axis));
-    let out: HashSet<u64> = k.dims.iter().filter(across).map(|d| d.key.1).collect();
-    let left = texts.iter().filter(|t| t.number.is_none_or(|n| !out.contains(&u64::from(n))));
-    (!out.is_empty()).then(|| Arc::new(left.flat_map(|t| t.strips.iter().copied()).collect()))
+    let gone: HashSet<u64> = k.dims.iter().filter(across).map(|d| d.key.1).collect();
+    let (out, kept): (Vec<&LaidText>, Vec<_>) =
+        k.section_texts.get(&canvas)?.iter().partition(|t| t.number.is_some_and(|n| gone.contains(&u64::from(n))));
+    let strips = |texts: Vec<&LaidText>| Arc::new(texts.iter().flat_map(|t| t.strips.iter().copied()).collect());
+    (!out.is_empty()).then(|| Shows::Without(strips(out), strips(kept)))
 }
 
 /// Whether the callout is drawn somewhere on the part; none before the design was looked at.
