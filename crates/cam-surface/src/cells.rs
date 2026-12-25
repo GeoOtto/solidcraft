@@ -288,6 +288,7 @@ pub(crate) fn allowed<'a>(
         }
         free
     });
+    drop(radii);
     let mut cells = vec![false; n * m];
     for (i, line) in cells.chunks_exact_mut(m).enumerate() {
         for (b, part) in line.chunks_mut(ROWS).enumerate() {
