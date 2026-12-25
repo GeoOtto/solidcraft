@@ -441,16 +441,78 @@ pub struct Parallels {
 
 /// The jaw opening.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(from = "SavedOpening", into = "SavedOpening")]
 pub enum Opening {
     /// Closed on the stock: the stock's width along the slide, after the turn.
     #[default]
     ToStock,
+    /// Closed on the part, for a stock an earlier setup left ([`crate::Stock::FromSetup`]) whose
+    /// sides that setup cut to size: only the box of the bar is known, and the part stands loose
+    /// in it (the shop's 2-10865, 2026-12-24). As [`Opening::ToStock`] for any other stock.
+    ToPart,
     /// A typed opening, mm. On a centering vise (`Slide::centering`) it may go below 0: the jaws
     /// past closed, which is how the shop draws jaws flipped 180° to grip small stock (George,
     /// 2026-12-09); their grip on the stock is then the programmer's, not checked. Decided
     /// 2026-12-09 (fixtures thread, with Verify Vera).
     Value { mm: f64 },
+    /// A typed opening, mm, round the part in what an earlier setup left, as [`Opening::ToPart`]
+    /// is. One typed before there was such a thing stays on the bar, where it was saved.
+    ValueOnPart { mm: f64 },
+}
+
+impl Opening {
+    /// The opening typed, mm, when one is.
+    #[must_use]
+    pub fn typed(self) -> Option<f64> {
+        match self {
+            Opening::Value { mm } | Opening::ValueOnPart { mm } => Some(mm),
+            Opening::ToStock | Opening::ToPart => None,
+        }
+    }
+
+    /// Whether the jaws go to the part in what an earlier setup left, not to the box of the bar.
+    #[must_use]
+    pub fn on_part(self) -> bool {
+        matches!(self, Opening::ToPart | Opening::ValueOnPart { .. })
+    }
+}
+
+/// [`Opening`] as it is saved. What is on the part has a key an older
+/// build passes over, so that it still opens the design.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SavedOpening {
+    ToStock {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_part: bool,
+    },
+    Value {
+        mm: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_part: bool,
+    },
+}
+
+impl From<SavedOpening> for Opening {
+    fn from(saved: SavedOpening) -> Self {
+        match saved {
+            SavedOpening::ToStock { on_part: false } => Opening::ToStock,
+            SavedOpening::ToStock { on_part: true } => Opening::ToPart,
+            SavedOpening::Value { mm, on_part: false } => Opening::Value { mm },
+            SavedOpening::Value { mm, on_part: true } => Opening::ValueOnPart { mm },
+        }
+    }
+}
+
+impl From<Opening> for SavedOpening {
+    fn from(opening: Opening) -> Self {
+        match opening {
+            Opening::ToStock => SavedOpening::ToStock { on_part: false },
+            Opening::ToPart => SavedOpening::ToStock { on_part: true },
+            Opening::Value { mm } => SavedOpening::Value { mm, on_part: false },
+            Opening::ValueOnPart { mm } => SavedOpening::Value { mm, on_part: true },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +844,16 @@ pub enum SetupFinding {
     JawsAboveStock { fixture: String, by: f64 },
     /// The jaw tops of `fixture` stand `by` mm above the finished part's top, under the stock's.
     JawsAbovePart { fixture: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the finished part's bottom, though there is bar
+    /// under the part to hold it by and its sides are still to be cut there.
+    JawsAbovePartBottom { fixture: String, by: f64 },
+    /// The jaws hold the lowest `by` mm of the part's own sides, with stock still to cut off them
+    /// and too little bar under the part to hold it by: that much is left for another setup.
+    JawsOnPartSides { fixture: String, by: f64 },
+    /// The jaws of `fixture` (its bed, with `on_bed`) are placed on the finished part in what an
+    /// earlier setup left, and that setup's toolpaths leave `by` mm of stock on the side there;
+    /// `None` when none that is up to date cuts it to size.
+    StockLeftWhereHeld { fixture: String, on_bed: bool, by: Option<f64> },
     /// The stock sits `by` mm above the bed of `fixture` with no parallels given to carry it.
     StockAboveBed { fixture: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
@@ -854,18 +926,27 @@ pub enum JointMiss {
     InStock { by: f64 },
 }
 
+/// The least grip that is only a note, mm (.040 in): with less in the jaws it is red.
+pub const LEAST_GRIP: f64 = 1.0;
+/// The guide the shop's vises got in the library before anyone had a maker's figure, mm: ours, a
+/// guess. Any other was typed or is the maker's.
+const GUESSED_GRIP: f64 = 3.0;
+
 impl SetupFinding {
     /// Whether the person at the machine must act on it before cutting: said in red on Post and
     /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
+            // The library's least grip is a guide, not a limit: the shop's 2-10865 runs .096 in the
+            // jaws, with .100 of bar under the part (Verify Vera, 2026-12-25: with a floor).
+            SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
+            SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } => false,
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
-            SetupFinding::GripTooShallow { .. }
-            | SetupFinding::GripTooDeep { .. }
+            SetupFinding::GripTooDeep { .. }
             | SetupFinding::ParallelsAboveJaws { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::OpeningTooSmall { .. }
@@ -888,6 +969,7 @@ impl SetupFinding {
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }
+            | SetupFinding::JawsAbovePartBottom { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::PartPastStock { .. }

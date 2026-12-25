@@ -666,9 +666,13 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
 /// Draw the panel. True while it stays open.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) -> bool {
     let folder = crate::manufacture_fixture_view::library_folder(app, !f.read);
-    if !f.read || f.folder != folder {
+    let folder = if !f.read || f.folder != folder {
+        let folder = crate::manufacture_fixture_view::settle_folder(app).map_or(folder, |(_, now)| now);
         f.reload(app, &folder);
-    }
+        folder
+    } else {
+        folder
+    };
     let mut open = true;
     if let Some(mut e) = f.edit.take() {
         let mut saved = None;

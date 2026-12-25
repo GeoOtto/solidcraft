@@ -2,56 +2,56 @@
   "en": {
     "ui.cam.fix_above_bed": "Above vise bed",
     "ui.cam.fix_above_bed_tip": "The stock sits this far above the vise bed. It needs parallels this high under it.",
-    "ui.cam.fix_grip_follows_stock": "Leaves 1/4 in of stock above the jaws (half of thin stock), at most the full jaw height. Follows the stock until you type here.",
+    "ui.cam.fix_grip_follows_stock": "Leaves 1/4 in of stock above the jaws (half of thin stock), at most the full jaw height. With enough bar under the part to hold it by, the jaws stay on that. Follows the stock until you type here.",
     "ui.cam.fix_jaws_above_part": "The jaws of {name} stand {by} above the top of the part. Set a smaller Grip.",
     "ui.cam.fix_jaws_above_stock": "The jaws of {name} stand {by} above the stock. Set a smaller Grip."
   },
   "de": {
     "ui.cam.fix_above_bed": "Über Schraubstockbett",
     "ui.cam.fix_above_bed_tip": "So weit sitzt das Rohteil über dem Schraubstockbett. Darunter gehören Parallelunterlagen dieser Höhe.",
-    "ui.cam.fix_grip_follows_stock": "Lässt 1/4 Zoll Rohteil über den Backen stehen (bei dünnem Rohteil die Hälfte), höchstens die volle Backenhöhe. Folgt dem Rohteil, bis Sie hier etwas eingeben.",
+    "ui.cam.fix_grip_follows_stock": "Lässt 1/4 Zoll Rohteil über den Backen stehen (bei dünnem Rohteil die Hälfte), höchstens die volle Backenhöhe. Steht unter dem Teil genug Material zum Spannen, bleiben die Backen darauf. Folgt dem Rohteil, bis Sie hier etwas eingeben.",
     "ui.cam.fix_jaws_above_part": "Die Backen von {name} stehen {by} über der Oberkante des Teils. Kleinere Spanntiefe eingeben.",
     "ui.cam.fix_jaws_above_stock": "Die Backen von {name} stehen {by} über dem Rohteil. Kleinere Spanntiefe eingeben."
   },
   "ja": {
     "ui.cam.fix_above_bed": "バイス底面からの高さ",
     "ui.cam.fix_above_bed_tip": "素材はバイス底面からこの高さにあります。この高さの平行台が下に必要です。",
-    "ui.cam.fix_grip_follows_stock": "口金の上に素材を 1/4 インチ残します（薄い素材では半分）。最大で口金の全高です。ここに入力するまで素材に従います。",
+    "ui.cam.fix_grip_follows_stock": "口金の上に素材を 1/4 インチ残します（薄い素材では半分）。最大で口金の全高です。パーツの下につかめる素材があれば、口金はその範囲に収まります。ここに入力するまで素材に従います。",
     "ui.cam.fix_jaws_above_part": "{name} の口金がパーツ上面より {by} 高くなっています。掴み代を小さくしてください。",
     "ui.cam.fix_jaws_above_stock": "{name} の口金が素材より {by} 高くなっています。掴み代を小さくしてください。"
   },
   "zh": {
     "ui.cam.fix_above_bed": "高出虎钳底面",
     "ui.cam.fix_above_bed_tip": "坯料比虎钳底面高出这么多，下面需要同样高度的平行垫铁。",
-    "ui.cam.fix_grip_follows_stock": "使坯料高出钳口 1/4 英寸（薄料为一半），最多为钳口全高。跟随坯料，直到在此输入。",
+    "ui.cam.fix_grip_follows_stock": "使坯料高出钳口 1/4 英寸（薄料为一半），最多为钳口全高。零件下方有足够坯料可夹时，钳口只夹在该处。跟随坯料，直到在此输入。",
     "ui.cam.fix_jaws_above_part": "{name} 的钳口比零件顶面高出 {by}。请设置更小的夹持深度。",
     "ui.cam.fix_jaws_above_stock": "{name} 的钳口比坯料高出 {by}。请设置更小的夹持深度。"
   },
   "ko": {
     "ui.cam.fix_above_bed": "바이스 바닥 위",
     "ui.cam.fix_above_bed_tip": "소재가 바이스 바닥에서 이 높이에 있습니다. 아래에 이 높이의 평행대가 필요합니다.",
-    "ui.cam.fix_grip_follows_stock": "조 위로 소재를 1/4인치 남깁니다(얇은 소재는 절반). 최대 조 전체 높이입니다. 여기에 입력할 때까지 소재를 따릅니다.",
+    "ui.cam.fix_grip_follows_stock": "조 위로 소재를 1/4인치 남깁니다(얇은 소재는 절반). 최대 조 전체 높이입니다. 파트 아래에 물릴 소재가 충분하면 조는 그 안에 머뭅니다. 여기에 입력할 때까지 소재를 따릅니다.",
     "ui.cam.fix_jaws_above_part": "{name}의 조가 파트 윗면보다 {by} 높습니다. 물림 깊이를 줄이세요.",
     "ui.cam.fix_jaws_above_stock": "{name}의 조가 소재보다 {by} 높습니다. 물림 깊이를 줄이세요."
   },
   "vi": {
     "ui.cam.fix_above_bed": "Trên đáy ê tô",
     "ui.cam.fix_above_bed_tip": "Phôi nằm cao hơn đáy ê tô chừng này. Cần căn song song cao bằng vậy ở bên dưới.",
-    "ui.cam.fix_grip_follows_stock": "Để 1/4 inch phôi nhô trên má kẹp (phôi mỏng thì một nửa), tối đa bằng toàn bộ chiều cao má kẹp. Theo phôi cho đến khi bạn nhập ở đây.",
+    "ui.cam.fix_grip_follows_stock": "Để 1/4 inch phôi nhô trên má kẹp (phôi mỏng thì một nửa), tối đa bằng toàn bộ chiều cao má kẹp. Nếu dưới chi tiết còn đủ phôi để kẹp, má kẹp chỉ nằm trên phần đó. Theo phôi cho đến khi bạn nhập ở đây.",
     "ui.cam.fix_jaws_above_part": "Má kẹp của {name} cao hơn mặt trên chi tiết {by}. Hãy đặt độ sâu kẹp nhỏ hơn.",
     "ui.cam.fix_jaws_above_stock": "Má kẹp của {name} cao hơn phôi {by}. Hãy đặt độ sâu kẹp nhỏ hơn."
   },
   "ar": {
     "ui.cam.fix_above_bed": "فوق قاعدة الملزمة",
     "ui.cam.fix_above_bed_tip": "تجلس الخامة على هذا الارتفاع فوق قاعدة الملزمة. تحتاج إلى متوازيات بهذا الارتفاع تحتها.",
-    "ui.cam.fix_grip_follows_stock": "يترك 1/4 بوصة من الخامة فوق الفكين (نصف الخامة الرقيقة)، وبحد أقصى ارتفاع الفك الكامل. يتبع الخامة حتى تكتب هنا.",
+    "ui.cam.fix_grip_follows_stock": "يترك 1/4 بوصة من الخامة فوق الفكين (نصف الخامة الرقيقة)، وبحد أقصى ارتفاع الفك الكامل. وإذا كان تحت القطعة ما يكفي من الخامة للقبض عليه يبقى الفكان عليه. يتبع الخامة حتى تكتب هنا.",
     "ui.cam.fix_jaws_above_part": "فكا {name} أعلى من سطح القطعة بمقدار {by}. اضبط عمق قبض أصغر.",
     "ui.cam.fix_jaws_above_stock": "فكا {name} أعلى من الخامة بمقدار {by}. اضبط عمق قبض أصغر."
   },
   "he": {
     "ui.cam.fix_above_bed": "מעל מצע המלחציים",
     "ui.cam.fix_above_bed_tip": "חומר הגלם יושב בגובה זה מעל מצע המלחציים. נדרשות מתחתיו מקביליות בגובה הזה.",
-    "ui.cam.fix_grip_follows_stock": "משאיר 1/4 אינץ' של חומר גלם מעל הלסתות (חצי מחומר גלם דק), לכל היותר מלוא גובה הלסת. עוקב אחרי חומר הגלם עד שמקלידים כאן.",
+    "ui.cam.fix_grip_follows_stock": "משאיר 1/4 אינץ' של חומר גלם מעל הלסתות (חצי מחומר גלם דק), לכל היותר מלוא גובה הלסת. כשיש מתחת לחלק מספיק חומר לאחוז בו, הלסתות נשארות עליו. עוקב אחרי חומר הגלם עד שמקלידים כאן.",
     "ui.cam.fix_jaws_above_part": "הלסתות של {name} גבוהות מראש החלק ב-{by}. הגדירו עומק אחיזה קטן יותר.",
     "ui.cam.fix_jaws_above_stock": "הלסתות של {name} גבוהות מחומר הגלם ב-{by}. הגדירו עומק אחיזה קטן יותר."
   }

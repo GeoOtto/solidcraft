@@ -4,7 +4,7 @@
 
 use solidcraft_doc::manufacture::model;
 
-use super::manufacture::{from_wcs, stock_box};
+use super::manufacture::{from_wcs, held_box};
 use crate::{EngineError, Session};
 
 /// Works `setup.offset_place` out again when it comes from a fixture. `before` is the setup before
@@ -60,7 +60,7 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         Err(why) => return Some(why),
     };
     let around = match &setup.stock {
-        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match stock_box("cam.setup.update", s, &setup.wcs, &setup.stock, 0) {
+        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match held_box("cam.setup.update", s, setup) {
             Ok(b) => Some(b),
             Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
             Err(e) => return Some(format!("the stock can't be measured: {e}")),

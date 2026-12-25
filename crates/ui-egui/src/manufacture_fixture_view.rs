@@ -85,6 +85,22 @@ pub(crate) fn folder_of(prefs: &crate::prefs::Prefs, wait: bool) -> String {
     if cfg!(all(windows, feature = "shop-build")) && shop_library_there(wait) { SHOP_LIBRARY.to_string() } else { String::new() }
 }
 
+/// A folder set in Preferences with no library in it, where the folder it is in has one (George's
+/// home PC, 12-24: set to a folder inside the shop's library, it read as if the shop had no vises):
+/// Preferences is put on that one. Returns the folder as it was and as it is now, to be said.
+/// Reads the drive: for a form that is opening.
+pub(crate) fn settle_folder(app: &mut SolveApp) -> Option<(String, String)> {
+    let set = app.preferences.cam_fixture_library.trim().to_string();
+    let listed = |folder: &Path| folder.join(solidcraft_engine::cmd::manufacture_pick::LIBRARY_FILE).is_file();
+    let up = Path::new(&set).parent().filter(|up| !set.is_empty() && !up.as_os_str().is_empty())?;
+    if listed(Path::new(&set)) || !listed(up) {
+        return None;
+    }
+    let now = up.to_string_lossy().into_owned();
+    app.preferences.cam_fixture_library.clone_from(&now);
+    Some((set, now))
+}
+
 #[cfg(test)]
 thread_local! {
     /// The shop's own library folder in a test, as K: is on the shop's computers.

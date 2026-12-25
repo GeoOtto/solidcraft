@@ -4881,7 +4881,7 @@ impl<T: Clone + Send + Sync + 'static> PartRead<T> {
     }
 
     /// Nothing to read: no answer, and the one being read is stopped.
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.read = None;
         self.built_from = None;
         if let Some(job) = &self.job {

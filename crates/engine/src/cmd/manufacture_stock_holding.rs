@@ -6,15 +6,21 @@
 //! `fixture_keepout_key` in its key: everything read here is in it.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_fixture::holding::{HoldNote, StockHolding, stock_holding as holding_of};
+use solidcraft_cam_fixture::left_on::{CUT_TO_SIZE, Spot, left, take_off};
 use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
-use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup, Stock};
-use solidcraft_math::{Rigid3, Vec3};
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::model::{FixtureUse, Opening, PartRole, Setup, SetupFinding, Stock, Tool, Toolpath, Wcs, holding_use};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
-use super::manufacture::{part_bounds, stock_box};
+use super::manufacture::{from_wcs, held_box, part_bounds, stock_box, to_wcs};
 use super::manufacture_fixture_keepout::{SAME_FRAME, box_of};
 use super::manufacture_fixture_solids::{FixtureSolids, solids_where};
+use super::manufacture_probe_picks::nearest;
+use super::manufacture_toolpath::{current_toolpath_in, held_for_view};
 use crate::Session;
 
 /// What holds the stock of `setup`, in the frame `wcs_to_frame` leads to. The arguments are
@@ -63,14 +69,179 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
         return setup;
     }
     let boxed = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.placement", s, &setup).ok(),
         _ => None,
     };
-    let (Ok(placed), Ok((_, top))) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
-    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok().map(|(_, max)| max[2]);
+    let (Ok(placed), Ok(stock)) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
+    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok();
     let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
-    setup.findings.extend(held.height_findings(&setup.workholding, top[2], part));
+    setup.findings.extend(held.height_findings(&setup.workholding, &stock, part.as_ref()));
+    let left = begin_left(s, &setup, &held, current_toolpath_in).and_then(|job| job.run(&AtomicBool::new(false)));
+    setup.findings.extend(left.into_iter().flatten());
     setup
+}
+
+/// Places looked at along a held side and up it, and across the bottom.
+const ALONG: usize = 8;
+const UP: usize = 3;
+
+/// What [`LeftWhereHeld::run`] reads, taken off the design so it can be worked out away from the
+/// window's thread.
+pub struct LeftWhereHeld {
+    st: Arc<ModelState>,
+    /// The vise, by its use's id.
+    fixture: String,
+    wcs: Wcs,
+    part_bodies: Vec<String>,
+    /// The sides of the part it touches that the bar stood past: whether it is the bottom, which
+    /// way it faces, and places on it, in the setup.
+    sides: Vec<(bool, [f64; 3], Vec<[f64; 3]>)>,
+    /// The toolpaths that are up to date of the setups the stock comes from, with their setup's
+    /// zero and their tool.
+    cuts: Vec<(Wcs, Arc<Toolpath>, Tool)>,
+}
+
+/// [`LeftWhereHeld`] for `setup` as the setup form draws it, asked on the window's thread: by the
+/// toolpaths as held, never waiting for the drive fixtures are on or for a Generate. A vise closed
+/// on the bar is asked as if it closed on the part, so the form can tell which to start on.
+pub fn begin_left_in_view(s: &Session, setup: &Setup) -> Option<LeftWhereHeld> {
+    if !matches!(setup.stock, Stock::FromSetup { .. }) {
+        return None;
+    }
+    let mut setup = setup.clone();
+    let holder = holding_use(&setup.workholding)?.use_id().to_string();
+    let config = &mut setup.workholding.iter_mut().find(|u| u.use_id() == holder)?.config;
+    if !config.opening.on_part() {
+        config.opening = Opening::ToPart;
+    }
+    let setup = &setup;
+    let boxed = Some(held_box("cam.setup.placement", s, setup).ok()?);
+    let placed = place(&setup.workholding, &setup.stock, boxed).ok()?;
+    begin_left(s, setup, &holding_of(&setup.workholding, &setup.stock, boxed, &placed), held_for_view)
+}
+
+/// `kept` finds a toolpath that is up to date. `None` when the vise is not placed on the finished
+/// part, or the bar itself ended where it is.
+fn begin_left(
+    s: &Session,
+    setup: &Setup,
+    held: &StockHolding,
+    kept: impl Fn(&Session, &ModelState, &str) -> Option<Arc<Toolpath>>,
+) -> Option<LeftWhereHeld> {
+    const CMD: &str = "cam.setup.placement";
+    let Stock::FromSetup { .. } = setup.stock else { return None };
+    let u = holding_use(&setup.workholding).filter(|u| u.config.opening.on_part())?;
+    let hold = held.holds.iter().find(|h| h.fixture == u.use_id())?;
+    let st = s.world_state().ok()?;
+    let bar = stock_box(CMD, s, &setup.wcs, &setup.stock, 0).ok()?;
+    let part = part_bounds(CMD, s, &setup.wcs, &setup.part_bodies).ok()?;
+    let bar_at = [bar.0, bar.1];
+    let part_at = [part.0, part.1];
+    // The jaws close along X or Y.
+    let across = Vec3::from(hold.frame.z_axis).cross(Vec3::from(hold.frame.x_axis));
+    let k = usize::from(across.y.abs() > across.x.abs());
+    let a = 1 - k;
+    let grip = hold.grip.min(part.1[2] - part.0[2]);
+    let cells = |n: usize, lo: f64, hi: f64| (0..n).map(move |i| lo + (hi - lo) * (i as f64 + 0.5) / n as f64);
+    let mut sides = Vec::new();
+    for high in [false, true] {
+        let at = part_at[usize::from(high)][k];
+        if (bar_at[usize::from(high)][k] - at).abs() > CUT_TO_SIZE {
+            let mut out = [0.0; 3];
+            out[k] = if high { 1.0 } else { -1.0 };
+            let spots = cells(ALONG, part.0[a], part.1[a])
+                .flat_map(|x| cells(UP, part.0[2], part.0[2] + grip).map(move |z| if k == 1 { [x, at, z] } else { [at, x, z] }));
+            sides.push((false, out, spots.collect::<Vec<_>>()));
+        }
+    }
+    if (bar.0[2] - part.0[2]).abs() > CUT_TO_SIZE {
+        let spots = cells(ALONG, part.0[0], part.1[0]).flat_map(|x| cells(ALONG, part.0[1], part.1[1]).map(move |y| [x, y, part.0[2]]));
+        sides.push((true, [0.0, 0.0, -1.0], spots.collect()));
+    }
+    if sides.is_empty() {
+        return None;
+    }
+    let cuts = earlier_cuts(s, &st, setup, kept);
+    Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, cuts })
+}
+
+impl LeftWhereHeld {
+    /// What the earlier setups' toolpaths leave on the sides of the part the vise that holds it is
+    /// placed on, and on its bottom: the jaws, and a zero taken off the vise, stand where the
+    /// finished part is, so stock left there puts them off by that much. `None` once stopped.
+    pub fn run(&self, stop: &AtomicBool) -> Option<Vec<SetupFinding>> {
+        let bodies: Vec<_> = self.part_bodies.iter().filter_map(|n| self.st.body(n)).filter(|b| !b.body.is_mesh()).collect();
+        let design = |p: [f64; 3]| Vec3::from(from_wcs(&self.wcs, p));
+        let mut worst: [Option<Option<f64>>; 2] = [None, None];
+        for (bottom, out, places) in &self.sides {
+            let out = design(*out) - design([0.0; 3]);
+            // Only where the part really has that side: a round one touches its box along a line.
+            let places: Vec<Vec3> = places.iter().map(|p| design(*p)).collect();
+            let there =
+                |p: &Vec3| bodies.iter().any(|b| nearest(&b.body, *p + out, out * -1.0).is_some_and(|(far, ..)| (far - 1.0).abs() <= CUT_TO_SIZE));
+            let on: Vec<Vec3> = places.iter().copied().filter(there).collect();
+            let round = on.is_empty();
+            let mut spots: Vec<Spot> = if round { places } else { on }.into_iter().map(Spot::uncut).collect();
+            for (wcs, path, tool) in &self.cuts {
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                cut_in(&mut spots, out, wcs, path, tool);
+            }
+            let by = if round { spots.iter().map(|s| s.left).min_by(f64::total_cmp).filter(|l| l.is_finite()) } else { left(&spots) };
+            if by.is_some_and(|by| by <= CUT_TO_SIZE) {
+                continue;
+            }
+            // Of the two sides, the one that says more is wrong.
+            let was = &mut worst[usize::from(*bottom)];
+            *was = Some(match *was {
+                Some(other) => by.zip(other).map(|(a, b)| a.max(b)),
+                None => by,
+            });
+        }
+        let said =
+            |(on_bed, by): (bool, Option<Option<f64>>)| Some(SetupFinding::StockLeftWhereHeld { fixture: self.fixture.clone(), on_bed, by: by? });
+        Some([(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect())
+    }
+}
+
+/// The toolpaths `kept` has of the setups `setup`'s stock comes from.
+fn earlier_cuts(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    kept: impl Fn(&Session, &ModelState, &str) -> Option<Arc<Toolpath>>,
+) -> Vec<(Wcs, Arc<Toolpath>, Tool)> {
+    let m = &s.doc.manufacture;
+    let mut out = Vec::new();
+    let mut stock = &setup.stock;
+    // No further back than there are setups, should they go round.
+    for _ in 0..m.setups.len() {
+        let Stock::FromSetup { setup: earlier, .. } = stock else { break };
+        let Some(earlier) = m.setup(earlier) else { break };
+        for op in earlier.operations.iter().filter(|o| !o.suppressed) {
+            if let (Some(path), Some(tool)) = (kept(s, st, &op.id), m.tool(&op.tool)) {
+                out.push((earlier.wcs.clone(), path, tool.clone()));
+            }
+        }
+        stock = &earlier.stock;
+    }
+    out
+}
+
+/// Lowers what is left on `spots`, places in the design on a side facing `out`, by `path`, made in
+/// the setup zeroed at `wcs`.
+fn cut_in(spots: &mut [Spot], out: Vec3, wcs: &Wcs, path: &Toolpath, tool: &Tool) {
+    // Into the frame the moves are in: the setup's, or the tilted plane's in it.
+    let plane = path.work_plane.map(|(origin, x_axis, z_axis)| Wcs { origin, x_axis, z_axis, offset: wcs.offset });
+    let into = |p: Vec3| {
+        let p = to_wcs(wcs, p.into());
+        Vec3::from(plane.as_ref().map_or(p, |plane| to_wcs(plane, p)))
+    };
+    let zero = into(Vec3::ZERO);
+    let mut here: Vec<Spot> = spots.iter().map(|x| Spot { at: into(x.at), left: x.left }).collect();
+    take_off(&mut here, into(out) - zero, path, tool);
+    spots.iter_mut().zip(here).for_each(|(x, h)| x.left = h.left);
 }
 
 /// The highest point of `u`'s jaws in the setup's WCS, from their models: the bodies the library

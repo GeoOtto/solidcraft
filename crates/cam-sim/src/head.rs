@@ -235,6 +235,7 @@ impl Head {
         }
         let a = span.axis_from;
         let far = (lo.x * a.x).max(hi.x * a.x) + (lo.y * a.y).max(hi.y * a.y) + (lo.z * a.z).max(hi.z * a.z);
-        span.from.dot(a).min(span.to.dot(a)) + self.face < far
+        // A box with no end one way gives no number, or no end: it may come down to that.
+        !far.is_finite() || span.from.dot(a).min(span.to.dot(a)) + self.face < far
     }
 }

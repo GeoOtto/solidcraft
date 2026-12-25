@@ -9,7 +9,6 @@ use solidcraft_engine::cmd::manufacture_jaw_versions::picture_key;
 use solidcraft_engine::doc::manufacture::model::FixtureDef;
 
 use crate::ui_kit;
-use crate::ui_kit::BackingTooltipExt as _;
 
 /// How wide a picture is shown, points.
 const WIDTH: f32 = 320.0;
@@ -36,19 +35,26 @@ enum Now {
     None,
 }
 
-/// Shows the picture of `def`, a fixture of the library in `folder`, while the pointer is on `on`.
-pub(crate) fn show(ui: &egui::Ui, on: egui::Response, folder: &str, def: &FixtureDef) {
+/// Shows the picture of `def`, a fixture of the library in `folder`, while the pointer is on `on`:
+/// beside the list, so the fixtures under it still show.
+pub(crate) fn show(ui: &egui::Ui, on: &egui::Response, folder: &str, def: &FixtureDef) {
     let ctx = ui.ctx().clone();
-    on.backing_on_hover_ui(|ui| match picture(&ctx, folder, def) {
-        Now::Drawing => {
-            ui_kit::text(ui, tr!("ui.cam.fix_picture_drawing"), ui_kit::Text::Note("cam_fix_picture_drawing"));
-        }
-        Now::Drawn(texture) => {
-            ui.add(egui::Image::new(texture).max_width(WIDTH));
-            ui_kit::text(ui, &def.name, ui_kit::Text::Note("cam_fix_picture_name"));
-        }
-        Now::None => {
-            ui_kit::text(ui, tr!("ui.cam.fix_picture_none"), ui_kit::Text::Note("cam_fix_picture_none"));
+    let mut tooltip = egui::Tooltip::for_enabled(on);
+    let list = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), on.rect.y_range());
+    tooltip.popup = tooltip.popup.anchor(list).align(egui::RectAlign::LEFT_START).align_alternatives(&[egui::RectAlign::RIGHT_START]).width(WIDTH);
+    ui_kit::Container::show_tooltip(on.id, tooltip, |ui| {
+        ui.set_max_width(WIDTH);
+        match picture(&ctx, folder, def) {
+            Now::Drawing => {
+                ui_kit::text(ui, tr!("ui.cam.fix_picture_drawing"), ui_kit::Text::Note("cam_fix_picture_drawing"));
+            }
+            Now::Drawn(texture) => {
+                ui.add(egui::Image::new(texture).max_width(WIDTH));
+                ui_kit::text(ui, &def.name, ui_kit::Text::Note("cam_fix_picture_name"));
+            }
+            Now::None => {
+                ui_kit::text(ui, tr!("ui.cam.fix_picture_none"), ui_kit::Text::Note("cam_fix_picture_none"));
+            }
         }
     });
 }

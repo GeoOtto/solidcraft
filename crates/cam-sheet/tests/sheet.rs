@@ -654,6 +654,9 @@ fn setup_findings_reach_the_sheet() {
     assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
     let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
     assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
+    // Under what holds anything at all, that is the number to reach.
+    let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 0.762, min: 3.0 }, DisplayUnits::Inches);
+    assert!(grip.text.contains("0.0300\"") && grip.text.contains("0.0394\" at the very least"), "{}", grip.text);
     // A zero that followed another setup's, in the design's units (George, 2026-12-21).
     let followed = setup_finding(&SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 }, DisplayUnits::Inches);
     assert_eq!(followed.kind, "zero_followed");
@@ -1221,15 +1224,15 @@ fn dimensions_are_said_in_both_units_and_positions_in_one() {
         texts(&inch),
         (
             "Not cut: no room to helix in at X0.5000 Y0.1250 Z-0.2500 (needs a 0.5000\" [12.700 mm] hole)".to_string(),
-            "Kurt: the stock sits only 0.1000\" [2.540 mm] in the jaws (at least 0.2000\" [5.080 mm])".to_string()
+            "Kurt: grip 0.1000\" [2.540 mm], the library's guide is 0.2000\" [5.080 mm] or more".to_string()
         )
     );
     assert_eq!(
         texts(&sheet_in(DisplayUnits::Millimetres, true)).1,
-        "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])"
+        "Kurt: grip 2.540 mm [0.1000\"], the library's guide is 5.080 mm [0.2000\"] or more"
     );
     let one = sheet_in(DisplayUnits::Inches, false);
-    assert_eq!(texts(&one).1, "Kurt: the stock sits only 0.1000\" in the jaws (at least 0.2000\")");
+    assert_eq!(texts(&one).1, "Kurt: grip 0.1000\", the library's guide is 0.2000\" or more");
     assert_eq!(from_json(&to_json(&one).unwrap_or_default()).map(|s| s.dual_units), Ok(false));
     let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
     assert!(!older.contains("dual_units"));

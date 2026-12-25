@@ -790,6 +790,10 @@ fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_
         let to = |b| crate::spindle_comes_down_to(b, &t, &cutting, &shape.rings, &PartCheckOptions::default()).unwrap();
         assert!(to(block) || !hit);
         assert_eq!(to((block.0, block.1 - Vec3::X * 2.0)), low);
+        // One with no end across the tool (a half space), or toward it, is asked wherever it is.
+        let end = f64::INFINITY;
+        assert!(to((Vec3::new(-50.0, -end, -20.0), Vec3::new(-50.0, end, 0.0))));
+        assert!(to((block.0, Vec3::new(end, 20.0, 0.0))));
         (low, hit)
     };
     assert_eq!((into(length - 1.0), into(length + 2.0)), ((false, false), (true, true)));
@@ -2221,30 +2225,162 @@ fn a_climb_past_only_the_skin_of_its_own_wall_is_not_a_hit_on_material() {
     // Bill's 3.5 in tall block (2026-12-24): the stock stood .1 in above the top of a tool with
     // no holder, a level above had opened the column it climbs, and the check still said "RAPID
     // through stock: the holder", on the skin it keeps on that wall itself.
-    let run = |open_above: bool, holder: bool| {
+    let run_to = |open_above: bool, holder: Option<f64>, up: f64| {
         let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 42.0], tenon: None }, 0.5).unwrap();
         let mut t = flat(10.0);
-        if holder {
+        if let Some(wide) = holder {
             // As long in all, its top 5 the holder.
             t.body_length = 25.0;
-            let segments = vec![HolderSegment { height: 5.0, lower_diameter: 10.0, upper_diameter: 10.0 }];
+            let segments = vec![HolderSegment { height: 5.0, lower_diameter: wide, upper_diameter: wide }];
             t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
         }
         let above = [rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 25.0]), line([50.0, 20.0, 25.0]), rapid([50.0, 20.0, 80.0])];
         let mut moves = if open_above { above.to_vec() } else { Vec::new() };
         // The tool is 30 long: its top is at 40, 2 under the top of the stock.
-        moves.extend([rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, 80.0])]);
+        moves.extend([rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, up])]);
         let last = moves.len() - 1;
         let r = crate::sim::simulate_eroded(&path(moves), &t, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap();
         r.events.into_iter().filter(|e| e.move_index == last).collect::<Vec<_>>()
     };
-    let skin = run(true, false);
+    let run = |open_above: bool, holder: Option<f64>| run_to(open_above, holder, 80.0);
+    let skin = run(true, None);
     assert!(skin.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }), "{skin:?}");
     assert!(!skin.is_empty(), "the skin is met: the case is the one Bill saw");
-    let solid = run(false, false);
+    let solid = run(false, None);
     assert!(solid.iter().any(|e| !e.within_erosion && near(e.depth, 2.0, 1e-9)), "real material above the tool stays a hit: {solid:?}");
-    let held = run(true, true);
+    let held = run(true, Some(10.0));
     assert!(held.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Holder }), "a holder is asked whole: {held:?}");
+    // A holder thinner than the flutes is clear of the wall they cut: what passes there above it is
+    // the flutes and the shank, on the skin (Bill's 4.5 in deep pocket said "the holder, 1.0000 in
+    // deep"). So too for a climb that brings them only just past the holder's top.
+    for up in [80.0, 15.5] {
+        let thin = run_to(true, Some(6.0), up);
+        assert!(thin.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }), "{up}: {thin:?}");
+        assert!(!thin.is_empty(), "{up}");
+        // Real material over the tool keeps its line, the holder's too.
+        let solid = run_to(false, Some(6.0), up);
+        let hit = |part| solid.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part });
+        assert!(hit(ToolPart::Holder) && hit(ToolPart::Shank), "{up}: {solid:?}");
+    }
+}
+
+/// The last move's events of `moves` with `t`, in a block 100 x 40 x `height` on Conservative stock
+/// (eroded `skin`, cell 0.5).
+fn last_of(t: &Tool, moves: Vec<Move>, height: f64, skin: f64) -> Vec<SimEvent> {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, height], tenon: None }, 0.5).unwrap();
+    let last = moves.len() - 1;
+    let r = crate::sim::simulate_eroded(&path(moves), t, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(skin)).unwrap();
+    r.events.into_iter().filter(|e| e.move_index == last).collect()
+}
+
+#[test]
+fn a_cutter_wider_than_its_shank_pulled_up_into_the_lip_over_it_is_a_hit() {
+    // Vera, 2026-12-25: only what passed above the tool's top was asked, so a T-slot, lollipop or
+    // dovetail cutter pulled straight up out of its undercut said nothing.
+    let mut slot = tool(ToolKind::SlotMill, 20.0, 0.0, 5.0, 40.0, 8.0);
+    let mut ball = tool(ToolKind::LollipopMill, 20.0, 0.0, 20.0, 40.0, 8.0);
+    let mut tail = tool(ToolKind::DovetailMill, 20.0, 0.0, 8.0, 40.0, 8.0);
+    tail.taper_angle = Some(0.5);
+    // Held as they are in the shop, in a holder wider than the cutter, which stays over the block.
+    for t in [&mut slot, &mut ball, &mut tail] {
+        t.shoulder_length = 40.0;
+        let segments = vec![HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+        t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    }
+    // In along Y 20 at Z 5 in a block 25 tall, in a slot a 10 end mill opened first for the shank.
+    let in_and = |t: &Tool, skin: f64, after: Vec<Move>| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 25.0], tenon: None }, 0.5).unwrap();
+        let open = path(vec![rapid([-20.0, 20.0, 60.0]), rapid([-20.0, 20.0, 5.0]), line([50.0, 20.0, 5.0]), line([-20.0, 20.0, 5.0])]);
+        let opening = tool(ToolKind::FlatEndMill, 10.0, 0.0, 30.0, 40.0, 10.0);
+        crate::sim::simulate_eroded(&open, &opening, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(skin)).unwrap();
+        let mut moves = vec![rapid([-20.0, 20.0, 60.0]), rapid([-20.0, 20.0, 5.0]), line([50.0, 20.0, 5.0])];
+        moves.extend(after);
+        let last = moves.len() - 1;
+        let r = crate::sim::simulate_eroded(&path(moves), t, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(skin)).unwrap();
+        r.events.into_iter().filter(|e| e.move_index == last).collect::<Vec<_>>()
+    };
+    for (t, lip) in [(&slot, Some(15.0)), (&ball, None), (&tail, None)] {
+        for skin in [0.0, 0.6] {
+            let hit = in_and(t, skin, vec![rapid([50.0, 20.0, 60.0])]);
+            assert!(
+                matches!(hit[..], [e] if !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }),
+                "{:?} {skin}: {hit:?}",
+                t.kind
+            );
+            if let Some(lip) = lip {
+                // The lip is from the flutes' top, 10, up to 25, and the layer kept under it.
+                assert!(hit.iter().all(|e| near(e.depth, lip, skin + 0.51)), "{skin}: {hit:?}");
+            }
+            // Fed out of the open end first, it is clear of the block.
+            let out = in_and(t, skin, vec![line([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, 60.0])]);
+            assert!(out.is_empty(), "{:?} {skin}: {out:?}", t.kind);
+        }
+    }
+}
+
+#[test]
+fn a_necked_end_mill_up_out_of_its_own_deep_pocket_meets_only_the_skin() {
+    // Its flutes pass the wall of every level over them, all the way up.
+    let mut thin = tool(ToolKind::FlatEndMill, 10.0, 0.0, 6.0, 60.0, 8.0);
+    thin.shoulder_length = 60.0;
+    // A neck under a shank as wide as the flutes.
+    let mut necked = tool(ToolKind::FlatEndMill, 10.0, 0.0, 6.0, 60.0, 10.0);
+    necked.shoulder_length = 45.0;
+    necked.neck_diameter = Some(8.0);
+    for (necked, skin) in [(&thin, 0.0), (&thin, 0.6), (&necked, 0.0), (&necked, 0.6)] {
+        let mut moves = Vec::new();
+        for z in [35.0, 30.0, 25.0, 20.0, 15.0, 10.0] {
+            moves.extend([rapid([30.0, 20.0, 80.0]), line([30.0, 20.0, z]), line([60.0, 20.0, z]), line([60.0, 28.0, z]), line([30.0, 20.0, z])]);
+            moves.push(rapid([30.0, 20.0, 80.0]));
+        }
+        let up = last_of(necked, moves, 40.0, skin);
+        assert!(up.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }), "{skin}: {up:?}");
+        assert_eq!(up.is_empty(), skin == 0.0, "{skin}: {up:?}");
+    }
+    // A pocket as deep as the flutes are long, in a top just faced: the layer kept on that top lies
+    // over the flutes, and is no more than that (the 2D Adaptive pocket of the timing plate).
+    let mut moves = vec![rapid([-20.0, 6.0, 90.0]), rapid([-20.0, 6.0, 34.0])];
+    for y in [6.0, 14.0, 22.0, 30.0] {
+        moves.extend([line([-20.0, y, 34.0]), line([110.0, y, 34.0]), line([-20.0, y, 34.0])]);
+    }
+    moves.extend([
+        rapid([-20.0, 20.0, 90.0]),
+        rapid([30.0, 20.0, 90.0]),
+        line([30.0, 20.0, 28.0]),
+        line([60.0, 20.0, 28.0]),
+        rapid([60.0, 20.0, 90.0]),
+    ]);
+    let up = last_of(&necked, moves, 40.0, 0.6);
+    assert!(!up.is_empty() && up.iter().all(|e| e.within_erosion), "{up:?}");
+    // Levels as deep as the flutes are long: a layer at the top of one meets one at the bottom of
+    // the next, across the whole pocket.
+    let mut moves = Vec::new();
+    for z in [34.0, 28.0, 22.0, 16.0] {
+        moves.extend([rapid([30.0, 20.0, 80.0]), line([30.0, 20.0, z]), line([60.0, 20.0, z])]);
+    }
+    moves.push(rapid([60.0, 20.0, 80.0]));
+    let up = last_of(&necked, moves, 40.0, 0.6);
+    assert!(!up.is_empty() && up.iter().all(|e| e.within_erosion), "{up:?}");
+    // Pulled up where the pass left stock standing beside the neck: a hit, as far as the neck goes.
+    let up =
+        last_of(&necked, vec![rapid([-20.0, 20.0, 90.0]), rapid([-20.0, 20.0, 5.0]), line([50.0, 20.0, 5.0]), rapid([50.0, 20.0, 90.0])], 40.0, 0.6);
+    let flutes: Vec<_> = up.iter().filter(|e| e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }).collect();
+    assert!(matches!(flutes[..], [e] if !e.within_erosion && near(e.depth, 29.0, 1.2)), "{up:?}");
+}
+
+#[test]
+fn a_shank_pulled_up_into_stock_standing_beside_a_thin_holder_is_a_hit() {
+    // The shank (10 across, its top at 25 on the tool) under a holder 4 across and 30 long: the
+    // stock beside that holder is in the shank's way, below the tool's top.
+    let mut t = flat(10.0);
+    t.body_length = 25.0;
+    let segments = vec![HolderSegment { height: 30.0, lower_diameter: 4.0, upper_diameter: 4.0 }];
+    t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    // Fed in from the end at Z 10: the shank's top is at 35, the block's at 50.
+    let up =
+        last_of(&t, vec![rapid([-20.0, 20.0, 90.0]), rapid([-20.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, 90.0])], 50.0, 0.6);
+    let shank: Vec<_> = up.iter().filter(|e| e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }).collect();
+    assert!(matches!(shank[..], [e] if !e.within_erosion && near(e.depth, 15.0, 1.2)), "{up:?}");
 }
 
 #[test]
@@ -2878,6 +3014,52 @@ fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left(
         let wall = p.iter().all(|p| near(p[1], 20.0, 0.6) && p[2] >= 10.0 - 1e-6);
         assert_eq!(*red, floor || wall, "{p:?}");
     }
+}
+
+/// A slot in passes, its tool's shank, holder and the spindle all in the block: what is kept for the
+/// flutes alone is what they leave by themselves, wherever it is cut from, and takes little room.
+#[test]
+fn the_stock_as_the_flutes_leave_it_comes_back_from_the_few_columns_kept_of_it() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 80.0, 40.0], tenon: None });
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 20.0, 12.0);
+    let segments = vec![HolderSegment { height: 5.0, lower_diameter: 16.0, upper_diameter: 16.0 }];
+    let held = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare.clone() };
+    let mut moves = vec![rapid([-10.0, 40.0, 60.0])];
+    for z in [34.0, 28.0, 22.0, 16.0, 10.0] {
+        moves.extend([rapid([-10.0, 40.0, z]), line([110.0, 40.0, z]), rapid([110.0, 40.0, 60.0]), rapid([-10.0, 40.0, 60.0])]);
+    }
+    let slot = path(moves);
+    let play = |cutting: &Tool, hits: bool, keyframe_bytes: usize| {
+        let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+        if hits {
+            let rings = vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }];
+            process.spindles.insert("op1".into(), SpindleShape { rings, boxes: Vec::new() });
+        }
+        let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &slot, tool: cutting }] }];
+        let p = Playback::build(&runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false);
+        p.unwrap().unwrap()
+    };
+    let never = || false;
+    // The shank and holder left out: only the flutes cut.
+    let thin = Tool { holder: None, shaft_diameter: 1.0, ..bare.clone() };
+    let (alone, few, many) = (play(&thin, false, 64 << 20), play(&held, true, 1), play(&held, true, 64 << 20));
+    assert!(few.keyframes() == 1 && many.keyframes() > 5, "{} {}", few.keyframes(), many.keyframes());
+    let mut struck = 0;
+    for k in 0..=24 {
+        let t = alone.duration() * f64::from(k) / 24.0;
+        let clean = alone.played_stock(t, &never).unwrap();
+        assert!(clean.untouched.is_none(), "at {t}");
+        for p in [&few, &many] {
+            let got = p.played_stock(t, &never).unwrap();
+            assert!(got.untouched.as_ref().unwrap_or(&got.stock.dexels) == &clean.stock.dexels, "at {t}");
+            struck += usize::from(got.untouched.is_some());
+        }
+        assert!(few.stock_at(t, &never).unwrap().dexels == many.stock_at(t, &never).unwrap().dexels, "at {t}");
+    }
+    assert!(struck > 10, "{struck}");
+    // Only what is cut is kept of a copy: two whole stocks would be 200 by 160 columns twice.
+    let kept = many.kept_bytes() / (many.keyframes() - 1);
+    assert!(kept < 200 * 160 * 40 / 3, "{kept} bytes a copy");
 }
 
 #[test]

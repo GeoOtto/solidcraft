@@ -165,7 +165,7 @@ fn save_built(s: &Session, r: BuiltFixtureSaveParams, reads: bool) -> Result<Val
         None => super::manufacture::setup_preview(s, &r.setup)?,
     };
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box(CMD, s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::held_box(CMD, s, &setup).ok(),
         _ => None,
     };
     let placement = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;

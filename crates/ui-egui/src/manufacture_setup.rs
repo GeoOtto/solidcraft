@@ -206,7 +206,8 @@ pub struct ZeroFixture {
     /// The name the setup knows the fixture by.
     pub id: String,
     pub name: String,
-    /// Its named places: id, name, and whether it rides the moving jaw.
+    /// Its places: id, name, and whether the one click that takes a fixture's zero leaves it out
+    /// (it rides the moving jaw, or another place sets that axis).
     pub datums: Vec<(String, String, bool)>,
 }
 
@@ -1123,12 +1124,17 @@ fn show_zero_picks(
             _ => tr!("ui.cam.zero_pick_line", n = &n, what = &what).to_string(),
         };
         ui.push_id(("cam_zero_pick", i), |ui| {
+            // The words wrap in the room beside the button: on one line, a vise's long names
+            // pushed Remove and the buttons below off the panel's right edge.
             ui.horizontal(|ui| {
-                ui_kit::text(ui, &line, ui_kit::Text::Cell);
-                if ui_kit::button(ui, tr!("ui.cam.zero_pick_remove"), ui_kit::Button::Small)
-                    .on_hover_text(tr!("ui.cam.zero_pick_remove_tip"))
-                    .clicked()
-                {
+                let size = ui_kit::row_height();
+                let room = (ui.available_width() - size - ui.spacing().item_spacing.x).max(size);
+                ui.vertical(|ui| {
+                    ui.set_width(room);
+                    ui_kit::text(ui, &line, ui_kit::Text::Report("cam_zero_pick", false));
+                });
+                let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                if ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.zero_pick_remove_tip")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -1578,6 +1584,31 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 6);
         assert!(boxes.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 300.0), "{boxes:?}");
+    }
+
+    /// Zero picked on a vise keeps Remove and every place's button inside the docked form (a
+    /// hands-on try, 2026-12-25: the long names pushed them off its right edge).
+    #[test]
+    fn zero_picks_on_a_vise_stay_inside_the_docked_form() {
+        crate::i18n::install();
+        let places = ["Vise bed", "Middle of the jaw width", "Middle between the jaws", "Top of the jaws"];
+        let vise = ZeroFixture {
+            id: "vise".into(),
+            name: "Big blue vise with a long name".into(),
+            datums: places.iter().map(|p| (format!("vise:{p}"), (*p).to_string(), false)).collect(),
+        };
+        let picks = vise.datums.iter().take(3).map(|d| datum_pick(&vise.id, &d.0)).collect();
+        let mut f = Placement { origin: Origin::Picks(picks), ..Placement::new(vec!["Part".into()], |_| true) };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_zero_picks(ui, &mut f, std::slice::from_ref(&vise), None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let buttons: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).map(|(_, n)| n.bounds().unwrap()).collect();
+        assert!(buttons.len() >= 3 + places.len(), "{buttons:?}");
+        assert!(buttons.iter().all(|b| b.x0 >= 0.0 && b.x1 <= 232.0), "{buttons:?}");
     }
 
     /// Axis by axis starts on the sides zero was on, and on the part's when the stock is carried

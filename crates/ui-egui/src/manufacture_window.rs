@@ -8,6 +8,7 @@
 //! that unit per minute.
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_pick::{VisePlace, places_of};
 use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::SolveApp;
@@ -60,6 +61,9 @@ pub struct SetupForm {
     /// make (`None` when the engine refuses them). The parameters are `Null` while a row does not
     /// read: the stock and zero drawn are then those before it.
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
+    /// What the last setup leaves where the vise is placed on the finished part, read beside the
+    /// window: the last setup's toolpaths can be long.
+    pub(crate) left_read: crate::manufacture_operation_form::PartRead<Vec<solidcraft_engine::doc::manufacture::model::SetupFinding>>,
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
     pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
@@ -2566,16 +2570,39 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     Some(place)
 }
 
-/// The setup's fixtures that have named places for zero, known as the setup knows them.
+/// The setup's fixtures with places for zero, known as the setup knows them: the ones the library
+/// names, else the ones every vise has. The fixture that holds the stock is first.
 pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
-    w.uses
+    let own = |def: &solidcraft_engine::doc::manufacture::model::FixtureDef| {
+        places_of(def).into_iter().map(|p| (p.id().to_string(), vise_place_name(p).to_string(), !p.sets_zero())).collect()
+    };
+    let holder = crate::manufacture_workholding::holder_of(w).map(|(id, _)| id);
+    let mut out: Vec<_> = w
+        .uses
         .iter()
         .map(|u| crate::manufacture_setup::ZeroFixture {
-            id: u.def.id.clone(),
-            name: u.def.name.clone(),
-            datums: u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect(),
+            id: u.use_id().to_string(),
+            name: w.called(u).to_string(),
+            datums: if u.def.datums.is_empty() {
+                own(&u.def)
+            } else {
+                u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect()
+            },
         })
-        .collect()
+        .collect();
+    out.sort_by_key(|x| Some(&x.id) != holder.as_ref());
+    out
+}
+
+/// What a place every vise has is called.
+fn vise_place_name(p: VisePlace) -> &'static str {
+    match p {
+        VisePlace::Bed => tr!("ui.cam.zero_vise_bed"),
+        VisePlace::FixedJaw => tr!("ui.cam.zero_vise_fixed_jaw"),
+        VisePlace::Width => tr!("ui.cam.zero_vise_width"),
+        VisePlace::Between => tr!("ui.cam.zero_vise_between"),
+        VisePlace::JawTop => tr!("ui.cam.zero_vise_jaw_top"),
+    }
 }
 
 /// For a setup being edited whose zero was made from picks: what happened when the picks no
@@ -2776,6 +2803,29 @@ fn setup_head(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm) {
 /// Whether two lists name the same bodies, in any order.
 fn same_bodies(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.contains(x))
+}
+
+/// What the last setup's toolpaths leave where the vise is placed, read again when the setup as
+/// drawn, the design or a toolpath changed.
+fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
+    use solidcraft_engine::cmd::manufacture_stock_holding::begin_left_in_view;
+    use solidcraft_engine::doc::manufacture::model::SetupFinding;
+    let SetupForm { left_read, preview, workholding, .. } = f;
+    let made = preview.as_ref().filter(|(was, _)| workholding.last_stock && !was.is_null()).and_then(|(was, p)| Some((was, p.as_ref()?.made.clone()?)));
+    match made {
+        Some((was, made)) => {
+            let toolpaths = solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made().to_string();
+            left_read.follow(Some(ctx), (app.session.uid, app.session.revision, toolpaths, was.clone()), || {
+                let job = begin_left_in_view(&app.session, &made.0)?;
+                Some(move |stop: &std::sync::atomic::AtomicBool| job.run(stop))
+            });
+        }
+        None => left_read.clear(),
+    }
+    workholding.left_on = left_read.read.clone().unwrap_or_default();
+    // Nothing to read is nothing left: the bar itself ended at the part's sides.
+    let on_sides = |f: &SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: false, .. });
+    workholding.sides_cut = left_read.job.is_none().then(|| !workholding.left_on.iter().any(on_sides));
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
@@ -2986,6 +3036,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         let (min, max) = drawn?.made.as_ref()?.1?;
         Some(max[2] - min[2])
     });
+    f.workholding.bar_under = drawn.and_then(|p| p.bar_under);
+    f.workholding.last_stock = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
+    f.workholding.on_sides = drawn.map(|p| crate::manufacture_workholding::on_sides(&p.jaws_above)).unwrap_or_default();
+    refresh_left(app, ui.ctx(), f);
     crate::manufacture_workholding::follow_stock(&app.session.doc, &mut f.workholding);
     let empty = crate::manufacture_workholding::nothing_holds(&f.workholding);
     let summary = fixture_summary(&f.workholding);
