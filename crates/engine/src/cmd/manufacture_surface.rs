@@ -18,7 +18,9 @@
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_erosion, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::band::EdgeBand;
+use solidcraft_cam_surface::facets::{Facets, Mixed};
 use solidcraft_cam_surface::parallel::{self, Parallel};
+use solidcraft_cam_surface::search::Surface;
 use solidcraft_cam_surface::steep::{self, SteepShallow};
 use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop, cusp};
 use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
@@ -133,17 +135,42 @@ pub(crate) fn generate_3d_with(
         Some((o, x, z)) => Frame::new(wcs.point_out(o), wcs.dir_out(x), wcs.dir_out(z))?,
         None => wcs,
     };
-    let (part, mut used) = read_part(st, setup, surfaces, &frame)?;
-    let stack = tool_stack(tool, passes, surfaces)?;
     // Said on the toolpath: what was asked for and done another way.
     let mut asked: Vec<String> = Vec::new();
+    let (part, facets, mut used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    // The fast part where it could be made (George, 2026-12-08), else the exact faces.
+    let exact = part;
+    let part: &dyn Surface = match &facets {
+        Ok((mixed, bare, named, gap)) => {
+            // Faces that meet apart (a loose import): said, as the facets keep that much further off.
+            if *gap > FACET_SHARE * tolerance {
+                asked.push(format!(
+                    "Faces of the part meet up to {:.4} mm ({:.5} in) apart; the toolpath keeps that much further off them",
+                    gap,
+                    gap / 25.4
+                ));
+            }
+            if *bare > 0 {
+                asked.push(format!(
+                    "{bare} face(s) of the part got no facets and were read the slower exact way ({named}); the rest ({} facets) ran fast",
+                    mixed.facets.len()
+                ));
+            }
+            mixed
+        }
+        Err(why) => {
+            asked.push(format!("The part could not be turned into facets ({why}): the slower exact method was used for this operation"));
+            &exact
+        }
+    };
+    let stack = tool_stack(tool, passes, surfaces)?;
     let region = match boundary {
         Boundary3d::Part => {
             // The tool's centre may go a tool width (and the radial stock) outside the part's
             // outline: the outside walls are finished, and roughing has room to clear round
             // them (with only a radius there would be no room beside a wall).
             let grow = tool.diameter + passes.radial_stock_to_leave.max(0.0);
-            let loops = solidcraft_cam_surface::silhouette::outline(&part, grow, stop).map_err(|e| e.to_string())?;
+            let loops = solidcraft_cam_surface::silhouette::outline(part, grow, stop).map_err(|e| e.to_string())?;
             if loops.is_empty() {
                 asked.push("The part's outline could not be read: the stock was used as the boundary".to_string());
                 boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
@@ -192,7 +219,7 @@ pub(crate) fn generate_3d_with(
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
             };
-            let got = rough3d::rough_among(&Solidcore, &part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
+            let got = rough3d::rough_among(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, stock, fixtures, stop, Some(&levels_at_once))
                 .map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
@@ -212,7 +239,7 @@ pub(crate) fn generate_3d_with(
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
             };
-            let got = parallel::parallel(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
         Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, .. } => {
@@ -247,7 +274,7 @@ pub(crate) fn generate_3d_with(
                 // fillets, chamfers and walls, finished first by passes that follow them.
                 edge_band: (*edge_band > 0.0).then_some(EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
             };
-            let got = steep::steep_shallow(&part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
+            let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             let mut findings = got.findings;
             // A scallop height the tool can't space by exactly (a flat end mill, or a ridge as
             // tall as the round end) is named at the first cut.
@@ -294,7 +321,7 @@ pub(crate) fn generate_3d_with(
     if let Some(finish) = finish
         && matches!(strategy, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. })
     {
-        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, &part, &stack, tolerance, feeds.plunge, stop)?;
+        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, part, &stack, tolerance, feeds.plunge, stop)?;
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
@@ -325,7 +352,7 @@ fn feed_finishing(
     setup: &Setup,
     work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>,
     tool: &Tool,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     tolerance: f64,
     plunge_feed: f64,
@@ -383,7 +410,17 @@ fn feed_finishing(
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
 /// for `surfaces[g - 1]`), and the names of the bodies read. A helper body named only by a `Ride`
 /// group is read whole, every face of it ridden on.
-fn read_part(st: &ModelState, setup: &Setup, surfaces: &[SurfaceGroup], frame: &Frame) -> Result<(Part3d, Vec<String>), String> {
+///
+/// With them, the same faces as facets no further than `bound` from the true ones
+/// ([`Facets`]), from the kernel's own mesher; `None` when any face could not be meshed (the
+/// exact faces are then used: a face left out of the facets would be cut through).
+fn read_part(
+    st: &ModelState,
+    setup: &Setup,
+    surfaces: &[SurfaceGroup],
+    frame: &Frame,
+    bound: f64,
+) -> Result<(Part3d, Result<(Mixed, usize, String, f64), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
     for name in &setup.part_bodies {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
@@ -435,7 +472,194 @@ fn read_part(st: &ModelState, setup: &Setup, surfaces: &[SurfaceGroup], frame: &
     let tagged: Vec<(&solidcraft_kernel_api::record::brep::Brep, &[usize])> = records.iter().map(|(b, g)| (b.record(), &g[..])).collect();
     let surface_frame = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
     let part = Part3d::read_grouped(&tagged, &surface_frame).map_err(|e| e.to_string())?;
-    Ok((part, bodies.into_iter().map(|(n, _)| n).collect()))
+    // The faces with no facets stay exact beside the facets: only they cost the slow search.
+    let fast = facets_of(&records, &surface_frame, bound).map(|(facets, bare, gap)| {
+        let mut rest = part.clone();
+        rest.patches.retain(|p| bare.contains(&p.face));
+        rest.unread.retain(|u| bare.contains(&u.face));
+        // Which faces, for the note: the kind of surface and its size, the first few.
+        let all: Vec<&solidcraft_kernel_api::record::brep::Face> = records.iter().flat_map(|(b, _)| b.record().faces.iter()).collect();
+        let named: Vec<String> = bare
+            .iter()
+            .take(4)
+            .map(|&f| {
+                let kind =
+                    all.get(f).map_or_else(String::new, |face| format!("{:?}", face.surface).chars().take_while(|c| c.is_alphanumeric()).collect());
+                let size = rest
+                    .patches
+                    .iter()
+                    .filter(|p| p.face == f)
+                    .map(|p| p.bounds)
+                    .chain(rest.unread.iter().filter(|u| u.face == f).map(|u| u.bounds))
+                    .reduce(|a, b| a.union(&b))
+                    .map_or_else(String::new, |b| {
+                        format!(", {:.3} x {:.3} x {:.3} mm", b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2])
+                    });
+                format!("face {f} ({kind}{size})")
+            })
+            .collect();
+        (Mixed { facets, rest }, bare.len(), named.join("; "), gap)
+    });
+    Ok((part, fast, bodies.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// The share of an operation's tolerance its facets may stand off the true faces: the tool is
+/// grown by as much again, so the two together take a quarter of the tolerance.
+const FACET_SHARE: f64 = 0.125;
+
+/// `bodies`' faces as facets in `frame`, each in its face's group, and the faces the mesher gave
+/// no triangles (numbered as [`Part3d::read_grouped`] numbers them: body after body); `None`
+/// when a body could not be meshed at all.
+fn facets_of(bodies: &[(&solidcraft_kernel::Body, Vec<usize>)], frame: &SurfaceFrame, bound: f64) -> Result<(Facets, Vec<usize>, f64), String> {
+    if !(bound.is_finite() && bound > 0.0) {
+        return Err(format!("the facet size {bound} is not usable"));
+    }
+    let mut triangles = Vec::new();
+    let mut bare = Vec::new();
+    let mut base = 0;
+    // What the facets really stand within: the chord asked, or the mesher's floor on a long body.
+    let mut stands_within = bound;
+    let mut edge_gap: f64 = 0.0;
+    for (body, groups) in bodies {
+        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+        // The mesher puts a face's edge nodes on the edge's own curve, which on an imported body
+        // may stand off the face's own edge by up to the edge's tolerance: measured, never
+        // assumed (Verify Vera on #582), and added on top of the facets' own bound.
+        let gap = edges_off_faces(body);
+        edge_gap = edge_gap.max(gap);
+        stands_within = stands_within.max(solidcraft_cam_surface::facets::meshed_bound(bound, body.size()) + gap);
+        if mesh.triangles.len() != mesh.tri_face.len() {
+            return Err("the mesher did not say which face each triangle is on".into());
+        }
+        let faces = body.record().faces.len();
+        let mut seen = vec![false; faces];
+        let at = |i: u32| {
+            let p = mesh.positions.get(i as usize)?;
+            let q = frame.map([p.x, p.y, p.z, 1.0]);
+            Some([q[0], q[1], q[2]])
+        };
+        for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+            let face = *face as usize;
+            let (Some(mark), Some(a), Some(b), Some(c)) = (seen.get_mut(face), at(t[0]), at(t[1]), at(t[2])) else {
+                return Err("the mesher gave a triangle that names no face or corner".into());
+            };
+            *mark = true;
+            triangles.push(([a, b, c], groups.get(face).copied().unwrap_or(0)));
+        }
+        bare.extend(seen.iter().enumerate().filter(|(_, s)| !**s).map(|(i, _)| base + i));
+        base += faces;
+    }
+    Ok((Facets::new(triangles, stands_within).map_err(|e| e.to_string())?, bare, edge_gap))
+}
+
+/// A tolerance stated so small that the B-rep's own promise (an edge and its vertices lie within
+/// their tolerance of the faces they bound) is taken as it stands instead of measured: a body
+/// made here. Anything larger (an imported body) is measured.
+const STATED_NEGLIGIBLE: f64 = 1e-6;
+
+/// How far the body's edges stand off the faces they bound: the largest distance, over every use
+/// of an edge by a face, from the edge's own curve (where the mesher puts the edge's nodes) to the
+/// face's boundary there (the face's surface at the edge's pcurve, at the same parameter), and
+/// from each of the edge's vertices to the face's boundary at that end (the mesher may take the
+/// vertex as the end node): the gap between the facets' edge and the true face's edge, its corner
+/// with the next face included. Measured where the edge or one of its vertices states more than
+/// [`STATED_NEGLIGIBLE`] (an imported body: up to its edges' tolerance); elsewhere that stated
+/// tolerance (a body made here). A use that cannot be evaluated counts as its stated tolerance,
+/// doubled. Measured on every Generate (a few milliseconds on a plate), so nothing of the body is
+/// kept after its design closes.
+fn edges_off_faces(body: &solidcraft_kernel::Body) -> f64 {
+    let rec = body.record();
+    let stated: Vec<f64> = rec
+        .edges
+        .iter()
+        .map(|e| e.vertices.iter().filter_map(|&v| rec.vertices.get(v as usize)).map(|v| v.tolerance).fold(e.tolerance, f64::max))
+        .map(|t| if t.is_finite() { t } else { f64::INFINITY })
+        .collect();
+    let mut worst: f64 = 0.0;
+    for face in &rec.faces {
+        let mut surface = None;
+        for lp in &face.loops {
+            let solidcraft_kernel_api::record::brep::Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let Some(edge) = rec.edges.get(oe.edge as usize) else { continue };
+                let said = stated.get(oe.edge as usize).copied().unwrap_or(f64::INFINITY);
+                if said <= STATED_NEGLIGIBLE {
+                    worst = worst.max(said);
+                    continue;
+                }
+                // The edge's start and end vertices (one for a closed edge), where it has them.
+                let ends = [edge.vertices.first(), edge.vertices.last()].map(|v| v.and_then(|&v| rec.vertices.get(v as usize)).map(|v| v.point));
+                let s = surface.get_or_insert_with(|| solidcraft_kernel::probe::surface_eval(face.parameters()));
+                let off = s.as_ref().and_then(|s| use_off_face(s, edge, &oe.pcurve, ends)).filter(|d| d.is_finite());
+                worst = worst.max(off.unwrap_or(2.0 * said));
+            }
+        }
+    }
+    worst
+}
+
+/// Points first tried along an edge use, ends included; the use is then sampled every
+/// [`USE_STEP`] along its length, from these at least and at most [`USE_MOST`].
+const USE_FIRST: usize = 32;
+/// Spacing (mm) of the points measured along an edge use: the gap between an edge and a face
+/// changes slowly along it (two forms of one boundary), so a peak between points this close is
+/// far below the tolerances it is measured against.
+const USE_STEP: f64 = 0.5;
+/// Most points measured along one edge use.
+const USE_MOST: usize = 4096;
+
+/// The farthest the edge's curve stands from the face's surface at the use's pcurve, at the same
+/// parameter, and the edge's vertices (`ends`: at the interval's start and end) from that surface
+/// point there; `None` where either does not evaluate.
+fn use_off_face(
+    surface: &solidcraft_kernel::probe::SurfaceEval,
+    edge: &solidcraft_kernel_api::record::brep::Edge,
+    pcurve: &solidcraft_kernel_api::record::brep::Curve2,
+    ends: [Option<[f64; 3]>; 2],
+) -> Option<f64> {
+    let [t0, t1] = edge.interval;
+    let dist = |a: [f64; 3], b: [f64; 3]| {
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    // The curve point and the face's boundary point at t.
+    let at = |t: f64| -> Option<([f64; 3], [f64; 3])> {
+        let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t)?;
+        let [u, v] = solidcraft_kernel::curves::pcurve_eval(pcurve, t)?;
+        let (q, _, _) = solidcraft_kernel::probe::surface_derivs(surface, u, v)?;
+        Some(([c.x, c.y, c.z], q))
+    };
+    let param = |k: usize, n: usize| if k == n { t1 } else { t0 + (t1 - t0) * k as f64 / n as f64 };
+    let mut worst: f64 = 0.0;
+    let mut length = 0.0;
+    let mut last: Option<[f64; 3]> = None;
+    for k in 0..=USE_FIRST {
+        let (c, q) = at(param(k, USE_FIRST))?;
+        worst = worst.max(dist(c, q));
+        if let Some(l) = last {
+            length += dist(l, c);
+        }
+        last = Some(c);
+        // The vertex at this end against the face's boundary point there.
+        let end = if k == 0 {
+            ends[0]
+        } else if k == USE_FIRST {
+            ends[1]
+        } else {
+            None
+        };
+        if let Some(v) = end {
+            worst = worst.max(dist(v, q));
+        }
+    }
+    let n = ((length / USE_STEP).ceil() as usize).clamp(USE_FIRST, USE_MOST);
+    if n > USE_FIRST {
+        for k in 1..n {
+            let (c, q) = at(param(k, n))?;
+            worst = worst.max(dist(c, q));
+        }
+    }
+    Some(worst)
 }
 
 /// The tool with the operation's stock to leave on the part, and each surface group's own.
