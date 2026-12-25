@@ -1144,8 +1144,17 @@ fn with_their_tops(a: &Side<'_>, b: &Side<'_>, same: f64, out: &mut Vec<Change>)
         });
     for top in tops {
         let What::Moved(to) = top.what else { continue };
+        // The walls do not say how high the top is: along its own way out it goes within `same`.
+        let up = top.new.as_ref().and_then(|p| {
+            let (n, _) = moved_plane(&b.shape.faces.get(*p.faces.first()?)?.form, &b.to)?;
+            Some(n)
+        });
+        let with = |by: Vec3| {
+            let off = by - to;
+            off.len() <= 10.0 * same && up.is_some_and(|n| off.dot(n).abs() <= same)
+        };
         let its = rest.iter_mut().find(|c| {
-            raised(c).is_some_and(|by| (by - to).len() <= 10.0 * same)
+            raised(c).is_some_and(with)
                 && meets(a, c.old.as_ref(), top.old.as_ref())
                 && meets(b, c.new.as_ref(), top.new.as_ref())
         });

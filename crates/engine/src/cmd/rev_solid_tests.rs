@@ -989,6 +989,8 @@ fn a_boss_or_a_pad_is_told_in_one_row() {
     one(&a, &pad(2.5, 0.75, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 1.5000 0.0000 0.0000");
     one(&a, &pad(1.05, 0.75, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000");
     one(&a, &pad(1.0, 0.75, 0.55), "flat > flat: out 0.0500");
+    let l = lines(&a, &pad(2.0, 0.75, 0.5005));
+    assert_eq!(l, ["flat > flat: moved 1.0000 0.0000 0.0005", "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 1.0000 0.0000 0.0000"]);
     one(&a, &pad(1.0, 0.8, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.8000: reshaped");
     let l = lines(&a, &pad(1.05, 0.8, 0.55));
     assert_eq!(l, ["flat > flat: out 0.0500", "pad 0.5000 x 0.7500 > pad 0.5000 x 0.8000: moved 0.0750 0.0000 0.0000, sides"]);
