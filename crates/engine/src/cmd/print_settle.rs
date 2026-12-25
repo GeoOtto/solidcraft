@@ -1,0 +1,166 @@
+//! `print.compare_places`: where each dimension of a print goes when the print's dimensions are
+//! settled together (`solidcraft_feature_print_dims`), beside where today's matching, one at a time,
+//! puts it. It only lists: nothing on the model or the print changes, and nothing else uses the new
+//! answer until it is shown to put no dimension on a wrong place that today's leaves waiting.
+
+use serde_json::Value;
+use solidcraft_doc::manufacture_print::{PrintRecord, PrintRow, says_typical};
+use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle};
+
+use super::CommandSpec;
+use super::print_faces::{Could, Stands, called_out};
+use crate::params::bad;
+use crate::schema::print_features::{PrintLaidRowsParams, PrintPlaceSaid, PrintSettled, PrintSettledRow};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const CMD: &str = "print.compare_places";
+const CONTRACT: TypedContract<PrintLaidRowsParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Compare Print Places", crate::checked!("print.compare_places", compare_places))
+    .icon("measure")
+    .noundo()
+    .read_only()
+    .contract(&CONTRACT)
+    .output(output_schema_for::<PrintSettled>)
+    .params(
+        "plane (the print's) → rows: [{number, text, status, today?, together?, why, left?, with?}], places: [{number, what (length|round), size, from?, \
+         to?, along?, center?}], mm: the places on the part each callout goes to by today's matching and by settling a view's dimensions together, \
+         by their numbers in `places`; none where it waits for a person. Only a list: nothing changes.",
+    )];
+
+fn compare_places(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintLaidRowsParams = crate::schema::read(CMD, p)?;
+    let record = s.doc.manufacture.prints.iter().find(|r| r.plane == request.plane);
+    let record = record.ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
+    let settled = settled(s, record);
+    serde_json::to_value(settled).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// The places of a print's dimensions, each once, numbered from 0.
+#[derive(Default)]
+struct Numbered {
+    places: Vec<Stands>,
+    /// Those of about one size, by it.
+    by_size: std::collections::HashMap<i64, Vec<u32>>,
+}
+
+impl Numbered {
+    /// A size's drawer, wider than two equal ones can be apart.
+    fn drawer(stands: &Stands) -> i64 {
+        #[allow(clippy::cast_possible_truncation, reason = "a part's size in hundredths of a millimeter")]
+        let at = (stands.size() * 100.0).round() as i64;
+        at
+    }
+
+    fn of(&mut self, stands: &Stands) -> Option<u32> {
+        let drawer = Self::drawer(stands);
+        let near = (drawer - 1..=drawer + 1).filter_map(|d| self.by_size.get(&d)).flatten();
+        let same = |n: &&u32| usize::try_from(**n).ok().and_then(|n| self.places.get(n)).is_some_and(|p| p.is(stands));
+        if let Some(n) = near.into_iter().find(same) {
+            return Some(*n);
+        }
+        let n = u32::try_from(self.places.len()).ok()?;
+        self.places.push(*stands);
+        self.by_size.entry(drawer).or_default().push(n);
+        Some(n)
+    }
+}
+
+fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
+    let could = super::print_views::could_be(s, record);
+    let mut numbered = Numbered::default();
+    let mut dims = Vec::new();
+    let mut today = Vec::new();
+    for (number, view, could) in &could {
+        let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
+        let ids: Vec<Option<u32>> = could.places.iter().map(|p| numbered.of(&p.stands)).collect();
+        today.push((row, goes_today(row, could, &ids)));
+        dims.push(dim(row, *view, could, &ids));
+    }
+    let rows = today.into_iter().zip(settle(&dims)).map(|((row, today), answer)| {
+        let (together, left, why, with) = match answer {
+            Answer::At { places, why } => (places, Vec::new(), at_word(why), Vec::new()),
+            Answer::Waits { left, why } => {
+                let word = waits_word(&why);
+                (Vec::new(), left, word, if let Waits::Clash(with) = why { with } else { Vec::new() })
+            }
+        };
+        let status = row.size.as_ref().map(|z| z.status.clone()).unwrap_or_default();
+        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, together, why: why.to_owned(), left, with }
+    });
+    let rows = rows.collect();
+    PrintSettled { rows, places: numbered.places.iter().zip(0..).map(|(p, n)| said(p, n)).collect() }
+}
+
+/// The places today's matching accepts a row at by itself; none where it waits.
+fn goes_today(row: &PrintRow, could: &Could, ids: &[Option<u32>]) -> Vec<u32> {
+    if let Some(told) = could.told {
+        return ids.get(told).copied().flatten().into_iter().collect();
+    }
+    let elsewhere = !could.places.is_empty() && could.places.iter().all(|p| p.elsewhere);
+    let count = row.size.as_ref().map_or(1, |z| called_out(z, z.candidates.first()));
+    if elsewhere || could.cut || u32::try_from(ids.len()).is_ok_and(|n| n > count) {
+        return Vec::new();
+    }
+    ids.iter().copied().flatten().collect()
+}
+
+fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) -> Dim {
+    let place = |(p, id): (&super::print_faces::CouldBe, &Option<u32>)| {
+        let drawn = match (p.drawn, p.elsewhere) {
+            (true, _) => Drawn::Here,
+            (_, true) => Drawn::Elsewhere,
+            _ => Drawn::Silent,
+        };
+        Some(Place { id: (*id)?, drawn, counted: p.counted })
+    };
+    let places: Vec<Place> = could.places.iter().zip(ids).filter_map(place).collect();
+    let size = row.size.as_ref();
+    let count = size.map_or(1, |z| called_out(z, z.candidates.first()));
+    // Measured between faces a person picked: those alone are its places.
+    let picked = size.filter(|z| z.by_hand).and_then(|_| if let [one] = places[..] { Some(one.id) } else { None });
+    let words = || row.text.split(|c: char| !c.is_alphanumeric());
+    Dim {
+        number: row.number,
+        view,
+        size: size.and_then(|z| z.nominal.or_else(|| z.candidates.first().map(|c| c.size))).unwrap_or_default(),
+        count: usize::try_from(count).unwrap_or(1),
+        again: count > 1 || row.text.trim_start().starts_with('(') || words().any(|w| w.eq_ignore_ascii_case("REF")),
+        typical: says_typical(&row.text),
+        cut: could.cut,
+        picked,
+        places,
+    }
+}
+
+fn at_word(why: Why) -> &'static str {
+    match why {
+        Why::Picked => "a person picked it",
+        Why::Drawn => "its line ends there",
+        Why::Counted => "counted from where its view counts",
+        Why::Only => "the only place of its size",
+        Why::All => "for every place of its size",
+    }
+}
+
+fn waits_word(why: &Waits) -> &'static str {
+    match why {
+        Waits::Nowhere => "no place of its size where its line is",
+        Waits::Which => "nothing tells which",
+        Waits::Left => "the only place left, the likely one first",
+        Waits::Clash(_) => "clashes",
+    }
+}
+
+fn said(stands: &Stands, number: u32) -> PrintPlaceSaid {
+    let size = stands.size();
+    match stands {
+        Stands::Length(way, [lo, hi]) => {
+            PrintPlaceSaid { number, what: "length".into(), size, along: Some((*way).into()), from: Some(*lo), to: Some(*hi), center: None }
+        }
+        Stands::Round(rim) => {
+            PrintPlaceSaid { number, what: "round".into(), size, along: Some(rim.axis.into()), from: None, to: None, center: Some(rim.center.into()) }
+        }
+    }
+}

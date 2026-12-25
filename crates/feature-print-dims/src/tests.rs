@@ -64,6 +64,7 @@ fn only_a_line_or_a_pick_strikes_and_only_in_its_view_and_size() {
     assert_eq!(answer(Dim { view: Some(2), ..dim(1, 10.0, &[drawn(1)]) }), which);
     assert_eq!(answer(Dim { view: None, ..dim(1, 10.0, &[drawn(1)]) }), which);
     assert_eq!(answer(dim(1, 10.5, &[drawn(1)])), which);
+    assert_eq!(answer(Dim { typical: true, ..dim(1, 10.0, &[drawn(1)]) }), which);
     assert_eq!(answer(Dim { again: true, ..dim(1, 10.0, &[drawn(1)]) }), which);
 }
 
@@ -75,6 +76,12 @@ fn what_clashes_waits_and_strikes_nothing() {
     assert_eq!(settle(&dims), [waits(&[1, 2], both()), waits(&[1], both()), waits(&[1, 2], Waits::Which)]);
     // Its lines end at two places, and it is for one.
     assert_eq!(settle(&[dim(4, 10.0, &[drawn(1), drawn(2)])]), [waits(&[1, 2], Waits::Clash(vec![4]))]);
+    // For two, or typical, it may be drawn at both; for two it may not at three.
+    let both = |count, typical| settle(&[Dim { count, typical, ..dim(4, 10.0, &[drawn(1), drawn(2)]) }]);
+    assert_eq!(both(2, false), [at(&[1, 2], Why::Drawn)]);
+    assert_eq!(both(1, true), [at(&[1, 2], Why::Drawn)]);
+    let three = Dim { count: 2, ..dim(4, 10.0, &[drawn(1), drawn(2), drawn(3)]) };
+    assert_eq!(settle(&[three]), [waits(&[1, 2, 3], Waits::Clash(vec![4]))]);
     // The same size twice at one place, or two sizes in two views, is none.
     let twice = settle(&[dim(1, 10.0, &[drawn(1), place(2)]), dim(2, 10.0, &[drawn(1), place(2)])]);
     assert_eq!(twice, [at(&[1], Why::Drawn), at(&[1], Why::Drawn)]);
@@ -132,6 +139,7 @@ fn the_order_of_the_dimensions_changes_no_answer() {
                     view: (next(5) > 0).then(|| u64::from(next(2))),
                     size: 10.0 + f64::from(next(2)),
                     count: 1 + next(2) as usize,
+                    typical: next(6) == 0,
                     again: next(6) == 0,
                     cut: next(6) == 0,
                     picked: (next(8) == 0).then(|| next(5)),

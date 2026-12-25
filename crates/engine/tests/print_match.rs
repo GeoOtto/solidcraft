@@ -3186,6 +3186,12 @@ fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() 
     run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
     let listed = run(&mut s, "print.rows", json!({"plane": plane}));
     assert!(listed["prints"][0]["zero"].is_null(), "too few in line with the 0 to say: {listed}");
+    // Settled together they go where each goes by itself, and it changes nothing.
+    let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
+    assert_eq!(settled["rows"].as_array().unwrap().iter().filter(|r| r["why"] == "counted from where its view counts").count(), 4, "{settled}");
+    for row in settled["rows"].as_array().unwrap() {
+        assert_eq!(row["today"], row["together"], "{settled}");
+    }
     let rows = listed["prints"][0]["rows"].as_array().unwrap();
     for (on_left, text, want) in [(true, ".600", [0.9, 1.9]), (true, ".900", [0.2, 1.5]), (false, ".600", [0.5, 1.5]), (false, ".900", [0.9, 2.2])] {
         let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains(text)) && (r["area"][0].as_f64().unwrap() < 0.3) == on_left;
@@ -3248,6 +3254,9 @@ fn a_view_with_no_zero_has_the_prints_unless_its_own_sizes_say_another() {
         let rows = listed["prints"][0]["rows"].as_array().unwrap();
         let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains("1.200")) && r["area"][0].as_f64().unwrap() > 0.7;
         let number = &rows.iter().find(here).unwrap_or_else(|| panic!("no size on the back view: {listed}"))["number"];
+        let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
+        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["number"] == *number).unwrap().clone();
+        assert_eq!((row["today"].is_null(), row["together"].is_null()), (low == "1.900", low == "1.900"), "{low}: {settled}");
         let before = reach(&s);
         let asked = json!([{"number": number, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
         let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));

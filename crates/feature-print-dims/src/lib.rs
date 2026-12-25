@@ -54,7 +54,9 @@ pub struct Dim {
     pub size: f64,
     /// How many places it says it is for: 4 for "4X".
     pub count: usize,
-    /// It may be given again elsewhere, so it tells nothing of others: a size in parentheses, TYP.
+    /// It says it is typical (TYP): its lines may end at any number of places.
+    pub typical: bool,
+    /// It may be given again elsewhere, so it tells nothing of others: a size in parentheses.
     pub again: bool,
     pub places: Vec<Place>,
     /// The part may have more places of its size than these.
@@ -144,6 +146,7 @@ pub fn settle(dims: &[Dim]) -> Vec<Answer> {
             && marks.strikes()
             && clash.is_empty()
             && !dim.again
+            && !dim.typical
         {
             taken.entry(view).or_default().extend(marks.at.iter().map(|id| (*id, dim.size)));
         }
@@ -198,7 +201,7 @@ fn clashes(dims: &[Dim], marks: &[Option<Marks>]) -> Vec<BTreeSet<u32>> {
         }
         let here = marks.at.iter().filter_map(|id| at.get(&(dim.view?, *id))).flatten();
         let mut with: BTreeSet<u32> = here.filter(|o| !same(o.size, dim.size)).map(|o| o.number).collect();
-        if !with.is_empty() || marks.at.len() > dim.count.max(1) {
+        if !with.is_empty() || !dim.typical && marks.at.len() > dim.count.max(1) {
             with.insert(dim.number);
         }
         with
