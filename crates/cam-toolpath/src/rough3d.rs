@@ -1747,7 +1747,7 @@ mod tests {
     #[test]
     fn heights_that_share_passes_cut_as_each_does_alone_beside_a_jaw() {
         use solidcraft_cam_model::{Coolant, Tool, ToolKind};
-        use solidcraft_kernel_api::record::{Vec2, Vec3};
+        use solidcraft_kernel_api::record::Vec3;
         fn flat_tool(d: f64) -> Tool {
             Tool {
                 id: "t".into(),
