@@ -402,10 +402,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 length_words(deepest, units)
             ));
         }
-        // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
-        if report.truncated {
-            out.unchecked
-                .push(format!("{name}: more than {} places where the tool may meet the stock, and the rest are not listed", report.events.len()));
+        // Red where one not listed may be a real hit (Verify Vera, 2026-12-23); a plain note where all
+        // of them only brush the layer kept along a cut, as on a long finishing toolpath.
+        let listed = report.events.len();
+        if report.hits_left_off {
+            out.unchecked.push(format!("{name}: more than {listed} places where the tool may meet the stock, and the rest are not listed"));
+        } else if report.truncated {
+            out.notes.push(format!(
+                "{name}: more than {listed} places where the tool may meet the stock: the rest are not listed, and are only the stock check's own thin layer"
+            ));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);

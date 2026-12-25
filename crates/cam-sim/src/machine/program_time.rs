@@ -518,7 +518,7 @@ mod tests {
         p.rapid(&[('X', 1.0), ('Y', 0.0), ('Z', 0.0)]);
         // A full 1.000 radius circle going down .1: a helix sqrt((2 pi)^2 + .1^2) long, at 60 ipm.
         p.go(NcMotionKind::Arc { center: [0.0; 3], normal: [0.0, 0.0, 1.0], ccw: true }, &[('Z', -0.1)], 60.0);
-        near(p.time(&mill(false), &known()).total.feed_s, std::f64::consts::TAU.hypot(0.1));
+        near(p.time(&mill(false), &known()).total.feed_s, cad_geom::det::hypot(std::f64::consts::TAU, 0.1));
     }
 
     #[test]
