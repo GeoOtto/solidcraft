@@ -390,7 +390,12 @@ fn lost(step: &str, z: f64, a: [f64; 2], b: [f64; 2], length: f64, more: &str) {
         let i = |v: f64| v / 25.4;
         eprintln!(
             "[lost] Z {:.4} {step}: {:.3} in, from X {:.3} Y {:.3} to X {:.3} Y {:.3} {more}",
-            i(z), i(length), i(a[0]), i(a[1]), i(b[0]), i(b[1])
+            i(z),
+            i(length),
+            i(a[0]),
+            i(a[1]),
+            i(b[0]),
+            i(b[1])
         );
     }
 }
@@ -1220,7 +1225,14 @@ fn steep_passes(
                 match step {
                     Ok(pb) => cur.push(pb),
                     Err((pa, pb, name)) => {
-                        lost("move not proved", z, [pa[0], pa[1]], [pb[0], pb[1]], (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]), if name { "" } else { "(over the boundary)" });
+                        lost(
+                            "move not proved",
+                            z,
+                            [pa[0], pa[1]],
+                            [pb[0], pb[1]],
+                            (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]),
+                            if name { "" } else { "(over the boundary)" },
+                        );
                         if name {
                             found.push(Finding { at: pa, kind: FindingKind::Unreached });
                         }
@@ -1276,6 +1288,9 @@ fn steep_passes(
             let short = long(&whole) - long(&piece);
             if short > 0.0 {
                 lost_pass("open pass, ends that roll over an edge trimmed", &whole, &format!("({:.3} in of it trimmed)", short / 25.4));
+                if short > 25.4 && crate::stage_times::on() {
+                    r.tell_trimmed(part, stack, &whole, &piece, stop)?;
+                }
             }
             Ok(piece)
         })?
@@ -2373,6 +2388,82 @@ impl Roll {
             }
         }
         Ok(true)
+    }
+
+    /// What the tool touches at the points of `whole` that `kept` no longer has: counts and spreads
+    /// only, no places.
+    fn tell_trimmed(&self, part: &dyn Surface, stack: &Stack, whole: &[[f64; 3]], kept: &[[f64; 3]], stop: Stop) -> Result<(), SurfaceError> {
+        // The angle (degrees) between the tool's own normal and the face's, the face's slope, the
+        // contact's height over the level, the tip's height over the level, and the contact.
+        let look = |x: f64, y: f64, level: f64| -> Result<Option<([f64; 4], [f64; 3], Part)>, SurfaceError> {
+            let t = part.drop_touching(stack, x, y, self.touch_tol, stop)?;
+            let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return Ok(None) };
+            let (dx, dy) = (q[0] - x, q[1] - y);
+            let h = dx.det_hypot(dy);
+            let c = if h > self.flat && h > 0.0 { [x + self.flat * dx / h, y + self.flat * dy / h] } else { [q[0], q[1]] };
+            let v = [q[0] - c[0], q[1] - c[1], q[2] - (z + self.corner)];
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let dot = if len > 0.0 { ((v[0] * nf[0] + v[1] * nf[1] + v[2] * nf[2]).abs() / len).min(1.0) } else { 1.0 };
+            let slope = nf[2].abs().min(1.0).det_acos().to_degrees();
+            Ok(Some(([dot.det_acos().to_degrees(), slope, (q[2] - level) / 25.4, (z - level) / 25.4], q, t.drop.by)))
+        };
+        let spread = |v: &mut Vec<f64>| -> String {
+            v.sort_by(f64::total_cmp);
+            let at = |k: usize| v.get(k * v.len().saturating_sub(1) / 4).copied().unwrap_or(f64::NAN);
+            format!("{:.4} {:.4} {:.4} {:.4} {:.4}", at(0), at(1), at(2), at(3), at(4))
+        };
+        let pushes = [0.0, 2.0 * self.tolerance, 0.25, 0.5, 1.0];
+        let mut got: Vec<[Vec<f64>; 5]> = pushes.iter().map(|_| Default::default()).collect();
+        let (mut n, mut not_flutes, mut face, mut nothing) = (0usize, 0usize, [0usize; 5], 0usize);
+        for (i, tip) in whole.iter().enumerate() {
+            if kept.contains(tip) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (whole.get(i.saturating_sub(1)), whole.get((i + 1).min(whole.len() - 1))) else { continue };
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.det_hypot(dy);
+            if !(l > 0.0) {
+                continue;
+            }
+            n += 1;
+            let mut first = None;
+            for (k, push) in pushes.iter().enumerate() {
+                let Some((v, q, by)) = look(tip[0] + push * dy / l, tip[1] - push * dx / l, tip[2])? else {
+                    nothing += 1;
+                    continue;
+                };
+                not_flutes += usize::from(by != Part::Flutes);
+                face[k] += usize::from(v[0].to_radians().det_cos() >= self.cos);
+                let from = *first.get_or_insert(q);
+                let moved = ((q[0] - from[0]).powi(2) + (q[1] - from[1]).powi(2) + (q[2] - from[2]).powi(2)).sqrt() / 25.4;
+                if let Some(g) = got.get_mut(k) {
+                    for (list, x) in g.iter_mut().zip([v[0], v[1], v[2], v[3], moved]) {
+                        list.push(x);
+                    }
+                }
+            }
+        }
+        let limit = self.cos.min(1.0).det_acos().to_degrees();
+        eprintln!(
+            "  trimmed points: {n} of {}, edge called over {limit:.2} deg, tolerance {:.5} in, corner {:.4}, flat {:.4}; touches by shank or holder {not_flutes}, nothing under {nothing}",
+            whole.len(),
+            self.tolerance / 25.4,
+            self.corner / 25.4,
+            self.flat / 25.4
+        );
+        for ((push, g), on_face) in pushes.iter().zip(got.iter_mut()).zip(face) {
+            let [turn, slope, high, tip, moved] = g;
+            eprintln!(
+                "    moved in {:.4} in: on a face {on_face}; least/quarter/half/three quarters/most: angle to face {} | face slope {} | contact over level {} | tip over level {} | contact moved {}",
+                push / 25.4,
+                spread(turn),
+                spread(slope),
+                spread(high),
+                spread(tip),
+                spread(moved)
+            );
+        }
+        Ok(())
     }
 
     /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
