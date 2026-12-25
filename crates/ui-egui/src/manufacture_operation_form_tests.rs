@@ -4279,7 +4279,7 @@ fn a_flows_bottom_goes_under_a_countersink_as_far_as_its_ball_needs() {
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Flow);
     form.geometry = cone.clone();
     for (id, d) in [("b3", 4.7625), ("b4", 6.35)] {
-        form.take_tool(&app.session.doc, p.tool(id).unwrap());
+        form.take_tool(&app.session.doc, app.session.doc.manufacture.tool(id).unwrap());
         assert_ne!(form.measured_for, tip_radius(&app.session.doc.manufacture, &form), "the next draw measures again");
         measure(&mut app, &mut form);
         let b = bottom(&app, &form);
@@ -4290,7 +4290,7 @@ fn a_flows_bottom_goes_under_a_countersink_as_far_as_its_ball_needs() {
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p = program(&mut app);
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    back.take_tool(&app.session.doc, p.tool("b3").unwrap());
+    back.take_tool(&app.session.doc, app.session.doc.manufacture.tool("b3").unwrap());
     measure(&mut app, &mut back);
     assert!((bottom(&app, &back) - under(4.7625)).abs() < 2e-3);
     back.bottom = "0.2 in".into();
@@ -4299,7 +4299,7 @@ fn a_flows_bottom_goes_under_a_countersink_as_far_as_its_ball_needs() {
     // The other 3D toolpaths stop at the cone's own bottom edge, as before.
     let mut par = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
     par.geometry = cone;
-    par.take_tool(&app.session.doc, p.tool("b3").unwrap());
+    par.take_tool(&app.session.doc, app.session.doc.manufacture.tool("b3").unwrap());
     measure(&mut app, &mut par);
     assert!((bottom(&app, &par) - edge).abs() < 2e-3);
 }
