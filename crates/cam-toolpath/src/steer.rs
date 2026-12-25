@@ -43,10 +43,17 @@ const SQUARES_PER_LOAD: f64 = 6.0;
 const SQUARES_PER_RADIUS: f64 = 10.0;
 /// The most squares a level is laid out in; a bigger one is laid out coarser.
 const MOST_SQUARES: f64 = 4.0e6;
-/// A level of up to so many squares is worked out both ways, straight at it and with a slot down the
-/// middle first; the slot's middle lies up to this share of the tool's radius to either side.
+/// A level of up to so many squares is worked out several ways: straight at it, with a slot down the
+/// middle first, and in a narrow gap with one pass along its middle first. The slot's middle lies up
+/// to this share of the tool's radius to either side.
 const MOST_FOR_TWO: f64 = 4.0e5;
 const SLOT: f64 = 0.4;
+/// The one pass runs this near the gap's middle (a share of the tool's radius), and is tried where the
+/// tool's centre has up to this much room to either side: in a wider gap passes at the load pay.
+const ONE_PASS: f64 = 0.06;
+const NARROW: f64 = 0.6;
+/// Another way than straight at it is taken where it saves at least this share of the time.
+const WORTH_IT: f64 = 0.02;
 /// How far (mm) a pass keeps inside the area, so that its fitted arcs do not leave it.
 const KEEP_IN: f64 = 0.006;
 /// How far (mm) the fitted lines and arcs may lie from the steps.
@@ -1904,7 +1911,7 @@ pub struct Told {
 ///
 /// Going straight at it, a pocket open at one side is crossed with a way back for every pass. With a
 /// slot opened down its middle first, each pass after that goes in along one side and out along the
-/// other. A level is worked out both ways, and the quicker one kept.
+/// other. A level is worked out each way, and the quickest kept.
 #[allow(clippy::too_many_arguments)]
 pub fn clear_level<K: Regions>(
     kernel: &K,
@@ -1918,8 +1925,8 @@ pub fn clear_level<K: Regions>(
     stop: Stop,
     air: &[Region2],
 ) -> Result<(Cleared, Told), ToolpathError> {
-    let straight = || cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, &[]);
-    let middle = || -> Result<Option<(Cleared, Told)>, ToolpathError> {
+    let straight = || cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, (&[], false));
+    let middle = |one_pass: bool| -> Result<Option<(Cleared, Told)>, ToolpathError> {
         let r = cutter.radius;
         let good = [r, ae].iter().all(|v| v.is_finite() && *v > 0.0) && ae <= 2.0 * r;
         // On a big level the slot saves little, and looking twice takes its time and memory.
@@ -1928,29 +1935,45 @@ pub fn clear_level<K: Regions>(
         }
         check_regions(area)?;
         check_regions(material)?;
-        let slot = match middle_strip(kernel, area, material, r, SLOT * r, stop) {
+        let (half, room) = if one_pass { (ONE_PASS * r, NARROW * r) } else { (SLOT * r, f64::INFINITY) };
+        let slot = match middle_strip(kernel, area, material, r, half, room, stop) {
             Ok(s) if !s.is_empty() => s,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             // No middle to speak of, or none that can be worked out.
             _ => return Ok(None),
         };
-        cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, &slot).map(Some)
+        cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, (&slot, one_pass)).map(Some)
     };
-    let mut both = solidcraft_cam_par::map(2, |i| if i == 0 { straight().map(Some) } else { middle() }).into_iter();
-    let (Some(first), other) = (both.next().transpose()?.flatten(), both.next()) else { return Err(ToolpathError::NoGeometry) };
-    Ok(match other {
-        Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled),
-        Some(Ok(Some(o))) if o.0.uncut.len() <= first.0.uncut.len() && minutes(&o.0.moves) < minutes(&first.0.moves) => o,
-        _ => first,
-    })
+    let mut ways = solidcraft_cam_par::map(3, |i| if i == 0 { straight().map(Some) } else { middle(i == 2) }).into_iter();
+    let Some(mut best) = ways.next().transpose()?.flatten() else { return Err(ToolpathError::NoGeometry) };
+    let mut took = time(&best.0.moves, feeds.cutting);
+    for way in ways {
+        match way {
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            Ok(Some(w)) if w.0.uncut.len() <= best.0.uncut.len() => {
+                let t = time(&w.0.moves, feeds.cutting);
+                if t < (1.0 - WORTH_IT) * took {
+                    (best, took) = (w, t);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(best)
 }
 
-/// How long `moves` take, the rapids at 1000 in/min.
-fn minutes(moves: &[Move]) -> f64 {
+/// How long `moves` take against each other, for picking between ways: links, and what is run over
+/// with no bite, always twice as fast as the cut, rapids five times. So the feeds typed on a
+/// toolpath do not change which way is taken.
+fn time(moves: &[Move], cutting: f64) -> f64 {
     let mut from: Option<[f64; 3]> = None;
     let mut out = 0.0;
     for m in moves {
-        let feed = if m.kind == MoveKind::Rapid { 25_400.0 } else { m.feed };
+        let feed = match m.feed / cutting {
+            _ if m.kind == MoveKind::Rapid => 5.0,
+            f if f > 1.0 + 1e-9 || m.role == MoveRole::Link => 2.0,
+            f => f,
+        };
         if let Some(from) = from
             && feed > 0.0
         {
@@ -1972,7 +1995,8 @@ fn minutes(moves: &[Move]) -> f64 {
     out
 }
 
-/// [`clear_level`] gone at one way: `first` is the part of the area cleared before the rest, if any.
+/// [`clear_level`] gone at one way: `first` is the part of the area cleared before the rest, if any,
+/// and whether in one pass along it, however wide its bite.
 #[allow(clippy::too_many_arguments)]
 fn cleared<K: Regions>(
     kernel: &K,
@@ -1985,7 +2009,7 @@ fn cleared<K: Regions>(
     entry: &Entry,
     stop: Stop,
     air: &[Region2],
-    first: &[Region2],
+    (first, one_pass): (&[Region2], bool),
 ) -> Result<(Cleared, Told), ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
@@ -2013,6 +2037,8 @@ fn cleared<K: Regions>(
         level.keep_in(first);
     }
     let mut early = !first.is_empty();
+    // Which of `cut` run full width along a narrow gap.
+    let mut full: Vec<usize> = Vec::new();
     let limit = side_cut_angle(ae, r);
     let holds = [
         Hold { aim: limit, most: limit * 1.1, bend: BEND * r },
@@ -2027,7 +2053,6 @@ fn cleared<K: Regions>(
     let mut entered = vec![false; area.len()];
     let helix = entry.ramp_angle.and(entry.helix_diameter).map(|d| (d - 2.0 * r) / 2.0);
     let radii = crate::adaptive::helix_radii(helix, cutter, entry.ramp_angle.is_none());
-    let drop = entry.retract_height - z;
     loop {
         stop.check()?;
         let mut starts = level.starts();
@@ -2079,7 +2104,7 @@ fn cleared<K: Regions>(
             continue;
         }
         // The nearest over cut floor, else with a lift.
-        let most = crate::link::stay_down_budget(drop, feeds.link, feeds.plunge).max(20.0 * r).min(40.0 * r);
+        let most = 40.0 * r;
         let begins: std::collections::HashSet<usize> = starts.iter().map(|s| s.0).collect();
         let aims: Vec<Vec2> = starts.iter().map(|s| level.sq.at(s.0)).collect();
         let near = at.and_then(|p| level.way(p, most, (&aims, 0.0), &|_, k| begins.contains(&k)));
@@ -2105,11 +2130,8 @@ fn cleared<K: Regions>(
         };
         let link = level.pulled(&link)?;
         let before = level.taken;
-        let hold = if level.marks.has(k, TIGHT_THERE) {
-            Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r }
-        } else {
-            holds[hard]
-        };
+        let wide = level.marks.has(k, TIGHT_THERE) || early && one_pass;
+        let hold = if wide { Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r } } else { holds[hard] };
         let points = level.pass(start, way, hold, stop)?;
         if points.len() < 3 || level.taken == before {
             level.unmark(0);
@@ -2124,6 +2146,9 @@ fn cleared<K: Regions>(
         }
         let segs = with_end_run_out(&level, fitted(&level, &points, stop)?);
         at = segs.last().map(|s| s.end()).or(at);
+        if wide {
+            full.push(cut.len());
+        }
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
         vain.clear();
         hard = 0;
@@ -2198,6 +2223,12 @@ fn cleared<K: Regions>(
             }));
         }
     })?;
+    // Said once a level, at the first of them, with the slowest feed of all.
+    let slowest = full.iter().filter_map(|i| slowed.get(*i)).flatten().map(|s| s.2).fold(1.0, f64::min);
+    let gap = full.first().and_then(|i| cut.get(*i)).and_then(|(_, segs)| segs.get(segs.len() / 2)).map(|s| s.point_at(0.5));
+    if let Some(at) = gap.filter(|_| slowest < 1.0) {
+        findings.push(Finding { at: v3(at, z), kind: FindingKind::note(format!("{FULL_WIDTH_NOTE}{:.0}%", 100.0 * slowest), &[]) });
+    }
     let mut path = Path::new(*feeds);
     for ((run, segs), slowed) in cut.iter().zip(&slowed) {
         if run.link {
@@ -2251,14 +2282,18 @@ fn cleared<K: Regions>(
     Ok((Cleared { moves: path.finish(entry.clearance_height), findings, unreached: uncut.clone(), uncut }, told))
 }
 
+/// What is said of a pass cut full width along a narrow gap; how far its feed is slowed follows.
+pub const FULL_WIDTH_NOTE: &str = "The first pass down a narrow gap here is cut full width, with the feed slowed to as little as ";
+
 /// The part of `area` farthest from the walls stock stands along: up to `half` to either side of
-/// its middle. Empty where no wall is, or no middle that far from one.
+/// its middle. Empty where no wall is, no middle that far from one, or one farther than `room`.
 fn middle_strip<K: Regions>(
     kernel: &K,
     area: &[Region2],
     material: &[Region2],
     r: f64,
     half: f64,
+    room: f64,
     stop: Stop,
 ) -> Result<Vec<Region2>, ToolpathError> {
     use crate::adaptive::{cut, grow};
@@ -2284,7 +2319,7 @@ fn middle_strip<K: Regions>(
         let m = 0.5 * (low + high);
         if in_stock(&within(m)?)? { low = m } else { high = m }
     }
-    if low <= half { Ok(Vec::new()) } else { within(low - half) }
+    if low <= half || low > room { Ok(Vec::new()) } else { within(low - half) }
 }
 
 /// The squares still to cut, those that touch together.

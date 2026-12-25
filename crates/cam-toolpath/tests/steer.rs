@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use solidcraft_cam_model::{Coolant, Move, MoveKind};
+use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind};
 use solidcraft_cam_toolpath::offset::offset_regions;
 use solidcraft_cam_toolpath::{Cutter, FREE_GAP, Feeds, Loop2, Region2, Seg2, Stop, Vec2, adaptive, steer};
 use solidcraft_kernel::backend::Solidcore;
@@ -443,7 +443,8 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
         ("open pocket", 0.3, 1),
         ("open, island", 0.6, 1),
         ("boss on a block", 0.3, 1),
-        ("slot .7 for a .5 tool", 0.4, 1),
+        // One pass down the middle, full width, then its sides at the load.
+        ("slot .7 for a .5 tool", 3.5, 1),
         ("slot .55 for a .5 tool", 3.5, 1),
         ("closed pocket, island", 0.8, 4),
         ("uneven casting", 0.4, 1),
@@ -456,6 +457,49 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
             let j = judge(&case, &moves, -0.25 * IN);
             assert!(j.over <= over && j.missed == 0.0 && j.lifts <= lifts && j.tiny * 50 <= j.moves.max(100), "{} at {degrees}: {j:?}", case.name);
         }
+    }
+}
+
+/// A level is worked out several ways and the quickest kept: which one may not hang on the feeds, as
+/// a toolpath made before they were changed would no longer be the one made after.
+#[test]
+fn the_feeds_do_not_change_which_way_a_level_is_cut() {
+    for case in cases().iter().filter(|c| ["open pocket", "open, island", "slot .7 for a .5 tool", "75% load"].contains(&c.name)) {
+        let (area, air) = area_and_air(case);
+        let entry = adaptive::Entry {
+            from: 0.0,
+            ramp_angle: Some(0.035),
+            helix_diameter: None,
+            retract_height: 5.0,
+            clearance_height: 15.0,
+            radial_stock: 0.0,
+        };
+        let cutter = Cutter { radius: case.radius * IN, centre_cutting: None, corner: 0.0 };
+        let made = |cutting: f64, link: f64, plunge: f64| {
+            let feeds = Feeds { cutting: cutting * IN, link: link * IN, plunge: plunge * IN, ..feeds() };
+            let (made, told) =
+                steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds, &entry, Stop::NEVER, &air).expect(case.name);
+            let long: f64 = made.moves.windows(2).map(|w| along(w[0].to, &w[1], 0.05).0).sum();
+            let notes: Vec<String> = made
+                .findings
+                .iter()
+                .filter_map(|f| match &f.kind {
+                    FindingKind::Note { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            (told, long, notes)
+        };
+        let (told, long, notes) = made(100.0, 200.0, 20.0);
+        for (cutting, link, plunge) in [(20.0, 60.0, 2.0), (200.0, 200.0, 50.0), (300.0, 300.0, 300.0)] {
+            let other = made(cutting, link, plunge);
+            assert!(other.0.passes == told.passes && other.0.lifts == told.lifts, "{} at {cutting}: {:?} for {told:?}", case.name, other.0);
+            assert!((other.1 - long).abs() < 1e-3 * long && other.2 == notes, "{} at {cutting}: {} mm for {long}", case.name, other.1);
+        }
+        // Said where the tool runs full width, and nowhere else.
+        assert!(notes.len() == usize::from(case.name.starts_with("slot")), "{}: {notes:?}", case.name);
+        assert!(notes.iter().all(|n| n.starts_with(steer::FULL_WIDTH_NOTE) && n.ends_with('%')), "{notes:?}");
+        notes.iter().for_each(|n| println!("{n}"));
     }
 }
 
