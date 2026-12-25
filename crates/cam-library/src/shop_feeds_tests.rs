@@ -74,6 +74,29 @@ fn a_cut_that_is_not_adaptive_gets_no_made_up_steps() {
     assert!(s.stepover.is_none() && s.stepdown.is_none());
 }
 
+/// The face mill rows without a depth take the adaptive ones' (invented here), whatever is cut; with no
+/// row at all it is a fiftieth of the diameter, never half of it.
+#[test]
+fn a_face_mill_goes_as_deep_as_the_shops_adaptive_rows_say_in_any_cut() {
+    let text = MADE_UP.replace(
+        "\n]}",
+        r#",
+ {"group":"Steel","band":"as supplied","tool":"face mill","cut":"2D and other","size_in":3,"sfm":500,"chip":0.005,"chip_is":"ipt","parts":5},
+ {"group":"Steel","band":"as supplied","tool":"face mill","cut":"adaptive","size_in":3,"sfm":500,"chip":0.005,"chip_is":"ipt","doc_x_dia":0.04,"parts":5}
+]}"#,
+    );
+    let t = read(text.as_bytes()).unwrap();
+    let deep = |material: &str, cut: &str| suggest(Ok(&t), &query(material, "face mill", cut, 3.0, 5)).stepdown.unwrap();
+    for cut in ["2D and other", "adaptive"] {
+        let d = deep("1018", cut);
+        near(d.value, 0.04 * 3.0 * 25.4);
+        assert!(matches!(d.from, FeedFrom::ShopRow { .. }), "{:?}", d.from);
+        let d = deep("6061", cut);
+        near(d.value, FACE_MILL_DEPTH * 3.0 * 25.4);
+        assert!(matches!(d.from, FeedFrom::BuiltIn { .. }), "{:?}", d.from);
+    }
+}
+
 #[test]
 fn a_drill_feeds_per_revolution_whatever_its_flutes_and_plunges_at_its_feed() {
     let s = suggest(Ok(&table()), &query("6061", "drill", "holes", 0.25, 2));
