@@ -6339,7 +6339,7 @@ fn roughed(s: &mut Session, setup: &str, rest: bool) -> (Toolpath, f64, usize, f
     for m in &t.moves {
         lifts += usize::from(last[2] < 26.0 - 1e-6 && m.to[2] >= 26.0 - 1e-6);
         if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.feed > 0.0 {
-            minutes += (0..3).map(|k| (m.to[k] - last[k]).powi(2)).sum::<f64>().sqrt() / m.feed;
+            minutes += (0..3).map(|k| (m.to[k] - last[k]).det_powi(2)).sum::<f64>().sqrt() / m.feed;
         }
         last = m.to;
     }
@@ -6368,9 +6368,9 @@ fn a_first_3d_adaptive_from_a_predrilled_stock_body_leaves_its_hole_alone() {
         let mut last = t.moves[0].to;
         let mut mm = 0.0;
         for m in &t.moves {
-            let r = |p: [f64; 3]| (p[0] - 30.0).hypot(p[1] - 30.0);
+            let r = |p: [f64; 3]| (p[0] - 30.0).det_hypot(p[1] - 30.0);
             if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && r(last) < 5.0 && r(m.to) < 5.0 {
-                mm += (m.to[0] - last[0]).hypot(m.to[1] - last[1]);
+                mm += (m.to[0] - last[0]).det_hypot(m.to[1] - last[1]);
             }
             last = m.to;
         }
@@ -6399,6 +6399,48 @@ fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
     // The core's bottom is solid under z 9: the levels below it are still cut out to the bore.
     let deepest = rest.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     assert!(deepest < 1.0, "{deepest}");
+}
+
+/// A stock body that can't be read (a mesh with a triangle of its top missing) is roughed as the box
+/// around it, rest on or off, and a note says so where its shape was asked for.
+#[test]
+fn a_first_3d_adaptive_from_a_stock_body_that_can_t_be_read_roughs_its_box() {
+    let (lo, hi) = ([-2.0, -2.0, 0.0], [62.0, 62.0, 21.0]);
+    let at = |x: usize, y: usize, z: usize| Vec3::new([lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]);
+    let corners: Vec<_> = (0..8).map(|k| at(k & 1, k >> 1 & 1, k >> 2)).collect();
+    let closed = [[0, 2, 1], [1, 2, 3], [0, 1, 4], [1, 5, 4], [1, 3, 5], [3, 7, 5], [3, 2, 7], [2, 6, 7], [2, 0, 6], [0, 4, 6], [4, 5, 6], [5, 7, 6]];
+    let open = solidcraft_kernel::mesh_body(&corners, &closed[..11]).unwrap();
+    let (mut s, setup) = bored_from(Some(&[]));
+    let last = s.model.results.last_mut().unwrap();
+    let mut state = (*last.state).clone();
+    let blank = state.bodies.iter_mut().find(|b| b.name == "Blank").unwrap();
+    *blank = solidcraft_doc::ModelBody::new("Blank".into(), open, last.id);
+    last.state = Arc::new(state);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    for rest in [true, false] {
+        let (got, ..) = roughed(&mut s, &setup, rest);
+        let (plain, ..) = roughed(&mut boxed, &boxed_setup, rest);
+        assert!(same_moves(&got, &plain), "rest {rest}: {} moves against {}", got.moves.len(), plain.moves.len());
+        let said = got.findings.iter().any(|f| format!("{:?}", f.kind).contains("The box around the stock body was roughed"));
+        assert_eq!(said, rest, "rest {rest}: {:?}", got.findings);
+    }
+}
+
+/// A setup that starts from what an earlier setup leaves comes in from beside the stock, as it does
+/// from box stock of that size, with rest off.
+#[test]
+fn a_3d_adaptive_in_a_later_setup_comes_in_from_beside_the_stock() {
+    let (mut s, first) = bored_from(None);
+    let later = json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}});
+    let later = run(&mut s, "cam.setup.create", later)["setup"].as_str().unwrap().to_string();
+    let (got, ..) = roughed(&mut s, &later, false);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    let (plain, ..) = roughed(&mut boxed, &boxed_setup, false);
+    assert!(same_moves(&got, &plain), "{} moves against {}", got.moves.len(), plain.moves.len());
+    // The stock runs from -2 to 62 and its top is at 21: the tool (radius 5) is clear beside it
+    // where it first goes below that top.
+    let down = got.moves.iter().find(|m| m.to[2] < 21.0 - 1e-6).expect("a level is cut").to;
+    assert!((0..2).any(|k| down[k] <= -7.0 + 1e-6 || down[k] >= 67.0 - 1e-6), "comes down at {down:?}");
 }
 
 /// A stock body that is a plain box is roughed as that box, rest on or off, move for move.

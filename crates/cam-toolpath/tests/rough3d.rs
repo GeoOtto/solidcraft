@@ -155,6 +155,30 @@ fn a_long_part_is_roughed_with_a_big_cutter() {
     assert!(!got.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == COARSE_NOTE)), "{:?}", got.findings);
 }
 
+/// A plate too big for the tolerance asked is read coarser at every depth, and that is said once.
+#[test]
+fn a_very_big_plate_says_once_that_it_is_read_coarser() {
+    const IN: f64 = 25.4;
+    let (long, wide) = (40.0 * IN, 20.0 * IN);
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -10.0), Vec3::new(long, wide, 0.0)));
+    let rib = ok(solidcraft_kernel::box_solid(Vec3::new(4.0 * IN, 4.0 * IN, 0.0), Vec3::new(36.0 * IN, 16.0 * IN, 12.0)));
+    let facets = facets_of(&[&plate, &rib], 0.0125);
+    let tool = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.06 * IN, ..flat_tool(2.0 * IN) };
+    let past = 2.1 * IN;
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let (a, b, c, d) = (v(-past, -past), v(long + past, -past), v(long + past, wide + past), v(-past, wide + past));
+    let blank = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let s = Rough3d { top: 12.0, bottom: 0.0, stepdown: 6.0, ae: 0.8 * IN, tolerance: 0.1016, ..settings() };
+    let got = rough(&K, &facets, &Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap(), &[blank], &s, &feeds(), None, Stop::NEVER).unwrap();
+    let depths = got.moves.iter().filter(|m| m.kind != MoveKind::Rapid && (m.to[2] - 6.0).abs() < 1e-6).count();
+    assert!(depths > 0 && got.moves.iter().any(|m| m.to[2] < 1e-6), "both depths are cut");
+    let said: Vec<_> = got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == COARSE_NOTE)).collect();
+    assert_eq!(said.len(), 1, "{:?}", got.findings);
+}
+
 #[test]
 fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
     // A flat end mill of radius 5 may stand with its tip at z beside a sphere of radius 15 only where
