@@ -30,18 +30,26 @@ const ALONG: f64 = 0.999_998;
 /// A circle: its middle, the way through it and its radius.
 #[derive(Clone, Copy, Debug)]
 pub struct Rim {
+    /// Its middle.
     pub center: Vec3,
+    /// The way through it.
     pub axis: Vec3,
+    /// Its radius.
     pub radius: f64,
 }
 
 /// A callout's box over the part: how its view reads, and where and how big it is there.
 #[derive(Clone, Copy, Debug)]
 pub struct Sheet {
+    /// The way its words read.
     pub right: Vec3,
+    /// The way up its words.
     pub up: Vec3,
+    /// The middle of the box.
     pub middle: Vec3,
+    /// Its size the way its words read.
     pub wide: f64,
+    /// Its size up its words.
     pub high: f64,
 }
 
@@ -49,9 +57,13 @@ pub struct Sheet {
 /// where it comes from, and for each thing it is for the points it is seen by, just off it.
 #[derive(Clone, Debug)]
 pub struct Place {
+    /// Its box, at the depth of what it is for.
     pub sheet: Sheet,
+    /// Its lines, each point to point.
     pub lines: Vec<Vec<Vec3>>,
+    /// Each arrow's tip and where it comes from.
     pub arrows: Vec<[Vec3; 2]>,
+    /// For each thing it is for, the points it is seen by.
     pub seen: Vec<Vec<Vec3>>,
 }
 
@@ -59,15 +71,20 @@ pub struct Place {
 /// seen by.
 #[derive(Clone, Debug)]
 pub struct End {
+    /// Where it may be measured from.
     pub from: Vec<Vec3>,
+    /// The points it is seen by.
     pub seen: Vec<Vec3>,
 }
 
 /// Two things a size could be between, and the way from one to the other.
 #[derive(Clone, Debug)]
 pub struct Span {
+    /// The way from one to the other.
     pub along: Vec3,
+    /// The one it starts at.
     pub a: End,
+    /// The one it ends at.
     pub b: End,
 }
 
