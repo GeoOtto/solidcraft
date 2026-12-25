@@ -2133,7 +2133,7 @@ fn a_shank_beside_the_wall_a_level_above_cut_is_a_note_after_generate() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let sim = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert_eq!(sim["issues"], json!([]), "{sim:#}");
-    let notes = sim["notes"].to_string();
+    let notes = sim["warnings"].to_string();
     assert!(notes.contains("the tool runs along a wall or floor already cut"), "{notes}");
 }
 
