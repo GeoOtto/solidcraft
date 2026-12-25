@@ -168,6 +168,8 @@ An example `chamfer2d` block, in inches: a 0.008 in edge break round the top of 
 
 The block, `picks`, and each curve, face and hole refuse unknown keys, so a misspelled key is caught rather than ignored. A block that fails any of these rules leaves its operation locked only. An out-of-date operation has no locked moves to fall back on, so it is left out entirely.
 
+**A rebuilt operation is held against its own moves.** When the block would cut deeper than the moves do, or where they never go, the operation stays locked with its moves, and the note says why. That is how an area picked for a face, a trimmed contour or chamfer, a tapered wall, or a partly cleared pocket floor is caught, whether or not `gaps` names it. A block that stops short of the moves is rebuilt, with a red line saying by how much. An out-of-date operation has no moves to hold it against, so a red line says to look at where it cuts.
+
 ## Checks an exporter can run on its own
 
 - Every number is finite and no length passes 100,000 mm. Feeds stay under 1,000,000 mm/min after conversion.

@@ -179,10 +179,8 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     use solidcraft_doc::manufacture::model::{DrillCycle, OperationKind, Strategy};
     use solidcraft_kernel::FaceSurface;
     let (mut s, _) = plate();
-    let pocket_moves =
-        json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
-    let contour_moves =
-        json!([mv("rapid", [-6.0, -6.0, 25.0], 0.0), mv("linear", [-6.0, -6.0, 10.0], 200.0), mv("linear", [66.0, -6.0, 10.0], 600.0)]);
+    let pocket_moves = round(15.0, 15.0, 25.0, 25.0, 15.0);
+    let contour_moves = round(-5.0, -5.0, 65.0, 45.0, 10.0);
     let drill_moves = json!([
         mv("rapid", [45.0, 20.0, 30.0], 0.0),
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
@@ -280,7 +278,7 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
         {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}
     ]);
     let dir = plate_job(vec![
-        // The original stopped 1 mm above the floor; the rebuild says the floor.
+        // The original stopped 1 mm above the floor; the rebuild says the floor: it stays locked.
         ("pocket", "em", pocket_moves, json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[20, 20, 15]]}]}})),
         // A 10 mm end mill exported as a drilling cycle in a 6 mm hole.
         (
@@ -290,14 +288,75 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
             json!({"kind": "drill", "picks": {"holes": [{"at": [45, 20, 20], "axis": [0, 0, 1], "depth": 10, "diameter": 6.5}]}}),
         ),
     ]);
-    run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!((&r["locked"], &r["editable"]), (&json!(["pocket name"]), &json!(["drill name"])), "{r}");
+    assert!(r["notes"].to_string().contains("0.0394 in below the original's deepest cut"), "{r}");
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
-    let gaps = |i: usize| ops[i].imported.as_ref().unwrap().gaps.join(" | ");
-    assert!(gaps(0).contains("below the original's deepest cut"), "{}", gaps(0));
+    let gaps = ops[1].imported.as_ref().unwrap().gaps.join(" | ");
     // The hole is 6 across here, 6.5 in the job; the end mill is not a drill, so no fit line.
-    assert!(gaps(2).contains("across here") && !gaps(2).contains("does not fit"), "{}", gaps(2));
-    assert!(gaps(2).contains("cycle"), "the cycle took Millmold's default: {}", gaps(2));
+    assert!(gaps.contains("across here") && !gaps.contains("does not fit"), "{gaps}");
+    assert!(gaps.contains("cycle"), "the cycle took Millmold's default: {gaps}");
+}
+
+/// What held a toolpath to part of the job in the other program is not always in the export. On a
+/// real part (2026-12-25) a face held to a small picked area was rebuilt over the whole stock and
+/// would have cut into the part. The original's own moves show it: such a toolpath stays locked.
+#[test]
+fn a_toolpath_held_to_part_of_its_picks_in_the_other_program_stays_locked_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let face = json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7});
+    let outline = rectangle(0.0, 0.0, 60.0, 40.0, 20.0);
+    let contour = json!({"kind": "contour2d", "top": 20, "bottom": 10, "side": "outside", "picks": {"edges": outline}});
+    let pocket = json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[12, 12, 15], [12, 28, 15], [28, 12, 15], [28, 28, 15]]}]}});
+    let chamfer = json!({"kind": "chamfer2d", "chamfer_width": 0.2032, "tip_offset": 0.762, "picks": {"edges": outline}});
+    // Down one long side of the plate and across an end, 3 of its 4 sides.
+    let three_sides = |d: f64, z: f64| {
+        json!([
+            mv("rapid", [-d, -d, 30.0], 0.0),
+            mv("linear", [-d, -d, z], 200.0),
+            mv("linear", [60.0 + d, -d, z], 600.0),
+            mv("linear", [60.0 + d, 40.0 + d, z], 600.0),
+            mv("linear", [-d, 40.0 + d, z], 600.0)
+        ])
+    };
+    // All the way round higher up, then only part of the way at the bottom.
+    let mut two_levels = round(-5.0, -5.0, 65.0, 45.0, 15.0).as_array().unwrap().clone();
+    two_levels.extend(three_sides(5.0, 10.0).as_array().unwrap().clone());
+    let dir = plate_job(vec![
+        ("face all", "em", faced(-2.0, 42.0), face.clone()),
+        ("face part", "em", faced(-2.0, 12.0), face),
+        ("contour all", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), contour.clone()),
+        ("contour part", "em", three_sides(5.0, 10.0), contour.clone()),
+        ("contour lower part", "em", Value::Array(two_levels), contour.clone()),
+        // A tapered wall: its bottom pass runs 1 mm further out than the cutter's radius.
+        ("contour tapered", "em", round(-6.0, -6.0, 66.0, 46.0, 10.0), contour.clone()),
+        // Down to 9.238, .03 in past the bottom the job gives.
+        ("contour short", "em", round(-5.0, -5.0, 65.0, 45.0, 9.238), contour),
+        ("pocket all", "em", round(15.0, 15.0, 25.0, 25.0, 15.0), pocket.clone()),
+        ("pocket part", "em", round(15.0, 15.0, 16.0, 25.0, 15.0), pocket),
+        ("chamfer part", "ch", three_sides(0.762, 19.0348), chamfer),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["editable"], json!(["face all name", "contour all name", "contour short name", "pocket all name"]), "{r}");
+    let notes: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    for (name, why) in [
+        ("face part", "faces only part of the stock"),
+        ("contour part", "only part of its picked edges"),
+        ("contour lower part", "only part of its picked edges"),
+        ("contour tapered", "stays further from the picked edges"),
+        ("pocket part", "only part of its picked floor"),
+        ("chamfer part", "only part of its picked edges"),
+    ] {
+        assert!(notes.iter().any(|n| n.contains(&format!("\"{name} name\"")) && n.contains(why)), "{name}: {notes:?}");
+    }
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    let short = ops.iter().find(|o| o.name == "contour short name").unwrap();
+    let gaps = short.imported.as_ref().unwrap().gaps.join(" | ");
+    assert!(gaps.contains("stops 0.0300 in above the original's deepest cut"), "{gaps}");
+    let all = ops.iter().find(|o| o.name == "contour all name").unwrap();
+    assert!(!all.imported.as_ref().unwrap().gaps.join(" ").contains("deepest cut"));
 }
 
 /// A 1/4 in 90 degree chamfer mill, sharp at the point.
@@ -380,6 +439,19 @@ fn round(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Value {
         mv("linear", [x0, y1, z], 600.0),
         mv("linear", [x0, y0, z], 600.0)
     ])
+}
+
+/// The 10 mm end mill facing [`plate_job`]'s stock down to 20, in passes along X from `y0` to `y1`.
+fn faced(y0: f64, y1: f64) -> Value {
+    let mut moves = vec![mv("rapid", [-6.0, y0, 30.0], 0.0), mv("linear", [-6.0, y0, 20.0], 200.0)];
+    let n = ((y1 - y0) / 7.0).ceil() as usize;
+    for i in 0..=n {
+        let y = y0 + (y1 - y0) * i as f64 / n as f64;
+        let (from, to) = if i % 2 == 0 { (-6.0, 66.0) } else { (66.0, -6.0) };
+        moves.push(mv("linear", [from, y, 20.0], 600.0));
+        moves.push(mv("linear", [to, y, 20.0], 600.0));
+    }
+    Value::Array(moves)
 }
 
 /// Picked curves: each list of rectangles `(x0, y0, x1, y1, z)` as lines.
@@ -485,12 +557,7 @@ fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
 fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     let (mut s, _) = plate();
-    let dir = plate_job(vec![(
-        "face",
-        "em",
-        json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
-        json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
-    )]);
+    let dir = plate_job(vec![("face", "em", faced(-2.0, 42.0), json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}))]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
     let kinds = |s: &mut Session| -> Vec<String> {
@@ -498,12 +565,17 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
         let t = run(s, "cam.toolpath", json!({"operation": op}));
         t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str().map(str::to_string)).collect()
     };
+    // Set deeper here than the original went: an import never brings that in by itself.
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let mut deeper = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi].kind).unwrap();
+    deeper["passes"]["bottom"] = json!(19.5);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": deeper}));
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
     let c = run(&mut s, "cam.operation.compare_import", json!({"operation": op}));
     assert!(c["cell"].as_f64().unwrap() <= 0.0508, "{c}");
     let after = kinds(&mut s);
     assert!(!after.contains(&"import_not_compared".to_string()), "{after:?}");
-    // The rebuilt face cuts the whole top; the original one pass: it is red, not a match.
+    // The rebuilt face goes deeper than its original: it is red, not a match.
     assert!(after.contains(&"import_cuts_deeper".to_string()), "{after:?} {c}");
     // A rename is not a change of cut; a new step-over is.
     run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Face again"}));
@@ -523,12 +595,7 @@ fn a_compare_worked_out_ahead_is_taken_by_the_run_that_follows() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     const CMD: &str = "cam.operation.compare_import";
     let (mut s, _) = plate();
-    let dir = plate_job(vec![(
-        "face",
-        "em",
-        json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
-        json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
-    )]);
+    let dir = plate_job(vec![("face", "em", faced(-2.0, 42.0), json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}))]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
     let original = {
@@ -589,12 +656,7 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
             json!([mv("rapid", [50.0, 30.0, 30.0], 0.0), mv("linear", [50.0, 30.0, 15.0], 100.0), mv("rapid", [50.0, 30.0, 30.0], 0.0)]),
             Value::Null,
         ),
-        (
-            "face",
-            "em",
-            json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
-            json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
-        ),
+        ("face", "em", faced(-2.0, 42.0), json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7})),
     ]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
@@ -680,7 +742,7 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     let (mut s, _) = plate();
     let pocket = json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
                         "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
-    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let moves = round(15.0, 15.0, 25.0, 25.0, 15.0);
     let dir = plate_job(vec![("stale", "em", json!([]), pocket.clone()), ("off", "em", moves, pocket)]);
     let path = dir.path().join("job.json");
     let mut job: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -784,7 +846,7 @@ fn export_of_a_plate(root: &std::path::Path, name: &str) -> std::path::PathBuf {
     use crate::cmd::manufacture_toolpath::tests::plate;
     let pocket = json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
                         "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
-    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let moves = round(15.0, 15.0, 25.0, 25.0, 15.0);
     let dir = plate_job(vec![
         ("live", "em", moves.clone(), pocket.clone()),
         ("held", "em", moves.clone(), Value::Null),
