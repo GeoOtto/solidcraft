@@ -1,6 +1,7 @@
 //! Callouts read from a print matched to the model's exact sizes (`print.match`): holes with
 //! their counts, distances between flat faces, rounds, and the limits each callout carries.
 
+use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_doc::manufacture_print::PrintSize;
 use solidcraft_engine::Session;
@@ -1155,10 +1156,7 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert_eq!((hole[0]["right"][0].as_f64(), hole[1]["right"][0].as_f64()), (Some(1.0), Some(-1.0)), "{hole:?}");
     // Seen by its own rim, just off the face.
     let seen: Vec<Vec<[f64; 3]>> = serde_json::from_value(hole[0]["seen"].clone()).unwrap();
-    assert!(
-        seen[0].iter().all(|p| (((p[0] - 45.0).powi(2) + (p[1] - 20.0).powi(2)).sqrt() - 5.0).abs() < 1e-6 && (12.0..12.1).contains(&p[2])),
-        "{seen:?}"
-    );
+    assert!(seen[0].iter().all(|p| ((p[0] - 45.0).det_hypot(p[1] - 20.0) - 5.0).abs() < 1e-6 && (12.0..12.1).contains(&p[2])), "{seen:?}");
     // The length is between the two ends, level with the higher one.
     let length = places(&mut s, "2.362");
     assert_eq!(length.len(), 2, "{length:?}");
