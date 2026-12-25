@@ -1677,22 +1677,61 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
     let s = 2.0_f64.sqrt();
     assert!(near(c.flute_bottom(0.0).unwrap(), s, 1e-12) && near(c.flute_radius_at(s + 2.0), 2.0, 1e-12));
     assert!(near(c.flute_radius_at(15.0), 4.0, 1e-12));
+    // The same with a flat 4 across at its tip: 1 up, narrower by tan 22.5°, the side in by 1.
+    let mut blunt = spot.clone();
+    blunt.tip_diameter = Some(4.0);
+    let c = Cutter::eroded_flutes(&blunt, d).unwrap().unwrap();
+    let left = 2.0 - (s - 1.0);
+    assert!(near(c.flute_bottom(left - 1e-9).unwrap(), 1.0, 1e-12) && near(c.flute_radius_at(2.0), left + 1.0, 1e-12));
+    // One the erosion takes whole comes to a point, where its two sides meet.
+    let mut nick = spot.clone();
+    nick.tip_diameter = Some(0.4);
+    let c = Cutter::eroded_flutes(&nick, d).unwrap().unwrap();
+    assert!(near(c.flute_bottom(0.0).unwrap(), s - 0.2, 1e-12) && near(c.flute_radius_at(s + 1.8), 2.0, 1e-12));
     // Every point of an eroded tool is at least δ inside the tool: its surface at a radius ρ and
     // height h, pushed out by δ, is still within the whole flutes.
-    let full = Cutter::from_tool(&bull).unwrap();
-    let e = Cutter::eroded_flutes(&bull, d).unwrap().unwrap();
-    for k in 0..=200 {
-        let h = 1.0 + 18.0 * k as f64 / 200.0;
-        let rho = e.flute_radius_at(h);
-        for m in 0..=16 {
-            let a = PI * m as f64 / 16.0;
-            let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
-            assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+    for t in [&bull, &spot, &blunt, &nick] {
+        let full = Cutter::from_tool(t).unwrap();
+        let e = Cutter::eroded_flutes(t, d).unwrap().unwrap();
+        let bottom = e.flute_bottom(0.0).unwrap();
+        for k in 0..=200 {
+            let h = bottom + (19.0 - bottom) * k as f64 / 200.0;
+            let rho = e.flute_radius_at(h);
+            for m in 0..=16 {
+                let a = PI * m as f64 / 16.0;
+                let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
+                assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+            }
         }
     }
     // Nothing left.
     assert!(Cutter::eroded_flutes(&flat(1.5), d).unwrap().is_none());
     assert!(Cutter::eroded_flutes(&flat(10.0), f64::NAN).is_err());
+}
+
+#[test]
+fn a_flat_at_a_chamfer_mills_tip_is_drawn_and_none_or_zero_is_a_sharp_point() {
+    let sharp = chamfer_mill();
+    let mut t = sharp.clone();
+    t.tip_diameter = Some(0.0);
+    assert_eq!(Cutter::from_tool(&t).unwrap().pieces(), Cutter::from_tool(&sharp).unwrap().pieces());
+    assert_eq!(Cutter::eroded_flutes(&t, 0.5).unwrap().unwrap().pieces(), Cutter::eroded_flutes(&sharp, 0.5).unwrap().unwrap().pieces());
+    // 0.020 in: 0.254 wide at the tip, and as much wider than the sharp one up to the full diameter.
+    t.tip_diameter = Some(0.508);
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(0.0), 0.254, 1e-12) && near(c.flute_radius_at(1.0), 1.254, 1e-12));
+    assert!(near(c.flute_radius_at(3.0), 3.175, 1e-12));
+    // Past the flutes' own diameter (no saved tool has it) it is a cylinder, never wider.
+    t.tip_diameter = Some(50.0);
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(0.0), 3.175, 1e-12) && near(c.flute_radius_at(5.0), 3.175, 1e-12));
+    // A center drill's is its pilot, which goes ahead of the cone: no flat, or more stock would go
+    // than the tool cuts.
+    t.kind = ToolKind::CenterDrill;
+    t.tip_diameter = Some(0.508);
+    let sharp = Tool { tip_diameter: None, ..t.clone() };
+    assert_eq!(Cutter::from_tool(&t).unwrap().pieces(), Cutter::from_tool(&sharp).unwrap().pieces());
+    assert_eq!(Cutter::eroded_flutes(&t, 0.5).unwrap().unwrap().pieces(), Cutter::eroded_flutes(&sharp, 0.5).unwrap().unwrap().pieces());
 }
 
 /// Two 10 mm slots 10 deep along X leave a fin 0.4 thick (y 20.55 to 20.95) between them, which
@@ -4310,7 +4349,8 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     // A tool that stops there leaves its own round past the end, which is let through; the rest of
     // the edge is not.
     let half_angle = Some(std::f64::consts::FRAC_PI_4);
-    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let passes = vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, flat: 0.0, passes };
     let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
     let less = Less { solid: &block, cut: &half };
     let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
@@ -4319,6 +4359,22 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     assert!(gouges(&r).is_empty(), "{:?}", r.events);
     let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
+    // So is one with a flat at its tip, its axis half the flat farther off the edge: the round is let
+    // through, and a tool that runs on past the end, or along the edge half the flat nearer, is not.
+    let (flat, mut blunt) = (0.254, chamfer_mill());
+    blunt.tip_diameter = Some(2.0 * flat);
+    let passes = vec![(CHAMFER_TIP + flat, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: blunt.diameter / 2.0, corner: 0.0, half_angle, flat, passes };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    for (off, x, red) in [(flat, 25.0, false), (flat, 26.0, true), (0.0, 25.0, true)] {
+        let mut t = stops(x);
+        for m in &mut t.moves {
+            m.to[1] -= off;
+        }
+        let r = check_part(&t, &blunt, Some(&less), None, &opts).unwrap();
+        assert_eq!(!gouges(&r).is_empty(), red, "{off} farther off, to X {x}: {:?}", r.events);
+    }
     // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
     let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
     let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };
