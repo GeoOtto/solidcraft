@@ -3092,14 +3092,54 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
         let said = |lift: f64| {
             let got = Deep { spindle, walls: Some(walls), half: walls - 5.2, ..Deep::new(lift) }.rough(None);
             got.findings.iter().find_map(|f| match &f.kind {
-                FindingKind::Note { text, lengths } if text == line => Some(lengths.clone()),
+                // Red where nothing at all is cut down there.
+                FindingKind::Note { text, lengths } if text == line && !spindle => Some(lengths.clone()),
+                FindingKind::LeftUncut { why, lengths } if why == line && spindle => Some(lengths.clone()),
                 _ => None,
             })
         };
-        let short = said(20.0).expect("the part is named, in a note");
+        let short = said(20.0).expect("the part is named");
         assert!((25.0..=30.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
         assert_eq!(said(20.0 + short[1]), None, "that much more clears it");
     }
+}
+
+/// Bill, 2026-12-25: a pocket deeper than the tool and its thin holder reach under the spindle stopped
+/// 1.5 in short with only a gray note, half an inch too little in it; and the red line for the
+/// holder asked for a tool that would not have reached the bottom either.
+#[test]
+fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor() {
+    use solidcraft_cam_toolpath::rough3d::SPINDLE_PART_LEFT;
+    let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+    // A pocket 60 wide and 50 deep, its floor at 0.
+    let bodies = [
+        block([-50.0, -50.0, -5.0], [50.0, 50.0, 0.0]),
+        block([-50.0, 30.0, 0.0], [50.0, 50.0, 50.0]),
+        block([-50.0, -50.0, 0.0], [50.0, -30.0, 50.0]),
+        block([30.0, -30.0, 0.0], [50.0, 30.0, 50.0]),
+        block([-50.0, -30.0, 0.0], [-30.0, 30.0, 50.0]),
+    ];
+    let part = Part3d::read(&bodies.iter().map(|b| b.record()).collect::<Vec<_>>(), &Frame::IDENTITY).unwrap();
+    let stock = BoxStock { half: 50.0, top: 50.0 };
+    let tool = flat_tool(10.0);
+    let red = |out: f64, line: &str| {
+        let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ..settings() };
+        let mut stack = Stack::of(&tool, 0.0).unwrap();
+        stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(12.0, out, solidcraft_cam_surface::Part::Holder));
+        let stack = stack.under_spindle(&[(out + 20.0, 100.0)], &[]);
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
+        let cutter = Cutter::of(&tool).unwrap();
+        let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        got.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } if why == line => Some(lengths.clone()),
+            _ => None,
+        })
+    };
+    let more = red(15.0, SPINDLE_PART_LEFT).expect("the spindle is named in red");
+    assert!((more[0] - 15.0).abs() < 1e-6 && (more[1] - 15.508).abs() < 1e-6, "what brings it to the floor: {more:?}");
+    let below = red(15.0, HOLDER_STOCK_LEFT).expect("and the holder");
+    assert!((below[1] - 50.508).abs() < 1e-6, "long enough for the floor: {below:?}");
+    assert_eq!(red(15.0 + more[1], SPINDLE_PART_LEFT), None, "that much more reaches it");
 }
 
 /// Vera, 2026-12-24: a tall boss with floor round it at 10 and a ledge down to 0 far from it. The lowest

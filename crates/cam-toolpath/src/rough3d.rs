@@ -565,10 +565,11 @@ fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     out
 }
 
-/// The `moves` of the level at `z` with every one between cuts held to the `cutting` feed where it comes
+/// The `moves` of the level at `z` with every one that does not cut held to the `cutting` feed where it comes
 /// within `near` of the edge of `area` (the tool's center): the shank rubs the foot of stock along the
 /// wall there, 200 in/min on George's plate (Vera, 2026-12-25). A line is split where it comes near.
-fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, cutting: f64) -> Vec<Move> {
+fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, feeds: &Feeds) -> Vec<Move> {
+    let cutting = feeds.cutting;
     let edges: Vec<solidcraft_math::Seg2> = area.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect();
     let by_wall = |p: [f64; 3]| edges.iter().any(|s| s.distance_to(solidcraft_math::Vec2::new(p[0], p[1])) < near);
     let level = |p: [f64; 3]| (p[2] - z).abs() < TOL_LINK;
@@ -584,7 +585,9 @@ fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, cuttin
             continue;
         };
         let b = m.to;
-        let between = !matches!(m.role, solidcraft_cam_model::MoveRole::Cut) && m.feed > cutting && level(a) && level(b);
+        // A pass over what is already cut goes as fast as a link; one that cuts light, no more than so much faster.
+        let light = if matches!(m.role, solidcraft_cam_model::MoveRole::Cut) { feeds.light_cuts.max(1.0) } else { 1.0 };
+        let between = m.feed > cutting * light + 1e-6 && level(a) && level(b);
         match m.kind {
             MoveKind::Linear if between => {
                 let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (near / 2.0)).ceil().clamp(1.0, 1e4) as usize;
@@ -1116,6 +1119,7 @@ fn rough_with<K: Regions + Sync>(
     if fine.is_some() || !flats.is_empty() {
         job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
     }
+    let (in_the_way, nothing_at) = job.part_in_the_way(&zs, surface_stop)?;
     for (part, why) in [
         (solidcraft_cam_surface::Part::Holder, HOLDER_STOCK_LEFT),
         (solidcraft_cam_surface::Part::Shank, SHANK_STOCK_LEFT),
@@ -1123,12 +1127,15 @@ fn rough_with<K: Regions + Sync>(
     ] {
         let of_it = || held_off.iter().filter(|h| h.part == part);
         if let Some(first) = of_it().max_by(|a, b| a.at[2].total_cmp(&b.at[2])) {
-            let needs = of_it().map(|h| h.needs).fold(0.0, f64::max);
+            // Under where the part lets the tool down at all no level was looked at, but the tool this
+            // line asks for has to reach there too.
+            let lowest = nothing_at.unwrap_or(f64::INFINITY);
+            let needs = of_it().map(|h| h.needs + (h.at[2] - lowest).max(0.0)).fold(0.0, f64::max);
             let kind = FindingKind::LeftUncut { why: why.to_string(), lengths: vec![first.at[2], needs] };
             out.findings.push(Finding { at: first.at, kind });
         }
     }
-    out.findings.extend(job.part_in_the_way(&zs, surface_stop)?);
+    out.findings.extend(in_the_way);
     sums.lap(&mut t, "the part in the way of the holder");
     let ridge = crate::adaptive::floor_ridge(cutter.radius, cutter.corner, s.ae);
     if ridge >= crate::adaptive::FLOOR_RIDGE_LEAST && standing.bands.lock().is_ok_and(|b| !b.is_empty()) {
@@ -1696,10 +1703,11 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// Said where the part itself keeps the shank, holder or spindle out of stock the
     /// cutter alone would reach (George, 2026-12-24: "It didn't even tell me"). The levels keep
-    /// off it, but only see less room. `zs`: the levels' heights, from the top down.
-    fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<Vec<Finding>, Rough3dError> {
-        use solidcraft_cam_surface::Part;
-        let (Some(top), Some(&low)) = (self.part.bounds().map(|b| b.max[2]), zs.last()) else { return Ok(Vec::new()) };
+    /// off it, but only see less room. `zs`: the levels' heights, from the top down. In red where a
+    /// level is not cut at all for it: the toolpath stops short. With the lowest such height.
+    fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<(Vec<Finding>, Option<f64>), Rough3dError> {
+        use solidcraft_cam_surface::{Part, Piece};
+        let (Some(top), Some(&low)) = (self.part.bounds().map(|b| b.max[2]), zs.last()) else { return Ok((Vec::new(), None)) };
         // The flat floors between the levels are cut to as well.
         let mut zs: Vec<f64> = zs.iter().chain(self.s.flats.iter().filter(|&&f| f > low && f < self.s.top)).copied().collect();
         zs.sort_by(|a, b| b.total_cmp(a));
@@ -1707,18 +1715,19 @@ impl<K: Regions + Sync> Job<'_, K> {
         let at = self.looked_at(self.boundary);
         let slack = 2.0 * self.s.tolerance;
         let cell = waterline::cell_for(at.0, at.1, self.s.tolerance.max(waterline::MIN_SEGMENT));
-        let room = |z: f64, upto: &[Part]| -> Result<Vec<Region2>, Rough3dError> {
+        // The cutter raised by `up`, the rest of the tool where it is.
+        let room = |z: f64, up: f64, upto: &[Part]| -> Result<Vec<Region2>, Rough3dError> {
             let mut stack = self.stack.clone();
             for part in [Part::Shank, Part::Holder, Part::Spindle] {
                 if !upto.contains(&part) {
                     stack = stack.without(part);
                 }
             }
-            let grown = stack.widened(slack);
-            let level = waterline::level_quick(self.part, &grown, z - slack, at.0, at.1, cell, self.s.tolerance, surface_stop)?;
+            let grown = stack.map(|p| Piece { lift: if p.part == Part::Flutes { p.lift } else { p.lift - up }, ..*p }).widened(slack);
+            let level = waterline::level_quick(self.part, &grown, z + up - slack, at.0, at.1, cell, self.s.tolerance, surface_stop)?;
             Ok(crate::remaining::meet(self.kernel, &regions_of(&level.loops, slack, STEPS * cell), self.boundary)?)
         };
-        let mut found = Vec::new();
+        let (mut found, mut nothing_at) = (Vec::new(), None::<f64>);
         let mut with = vec![Part::Flutes];
         for (part, why) in [(Part::Shank, SHANK_PART_LEFT), (Part::Holder, HOLDER_PART_LEFT), (Part::Spindle, SPINDLE_PART_LEFT)] {
             let before = with.clone();
@@ -1727,15 +1736,18 @@ impl<K: Regions + Sync> Job<'_, K> {
             if low + lift > top + slack {
                 continue;
             }
-            let left_at = |k: usize| -> Result<Option<solidcraft_math::Vec2>, Rough3dError> {
+            // Where stock is left at that height for this part, and whether nothing is cut there.
+            let left_at = |k: usize| -> Result<Option<(solidcraft_math::Vec2, bool)>, Rough3dError> {
                 let Some(&z) = zs.get(k) else { return Ok(None) };
-                let (all, kept) = (room(z, &before)?, room(z, &with)?);
+                // The lowest may lie on a floor, where the slack leaves no room for any tool.
+                let up = if k + 1 == zs.len() { 2.0 * slack } else { 0.0 };
+                let (all, kept) = (room(z, up, &before)?, room(z, up, &with)?);
                 let lost = crate::remaining::combine(self.kernel, &all, &kept, BoolOp::Cut)?;
                 if area_of(&lost) < HELD_LEAST {
                     return Ok(None);
                 }
                 let from = k.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(self.s.top);
-                Ok(self.left_of(z, from, &lost, &kept, 2.0 * (slack + cell))?)
+                Ok(self.left_of(z, from, &lost, &kept, 2.0 * (slack + cell))?.map(|p| (p, kept.is_empty())))
             };
             // From the first height low enough down, not only the lowest: a ledge at the bottom may
             // be clear where the floor round a tall boss over it is not (Vera, 2026-12-24).
@@ -1744,10 +1756,10 @@ impl<K: Regions + Sync> Job<'_, K> {
             let mut looks: Vec<usize> = (first..zs.len()).step_by(stride).chain(zs.len().checked_sub(1)).collect();
             looks.dedup();
             // How far down the trouble goes.
-            let mut deepest = low;
+            let (mut deepest, mut nothing) = (low, false);
             let (mut hit, mut next) = (None, first);
             for &k in &looks {
-                if let Some(p) = left_at(k)? {
+                if let Some((p, _)) = left_at(k)? {
                     hit = Some((k, p));
                     break;
                 }
@@ -1756,23 +1768,32 @@ impl<K: Regions + Sync> Job<'_, K> {
             let Some((seen, mut p)) = hit else { continue };
             let mut k = seen;
             for i in next..seen {
-                if let Some(q) = left_at(i)? {
+                if let Some((q, _)) = left_at(i)? {
                     (k, p) = (i, q);
                     break;
                 }
             }
             // The heights not looked at under it count as hit too.
             for &i in looks.iter().rev().take_while(|&&i| i >= k) {
-                if left_at(i)?.is_some() {
+                if let Some((_, whole)) = left_at(i)? {
+                    nothing = whole;
                     deepest = zs.get(i + stride - 1).copied().unwrap_or(low);
                     break;
                 }
             }
             let z = zs.get(k).copied().unwrap_or(low);
-            // A note, not red: the part leaves that stock to a longer tool or another setup.
-            found.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(why, &[z, top - (deepest + lift) + HOLDER_CLEARANCE]) });
+            let lengths = vec![z, top - (deepest + lift) + HOLDER_CLEARANCE];
+            // Stopping short is red: the pocket's bottom is not cut (Bill, 2026-12-25). Else a note: the
+            // part leaves that stock to a longer tool or another setup.
+            let kind = if nothing {
+                nothing_at = Some(nothing_at.map_or(deepest, |d| d.min(deepest)));
+                FindingKind::LeftUncut { why: why.to_string(), lengths }
+            } else {
+                FindingKind::note(why, &lengths)
+            };
+            found.push(Finding { at: [p.x, p.y, z], kind });
         }
-        Ok(found)
+        Ok((found, nothing_at))
     }
 
     /// The room beside a level's area for the tool to come down outside the stock.
@@ -2197,7 +2218,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         }
                         Err(e) => return Err(e.into()),
                     }
-                    out.moves = if self.foot_over(z) { slowed_by_walls(moves, &here, z, cutter.corner, feeds.cutting) } else { moves };
+                    out.moves = if self.foot_over(z) { slowed_by_walls(moves, &here, z, cutter.corner, feeds) } else { moves };
                     for f in findings {
                         // A piece of the level with no way in, judged by the stock it leaves too.
                         let piece = match f.kind {
