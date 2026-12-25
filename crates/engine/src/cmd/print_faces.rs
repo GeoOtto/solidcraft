@@ -141,15 +141,15 @@ fn spans_of(st: &ModelState, rims: &Rims, size: &PrintSize, cand: &PrintCandidat
     spans
 }
 
-/// The way a row's linear size runs in the model, as the view its box `corners` is on shows it: by
-/// the place it stands at, or when that can't be told, the way every place of that size runs.
+/// The way a row's linear size runs in the model, as the view its box `corners` is on shows it, when
+/// every place of that size runs the same way: the nearest alone could be another one's.
 pub(super) fn runs(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
     let cand = size.candidates.first().filter(|c| LINEAR.contains(&c.what.as_str()))?;
     let spans = spans_of(st, rims, size, cand, &sheet);
-    let one_way = || spans.first().filter(|a| spans.iter().all(|b| parallel(a.along, b.along)));
-    place::best_span(&sheet, &spans).or_else(one_way).map(|s| s.along.into())
+    let first = spans.first()?.along;
+    spans.iter().all(|s| parallel(first, s.along)).then(|| first.into())
 }
 
 /// A place as the command gives it.
