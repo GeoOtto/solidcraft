@@ -59,6 +59,14 @@ fn a_finish_is_matched_by_the_walls_and_floors_it_cuts_again() {
     // One that starts higher and goes deeper still finishes the wall.
     assert_eq!(before(&s, &setup, &finish(22.0, 14.0)), [(true, false)]);
 
+    // Its clearance from a fixture: read at its saved number.
+    let mut high = pocket(&floor, passes(21.0, 15.0, 0.0, 0.0));
+    let at = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    high["passes"]["height_refs"] =
+        json!({"top": at(21.0), "bottom": at(15.0), "clearance": {"from": {"kind": "fixture_top"}, "offset": 5.0}, "retract": at(25.0)});
+    run(&mut s, "cam.operation.update", json!({"operation": rough, "kind": high}));
+    assert_eq!(before(&s, &setup, &finish(21.0, 15.0)), [(true, false)]);
+
     // The rough one off, or leaving stock already: nothing to offer.
     run(&mut s, "cam.operation.update", json!({"operation": rough, "suppressed": true}));
     assert_eq!(before(&s, &setup, &finish(21.0, 15.0)), []);

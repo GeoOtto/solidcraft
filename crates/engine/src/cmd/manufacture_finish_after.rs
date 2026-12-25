@@ -159,7 +159,8 @@ impl FinishAfterJob {
         }
         let frame = Frame::of_operation(&self.setup.wcs, op).ok()?;
         let (moved, lost) = resolved_operation(&self.st, &self.setup, op, NO_FIXTURES);
-        if lost.is_some() {
+        // One from what holds the part is at its saved number.
+        if lost.iter().any(|u| !u.from_fixture) {
             return None;
         }
         let op = moved.as_ref().unwrap_or(op);
