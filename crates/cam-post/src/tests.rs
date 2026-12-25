@@ -156,6 +156,8 @@ fn setup(offset: u32) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -939,6 +941,8 @@ fn webs_pockets_bosses_and_bores_post_their_cycles_and_an_extended_offset_is_s15
             "G65 P9812 X2. Z-0.25 Q0.4 R0.2 S154.03",
             "G65 P9810 X0. Y0. Z-0.25 F40.",
             "G65 P9812 Y1. Q0.4 S154.03",
+            // The web moved the offset, so the bore's start is written again.
+            "G65 P9810 X0. Y0. Z-0.25 F40.",
             "G65 P9814 D0.75 Q0.4 S154.03",
             "G65 P9810 X0. Y0. Z1. F40.",
             "G65 P9810 X3. Y0. Z0.25 F40.",
@@ -3949,4 +3953,289 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
     // Every tool on its own numbers: nothing is said.
     let (text, warnings) = run(&probe_tools(), &[cut("em"), check, cut("drill")]);
     assert!(warnings.is_empty() && !text.contains("OWN OFFSET"), "{warnings:?}");
+}
+
+/// One setup run in three vises (plan "Several parts per run", the shop's several-vise
+/// programs): by tool, each operation cuts every vise before the next, in snake order from the
+/// holding vise; the probe goes first in every vise, each probing writes its own vise's offset,
+/// each pass retracts to G53 Z0. and calls G43 again, and the comment names the offset.
+#[test]
+fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_first() {
+    use solidcraft_cam_model::{FixtureUse, Frame, ProbeAxis, ProbeCycle, RunOn, RunOrder};
+    let def: solidcraft_cam_model::FixtureDef = serde_json::from_value(serde_json::json!({
+        "id": "kurt", "name": "6 in Kurt", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}],
+        "seat": {"frame": {"origin": [0, 0, 50], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 40},
+        "mounts": [{"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}]
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let config: solidcraft_cam_model::FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap_or_else(|e| panic!("{e}"));
+    let vise = |id: &str, number: u8, x: Option<f64>| FixtureUse {
+        id: id.into(),
+        def: def.clone(),
+        config: config.clone(),
+        at: x.map(|x| Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: UP }),
+        offset: Some(WorkOffset::Standard { number }),
+    };
+    let mut s = setup(54);
+    s.workholding = vec![vise("kurt", 54, None), vise("kurt-2", 55, Some(250.0)), vise("kurt-3", 56, Some(500.0))];
+    s.run_on = ["kurt-2", "kurt-3"].iter().map(|id| RunOn { use_id: (*id).into(), offset_place: None }).collect();
+    let probe = probe_path(
+        "Probe top",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.4)),
+            probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            rapid(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 0.5), 10.0)]);
+    let paths = [probe, face("Face", "em"), face("Spot", "drill")];
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    // The order the passes come in: (comment, offset) as written.
+    let passes: Vec<&str> = text.lines().filter(|l| l.contains(" - G5")).map(str::trim).collect();
+    let want = [
+        "(PROBE TOP - G54)",
+        "(PROBE TOP - G55)",
+        "(PROBE TOP - G56)",
+        "(FACE - G56)",
+        "(FACE - G55)",
+        "(FACE - G54)",
+        "(SPOT - G54)",
+        "(SPOT - G55)",
+        "(SPOT - G56)",
+    ];
+    let shown: Vec<&str> = passes.iter().map(|l| l.trim_start_matches(|c: char| c == 'N' || c.is_ascii_digit() || c == ' ')).collect();
+    assert_eq!(shown, want, "{text}");
+    // Every vise probed in its own register, each wrapped in P9832 / P9833.
+    for sw in ["S1.", "S2.", "S3."] {
+        assert!(text.lines().any(|l| l.contains("P9811") && l.contains(sw)), "{sw}:\n{text}");
+    }
+    assert_eq!(text.matches("G65 P9832").count(), 3, "{text}");
+    // One tool change per tool; between vises the tool goes up to G53 Z0. and G43 is called again.
+    assert_eq!(text.matches("T1 M06").count(), 1, "{text}");
+    assert_eq!(text.matches("G43 H1 ").count(), 3, "{text}");
+    assert_block(&text, &["(FACE - G55)", "G00 G53 Z0.", "G00 G90 G55 X0. Y0. S1000 M03", "G43 H1 Z1. M08"]);
+    // The tool list names each tool's lowest Z in every offset.
+    assert!(text.contains("ZMIN=0.5 G54, 0.5 G55, 0.5 G56"), "{text}");
+
+    // A row of holes goes in one cycle in each vise, and each vise's first hole states its own:
+    // a cycle never carries into another offset (Verify Vera, #530).
+    let hole = |x: f64| cycle(p(x, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0);
+    let holes = path("Holes", "drill", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), hole(0.0), rapid(p(1.0, 0.0, 1.0)), hole(1.0)]);
+    let text = run_setup(&vf2(), &s, &probe_tools(), &[holes], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    for offset in ["G54", "G55", "G56"] {
+        let first = format!("G00 G90 {offset} X0. Y0. S1000 M03");
+        assert_block(&text, &[&first, "G43 H2 Z1. M08", "G98 G81 X0. Y0. Z-0.25 R0.1 F5.", "X1. Y0.", "G80"]);
+    }
+    assert_eq!(text.matches("G98 G81").count(), 3, "{text}");
+
+    // By part: every operation in the holding vise, then in each of the others.
+    s.run_order = RunOrder::ByPart;
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let shown: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains(" - G5"))
+        .map(|l| l.trim_start_matches(|c: char| c == 'N' || c.is_ascii_digit() || c == ' ').to_string())
+        .collect();
+    assert_eq!(shown[..3], ["(PROBE TOP - G54)", "(FACE - G54)", "(SPOT - G54)"], "{text}");
+    assert_eq!(shown[3..6], ["(PROBE TOP - G55)", "(FACE - G55)", "(SPOT - G55)"], "{text}");
+    assert_eq!(text.matches("T1 M06").count(), 3, "{text}");
+
+    // A vise that can't run (set up another way than the holding one) is not cut at all.
+    s.run_order = RunOrder::ByTool;
+    s.workholding[2].config.grip = Some(10.0);
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!text.split_whitespace().any(|w| w == "G56" || w == "S3."), "{text}");
+    assert!(text.contains("(FACE - G55)"), "{text}");
+    // Two runs and an angle probe set to turn the program: each vise's angle is checked against
+    // its tolerance, but nothing turns (one variable serves the program), and both that and the
+    // unchecked travel in the other vise's offset are said (Verify Vera, #624).
+    s.run_on.truncate(1);
+    let turn = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::Rotate), face("Face", "em")];
+    let (text, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
+    assert!(!text.contains("#520") && !text.contains("G68"), "{text}");
+    assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked") && w.text.contains("G55")), "{warnings:?}");
+    // With every vise's place on the table known, the machine check replays them all: not said.
+    let place = |x: f64| Some(solidcraft_cam_model::OffsetPlace { at: [x, 0.0, -300.0], from: solidcraft_cam_model::OffsetFrom::Typed });
+    s.run_on[0].offset_place = place(250.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked")), "the setup's own place is not known: {warnings:?}");
+    s.offset_place = place(0.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!warnings.iter().any(|w| w.text.contains("travel is not checked")), "{warnings:?}");
+    s.offset_place = None;
+    // Turning C is left out the same way: no offset's C is written, and the program says why.
+    let turn_c = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::TurnC), face("Face", "em")];
+    let (text, warnings) = run_warned(&umc(), &s, &probe_tools(), &turn_c, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
+    assert!(!text.contains("#520") && !text.contains("G10"), "{text}");
+    assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
+    // A probe that corrects a tool: with every vise cut before the first is measured, each would
+    // add the same error to the one offset, so by tool the size is only checked; by part it corrects.
+    let bore = ProbeCycle::Bore { diameter: 1.0 * IN };
+    let update = solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.254 };
+    let sized = probe_path(
+        "Probe size",
+        vec![rapid(p(1.0, 1.0, 1.0)), guarded(p(1.0, 1.0, 0.4)), probe_updating(p(1.0, 1.0, 0.4), bore, update), guarded(p(1.0, 1.0, 1.0))],
+    );
+    let sized = [face("Face", "em"), sized];
+    let post = |s: &Setup| run_warned(&vf2(), s, &probe_tools(), &sized, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let corrects = |text: &str| text.lines().filter(|l| l.contains("P9814") && l.split_whitespace().any(|w| w.starts_with('T'))).count();
+    let (text, warnings) = post(&s);
+    assert_eq!((text.matches("G65 P9814").count(), corrects(&text)), (2, 0), "{text}");
+    assert_eq!(text.matches("SIZE OUT OF TOLERANCE").count(), 2, "{text}");
+    assert_eq!(warnings.iter().filter(|w| w.text.contains("the same tool offset again")).count(), 1, "{warnings:?}");
+    s.run_order = RunOrder::ByPart;
+    let (text, warnings) = post(&s);
+    assert_eq!((text.matches("G65 P9814").count(), corrects(&text)), (2, 2), "{text}");
+    assert!(!warnings.iter().any(|w| w.text.contains("the same tool offset again")), "{warnings:?}");
+    s.run_order = RunOrder::ByTool;
+    // The setup alone posts as before: no offset after the names.
+    s.run_on.clear();
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!text.contains(" - G5"), "{text}");
+}
+
+/// The 2-10865 line-by-line diff: the shop sets G187 once per operation, P2 on the adaptive and
+/// P3 on the contours, the bore and the chamfer, and never changes it inside an operation; a
+/// contour that leaves stock roughs. The strategies' own "last depth is finishing" mark is
+/// overruled for those operations, and a facing operation keeps its face level.
+#[test]
+fn smoothing_is_set_once_per_operation_by_what_the_operation_does() {
+    let kind = |v: serde_json::Value| -> OperationKind {
+        let mut v = v;
+        if let Some(m) = v.as_object_mut() {
+            let face = operation("x", Compensation::Computer);
+            if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = face.kind {
+                m.insert("passes".into(), serde_json::to_value(passes).unwrap_or_default());
+            }
+        }
+        OperationKind::ThreeAxis(serde_json::from_value(v).unwrap_or_else(|e| panic!("{e}")))
+    };
+    let moves = || {
+        vec![section("depth 1", false), rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0), section("depth 2", true), line(p(2.0, 0.0, 1.0), 10.0)]
+    };
+    let shop = solidcraft_cam_kinematics::haas_shop_post_defaults();
+    let levels = |k: OperationKind| -> Vec<String> {
+        let mut s = setup(54);
+        let mut op = operation("op", Compensation::Computer);
+        op.kind = k;
+        s.operations = vec![op];
+        let text = run_setup(&vf2(), &s, &tools(), &[path("op", "em", 5000.0, moves())], shop.clone(), None).unwrap_or_default();
+        text.lines().filter(|l| l.contains("G187")).map(|l| l.split_once(' ').map_or(l, |(_, b)| b).to_string()).collect()
+    };
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "adaptive2d", "faces": [], "optimal_load": 1.0}))), ["G187 P2"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}))), ["G187 P3"]);
+    assert_eq!(levels(kind(serde_json::json!({"strategy": "chamfer2d", "edges": [], "width": 0.5, "tip_offset": 0.5}))), ["G187 P3"]);
+    // A contour leaving stock for a later pass roughs.
+    let mut rough = kind(serde_json::json!({"strategy": "contour2d", "edges": [], "side": "outside"}));
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) = &mut rough {
+        passes.radial_stock_to_leave = 0.25;
+    }
+    assert_eq!(levels(rough), ["G187 P2"]);
+    // Facing keeps its level; an operation the rule doesn't name follows its sections as before.
+    assert_eq!(levels(operation("op", Compensation::Computer).kind), ["G187 P1"]);
+}
+
+/// The 2-10865 line-by-line diff: the shop drills a row of holes in one cycle, the next hole by
+/// its `X` alone (`G98 G81 X-0.75 ...`, `X0.75`, `G80`). A rapid between two holes of the same
+/// cycle at the level the cycle returns to (G98) is that `X Y` block; any other rapid still
+/// cancels the cycle first.
+#[test]
+fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let moves = vec![
+        rapid(p(0.0, 0.0, 1.0)),
+        cycle(p(0.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        rapid(p(1.0, 0.0, 1.0)),
+        cycle(p(1.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // Up and over: not at the return level, so the cycle ends first.
+        rapid(p(1.0, 0.0, 2.0)),
+        rapid(p(3.0, 0.0, 2.0)),
+        cycle(p(3.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+        // At the return level but not over the next hole: never an X Y block inside the cycle.
+        rapid(p(4.0, 1.0, 2.0)),
+        cycle(p(5.0, 0.0, 0.0), drill, 0.25, 0.1, 5.0),
+    ];
+    let text = run(&vf2(), &[path("Holes", "drill", 2000.0, moves)]);
+    assert_block(
+        &text,
+        &[
+            "G98 G81 X0. Y0. Z-0.25 R0.1 F5.",
+            "X1. Y0.",
+            "G80",
+            "G00 Z2.",
+            "X3.",
+            "G98 G81 X3. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+            "G00 X4. Y1.",
+            "G98 G81 X5. Y0. Z-0.25 R0.1 F5.",
+            "G80",
+        ],
+    );
+}
+
+/// The 2-10865 diff: between the two webs the toolpath rose to the same clearance twice, and the
+/// post wrote the same `G65 P9810` twice. A protected move to where the probe already is moves
+/// nothing and is not written.
+#[test]
+fn a_protected_move_to_where_the_probe_is_is_not_written() {
+    use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
+    let moves = vec![
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+        rapid(p(1.0, 1.0, 1.0)),
+        guarded(p(1.0, 1.0, 0.4)),
+        probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+        rapid(p(1.0, 1.0, 1.0)),
+    ];
+    let text = post_probe(55, probe_path("Probe top", moves), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_block(
+        &text,
+        &[
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9810 X1. Y1. Z0.4 F40.",
+            "G65 P9811 Z0. Q0.4 S2.",
+            "G65 P9810 X1. Y1. Z1. F40.",
+            "G65 P9833",
+        ],
+    );
+}
+
+/// Vera on #498: an operation whose name is blank is called by its id, so it still gets a
+/// comment of its own.
+#[test]
+fn an_operation_with_a_blank_name_is_called_by_its_id() {
+    let mut s = setup(54);
+    let mut op = operation("op-8", Compensation::Computer);
+    op.name = "  ".into();
+    s.operations = vec![op];
+    let moves = vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let text = run_setup(&vf2(), &s, &tools(), &[path("op-8", "em", 5000.0, moves)], PostOptions::default(), None).unwrap_or_default();
+    assert!(text.contains("(OP-8)"), "{text}");
+}
+
+/// Vera on #498: two posted operations with the same name get the same comment, so the program
+/// can't tell them apart: the later one is named in a warning.
+#[test]
+fn two_operations_with_one_name_are_said() {
+    let mut s = setup(54);
+    let mut a = operation("op-1", Compensation::Computer);
+    a.name = "Face1".into();
+    let mut b = operation("op-2", Compensation::Computer);
+    b.name = "face1 ".into();
+    s.operations = vec![a, b];
+    let moves = || vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)];
+    let paths = [path("op-1", "em", 5000.0, moves()), path("op-2", "em", 5000.0, moves())];
+    let (_, warnings) = run_warned(&vf2(), &s, &tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let said: Vec<_> = warnings.iter().filter(|w| w.text.contains("also called")).collect();
+    assert_eq!(said.len(), 1, "{warnings:?}");
+    assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }

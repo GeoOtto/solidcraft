@@ -347,6 +347,8 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
