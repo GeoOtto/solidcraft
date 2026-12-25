@@ -141,16 +141,19 @@ fn straight_out<K: Regions>(kernel: &K, pick: &Region2, side: FloorSides, off: &
         if !part.is_empty() && !strips.is_empty() {
             strips = boolean(&strips, part, BoolOp::Cut)?;
         }
-        // The strips reach over a plain outline's edge from inside the pick, so it does for
-        // the pick; where it lies a hair past it, the part is taken away.
-        let mut grown = match &outline {
+        // The strips reach well inside the pick along a plain outline's runs, so what of it lies
+        // within the drawing of those is left to them: nothing past the pick comes in unchecked.
+        let grown = match &outline {
             _ if strips.is_empty() => Vec::new(),
             None => boolean(one, &strips, BoolOp::Union)?,
-            Some(outer) => boolean(&[Region2 { outer: outer.clone(), holes: pick.holes.clone() }], &strips, BoolOp::Union)?,
+            Some(plainer) => {
+                let mut base = vec![Region2 { outer: plainer.outer.clone(), holes: pick.holes.clone() }];
+                for e in &plainer.edge {
+                    base = boolean(&base, std::slice::from_ref(e), BoolOp::Cut)?;
+                }
+                boolean(&base, &strips, BoolOp::Union)?
+            }
         };
-        if outline.is_some() && !part.is_empty() && !grown.is_empty() {
-            grown = boolean(&grown, part, BoolOp::Cut)?;
-        }
         let mut kept = Vec::new();
         for piece in grown {
             if !boolean(std::slice::from_ref(&piece), &inside, BoolOp::Intersect)?.is_empty() {
@@ -269,7 +272,7 @@ enum Past {
 /// corners between two that meet at an outside corner: those over a lower floor or as wide as one
 /// (`over_part`), and those out to the stock's edge where the part ends (`past_part`). Where runs
 /// of small sides were made plain, the outline that way too.
-fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<(Strips, Option<Loop2>), ToolpathError> {
+fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<(Strips, Option<Plainer>), ToolpathError> {
     // Counter-clockwise, so outward is on the right.
     let outer = if outer.signed_area() < 0.0 { outer.reversed() } else { outer.clone() };
     let lies_in = |regions: &[Region2], q: Vec2| -> Result<bool, ToolpathError> {
@@ -325,6 +328,13 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
 /// Strips over a lower floor or as wide as one, and those out to the stock's edge.
 type Strips = (Vec<Region2>, Vec<Region2>);
 
+/// What [`small_sides`] made of an outline: the outline with its runs of small sides plain, and
+/// what lies within the plain drawing of those runs, so that without it nothing is past the pick.
+struct Plainer {
+    outer: Loop2,
+    edge: Vec<Region2>,
+}
+
 /// Runs of at least this many sides, each shorter than the tool's radius, are run off as one.
 const SMALL_SIDES: usize = 6;
 
@@ -332,13 +342,14 @@ const SMALL_SIDES: usize = 6;
 const ROUGH: f64 = 0.1;
 
 /// The strips past an outline's runs of small sides (a curve from another CAD comes as hundreds),
-/// which `stretches` they cover, and the outline with those runs made plain. One strip a side would be hundreds of joins, which take
-/// long and which the kernel ends up refusing. So the outline is grown in one step instead, and
-/// what lies past a run is cut out of that, square off the run's two ends.
-fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<'_>) -> Result<(Vec<bool>, Strips, Option<Loop2>), ToolpathError> {
+/// which `stretches` they cover, and the outline with those runs made plain. One strip a side
+/// would be hundreds of joins, which take long and which the kernel ends up refusing. So the
+/// outline is grown in one step instead, and what lies past a run is cut out of that, square off
+/// the run's two ends.
+fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<'_>) -> Result<(Vec<bool>, Strips, Option<Plainer>), ToolpathError> {
     let n = stretches.len();
     let is_small = |i: usize| stretches[i].1 != Past::Wall && stretches[i].0.length() < off.radius;
-    let (runs, whole_way) = runs_of(n, is_small);
+    let (runs, _) = runs_of(n, is_small);
     let mut covered = vec![false; n];
     let mut strips = (Vec::new(), Vec::new());
     if runs.is_empty() {
@@ -352,15 +363,20 @@ fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<
     let plain = [counter_clockwise(plainer(&sides, &runs, rough))];
     let core = offset_regions(kernel, &plain, -(rough + CLEARLY))?;
     let grown = |reach: f64| -> Result<Vec<Region2>, ToolpathError> { boolean(&offset_regions(kernel, &plain, reach + rough)?, &core, BoolOp::Cut) };
-    let ends_part = |&(first, count): &(usize, usize)| 2 * (0..count).filter(|k| stretches[(first + k) % n].1 == Past::Nothing).count() > count;
     let near = grown(off.over_part)?;
-    let far = if runs.iter().any(ends_part) { grown(off.past_part)? } else { Vec::new() };
+    let edge = boolean(&offset_regions(kernel, &plain, rough + CLEARLY)?, &offset_regions(kernel, &plain, -(rough + 0.5 * CLEARLY))?, BoolOp::Cut)?;
+    let mut far: Option<Vec<Region2>> = None;
+    let mut edges = Vec::new();
     for (first, count) in runs {
-        let side = |k: usize| &stretches[(first + k) % n];
-        let beside = |ring: &[Region2], reach: f64| -> Result<Vec<Region2>, ToolpathError> {
+        let beside = |ring: &[Region2], reach: f64, (first, count): (usize, usize)| -> Result<Vec<Region2>, ToolpathError> {
+            let side = |k: usize| &stretches[(first + k) % n];
             let mut left = ring.to_vec();
-            if !whole_way {
+            // Where the outline turns in, the way square off an end can cross the run again.
+            let mut across = false;
+            let mut chords: Vec<Seg2> = Vec::new();
+            if count < n {
                 let run: Vec<Seg2> = (0..count).map(|k| side(k).0).collect();
+                chords = plain_run(&run, false, rough);
                 let back: Vec<Seg2> = run.iter().rev().map(|s| s.reversed()).collect();
                 let wall = |i: usize| stretches[i % n].1 == Past::Wall;
                 let (before, after) = ((first + n - 1) % n, (first + count) % n);
@@ -371,6 +387,8 @@ fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<
                 for (end, wall, beyond, turn) in ends {
                     let Some((at, along)) = end else { continue };
                     let to = at + along.perp() * (-2.0 * turn * reach);
+                    let off_end = Seg2::Line { a: at + (to - at) * (rough / reach.max(rough)), b: to };
+                    across |= chords.iter().any(|c| !seg_meets_seg(&off_end, c).is_empty());
                     // From well inside the core, halfway between the run and the side beyond it.
                     let angle = (turn * along.cross(beyond)).det_atan2(along.dot(beyond)).rem_euclid(std::f64::consts::TAU);
                     let (sin, cos) = ((0.5 * angle).det_sin(), (0.5 * angle).det_cos());
@@ -391,16 +409,44 @@ fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<
                     }
                 }
             }
+            // Then what is cut away past it is carried straight out of the sides between.
+            if across && chords.len() > 2 {
+                kept.extend(chords[1..chords.len() - 1].iter().filter_map(|c| strip(c, reach)));
+            }
             Ok(kept)
         };
-        strips.0.extend(beside(&near, off.over_part)?);
-        if ends_part(&(first, count)) {
-            strips.1.extend(beside(&far, off.past_part)?);
+        strips.0.extend(beside(&near, off.over_part, (first, count))?);
+        edges.extend(beside(&edge, rough + CLEARLY, (first, count))?);
+        for run in past_the_part(stretches, (first, count)) {
+            if far.is_none() {
+                far = Some(grown(off.past_part)?);
+            }
+            strips.1.extend(beside(far.as_deref().unwrap_or_default(), off.past_part, run)?);
         }
         (0..count).for_each(|k| covered[(first + k) % n] = true);
     }
     let [plain] = plain;
-    Ok((covered, strips, Some(plain.outer)))
+    Ok((covered, strips, Some(Plainer { outer: plain.outer, edge: edges })))
+}
+
+/// The parts of a run (its first side and how many) past which the part ends. A change that lasts
+/// fewer than [`SMALL_SIDES`] sides is a ripple, and goes with what is before it.
+fn past_the_part(stretches: &[(Seg2, Past)], (first, count): (usize, usize)) -> Vec<(usize, usize)> {
+    let n = stretches.len();
+    let ends = |k: usize| stretches[(first + k) % n].1 == Past::Nothing;
+    let mut parts: Vec<(usize, usize, bool)> = Vec::new();
+    let mut k = 0;
+    while k < count {
+        let same = (k..count).take_while(|&j| ends(j) == ends(k)).count();
+        match parts.last_mut() {
+            Some(last) if same < SMALL_SIDES || last.2 == ends(k) => last.1 += same,
+            // One that starts with a ripple goes with what follows.
+            Some(last) if last.1 < SMALL_SIDES => (last.1, last.2) = (last.1 + same, ends(k)),
+            _ => parts.push((k, same, ends(k))),
+        }
+        k += same;
+    }
+    parts.into_iter().filter(|p| p.2).map(|p| ((first + p.0) % n, p.1)).collect()
 }
 
 /// The runs of at least [`SMALL_SIDES`] small sides of an outline of `n`, each as its first side
@@ -435,24 +481,31 @@ fn plainer(sides: &[Seg2], runs: &[(usize, usize)], rough: f64) -> Loop2 {
             i += 1;
             continue;
         };
-        let mut pts: Vec<Vec2> = (i..i + count).flat_map(|k| [side(k).start(), side(k).mid()]).collect();
-        pts.push(side(i + count - 1).end());
-        // The farthest point from a straight side splits it, until none is farther than `rough`.
-        // One that goes all the way round starts as two halves.
-        let last = pts.len() - 1;
-        let (mut kept, mut todo) = (vec![0], if count == n { vec![(last / 2, last), (0, last / 2)] } else { vec![(0, last)] });
-        while let Some((a, b)) = todo.pop() {
-            let line = Seg2::Line { a: pts[a], b: pts[b] };
-            let away = |k: usize| line.point_at(line.closest_param(pts[k])).dist(pts[k]);
-            match (a + 1..b).map(|k| (k, away(k))).max_by(|x, y| x.1.total_cmp(&y.1)) {
-                Some((k, d)) if d > rough => todo.extend([(k, b), (a, k)]),
-                _ => kept.push(b),
-            }
-        }
-        segs.extend(kept.windows(2).map(|w| Seg2::Line { a: pts[w[0]], b: pts[w[1]] }));
+        let run: Vec<Seg2> = (i..i + count).map(|k| *side(k)).collect();
+        segs.extend(plain_run(&run, count == n, rough));
         i += count;
     }
     Loop2 { segs }
+}
+
+/// The joined sides `run` as few straight ones, within `rough`; `round` when it ends where it starts.
+fn plain_run(run: &[Seg2], round: bool, rough: f64) -> Vec<Seg2> {
+    let Some(end) = run.last().map(|s| s.end()) else { return Vec::new() };
+    let mut pts: Vec<Vec2> = run.iter().flat_map(|s| [s.start(), s.mid()]).collect();
+    pts.push(end);
+    // The farthest point from a straight side splits it, until none is farther than `rough`.
+    // One that goes all the way round starts as two halves.
+    let last = pts.len() - 1;
+    let (mut kept, mut todo) = (vec![0], if round { vec![(last / 2, last), (0, last / 2)] } else { vec![(0, last)] });
+    while let Some((a, b)) = todo.pop() {
+        let line = Seg2::Line { a: pts[a], b: pts[b] };
+        let away = |k: usize| line.point_at(line.closest_param(pts[k])).dist(pts[k]);
+        match (a + 1..b).map(|k| (k, away(k))).max_by(|x, y| x.1.total_cmp(&y.1)) {
+            Some((k, d)) if d > rough => todo.extend([(k, b), (a, k)]),
+            _ => kept.push(b),
+        }
+    }
+    kept.windows(2).map(|w| Seg2::Line { a: pts[w[0]], b: pts[w[1]] }).collect()
 }
 
 /// `region` with its runs of sides shorter than `radius` made plain, and how far that may be off.
