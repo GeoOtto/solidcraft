@@ -643,6 +643,8 @@ pub struct OperationForm {
     pub(crate) open_under: PartRead<f64>,
     /// Where the walls that hang from a contour's picked edges end (`walls_foot`), mm.
     pub(crate) walls_foot: Option<f64>,
+    /// What it was read for.
+    walls_read: Option<ReadKey>,
     pub break_through: String,
     /// How far the tool stays off the setup's fixtures, sideways and over them (George, 2026-12-24:
     /// "where can i overide the clearance to be smaller").
@@ -1192,6 +1194,7 @@ impl OperationForm {
             tip_through: false,
             open_under: PartRead::default(),
             walls_foot: None,
+            walls_read: None,
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_avoid: FixtureAvoid::DEFAULT,
@@ -5792,6 +5795,23 @@ pub(crate) fn tip_radius(p: &Manufacture, form: &OperationForm) -> Option<f64> {
     p.tool(&form.tool).map(|t| solidcraft_cam_library::cusp::round_end(t, 0.0).unwrap_or(0.0))
 }
 
+/// Read how low the walls under a contour's picked edges go, once for the picks, the plane and the
+/// design: a long outline has hundreds of edges, and its other rows measure the picks again.
+fn read_walls_foot(app: &SolveApp, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Contour || form.geometry.is_empty() {
+        (form.walls_foot, form.walls_read) = (None, None);
+        return;
+    }
+    let by = json!({"setup": form.setup, "plane": form.plane(), "edges": form.geometry});
+    let key = (app.session.uid, app.session.revision, String::new(), by);
+    if form.walls_read.as_ref() == Some(&key) {
+        return;
+    }
+    let foot = |st: Arc<_>| solidcraft_engine::cmd::manufacture_plane::walls_foot(&st, &app.session, &form.setup, form.plane(), &form.geometry);
+    form.walls_foot = app.session.world_state().ok().and_then(foot);
+    form.walls_read = Some(key);
+}
+
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
 /// there or refuses, the heights stay as they are for the person to type.
 pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
@@ -5809,13 +5829,7 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     if let (Some(r), Some(o)) = (form.measured_for, params.as_object_mut()) {
         o.insert("tip_radius".into(), json!(r));
     }
-    form.walls_foot = None;
-    if form.strategy == StrategyChoice::Contour {
-        let foot = |st: std::sync::Arc<_>| {
-            solidcraft_engine::cmd::manufacture_plane::walls_foot(&st, &app.session, &form.setup, form.plane(), &form.geometry)
-        };
-        form.walls_foot = app.session.world_state().ok().and_then(foot);
-    }
+    read_walls_foot(app, form);
     if let Ok(answer) = app.run("cam.geometry.measure", params) {
         let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
         let walls = items.clone().map(|i| {

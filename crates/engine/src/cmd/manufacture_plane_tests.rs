@@ -840,33 +840,37 @@ fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
     let pin = ("solid.cylinder", json!({"diameter": 10, "height": 10, "base": [20, 20, 10], "operation": "new", "body_name": "Pin"}));
     let chamfer = ("solid.chamfer", json!({"edges": [[25, 20, 10]], "distance": 1, "body": "Part"}));
     let up = [0.0, 0.0, 1.0];
-    let all = Some(1e6);
-    // What is done to the plate, the other body, and the answer where it is plain by hand.
-    type Case = (&'static str, Vec<(&'static str, Value)>, Option<&'static str>, Option<f64>);
+    let all = || vec![1e6];
+    // What is done to the plate, the other body, and the answers where they are plain by hand: one
+    // for every wall of the hole, or each wall's own from the lowest up.
+    type Case = (&'static str, Vec<(&'static str, Value)>, Option<&'static str>, Vec<f64>);
     let cases: Vec<Case> = vec![
-        ("nothing", vec![], None, all),
-        ("a flange under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 4.0], "new")], Some("Under"), Some(6.0)),
-        ("a second plate flush under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 10.0], "new")], Some("Under"), Some(0.0)),
-        ("a block under the plate, clear of it", vec![block("Beside", [30.0, 0.0, 0.0], [10.0, 10.0, 10.0], "new")], Some("Beside"), all),
-        ("a block standing in it, flush both ways", vec![block("In", [18.0, 18.0, 10.0], [4.0, 4.0, 10.0], "new")], Some("In"), Some(0.0)),
-        ("a pin that fills it", vec![pin], Some("Pin"), Some(0.0)),
-        ("a web in its lower half", vec![block("Part", [14.0, 14.0, 11.0], [12.0, 12.0, 2.0], "join")], None, Some(0.0)),
-        ("a cross bar", vec![block("Part", [0.0, 19.0, 12.0], [40.0, 2.0, 2.0], "join")], None, Some(0.0)),
-        ("a cross hole low in it", vec![round(4.0, 40.0, [0.0, 20.0, 13.0], [1.0, 0.0, 0.0])], None, all),
-        ("a cross hole breaking the bottom", vec![round(4.0, 40.0, [0.0, 20.0, 11.0], [1.0, 0.0, 0.0])], None, None),
-        ("a chamfer at its bottom", vec![chamfer], None, None),
-        ("a bigger hole up from the bottom", vec![round(16.0, 4.0, [20.0, 20.0, 10.0], up)], None, None),
-        ("a foot of the plate, clear of it", vec![block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")], None, all),
+        ("nothing", vec![], None, all()),
+        ("a flange under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 4.0], "new")], Some("Under"), vec![6.0]),
+        ("a second plate flush under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 10.0], "new")], Some("Under"), vec![0.0]),
+        ("a block under the plate, clear of it", vec![block("Beside", [30.0, 0.0, 0.0], [10.0, 10.0, 10.0], "new")], Some("Beside"), all()),
+        ("a block standing in it, flush both ways", vec![block("In", [18.0, 18.0, 10.0], [4.0, 4.0, 10.0], "new")], Some("In"), vec![0.0]),
+        ("a pin that fills it", vec![pin], Some("Pin"), vec![0.0]),
+        // It closes the hole: the short wall under it is open below, the one over it is blind.
+        ("a web right across it", vec![block("Part", [14.0, 14.0, 11.0], [12.0, 12.0, 2.0], "join")], None, vec![1e6, 0.0]),
+        ("a web in its lower half", vec![block("Part", [14.0, 17.0, 11.0], [12.0, 6.0, 2.0], "join")], None, vec![0.0]),
+        ("a cross bar", vec![block("Part", [0.0, 19.0, 12.0], [40.0, 2.0, 2.0], "join")], None, vec![0.0]),
+        ("a cross hole low in it", vec![round(4.0, 40.0, [0.0, 20.0, 13.0], [1.0, 0.0, 0.0])], None, all()),
+        ("a cross hole breaking the bottom", vec![round(4.0, 40.0, [0.0, 20.0, 11.0], [1.0, 0.0, 0.0])], None, vec![]),
+        ("a chamfer at its bottom", vec![chamfer], None, vec![]),
+        ("a bigger hole up from the bottom", vec![round(16.0, 4.0, [20.0, 20.0, 10.0], up)], None, vec![]),
+        ("a foot of the plate, clear of it", vec![block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")], None, all()),
         (
             "a foot of the plate under it",
             vec![block("Part", [0.0, 0.0, 0.0], [40.0, 40.0, 3.0], "join"), block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")],
             None,
-            Some(7.0),
+            vec![7.0],
         ),
     ];
     let tilt = 0.35_f64;
     let lean = [tilt.sin(), 0.0, tilt.cos()];
     let turned = ([5.0, 3.0, 2.0], [0.8, 0.6, 0.0], up);
+    let mut wrong = Vec::new();
     // Drilled square to the plate, square with the setup turned, and leaning over in a tilted plane.
     for (way, axis, plane) in
         [("square", up, None), ("turned", up, Some(turned)), ("leaning", lean, Some(([0.0; 3], [tilt.cos(), 0.0, -tilt.sin()], lean)))]
@@ -896,24 +900,43 @@ fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
             let b = st.body("Part").unwrap();
             let names = solidcraft_doc::naming::face_names(b);
             let setup = s.doc.manufacture.setup(&setup).unwrap();
-            let mut walls = 0;
-            for f in (0..names.len()).filter(|f| {
-                matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { axis: a, radius, .. })
-                    if (radius - 5.0).abs() < 1e-6 && (a.x * axis[0] + a.y * axis[1] + a.z * axis[2]).abs() > 0.999)
-            }) {
-                let hole = [format_geometry_ref("Part", &names[f])];
+            // The hole's walls from the lowest up, each with how high it reaches.
+            let mut walls: Vec<(usize, [f64; 2])> = (0..names.len())
+                .filter(|f| {
+                    matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { axis: a, radius, .. })
+                        if (radius - 5.0).abs() < 1e-6 && (a.x * axis[0] + a.y * axis[1] + a.z * axis[2]).abs() > 0.999)
+                })
+                .map(|f| {
+                    let edges = b.edge_points();
+                    let of = edges.iter().filter(|(faces, _)| faces.iter().any(|x| *x as usize == f));
+                    let z = of.flat_map(|(_, points)| points.iter().map(|p| p.z));
+                    (f, z.fold([f64::MAX, f64::MIN], |[l, h], z| [l.min(z), h.max(z)]))
+                })
+                .collect();
+            walls.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            let mut read = 0;
+            for (nth, (f, [low, high])) in walls.iter().enumerate() {
+                let hole = [format_geometry_ref("Part", &names[*f])];
                 let stop = std::sync::atomic::AtomicBool::new(false);
                 let told = |by_boxes: bool| open_under_by(&st, setup, plane.as_ref(), &hole, &stop, by_boxes);
                 let (boxes, lines) = (told(true), told(false));
-                assert_eq!(boxes, lines, "{way}, {what}");
-                walls += usize::from(lines.is_some());
-                if let (Some(open), Some(got), true) = (open, lines, way != "leaning") {
-                    assert!((got - open).abs() < 1e-6, "{way}, {what}: {got}");
+                let wall = format!("{way}, {what}, wall Z{low:.3} to Z{high:.3}");
+                if boxes != lines {
+                    wrong.push(format!("{wall}: {boxes:?} by boxes, {lines:?} by lines"));
+                }
+                read += usize::from(lines.is_some());
+                if let (Some(open), Some(got), true) = (open.get(nth).or(open.last()), lines, way != "leaning")
+                    && (got - open).abs() > 1e-6
+                {
+                    wrong.push(format!("{wall}: {got}, not {open}"));
                 }
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 assert_eq!(open_under_by(&st, setup, plane.as_ref(), &hole, &stop, true), None);
             }
-            assert!(walls > 0, "{way}, {what}");
+            if read == 0 {
+                wrong.push(format!("{way}, {what}: no wall read"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

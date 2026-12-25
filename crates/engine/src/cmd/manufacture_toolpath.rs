@@ -2048,7 +2048,7 @@ fn face_rooms(frame: &Frame, b: &ModelBody) -> Option<Vec<FaceRoom>> {
                 FaceShape::Round { at: frame.point_in(arr(origin)), radius, slope: 0.0 }
             }
             Some(FaceSurface::Cone { apex, axis, half_angle }) if along(arr(axis.vec())) => {
-                FaceShape::Round { at: frame.point_in(arr(apex)), radius: 0.0, slope: half_angle.tan().abs() }
+                FaceShape::Round { at: frame.point_in(arr(apex)), radius: 0.0, slope: half_angle.det_tan().abs() }
             }
             _ => FaceShape::Other,
         };
