@@ -240,7 +240,7 @@ fn blank(toolpaths: [&Toolpath; 2]) -> AirMap<'static> {
     let (lo, hi) = area(&tool(), &tool(), toolpaths[0], toolpaths[1]).unwrap();
     let top = |x: f64, y: f64| Ok(((0.0..=40.0).contains(&x) && (0.0..=20.0).contains(&y)).then_some(10.0));
     let tol = ImportedFrom::COMPARE_TOLERANCE;
-    let near = |x: f64, y: f64, within: f64| Ok((x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 20.0) - y).le(&within).then_some(10.0));
+    let near = |x: f64, y: f64, within: f64| Ok((x.clamp(0.0, 40.0) - x).det_hypot(y.clamp(0.0, 20.0) - y).le(&within).then_some(10.0));
     AirMap::sample(lo, hi, 0.25, tol, top).unwrap().asking(near)
 }
 
