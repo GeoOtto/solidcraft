@@ -1615,13 +1615,13 @@ fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
         // The tips with which the tool only rolls: over the top rim, and over the edge.
         let rim = 20.0 - 0.5 * corner;
         let edge = [10.0 - corner * (1.0 - 85f64.to_radians().det_cos()), 10.0 - 0.5 * corner];
-        for down in [2.4, 1.7, 0.2] {
+        for down in [2.4, 1.7, 0.8, 0.2] {
             let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
             let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
             assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
             let gap = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
-            // One level at most in the edge's 2.1 or .8 mm with the taller steps, several with the last.
-            if down > 1.0 {
+            // One level or two in the edge's 2.1 or .8 mm with the taller steps, more with the last.
+            if down > 0.7 {
                 assert!(gap < down + 0.01, "a step {gap} high, corner {corner}, down {down}: {at:?}");
             } else {
                 assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "passes stacked on an edge, corner {corner}: {at:?}");
@@ -1651,7 +1651,7 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
             let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
             assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
             let said =
-                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("One pass is left out here")));
+                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
             assert!(!said, "{name}, down {down}: {:?}", made.findings);
         }
     }
