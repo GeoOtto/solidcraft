@@ -312,7 +312,7 @@ fn came_in(app: &SolveApp, card: &mut Card) {
     let world = crate::open_meshing::session_world(&app.session);
     let mut new: Vec<String> = exact_bodies(&world).into_iter().filter(|n| !there.contains(n)).collect();
     if let Some(name) = new.pop() {
-        card.picks[1] = Some(name).filter(|_| new.is_empty());
+        card.picks[1] = new.is_empty().then_some(name);
     }
 }
 
@@ -772,7 +772,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
             });
             if card.job.is_some() {
                 ui.horizontal(|ui| {
-                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Inline);
                     if ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked() {
                         (card.job, card.answer) = (None, Answer::Stopped);
                     }
@@ -788,7 +788,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 }
                 Answer::Stopped => {
                     ui.horizontal(|ui| {
-                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Note("rev_compare_stopped"));
+                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Inline);
                         if ui_kit::button(ui, tr!("ui.rev_compare.again"), ui_kit::Button::Small).clicked() {
                             card.read = None;
                         }
