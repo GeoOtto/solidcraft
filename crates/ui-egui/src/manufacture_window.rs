@@ -1419,7 +1419,7 @@ pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value)
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
 /// `eye` (Some(shown)) puts a show/hide eye at the row's end, outside the label, as the
 /// Browser's rows have; a click on it flips `shown`. The room its marks take before the eye is `marks`
-/// ([`Marks::room`]).
+/// ([`Marks::room`]). A name cut short reads whole on hover.
 fn tree_row(
     ui: &mut egui::Ui,
     key: &str,
@@ -1441,6 +1441,7 @@ fn tree_row(
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
     let eye_width = if eye.is_some() { ui_kit::row_height() + marks + end_space } else { 0.0 };
+    let mut cut_short = false;
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
         // Each row starts with its picture, so a setup and each kind of operation read at a
@@ -1450,6 +1451,7 @@ fn tree_row(
         let alpha = if dim { 0.45 } else { 1.0 };
         crate::icons::paint_icon(ui.painter(), at, icon, alpha);
         let width = (ui.available_width() - eye_width).max(0.0);
+        cut_short = name_width(ui, label) > width;
         ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::text(ui, label, style)).inner
     });
     let full = response.response.rect.with_max_x(ui.max_rect().right());
@@ -1472,15 +1474,19 @@ fn tree_row(
             *shown = !*shown;
         }
     }
-    row
+    if cut_short { row.on_hover_text(label) } else { row }
+}
+
+/// How wide a row's whole name is, points.
+fn name_width(ui: &egui::Ui, label: &str) -> f32 {
+    let t = solidcraft_theme::Tokens::get();
+    ui.painter().layout_no_wrap(label.to_string(), ui_kit::type_face::semibold(t.font_label), t.form_ink).size().x
 }
 
 /// The part of an operation's row its picture and name take, where a drag moves the operation;
 /// beside it a drag picks. A long name takes the row up to its end.
 fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::Rect {
-    let t = solidcraft_theme::Tokens::get();
-    let font = ui_kit::type_face::semibold(t.font_label);
-    let text = ui.painter().layout_no_wrap(label.to_string(), font, t.form_ink).size().x;
+    let text = name_width(ui, label);
     let left = row.left() + indent;
     let right = left + ui_kit::row_height() * 0.8 + ui.spacing().item_spacing.x + text;
     egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
