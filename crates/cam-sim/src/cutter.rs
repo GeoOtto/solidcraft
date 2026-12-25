@@ -555,7 +555,7 @@ impl Cutter {
 
     /// The flutes shrunk by `delta` across only (by a disk at right angles to the axis, not a
     /// ball): every point of the result has the whole disk of radius `delta` about it, square to
-    /// the axis, inside the flutes. A flat or bull nose end mill of radius R and corner r becomes
+    /// the axis, inside the flutes. A flat or bull nose end mill, or a face mill, of radius R and corner r becomes
     /// R − δ with the same corner r, the same bottom and the same top (its profile moved in by δ),
     /// so a cut with it leaves floors where the tool left them. Any other tool, or a corner that
     /// leaves less than δ of flat bottom (R − r < δ), is shrunk all round instead
@@ -570,7 +570,8 @@ impl Cutter {
         }
         let r = tool.diameter / 2.0;
         let corner = if tool.corner_radius.is_finite() { tool.corner_radius.clamp(0.0, r) } else { 0.0 };
-        let flat_or_bull = matches!(tool.kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill) && tool.taper_angle.is_none_or(|a| a == 0.0);
+        let flat_or_bull =
+            matches!(tool.kind, ToolKind::FlatEndMill | ToolKind::BullNoseEndMill | ToolKind::FaceMill) && tool.taper_angle.is_none_or(|a| a == 0.0);
         if !flat_or_bull || r - corner < delta {
             return Cutter::eroded_flutes(tool, delta);
         }
