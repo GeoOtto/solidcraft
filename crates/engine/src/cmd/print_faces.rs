@@ -614,7 +614,7 @@ fn radius_of(cand: &PrintCandidate) -> Option<f64> {
 /// Whether the callout is for the side its view shows, and for the far one: `FARSIDE` or
 /// `NEARSIDE` alone says one, anything else both.
 fn sides_of(text: &str) -> (bool, bool) {
-    let (near, far) = solidcraft_io::print_callouts::sides_said(text);
+    let (near, far) = solidcraft_io::print_sides::sides_said(text);
     (near || !far, far || !near)
 }
 
