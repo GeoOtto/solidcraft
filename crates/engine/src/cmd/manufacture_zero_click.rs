@@ -67,10 +67,33 @@ pub fn places(s: &Session, setup: &Setup) -> Vec<ZeroPlace> {
         .collect()
 }
 
-/// The side of the stock's box (0 low, 1 middle, 2 high) a setup's zero is on along each axis,
-/// from the box in the setup's WCS; `None` where it is on none.
+/// Whether two planes are the same one, whichever way their normals are written.
 #[must_use]
-pub fn sides_of_zero(min: [f64; 3], max: [f64; 3]) -> [Option<usize>; 3] {
+pub fn same_plane(a: &ZeroPlace, b: &ZeroPlace) -> bool {
+    on_plane(b, a.point, a.normal)
+}
+
+/// Whether the plane through `point` square to `normal` is `p`'s.
+fn on_plane(p: &ZeroPlace, point: [f64; 3], normal: [f64; 3]) -> bool {
+    let off: [f64; 3] = std::array::from_fn(|k| point[k] - p.point[k]);
+    let same_way = zero::on_axes(ZeroRule::Plane { point: p.point, normal: p.normal }, &[normal]).is_ok();
+    same_way && dot(off, p.normal).abs() <= ON_THE_PLACE * dot(p.normal, p.normal).sqrt()
+}
+
+/// A side of a box zero is on: the part's (or else the stock's), and 0 low, 1 middle, 2 high.
+pub type SideOn = (bool, usize);
+
+/// The side zero is on along each axis: the stock's where it is on one, else the part's.
+#[must_use]
+pub fn side_on(stock: Option<([f64; 3], [f64; 3])>, part: Option<([f64; 3], [f64; 3])>) -> [Option<SideOn>; 3] {
+    let of = |b: Option<([f64; 3], [f64; 3])>| b.map_or([None; 3], |(min, max)| sides_of_zero(min, max));
+    let (stock, part) = (of(stock), of(part));
+    std::array::from_fn(|k| stock[k].map(|side| (false, side)).or(part[k].map(|side| (true, side))))
+}
+
+/// The side of a box (0 low, 1 middle, 2 high) a setup's zero is on along each axis,
+/// from the box in the setup's WCS; `None` where it is on none.
+fn sides_of_zero(min: [f64; 3], max: [f64; 3]) -> [Option<usize>; 3] {
     std::array::from_fn(|k| [min[k], (min[k] + max[k]) * 0.5, max[k]].iter().position(|v| v.abs() <= zero::ZERO_AGREE_TOL))
 }
 
@@ -114,13 +137,7 @@ pub fn on_fixture(
     let point = design(flat.point);
     let tip = design(std::array::from_fn(|k| flat.point[k] + flat.normal[k]));
     let normal: [f64; 3] = std::array::from_fn(|k| tip[k] - point[k]);
-    // The same plane, whichever way its normal is written.
-    let on = |p: &&ZeroPlace| {
-        let off: [f64; 3] = std::array::from_fn(|k| point[k] - p.point[k]);
-        let same_way = zero::on_axes(ZeroRule::Plane { point: p.point, normal: p.normal }, &[normal]).is_ok();
-        same_way && dot(off, p.normal).abs() <= ON_THE_PLACE * dot(p.normal, p.normal).sqrt()
-    };
-    let Some(place) = places.iter().filter(|p| p.fixture == fixture).find(on) else { return missed() };
+    let Some(place) = places.iter().find(|p| p.fixture == fixture && on_plane(p, point, normal)) else { return missed() };
     let pick = ZeroPick::Datum { fixture: place.fixture.clone(), datum: place.place.clone() };
     Ok(Some(ZeroClick { at, fixture, pick: Some(pick) }))
 }

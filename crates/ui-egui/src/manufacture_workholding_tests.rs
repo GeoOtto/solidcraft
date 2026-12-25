@@ -328,8 +328,9 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
     }
 }
 
-/// Every vise has places for zero, the ones the library names if it names any; the one that holds
-/// the stock comes first, and two like vises are told apart.
+/// Every vise has places for zero: the ones the library names make up its zero if it names any, and
+/// the vise's own are still there to pick (2-10865: no bed to set Z on). The one that holds the
+/// stock comes first, and two like vises are told apart.
 #[test]
 fn a_vise_that_names_no_places_still_has_some_for_zero() {
     let doc = inch_doc();
@@ -339,8 +340,8 @@ fn a_vise_that_names_no_places_still_has_some_for_zero() {
         f.uses.push(u);
     }
     let found = crate::manufacture_window::zero_fixtures(&f);
-    let ids = |k: usize| found[k].datums.iter().filter(|d| !d.2).map(|d| d.0.as_str()).collect::<Vec<_>>();
-    assert_eq!(ids(0), ["vise:bed", "vise:fixed_jaw", "vise:width"], "one place an axis");
+    let ids = |of: &crate::manufacture_setup::ZeroFixture| of.datums.iter().filter(|d| !d.2).map(|d| d.0.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&found[0]), ["vise:bed", "vise:fixed_jaw", "vise:width"], "one place an axis");
     assert_eq!(found[0].id, holder_of(&f).unwrap().0);
     assert_ne!(found[0].id, found[1].id);
     let frame = Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
@@ -348,7 +349,19 @@ fn a_vise_that_names_no_places_still_has_some_for_zero() {
         |id: &str| FixtureDatum { id: id.into(), name: "Bed".into(), kind: DatumKind::Plane, frame, moves_with_jaw: false, on_fixed_jaw: false };
     f.uses[0].def.datums = vec![bed("own")];
     let found = crate::manufacture_window::zero_fixtures(&f);
-    assert_eq!(found[0].datums, vec![("own".to_string(), "Bed".to_string(), false)]);
+    assert_eq!(ids(&found[0]), ["own"], "the library's make up its zero");
+    assert!(found[0].datums.iter().any(|d| d.0 == "vise:bed"), "{:?}", found[0].datums);
+    // Not offered twice: a bed the library names is the vise's bed, one elsewhere is not.
+    let at = |fixture: &str, place: &str, z: f64| solidcraft_engine::cmd::manufacture_zero_click::ZeroPlace {
+        fixture: fixture.into(),
+        place: place.into(),
+        point: [z, 0.0, z],
+        normal: [0.0, 0.0, 1.0],
+        axis: Some(2),
+    };
+    let places = [at("a", "own", 50.0), at("a", "vise:bed", 50.0), at("a", "vise:jaw_top", 90.0), at("b", "vise:bed", 50.0)];
+    let twice = places.each_ref().map(|p| crate::manufacture_window::lies_on_a_named_one(p, &places));
+    assert_eq!(twice, [false, true, false, false]);
 }
 
 /// A vise added starts in the setup's offset, the next ones in the next free ones; the setup's
@@ -544,7 +557,18 @@ fn opening_a_saved_setup_moves_no_vise() {
     let (tall, short) = (Some(100.0), Some(20.0));
     let saved = |grip: Option<f64>| {
         let config = FixtureConfig { grip, ..plain_config() };
-        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+        let uses = [FixtureUse {
+            id: String::new(),
+            def: vise(),
+            config,
+            at: None,
+            offset: None,
+            idle: false,
+            group: None,
+            joined: None,
+            piece: None,
+            jaws: None,
+        }];
         edit_fields(&doc, &json!({ "workholding": uses }))
     };
     let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;

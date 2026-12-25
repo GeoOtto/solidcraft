@@ -140,7 +140,7 @@ pub(super) struct FirstHit {
 /// The first face of a fixture of `setup`, placed as `placed`, on a ray in the design.
 ///
 /// # Errors
-/// A body's place can't be read.
+/// A body's place can't be read, or a body's model can't be, so it may stand in front of the one met.
 pub(super) fn first_on_fixture(
     setup: &Setup,
     placed: &Placement,
@@ -153,12 +153,16 @@ pub(super) fn first_on_fixture(
     let (from, along) = (turned(origin) + Vec3::new(m[3][0], m[3][1], m[3][2]), turned(direction));
     // Every body asked alone, and the nearest hit kept: distances are along the same ray.
     let mut best: Option<FirstHit> = None;
+    let mut unread: Option<&str> = None;
     for b in &placed.bodies {
         let Some(at) = setup.workholding.iter().position(|u| u.use_id() == b.fixture) else { continue };
         let (Some(u), Some(f)) = (setup.workholding.get(at), placed.fixtures.iter().find(|f| f.id == b.fixture)) else { continue };
         let model = b.model.as_ref().unwrap_or(&u.def.model);
-        let Some(import) = read_model_for_picture(folder, model) else { continue };
-        let Some(body) = import.bodies.iter().find(|i| i.name == b.body) else { continue };
+        let import = read_model_for_picture(folder, model);
+        let Some(body) = import.as_ref().and_then(|m| m.bodies.iter().find(|i| i.name == b.body)) else {
+            unread = Some(&u.def.name);
+            continue;
+        };
         let back = rigid(&b.frame, "body").map_err(|e| e.to_string())?.inverse();
         let (o, d) = (back.point(from), back.vector(along));
         let Some((far, hit)) = pick_on(&b.body, &body.body, [o.x, o.y, o.z], [d.x, d.y, d.z]) else { continue };
@@ -168,7 +172,13 @@ pub(super) fn first_on_fixture(
             best = Some(FirstHit { at, hit, jaw, far, along, frame: b.frame, model: model.clone() });
         }
     }
-    Ok(best)
+    match unread {
+        // A jaw that can't be read is not drawn: the click would go through it to the bed.
+        Some(name) if best.is_some() => {
+            Err(format!("a piece of {name:?} can't be read, so what you clicked isn't sure: pick from the list, or type the place"))
+        }
+        _ => Ok(best),
+    }
 }
 
 /// Row `i` of the matrix's turn (by columns) times `d`.

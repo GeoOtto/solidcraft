@@ -5,6 +5,7 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use cad_geom::det::DetMath;
+use solidcraft_cam_fixture::place::Placement;
 use solidcraft_cam_fixture::zero_places::{self, VisePlace};
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
@@ -40,6 +41,15 @@ pub struct ZeroContext<'a> {
     /// sketch points and circle centers) as [`design_rules`] read them from the session: the
     /// solver works on the model state, which does not hold that geometry in a form it can read.
     pub design: &'a [(ZeroPick, Result<ZeroRule, String>)],
+    /// Where the fixtures stand, worked out once for all the picks that read it.
+    pub placed: std::cell::OnceCell<Result<Placement, String>>,
+}
+
+impl ZeroContext<'_> {
+    fn placed(&self) -> Result<&Placement, String> {
+        let place = || solidcraft_cam_fixture::place(self.workholding, self.stock, self.stock_box).map_err(|e| e.to_string());
+        self.placed.get_or_init(place).as_ref().map_err(Clone::clone)
+    }
 }
 
 /// The picks of `picks` (inside axes picks too) that are on the design's own reference geometry,
@@ -354,8 +364,9 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     let u = &c.workholding[at];
     // A place worked out from the vise itself: the library need not name it.
     if let Some(which) = VisePlace::of_id(datum) {
-        let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
-        let found = zero_places::at(c.workholding, &placed, fixture, which).ok_or_else(|| format!("fixture {:?} has no place {datum:?}", u.def.name))?;
+        let placed = c.placed()?;
+        let found =
+            zero_places::at(c.workholding, placed, fixture, which).ok_or_else(|| format!("fixture {:?} has no place {datum:?}", u.def.name))?;
         return Ok(ZeroRule::Plane { point: from_wcs(c.wcs, found.point), normal: wcs_vector(c.wcs, found.normal) });
     }
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
@@ -365,7 +376,7 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
             d.name, u.def.name
         ));
     }
-    let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
+    let placed = c.placed()?;
     let frame = if d.moves_with_jaw || d.on_fixed_jaw {
         // A body of its jaw carries the datum (the fixed jaw moves too on a centering vise).
         let (role, which) = if d.moves_with_jaw { (PartRole::MovingJaw, "moving") } else { (PartRole::FixedJaw, "fixed") };
@@ -685,6 +696,7 @@ fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnc
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
         design: &design_rules(s, picks),
+        placed: std::cell::OnceCell::new(),
     };
     Ok(f(&st, &context))
 }

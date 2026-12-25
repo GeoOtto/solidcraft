@@ -599,6 +599,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
         design: &super::manufacture_zero::design_rules(s, picks),
+        placed: std::cell::OnceCell::new(),
     };
     super::manufacture_zero::solve(&st, &context, picks)
 }
@@ -963,8 +964,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         if setup == s.doc.manufacture.setups[i] && before.occurrences == s.doc.occurrences {
             return Err(bad(CMD, "nothing to change: give at least one field that differs"));
         }
-        let saved =
-            SetupUpdated { setup: setup.id, offset_changed: said, followed: Vec::new(), feeds_filled: Default::default(), feeds_kept: Default::default() };
+        let saved = SetupUpdated {
+            setup: setup.id,
+            offset_changed: said,
+            followed: Vec::new(),
+            feeds_filled: Default::default(),
+            feeds_kept: Default::default(),
+        };
         return serde_json::to_value(saved).map_err(|e| bad(CMD, e.to_string()));
     }
     if let Some(m) = &setup.machine {

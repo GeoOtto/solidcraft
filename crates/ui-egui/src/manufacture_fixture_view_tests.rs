@@ -271,8 +271,14 @@ fn a_click_on_the_vises_bed_sets_zs_zero() {
     crate::i18n::install();
     let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-zero-click-{}", std::process::id()));
     let mut h = zero_waits_for_a_click(&root);
-    h.step(&json!({"call": "ui.view", "params": {"view": "top"}})).unwrap();
-    h.frames(60);
+    // The view fits the part: from this far the whole vise is in it.
+    let look = |h: &mut Harness, view: &str| {
+        h.step(&json!({"call": "ui.view", "params": {"view": view}})).unwrap();
+        h.frames(60);
+        h.app.cam.distance = 700.0;
+        h.frames(2);
+    };
+    look(&mut h, "top");
     let form = |h: &Harness| {
         let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the setup form") };
         (f.place.clone(), f.preview.clone().and_then(|(_, p)| p).expect("the setup reads"))
@@ -301,10 +307,9 @@ fn a_click_on_the_vises_bed_sets_zs_zero() {
     h.frames(3);
     let (on_jaw, _) = form(&h);
     let Origin::Axes(rows) = &on_jaw.origin else { panic!("{:?}", on_jaw.origin) };
-    assert_eq!(rows[2], AxisFrom::Spot(Some(datum_pick(&vise.fixture, "vise:jaw_top"))), "{rows:?}");
+    assert_eq!(rows[2], AxisFrom::Spot(Some(datum_pick(&vise.fixture, "vise:jaw_top"))), "{rows:?} {:?}", on_jaw.missed);
     // The vise's front, under the bed: none of its places.
-    h.step(&json!({"call": "ui.view", "params": {"view": "front"}})).unwrap();
-    h.frames(60);
+    look(&mut h, "front");
     h.step(&json!({"click": {"world": [middle[0], middle[1], bed_z - 25.0]}})).unwrap();
     h.frames(3);
     let (after, _) = form(&h);
