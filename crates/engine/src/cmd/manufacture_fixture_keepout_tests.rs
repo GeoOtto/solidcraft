@@ -1,6 +1,7 @@
 //! The fixtures as toolpath generation reads them: boxes by use, bands, a tilted frame, the
 //! design's own fixture bodies, what is unchecked, and the key.
 
+use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, PartRole, Stock};
 use solidcraft_math::Vec3;
@@ -576,7 +577,7 @@ fn a_rapid_between_holes_goes_over_a_bridge_that_is_one_with_the_bed() {
     let hole = |y: f64| {
         face_named(
             &s,
-            |f| matches!(f, solidcraft_kernel::FaceSurface::Cylinder { point, radius, .. } if (radius - 3.0).abs() < 1e-9 && (point.y - y).abs() < 1e-6),
+            |f| matches!(f, solidcraft_kernel::FaceSurface::Cylinder { origin, radius, .. } if (radius - 3.0).abs() < 1e-9 && (origin.y - y).abs() < 1e-6),
         )
     };
     let holes = [hole(20.0), hole(100.0)];
