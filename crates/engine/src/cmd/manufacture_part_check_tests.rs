@@ -229,7 +229,7 @@ fn fixed_jaw_in_design(s: &crate::Session, setup: &str) -> (String, cad_geom::Aa
 }
 
 /// A rapid straight down at (x, y) from `top` to `bottom`, and back up.
-fn plunge(op: &str, x: f64, y: f64, top: f64, bottom: f64) -> Arc<Toolpath> {
+pub(crate) fn plunge(op: &str, x: f64, y: f64, top: f64, bottom: f64) -> Arc<Toolpath> {
     Arc::new(Toolpath {
         moves: vec![mv(MoveKind::Rapid, [x, y, top]), mv(MoveKind::Rapid, [x, y, bottom]), mv(MoveKind::Rapid, [x, y, top])],
         ..(*through_the_plate(op, 0.0)).clone()

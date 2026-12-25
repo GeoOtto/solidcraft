@@ -91,6 +91,7 @@ fn square_face(z: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> Part3d {
         patches: vec![FacePatch { face: 0, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds }],
         trims: vec![Some(trim)],
         unread: vec![],
+        undersides: Default::default(),
     }
 }
 
