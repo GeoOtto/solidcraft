@@ -329,14 +329,15 @@ fn an_open_form_gets_the_click_a_drawn_toolpath_would_take() {
     crate::manufacture_toolpath_view::set_selected(&ctx, std::slice::from_ref(&op));
     let click = |ctx: &egui::Context| {
         let mut resp = None;
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let mut r = ui.interact(proj.rect, egui::Id::unique("view"), egui::Sense::click());
-            r.flags.insert(egui::response::Flags::CLICKED);
-            resp = Some(r);
-        });
-        out.textures_delta.clear();
+        let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(p)], vec![button(true)], vec![button(false)]] {
+            let input = egui::RawInput { screen_rect: Some(proj.rect), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| resp = Some(ui.interact(proj.rect, egui::Id::unique("view"), egui::Sense::click())));
+            out.textures_delta.clear();
+        }
         resp.expect("a response")
     };
+    crate::manufacture_window::open(&mut h.app);
     // No form: the toolpath takes it.
     let resp = click(&ctx);
     assert!(!take_click(&mut h.app, &proj, p, resp).flags.contains(egui::response::Flags::CLICKED));
