@@ -21,6 +21,7 @@
 pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
 pub use solidcraft_cam_toolpath::{floor_over, flute_passes};
 use solidcraft_kernel::api::eval::CurveEval as _;
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1826,13 +1827,35 @@ pub fn probe_kind_of(st: &ModelState, setup: &Setup, plane: Option<&super::manuf
 }
 
 /// How far (mm) a drill can go on past the floor of every one of `holes` before the part is under
-/// it: 0 as soon as one is blind. `None` with no hole, or one that can't be read.
-pub fn open_under(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, holes: &[String]) -> Option<f64> {
+/// it: 0 as soon as one is blind. `None` with no hole, one that can't be read, or once `stop` is set.
+pub fn open_under(
+    st: &ModelState,
+    setup: &Setup,
+    plane: Option<&super::manufacture_plane::Plane>,
+    holes: &[String],
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<f64> {
+    open_under_by(st, setup, plane, holes, stop, true)
+}
+
+/// [`open_under`], with the quick look at the faces' boxes or, for the tests, by the lines alone.
+pub(crate) fn open_under_by(
+    st: &ModelState,
+    setup: &Setup,
+    plane: Option<&super::manufacture_plane::Plane>,
+    holes: &[String],
+    stop: &std::sync::atomic::AtomicBool,
+    by_boxes: bool,
+) -> Option<f64> {
     let frame = super::manufacture_plane::frame_of(setup, plane)?;
+    let rooms = if by_boxes { rooms_of(st, &setup.part_bodies, &frame) } else { BTreeMap::new() };
     let mut least = None;
     for reference in holes {
-        let (h, ..) = drill_hole(st, &setup.part_bodies, &frame, reference, false).ok()?;
-        let open = open_to_the_bottom(st, &setup.part_bodies, &frame, &h);
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let (h, _, own) = drill_hole(st, &setup.part_bodies, &frame, reference, false).ok()?;
+        let open = open_to_the_bottom(st, &setup.part_bodies, &frame, &h, &own, &rooms);
         if open <= 0.0 {
             return Some(0.0);
         }
@@ -1948,15 +1971,17 @@ fn air_round(frame: &Frame, b: &ModelBody, at: [f64; 2], z: f64, radius: f64) ->
 /// [`air_round`], find the first face each meets, however thin the part is there. They start
 /// halfway up the hole, so a body flush under the floor, or standing up into the hole, is met too:
 /// the hole then ends on it. A hole blind at its floor stays blind, and so does one under which a
-/// body can't be read.
-fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hole) -> f64 {
+/// body can't be read. `own` is the body the hole is in, `rooms` the boxes of the bodies' faces
+/// ([`rooms_of`]): a body with none is asked line by line.
+fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hole, own: &str, rooms: &BTreeMap<String, Vec<FaceRoom>>) -> f64 {
     let Some(radius) = h.diameter.map(|d| d / 2.0).filter(|_| h.open_depth > 0.0) else { return h.open_depth };
     let r = OPEN_RADIUS * radius;
     let up = 0.5 * h.depth;
     let start = h.top - h.depth + up;
     let down = [-frame.z[0], -frame.z[1], -frame.z[2]];
     let mut open = f64::INFINITY;
-    for b in bodies.iter().filter_map(|n| st.body(n)) {
+    let clear = |b: &ModelBody| rooms.get(&b.name).is_some_and(|faces| clear_of_hole(faces, h, radius, start, b.name == own));
+    for b in bodies.iter().filter_map(|n| st.body(n)).filter(|b| !clear(b)) {
         for [dx, dy] in [[0.0, 0.0], [r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]] {
             let from = frame.point_out([h.at.x + dx, h.at.y + dy, start]);
             // Something of this body fills the hole there already.
@@ -1975,6 +2000,100 @@ fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hol
     } else {
         solidcraft_cam_toolpath::drill::OPEN_ALL
     }
+}
+
+/// Room (mm) left round a face's box where it is asked whether the face can come into a hole.
+const BOX_ROOM: f64 = 1e-3;
+
+/// One face as [`clear_of_hole`] needs it: a box in the frame that holds all of it, and what it is.
+struct FaceRoom {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    shape: FaceShape,
+}
+
+enum FaceShape {
+    /// Flat across the tool axis, at this height.
+    Level(f64),
+    /// Round along the tool axis: a point of its axis, its radius there, and how fast the radius
+    /// grows with the height away from that point (0 for a cylinder; a cone's point is its tip).
+    Round {
+        at: [f64; 3],
+        radius: f64,
+        slope: f64,
+    },
+    Other,
+}
+
+/// Every face of `b` with its box, read once for all the holes asked about. `None` when the body's
+/// faces have no boxes: then each hole asks the faces themselves.
+fn face_rooms(frame: &Frame, b: &ModelBody) -> Option<Vec<FaceRoom>> {
+    let boxes = b.body.face_boxes()?;
+    let rooms = boxes.iter().enumerate().map(|(face, bounds)| {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for x in [bounds.min.x, bounds.max.x] {
+            for y in [bounds.min.y, bounds.max.y] {
+                for z in [bounds.min.z, bounds.max.z] {
+                    let p = frame.point_in([x, y, z]);
+                    for k in 0..3 {
+                        (lo[k], hi[k]) = (lo[k].min(p[k] - BOX_ROOM), hi[k].max(p[k] + BOX_ROOM));
+                    }
+                }
+            }
+        }
+        let along = |axis: [f64; 3]| dot(axis, frame.z).abs() > 1.0 - 1e-9;
+        let shape = match true_shape::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, point }) if along(arr(normal.vec())) => FaceShape::Level(frame.height(point)),
+            Some(FaceSurface::Cylinder { origin, axis, radius }) if along(arr(axis.vec())) => {
+                FaceShape::Round { at: frame.point_in(arr(origin)), radius, slope: 0.0 }
+            }
+            Some(FaceSurface::Cone { apex, axis, half_angle }) if along(arr(axis.vec())) => {
+                FaceShape::Round { at: frame.point_in(arr(apex)), radius: 0.0, slope: half_angle.tan().abs() }
+            }
+            _ => FaceShape::Other,
+        };
+        FaceRoom { lo, hi, shape }
+    });
+    Some(rooms.collect())
+}
+
+/// The boxes of the faces of every one of `bodies`, by body name ([`face_rooms`]).
+fn rooms_of(st: &ModelState, bodies: &[String], frame: &Frame) -> BTreeMap<String, Vec<FaceRoom>> {
+    bodies.iter().filter_map(|n| Some((n.clone(), face_rooms(frame, st.body(n)?)?))).collect()
+}
+
+/// Whether nothing of a body, given by its `faces`, is in or under the hole `h` of `radius`, told
+/// without asking a line of its faces (five for each hole of a plate of 200 held a form for
+/// seconds): no face comes into the round column of the lines from `start`, halfway up the hole, all
+/// the way down. A body in the column has a face in it, since it ends somewhere below. Left out are
+/// a round face about the hole's own axis that is never narrower than the column (the wall, a
+/// chamfer at its bottom), and the face level with the floor that the hole comes out of; both only
+/// in the hole's `own` body, since a pin in the hole has such faces too. `false` is only "ask".
+fn clear_of_hole(faces: &[FaceRoom], h: &Hole, radius: f64, start: f64, own: bool) -> bool {
+    let column = OPEN_RADIUS * radius;
+    let floor = h.top - h.depth;
+    faces.iter().all(|f| {
+        let beside = |k: usize, at: f64| (f.lo[k] - at).max(at - f.hi[k]).max(0.0);
+        if f.lo[2] > start || beside(0, h.at.x).hypot(beside(1, h.at.y)) > column {
+            return true;
+        }
+        match f.shape {
+            _ if !own => false,
+            // A lone pin's end is no wider than the hole; the face round the hole is.
+            FaceShape::Level(z) => {
+                let wider = f.lo[0] < h.at.x - radius - 0.1 * radius || f.hi[0] > h.at.x + radius + 0.1 * radius;
+                (z - floor).abs() < 1e-6 && wider
+            }
+            FaceShape::Round { at, radius: r, slope } => {
+                let off = (at[0] - h.at.x).hypot(at[1] - h.at.y);
+                let (lo, hi) = (f.lo[2], f.hi[2].min(start));
+                // Its narrowest: at the height nearest the axis's point.
+                let narrowest = r + slope * (at[2].clamp(lo, hi.max(lo)) - at[2]).abs();
+                off < resolve::TRUE_SHAPE && narrowest - off >= column
+            }
+            FaceShape::Other => false,
+        }
+    })
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`: within
@@ -3060,14 +3179,15 @@ fn geometry(
             }
         }
         Strategy::Drill { holes, chamfer, to_stock_bottom, .. } => {
+            let rooms = if *to_stock_bottom { rooms_of(st, bodies, frame) } else { BTreeMap::new() };
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
                     Ok((mut h, diameter, body)) => {
-                        used.push(body);
                         if *to_stock_bottom {
-                            h.open_depth = open_to_the_bottom(st, bodies, frame, &h);
+                            h.open_depth = open_to_the_bottom(st, bodies, frame, &h, &body, &rooms);
                             used.extend(bodies.iter().cloned());
                         }
+                        used.push(body);
                         // Both halves of one wall named: one hole, drilled once.
                         let sizes = [diameter, h.top, h.depth];
                         if !g.holes.iter().any(|o| same_round((o.at, [o.diameter.unwrap_or(diameter), o.top, o.depth]), (h.at, sizes))) {

@@ -5160,6 +5160,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
         form.tool = "dr8".into();
         holes_for_tool(app, &mut form);
         assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+        refresh_under(app, None, &mut form);
         my_defaults::tip_by_holes(&app.session.doc, &mut form);
         form
     };
@@ -5170,7 +5171,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
             run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 0]], "distance": 3.0, "body": "Part"}));
         }
         let mut form = form_of(&mut app, &setup);
-        assert!(form.tip_through, "countersunk {countersunk}: open {:?}", form.open_under);
+        assert!(form.tip_through, "countersunk {countersunk}: open {:?}", form.open_under.read);
         form.hole_chamfer = true;
         my_defaults::tip_by_holes(&app.session.doc, &mut form);
         assert!(!form.tip_through, "a hole chamfer's depth is its own");
@@ -5179,7 +5180,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     let (mut app, setup) = job();
     run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 5, "base": [20, 15, 0], "operation": "join", "targets": ["Part"]}));
     let form = form_of(&mut app, &setup);
-    assert!(!form.tip_through, "open {:?}", form.open_under);
+    assert!(!form.tip_through, "open {:?}", form.open_under.read);
 }
 
 /// The look-alike's walk, 2026-12-25: a contour picked by a slot's floor edge started on Outside, in
@@ -5358,6 +5359,10 @@ fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.tool = "em5".into();
         read_widest_hole(&mut app, &mut form);
+        if let Some((_, widest)) = form.widest_hole {
+            let every = all_holes(&mut app, &form);
+            assert_eq!(widest, every.iter().map(|(_, d)| *d).fold(0.0, f64::max), "{every:?}");
+        }
         form.follow_values(&app.session.doc, false);
         assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("5 mm", to), "{choice:?}");
     }

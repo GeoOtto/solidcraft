@@ -639,8 +639,8 @@ pub struct OperationForm {
     pub drill_depth: usize,
     pub tip_through: bool,
     /// Drilling: how far (mm) the drill can go on under every picked hole before it meets the
-    /// part; `None` where a hole can't be read.
-    pub(crate) open_under: Option<f64>,
+    /// part; none where a hole can't be read, or while they are being read ([`refresh_under`]).
+    pub(crate) open_under: PartRead<f64>,
     /// Where the walls that hang from a contour's picked edges end (`walls_foot`), mm.
     pub(crate) walls_foot: Option<f64>,
     pub break_through: String,
@@ -1185,7 +1185,7 @@ impl OperationForm {
             drill_feed_height_unset: false,
             drill_depth: 0,
             tip_through: false,
-            open_under: None,
+            open_under: PartRead::default(),
             walls_foot: None,
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
@@ -2357,7 +2357,7 @@ impl OperationForm {
         self.strategy == StrategyChoice::Drill
             && !self.hole_chamfer
             && CYCLES.get(self.cycle) != Some(&"tap")
-            && self.open_under.zip(point()).is_some_and(|(open, point)| point > 1e-6 && open >= point)
+            && self.open_under.read.zip(point()).is_some_and(|(open, point)| point > 1e-6 && open >= point)
     }
 
     /// Whether a 2D adaptive clears round the picks from outside the stock: as ticked or saved,
@@ -2437,9 +2437,17 @@ impl OperationForm {
         }
     }
 
+    /// Whether Tip through the bottom still waits for the holes to be read ([`refresh_under`]).
+    fn looking_under(&self) -> bool {
+        self.strategy == StrategyChoice::Drill && self.open_under.job.is_some() && !my_defaults::tip_owned(self)
+    }
+
     /// How much longer to wait for the heights being read before the form's toolpath is made;
     /// `None` when all are typed.
     pub(crate) fn wait_for_heights(&self, doc: &Document) -> Option<std::time::Duration> {
+        if self.looking_under() {
+            return Some(std::time::Duration::from_millis(200));
+        }
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
         let ours = filled(&self.clearance, &self.filled.clearance)
             || filled(&self.retract, &self.filled.retract)
@@ -3226,6 +3234,9 @@ impl OperationForm {
     /// change of its tool or material. The numbers shown are sent with them.
     pub(crate) fn save_command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
         let (id, mut p) = self.command(doc)?;
+        if self.looking_under() {
+            return Err(tr!("ui.cam_op_under_wait").to_string());
+        }
         if !self.leave_on.is_empty() {
             // What this one finishes may just have changed: never leave stock nothing takes off.
             let Some(read) = &self.finish_after.read else { return Err(tr!("ui.cam_op_leave_on_wait").to_string()) };
@@ -4148,6 +4159,7 @@ pub(crate) fn show(
     form.library.refresh(app, ui.ctx());
     crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
+    refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
     crate::frame_watch::step(app, "toolpath form: picks shown");
@@ -5077,6 +5089,22 @@ fn read_by(kind: &Value, passes: &[&str]) -> Value {
     by
 }
 
+/// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
+/// or the design changed ([`PartRead::follow`]).
+pub(crate) fn refresh_under(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.geometry.is_empty() {
+        return form.open_under.clear();
+    }
+    let by = json!({"setup": form.setup, "plane": form.plane(), "holes": form.geometry});
+    let key = (app.session.uid, app.session.revision, String::new(), by);
+    let (plane, holes) = (form.plane().copied(), form.geometry.clone());
+    form.open_under.follow(ctx, key, || {
+        let st = app.session.world_state().ok()?;
+        let setup = app.session.doc.manufacture.setup(&form.setup)?.clone();
+        Some(move |stop: &AtomicBool| solidcraft_engine::cmd::manufacture_toolpath::open_under(&st, &setup, plane.as_ref(), &holes, stop))
+    });
+}
+
 /// Read again how the tool goes with the picks when either changed ([`PartRead::follow`]).
 pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
     let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
@@ -5710,12 +5738,6 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
     }
-    if form.strategy == StrategyChoice::Drill {
-        form.open_under = app.session.world_state().ok().and_then(|st| {
-            let setup = app.session.doc.manufacture.setup(&form.setup)?;
-            solidcraft_engine::cmd::manufacture_toolpath::open_under(&st, setup, form.plane(), &form.geometry)
-        });
-    }
     form.walls_foot = None;
     if form.strategy == StrategyChoice::Contour {
         let foot = |st: std::sync::Arc<_>| {
@@ -5785,8 +5807,25 @@ fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
     if !wants || form.widest_hole.is_some_and(|(s, _)| s == form.strategy) {
         return;
     }
-    let widest = all_holes(app, form).into_iter().map(|(_, d)| d).fold(0.0, f64::max);
-    form.widest_hole = Some((form.strategy, widest));
+    form.widest_hole = Some((form.strategy, widest_round(app, form)));
+}
+
+/// The widest of [`all_holes`], read straight off the round walls' surfaces: this is asked as the
+/// form opens, so it neither names every wall nor measures them.
+fn widest_round(app: &SolveApp, form: &OperationForm) -> f64 {
+    let Ok(st) = app.session.world_state() else { return 0.0 };
+    let Some(setup) = app.session.doc.manufacture.setup(&form.setup) else { return 0.0 };
+    let mut widest = 0.0_f64;
+    for (name, body) in setup.part_bodies.iter().filter_map(|n| Some((n, st.body(n)?))) {
+        for face in 0..body.body.face_count() {
+            let surface = solidcraft_engine::cmd::manufacture_true_shape::face_surface(&body.body, face);
+            let Some(solidcraft_kernel::FaceSurface::Cylinder { radius, .. }) = surface else { continue };
+            if 2.0 * radius > widest && face_level(&st, &app.session, &form.setup, form.plane(), name, face) == FaceLevel::Along {
+                widest = 2.0 * radius;
+            }
+        }
+    }
+    widest
 }
 
 /// How close two hole diameters must be to count as the same size, mm.
