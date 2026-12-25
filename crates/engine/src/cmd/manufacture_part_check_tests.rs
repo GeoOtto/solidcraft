@@ -893,3 +893,17 @@ fn the_moves_between_vises_follow_the_posts_order_past_manual_nc_and_left_out_en
     // The middle one: by part the post goes 0, then it, then 2; no move straight from 0 to 2.
     assert!(super::link_pairs(&slots, &[Some(0), None, Some(1)], RunOrder::ByPart).is_empty());
 }
+
+#[test]
+fn a_part_checked_on_its_exact_faces_is_named_once() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops = [add_op(&mut s, &setup, pocket.clone()), add_op(&mut s, &setup, pocket)];
+    // With no tolerance to make them within there are no facets, whatever the model.
+    let none = PartCheckOptions { resolution: 0.5, pose_step: 2.0, tolerance: 0.0, ..PartCheckOptions::default() };
+    let paths: Vec<_> = ops.iter().map(|o| (o.clone(), through_the_plate(o, 0.0))).collect();
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    assert_eq!(check_with(&s, &setup, &paths, &never, &none).unwrap().on_exact_faces, [name]);
+    assert!(coarse(&s, &setup, &paths, &never).on_exact_faces.is_empty());
+}
