@@ -111,6 +111,14 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     let mut f = ToolForm::edit(&doc, &tool);
     assert_eq!((f.number.as_str(), f.feeds.rpm.as_str()), ("7", "4000"));
     assert_eq!(f.diameter, length_input::shown(&doc, 9.525));
+    // A speed worked out from a surface speed shows whole, and is saved as it was unless typed over.
+    let mut worked_out = tool.clone();
+    worked_out["presets"][0]["spindle_rpm"] = json!(4201.690498);
+    let mut g = ToolForm::edit(&doc, &worked_out);
+    assert_eq!(g.feeds.rpm, "4202");
+    assert_eq!(params(&g, &program)["presets"][0]["spindle_rpm"], json!(4201.690498));
+    g.feeds.rpm = "4200".into();
+    assert!(close(&params(&g, &program)["presets"][0]["spindle_rpm"], 4200.0));
     f.number = "8".into();
     f.feeds.rpm = "4500".into();
     // A new cutting feed changes only the cutting feed; a blank plunge box keeps the stored one.
