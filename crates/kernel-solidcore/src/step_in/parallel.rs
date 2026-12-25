@@ -40,8 +40,8 @@ pub(super) struct Part {
 pub(super) struct Made {
     /// The part, placed.
     pub body: Body,
-    /// Faces the mesher missed (counted when the job asked).
-    pub missing: usize,
+    /// Faces the mesher missed (looked for when the job asked).
+    pub missing: Vec<usize>,
     pub part: Arc<Part>,
     /// This job read the item: what the read repaired and the faces it left out.
     pub read: Option<Vec<Note>>,
@@ -351,7 +351,7 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
     // Counted on the part (a placement meshes the same faces). A part not moved is the body
     // itself: it keeps the display plan its check made, which its display then takes.
     let (body, missing) = match job.check_mesh {
-        false => (body, 0),
+        false => (body, Vec::new()),
         true if job.placement == IDENTITY => {
             let body = body.keeping_plans();
             let span = solidcraft_profile::span("import", "step.mesh_check");
@@ -359,7 +359,7 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
                 Source::Item { item, .. } => span.arg("item", format_args!("#{item}")),
                 Source::Oriented(_) => span,
             };
-            let missing = body.unmeshed_display_faces();
+            let missing = body.faces_not_shown();
             drop(_span);
             (body, missing)
         }
@@ -369,7 +369,7 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
                 Source::Item { item, .. } => span.arg("item", format_args!("#{item}")),
                 Source::Oriented(_) => span,
             };
-            let missing = part.body.unmeshed_faces();
+            let missing = part.body.unmeshed_face_list();
             drop(_span);
             (body, missing)
         }

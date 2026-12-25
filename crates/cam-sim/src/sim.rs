@@ -2,17 +2,17 @@
 //! part and the fixtures ([`check_part`]).
 
 use cad_geom::det::DetMath;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Tool, Toolpath};
+use solidcraft_cam_model::{Move, MoveKind, Tool, Toolpath};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
-use crate::stock::DexelStock;
+use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,53 +74,116 @@ pub struct SimEvent {
     /// in the skin of a sweep the tool made itself, and a holder event is never within it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub within_erosion: bool,
+    /// Only with `within_erosion`: at every pose of the move, every column the part met lies
+    /// within the erosion and a cell of a column that a cut had lowered by then, since the setup's
+    /// stock was made. So what it met is the skin a cut left, never stock no cut has touched (the
+    /// setup's own stock, or one carried from another setup): a hit less than the erosion into
+    /// uncut stock is within the erosion too, and stays a problem (Verify Vera, 2026-12-19).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_cut_skin: bool,
+    /// Only with `within_erosion`, in a setup whose stock comes from another: as `in_cut_skin`,
+    /// but of a column any cut has lowered since the first of those setups' own stock was made,
+    /// where that stock was certainly material. True only of the toolpaths this run was given:
+    /// whoever reads it must know that they are all of them, and up to date (Verify Vera,
+    /// 2026-12-24).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_earlier_cut_skin: bool,
 }
 
-/// Events, one per move and kind, the deepest kept; in move order.
+/// Events, one per move and kind, the deepest kept. All of them are held until the run is over
+/// ([`Events::listed`]), so which are listed depends on what they are, never on when or on which
+/// core they were found.
 #[derive(Default)]
 struct Events {
     found: BTreeMap<(usize, (u8, u8)), SimEvent>,
-    cap: usize,
-    /// The keys of `found` in the order they were first found.
-    order: Vec<(usize, (u8, u8))>,
 }
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
-        self.add_within(pose, kind, depth, false);
+        self.add_within(pose, kind, depth, false, Skin::default());
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
-    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool) {
-        let key = (pose.move_index, kind.key());
-        if let Some(e) = self.found.get_mut(&key) {
-            e.depth = e.depth.max(depth);
-            e.within_erosion &= within;
-        } else if self.found.len() < self.cap {
-            self.found
-                .insert(key, SimEvent { move_index: pose.move_index, kind, depth, at: [pose.tip.x, pose.tip.y, pose.tip.z], within_erosion: within });
-            self.order.push(key);
-        }
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: Skin) {
+        let at = [pose.tip.x, pose.tip.y, pose.tip.z];
+        self.put(SimEvent {
+            move_index: pose.move_index,
+            kind,
+            depth,
+            at,
+            within_erosion: within,
+            in_cut_skin: within && skin.own,
+            in_earlier_cut_skin: within && skin.earlier,
+        });
     }
-    fn full(&self) -> bool {
-        self.found.len() >= self.cap
-    }
-    /// Adds what a later run of poses found, as if its poses had been added here one by one: a
-    /// move and kind already found keeps its first place and the deepest depth, a new one is
-    /// added while there is room.
-    fn take(&mut self, mut later: Events) {
-        for key in later.order {
-            let Some(e) = later.found.remove(&key) else { continue };
-            if let Some(mine) = self.found.get_mut(&key) {
+    /// A move and kind already found keeps its first place and the deepest depth.
+    fn put(&mut self, e: SimEvent) {
+        self.found
+            .entry((e.move_index, e.kind.key()))
+            .and_modify(|mine| {
                 mine.depth = mine.depth.max(e.depth);
                 mine.within_erosion &= e.within_erosion;
-            } else if self.found.len() < self.cap {
-                self.found.insert(key, e);
-                self.order.push(key);
-            }
+                mine.in_cut_skin &= e.in_cut_skin;
+                mine.in_earlier_cut_skin &= e.in_earlier_cut_skin;
+            })
+            .or_insert(e);
+    }
+    /// Adds what a later run of poses found, as if its poses had been added here one by one.
+    fn take(&mut self, later: Events) {
+        for e in later.found.into_values() {
+            self.put(e);
         }
     }
-    fn into_vec(self) -> Vec<SimEvent> {
-        self.found.into_values().collect()
+    /// The events to report, at most `cap`, in move order, and what was left out. Past the
+    /// cap the worst of each kind stays whatever the others are; then a hit on a rapid (`rapid`
+    /// says which moves are) before one at feed, and a gouge or a fixture hit before a shank or
+    /// holder rubbing stock; a plain hit before one within the erosion, and one in a cut's skin,
+    /// which is no hit, last of all. Among like ones the deepest, then the earliest (Verify Vera,
+    /// 2026-12-23: a thousand rubs must never crowd out a rapid through stock).
+    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, LeftOff) {
+        let mut events: Vec<SimEvent> = self.found.into_values().collect();
+        if events.len() <= cap {
+            return (events, LeftOff::Nothing);
+        }
+        events.sort_by(|a, b| {
+            let light = |e: &SimEvent| {
+                let on_rapid = matches!(e.kind, EventKind::RapidIntoStock { .. }) || rapid(e.move_index);
+                let rub = matches!(e.kind, EventKind::StockCollision { .. });
+                (e.in_cut_skin, !on_rapid, rub, e.within_erosion)
+            };
+            light(a).cmp(&light(b)).then(b.depth.total_cmp(&a.depth)).then(a.order().cmp(&b.order()))
+        });
+        // The first of each kind, plain and light apart, ahead of the rest (a stable sort).
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut ranked: Vec<(bool, SimEvent)> =
+            events.into_iter().map(|e| (!kinds.insert((e.kind.key(), e.within_erosion, e.in_cut_skin)), e)).collect();
+        ranked.sort_by_key(|(more, _)| *more);
+        let left_off = if ranked.iter().skip(cap).all(|(_, e)| e.in_cut_skin) { LeftOff::CutSkin } else { LeftOff::Hits };
+        ranked.truncate(cap);
+        let mut events: Vec<SimEvent> = ranked.into_iter().map(|(_, e)| e).collect();
+        events.sort_by_key(SimEvent::order);
+        (events, left_off)
+    }
+}
+
+/// What a report's list left out past its cap ([`Events::listed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftOff {
+    Nothing,
+    /// Only brushes of a cut's own skin (`in_cut_skin`), which are no hits.
+    CutSkin,
+    /// At least one that is, or may be, a hit.
+    Hits,
+}
+
+/// Whether move `m` of `toolpath` is a rapid.
+fn on_rapid(toolpath: &Toolpath, m: usize) -> bool {
+    toolpath.moves.get(m).is_some_and(|m| matches!(m.kind, MoveKind::Rapid))
+}
+
+impl SimEvent {
+    /// Where it stands in a report: by move, then by kind.
+    fn order(&self) -> (usize, (u8, u8)) {
+        (self.move_index, self.kind.key())
     }
 }
 
@@ -134,7 +197,7 @@ pub struct SimOptions {
     pub chord_tol: f64,
     /// Where the tool is before the first move; `None` takes the first move's end.
     pub start: Option<[f64; 3]>,
-    /// The most events reported (then the report says it was cut short).
+    /// The most events reported (then the report says it was cut short); the worst are kept.
     pub max_events: usize,
 }
 
@@ -152,10 +215,26 @@ pub struct SimReport {
     pub events: Vec<SimEvent>,
     /// Whether more events were found than `max_events`.
     pub truncated: bool,
+    /// Whether one of those past `max_events` was, or may be, a hit: `false` with `truncated` when
+    /// all of them only brush the skin a cut left (`in_cut_skin`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hits_left_off: bool,
     /// Moves that could not be followed, in move order: nothing they did was cut or checked, so
     /// each must be shown as a problem, never as clear. The run went on past them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<MoveLeftOut>,
+    /// A shank no wider than the flutes brushing the thin skin a Conservative run keeps along
+    /// this run's own cuts, on a feed move: not an event (it neither fills `max_events` nor is
+    /// red), only counted, one per move and tool part, the deepest kept; in move order. Verify
+    /// Vera, 2026-12-10 (Bill's thousand "the shank rubs material" lines, 0.0009 in, on 102936):
+    /// the part is (a) no wider than the cutting radius, (b) within the erosion at every pose of
+    /// the move and no deeper than twice it, and (c) the move rides in a cut this run made: at
+    /// some pose the part's eroded copy met the stock as it was when the run began, so this run
+    /// took that material away. (Where a move enters its own cut, the poses at the cut's edge
+    /// cannot tell their skin from an earlier one's, hence "some pose".) A move along a wall
+    /// only an earlier run cut never meets that stock, so its hits stay events.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin_brushes: Vec<SimEvent>,
 }
 
 impl SimReport {
@@ -206,6 +285,43 @@ pub(crate) fn simulate_eroded(
     options: &SimOptions,
     erode: Erosion,
 ) -> Result<SimReport, SimError> {
+    simulate_eroded_from(toolpath, tool, stock, options, erode, None)
+}
+
+/// [`simulate_eroded`] with `origin`, the setup's stock before any operation cut it (on the same
+/// grid as `stock`): with it a stock event within the erosion is also said to be in a cut's skin
+/// when it is ([`SimEvent::in_cut_skin`]); without it (or on another grid) never.
+pub(crate) fn simulate_eroded_from(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: Erosion,
+    origin: Option<First<'_>>,
+) -> Result<SimReport, SimError> {
+    simulate_asked(toolpath, tool, stock, options, erode, origin, None)
+}
+
+/// Which moves [`simulate_asked`] checks, and how far inside the tool a hit must reach.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asked<'a> {
+    /// Only these moves (by index) are checked; every move still cuts.
+    pub moves: &'a BTreeSet<usize>,
+    /// The whole tool (holder too) is checked this much smaller all round, mm.
+    pub inside: f64,
+}
+
+/// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
+/// drawn in by its `inside` (the cuts are not).
+pub(crate) fn simulate_asked(
+    toolpath: &Toolpath,
+    tool: &Tool,
+    stock: &mut DexelStock,
+    options: &SimOptions,
+    erode: Erosion,
+    origin: Option<First<'_>>,
+    asked: Option<Asked<'_>>,
+) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
     let shrunk = if erode.all_round > 0.0 {
@@ -216,6 +332,10 @@ pub(crate) fn simulate_eroded(
         Some(cutter.clone())
     };
     let erode = erode_by;
+    let cutter = match asked {
+        Some(a) => cutter.shrunk(a.inside, |_| true)?,
+        None => cutter,
+    };
     // The check under Conservative stock: flutes and shank shrunk by the erosion, holder full.
     let check = if erode > 0.0 { Some(cutter.shrunk(erode, |k| k != ToolPart::Holder)?) } else { None };
     let step = crate::positive("collision_step", options.collision_step)?;
@@ -232,7 +352,17 @@ pub(crate) fn simulate_eroded(
     // it checked. Only the new part is checked, the column its top sweeps (Verify Vera,
     // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
-    let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, k, &cutter)).collect();
+    let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, &toolpath.moves, k, &cutter)).collect();
+    // The same columns less the erosion, to tell the check's own skin from material, as the tool's
+    // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
+    // the skin at both its ends, of which nothing would be left to meet material.
+    let thin_columns = columns
+        .iter()
+        .map(|c| match c {
+            Some(c) if erode > 0.0 && c.top_part() != ToolPart::Holder => c.shrunk(erode, |_| true).map(|c| (c.length() > 0.0).then_some(c)),
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<Option<Cutter>>, _>>()?;
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -240,17 +370,38 @@ pub(crate) fn simulate_eroded(
     let reach_y: Vec<(f64, f64)> = spans
         .iter()
         .map(|s| {
-            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            // Straight down, or straight up from below in a setup turned over.
+            let upright = (s.axis_from - Vec3::Z).len2() < 1e-18 || (s.axis_from + Vec3::Z).len2() < 1e-18;
+            let r = if s.fixed_axis() && upright { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
+    // A shank no wider than the cut may be counted as only brushing its own skin.
+    let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
+    let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
+    // Where a cut has been, against the setup's first stock: this run's columns as they are at
+    // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
+    // The skin a cut leaves is the erosion thick; a column within it and a cell of a lowered one
+    // stands in that skin.
+    let at_start = match (&check, origin) {
+        (Some(_), Some(o)) if o.stock.same_grid(stock) => Some(stock.clone()),
+        _ => None,
+    };
+    let cut_from = origin.zip(at_start.as_ref());
+    let first_stock = cut_from.map(|(first, _)| first);
+    let band = erode + stock.cell();
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
+        // The strip as it was when the run began (only under Conservative stock, the only run
+        // with a skin): where an eroded part met it, this run's own cut took that material away.
+        let began = check.as_ref().map(|_| strip.copy());
         let mut removed = 0.0;
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        let mut own_cuts =
+            cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             if hi < y0 || lo > y1 {
@@ -261,15 +412,28 @@ pub(crate) fn simulate_eroded(
             {
                 removed += strip.cut_span(c, span);
             }
+            if asked.is_some_and(|a| !a.moves.contains(&span.move_index)) {
+                continue;
+            }
             if let Some(Some(column)) = columns.get(k) {
-                let top = span.from + Vec3::Z * cutter.length();
-                if let Some((depth, _)) = strip.overlap(column, top, Vec3::Z, |_| true, None) {
-                    let p = PARTS.iter().position(|&q| q == ToolPart::Holder).unwrap_or(PARTS.len() - 1);
-                    found.entry((span.move_index, true, p)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(Hit {
-                        first: (k, 0),
-                        depth,
-                        within: false,
-                    });
+                let top = span.from + span.axis_from * cutter.length();
+                let part = column.top_part();
+                let inner = thin_columns.get(k).and_then(Option::as_ref);
+                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
+                    let within = inner.is_some() && inner_clear;
+                    let skin = match own_cuts.as_mut() {
+                        Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
+                        _ => Skin::default(),
+                    };
+                    let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
+                    found
+                        .entry((span.move_index, true, p))
+                        .and_modify(|h| {
+                            h.depth = h.depth.max(depth);
+                            h.within &= within;
+                            h.skin.and(skin);
+                        })
+                        .or_insert(Hit { first: (k, 0), depth, within, own: false, skin });
                 }
                 continue;
             }
@@ -283,15 +447,30 @@ pub(crate) fn simulate_eroded(
                         continue;
                     }
                     let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner) {
+                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
                         let within = inner.is_some() && inner_clear;
+                        // Asked only where it can count: a narrow part on a feed move, within.
+                        let own = within
+                            && !span.rapid
+                            && narrow.get(p).copied().unwrap_or(false)
+                            && match (inner, began.as_ref()) {
+                                (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
+                                _ => false,
+                            };
+                        // Asked only where it can count: within, with the setup's first stock known.
+                        let skin = match own_cuts.as_mut() {
+                            Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                            _ => Skin::default(),
+                        };
                         found
                             .entry((span.move_index, span.rapid, p))
                             .and_modify(|h| {
                                 h.depth = h.depth.max(depth);
                                 h.within &= within;
+                                h.own |= own;
+                                h.skin.and(skin);
                             })
-                            .or_insert(Hit { first: (k, i), depth, within });
+                            .or_insert(Hit { first: (k, i), depth, within, own, skin });
                     }
                 }
             }
@@ -300,7 +479,6 @@ pub(crate) fn simulate_eroded(
     });
     // The strips' answers put together: a move's event is as deep as its deepest strip's, within
     // the erosion only if every strip's is, and stands where the first pose that found it was.
-    // Events are then taken in the order the poses come, up to the cap, as one walk takes them.
     let mut removed = 0.0;
     let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
     for (volume, hits) in walked {
@@ -312,21 +490,119 @@ pub(crate) fn simulate_eroded(
                     h.first = h.first.min(hit.first);
                     h.depth = h.depth.max(hit.depth);
                     h.within &= hit.within;
+                    h.own |= hit.own;
+                    h.skin.and(hit.skin);
                 })
                 .or_insert(hit);
         }
     }
     let mut hits: Vec<((usize, bool, usize), Hit)> = found.into_iter().collect();
     hits.sort_by_key(|((_, _, p), h)| (h.first, *p));
-    let mut events = Events { cap: options.max_events, ..Events::default() };
+    let mut events = Events::default();
+    let mut skin_brushes = Vec::new();
     for ((_, rapid, p), hit) in hits {
         let (Some(span), Some(&n), Some(&part)) = (spans.get(hit.first.0), samples.get(hit.first.0), PARTS.get(p)) else { continue };
         let pose = span.at(hit.first.1 as f64 / n as f64);
         let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
-        events.add_within(&pose, kind, hit.depth, hit.within);
+        if !rapid && hit.within && hit.own && hit.depth <= 2.0 * erode {
+            let at = [pose.tip.x, pose.tip.y, pose.tip.z];
+            skin_brushes.push(SimEvent {
+                move_index: pose.move_index,
+                kind,
+                depth: hit.depth,
+                at,
+                within_erosion: true,
+                in_cut_skin: hit.skin.own,
+                in_earlier_cut_skin: hit.skin.earlier,
+            });
+            continue;
+        }
+        events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
-    let truncated = events.full();
-    Ok(SimReport { removed_volume: removed, events: events.into_vec(), truncated, left_out })
+    let (events, left_off) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
+    let (truncated, hits_left_off) = (left_off != LeftOff::Nothing, left_off == LeftOff::Hits);
+    Ok(SimReport { removed_volume: removed, events, truncated, hits_left_off, left_out, skin_brushes })
+}
+
+/// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
+/// stock of the setups its own comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Skin {
+    own: bool,
+    earlier: bool,
+}
+
+impl Skin {
+    fn and(&mut self, o: Skin) {
+        self.own &= o.own;
+        self.earlier &= o.earlier;
+    }
+}
+
+/// Whether what a tool met in a strip is the skin of a cut ([`Strip::in_cut_skin`]), the cuts just
+/// past the strip's edges seen too: a wall there belongs to this strip and the cut beside it to
+/// the next, and the wall read as stock no cut has reached (Verify Vera, 2026-12-24).
+struct OwnCuts<'a> {
+    spans: &'a [Span],
+    reach_y: &'a [(f64, f64)],
+    /// The flutes the run cuts with.
+    shrunk: Option<&'a Cutter>,
+    band: f64,
+    origin: First<'a>,
+    at_start: &'a DexelStock,
+    /// The rows past the edges, and how many spans have cut them: another strip's own columns
+    /// change at once with this one's, so these are this strip's. Made only once a hit asks.
+    beside: Option<(Vec<Beside>, usize)>,
+}
+
+impl OwnCuts<'_> {
+    /// Asked of the pieces `part` accepts at a pose of span `k`, which has been cut.
+    fn in_skin(&mut self, strip: &Strip<'_>, k: usize, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Skin {
+        let own = self.in_skin_since(self.origin, strip, k, cutter, tip, axis, part);
+        // What this setup cut was certainly there only where the first stock was: asked apart.
+        let earlier = match self.origin.certain {
+            Some(_) if own => true,
+            Some(stock) => self.in_skin_since(First { stock, padded: 0.0, certain: Some(stock), shaped: true }, strip, k, cutter, tip, axis, part),
+            None => false,
+        };
+        Skin { own, earlier }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn in_skin_since(
+        &mut self,
+        origin: First<'_>,
+        strip: &Strip<'_>,
+        k: usize,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+    ) -> bool {
+        // Rows cut less than they are only ever say no.
+        let known = self.beside.as_ref().map_or(&[][..], |(rows, _)| rows);
+        if strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, known) {
+            return true;
+        }
+        let (rows, done) = self.beside.get_or_insert_with(|| (strip.beside(self.at_start, self.band), 0));
+        if rows.is_empty() || *done > k {
+            return false;
+        }
+        if let Some(c) = self.shrunk {
+            for b in rows.iter_mut() {
+                b.follow(|strip| {
+                    let (y0, y1) = strip.y_extent();
+                    for (span, &(lo, hi)) in self.spans.iter().zip(self.reach_y).take(k + 1).skip(*done) {
+                        if !span.rapid && hi >= y0 && lo <= y1 {
+                            strip.cut_span(c, span);
+                        }
+                    }
+                });
+            }
+        }
+        *done = k + 1;
+        strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, rows)
+    }
 }
 
 /// How far a retract may move across, mm, and still be straight up.
@@ -334,25 +610,59 @@ const RETRACT_ACROSS: f64 = 1e-6;
 /// How far the tool axis may turn over a retract, radians, and still be unchanged.
 const RETRACT_TURN: f64 = 1e-9;
 
-/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up (same XY, a
-/// vertical axis that does not turn, Z rising) that starts where the feed move just before it
-/// ended (not a rapid, not after a marker): a cylinder as wide as the tool's widest piece, as
+/// The column the top of `cutter` sweeps on span `k` when it is a rapid straight up its own axis
+/// (an axis that does not turn, no move across it, rising along it) that starts where the feed move just before it
+/// ended (not a rapid; only section names between, or the same move's own feed span, as an
+/// engraving's strokes are): a cylinder as wide as the tool's widest piece, as
 /// long as the climb, to stand on the tool's top at the start. `None` for any other span, which
 /// is checked whole.
-fn retract_column(spans: &[Span], k: usize, cutter: &Cutter) -> Option<Cutter> {
+fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> Option<Cutter> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
-    let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
+    // Only section names may stand between the cut and the climb: they name a part of the
+    // program and the tool does not move (2D Contour names its next depth before it lifts:
+    // Theo, 2026-12-19, its straight-up retracts flagged against the thin layer).
+    // A move's own spans count too: an engraving's stroke rapids up out of the line it cut
+    // (Paul's 2-10865 look-alike, 2026-12-19: Trace1's G47 "takes the flutes through material").
+    let next = before.move_index == span.move_index
+        || before.move_index + 1 == span.move_index
+        || (before.move_index < span.move_index
+            && moves
+                .get(before.move_index + 1..span.move_index)
+                .is_some_and(|between| between.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))));
+    // Up its own axis: a drill cycle's way back out of the hole in a tilted work plane runs
+    // along the plane's axis, not world Z (Finn's UMC-750 3+2 run, 2026-12-19: the side drills'
+    // retracts read "rapid into stock").
+    let axis = span.axis_from;
+    let climb = span.to - span.from;
+    let rise = climb.dot(axis);
     let straight_up = span.rapid
         && !before.rapid
-        && before.move_index + 1 == span.move_index
+        && next
+        && span.fixed_axis()
+        && (axis.len() - 1.0).abs() <= RETRACT_TURN
+        && (before.axis_to - axis).len() <= RETRACT_TURN
+        && (before.to - span.from).len() <= RETRACT_ACROSS
+        && (climb - axis * rise).len() <= RETRACT_ACROSS
+        && rise > 0.0;
+    straight_up.then(|| cutter.column_above(rise))
+}
+
+/// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
+/// rising) that starts where `before`, the feed move just before it (or the same move's own feed
+/// span, as an engraving's strokes are), ended. Narrower than [`retract_column`]'s test (no
+/// tilted axis, no section names between): the part check skips a climb only on this one.
+fn straight_up(before: &Span, span: &Span) -> bool {
+    let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
+    span.rapid
+        && !before.rapid
+        && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
         && span.fixed_axis()
         && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
         && (before.axis_to - span.axis_from).len() <= RETRACT_TURN
         && (before.to - span.from).len() <= RETRACT_ACROSS
         && across(span.from, span.to) <= RETRACT_ACROSS
-        && span.to.z > span.from.z;
-    straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), span.to.z - span.from.z))
+        && span.to.z > span.from.z
 }
 
 /// Each span with its number of samples; a move with any span that cannot be sampled is dropped
@@ -386,6 +696,12 @@ struct Hit {
     first: (usize, usize),
     depth: f64,
     within: bool,
+    /// Some pose's eroded part met the stock as it was when the run began: the move rides in a
+    /// cut this run made (see [`SimReport::skin_brushes`]).
+    own: bool,
+    /// At every pose, every column the part met lay within the skin band of a column a cut had
+    /// lowered (see [`SimEvent::in_cut_skin`]).
+    skin: Skin,
 }
 
 /// How [`check_part`] samples and what it allows.
@@ -452,7 +768,8 @@ pub struct PartReport {
     /// Per move (indexed like the toolpath's moves): the least signed distance from the flutes,
     /// grown by the stock to leave on feed moves, to the part (never below the true value, at most
     /// `resolution` above it), capped at
-    /// `clearance_limit`; `None` for a move that does not move the tool or with no part given.
+    /// `clearance_limit`; `None` for a move that does not move the tool or with no part given, and
+    /// for a retract out of its own cut whose column the part misses (`PartPlan::climbs`).
     /// A finishing pass that reaches its wall shows about 0 here: where the tool touches, a
     /// least distance between `-tolerance` and `resolution` (no gouge) is given only as some value
     /// between it and `resolution`.
@@ -978,7 +1295,7 @@ pub fn check_part_cancellable(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
     let plan = PartPlan::new(toolpath, tool, options)?;
-    let found = plan.check(&plan.spans, part, fixtures, cancel);
+    let found = plan.check(0..plan.spans.len(), part, fixtures, cancel);
     Ok(plan.report(toolpath, vec![found]))
 }
 
@@ -1028,7 +1345,7 @@ pub(crate) fn check_part_in_pieces(
     let found = solidcraft_cam_par::try_map_polled(
         pieces.len(),
         |k| {
-            let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
+            let spans = pieces.get(k).cloned().unwrap_or(0..0);
             Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
         &mut || {
@@ -1055,6 +1372,16 @@ struct PartPlan {
     axial: f64,
     cap: usize,
     flutes_on_feeds: bool,
+    /// Per span, for a retract straight up out of the feed move before it by a tool that widens
+    /// up its whole length ([`Cutter::widens_whole`]): the column its top sweeps (foot, length,
+    /// radius). Below its top at the start, the climbing tool stays inside the pose it starts
+    /// from, which the feed move checked (or which was cut against the part): only the column is
+    /// new, and where the part misses it the climb is not checked again (Sam, 2026-12-20: on the
+    /// sample plate, Steep and Shallow's and 3D Contour's retracts, each starting on the part,
+    /// took most of their checks).
+    climbs: Vec<Option<(Vec3, f64, f64)>>,
+    /// Whether each span is a retract straight up out of its own cut, whatever the tool's shape.
+    lifts: Vec<bool>,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1087,7 +1414,31 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, flutes_on_feeds: options.flutes_on_feeds, spans, left_out })
+        let widens = cutter.widens_whole();
+        let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
+        let lifts: Vec<bool> = (0..spans.len())
+            .map(|k| k.checked_sub(1).and_then(|b| spans.get(b)).zip(spans.get(k)).is_some_and(|((before, _), (span, _))| straight_up(before, span)))
+            .collect();
+        let climbs = spans
+            .iter()
+            .zip(&lifts)
+            .map(|((span, _), lift)| (widens && *lift).then(|| (span.from + Vec3::Z * length, span.to.z - span.from.z, wide)))
+            .collect();
+        Ok(PartPlan {
+            cutter,
+            by_part,
+            tol,
+            resolution,
+            limit,
+            radial,
+            axial,
+            cap: options.max_events,
+            flutes_on_feeds: options.flutes_on_feeds,
+            climbs,
+            lifts,
+            spans,
+            left_out,
+        })
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
@@ -1305,15 +1656,22 @@ impl PartPlan {
         out
     }
 
-    /// Checks every pose of `spans`, asking `cancel` before the first and every
+    /// Checks every pose of the spans numbered in `spans`, asking `cancel` before the first and every
     /// [`CANCEL_EVERY_POSES`] after it.
-    fn check(&self, spans: &[(Span, usize)], part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
+    fn check(&self, spans: std::ops::Range<usize>, part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
-        let mut found = Found { events: Events { cap: self.cap, ..Events::default() }, ..Found::default() };
+        let mut found = Found::default();
         let mut posed = 0usize;
-        for (span, n) in spans {
+        for k in spans {
+            let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
+            // A retract out of its own cut whose column the part misses: the part is not asked
+            // along it (the fixtures still are).
+            let climb_clear = matches!(
+                (part, self.climbs.get(k).copied().flatten()),
+                (Some(o), Some((foot, length, radius))) if matches!(o.misses_cylinder(foot, Vec3::Z, 0.0, length, radius), Some(Ok(true)))
+            );
             for i in 0..=n {
                 if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                     found.cancelled = true;
@@ -1325,8 +1683,23 @@ impl PartPlan {
                 for (part_kind, surf) in &self.by_part {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
-                    if let Some(obstacle) = part.filter(|_| self.flutes_on_feeds || !grow) {
-                        let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                    if let Some(obstacle) = part.filter(|_| (self.flutes_on_feeds || !grow) && !climb_clear) {
+                        // Up out of its own cut the flutes start as deep in the part as that cut
+                        // was asked to go (stock below nothing), and are no deeper there: an
+                        // engraving with a tool narrower somewhere up its holder, which no one
+                        // look clears, read "RAPID into the part".
+                        let lifts = *part_kind == ToolPart::Flutes && self.lifts.get(k).copied().unwrap_or(false);
+                        let (r, a) = match (grow, lifts) {
+                            (true, _) => (radial, axial),
+                            (false, true) => (radial.min(0.0), axial.min(0.0)),
+                            (false, false) => (0.0, 0.0),
+                        };
+                        // Only the flutes' clearance is measured; for the shank and holder all
+                        // that is reported is whether they meet the part, so their search stops
+                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // Shallow: the shank along deep walls, searched to the limit at every
+                        // pose, took most of the check).
+                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);
@@ -1396,7 +1769,7 @@ impl PartPlan {
     /// would have found it. A cancelled run ends the report there: what runs after it found is
     /// left out, as one run would never have got to it.
     fn report(&self, toolpath: &Toolpath, runs: Vec<Found>) -> PartReport {
-        let mut events = Events { cap: self.cap, ..Events::default() };
+        let mut events = Events::default();
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
         let mut cells = 0u64;
@@ -1417,9 +1790,10 @@ impl PartPlan {
                 break;
             }
         }
-        let truncated = events.full();
+        let (events, left_off) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
+        let truncated = left_off != LeftOff::Nothing;
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events: events.into_vec(), truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
+        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
     }
 }
 

@@ -1,0 +1,294 @@
+//! The list a person goes down after a print is put on the model (cam-plan "Print callouts onto
+//! the model", piece 2 screen): `print.rows` lists every print and every balloon of it, as
+//! printed, with what it stands as on the model; `print.leave_off` takes rows off the model a
+//! person chose not to keep ("Leave off"); `print.note_face` moves a row's note onto a face a
+//! person picked ("Point at face": "HARDEN THIS FACE" on the face it means). Accepting is
+//! `print.accept`.
+
+use serde_json::Value;
+use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRow};
+
+use super::CommandSpec;
+use super::print_accept::{is_confirmed, makes_dimension, standing, word};
+use crate::params::bad;
+use crate::schema::print_features::{
+    PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
+    PrintPlaceListed, PrintRowListed, PrintRows, PrintRowsParams, PrintSizeListed,
+};
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{EngineError, Result, Session};
+
+const ROWS: &str = "print.rows";
+const LEAVE_OFF: &str = "print.leave_off";
+const ROWS_CONTRACT: TypedContract<PrintRowsParams> = TypedContract::new();
+const LEAVE_OFF_CONTRACT: TypedContract<PrintLeaveOffParams> = TypedContract::new();
+const NOTE_FACE: &str = "print.note_face";
+const NOTE_FACE_CONTRACT: TypedContract<PrintNoteFaceParams> = TypedContract::new();
+/// Most rows one call leaves off.
+const MAX_LEAVE_OFF: usize = 2000;
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new(ROWS, "Print Callouts", crate::checked!("print.rows", print_rows))
+        .icon("measure")
+        .contract(&ROWS_CONTRACT)
+        .output(output_schema_for::<PrintRows>)
+        .noundo()
+        .read_only()
+        .params(
+            "plane? (one print's annotation plane) → prints: [{plane, name, part, revision, file, confirmed, rows: [{number, text (as \
+             printed), state: waiting|accepted|left_off|not_on_model, why?, kind?, status?, print_mm?, upper_mm?, lower_mm?, \
+             tolerance_from?, sizes: [{what, model_mm, faces: [{body, index}]}], confirmed}]}]",
+        ),
+    CommandSpec::new(LEAVE_OFF, "Leave Print Callouts Off", crate::checked!("print.leave_off", leave_off))
+        .begins_edit()
+        .icon("measure")
+        .contract(&LEAVE_OFF_CONTRACT)
+        .output(output_schema_for::<PrintLeftOffRows>)
+        .params(
+            "plane (the print's), rows: [balloon numbers] → left_off: [numbers], left: [{number, why}]. Each row's \"not OK'd\" note \
+             comes off and a rerun of print.to_model leaves it off; print.accept can still accept it. One undo step.",
+        ),
+    CommandSpec::new(NOTE_FACE, "Point Print Note at Face", crate::checked!("print.note_face", note_face))
+        .begins_edit()
+        .icon("measure")
+        .contract(&NOTE_FACE_CONTRACT)
+        .output(output_schema_for::<PrintNoteFaced>)
+        .params(
+            "plane (the print's), row (balloon number), face: {body, index} → number, note, anchor [x, y, z] mm. The row's note, waiting \
+             or OK'd, moves onto the face (a point on its edge, on the exact model), and a rerun of print.to_model keeps it there. One \
+             undo step.",
+        ),
+];
+
+fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintRowsParams = crate::schema::read(ROWS, p)?;
+    let prints = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .filter(|r| request.plane.is_none_or(|id| r.plane == id))
+        .map(|r| {
+            let rows: Vec<PrintRowListed> = r.rows.iter().map(|row| listed(s, row)).collect();
+            PrintListed {
+                plane: r.plane,
+                name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
+                part: r.part.clone(),
+                revision: r.revision.clone(),
+                file: r.file.clone(),
+                sha256: r.sha256.clone(),
+                units: r.units,
+                units_from: r.units_from,
+                confirmed: rows.iter().filter(|row| row.confirmed).count(),
+                rows,
+                zero: super::print_zero::zero_of(s, r),
+            }
+        })
+        .collect();
+    serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
+    let noted = row.note.is_some_and(|id| s.doc.notes.iter().any(|n| n.id == id));
+    let deleted = row.accepted && !standing(s, row);
+    let state = if row.accepted && !deleted {
+        "accepted"
+    } else if deleted {
+        "not_on_model"
+    } else if row.left_off {
+        "left_off"
+    } else if noted {
+        "waiting"
+    } else {
+        "not_on_model"
+    };
+    let why = match state {
+        "not_on_model" if deleted => Some("it was deleted from the model: accept it again".to_owned()),
+        "not_on_model" => Some(row.why.clone().unwrap_or_else(|| "its note was deleted: put the print on again".to_owned())),
+        _ => None,
+    };
+    let size = row.size.as_ref();
+    let found = super::print_list::op_for(s, row);
+    let model = s.world_state().ok();
+    let check_op = match &row.check_op {
+        None | Some(solidcraft_doc::manufacture_print::CheckOp::Unknown) => None,
+        Some(solidcraft_doc::manufacture_print::CheckOp::FinalInspection) => Some("final".to_owned()),
+        Some(solidcraft_doc::manufacture_print::CheckOp::Setup { id }) => Some(id.clone()),
+    };
+    PrintRowListed {
+        number: row.number,
+        text: row.text.clone(),
+        read_in: row.listed_units,
+        state: state.to_owned(),
+        why,
+        kind: size.map(|z| z.kind.clone()).or_else(|| {
+            let kind = serde_json::to_value(row.listed.as_ref()?.kind).ok()?;
+            kind.as_str().map(str::to_owned)
+        }),
+        status: size.map(|z| z.status.clone()),
+        print_mm: size.and_then(|z| z.nominal),
+        upper_mm: size.and_then(|z| z.upper),
+        lower_mm: size.and_then(|z| z.lower),
+        looked: looked(row).map(str::to_owned),
+        no_sign: no_sign(row),
+        makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))),
+        count: row.count_said.or_else(|| row.listed.as_ref().map(|f| f.count.max(1))).or_else(|| size.map(|z| z.count)),
+        places: size.and_then(places),
+        asks_count: row.asks_count(),
+        places_listed: row
+            .places
+            .iter()
+            .map(|p| PrintPlaceListed {
+                label: row.place_label(p.sub),
+                sub: p.sub,
+                at: p.at,
+                out: p.out,
+                faces: p.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+            })
+            .collect(),
+        tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
+        sizes: size
+            .map(|z| {
+                z.candidates
+                    .iter()
+                    .map(|c| {
+                        let (how, also) = model.as_ref().map(|st| super::print_measure::ways(st, c, z)).unwrap_or_default();
+                        PrintSizeListed {
+                            what: c.what.clone(),
+                            model_mm: c.size,
+                            how: how.map(str::to_owned),
+                            also,
+                            faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        confirmed: noted && is_confirmed(row),
+        scan: row.scan,
+        page: row.page,
+        area: row.area,
+        crop: row.crop.map(|c| PrintCropListed { picture: c.picture, rect_px: c.rect_px }),
+        no_crop: row.no_crop.clone(),
+        suggested_op: super::print_list::listed_op(&found),
+        check_op,
+        final_inspection: found.final_inspection,
+        kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
+        one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted),
+        pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
+    }
+}
+
+/// A diameter the print shows no sign for: it may be a distance. For a row read before that was
+/// kept, its words tell.
+pub(super) fn no_sign(row: &PrintRow) -> bool {
+    use solidcraft_cam_sheet::features::FeatureKind;
+    let said = || {
+        let text = row.text.to_uppercase();
+        text.contains(['\u{00D8}', '\u{2300}', '\u{2205}']) || ["DIA", "THRU", "DRILL", "DEEP", "REAM"].iter().any(|w| text.contains(w))
+    };
+    row.listed.as_ref().is_some_and(|f| f.kind == FeatureKind::Diameter) && !row.diameter_sign.unwrap_or_else(said)
+}
+
+/// Whether the model was searched for the row, and what came of it (`PrintRowListed::looked`).
+fn looked(row: &PrintRow) -> Option<&'static str> {
+    use solidcraft_cam_sheet::features::FeatureKind;
+    if row.size.is_some() {
+        return Some("found");
+    }
+    if row.never_looked_for() {
+        return Some("not_looked_for");
+    }
+    let kind = row.listed.as_ref()?.kind;
+    let old = row.why.as_deref() == Some(super::print_to_model::NOTHING_MATCHED);
+    Some(if old && kind == FeatureKind::Chamfer { "read_again" } else { "not_found" })
+}
+
+/// How many places have the row's first size: told when the print calls out several,
+/// else one point is kept for each hole or chamfer. None for
+/// other sizes, and past the most points kept.
+fn places(size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<u32> {
+    let first = size.candidates.first()?;
+    if !first.places.is_empty() {
+        return u32::try_from(first.places.len()).ok();
+    }
+    let first = Some(first).filter(|c| matches!(c.what.as_str(), "hole" | "chamfer"))?;
+    let kept = first.at.len();
+    (1..solidcraft_doc::manufacture_print::MAX_CANDIDATE_PARTS).contains(&kept).then(|| u32::try_from(kept).ok()).flatten()
+}
+
+fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintLeaveOffParams = crate::schema::read(LEAVE_OFF, p)?;
+    if request.rows.len() > MAX_LEAVE_OFF {
+        return Err(bad(LEAVE_OFF, format!("at most {MAX_LEAVE_OFF} rows a call")));
+    }
+    let index = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(LEAVE_OFF, format!("no print on annotation plane {}", request.plane)))?;
+    let mut record = s.doc.manufacture.prints[index].clone();
+    let mut done = Vec::new();
+    let mut left = Vec::new();
+    let mut notes = Vec::new();
+    for number in request.rows {
+        let Some(row) = record.rows.iter_mut().find(|r| r.number == number) else {
+            left.push(PrintLeftOff { number, why: "not a row of this print".into() });
+            continue;
+        };
+        if row.accepted && standing(s, row) {
+            left.push(PrintLeftOff { number, why: "already accepted: undo, or delete it from the model".into() });
+            continue;
+        }
+        notes.extend(row.note.take());
+        row.left_off = true;
+        row.accepted = false;
+        row.annotation = None;
+        if !done.contains(&number) {
+            done.push(number);
+        }
+    }
+    s.doc_mut().notes.retain(|n| !notes.contains(&n.id));
+    super::manufacture::manufacture(s).prints[index] = record;
+    serde_json::to_value(PrintLeftOffRows { left_off: done, left }).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn note_face(s: &mut Session, p: &Value) -> Result<Value> {
+    let request: PrintNoteFaceParams = crate::schema::read(NOTE_FACE, p)?;
+    let index = s
+        .doc
+        .manufacture
+        .prints
+        .iter()
+        .position(|r| r.plane == request.plane)
+        .ok_or_else(|| bad(NOTE_FACE, format!("no print on annotation plane {}", request.plane)))?;
+    let mut record = s.doc.manufacture.prints[index].clone();
+    let row = record.rows.iter_mut().find(|r| r.number == request.row).ok_or_else(|| bad(NOTE_FACE, "not a row of this print"))?;
+    let note = match (&row.annotation, row.note) {
+        (Some(PrintAnnotation::Note { id }), _) => Some(*id),
+        (None, note) => note,
+        _ => None,
+    }
+    .filter(|id| s.doc.notes.iter().any(|n| n.id == *id))
+    .ok_or_else(|| bad(NOTE_FACE, "the row has no note on the model to point: put the print on again"))?;
+    let face = &request.face;
+    let name = {
+        let st = s.world_state()?;
+        let body = st.body(&face.body).ok_or_else(|| bad(NOTE_FACE, format!("no body {}", face.body)))?;
+        if face.index >= body.body.face_count() {
+            return Err(bad(NOTE_FACE, format!("{} has no face {}", face.body, face.index)));
+        }
+        solidcraft_doc::naming::face_names(body).get(face.index).cloned()
+    };
+    let at =
+        super::print_to_model::face_point(s, &face.body, face.index)?.ok_or_else(|| bad(NOTE_FACE, "that face gave no point to put the note on"))?;
+    row.pointed = Some(PrintFace { body: face.body.clone(), index: face.index, name });
+    let number = row.number;
+    if let Some(n) = s.doc_mut().notes.iter_mut().find(|n| n.id == note) {
+        n.anchor = at;
+    }
+    super::manufacture::manufacture(s).prints[index] = record;
+    serde_json::to_value(PrintNoteFaced { number, note, anchor: [at.x, at.y, at.z] }).map_err(|e| EngineError::Other(e.to_string()))
+}

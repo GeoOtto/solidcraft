@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::zero::{ZeroGeometry, ZeroPick};
 use crate::{OperationKind, Setup, Strategy};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
@@ -30,6 +31,10 @@ pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
 /// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
 /// anything a programmer would mean as a different surface.
 pub const TOUCH_TOL: f64 = 0.1;
+/// How far a wall must run below the ball's widest point, and how far below the wall's top the
+/// ball's top stays, mm, where the depth is worked out: the tip is then the ball's diameter and
+/// this much below the top.
+pub const WALL_MARGIN: f64 = 1.0;
 
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
@@ -61,6 +66,33 @@ pub enum ProbeKind {
     CornerInternal,
 }
 
+impl ProbeKind {
+    /// Whether the type measures a size (a diameter or a width), which can be checked against a
+    /// tolerance.
+    #[must_use]
+    pub fn measures_size(self) -> bool {
+        use ProbeKind as K;
+        matches!(self, K::RectBoss | K::RectPocket) || self.corrects_tool()
+    }
+
+    /// Whether the type can correct a tool's offset: one size, in one cycle. A rectangle is two
+    /// cycles, and each would add the same tool error to the offset.
+    #[must_use]
+    pub fn corrects_tool(self) -> bool {
+        use ProbeKind as K;
+        matches!(self, K::Bore | K::Boss | K::WebX | K::WebY | K::PocketX | K::PocketY)
+    }
+
+    /// Whether the setup's stock alone says what is touched when the stock is measured
+    /// ([`Probe::from_stock`]): its top, its width in X or Y, its four sides, or a round blank's
+    /// outside. The other types need a pick that says which side of the stock is meant.
+    #[must_use]
+    pub fn found_on_stock(self) -> bool {
+        use ProbeKind as K;
+        matches!(self, K::SurfaceZ | K::WebX | K::WebY | K::RectBoss | K::Boss)
+    }
+}
+
 /// The shop's default angle tolerance, degrees: past it the control alarms instead of cutting a
 /// part that badly turned (angle plan, until the shop gives its own number).
 pub const DEFAULT_ANGLE_TOLERANCE: f64 = 0.5;
@@ -70,7 +102,7 @@ pub const DEFAULT_ANGLE_TOLERANCE: f64 = 0.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AngleUse {
-    /// The program turns the operations after it in the same setup by the measured angle (G68
+    /// The program turns the toolpaths after it in the same setup by the measured angle (G68
     /// on the Haas verticals).
     Rotate,
     /// The work offset's C is corrected by the measured angle, on a machine whose table turns
@@ -128,9 +160,58 @@ impl AngleSettings {
     }
 }
 
+/// The built-in size tolerance of a size check, plus or minus, mm: 0.005 in, the shop's
+/// title-block tolerance for three-place dimensions (George, 2026-12-20).
+pub const DEFAULT_SIZE_TOLERANCE: f64 = 0.127;
+/// The built-in limit on a tool correction, mm: 0.010 in on the whole size (George, 2026-12-22).
+/// A bigger error is a chip, a wrong tool or a bad touch, not wear.
+pub const DEFAULT_CORRECTION_LIMIT: f64 = 0.254;
+
+/// A limit on a tool correction stays under this, mm (0.1 in, on the whole size): cutter comp comes
+/// on over a straight no shorter than that, which must be longer than any correction it takes up
+/// (Verify Vera, 2026-12-23).
+pub const MAX_CORRECTION_LIMIT: f64 = 2.54;
+
+/// How far past a null band the limit sits when a file gives a null band and no limit, mm: 0.001 in.
+const LIMIT_PAST_NULL_BAND: f64 = 0.0254;
+
+/// The limit of a tool correction whose file has none: the built-in one, or just past a null band
+/// that reaches it, so a design saved before the limit existed still opens and generates.
+fn missing_correction_limit(null_band: f64) -> f64 {
+    DEFAULT_CORRECTION_LIMIT.max(null_band + LIMIT_PAST_NULL_BAND)
+}
+
+/// [`ProbeUpdate`] as files hold it: the limit may be missing.
+#[derive(Deserialize)]
+#[serde(tag = "set", rename_all = "snake_case")]
+enum SavedProbeUpdate {
+    WorkOffset,
+    ToolOffset {
+        tool: String,
+        #[serde(default)]
+        null_band: f64,
+        limit: Option<f64>,
+    },
+    CheckSize {
+        tolerance: f64,
+    },
+}
+
+impl From<SavedProbeUpdate> for ProbeUpdate {
+    fn from(saved: SavedProbeUpdate) -> Self {
+        match saved {
+            SavedProbeUpdate::WorkOffset => ProbeUpdate::WorkOffset,
+            SavedProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                ProbeUpdate::ToolOffset { tool, null_band, limit: limit.unwrap_or_else(|| missing_correction_limit(null_band)) }
+            }
+            SavedProbeUpdate::CheckSize { tolerance } => ProbeUpdate::CheckSize { tolerance },
+        }
+    }
+}
+
 /// What a probing operation's measurement updates on the control.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "set", rename_all = "snake_case")]
+#[serde(tag = "set", rename_all = "snake_case", from = "SavedProbeUpdate")]
 pub enum ProbeUpdate {
     /// The setup's work offset (the manual's S, p. 3-3: "The work offset number which will be
     /// set"). The default, and what every file saved before this choice existed reads as.
@@ -138,17 +219,26 @@ pub enum ProbeUpdate {
     WorkOffset,
     /// A tool's offset (the manual's T, p. 3-3: "This is the tool offset number to be updated"):
     /// a bore or boss cut by `tool` is measured and that tool's diameter offset is corrected by
-    /// the error, so the next part comes out on size. No work offset is set. Only on a bore or a
-    /// boss (P9814's format line, p. 7-10); the other cycles' T inputs are not cited yet.
+    /// the error, so its next cut comes out on size. No work offset is set. Only on a bore, a
+    /// boss, a web or a pocket (P9814's and P9812's format lines, pp. 7-10, 7-6), one cycle to an
+    /// operation ([`ProbeKind::corrects_tool`]).
     ToolOffset {
         /// The id of the tool in the job whose offset is updated (never the probe itself). The
         /// post writes that tool's diameter offset number as T.
         tool: String,
         /// The manual's V (p. 3-3): "the tolerance zone where no tool offset adjustment
         /// occurs", plus or minus, mm. 0 (the manual's default) updates on any error.
-        #[serde(default)]
         null_band: f64,
+        /// The manual's U (p. 3-3): past this error, plus or minus on the whole size (a diameter
+        /// or a width), mm, the offset is not updated and the machine stops. Files saved before
+        /// the limit existed read as [`DEFAULT_CORRECTION_LIMIT`], or just past a null band that
+        /// reaches it.
+        limit: f64,
     },
+    /// Nothing: the size is measured and the machine stops when it is out by more than
+    /// `tolerance` (the manual's H, p. 3-2: "The tolerance value of a feature dimension being
+    /// measured"), plus or minus on the whole size, mm.
+    CheckSize { tolerance: f64 },
 }
 
 impl ProbeUpdate {
@@ -157,13 +247,18 @@ impl ProbeUpdate {
     }
 
     /// Whether `probe` can carry this update, and its values are usable: a tool offset only on
-    /// a bore or a boss, naming a tool, with a null band that is a number not below 0.
+    /// one cycle that measures a size, naming a tool, with a null band not below 0 and a limit
+    /// past it; a size check only on a type that measures a size, with a tolerance above 0.
     pub fn check(&self, probe: ProbeKind) -> Result<(), String> {
         match self {
             ProbeUpdate::WorkOffset => Ok(()),
-            ProbeUpdate::ToolOffset { tool, null_band } => {
-                if !matches!(probe, ProbeKind::Bore | ProbeKind::Boss) {
-                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+            ProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                if !probe.corrects_tool() {
+                    return Err(if probe.measures_size() {
+                        "two sizes measured in one operation would correct the tool twice: probe the X or the Y width".into()
+                    } else {
+                        "a probe corrects a tool only from a size: a bore, a boss, a web or a pocket".into()
+                    });
                 }
                 if tool.trim().is_empty() {
                     return Err("name the tool whose offset the probe updates".into());
@@ -171,7 +266,19 @@ impl ProbeUpdate {
                 if !(null_band.is_finite() && *null_band >= 0.0) {
                     return Err(format!("probe null band must be a number not below 0, not {null_band}"));
                 }
+                if !(limit.is_finite() && *limit > *null_band) {
+                    return Err(format!("the most a probe may correct a tool by must be above its null band {null_band}, not {limit}"));
+                }
+                if *limit >= MAX_CORRECTION_LIMIT {
+                    return Err("the most a probe may correct a tool by must be under 0.1 in (2.54 mm)".into());
+                }
                 Ok(())
+            }
+            ProbeUpdate::CheckSize { tolerance } => {
+                if !probe.measures_size() {
+                    return Err("a size is checked on a bore, a boss, a web, a pocket or a rectangle".into());
+                }
+                finite_positive("size tolerance", *tolerance)
             }
         }
     }
@@ -197,8 +304,24 @@ pub struct Probe {
     #[serde(default = "default_clearance")]
     pub clearance: f64,
     /// Measure the setup's stock box instead of the model (10 of 317 operations in the survey).
+    /// Nothing needs picking for a type the stock answers alone ([`ProbeKind::found_on_stock`]).
     #[serde(default)]
     pub from_stock: bool,
+    /// Faces picked on the setup's stock or its workholding, beside the part faces in `target`
+    /// (George, 2026-12-23: "i need to be able to select the stock box or fixture with the
+    /// probe"). Spelled as a setup's zero picks are, and only [`Probe::pick_name`]'s kinds: a
+    /// stock pick is `+x -x +y -y +z` on a box, `+z` or the axis on a round blank, or a stock
+    /// body's own face name; a fixture's names its use, body and face. With any stock pick the
+    /// stock is what the probe meets, not the part inside it, and `from_stock`'s own picks are not
+    /// made. Left out of the file when empty, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<ZeroPick>,
+    /// The stock still on the picked faces, each measured square to itself, mm: what the
+    /// semi-finish left. The cycle then expects the feature that much heavier (a bore smaller, a
+    /// boss bigger by twice this), so the error it finds is the tool's, not the stock's. Not used
+    /// with `from_stock`. Left out of the file when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stock_left: f64,
     /// What the measurement updates: the setup's work offset (default) or a tool's offset. Left
     /// out of the file when it is the work offset, so older files read and write unchanged.
     #[serde(default, skip_serializing_if = "ProbeUpdate::is_work_offset")]
@@ -210,8 +333,76 @@ pub struct Probe {
     /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
+    /// Print the result after each measuring cycle (the manual's W, p. 3-3, "Print data"). The
+    /// shop's bore checks that correct a tool end `T4. V0. W2.` (Bill's read-only search of the
+    /// shop's programs, 2026-12-20). Left out of the file when off, so older files read and
+    /// write unchanged.
+    #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
+    pub print: ProbePrint,
+    /// How far the tip goes below the top of the walls measured (the lowest of their tops), mm.
+    /// `None`: worked out from the ball, the wall and the fixtures under it. Not used on a Z
+    /// surface. Left out of the file when `None`, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
 }
 
+/// The most faces a probing may pick on the stock and the workholding: a cycle takes four at most,
+/// and one operation may make several cycles. Bounds hostile input.
+pub const MAX_PROBE_PICKS: usize = 64;
+
+impl Probe {
+    /// The face or round wall a stock or workholding pick names, for the picks a probe can touch;
+    /// `None` for a pick on the part (those are in [`Probe::target`]) and for edges, corners,
+    /// datums and anything a newer version wrote.
+    #[must_use]
+    pub fn pick_name(pick: &ZeroPick) -> Option<&str> {
+        let (ZeroPick::Stock { geometry } | ZeroPick::Fixture { geometry, .. } | ZeroPick::DesignFixture { geometry, .. }) = pick else {
+            return None;
+        };
+        match geometry {
+            ZeroGeometry::Face { name } | ZeroGeometry::Axis { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the probe touches the stock: asked for as a whole ([`Probe::from_stock`]) or by a
+    /// pick on it.
+    #[must_use]
+    pub fn on_stock(&self) -> bool {
+        self.from_stock || self.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }))
+    }
+
+    /// Whether every pick is on the workholding: a vise probed before the stock goes in.
+    #[must_use]
+    pub fn only_workholding(&self) -> bool {
+        !self.from_stock && self.target.is_empty() && !self.picks.is_empty() && !self.on_stock()
+    }
+}
+
+/// Whether a probing operation prints its results, and how it numbers them (the manual's W,
+/// H-2000-6222 p. 3-3 and each cycle's page, e.g. p. 7-15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbePrint {
+    /// No W: nothing printed.
+    #[default]
+    Off,
+    /// `W1.`: print, the feature number goes up by 1 ("Feature no. +1").
+    NextFeature,
+    /// `W2.`: print, the component number goes up by 1 and the feature number starts at 1
+    /// ("Component no. +1 feature no. 1").
+    NextComponent,
+}
+
+impl ProbePrint {
+    pub(crate) fn is_off(&self) -> bool {
+        *self == ProbePrint::Off
+    }
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
 fn default_overtravel() -> f64 {
     DEFAULT_OVERTRAVEL
 }
@@ -288,9 +479,12 @@ pub enum ProbeLeftOut {
     NoClearApproach,
     /// The wall does not reach 1 mm below the stylus's contact height.
     WallTooShort,
+    /// A fixture stands too close under the bore's ball; a [`crate::FindingKind::Note`] beside it
+    /// names the fixture.
+    FixtureUnder,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
-    /// The feature is too narrow for the stylus and twice the overtravel.
+    /// The feature is too narrow for the stylus.
     TooNarrow,
     /// A cycle no post emits yet. No toolpath makes it now (the angle cycles are planned, and the
     /// post leaves them out until P9843 is cited); kept so findings saved earlier still read.

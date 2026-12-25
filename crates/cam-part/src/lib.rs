@@ -110,10 +110,19 @@ impl std::fmt::Debug for PartSolid {
 /// face on a torus or a spline) keeps the most the body states (its own tolerance, the edge's,
 /// any vertex's). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
 /// in George's 102936), far above what clean geometry is off by. Measured once, here, the same on
-/// any number of cores. `None` when the kernel cannot walk the edges or name their faces.
+/// any number of cores. A corner of a looser tolerance than the body's (an imported file's, the
+/// edges that meet there ending that far apart) stands beside its measured edges as a point of
+/// its own. `None` when the kernel cannot walk the edges, name their faces or place a corner.
 fn seams_of(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<whole::Seams> {
-    let (lines, off) = edges_off(body, bounds, tolerance)?;
-    whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())
+    let (mut lines, off) = edges_off(body, bounds, tolerance)?;
+    let mut off: Vec<f64> = off.iter().map(|o| o.0).collect();
+    for v in 0..body.vertex_count() {
+        if let Some(t) = body.vertex_tolerance(v).filter(|t| *t > tolerance) {
+            lines.push(vec![body.vertex_point(v)?]);
+            off.push(t);
+        }
+    }
+    whole::Seams::new(lines, &off)
 }
 
 /// The walked edges of [`seams_of`], each with how far it stands off its faces and whether that
@@ -189,6 +198,20 @@ impl PartSolid {
     /// [`ObstacleError::Failed`] for no bodies, a body that is a sheet or a mesh the kernel cannot
     /// measure, or a body whose box the kernel cannot give.
     pub fn new(bodies: Vec<Body>) -> Result<PartSolid, ObstacleError> {
+        PartSolid::build(bodies, false)
+    }
+
+    /// [`PartSolid::new`] for a stock, which may also be a mesh body (an STL): one to read with
+    /// [`FacetSolid::for_stock`] on its own triangles. The kernel has no faces to measure a mesh
+    /// body by, so where that fails there is nothing to fall back on.
+    ///
+    /// # Errors
+    /// As [`PartSolid::new`].
+    pub fn for_stock(bodies: Vec<Body>) -> Result<PartSolid, ObstacleError> {
+        PartSolid::build(bodies, true)
+    }
+
+    fn build(bodies: Vec<Body>, meshes: bool) -> Result<PartSolid, ObstacleError> {
         if bodies.is_empty() {
             return Err(ObstacleError::Failed("a part solid needs at least one body".into()));
         }
@@ -204,7 +227,12 @@ impl PartSolid {
             lo = lo.min(blo);
             hi = hi.max(bhi);
             let faces: Vec<usize> = (0..body.face_count()).collect();
-            let boxes = body.face_boxes().ok_or_else(|| failed("the faces' boxes", "the kernel could not box them"))?;
+            let boxes = match body.face_boxes() {
+                Some(boxes) => boxes,
+                // A mesh body's faces are not boxed: each is somewhere in the body's own box.
+                None if meshes && body.is_mesh() => vec![b; faces.len()],
+                None => return Err(failed("the faces' boxes", "the kernel could not box them")),
+            };
             if boxes.len() != faces.len() {
                 return Err(ObstacleError::Failed(format!("the kernel gave {} face boxes for {} faces", boxes.len(), faces.len())));
             }
@@ -221,7 +249,8 @@ impl PartSolid {
             if !(tolerance.is_finite() && tolerance >= 0.0) {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
-            let seams = seams_of(&body, &bounds, tolerance);
+            // A stock's body is asked for its distance only, never whether it misses a cylinder.
+            let seams = if meshes { None } else { seams_of(&body, &bounds, tolerance) };
             members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());

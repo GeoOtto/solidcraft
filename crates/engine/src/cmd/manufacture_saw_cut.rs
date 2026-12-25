@@ -9,6 +9,7 @@ use solidcraft_kernel::FaceSurface;
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_saw_cut::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -17,6 +18,7 @@ use crate::{Result, Session};
 const PLANE: TypedContract<SawCutPlaneParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.saw_cut.plane", "Saw Cut Plane", crate::checked!("cam.saw_cut.plane", plane))
+    .icon("cam_stock")
     .contract(&PLANE)
     .output(output_schema_for::<SawCutPlane>)
     .noundo()
@@ -50,7 +52,9 @@ fn plane(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(face), None, None) => {
             let st = s.world_state()?;
             let (b, index) = locate(&st, &setup.part_bodies, face, RefKind::Face).map_err(|e| bad(CMD, e))?;
-            let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, index) else {
+            let Some(FaceSurface::Plane { normal, point }) =
+                true_shape::direction_surface(&b.body, index).map_err(|e| bad(CMD, format!("`{face}`: {e}")))?
+            else {
                 return Err(bad(CMD, format!("`{face}` is not a flat face: a saw cut follows a flat face")));
             };
             let n = normal.vec();

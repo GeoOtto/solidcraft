@@ -13,7 +13,7 @@
 //!
 //! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `width / tan a`
 //! below the top (`a` half the tip angle: [`crate::chamfer::chamfer_geometry`], the formula
-//! Chamfer2d uses), so the cone meets the top face `width` from the edge. A trace has no side
+//! Chamfer2d uses; less half a flat at the tip), so the cone meets the top face `width` from the edge. A trace has no side
 //! shift, so a tip offset would cut a chamfer of another width than the one asked: a nonzero tip
 //! offset is refused by name.
 //!
@@ -32,7 +32,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
-use crate::chamfer::chamfer_geometry;
+use crate::chamfer::{chamfer_geometry, tip_flat};
 use crate::clip;
 use crate::fixtures::KeepOut;
 use crate::geom2::split_full_circles;
@@ -175,11 +175,12 @@ pub fn trace_around<K: Regions>(
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let (chains, at, levels) = prepare(curves, spec, passes, tool)?;
-    let fences = levels.iter().map(|&z| keep.at(kernel, z)).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.at(kernel, z));
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut clear = true;
     for chain in &chains {
         for fence in fences.iter().filter(|f| !f.is_empty()) {
-            clear &= clip::clear_of(kernel, &chain.segs, fence)?;
+            clear &= clip::clear_of(kernel, &chain.segs, fence, stop)?;
         }
     }
     if clear {
@@ -193,7 +194,7 @@ pub fn trace_around<K: Regions>(
         for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-            for r in clip::runs(kernel, &segs, chain.closed, fence)? {
+            for r in clip::runs(kernel, &segs, chain.closed, fence, stop)? {
                 match &r.dropped {
                     Some(fixture) => {
                         if i + 1 == levels.len()
@@ -238,7 +239,12 @@ fn prepare(curves: &[Vec<Seg2>], spec: &TraceSpec, passes: &Passes, tool: &Tool)
             let Some(tip) = tool.tip_angle else {
                 return Err(ToolpathError::Parameter { name: "tool tip angle (none, for a chamfer)", value: f64::NAN });
             };
-            let (depth, _) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
+            // On the edge the flat cuts its own radius of the width.
+            let flat = tip_flat(tool);
+            if flat >= width {
+                return Err(ToolpathError::Parameter { name: "chamfer width (not over half the flat at the tool's tip)", value: width });
+            }
+            let (depth, _) = chamfer_geometry(width - flat, tip_offset, tip / 2.0, tool.diameter / 2.0, flat)?;
             passes.top - depth
         }
         None => passes.bottom,

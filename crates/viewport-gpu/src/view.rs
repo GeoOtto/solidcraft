@@ -973,6 +973,13 @@ pub struct GpuScene {
     pub ghost: Vec<u8>,
     /// Translucent triangles drawn through everything (a cut's tool body).
     pub xray: Vec<u8>,
+    /// Translucent triangles drawn through everything where they face the eye (outward-wound),
+    /// under the lines on top: one light layer over the model however the view turns, with
+    /// nothing sorted (a CAM setup's stock). Never cut away by a section.
+    pub skin: Vec<u8>,
+    /// Dashed lines drawn over everything, the dashes a fixed size on the screen
+    /// ([`GpuScene::dashed_line`]; a CAM toolpath's rapids).
+    pub dashed: Vec<u8>,
     /// Lines drawn first, under everything (the ground grid: the model hides it, it never
     /// hides the model).
     pub under: Vec<u8>,
@@ -1156,6 +1163,13 @@ pub struct LitEdges {
 /// The largest palette index a lit line can name: its style rides in the draw's first vertex,
 /// six vertices a style, within a `u32`.
 const LIT_LINE_MAX_PALETTE: u32 = (u32::MAX / 6) >> 8;
+
+/// A dashed line's width word (`vs_line_dashed`): its width, dash and gap in sixteenths of a
+/// pixel, 10 bits each from the lowest.
+fn dash_word(width: f32, on: f32, off: f32) -> u32 {
+    let sixteenths = |px: f32| if px.is_finite() { (px * 16.0).round().clamp(1.0, 1023.0) as u32 } else { 16 };
+    sixteenths(width) | (sixteenths(on) << 10) | (sixteenths(off) << 20)
+}
 
 /// How a lit line is drawn (`vs_line_lit`): its palette index, whether it is lifted toward the
 /// eye over the faces beside it (as [`GpuScene::lifted_line`] with no normals), and its width
@@ -1530,6 +1544,10 @@ impl GpuScene {
         self.xray.extend_from_slice(&c.0.to_le_bytes());
         self.xray.extend_from_slice(&NO_VALUE.to_le_bytes());
     }
+    /// A vertex of a see-through skin's triangle (see [`GpuScene::skin`]).
+    pub fn skin_tri(&mut self, p: [f32; 3], n: [f32; 3], c: PaletteIndex) {
+        push_tri(&mut self.skin, p, n, c, NO_VALUE);
+    }
     /// A line under everything (see [`GpuScene::under`]).
     pub fn under_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32) {
         self.under.extend_from_slice(&line_record(a, b, c, width.to_bits()));
@@ -1566,6 +1584,12 @@ impl GpuScene {
     pub fn line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32, on_top: bool) {
         let out = if on_top { &mut self.overlay } else { &mut self.lines };
         out.extend_from_slice(&line_record(a, b, c, width.to_bits()));
+    }
+
+    /// A dashed line over everything: `width` pixels wide, `on` pixels of line and `off` between,
+    /// from `a`, the same size at every zoom (each to 1/16 pixel, up to 63 pixels).
+    pub fn dashed_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32, [on, off]: [f32; 2]) {
+        self.dashed.extend_from_slice(&line_record(a, b, c, dash_word(width, on, off)));
     }
 
     /// A round stroke path. Positive width is in pixels, negative width is projected at unit eye depth.
@@ -1614,6 +1638,8 @@ pub struct GpuImage {
     /// and up the left edge). A decal's face, without a hole cut after it (#25562). `None`: the
     /// whole quad.
     pub region: Option<Arc<Vec<[[f32; 5]; 3]>>>,
+    /// Shown whole where a section cuts the model: a print's section laid on its own cut.
+    pub uncut: bool,
 }
 
 /// Texture dimensions are adapter limits, independently of the source image's tracing grid.
@@ -1628,12 +1654,14 @@ const IMG_SIZE: usize = 24;
 /// corners as given (a plugin screen's tile on a curved face need not be flat), or the triangles
 /// of its region, each corner at its point and showing the picture's pixel at its `[s, t]`.
 fn image_vertices(img: &GpuImage) -> Vec<u8> {
+    // The shader reads a negative opacity as an image no section plane cuts.
+    let opacity = if img.uncut { -img.opacity } else { img.opacity };
     let Some(tris) = img.region.as_deref() else {
         let c = img.corners;
         let uv = [[0.0_f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let mut bytes = Vec::with_capacity(6 * IMG_SIZE);
         for k in [0, 1, 2, 0, 2, 3] {
-            for v in c[k].iter().chain(&uv[k]).chain(std::iter::once(&img.opacity)) {
+            for v in c[k].iter().chain(&uv[k]).chain(std::iter::once(&opacity)) {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -1641,7 +1669,7 @@ fn image_vertices(img: &GpuImage) -> Vec<u8> {
     };
     let mut bytes = Vec::with_capacity(tris.len() * 3 * IMG_SIZE);
     for [x, y, z, s, t] in tris.iter().flatten() {
-        for v in [*x, *y, *z, *s, 1.0 - t, img.opacity] {
+        for v in [*x, *y, *z, *s, 1.0 - t, opacity] {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -2785,6 +2813,8 @@ struct Batches {
     ink: Option<Batch>,
     ghost: Option<Batch>,
     xray: Option<Batch>,
+    skin: Option<Batch>,
+    dashed: Option<Batch>,
     under: Option<Batch>,
     guide_trans: Option<Batch>,
     guide_lines: Option<Batch>,
@@ -3086,6 +3116,8 @@ impl Batches {
             self.ink = own("sc_ink", &sc.ink, LINE_SIZE);
             self.ghost = own("sc_ghost", &sc.ghost, TRI_SIZE);
             self.xray = own("sc_xray", &sc.xray, TRI_SIZE);
+            self.skin = own("sc_skin", &sc.skin, TRI_SIZE);
+            self.dashed = own("sc_dashed", &sc.dashed, LINE_SIZE);
             self.under = own("sc_under", &sc.under, LINE_SIZE);
             self.guide_trans = own("sc_guide_trans", &sc.guide_trans, TRI_SIZE);
             self.guide_lines = own("sc_guide_lines", &sc.guide_lines, LINE_SIZE);
@@ -3768,6 +3800,8 @@ pub struct Renderer {
     glass_near: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
     xray: wgpu::RenderPipeline,
+    /// The faces toward the eye of [`GpuScene::skin`], through everything.
+    skin: wgpu::RenderPipeline,
     /// A preview's opaque faces again, over the x-ray highlights, where they are nearest (depth
     /// test ≤ against their own depth, no depth write).
     preview_over: wgpu::RenderPipeline,
@@ -3784,6 +3818,8 @@ pub struct Renderer {
     /// behind an edge then leaves it alone instead of blending over it ([`EDGE_DEPTH_BIAS`]).
     line_depth: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
+    /// [`GpuScene::dashed`].
+    dashed: wgpu::RenderPipeline,
     ink: wgpu::RenderPipeline,
     ink_fractional: Option<wgpu::RenderPipeline>,
     /// Reference planes, axes and the ground shadow: as `trans` and `line`, but not cut by a section.
@@ -4448,9 +4484,10 @@ impl Renderer {
             })
         };
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let see_through_depth = || split_push(pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS));
-        let glass = |label: &str, cull: wgpu::Face| {
-            let (ds, push) = see_through_depth();
+        let see_through_depth = || pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS);
+        // See-through triangles of one side only (the other, `cull`, left out).
+        let one_side = |label: &str, fs: &str, cull: wgpu::Face, ds: Option<wgpu::DepthStencilState>| {
+            let (ds, push) = split_push(ds);
             let push = face_push(push);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -4466,7 +4503,7 @@ impl Renderer {
                 multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_tri"),
+                    entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
@@ -4477,7 +4514,7 @@ impl Renderer {
         // See-through instanced meshes: blended, depth tested, not written; `cull` for glass.
         let placed_see_through = [Some(shared_layout()), Some(instance_layout())];
         let see_through = |label: &str, source: TriSource, cull: Option<wgpu::Face>| {
-            let (ds, push) = see_through_depth();
+            let (ds, push) = split_push(see_through_depth());
             let push = face_push(push);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -4810,10 +4847,11 @@ impl Renderer {
                 pipeline("sc_tris_hl", "vs_tri", "fs_tri", tri_layout(), highlight_depth(t.depth), alpha),
                 pipeline("sc_trans", "vs_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha),
                 pipeline("sc_faded", "vs_tri", "fs_tri", tri_layout(), pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS), alpha),
-                glass("sc_glass_far", wgpu::Face::Front),
-                glass("sc_glass_near", wgpu::Face::Back),
+                one_side("sc_glass_far", "fs_tri", wgpu::Face::Front, see_through_depth()),
+                one_side("sc_glass_near", "fs_tri", wgpu::Face::Back, see_through_depth()),
                 pipeline("sc_ghost", "vs_tri", "fs_tri", tri_layout(), pushed(wgpu::CompareFunction::LessEqual, false, GHOST_BIAS), alpha),
                 pipeline("sc_xray", "vs_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
+                one_side("sc_skin", "fs_tri_all", wgpu::Face::Back, depth(wgpu::CompareFunction::Always, false)),
                 see_through_instanced(TriSource::Instanced, ""),
                 solid("sc_tris_hl_instanced", "fs_tri", None, highlight_depth(t.depth), TriSource::Instanced),
                 solid("sc_tris_hl_planned", "fs_tri", None, highlight_depth(t.depth), TriSource::Planned),
@@ -4879,6 +4917,7 @@ impl Renderer {
                     pipeline("sc_ink_fractional", "vs_ink", "fs_ink_fractional", line_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha)
                 }),
                 pipeline("sc_overlay", "vs_line", "fs_line_all", line_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
+                pipeline("sc_dashed", "vs_line_dashed", "fs_line_dashed", line_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
                 pipeline("sc_guide_lines", "vs_line", "fs_line_all", line_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha),
             )
         };
@@ -4921,6 +4960,7 @@ impl Renderer {
                 glass_near,
                 ghost,
                 xray,
+                skin,
                 (glass_far_smooth, glass_near_smooth, trans_smooth),
                 tri_hl_instanced,
                 tri_hl_planned,
@@ -4980,7 +5020,7 @@ impl Renderer {
                     lit_hidden: pipe("sc_edges_inst_lit_hidden", "vs_edge_inst_lit_a", wgpu::CompareFunction::Greater),
                 }
             });
-            let (ink, ink_fractional, overlay, guide_line) = lines_all.join();
+            let (ink, ink_fractional, overlay, dashed, guide_line) = lines_all.join();
             let (ss_blit, copy_blit, ss_filter) = blits.join();
             let (depth_reset, section_stencil) = resets.join();
             let (pbr, pbr_palette, pbr_instanced) = pbr.join();
@@ -5063,6 +5103,7 @@ impl Renderer {
                 glass_near,
                 ghost,
                 xray,
+                skin,
                 preview_over,
                 line,
                 line_hidden,
@@ -5071,6 +5112,7 @@ impl Renderer {
                 line_lit_hidden,
                 line_depth,
                 overlay,
+                dashed,
                 ink,
                 ink_fractional,
                 guide_trans: guide_trans.join(),
@@ -5569,6 +5611,7 @@ fn picture_key(cb: &Frame, temporal_occlusion: bool) -> u64 {
         img.size.hash(&mut h);
         img.corners.iter().flatten().for_each(|v| v.to_bits().hash(&mut h));
         img.opacity.to_bits().hash(&mut h);
+        img.uncut.hash(&mut h);
         match &img.region {
             Some(r) => {
                 r.len().hash(&mut h);
@@ -6538,7 +6581,9 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         tris(pass, &res.xray, &pv.xray);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
+        tris(pass, &res.skin, &m.skin);
         lines(pass, &res.overlay, &m.overlays);
+        lines(pass, &res.dashed, &m.dashed);
         if let Some(mv) = moving {
             pass.set_bind_group(0, scene_bind(mv, &res.moving_bind), &[]);
             lines(pass, &res.overlay, &mv.overlays);
@@ -8242,7 +8287,16 @@ mod tests {
     }
 
     fn image(version: u64) -> super::GpuImage {
-        super::GpuImage { id: 1, version, size: [2, 2], rgba: std::sync::Arc::new(vec![0; 16]), corners: [[0.0; 3]; 4], opacity: 1.0, region: None }
+        super::GpuImage {
+            id: 1,
+            version,
+            size: [2, 2],
+            rgba: std::sync::Arc::new(vec![0; 16]),
+            corners: [[0.0; 3]; 4],
+            opacity: 1.0,
+            region: None,
+            uncut: false,
+        }
     }
 
     /// An image draws its whole quad, or only the triangles of its region, each corner at its
@@ -8271,6 +8325,9 @@ mod tests {
             floats(super::image_vertices(&img)),
             [[10.0, 5.0, 5.0, 0.5, 0.5, 0.5], [20.0, 5.0, 5.0, 1.0, 0.5, 0.5], [10.0, 10.0, 5.0, 0.5, 0.0, 0.5]]
         );
+        // An image no section cuts says so by the sign of its opacity, which the shader reads.
+        img.uncut = true;
+        assert!(floats(super::image_vertices(&img)).iter().all(|v| v[5] == -0.5));
         img.region = Some(std::sync::Arc::new(Vec::new()));
         assert!(super::image_vertices(&img).is_empty(), "a decal whose face is gone from under it draws nothing");
     }
@@ -8796,6 +8853,82 @@ mod glass_tests {
             assert_ne!(covered[0], covered[1], "a body in front of both still shows the pick through it ({at})");
             assert_ne!(no_preview[0], no_preview[1], "with no preview the pick shows as before ({at})");
         }
+    }
+
+    /// A see-through skin (a CAM setup's stock) shows through a body in front of it, only where it
+    /// faces the eye, and never over a line on top. Skipped without a GPU.
+    #[test]
+    fn a_skin_shows_through_a_body_only_where_it_faces_the_eye() {
+        let square = |sc: &mut GpuScene, z: f32, up: bool, skin: bool| {
+            let c = sc.color(if skin { [255, 200, 0, 90] } else { [128, 128, 128, 255] });
+            let at = |x: f32, y: f32| [x, y, z];
+            for [a, b, d] in [[at(-9.0, -9.0), at(9.0, -9.0), at(9.0, 9.0)], [at(-9.0, -9.0), at(9.0, 9.0), at(-9.0, 9.0)]] {
+                for p in if up { [a, b, d] } else { [a, d, b] } {
+                    let n = [0.0, 0.0, if up { 1.0 } else { -1.0 }];
+                    if skin { sc.skin_tri(p, n, c) } else { sc.tri(p, n, c) }
+                }
+            }
+        };
+        for oit in [false, true] {
+            // A body at z 10 (the eye looks down from +z), and under it the skin's sides.
+            let pixel = |sides: &[bool], line: bool| {
+                let mut sc = GpuScene::default();
+                square(&mut sc, 10.0, true, false);
+                for &up in sides {
+                    square(&mut sc, 0.0, up, true);
+                }
+                if line {
+                    let c = sc.color([0, 0, 255, 255]);
+                    sc.line([-9.0, 0.0, -5.0], [9.0, 0.0, -5.0], c, 8.0, true);
+                }
+                middle_pixel_with_layers(wgpu::TextureFormat::Rgba8Unorm, None, sc, GpuScene::default(), [None, None], oit, 1, [0.0; 4])
+            };
+            let Some(body) = pixel(&[], false) else {
+                crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+                return;
+            };
+            assert_eq!(pixel(&[false], false), Some(body), "the side away from the eye is left out (oit {oit})");
+            let near = pixel(&[true], false);
+            assert_ne!(near, Some(body), "the side toward the eye shows through the body (oit {oit})");
+            assert_eq!(pixel(&[false, true], false), near, "one layer, never a stack of both sides (oit {oit})");
+            assert_eq!(pixel(&[true], true), pixel(&[], true), "a line on top stays clear of it (oit {oit})");
+        }
+    }
+
+    /// A dashed line has gaps, the same dashes however large the model is drawn, and shows
+    /// through a body in front of it. Skipped without a GPU.
+    #[test]
+    fn a_dashed_line_keeps_its_dashes_at_every_zoom() {
+        // The row through the middle of 64 pixels: 8 on and 8 off, from the left.
+        let covered = |zoom: f32| -> Option<Vec<bool>> {
+            let (_, device, queue) = crate::open_headless(crate::test_env::policy()).ok()?;
+            let mut sc = GpuScene::default();
+            let (grey, red) = (sc.color([128, 128, 128, 255]), sc.color([255, 0, 0, 255]));
+            for p in [[-30.0, -30.0, 10.0], [30.0, -30.0, 10.0], [0.0, 60.0, 10.0]] {
+                sc.tri(p, [0.0, 0.0, 1.0], grey);
+            }
+            sc.dashed_line([-10.0 / zoom, 0.0, 0.0], [10.0 / zoom, 0.0, 0.0], red, 4.0, [8.0, 8.0]);
+            let mut frame = test_frame(sc, 1.0);
+            frame.view_proj[0][0] *= zoom;
+            frame.view_proj[1][1] *= zoom;
+            let depth = crate::depth_format(&device, true);
+            let target = GpuTarget { format: wgpu::TextureFormat::Rgba8Unorm, depth: Some(depth), samples: 1, tess: false, oit: false, edges: false };
+            let mut r = Renderer::new(&device, target, None);
+            let picture = render_frame(&mut r, &device, &queue, &frame, true);
+            let at = |x: usize| picture.get((32 * 64 + x) * 4..).and_then(|p| p.first_chunk::<4>().copied()).unwrap_or_default();
+            Some((0..64).map(at).map(|p| p[0] > 200 && p[1] < 60).collect())
+        };
+        let Some(row) = covered(1.0) else {
+            crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+            return;
+        };
+        for (x, on) in row.iter().enumerate() {
+            // Each end of a dash is within a pixel of its place.
+            if !matches!(x % 8, 0 | 7) {
+                assert_eq!(*on, (x / 8) % 2 == 0, "pixel {x} of {row:?}");
+            }
+        }
+        assert_eq!(covered(2.0), Some(row), "the same dashes twice as close");
     }
 
     /// The sketch an Extrude grows from, drawn on top (its lines in `overlay`), stays over the

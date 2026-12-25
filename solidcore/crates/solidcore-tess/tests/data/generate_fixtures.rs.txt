@@ -268,6 +268,15 @@ fn bodies() -> Vec<(&'static str, Body)> {
     // Column-major: x → 3 − x, z → z + 1.
     let mirror = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [3.0, 0.0, 1.0, 1.0]];
     out.push(("cylinder_r2_h5_mirrored", ok(crate::transform_matrix(&cyl, mirror))));
+
+    // mesh_tests.rs: a_drill_point_cut_into_by_a_cross_hole_is_not_crowded
+    for (name, over) in [("block_with_drill_point_beside_cross_hole", 8.7), ("block_with_cross_hole_at_drill_point_tip", 9.9)] {
+        let block = ok(crate::box_solid(Vec3::new(-50.0, -30.0, -60.0), Vec3::new(50.0, 50.0, 0.0)));
+        let tip = 26.0 + 3.0 / 59.0_f64.to_radians().tan();
+        let drill = crate::revolve_about_axis(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0), &[[0.0, 0.0], [3.0, 0.0], [3.0, -26.0], [0.0, -tip]]).remove(0);
+        let hole = ok(crate::cylinder(Vec3::new(-60.0, over, -29.0), Vec3::X, 10.0, 120.0));
+        out.push((name, cut(&cut(&block, &drill), &hole)));
+    }
     out
 }
 

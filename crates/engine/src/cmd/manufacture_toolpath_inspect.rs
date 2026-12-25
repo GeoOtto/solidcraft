@@ -5,18 +5,19 @@
 //! A click on a drawn toolpath in the view asks this; a whole pass or the whole toolpath is
 //! picked from the ranges it gives.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use solidcraft_cam_part::PartSolid;
+use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{Obstacle, ObstacleError, PartCheckOptions, check_part};
 use solidcraft_doc::manufacture::model::{MoveKind, Operation, Tool, Toolpath};
+use solidcraft_kernel::Body;
 use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
-use super::manufacture_part_check::{Framed, stock_to_leave};
+use super::manufacture_part_check::{FACET_SHARE, Framed, stock_to_leave};
 use super::manufacture_toolpath::{Frame, current_toolpath, toolpath_frame};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath_edit::{InspectParams, InspectResult, PartDistance};
@@ -26,6 +27,7 @@ use crate::{Result, Session};
 const INSPECT: TypedContract<InspectParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect", "Inspect Toolpath Move", crate::checked!("cam.toolpath.inspect", inspect))
+    .icon("measure")
     .contract(&INSPECT)
     .output(output_schema_for::<InspectResult>)
     .noundo()
@@ -40,7 +42,7 @@ const CLEARANCE_LIMIT: f64 = solidcraft_cam_part::EXACT_WITHIN;
 /// it goes (a cycle: from its R plane down to the hole's bottom).
 fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
     let m = t.moves.get(i)?;
-    let before = t.moves[..i].iter().rev().find(|p| !matches!(p.kind, MoveKind::Section { .. })).map_or(m.to, |p| p.to);
+    let before = t.moves[..i].iter().rev().find(|p| !p.kind.is_marker()).map_or(m.to, |p| p.to);
     Some(match &m.kind {
         MoveKind::Cycle { depth, retract, .. } => {
             let a = m.axis;
@@ -56,7 +58,7 @@ fn ends(t: &Toolpath, i: usize) -> Option<([f64; 3], [f64; 3])> {
 pub type Clearance = std::result::Result<Option<PartDistance>, String>;
 
 /// The part bodies `names` in `st`, or the first one the design no longer has.
-fn part_bodies(st: &solidcraft_doc::ModelState, names: &[String]) -> std::result::Result<Vec<solidcraft_kernel::Body>, String> {
+fn part_bodies(st: &solidcraft_doc::ModelState, names: &[String]) -> std::result::Result<Vec<Body>, String> {
     names.iter().map(|n| st.body(n).map(|b| b.body.clone()).ok_or_else(|| format!("the part body {n:?} is not in the design"))).collect()
 }
 
@@ -129,15 +131,40 @@ impl Obstacle for Stoppable<'_> {
     }
 }
 
-fn clearance_of(
-    bodies: Vec<solidcraft_kernel::Body>,
-    frame: Frame,
-    op: &Operation,
-    tool: &Tool,
-    t: &Toolpath,
-    i: usize,
-    stop: &AtomicBool,
-) -> Clearance {
+/// The part as a pick measures it, and how far under the true distance it can read, mm.
+struct MeasuredPart {
+    solid: Box<dyn Obstacle + Send + Sync>,
+    reads_low: f64,
+}
+
+/// The part measured last and the bodies it was made of, so that the next pick on it doesn't
+/// make its facets again. One part only.
+static LAST_PART: Mutex<Option<(Vec<Body>, Arc<MeasuredPart>)>> = Mutex::new(None);
+
+/// `bodies` on their facets, as Simulate reads a part, the exact faces asked only at a touch: on
+/// the exact faces alone a tool along a 40 x 20 mm pocket's wall was minutes to measure. Bodies
+/// whose facets do not close are measured exactly.
+fn measured_part(bodies: Vec<Body>, tolerance: f64) -> std::result::Result<Arc<MeasuredPart>, String> {
+    // A second pick waits here for the first one's facets instead of making its own.
+    let mut last = LAST_PART.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((of, part)) = &*last
+        && of.len() == bodies.len()
+        && of.iter().zip(&bodies).all(|(a, b)| a.same_shape(b))
+    {
+        return Ok(part.clone());
+    }
+    // Let go first: two parts are never held at once.
+    *last = None;
+    let exact = PartSolid::new(bodies.clone()).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
+    let part = Arc::new(match FacetSolid::from_part(exact, tolerance * FACET_SHARE, tolerance) {
+        Ok(facets) => MeasuredPart { reads_low: facets.proud(), solid: Box::new(facets) },
+        Err((exact, _why)) => MeasuredPart { solid: exact, reads_low: 0.0 },
+    });
+    *last = Some((bodies, part.clone()));
+    Ok(part)
+}
+
+fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t: &Toolpath, i: usize, stop: &AtomicBool) -> Clearance {
     let m = t.moves.get(i).ok_or_else(|| format!("the toolpath has no move {i}"))?;
     if bodies.is_empty() {
         return Ok(None);
@@ -150,13 +177,24 @@ fn clearance_of(
     if stop.load(Ordering::Relaxed) {
         return Err("stopped: the pick was replaced".into());
     }
-    let part = PartSolid::new(bodies).map_err(|e| format!("the part's faces: {e}"))?.with_exact_within(CLEARANCE_LIMIT);
-    let framed = Framed { inner: &part, frame };
+    let (radial, axial) = stock_to_leave(op);
+    let options = PartCheckOptions {
+        radial_stock_to_leave: radial,
+        axial_stock_to_leave: axial,
+        clearance_limit: CLEARANCE_LIMIT,
+        ..PartCheckOptions::default()
+    };
+    let part = measured_part(bodies, options.tolerance)?;
+    // Making it is not heard by a stop: the next pick on the part uses it.
+    if stop.load(Ordering::Relaxed) {
+        return Err("stopped: the pick was replaced".into());
+    }
+    let framed = Framed { inner: &*part.solid, frame };
     let placed = Stoppable { inner: &framed, stop };
     // The move alone, from where the tool was before it. A straight move that goes nowhere (the
     // toolpath's first, say) is the tool standing at its end: measured from a micron along its
     // axis, as the check skips a span of no length.
-    let before = t.moves[..i].iter().rev().find(|p| !matches!(p.kind, MoveKind::Section { .. })).map(|p| p.to);
+    let before = t.moves[..i].iter().rev().find(|p| !p.kind.is_marker()).map(|p| p.to);
     let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
     let before = match before {
         Some(b) if !(straight && b == m.to) => Some(b),
@@ -169,14 +207,7 @@ fn clearance_of(
         other => other,
     };
     let one = Toolpath { moves: vec![m.clone()], findings: Vec::new(), ..t.clone() };
-    let (radial, axial) = stock_to_leave(op);
-    let options = PartCheckOptions {
-        radial_stock_to_leave: radial,
-        axial_stock_to_leave: axial,
-        clearance_limit: CLEARANCE_LIMIT,
-        start: before,
-        ..PartCheckOptions::default()
-    };
+    let options = PartCheckOptions { start: before, ..options };
     let report = check_part(&one, tool, Some(&placed as &dyn Obstacle), None, &options).map_err(|e| e.to_string())?;
     // A move the check could not follow, or where the part could not answer, has no clearance
     // to give: the poses that were measured would read as the whole move's.
@@ -185,8 +216,8 @@ fn clearance_of(
     }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
-    // there is at most half that below the nearer pose's.
-    let resolution = options.resolution + options.pose_step / 2.0;
+    // there is at most half that below the nearer pose's; on facets it can read low by theirs.
+    let resolution = (options.resolution + options.pose_step / 2.0).max(part.reads_low);
     // check_part grows the flutes by the stock on feed moves only.
     let (radial_stock, axial_stock) = if matches!(m.kind, MoveKind::Rapid) { (0.0, 0.0) } else { (radial, axial) };
     Ok(Some(PartDistance { clearance: c, resolution, at_least: c >= CLEARANCE_LIMIT, radial_stock, axial_stock }))
@@ -215,7 +246,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let r: InspectParams = crate::schema::read(CMD, p)?;
     let (si, oi) = s.doc.manufacture.find_operation(&r.operation).ok_or_else(|| bad(CMD, format!("no operation {:?}", r.operation)))?;
     let t = current_toolpath(s, &r.operation)
-        .ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+        .ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     let m = t.moves.get(r.index).ok_or_else(|| bad(CMD, format!("`move`: the toolpath has {} moves", t.moves.len())))?;
     let setup = &s.doc.manufacture.setups[si];
     let op = &setup.operations[oi];
@@ -230,6 +261,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         MoveKind::Section { .. } => "section",
         MoveKind::ProbeMove => "probe_move",
         MoveKind::Probe { .. } => "probe",
+        MoveKind::Compensation { .. } => "compensation",
         MoveKind::Manual { .. } => "manual",
     };
     let ranges = solidcraft_cam_edit::pass_moves(&t);

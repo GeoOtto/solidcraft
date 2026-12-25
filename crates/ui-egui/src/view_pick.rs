@@ -302,6 +302,72 @@ pub(crate) fn brush_face(
     Some(hit.map(|hit| crate::viewport::Hit::Face { body: hit.body, index: hit.face, point: o + d * hit.t }))
 }
 
+/// A body that can stand in front of a point: its mesh, where it is placed and its index, none
+/// while a big one is being made.
+pub(crate) struct InTheWay {
+    mesh: std::sync::Arc<Mesh>,
+    place: solidcraft_engine::doc::Mat,
+    index: Option<std::sync::Arc<solidcraft_engine::geom::MeshIndex>>,
+}
+
+/// The same bodies in the same places, both searched or not.
+impl PartialEq for InTheWay {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.mesh, &other.mesh) && self.place == other.place && self.index.is_some() == other.index.is_some()
+    }
+}
+
+/// The bodies the view shows solid, for [`in_sight`].
+pub(crate) fn in_the_way(app: &SolveApp) -> Vec<InTheWay> {
+    let state = app.session.model.state();
+    let bodies = if app.session.doc.occurrences.is_empty() { Some(state) } else { app.session.world_state().ok() };
+    let solid = |b: &&solidcraft_engine::doc::ModelBody| crate::viewport::body_shown(app, &b.name) && !crate::viewport::wire_ghost(app, b);
+    bodies
+        .iter()
+        .flat_map(|st| &st.bodies)
+        .filter(solid)
+        .map(|b| {
+            let (mesh, place) = b.mesh_in_place();
+            let index = app.viewport.pick_index.of(&mesh);
+            InTheWay { mesh, place, index }
+        })
+        .collect()
+}
+
+/// Whether nothing of `bodies` stands between the reader and point `p`, by the meshes on display.
+/// One without its index yet hides nothing: a big mesh is not searched without it.
+pub(crate) fn in_sight(bodies: &[InTheWay], proj: &crate::viewport::Proj, p: Vec3, section: &[SectionPlane]) -> bool {
+    let Some((o, d)) = proj.to_screen(p).map(|q| proj.ray(q)) else { return false };
+    let far = solidcraft_kernel::affine::distance_along(o.into(), d.into(), p.into()) - 1e-3;
+    clear_between(bodies, o, d, far, section)
+}
+
+/// Whether nothing of `bodies` stands before point `p`, just off its face, for a reader far off
+/// straight along `toward`.
+pub(crate) fn clear_toward(bodies: &[InTheWay], p: Vec3, toward: Vec3, section: &[SectionPlane]) -> bool {
+    clear_between(bodies, p, toward, f64::INFINITY, section)
+}
+
+fn clear_between(bodies: &[InTheWay], o: Vec3, d: Vec3, far: f64, section: &[SectionPlane]) -> bool {
+    bodies.iter().filter(|b| b.index.is_some()).all(|b| {
+        // On past what the section takes away.
+        let mut from = 0.0;
+        for _ in 0..16 {
+            let Some((lo, ld)) = crate::viewport::local_ray(&b.place, o + d * from, d) else { return true };
+            let Some((t, _)) = crate::pick_index::raycast(b.index.as_deref(), &b.mesh, lo, ld) else { return true };
+            from += t;
+            if from >= far {
+                return true;
+            }
+            if section_keeps(section, o + d * from) {
+                return false;
+            }
+            from += 1e-3;
+        }
+        true
+    })
+}
+
 /// The nearest face of every pickable body along the ray, nearest first. Bodies the
 /// viewport hides, ghosts (unless asked for) or stands in for with a preview are skipped,
 /// exactly as the mouse picker skips them.

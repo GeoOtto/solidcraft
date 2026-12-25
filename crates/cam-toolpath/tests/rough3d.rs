@@ -1,0 +1,1017 @@
+//! 3D adaptive roughing: level by level, the area the tool may stand in at that height, cleared by
+//! the 2D adaptive fronts. Every expected distance is worked out by hand from the shape (a sphere on
+//! a plate, a flat end mill), never taken from another CAM product.
+
+use cad_geom::det::DetMath;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
+use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
+use solidcraft_cam_toolpath::adaptive::FrontStyle;
+use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
+use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
+use solidcraft_cam_toolpath::rough3d::{
+    LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_among,
+    rough_spread,
+};
+use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
+use solidcraft_kernel::backend::Solidcore;
+use solidcraft_kernel_api::record::Vec3;
+use solidcraft_math::prelude::*;
+
+const K: Solidcore = Solidcore;
+const SPHERE: f64 = 15.0;
+
+fn ok<T>(r: solidcraft_kernel::Result<T>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn flat_tool(d: f64) -> Tool {
+    Tool {
+        id: "t".into(),
+        number: 1,
+        length_offset: 1,
+        diameter_offset: 1,
+        kind: ToolKind::FlatEndMill,
+        description: String::new(),
+        vendor: None,
+        product_id: None,
+        diameter: d,
+        corner_radius: 0.0,
+        tip_angle: None,
+        flute_length: 25.0,
+        shoulder_length: 30.0,
+        body_length: 40.0,
+        overall_length: 75.0,
+        shaft_diameter: d,
+        neck_diameter: None,
+        shaft: Vec::new(),
+        taper_angle: None,
+        flutes: 3,
+        thread_pitch: None,
+        centre_cutting: None,
+        thread_teeth: None,
+        profile_angle: None,
+        tip_diameter: None,
+        material: None,
+        coolant: Coolant::Flood,
+        manual_tool_change: false,
+        holder: None,
+        presets: vec![],
+        extra: Default::default(),
+        source: None,
+    }
+}
+
+/// A sphere of radius 15 at the origin standing on a plate whose top is at 0.
+fn dome_on_plate() -> Part3d {
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    match Part3d::read(&[sphere.record(), plate.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn square(h: f64) -> Region2 {
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let (a, b, c, d) = (v(-h, -h), v(h, -h), v(h, h), v(-h, h));
+    Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    }
+}
+
+fn feeds() -> Feeds {
+    Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    }
+}
+
+fn settings() -> Rough3d {
+    Rough3d {
+        top: 16.0,
+        bottom: 4.0,
+        stepdown: 4.0,
+        ae: 2.0,
+        tolerance: 0.1,
+        ramp_angle: Some(2f64.to_radians()),
+        helix_diameter: None,
+        retract_height: 20.0,
+        clearance_height: 25.0,
+        style: FrontStyle::Sharp,
+    }
+}
+
+#[test]
+fn levels_step_down_from_the_top_and_end_on_the_bottom() {
+    assert_eq!(levels(16.0, 4.0, 4.0).unwrap(), vec![12.0, 8.0, 4.0]);
+    assert_eq!(levels(10.0, 3.0, 4.0).unwrap(), vec![6.0, 3.0]);
+    for (t, b, s) in [(1.0, 2.0, 1.0), (2.0, 1.0, 0.0), (f64::NAN, 1.0, 1.0), (1e12, 0.0, 1e-6)] {
+        assert!(levels(t, b, s).is_err(), "{t} {b} {s} should be refused");
+    }
+}
+
+#[test]
+fn every_level_round_a_dome_stays_off_it_and_passes_the_last_check() {
+    // A flat end mill of radius 5 may stand with its tip at z beside a sphere of radius 15 only where
+    // its rim clears the sphere there: rho - 5 >= sqrt(15² - z²).
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = settings();
+    let heard = std::cell::RefCell::new(Vec::new());
+    let report = |f: f64| heard.borrow_mut().push(f);
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report)) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    // Progress rises level by level and ends at the whole.
+    let heard = heard.into_inner();
+    assert!(heard.len() >= 2 && heard.windows(2).all(|w| w[0] <= w[1]), "{heard:?}");
+    assert_eq!(heard.last().copied(), Some(1.0));
+    let mut cut_at = [0usize; 3];
+    let mut last = [0.0, 0.0, 25.0];
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        let feeding = !matches!(m.kind, MoveKind::Rapid);
+        let flat_at = (m.to[2] - last[2]).abs() < 1e-9;
+        if feeding && flat_at {
+            for (i, z) in [12.0, 8.0, 4.0].into_iter().enumerate() {
+                if (m.to[2] - z).abs() < 1e-9 {
+                    cut_at[i] += 1;
+                    let need = 5.0 + (SPHERE * SPHERE - z * z).sqrt();
+                    for p in [last, m.to] {
+                        let rho = p[0].det_hypot(p[1]);
+                        assert!(rho >= need - 1e-6, "at z {z} the tool centre is {rho} from the axis, inside {need}");
+                    }
+                }
+            }
+        }
+        assert!(m.to[2] >= 4.0 - 1e-9, "a move goes below the bottom: {:?}", m.to);
+        assert!(m.to[0].abs() <= 30.0 + 1e-6 && m.to[1].abs() <= 30.0 + 1e-6, "a move leaves the boundary: {:?}", m.to);
+        last = m.to;
+    }
+    assert!(cut_at.iter().all(|n| *n > 0), "every level is cut: {cut_at:?} {:?}", got.findings);
+    // How much more than asked is left: at each level the path comes within half a millimetre of
+    // the closest the tool may be (the margin, the fit's slack and the cells' steps together, at
+    // tolerance 0.1).
+    let cuts = level_cuts(&got.moves);
+    for z in [12.0, 8.0, 4.0] {
+        let need = 5.0 + (SPHERE * SPHERE - z * z).sqrt();
+        let closest = cuts
+            .iter()
+            .filter(|(_, q)| (q[2] - z).abs() < 1e-9)
+            .flat_map(|(p, q)| [p[0].det_hypot(p[1]), q[0].det_hypot(q[1])])
+            .fold(f64::INFINITY, f64::min);
+        assert!(closest <= need + 0.5, "at {z} the path comes no closer than {closest}, {} past {need}", closest - need);
+    }
+    // Links go over the whole dome.
+    for m in got.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {
+        assert!(m.to[2] >= 4.0 - 1e-9);
+    }
+    // Each level was proved with the link into it, so the kept moves pass as one toolpath too,
+    // and no level was left out.
+    let whole = verify(&part, &stack, None, &got.moves, None, s.tolerance, solidcraft_cam_surface::Stop::NEVER);
+    assert!(whole.is_ok(), "{whole:?}");
+    assert!(got.findings.iter().all(|f| !matches!(f.kind, FindingKind::Unreached)), "{:?}", got.findings);
+}
+
+#[test]
+fn a_stop_ends_the_roughing_and_bad_values_are_refused() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let stop = AtomicBool::new(true);
+    stop.store(true, Ordering::Relaxed);
+    let r = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::on(&stop));
+    assert!(matches!(r, Err(Rough3dError::Toolpath(ToolpathError::Cancelled)) | Err(Rough3dError::Surface(_))), "{r:?}");
+    for bad in [
+        Rough3d { tolerance: 0.0, ..settings() },
+        Rough3d { tolerance: f64::NAN, ..settings() },
+        Rough3d { stepdown: -1.0, ..settings() },
+        Rough3d { retract_height: f64::INFINITY, ..settings() },
+        Rough3d { bottom: 20.0, ..settings() },
+    ] {
+        assert!(rough(&K, &part, &stack, cutter, &[square(30.0)], &bad, &feeds(), None, Stop::NEVER).is_err(), "{bad:?} should be refused");
+    }
+    assert!(rough(&K, &part, &stack, cutter, &[], &settings(), &feeds(), None, Stop::NEVER).is_err(), "no boundary");
+}
+
+/// Points along a fitted loop, arcs by their angle.
+fn along(lp: &Loop2) -> Vec<Vec2> {
+    let mut out = Vec::new();
+    for s in &lp.segs {
+        match *s {
+            Seg2::Line { a, b } => out.extend((0..=20).map(|k| a + (b - a) * (k as f64 / 20.0))),
+            Seg2::Arc { center, radius, start, sweep } => {
+                out.extend((0..=40).map(|k| {
+                    let t = start + sweep * k as f64 / 40.0;
+                    center + Vec2::new(t.det_cos(), t.det_sin()) * radius
+                }));
+            }
+            _ => panic!("a fitted outline is lines and arcs"),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_level_outline_is_fitted_with_few_pieces_that_take_in_no_more_than_the_slack() {
+    // A flat end mill of radius 5 beside a sphere of radius 15 may have its tip at 12 only where
+    // rho >= 5 + sqrt(15² - 12²) = 14. The level's outline round it is proved (never inside 14)
+    // and traced along cells; the fit may take in up to the slack past it.
+    use solidcraft_cam_surface::{Stop as SurfaceStop, waterline};
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let part = match Part3d::read(&[sphere.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
+    };
+    let stack = Stack::of(&flat_tool(10.0), 0.0).unwrap();
+    let (cell, slack) = (0.1, 0.1);
+    let level = waterline::level(&part, &stack, 12.0, [-25.0, -25.0], [25.0, 25.0], cell, 0.1, SurfaceStop::NEVER).unwrap();
+    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].det_hypot(p[1]) < 20.0)).expect("the hole round the sphere");
+    let fitted = fit_outline(hole, slack, 1.5 * cell);
+    assert!(fitted.segs.len() <= 16, "{} pieces for {} corners", fitted.segs.len(), hole.len());
+    // The loop closes: each piece starts where the one before ends.
+    for k in 0..fitted.segs.len() {
+        let gap = (fitted.segs[k].start() - fitted.segs[(k + fitted.segs.len() - 1) % fitted.segs.len()].end()).length();
+        assert!(gap < 1e-9, "a gap of {gap} before piece {k}");
+    }
+    for p in along(&fitted) {
+        let rho = p.length();
+        assert!(rho >= 14.0 - slack - 1e-9, "the fit takes in {rho}, inside 14 - {slack}");
+        // Corners within a cell's diagonal or so of the true outline, and the fit may leave out
+        // half the slack and the steps past them.
+        assert!(rho <= 14.0 + 2.0 * cell + 0.5 * slack + 1.5 * cell, "the fit leaves out too much: {rho}");
+    }
+}
+
+#[test]
+fn a_level_outline_round_a_block_has_one_arc_at_each_corner_tangent_to_the_sides() {
+    // A flat end mill of radius 3 beside a block 40 x 30: its centre stays 3 from the block, so
+    // the level's outline is the block's sides moved out by 3 with a quarter circle at each
+    // corner. The fit gives each corner ONE arc that leaves and meets the straight sides without
+    // a change of direction: a join with a kink leaves a tiny piece every time it is offset.
+    use solidcraft_cam_surface::{Stop as SurfaceStop, waterline};
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-20.0, -15.0, 0.0), Vec3::new(20.0, 15.0, 20.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&flat_tool(6.0), 0.0).unwrap();
+    let (cell, slack) = (0.1, 0.1);
+    let level = waterline::level(&part, &stack, 10.0, [-40.0, -40.0], [40.0, 40.0], cell, 0.1, SurfaceStop::NEVER).unwrap();
+    let hole = level.loops.iter().find(|lp| lp.iter().all(|p| p[0].abs() < 30.0 && p[1].abs() < 30.0)).expect("the hole round the block");
+    let fitted = fit_outline(hole, slack, 1.5 * cell);
+    let m = fitted.segs.len();
+    assert_eq!(m, 8, "four sides and four corners: {:?}", fitted.segs);
+    // The direction a piece starts and ends in.
+    let dirs = |s: &Seg2| match *s {
+        Seg2::Line { a, b } => {
+            let d = (b - a) * (1.0 / (b - a).length());
+            (d, d)
+        }
+        Seg2::Arc { start, sweep, .. } => {
+            let at = |t: f64| Vec2::new(-t.det_sin(), t.det_cos()) * sweep.signum();
+            (at(start), at(start + sweep))
+        }
+        _ => panic!("a fitted outline is lines and arcs"),
+    };
+    for k in 0..m {
+        let (here, next) = (&fitted.segs[k], &fitted.segs[(k + 1) % m]);
+        assert_ne!(matches!(here, Seg2::Arc { .. }), matches!(next, Seg2::Arc { .. }), "sides and corners take turns");
+        assert!((next.start() - here.end()).length() < 1e-9, "a gap after piece {k}");
+        let kink = (dirs(next).0 - dirs(here).1).length();
+        assert!(kink < 1e-9, "the direction jumps by {kink} after piece {k}");
+    }
+    // How far a point is from the block.
+    let away = |p: Vec2| (p.x.abs() - 20.0).max(0.0).det_hypot((p.y.abs() - 15.0).max(0.0));
+    for p in along(&fitted) {
+        let d = away(p);
+        assert!(d >= 3.0 - slack - 1e-9, "the fit takes in {d}, inside 3 - {slack}");
+        assert!(d <= 3.0 + 2.0 * cell + 0.5 * slack + 1.5 * cell, "the fit leaves out too much: {d}");
+    }
+}
+
+#[test]
+fn holes_go_in_the_smallest_outline_that_holds_them() {
+    let sq = |h: f64, ccw: bool| {
+        let mut v = vec![[-h, -h], [h, -h], [h, h], [-h, h]];
+        if !ccw {
+            v.reverse();
+        }
+        v
+    };
+    // A frame (outer 30, hole 20) with an island (10) holding its own hole (5).
+    let regions = regions_of(&[sq(5.0, false), sq(30.0, true), sq(10.0, true), sq(20.0, false)], 0.1, 0.15);
+    assert_eq!(regions.len(), 2);
+    let mut holes: Vec<usize> = regions.iter().map(|r| r.holes.len()).collect();
+    holes.sort();
+    assert_eq!(holes, vec![1, 1]);
+    let total: f64 = regions.iter().map(|r| r.area()).sum();
+    let want = 60.0f64.det_powi(2) - 40.0f64.det_powi(2) + 20.0f64.det_powi(2) - 10.0f64.det_powi(2);
+    assert!((total - want).abs() < 1e-6, "area {total}, want {want}");
+}
+
+/// Material left as a ring round the dome, the same at every height from `bottom` to `top`. It
+/// notes each band it is asked for.
+struct Ring {
+    inner: f64,
+    outer: f64,
+    bottom: f64,
+    top: f64,
+    skin: f64,
+    asked: std::sync::Mutex<Vec<(f64, f64)>>,
+}
+
+impl Ring {
+    fn new(inner: f64, outer: f64, bottom: f64, top: f64) -> Ring {
+        Ring { inner, outer, bottom, top, skin: 0.0, asked: Default::default() }
+    }
+}
+
+impl Remaining for Ring {
+    fn section(&self, low: f64, high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        self.asked.lock().unwrap().push((low, high));
+        if low > self.top || high < self.bottom {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), self.outer), holes: vec![Loop2::circle(Vec2::new(0.0, 0.0), self.inner)] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+    fn floor_skin(&self) -> f64 {
+        self.skin
+    }
+}
+
+/// The feed moves along a level (both ends at the same height), by height.
+fn level_cuts(moves: &[solidcraft_cam_model::Move]) -> Vec<([f64; 3], [f64; 3])> {
+    let mut out = Vec::new();
+    let mut last: Option<[f64; 3]> = None;
+    for m in moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && (m.to[2] - p[2]).abs() < 1e-9
+        {
+            out.push((p, m.to));
+        }
+        last = Some(m.to);
+    }
+    out
+}
+
+#[test]
+fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
+    // Material left only in a ledge 9.5..10.5 high, between the levels at 12 and 8. The level at 8
+    // reads the band up to 12 (the level above), finds the ledge and clears round it; the level at
+    // 4 reads 4..8, where nothing is left.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let ledge = Ring::new(14.0, 18.0, 9.5, 10.5);
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ledge), Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let cuts = level_cuts(&got.moves);
+    assert!(cuts.iter().any(|(_, q)| (q[2] - 8.0).abs() < 1e-9), "the ledge is cleared at 8");
+    assert!(!cuts.iter().any(|(_, q)| q[2] < 8.0 - 1e-9), "nothing is left below 8 to cut");
+    let asked = ledge.asked.lock().unwrap();
+    assert!(asked.contains(&(8.0, 12.0)), "the level at 8 reads up to 12: {asked:?}");
+    assert!(asked.contains(&(4.0, 8.0)), "the level at 4 reads up to 8: {asked:?}");
+}
+
+#[test]
+fn rest_roughing_cuts_only_where_material_is_left() {
+    // Material is left only in a ring 14..18 from the axis, up to 10 high: the levels at 12 and
+    // above have nothing to cut, and at 8 and 4 the tool's centre stays within 18 + 5 of the axis.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    let got = match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&ring), Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let mut cuts = 0;
+    let mut last = [0.0, 0.0, 25.0];
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if !matches!(m.kind, MoveKind::Rapid) && (m.to[2] - last[2]).abs() < 1e-9 && m.to[2] < 11.0 {
+            cuts += 1;
+            for p in [last, m.to] {
+                let rho = p[0].det_hypot(p[1]);
+                assert!(rho <= 23.0 + 1e-6, "a cut at {p:?} is {rho} from the axis, beyond the ring's reach");
+                let need = 5.0 + (SPHERE * SPHERE - p[2] * p[2]).sqrt();
+                assert!(rho >= need - 1e-6, "a cut at {p:?} is inside the dome's {need}");
+            }
+        }
+        // Level feed moves only where material is left (ramps come down through the air at feed:
+        // the material left never turns a feed into a rapid).
+        let level = (m.to[2] - last[2]).abs() < 1e-9;
+        assert!(
+            matches!(m.kind, MoveKind::Rapid) || !level || m.to[2] <= 10.0 + 1e-9 || m.to[2] >= 16.0 - 1e-9,
+            "a feed move at {:?} above the material",
+            m.to
+        );
+        last = m.to;
+    }
+    assert!(cuts > 0, "the ring is cut");
+    // Nothing left: nothing is cut.
+    let none = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&Nothing), Stop::NEVER).unwrap();
+    assert!(none.moves.is_empty(), "{} moves with nothing left", none.moves.len());
+}
+
+#[test]
+fn the_floor_skin_changes_only_which_band_is_read_never_the_cuts_links_or_rapids() {
+    // The ring is the same in every band it reaches, so with or without a skin each level reads
+    // the same section: every move, rapid and link must come out the same.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let plain = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    let mut skinned = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+    skinned.skin = 0.2;
+    let run = |r: &Ring| match rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(r), Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let (a, b) = (run(&plain), run(&skinned));
+    assert!(!a.moves.is_empty());
+    assert_eq!(a.moves, b.moves, "the skin changed the toolpath");
+    // Only the bands moved up.
+    let (pa, pb) = (plain.asked.lock().unwrap(), skinned.asked.lock().unwrap());
+    assert_eq!(pa.len(), pb.len());
+    for (x, y) in pa.iter().zip(pb.iter()) {
+        assert!((y.0 - (x.0 + 0.2).min(x.1)).abs() < 1e-12 && y.1 == x.1, "{x:?} -> {y:?}");
+    }
+}
+
+#[test]
+fn the_stock_s_own_floor_skin_is_used_whole_up_to_the_most_allowed_and_not_at_all_above_it() {
+    // A stock grid that says 0.4 mm: each band is read from 0.4 above its level (a quarter of
+    // the stepdown is more). A coarse one that says 1.9 mm gets no skin: the bands are read from
+    // the levels themselves, as with no skin named.
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = settings();
+    let zs = levels(s.top, s.bottom, s.stepdown).unwrap();
+    for (skin, used) in [(0.4, 0.4), (MAX_FLOOR_SKIN, MAX_FLOOR_SKIN), (MAX_FLOOR_SKIN + 0.01, 0.0), (1.9, 0.0)] {
+        let mut ring = Ring::new(14.0, 18.0, f64::NEG_INFINITY, 10.0);
+        ring.skin = skin;
+        if let Err(e) = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER) {
+            panic!("{e}");
+        }
+        let used: f64 = f64::min(used, 0.25 * s.stepdown);
+        let asked = ring.asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        for &(low, high) in asked.iter() {
+            assert!(
+                zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12),
+                "skin {skin}: band {low}..{high} not read from a level plus {used}"
+            );
+        }
+    }
+}
+
+/// Every job on its own thread, answers in order.
+fn on_threads(n: usize, job: &(dyn Fn(usize) -> LevelDone + Sync)) -> Vec<Option<LevelDone>> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n).map(|i| scope.spawn(move || job(i))).collect();
+        handles.into_iter().map(|h| h.join().ok()).collect()
+    })
+}
+
+#[test]
+fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
+    // Plain roughing round the dome, and rest roughing where the top levels are skipped and a
+    // ledge is read across two levels (so a guess about the level above is wrong and the rest
+    // are worked out again).
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = settings();
+    let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+    let heard = std::cell::RefCell::new(Vec::new());
+    let report = |f: f64| heard.borrow_mut().push(f);
+    let all =
+        rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER.with_progress(&report), Some(&on_threads)).unwrap();
+    assert!(one.moves.len() > 100);
+    assert_eq!(one, all);
+    let heard = heard.into_inner();
+    assert!(heard.windows(2).all(|w| w[0] <= w[1]) && heard.last().copied() == Some(1.0), "{heard:?}");
+
+    for (bottom, top) in [(0.0, 9.0), (0.0, 30.0), (6.0, 10.5)] {
+        let ring = Ring::new(20.0, 28.0, bottom, top);
+        let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER).unwrap();
+        let ring = Ring::new(20.0, 28.0, bottom, top);
+        let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&ring), Stop::NEVER, Some(&on_threads)).unwrap();
+        assert_eq!(one, all, "material from {bottom} to {top}");
+    }
+
+    // A stop set before it starts ends it, at once or from inside a level.
+    let flag = AtomicBool::new(true);
+    let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads));
+    assert!(stopped.is_err());
+}
+
+#[test]
+#[ignore = "timing: a 10 x 8 in plate, 1/4 in end mill, 2 in deep (George, 2026-12-07)"]
+fn big_plate_timing() {
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -60.0), Vec3::new(252.0, 202.0, -50.8)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(60.0, 50.0, -50.8), Vec3::new(190.0, 150.0, 0.0)));
+    let part = Part3d::read(&[plate.record(), block.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(6.35);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let v = |x: f64, y: f64| Vec2::new(x, y);
+    let (a, b, c, d) = (v(-2.0, -2.0), v(254.0, -2.0), v(254.0, 204.0), v(-2.0, 204.0));
+    let region = Region2 {
+        outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
+        holes: vec![],
+    };
+    let s = Rough3d {
+        top: 0.0,
+        bottom: -50.8,
+        stepdown: 6.35,
+        ae: 0.635,
+        tolerance: 0.1016,
+        ramp_angle: None,
+        helix_diameter: None,
+        retract_height: 5.0,
+        clearance_height: 10.0,
+        style: FrontStyle::Sharp,
+    };
+    let t0 = std::time::Instant::now();
+    let all = rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads)).unwrap();
+    eprintln!("at once: {:.1} s, {} moves, {} findings", t0.elapsed().as_secs_f64(), all.moves.len(), all.findings.len());
+    let t0 = std::time::Instant::now();
+    let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
+    eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
+    assert_eq!(one, all);
+}
+
+fn facets_of(bodies: &[&solidcraft_kernel::Body], chord: f64) -> solidcraft_cam_surface::facets::Facets {
+    let mut tris = Vec::new();
+    for body in bodies {
+        let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)));
+        tris.extend(m.triangles.iter().map(|t| {
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0usize,
+            )
+        }));
+    }
+    solidcraft_cam_surface::facets::Facets::new(tris, chord).unwrap()
+}
+
+fn cut_length(moves: &[solidcraft_cam_model::Move]) -> f64 {
+    moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid).map(|w| (0..3).map(|k| (w[1].to[k] - w[0].to[k]).det_powi(2)).sum::<f64>().sqrt()).sum()
+}
+
+/// Roughing on facets takes each level's outline from every cell at once (the quick way); on the
+/// exact part it is found place by place. The facets' path is proved clear of the exact part and
+/// cuts about as far.
+#[test]
+fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_far() {
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 16.0)));
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    for (name, exact, facets) in
+        [("dome", dome_on_plate(), facets_of(&[&sphere, &plate], 0.0125)), ("boss", boss_on_plate(16.0), facets_of(&[&boss, &plate], 0.0125))]
+    {
+        let s = settings();
+        let on_exact = rough(&K, &exact, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        let on_facets = rough(&K, &facets, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        if let Err(e) = verify(&exact, &stack, None, &on_facets.moves, None, s.tolerance, Stop::NEVER) {
+            panic!("{name}: the path made on facets is not clear of the exact part: {e:?}");
+        }
+        let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
+        eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
+        assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
+        let unreached =
+            |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+        assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
+    }
+}
+
+/// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
+fn boss_on_plate(height: f64) -> Part3d {
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, height)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    match Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Vise jaws as boxes `[x0, y0, z0]..[x1, y1, z1]`, at the shop's default avoid distances.
+struct Jaws(Vec<([f64; 3], [f64; 3])>);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        Ok(self
+            .0
+            .iter()
+            .filter(|(a, b)| a[2] <= high && b[2] >= low)
+            .map(|(a, b)| {
+                let (p, q, r, s) = (
+                    Vec2::new(a[0] - tol, a[1] - tol),
+                    Vec2::new(b[0] + tol, a[1] - tol),
+                    Vec2::new(b[0] + tol, b[1] + tol),
+                    Vec2::new(a[0] - tol, b[1] + tol),
+                );
+                let segs = vec![Seg2::Line { a: p, b: q }, Seg2::Line { a: q, b: r }, Seg2::Line { a: r, b: s }, Seg2::Line { a: s, b: p }];
+                ("vise".to_string(), Region2 { outer: Loop2 { segs }, holes: Vec::new() })
+            })
+            .collect())
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.iter().map(|(_, b)| b[2]).reduce(f64::max)
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    fn names(&self) -> Vec<String> {
+        vec!["vise".to_string()]
+    }
+}
+
+/// How far `p` is from the box `(a, b)` seen from above.
+fn off_box(p: [f64; 3], (a, b): &([f64; 3], [f64; 3])) -> f64 {
+    let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
+    let dy = (a[1] - p[1]).max(p[1] - b[1]).max(0.0);
+    dx.det_hypot(dy)
+}
+
+/// George (2026-12-16): fixtures are avoided by default by the setup's avoid distances. A jaw
+/// reaching into the boundary on +Y up to z 10: without it the low levels cut right over it; with
+/// it, no move at or below the jaw's top plus the axial avoid comes within the tool's radius plus
+/// the radial avoid of the jaw, and the levels are still cut elsewhere.
+#[test]
+fn a_3d_adaptive_level_keeps_the_avoid_distance_off_a_vise_jaw() {
+    let jaw = ([-45.0, 22.0, -20.0], [45.0, 40.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let keep = 5.0 + avoid.radial - 0.01;
+    let low = |m: &&solidcraft_cam_model::Move| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid) && m.to[2] <= 10.0 + avoid.axial;
+    let run = |f: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>| match rough_among(
+        &K,
+        &part,
+        &stack,
+        cutter,
+        &[square(30.0)],
+        &settings(),
+        &feeds(),
+        None,
+        f,
+        Stop::NEVER,
+        None,
+    ) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let bare = run(None);
+    assert!(bare.moves.iter().filter(low).any(|m| off_box(m.to, &jaw) < keep), "the test needs low cuts by the jaw without it");
+    let got = run(Some(&jaws));
+    let mut low_cuts = 0;
+    for m in got.moves.iter().filter(low) {
+        low_cuts += 1;
+        assert!(off_box(m.to, &jaw) >= keep, "a move at {:?} is {:.3} off the jaw", m.to, off_box(m.to, &jaw));
+    }
+    assert!(low_cuts > 0, "the levels by the jaw are still cut");
+    // The area the jaw took is named once, whatever the number of levels it took it from.
+    let named = got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "vise")).count();
+    assert_eq!(named, 1, "{:?}", got.findings);
+}
+
+#[test]
+fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_them() {
+    // One pass across the jaws at z 5 (under their top 10 plus the axial avoid), fed down at its
+    // start and up off its end, then one over them at z 15. The low pass keeps only the stretch at
+    // least the tool radius plus the radial avoid off each jaw, and is linked over the jaws; the
+    // high one is kept whole. One finding names the vise with the cutting it took.
+    use solidcraft_cam_model::{Move, MoveRole};
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 10.0])]);
+    let tool = flat_tool(10.0);
+    let moves = vec![
+        Move::rapid([0.0, -30.0, 20.0]),
+        Move::linear([0.0, -30.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::linear([0.0, 30.0, 5.0], 1000.0, MoveRole::Cut),
+        Move::rapid([0.0, 30.0, 20.0]),
+        Move::rapid([5.0, 30.0, 20.0]),
+        Move::linear([5.0, 30.0, 15.0], 300.0, MoveRole::Plunge),
+        Move::linear([5.0, -30.0, 15.0], 1000.0, MoveRole::Cut),
+    ];
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let edge = 25.0 - 5.0 - avoid.radial - solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL;
+    let mut from = kept[0].to;
+    for m in &kept[1..] {
+        for k in 0..=20 {
+            let t = f64::from(k) / 20.0;
+            let p = [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, from[2] + (m.to[2] - from[2]) * t];
+            if p[2] < 10.0 + avoid.axial {
+                assert!(p[1].abs() <= edge + 1e-6, "{p:?} is inside the keep-out of a jaw");
+            }
+        }
+        from = m.to;
+    }
+    // The low pass's kept stretch and the high pass whole.
+    let cut: Vec<_> = kept.iter().filter(|m| m.role == MoveRole::Cut).collect();
+    assert_eq!(cut.len(), 2, "{kept:#?}");
+    assert!((cut[0].to[1] - edge).abs() < 1e-6 && (cut[1].to[1] + 30.0).abs() < 1e-9, "{cut:#?}");
+    let blocked: Vec<_> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } => Some((fixture.clone(), *length)),
+            _ => None,
+        })
+        .collect();
+    // The plunge (15) and both ends of the low pass.
+    assert_eq!(blocked.len(), 1, "{findings:?}");
+    assert!((blocked[0].1 - (15.0 + 2.0 * (30.0 - edge))).abs() < 1e-6, "{blocked:?}");
+}
+
+/// Verify Vera on #549: a level arc is split exactly where it crosses a keep-out, as a line is,
+/// never judged by points along it. A half circle of radius 10 about the origin at z 5 dips 0.02
+/// into the rounded corner of a jaw's keep-out at 11.25° (between any two of 24 even samples,
+/// which sit 7.5° apart, and the dip is under 2.5° wide). Only the dip is taken out; the two
+/// stretches either side stay arcs, and every point kept stands the tool radius plus the radial
+/// avoid off the jaw.
+#[test]
+fn a_level_arc_that_clips_a_keep_out_corner_between_samples_is_split_there() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let tol = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL;
+    let grow = 5.0 + avoid.radial + tol;
+    let (r, dip) = (10.0, 0.02);
+    let (s, c) = (11.25_f64.to_radians()).det_sin_cos();
+    let corner = [(r + grow - dip) * c, (r + grow - dip) * s];
+    let jaw = ([corner[0], corner[1], -20.0], [corner[0] + 20.0, corner[1] + 20.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let tool = flat_tool(10.0);
+    let moves = vec![
+        Move::rapid([r, 0.0, 20.0]),
+        Move::linear([r, 0.0, 5.0], 300.0, MoveRole::Plunge),
+        Move::arc([-r, 0.0, 5.0], [0.0, 0.0, 5.0], [0.0, 0.0, 1.0], true, 1000.0, MoveRole::Cut),
+    ];
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    // Every kept point, arcs followed along their circle.
+    let mut from = kept[0].to;
+    for m in &kept[1..] {
+        for k in 0..=400 {
+            let t = f64::from(k) / 400.0;
+            let p = match m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let a0 = (from[1] - center[1]).det_atan2(from[0] - center[0]);
+                    let mut a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
+                    if a1 <= a0 {
+                        a1 += std::f64::consts::TAU;
+                    }
+                    let (sn, cs) = (a0 + (a1 - a0) * t).det_sin_cos();
+                    let rr = (from[0] - center[0]).det_hypot(from[1] - center[1]);
+                    [center[0] + rr * cs, center[1] + rr * sn, from[2] + (m.to[2] - from[2]) * t]
+                }
+                _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, from[2] + (m.to[2] - from[2]) * t],
+            };
+            if p[2] < 10.0 + avoid.axial {
+                assert!(off_box(p, &jaw) >= 5.0 + avoid.radial - 1e-6, "{p:?} is {:.4} off the jaw: {kept:#?}", off_box(p, &jaw));
+            }
+        }
+        from = m.to;
+    }
+    // The two stretches either side of the dip are kept as arcs on the same circle.
+    let arcs: Vec<_> = kept.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).collect();
+    assert_eq!(arcs.len(), 2, "{kept:#?}");
+    assert!((arcs[1].to[0] + r).abs() < 1e-9 && arcs[1].to[1].abs() < 1e-9, "{kept:#?}");
+    let blocked: Vec<_> = findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture, length } => Some((fixture.clone(), *length)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocked.len(), 1, "{findings:?}");
+    assert!(blocked[0].0 == "vise" && blocked[0].1 > 0.0 && blocked[0].1 < 2.0, "{blocked:?}");
+}
+
+/// Points along `m` from `from`, arcs (level or a helix about Z) followed along their circle.
+fn along_move(from: [f64; 3], m: &solidcraft_cam_model::Move, n: u32) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    for k in 0..=n {
+        let t = f64::from(k) / f64::from(n);
+        let z = from[2] + (m.to[2] - from[2]) * t;
+        out.push(match m.kind {
+            MoveKind::Arc { center, normal, ccw } => {
+                let a0 = (from[1] - center[1]).det_atan2(from[0] - center[0]);
+                let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
+                let mut sweep = a1 - a0;
+                if (normal[2] > 0.0) == ccw {
+                    while sweep <= 1e-12 {
+                        sweep += std::f64::consts::TAU;
+                    }
+                } else {
+                    while sweep >= -1e-12 {
+                        sweep -= std::f64::consts::TAU;
+                    }
+                }
+                let rr = (from[0] - center[0]).det_hypot(from[1] - center[1]);
+                let (sn, cs) = (a0 + sweep * t).det_sin_cos();
+                [center[0] + rr * cs, center[1] + rr * sn, z]
+            }
+            _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t, z],
+        });
+    }
+    out
+}
+
+/// Verify Vera on #549: 3D Adaptive's own moves, not just its cuts, keep off a jaw beside the
+/// stock: every entry (helix or ramp), lead, stay-down link and rapid, followed along its whole
+/// length, stands the tool radius plus the radial avoid off the jaw wherever it is lower than the
+/// jaw's top plus the axial avoid. The finishing keep-out run over the same moves (which the
+/// engine also does, as a second guard) finds nothing to take.
+#[test]
+fn every_move_of_a_3d_adaptive_beside_a_vise_jaw_keeps_off_it_links_and_entries_too() {
+    let jaw = ([-45.0, 22.0, -20.0], [45.0, 40.0, 10.0]);
+    let jaws = Jaws(vec![jaw]);
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let keep = 5.0 + avoid.radial - 0.01;
+    let mut s = settings();
+    s.retract_height = solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(&jaws, s.retract_height);
+    let got = match rough_among(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Some(&jaws), Stop::NEVER, None) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    };
+    let mut from: Option<[f64; 3]> = None;
+    let mut near = 0;
+    for m in &got.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(f) = from {
+            for p in along_move(f, m, 200) {
+                if p[2] < 10.0 + avoid.axial {
+                    let off = off_box(p, &jaw);
+                    assert!(off >= keep, "{p:?} on the move to {:?} ({:?}) is {off:.3} off the jaw", m.to, m.kind);
+                    if off < keep + 2.0 {
+                        near += 1;
+                    }
+                }
+            }
+        }
+        from = Some(m.to);
+    }
+    assert!(near > 0, "the test needs moves close by the jaw");
+    let (kept, taken) =
+        match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, got.moves.clone(), s.retract_height, s.stepdown, 300.0) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        };
+    assert!(taken.is_empty(), "{taken:?}");
+    assert_eq!(kept.len(), got.moves.len());
+}
+
+/// The boss's own body, a layer `thick` on its walls and a lump on the wall at x = 10 (out to
+/// x = 16, 8 wide), the same at every height up to `top`;
+/// the reader says a cut wall may show `skin` where nothing is left.
+struct Walled {
+    thick: f64,
+    top: f64,
+    skin: f64,
+    /// What a section adds on top of the skin.
+    spread: f64,
+}
+
+impl Remaining for Walled {
+    fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+        if low > self.top {
+            return Ok(Vec::new());
+        }
+        let h = 10.0 + self.thick;
+        let at = [[-h, -h], [h, -h], [h, -4.0], [16.0, -4.0], [16.0, 4.0], [h, 4.0], [h, h], [-h, h]];
+        let segs = (0..at.len())
+            .map(|i| (at[i], at[(i + 1) % at.len()]))
+            .map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) })
+            .collect();
+        Ok(vec![Region2 { outer: Loop2 { segs }, holes: vec![] }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+    fn wall_skin(&self) -> f64 {
+        self.skin
+    }
+    fn section_spread(&self, _tol: f64) -> f64 {
+        self.spread
+    }
+}
+
+fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Roughed {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    match rough(&K, &boss_on_plate(16.0), &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(left), Stop::NEVER) {
+        Ok(g) => g,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Rest roughing beside a boss an earlier tool finished: a real lump is left on one wall, and the
+/// stock still shows a 0.25 mm skin on the others (George's plate, 2026-12-10: the rest operation
+/// went round every finished wall, and did the same again when run twice). With the reader's wall
+/// skin only the lump is cut, and the toolpath says so once; with no skin named, or one above
+/// the most allowed, the tool goes round the boss as before; a real layer on the walls is still
+/// cut, with nothing said.
+#[test]
+fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
+    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count()
+    };
+    // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
+    let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
+    let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
+    for named in [0.3, MAX_WALL_SKIN] {
+        let skin = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: named, spread: 0.0 });
+        assert!(near(&skin) > 0, "the lump is cut");
+        assert_eq!(far(&skin), 0, "the skin on the far wall was gone over");
+        assert_eq!(notes(&skin), 1, "said once: {:?}", skin.findings);
+        // A real layer on the walls, well over the skin, is still cut, and nothing is said.
+        let layer = rest_round_the_boss(&Walled { thick: named + 0.5, top: 16.0, skin: named, spread: 0.0 });
+        assert!(far(&layer) > 0, "a real layer on the far wall is left uncut: {:?}", layer.findings);
+        assert_eq!(notes(&layer), 0, "nothing is left out: {:?}", layer.findings);
+    }
+    // No skin named, or one above the most allowed (a coarse stock): any touch counts, as before.
+    // (A ring this thin has no room for an entry of its own here, so the far wall counts when it
+    // is cut or named as left.)
+    let went_for_far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        far(g) > 0 || g.findings.iter().any(|f| f.at[0] < -10.0 && !matches!(f.kind, FindingKind::Note { .. }))
+    };
+    let plain = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0, spread: 0.0 });
+    assert!(went_for_far(&plain), "with no skin named, any touch counts: {:?}", plain.findings);
+    assert_eq!(notes(&plain), 0);
+    let coarse = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: MAX_WALL_SKIN + 0.01, spread: 0.0 });
+    assert_eq!(coarse.moves, plain.moves, "a skin above the most allowed must count as none");
+    assert_eq!(notes(&coarse), 0);
+    // The section's own squares ride on top of the stock's skin (Vera, 2026-12-10): 0.366 of the
+    // stock's own and 0.141 of the section's is 0.507 in all, and gets its skin whole (a layer
+    // 0.45 thick, under it, is left; one well over it is cut).
+    let on_top = rest_round_the_boss(&Walled { thick: 0.45, top: 16.0, skin: 0.366, spread: 0.141 });
+    assert_eq!(far(&on_top), 0, "0.507 in all is allowed for: the far wall was gone over");
+    assert_eq!(notes(&on_top), 1, "{:?}", on_top.findings);
+    let layer = rest_round_the_boss(&Walled { thick: 1.0, top: 16.0, skin: 0.366, spread: 0.141 });
+    assert!(far(&layer) > 0, "a real layer is left uncut: {:?}", layer.findings);
+    // Just over the most in all (0.45 + 0.16 = 0.61 > 0.6): none, though the stock's own is
+    // under its ceiling.
+    let over = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.45, spread: 0.16 });
+    assert_eq!(over.moves, plain.moves, "over {MAX_WALL_SKIN_WITH_SECTION} in all must count as no skin");
+    assert_eq!(notes(&over), 0);
+    // And a spread with no skin of the stock's own is no skin.
+    let bare = rest_round_the_boss(&Walled { thick: 0.25, top: 16.0, skin: 0.0, spread: 0.141 });
+    assert_eq!(bare.moves, plain.moves);
+}

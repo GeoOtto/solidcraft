@@ -1,6 +1,6 @@
 //! The stock check that holds a post: a rapid that takes the tool through material, or the shank
 //! or holder rubbing material on a feed move (the classic crash). Run on the job's in-process
-//! stock (`cam_sim::process::run`): the setups the stock comes from are cut first, in order, so
+//! stock (`cam_sim::process::run_ends`): the setups the stock comes from are cut first, in order, so
 //! a setup whose stock is an earlier setup's is checked against what that setup left, not a
 //! fresh box.
 //!
@@ -15,16 +15,20 @@
 //!
 //! Its tests are in `manufacture_output_tests.rs`, beside the post's.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use solidcraft_cam_sim as cam_sim;
+use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{MoveKind, Setup, Stock, Toolpath};
 
 use cam_sim::Obstacle;
 use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
 
-use super::manufacture_output::{display_units, length_words};
+use solidcraft_cam_sheet::SheetUnits;
+
+use super::manufacture_output::length_words;
 use crate::Session;
 use crate::schema::manufacture_output::SimulationIssue;
 
@@ -63,6 +67,116 @@ pub(crate) fn margin(cell: f64) -> f64 {
     2.0 * conservative_erosion(cell)
 }
 
+/// A stock's solid as the simulation reads it, on several cores at once.
+pub(super) type StockSolid = Box<dyn Obstacle + Send + Sync>;
+
+/// How far inside the tool a point of the stock must be for a hit to be certain, mm (0.001 in):
+/// more than the chords, the toolpaths and the bodies are ever drawn off by, far less than any
+/// hit that matters.
+const SURE_INSIDE: f64 = 0.025;
+
+/// Whether a stock event can't be told from the stock check's own extra material: the tool less
+/// the skin cleared it, or it is within the margin of the cells.
+fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
+    matches!(e.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
+        && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
+}
+
+/// The moves of a setup's operations with an event [`in_doubt`], to look at again on the stock's
+/// real centre lines ([`cam_sim::sure_hits`]): a cutter .03 in into the edge of an uncut plate
+/// read only "may touch" (SurfCAM rows 236 and 188, 2026-12-22).
+fn doubtful_moves(done: &cam_sim::SetupEnd) -> BTreeMap<String, BTreeSet<usize>> {
+    let edge = margin(done.end.dexels.cell());
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for o in &done.operations {
+        let Ok(report) = &o.report else { continue };
+        let moves: BTreeSet<usize> = report.events.iter().filter(|e| in_doubt(e, edge)).map(|e| e.move_index).collect();
+        if !moves.is_empty() {
+            out.insert(o.operation.clone(), moves);
+        }
+    }
+    out
+}
+
+/// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
+pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
+    stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
+}
+
+/// How far a body stock's facets may stand off its faces, mm (0.0004 in, far below the stock's
+/// grid), then coarser ones (0.002 and 0.008 in) for a body they don't work out on: the stock is
+/// that much larger, never smaller.
+const STOCK_CHORDS: [f64; 3] = [0.01, 0.05, 0.2];
+
+/// A body stock, ready to simulate.
+pub(super) struct ReadStock {
+    /// The name the simulation finds the solid by.
+    pub(super) name: String,
+    pub(super) solid: StockSolid,
+    /// The most the solid stands outside the body, mm: nothing on the exact faces.
+    pub(super) proud: f64,
+    /// What to say about how it is read: that it is on its exact faces, and why.
+    pub(super) note: Option<String>,
+}
+
+/// The solid of a body stock, all of its bodies as one; `None` for any other stock. Read on its
+/// facets, never smaller than the body; a body that has no closed facets is measured exactly and
+/// the note says so (Verify Vera on #684: never slow without a word). `Err` names a body that is
+/// gone or can't be measured.
+pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, solidcraft_cam_part::EXACT_WITHIN)
+}
+
+/// [`stock_solid`] for a stock that is grown: its distance is exact however far out, where a body
+/// on its exact faces otherwise gives its box's from a few millimetres off.
+pub(super) fn stock_solid_to_grow(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, f64::MAX)
+}
+
+/// The solid of [`stock_solid`], its exact faces measured to `within` mm outside each body's box.
+fn read_stock(st: &ModelState, stock: &Stock, within: f64) -> Result<Option<ReadStock>, String> {
+    let Some(name) = stock.solid_name() else { return Ok(None) };
+    let bodies = stock.bodies();
+    let solids = bodies
+        .iter()
+        .map(|b| st.body(b).map(|m| m.body.clone()).ok_or_else(|| format!("the stock body {b:?} is not in the design")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mesh = solids.iter().any(solidcraft_kernel::Body::is_mesh);
+    let mut solid = solidcraft_cam_part::PartSolid::for_stock(solids)
+        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?
+        .with_exact_within(within);
+    let mut reason = String::new();
+    for chord in STOCK_CHORDS {
+        match solidcraft_cam_part::FacetSolid::for_stock(solid, chord) {
+            Ok(facets) => return Ok(Some(ReadStock { name, proud: facets.proud(), solid: Box::new(facets), note: None })),
+            // The finest facets' reason: the coarser ones only stand in for them.
+            Err((exact, why)) => {
+                solid = *exact;
+                if reason.is_empty() {
+                    reason = why;
+                }
+            }
+        }
+    }
+    // A mesh body has no exact faces to be read on.
+    if mesh {
+        return Err(format!("the stock body {:?} could not be measured: {reason}", bodies.join(", ")));
+    }
+    let note = format!("the stock {} is read on its exact faces, which is slow: {reason}", bodies.join(", "));
+    Ok(Some(ReadStock { name, solid: Box::new(solid), proud: 0.0, note: Some(note) }))
+}
+
+/// What there is to say about how `stocks` are read, once each.
+pub(super) fn read_notes(stocks: &[ReadStock]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for note in stocks.iter().filter_map(|r| r.note.as_ref()) {
+        if !out.contains(note) {
+            out.push(note.clone());
+        }
+    }
+    out
+}
+
 /// The setups whose cutting `setup` (index `si`) starts from, in the order they run, ending with
 /// `si`: each `FromSetup` stock is followed back to the setup it names, which must come earlier.
 pub(crate) fn stock_chain(m: &Manufacture, si: usize) -> Result<Vec<usize>, String> {
@@ -99,9 +213,42 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
     Ok(out)
 }
 
+/// Whether a toolpath is a Manual NC entry (a stop, a note): it runs with no tool and cuts nothing;
+/// `manual_note` says what it does.
+fn is_manual(t: &Toolpath) -> bool {
+    t.tool.is_empty() && t.moves.iter().all(|mv| matches!(mv.kind, MoveKind::Manual { .. }))
+}
+
+/// The setups before the last of `runs` (those of `chain`, in its order) as they ran, or `None`
+/// when anything of theirs that cuts, or might, was not simulated: a toolpath left out, suppressed
+/// or failed, or one with a move that could not be followed.
+fn earlier_runs<'r, 'a>(
+    chain: &[(String, Vec<(String, Arc<Toolpath>)>)],
+    runs: &'r [SetupRun<'a>],
+    stock: &cam_sim::ProcessEnds,
+) -> Option<&'r [SetupRun<'a>]> {
+    let (_, earlier) = runs.split_last()?;
+    for run in earlier {
+        let done = stock.setups.iter().find(|x| x.setup == run.setup.id)?;
+        let (_, paths) = chain.iter().find(|(id, _)| *id == run.setup.id)?;
+        // A probe takes nothing off.
+        for o in run.setup.operations.iter().filter(|o| !super::manufacture_toolpath::is_probing(o)) {
+            let (_, toolpath) = paths.iter().find(|(id, _)| *id == o.id)?;
+            if is_manual(toolpath) {
+                continue;
+            }
+            let report = done.operations.iter().find(|r| r.operation == o.id)?.report.as_ref().ok()?;
+            if !report.left_out.is_empty() {
+                return None;
+            }
+        }
+    }
+    Some(earlier)
+}
+
 /// The stock check of the last setup in `chain` (each setup's id and toolpaths, earlier setups
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
-pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool) -> StockCheck {
+pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool, units: SheetUnits) -> StockCheck {
     let m = &s.doc.manufacture;
     let Some((last, own)) = chain.last() else {
         return StockCheck::default();
@@ -116,20 +263,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Ok(st) => st,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be checked: {e}")),
     };
-    // Body stocks are read as exact solids.
     let mut solids = Vec::new();
     for (id, _) in chain {
-        if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
-            let Some(b) = st.body(body) else {
-                return StockCheck::unchecked(format!("the stock body {body:?} is not in the design, so the stock is not checked"));
-            };
-            match solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]) {
-                Ok(p) => solids.push((body.clone(), p)),
-                Err(e) => return StockCheck::unchecked(format!("the stock body {body:?} could not be measured: {e}")),
-            }
+        match m.setup(id).map(|x| stock_solid(&st, &x.stock)) {
+            Some(Ok(Some(solid))) => solids.push(solid),
+            Some(Err(e)) => return StockCheck::unchecked(format!("{e}, so the stock is not checked")),
+            _ => {}
         }
     }
-    let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let mut missing_tools = Vec::new();
     let mut ran: Vec<&str> = Vec::new();
     let mut runs = Vec::new();
@@ -137,6 +279,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let Some(su) = m.setup(id) else { continue };
         let mut ops = Vec::new();
         for (_, t) in paths {
+            if is_manual(t) {
+                continue;
+            }
             match m.tool(&t.tool) {
                 Some(tool) => {
                     if id == last {
@@ -150,13 +295,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         runs.push(SetupRun { setup: su, operations: ops });
     }
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = match cam_sim::process::run(&runs, &bodies, &options, cancel) {
+    let stock = match cam_sim::process::run_ends(&runs, &bodies, &options, cancel) {
         Ok(stock) => stock,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
-    let mut out = StockCheck { unchecked: missing_tools, ..StockCheck::default() };
+    let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
-        out.unchecked.push("the stock check was stopped before every operation was checked".into());
+        out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
     // Setups whose stock could not be made: none of their operations was cut, so the stock this
     // setup starts from (or its own) is not checked. Said, never read as clear.
@@ -166,6 +311,43 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     }
     let own_not_run = stock.not_run.iter().any(|n| n.setup == setup.id);
     let done = stock.setups.iter().find(|x| x.setup == setup.id);
+    let doubtful = done.map(doubtful_moves).unwrap_or_default();
+    // The setups its stock comes from, when all that cuts in them was simulated: else what they
+    // left is not known, a wall one of them cut is said as uncut stock is, and only the lines "may
+    // touch" are sure.
+    let earlier = earlier_runs(chain, &runs, &stock);
+    let sure = match (runs.last(), done) {
+        (Some(run), Some(d)) if !doubtful.is_empty() => {
+            let mut before = cam_sim::Earlier::new(earlier.unwrap_or_default());
+            let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
+            let cell = d.end.dexels.cell();
+            // A body stock's columns end within a hundredth of a cell of its solid.
+            let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
+            // Stopped or not made: the lines stay "may touch", the safe side.
+            let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
+            let mut hits = seen(cam_sim::sure_hits(&mut before, run, &bodies, cell, inside, &doubtful, cancel));
+            // The moves it is not certain of, with smaller cells just where they pass: a tool .030
+            // in into a side can stand between two rows of a big plate's cells (Verify Vera,
+            // 2026-12-24).
+            let mut left = doubtful.clone();
+            for (op, events) in &hits {
+                if let Some(moves) = left.get_mut(op) {
+                    moves.retain(|m| events.iter().all(|e| e.move_index != *m));
+                }
+            }
+            left.retain(|_, moves| !moves.is_empty());
+            if !left.is_empty() && !cancel() {
+                for (op, events) in seen(cam_sim::sure_hits_closer(&mut before, run, &bodies, cell, inside, &left, cancel)) {
+                    match hits.iter_mut().find(|(o, _)| *o == op) {
+                        Some((_, all)) => all.extend(events),
+                        None => hits.push((op, events)),
+                    }
+                }
+            }
+            hits
+        }
+        _ => Vec::new(),
+    };
     for (op, _) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
@@ -176,38 +358,166 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         };
         let report = match &record.report {
             Ok(r) => r,
+            // A probe cuts nothing: its moves are named once for the setup, with the part check's
+            // notes (`manufacture_output::probe_note`).
+            Err(_) if setup.operations.iter().any(|o| o.id == *op && super::manufacture_toolpath::is_probing(o)) => continue,
             Err(e) => {
                 out.unchecked.push(format!("{name} could not be simulated against the stock: {e}"));
                 continue;
             }
         };
-        let edge = margin(record.after.dexels.cell());
-        let units = display_units(s);
+        let edge = margin(done.map_or(0.0, |d| d.end.dexels.cell()));
+        // The tool reaching only the thin layer the stock check keeps along cuts already made
+        // (the eroded tool cleared everything, and every column it met is in a cut's skin):
+        // that layer is the check's own extra material, so it is said in one plain note per
+        // operation, not a warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed
+        // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
+        // within the margin of the check's cells, "may touch" lines are folded into one line per
+        // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
+        let mut thin: Vec<usize> = Vec::new();
+        let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
+        let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
         for e in &report.events {
+            // One the second look is certain of is a plain hit, at the depth that look found.
+            if let Some(hit) = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind)
+                && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
+                && in_doubt(e, edge)
+            {
+                out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
+                continue;
+            }
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion {
+            if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier.is_some() && e.in_earlier_cut_skin)) {
+                thin.push(e.move_index);
+            } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
                 // the wall's height), not how far into real material: Bill read "3.000 mm deep
                 // (... 0.407 mm margin)" as a contradiction. Say what it is instead.
                 let deep = format!(", {} deep", length_words(e.depth, units));
                 let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
                 issue.message = format!(
-                    "{head} (may touch: it only reaches the thin layer (about {}) that the stock check keeps along cuts already made)",
+                    "{head} (may touch: it is beside stock the check can't tell from uncut, no further in than the stock check can measure (about {}))",
                     length_words(edge, units)
                 );
+                issue.may_touch = true;
+                may_touch.push((issue, true));
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
+                issue.may_touch = true;
+                may_touch.push((issue, false));
+            } else {
+                out.issues.push(issue);
             }
-            out.issues.push(issue);
         }
-        if report.truncated {
-            out.notes.push(format!("{name} has more problems than are listed"));
+        if let Some(note) = thin_layer_note(&name, &thin, edge, units) {
+            out.notes.push(note);
+        }
+        // Each kind in its own line: stock no cut has reached, then within the cells' margin
+        // (Verify Vera, 2026-12-20: a mixed line took the margin lines' depths as a length).
+        // A rapid's apart from those at feed, so one that may touch is never behind a rub that may
+        // (Verify Vera, 2026-12-23).
+        let (rapids, feeds): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(i, _)| i.rapid);
+        let mut kinds = Vec::with_capacity(4);
+        for lines in [rapids, feeds] {
+            let (uncut, margin_only): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(_, u)| *u);
+            kinds.extend([uncut, margin_only]);
+        }
+        for lines in kinds {
+            if let Some(folded) = fold_may_touch(&name, lines, edge, units) {
+                out.issues.push(folded);
+            }
+        }
+        // A shank no wider than the cut brushing the skin this operation's own cuts left: counted
+        // in a plain note, not a problem (Verify Vera, 2026-12-10).
+        if !report.skin_brushes.is_empty() {
+            let n = report.skin_brushes.len();
+            let deepest = report.skin_brushes.iter().map(|b| b.depth).fold(0.0, f64::max);
+            out.notes.push(format!(
+                "{name}: the shank brushes the in-process stock's safety skin on {n} feed move{} (at most {} deep), not counted",
+                if n == 1 { "" } else { "s" },
+                length_words(deepest, units)
+            ));
+        }
+        // Red where one not listed may be a real hit (Verify Vera, 2026-12-23); a plain note where all
+        // of them only brush the layer kept along a cut, as on a long finishing toolpath.
+        let listed = report.events.len();
+        if report.hits_left_off {
+            out.unchecked.push(format!("{name}: more than {listed} places where the tool may meet the stock, and the rest are not listed"));
+        } else if report.truncated {
+            out.notes.push(format!(
+                "{name}: more than {listed} places where the tool may meet the stock: the rest are not listed, and are only the stock check's own thin layer"
+            ));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
     out
+}
+
+/// One operation's moves that reach only the thin layer the stock check keeps along cuts already
+/// made (move indices in order), in one plain note: how many, the first move, and how close is too
+/// close for the check to tell. `None` for none. How much of the layer the tool runs through is not
+/// said: up a wall it cut, that is the wall's height, and Bill read "at most 1.0000 in deep, not
+/// counted" as a real hit passed over (2026-12-24).
+pub(crate) fn thin_layer_note(name: &str, moves: &[usize], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
+    let first = moves.first()?;
+    let n = moves.len();
+    Some(format!(
+        "{name}: on {n} move{}, from move {}, the tool runs along a wall or floor already cut, closer than the stock check can measure (about {}). Not counted: a rub there could be no deeper than that",
+        if n == 1 { "" } else { "s" },
+        first + 1,
+        length_words(edge, units)
+    ))
+}
+
+/// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
+/// with how many there are and the deepest, and every other move kept to be marked. Each line
+/// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
+/// layer, its depth how far it runs through that layer, not how far into the stock), else within
+/// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
+/// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
+/// Shallow rapids as a real depth).
+pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+    let units = units.into();
+    let uncut = lines.iter().any(|(_, u)| *u);
+    // Said of the kind the line names only: a length along the move for stock no cut has
+    // reached, a depth for the margin.
+    let deepest = lines.iter().filter(|(_, u)| *u == uncut).filter_map(|(i, _)| i.depth).fold(0.0, f64::max);
+    let mut lines = lines.into_iter().map(|(i, _)| i);
+    let mut first = lines.next()?;
+    first.may_touch = true;
+    let rest: Vec<SimulationIssue> = lines.collect();
+    // In stock no cut has reached, the figure is how far along the move the tool runs through the
+    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
+    // 2026-12-20: the detail line read "0.4099 in deep").
+    let depth = (!uncut).then_some(deepest);
+    if rest.is_empty() {
+        if uncut {
+            first.depth = None;
+        }
+        return Some(first);
+    }
+    let n = rest.len() + 1;
+    let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
+    let (head, moves) = if first.rapid { (super::manufacture_output::RAPID, "rapid moves") } else { ("", "moves") };
+    first.message = if uncut {
+        format!(
+            "{head}{name}: the tool may touch stock the check can't tell from uncut on {n} {moves}{from}: it comes no further into it than the stock check can measure (about {}), along up to {} of a move",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    } else {
+        format!(
+            "{head}{name}: the tool may touch the stock on {n} {moves}{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    };
+    first.depth = depth;
+    first.also_at = rest.iter().filter_map(|i| i.move_index).collect();
+    Some(first)
 }
 
 fn name_of(setup: &Setup, op: &str) -> String {

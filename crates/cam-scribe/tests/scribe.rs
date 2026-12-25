@@ -96,8 +96,10 @@ fn op(kind: OperationKind) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
     }
 }
@@ -114,7 +116,7 @@ fn flats(faces: &[(f64, f64, f64, f64, f64)]) -> Part3d {
         let patch = Patch { pts: vec![vec![c(-50.0, -50.0), c(-50.0, 50.0)], vec![c(50.0, -50.0), c(50.0, 50.0)]] };
         let bounds = patch.bounds().unwrap();
         let line = |a: [f64; 2], b: [f64; 2]| TrimPiece::new(vec![[a[0], a[1], 1.0, 0.0], [b[0], b[1], 1.0, 0.0]]).unwrap();
-        part.patches.push(FacePatch { face, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds });
+        part.patches.push(FacePatch { face, group: 0, patch, rect: [-50.0, -50.0, 50.0, 50.0], bounds });
         part.trims.push(Some(vec![line([x0, y0], [x1, y0]), line([x1, y0], [x1, y1]), line([x1, y1], [x0, y1]), line([x0, y1], [x0, y0])]));
     }
     part
@@ -306,7 +308,10 @@ fn what_cannot_be_scribed_is_refused_by_name() {
     let part = plate();
     let curve = [line(1, [2.0, 10.0, 5.0], [18.0, 10.0, 5.0])];
     let run = |tool: &Tool, op: &Operation, curves: &[ScribeCurve]| generate(&K, &part, tool, op, curves, 5.0, Stop::NEVER).unwrap_err();
-    assert_eq!(run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes() })), &curve), ScribeError::NotScribe("op1".into()));
+    assert_eq!(
+        run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes(), ends: None })), &curve),
+        ScribeError::NotScribe("op1".into())
+    );
     assert!(matches!(run(&tool(ToolKind::SpotDrill, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     assert!(matches!(run(&tool(ToolKind::Tap, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     // A tip flat or pilot the record does not give: refused, never taken as a sharp point.

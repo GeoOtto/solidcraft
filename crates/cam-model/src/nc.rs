@@ -17,6 +17,25 @@ pub struct NcReadBack {
     /// Each block or cycle the reader could not read or follow, by line. Never empty when
     /// anything was skipped: nothing in a program passes without a word.
     pub findings: Vec<NcFinding>,
+    /// The control's length step for the program's units, mm: 0.00254 for an inch program (4
+    /// places), 0.001 for a metric one (3), the finer when it has both. A posted arc's ends sit
+    /// on its circle only to within that rounding, so a check of an arc allows for it. 0 when
+    /// not known.
+    #[serde(default)]
+    pub resolution: f64,
+    /// Where each operation starts, in program order: once each time its comment comes up, so two
+    /// operations of one name are two entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<NcSection>,
+}
+
+/// An operation's comment in the program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NcSection {
+    /// The program line it is on, counted from 1.
+    pub line: usize,
+    /// As [`NcMotion::section`] gives it.
+    pub name: String,
 }
 
 /// One thing the machine does, from one block (a canned cycle gives several, all on its line).

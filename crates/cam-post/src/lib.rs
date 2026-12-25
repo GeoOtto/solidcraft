@@ -60,7 +60,9 @@ pub struct PostJob<'a> {
 /// operation's own name in the setup that holds it, else the toolpath's operation as it is (a
 /// toolpath posted with no operations, such as a test's, names itself).
 pub(crate) fn op_name<'a>(setups: &'a [PostSetup<'a>], id: &'a str) -> &'a str {
-    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id).map_or(id, |o| o.name.as_str())
+    // A blank name would give the operation an empty comment and so no section to read back by:
+    // the id stands in for it (Vera, #498).
+    setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == id && !o.name.trim().is_empty()).map_or(id, |o| o.name.as_str())
 }
 
 /// One setup and the toolpaths generated for it.
@@ -90,10 +92,6 @@ pub enum PostError {
     MissingTool { operation: String, tool: String },
     #[error("work offset {0} does not exist on the control: use G54 to G59, or extended P1 to P99 (G154)")]
     WorkOffset(String),
-    #[error(
-        "operation `{0}` asks for cutter compensation `{1}` at the control (G41/G42); its toolpath is already offset by the computer, so posting it would cut a whole tool radius too much. Set it to Computer."
-    )]
-    Compensation(String, String),
     #[error("toolpath `{0}`: {1}")]
     Toolpath(String, String),
     #[error("toolpath `{0}` tilts the tool, and no rotary kinematics was given for machine `{1}`")]
@@ -143,6 +141,25 @@ impl PostWarning {
         let t = if self.left_out { format!("{op} LEFT OUT: {}", self.text) } else { format!("WARNING {op}: {}", self.text) };
         t.to_uppercase()
     }
+}
+
+/// The red line for a tool that runs with an offset number that is not its own tool number, or
+/// `None` when they match: T6 with H5 is cut with whatever length is stored for T5, which can
+/// crash (Integrator Iggy, 2026-12-23: a library tool added at another number kept its old H and
+/// D). Said for a tool set that way on purpose too: the programmer answers for it, and the
+/// program is posted as it stands. `posts_d` is whether this control's post writes the tool's
+/// diameter offset anywhere.
+pub(crate) fn offset_warning(tool: &Tool, posts_d: bool) -> Option<PostWarning> {
+    let (t, h, d) = (tool.number, tool.length_offset, tool.diameter_offset);
+    let wrong = match (h != t, posts_d && d != t) {
+        (false, false) => return None,
+        (true, false) => format!("H{h} is not T{t}'s own offset"),
+        (false, true) => format!("D{d} is not T{t}'s own offset"),
+        (true, true) => format!("H{h} and D{d} are not T{t}'s own offsets"),
+    };
+    let runs = if posts_d { format!("H{h} and D{d}") } else { format!("H{h}") };
+    let text = format!("T{t} ({}) runs with {runs}: {wrong}", tool.description);
+    Some(PostWarning { operation: None, text, left_out: false })
 }
 
 /// One program of a job: what [`post_programs`] returns for each file to send to the machine.
@@ -197,9 +214,35 @@ pub fn post(job: &PostJob<'_>) -> Result<String, PostError> {
 
 /// [`post`], with what the programmer must know about the program ([`PostWarning`]).
 pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<PostWarning>), PostError> {
-    match job.machine.post.as_str() {
+    let (text, mut warnings) = match job.machine.post.as_str() {
         "haas-ngc" => haas::post_with_warnings(job),
         "mazak-smooth" => mazak::post_with_warnings(job),
         other => Err(PostError::UnknownPost(other.to_string())),
+    }?;
+    warnings.extend(shared_names(job));
+    Ok((text, warnings))
+}
+
+/// Vera on #498: the program calls each operation by its name, so two posted operations with
+/// the same name (as the comment writes it) get the same section, and the machine check reads
+/// them back as one. Said once for each later one.
+fn shared_names(job: &PostJob<'_>) -> Vec<PostWarning> {
+    let posted: Vec<&str> = job.setups.iter().flat_map(|s| s.toolpaths.iter()).map(|t| t.operation.as_str()).collect();
+    let mut seen: Vec<(String, &str)> = Vec::new();
+    let mut out = Vec::new();
+    for o in job.setups.iter().flat_map(|s| s.setup.operations.iter()).filter(|o| posted.contains(&o.id.as_str())) {
+        let name = format::comment_text(op_name(&job.setups, &o.id));
+        if seen.iter().any(|(n, id)| *n == name && *id != o.id) {
+            out.push(PostWarning::about(
+                &o.id,
+                format!(
+                    "another operation is also called \"{}\": the program's comments can't tell them apart, so give each its own name",
+                    o.name.trim()
+                ),
+            ));
+        } else if !seen.iter().any(|(_, id)| *id == o.id) {
+            seen.push((name, &o.id));
+        }
     }
+    out
 }

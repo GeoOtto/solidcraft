@@ -33,6 +33,9 @@ pub use solidcraft_kernel_api::look::{COLOUR_NAME_MAX, FacePaint, Paint, colour_
 /// How [`Body::export_mesh`] meshes and what it reports: kernel-api's values, as the solidcore
 /// build names them.
 pub use solidcraft_kernel_api::mesh_export::{CurvedFaces, FaceModes, MESH_MIN_ANGLE, MeshSpec, PlanStats, PlanarFaces, ShapeLimit, Unshaped};
+
+/// A triangle's place in a mesh and how far off its surface it lies ([`Body::triangles_and_strays`]).
+pub type Stray = (usize, Option<f64>);
 /// A corner's default setback, a short setback's words and the helix's turns: kernel-api's values.
 pub use solidcraft_kernel_api::op_values::{DEFAULT_SETBACK_FACTOR, MAX_HELIX_TURNS, SETBACK_AT_LEAST};
 /// The iso grid's and the boundary surface's limits: kernel-api's values.
@@ -501,6 +504,14 @@ impl Body {
     /// # Errors
     /// Always, in the stub build: it meshes no body.
     pub fn mesh(&self, _tolerance: &MeshTolerance) -> Result<Mesh> {
+        refused("a mesh of the body")
+    }
+
+    /// [`Body::mesh`]'s triangles at `t`, and those far off their surface.
+    ///
+    /// # Errors
+    /// Always, in the stub build: it meshes no body.
+    pub fn triangles_and_strays(&self, _t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
         refused("a mesh of the body")
     }
 
@@ -1656,6 +1667,18 @@ pub fn face_surface(b: &Body, face: usize) -> Option<FaceSurface> {
             None
         }
     }
+}
+
+/// [`face_surface`]: this build recognises no shape in a spline.
+#[must_use]
+pub fn face_surface_within(b: &Body, face: usize, _tolerance: f64) -> Option<FaceSurface> {
+    face_surface(b, face)
+}
+
+/// No circle: this build reads none.
+#[must_use]
+pub fn edge_circle_within(_b: &Body, _edge: usize, _tolerance: f64) -> Option<solidcraft_kernel_api::picks::EdgeCircle> {
+    None
 }
 
 /// The closest points between faces `faces` of `a` and faces `to` of `b`.

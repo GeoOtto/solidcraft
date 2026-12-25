@@ -11,10 +11,10 @@
 //! checked" lines, never silent.
 
 use solidcraft_cam_post as cam_post;
-use solidcraft_cam_sheet::DisplayUnits;
-use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, check_posted};
+use solidcraft_cam_sheet::SheetUnits;
+use solidcraft_cam_sim::machine::{MachineFinding, NotChecked, PostedCheck, TimeOptions, check_posted, program_time, tool_lengths};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{AxisKind, Machine, Setup, WorkOffset};
+use solidcraft_doc::manufacture::model::{AxisKind, Machine, NcMotion, NcTime, Setup, WorkOffset};
 
 use super::manufacture_output::length_words;
 
@@ -27,6 +27,28 @@ pub(crate) struct MachineLines {
     pub(crate) unchecked: Vec<String>,
     /// The offset ranges and what the check rests on.
     pub(crate) notes: Vec<String>,
+    /// How long the programs take on the machine, one after the other. `None` with nothing
+    /// posted, no machine, a control whose programs are not read back (only Haas so far), or the
+    /// check stopped.
+    pub(crate) time: Option<NcTime>,
+}
+
+/// Names each section's operation in `time`. `posted` says which operations (by id) are in the
+/// program: one left out must not take the time of another of its name.
+pub(crate) fn name_operations(time: &mut NcTime, setup: &Setup, posted: &dyn Fn(&str) -> bool) {
+    let mut posted: Vec<(&str, String)> = setup
+        .operations
+        .iter()
+        .filter(|o| !o.suppressed && posted(&o.id))
+        .map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name)))
+        .collect();
+    // In several vises the program runs back and forth between them, so the order doesn't tell two
+    // of one name apart: neither gets a time.
+    if setup.runs().len() > 1 {
+        let names: Vec<String> = posted.iter().map(|(_, name)| name.clone()).collect();
+        posted.retain(|(_, name)| names.iter().filter(|n| *n == name).count() == 1);
+    }
+    time.name_operations(&posted);
 }
 
 /// The posted `programs` of `setup` checked on its machine, in `units`, asking `cancel` as the
@@ -35,9 +57,10 @@ pub(crate) fn check_programs(
     m: &Manufacture,
     setup: &Setup,
     programs: &[cam_post::Program],
-    units: DisplayUnits,
+    units: impl Into<SheetUnits>,
     cancel: &dyn Fn() -> bool,
 ) -> MachineLines {
+    let units = units.into();
     let mut out = MachineLines::default();
     if programs.is_empty() {
         return out;
@@ -49,24 +72,46 @@ pub(crate) fn check_programs(
         out.unchecked.push(format!("the program was not checked on the {}: only Haas programs are read back so far", machine.name));
         return out;
     }
-    // Where the setup's offset sits on the machine, when typed (#433): the whole program is then
-    // checked on the machine; else each offset's window.
-    let offsets = setup.offset_place.as_ref().map(|p| vec![(setup.wcs.offset, p.at)]);
-    // The probing ranges are gone then, so say where the check put the offset (Verify Vera, #445).
-    if let Some(p) = &setup.offset_place {
+    // Where each offset the program runs in sits on the machine, when typed (#433): the setup's
+    // own, and in a setup cut in several vises each vise's (`RunOn::offset_place`, plan #608).
+    // With every one known the whole program is checked on the machine, each part in its own
+    // offset; else each offset's window.
+    let placed = placed_offsets(setup);
+    let offsets = placed.iter().all(|(_, p)| p.is_some()).then(|| placed.iter().filter_map(|(o, p)| p.map(|at| (*o, at))).collect::<Vec<_>>());
+    if offsets.is_some() {
+        // The probing ranges are gone then, so say where the check put each offset (Verify Vera, #445).
+        for (o, at) in placed.iter().filter_map(|(o, p)| p.map(|at| (*o, at))) {
+            out.notes.push(format!(
+                "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
+                offset_name(o),
+                length_words(at[0], units),
+                length_words(at[1], units),
+                length_words(at[2], units)
+            ));
+        }
+    } else if placed.iter().any(|(_, p)| p.is_some()) {
+        let missing: Vec<String> = placed.iter().filter(|(_, p)| p.is_none()).map(|(o, _)| offset_name(*o)).collect();
         out.notes.push(format!(
-            "Checked on the machine with {} at X {}, Y {}, Z {} (typed in the setup): the check holds only if the offset is set there",
-            offset_name(setup.wcs.offset),
-            length_words(p.at[0], units),
-            length_words(p.at[1], units),
-            length_words(p.at[2], units)
+            "Not checked on the machine as a whole: where {} sits on the table is not typed, so every offset gets the range it must be probed in",
+            missing.join(", ")
         ));
     }
-    let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
+    let posted: Vec<_> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.name.as_str(), o.compensation)).collect();
+    let timing = TimeOptions {
+        timing: solidcraft_cam_kinematics::timing(machine),
+        published_tool_change: solidcraft_cam_kinematics::published_tool_change(machine),
+        offsets: offsets.clone().unwrap_or_default(),
+        tool_lengths: tool_lengths(&m.tools).0,
+    };
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
-        let read = cam_post::haas::read_back(&p.text, machine, &names);
+        let read = cam_post::haas::read_back_posted(&p.text, machine, &posted);
+        match (program_time(&read, machine, &timing, cancel), &mut out.time) {
+            (Some(t), Some(all)) => all.join(t),
+            (Some(t), all) => *all = Some(t),
+            (None, all) => *all = None,
+        }
         let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
             Ok(r) => r,
             Err(e) => {
@@ -100,7 +145,7 @@ pub(crate) fn check_programs(
                         ));
                     }
                 }
-                not_checked_lines(&of, &fit.not_checked, &mut out.unchecked);
+                not_checked_lines(&of, &fit.not_checked, &read.motions, &mut out.unchecked);
             }
             PostedCheck::Full { check, not_checked } => {
                 for f in &check.findings {
@@ -120,7 +165,7 @@ pub(crate) fn check_programs(
                     }
                 }
                 out.unchecked.extend(check.not_checked.iter().map(|b| format!("{of}not checked on the machine: {b}")));
-                not_checked_lines(&of, not_checked, &mut out.unchecked);
+                not_checked_lines(&of, not_checked, &read.motions, &mut out.unchecked);
             }
         }
         for n in report.notes {
@@ -132,17 +177,96 @@ pub(crate) fn check_programs(
     out
 }
 
-/// "Lines 80-95 not checked: <why>".
-fn not_checked_lines(of: &str, stretches: &[NotChecked], out: &mut Vec<String>) {
+/// Each work offset the setup's programs run in, with where it sits on the machine when typed:
+/// the setup's own first, then each other vise it cuts a copy in (as readers take the setup:
+/// a vise left out of the runs is not posted, so not asked).
+fn placed_offsets(setup: &Setup) -> Vec<(WorkOffset, Option<[f64; 3]>)> {
+    let mut out = vec![(setup.wcs.offset, setup.offset_place.as_ref().map(|p| p.at))];
+    for run in setup.runs().iter().skip(1) {
+        let at = setup.run_on.iter().find(|r| r.use_id == run.use_id).and_then(|r| r.offset_place.as_ref()).map(|p| p.at);
+        if !out.iter().any(|(o, _)| *o == run.offset) {
+            out.push((run.offset, at));
+        }
+    }
+    out
+}
+
+/// In a setup cut in several vises with the holding vise's offset place typed: each other vise
+/// whose typed place is not where its copy stands from the holding vise's (more than 0.001 in
+/// off, along the WCS axes, which the offsets share), said in words (Verify Vera on #639): the
+/// machine check takes the typed places, so the copies would be checked, and cut, off their stock.
+pub(crate) fn places_off_spacing(s: &crate::Session, setup: &Setup, units: SheetUnits) -> Vec<String> {
+    let mut out = Vec::new();
+    let su = solidcraft_doc::manufacture::setup_for_readers(&s.doc.manufacture.setups, setup);
+    let Some(holder) = su.offset_place.as_ref().map(|p| p.at) else { return out };
+    if su.runs().len() < 2 {
+        return out;
+    }
+    let runs = super::manufacture_part_check::Runs::of(s, &su, &mut Vec::new());
+    let all = su.runs();
+    for (name, id, motion) in runs.placed().skip(1) {
+        let Some(typed) = su.run_on.iter().find(|r| r.use_id == id).and_then(|r| r.offset_place.as_ref()).map(|p| p.at) else { continue };
+        let Some(offset) = all.iter().find(|r| r.use_id == id).map(|r| r.offset) else { continue };
+        let want = [holder[0] + motion.origin[0], holder[1] + motion.origin[1], holder[2] + motion.origin[2]];
+        let off = (0..3).map(|k| (typed[k] - want[k]).abs()).fold(0.0, f64::max);
+        if off > SPACING_TOLERANCE {
+            let xyz = |p: [f64; 3]| format!("X {}, Y {}, Z {}", length_words(p[0], units), length_words(p[1], units), length_words(p[2], units));
+            out.push(format!(
+                "{} is typed at {}, but {name} stands where its part needs {} at {} ({} off): check the typed place or where the vise stands in the setup",
+                offset_name(offset),
+                xyz(typed),
+                offset_name(offset),
+                xyz(want),
+                length_words(off, units)
+            ));
+        }
+    }
+    out
+}
+
+/// How far a typed offset place may be from where its vise's copy stands, mm (0.001 in).
+const SPACING_TOLERANCE: f64 = 0.0254;
+
+/// "Lines 80-95 not checked: <why>", one line for each operation and reason: the stretches of
+/// one operation with one reason fold into one line, which names the first stretch and how many
+/// more there are (Finn's UMC-750 3+2 run, 2026-12-19: about 100 red lines "not checked ...
+/// under G254" for want of the work offset's place on the machine). `motions` say which
+/// operation a line is in.
+pub(crate) fn not_checked_lines(of: &str, stretches: &[NotChecked], motions: &[NcMotion], out: &mut Vec<String>) {
+    let op_of = |line: usize| -> Option<&str> {
+        let at = motions.partition_point(|m| m.line < line);
+        let here = motions.get(at).filter(|m| m.line == line).or_else(|| at.checked_sub(1).and_then(|i| motions.get(i)));
+        here.and_then(|m| m.section.as_deref())
+    };
+    let mut groups: Vec<(Option<&str>, &str, Vec<&NotChecked>)> = Vec::new();
     for n in stretches {
-        let lines = if n.from == n.to { format!("Line {}", n.from) } else { format!("Lines {}-{}", n.from, n.to) };
-        out.push(format!("{of}{lines} not checked on the machine: {}", n.why));
+        let op = op_of(n.from);
+        match groups.iter_mut().find(|(o, why, _)| *o == op && *why == n.why) {
+            Some((_, _, list)) => list.push(n),
+            None => groups.push((op, n.why.as_str(), vec![n])),
+        }
+    }
+    let span = |n: &NotChecked| if n.from == n.to { format!("Line {}", n.from) } else { format!("Lines {}-{}", n.from, n.to) };
+    for (op, why, list) in groups {
+        let Some(first) = list.first() else { continue };
+        if list.len() == 1 {
+            out.push(format!("{of}{} not checked on the machine: {why}", span(first)));
+            continue;
+        }
+        let lines: usize = list.iter().map(|n| n.to.saturating_sub(n.from) + 1).sum();
+        let last = list.iter().map(|n| n.to).max().unwrap_or(first.to);
+        let op = op.map_or_else(|| "Before the first operation".to_string(), str::to_string);
+        out.push(format!(
+            "{of}{op}: {} and {} more stretches to line {last} ({lines} lines in all) not checked on the machine: {why}",
+            span(first).to_lowercase(),
+            list.len() - 1
+        ));
     }
 }
 
 /// A joint value as the shop reads it: a linear axis in `units`, a rotary in degrees (the check
 /// holds radians).
-fn axis_value(machine: &Machine, axis: char, value: f64, units: DisplayUnits) -> String {
+fn axis_value(machine: &Machine, axis: char, value: f64, units: SheetUnits) -> String {
     let rotary = machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.address == axis && a.kind == AxisKind::Rotary);
     if rotary { format!("{:.3}°", value.to_degrees()) } else { length_words(value, units) }
 }

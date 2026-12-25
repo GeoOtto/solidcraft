@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock, StockRule,
-    Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
+    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -40,6 +40,26 @@ pub struct Manufacture {
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<Setup>,
+    /// Customer prints whose callouts were put on the model (`print.to_model`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prints: Vec<crate::manufacture_print::PrintRecord>,
+    /// The short part name typed for a control that can't take the shop's whole program name (the
+    /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_part: Option<String>,
+}
+
+/// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
+pub const MAX_SHORT_PART: usize = 8;
+
+/// Checks a short part name: letters, digits, `+ - _ .`, not starting with a period or a zero,
+/// which is what the Mazak's control takes (operating manual CD55SG0011E, 3-4).
+pub fn check_short_part(name: &str) -> Result<(), Refusal> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+-_.".contains(c);
+    if name.is_empty() || name.len() > MAX_SHORT_PART || !name.chars().all(allowed) || name.starts_with(['0', '.']) {
+        return Err(format!("a short part name is 1 to {MAX_SHORT_PART} letters, digits or + - _ . and does not start with 0 or a period"));
+    }
+    Ok(())
 }
 
 fn model_version() -> u32 {
@@ -48,7 +68,7 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty()
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty() && self.short_part.is_none()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -174,6 +194,45 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.offset_place = None;
             dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
         }
+        if setup.run_on.len() > MAX_WORKHOLDING {
+            setup.run_on.truncate(MAX_WORKHOLDING);
+            dropped.push(format!("setup {:?}: only the first {MAX_WORKHOLDING} other vises it runs on were kept", setup.name));
+        }
+        // Entries broken as data go, each named; a vise that no longer matches the holding one
+        // stays and is said as a finding (Verify Vera, #616).
+        let holder = model::holding_use(&setup.workholding).map(|u| u.use_id().to_string());
+        let mut kept: Vec<model::RunOn> = Vec::new();
+        for r in std::mem::take(&mut setup.run_on) {
+            let why = if !setup.workholding.iter().any(|u| u.use_id() == r.use_id) {
+                Some("the setup has no such vise")
+            } else if kept.iter().any(|k| k.use_id == r.use_id) {
+                Some("listed twice")
+            } else if holder.as_deref() == Some(r.use_id.as_str()) {
+                Some("it holds the setup's own stock")
+            } else {
+                None
+            };
+            match why {
+                Some(why) => dropped.push(format!("setup {:?}: vise {:?} taken off the vises it also runs on ({why})", setup.name, r.use_id)),
+                None => kept.push(r),
+            }
+        }
+        setup.run_on = kept;
+        for r in &mut setup.run_on {
+            if let Some(why) = r.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+                r.offset_place = None;
+                dropped.push(format!("setup {:?}: the work offset place of vise {:?} cleared ({why})", setup.name, r.use_id));
+            }
+        }
+        refresh_run_findings(setup);
+        let links = std::mem::take(&mut setup.fixture_links);
+        for link in links {
+            if let Some(why) = fixture_link_problem(&link, &setup.fixture_links) {
+                dropped.push(format!("setup {:?}: fixture link {:?} dropped ({why})", setup.name, link.use_id));
+            } else {
+                setup.fixture_links.push(link);
+            }
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -181,7 +240,34 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
         }
     }
+    dropped.extend(crate::manufacture_print::tidy_prints(&mut m.prints));
     dropped
+}
+
+/// Why a setup's fixture link can't be kept beside the ones already kept, if it can't: a use id
+/// that is not a fixture's name, no design part (component 0), a jaw set name that can't be one,
+/// a use linked twice to one file (the same jaw set), more placements than a setup may hold, or
+/// more links than a setup may hold fixtures. Two uses may share a design part (three of one
+/// vise).
+fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) -> Option<&'static str> {
+    if kept.len() >= MAX_WORKHOLDING {
+        Some("more links than a setup holds fixtures")
+    } else if link.use_id.is_empty() {
+        // A use's name is never empty (`FixtureUse::use_id` falls back to its fixture's id).
+        Some("no fixture named")
+    } else if !name_is_valid(&link.use_id) || link.use_id.chars().count() > MAX_FIXTURE_USE_ID {
+        Some("not a fixture's name")
+    } else if link.component == 0 {
+        Some("no design part")
+    } else if link.jaw_set.as_ref().is_some_and(|n| !name_is_valid(n)) {
+        Some("not a jaw set's name")
+    } else if link.occurrences.len() > MAX_WORKHOLDING || link.occurrences.contains(&0) {
+        Some("placements that can't be right")
+    } else if kept.iter().any(|k| k.use_id == link.use_id && k.jaw_set == link.jaw_set) {
+        Some("fixture linked twice")
+    } else {
+        None
+    }
 }
 
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
@@ -269,7 +355,15 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 return Err("a tube stock needs `inner_radius` above 0 and below `outer_radius`, and `z_max` above `z_min`".into());
             }
         }
-        Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
+        Stock::Body { .. } => {
+            let bodies = stock.bodies();
+            if bodies.iter().any(|b| b.trim().is_empty()) {
+                return Err("`stock.body` and `stock.also` must name bodies".into());
+            }
+            if let Some(twice) = bodies.iter().enumerate().find(|(i, b)| bodies[..*i].contains(b)).map(|(_, b)| b) {
+                return Err(format!("the stock names the body {twice:?} twice"));
+            }
+        }
         Stock::FromSetup { setup, .. } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::FromSetup { cuts, .. } => {
             if cuts.len() > MAX_SAW_CUTS {
@@ -286,7 +380,6 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 }
             }
         }
-        Stock::Body { .. } => {}
     }
     Ok(())
 }
@@ -297,12 +390,43 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
 pub const MAX_FIXTURES_IGNORED: usize = 50;
 
+/// The longest text saying where one filled speed or feed came from.
+pub const MAX_FEED_WORDS: usize = 400;
+
 /// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
 /// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
 pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
     let Some(a) = avoid else { return Ok(()) };
     if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
         return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks where an operation's filled speeds and feeds came from: each value once, in few words.
+fn check_feeds_filled(op: &Operation) -> Result<(), Refusal> {
+    if !op.feeds_filled.is_empty() && is_manual_nc(op) {
+        return Err("a Manual NC entry has no speeds or feeds: `feeds_filled` must be empty".into());
+    }
+    for (i, f) in op.feeds_filled.iter().enumerate() {
+        if op.feeds_filled[..i].iter().any(|g| g.field == f.field) {
+            return Err(format!("`feeds_filled[{i}]` names a value twice"));
+        }
+        let words = match &f.from {
+            FeedFrom::ShopRow { row } => row,
+            FeedFrom::NearestDiameter { row, row_diameter } => {
+                if !row_diameter.is_finite() || *row_diameter <= 0.0 {
+                    return Err(format!("`feeds_filled[{i}]`: `row_diameter` must be above 0"));
+                }
+                row
+            }
+            FeedFrom::ToolPreset { name } => name,
+            FeedFrom::MaterialsFile { material } => material,
+            FeedFrom::BuiltIn { why } => why,
+        };
+        if words.chars().count() > MAX_FEED_WORDS {
+            return Err(format!("`feeds_filled[{i}]` says more than {MAX_FEED_WORDS} characters"));
+        }
     }
     Ok(())
 }
@@ -332,7 +456,8 @@ pub const MAX_FIXTURE_USE_ID: usize = 64;
 
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
-/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, each work
+/// offset a register that exists and given to one fixture at most, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
 /// opening past the jaws' range, a tenon that does not fit) are not refusals.
@@ -348,6 +473,14 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
             return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
         }
+        if let Some(o) = u.offset {
+            if !o.is_valid() {
+                return Err(format!("`workholding[{i}].offset` must be G54 to G59 or an extended offset P1 to P99"));
+            }
+            if workholding[..i].iter().any(|w| w.offset == Some(o)) {
+                return Err(format!("`workholding[{i}].offset`: two fixtures in a setup can not run in the same work offset"));
+            }
+        }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
             point("workholding.at", &at.origin)?;
@@ -361,6 +494,60 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         _ => None,
     };
     solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
+/// Stores, as red [`model::SetupFinding::RunLeftOut`] findings, the vises a setup also runs on
+/// ([`Setup::run_on`]) that face another way than the one holding the stock, and those that
+/// can't be placed; the ones stored before are taken off first. A copy is the holding vise's part
+/// moved, never turned (Verify Vera, plan #608). Nothing is refused (George's go-through rule):
+/// [`Setup::runs`] leaves those vises out, and the setup sheet, Post and Simulate say so. The
+/// other reasons a listed vise can't run need no placing and are worked out each time
+/// ([`Setup::run_findings`]). Called whenever the workholding or `run_on` changes, and on load.
+pub fn refresh_run_findings(setup: &mut Setup) {
+    refresh_stored_run_findings(setup);
+}
+
+/// The copy of `setup` that the sheet, Post and Simulate read: its stored run findings made
+/// fresh ([`refresh_run_findings`]), then the findings worked out each time added
+/// ([`Setup::with_pre_op_findings`]: the pre-op link, the offset, the runs). In that order, so the
+/// refresh never takes off a worked-out run finding (Verify Vera, #616).
+#[must_use]
+pub fn setup_for_readers(setups: &[Setup], setup: &Setup) -> Setup {
+    let mut fresh = setup.clone();
+    refresh_run_findings(&mut fresh);
+    fresh.with_pre_op_findings(setups)
+}
+
+fn refresh_stored_run_findings(setup: &mut Setup) {
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::RunLeftOut { .. }));
+    let Some(holder) = solidcraft_cam_model::holding_use(&setup.workholding) else { return };
+    let holder = holder.use_id().to_string();
+    let mut usable: Vec<String> = Vec::new();
+    for (i, r) in setup.run_on.iter().enumerate() {
+        if r.use_id != holder && setup.run_problem(i).is_none() && !usable.contains(&r.use_id) {
+            usable.push(r.use_id.clone());
+        }
+    }
+    if usable.is_empty() {
+        return;
+    }
+    let stand_in = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stand_in).ok();
+    let frame_of = |id: &str| placed.as_ref().and_then(|p| p.fixtures.iter().find(|f| f.id == id)).map(|f| f.frame);
+    let same = |p: [f64; 3], q: [f64; 3]| p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 1e-9);
+    let mut found = Vec::new();
+    for name in usable {
+        let why = match (frame_of(&holder), frame_of(&name)) {
+            (Some(a), Some(b)) if same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis) => continue,
+            (Some(_), Some(_)) => format!("{name} is left out: it faces another way than {holder}, and a copy must face the same way"),
+            _ => format!("{name} is left out: the vises could not be placed on the table"),
+        };
+        found.push(model::SetupFinding::RunLeftOut { fixture: name, why });
+    }
+    setup.findings.extend(found);
 }
 
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
@@ -490,13 +677,15 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         OperationKind::MultiAxis(_) => return None,
     };
     match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
         | Strategy::Adaptive2d { passes, .. }
         | Strategy::Adaptive3d { passes, .. }
         | Strategy::Parallel3d { passes, .. }
+        | Strategy::Flow3d { passes, .. }
+        | Strategy::Blend3d { passes, .. }
         | Strategy::Scallop3d { passes, .. }
         | Strategy::Pencil3d { passes, .. }
         | Strategy::Contour3d { passes, .. }
@@ -522,9 +711,9 @@ pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> 
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
-            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+            format!("a probing toolpath needs a probe; tool {} is not one", tool.id)
         } else {
-            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+            format!("tool {} is a probe; it can only be used by a probing toolpath", tool.id)
         });
     }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -561,9 +750,20 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     }
 }
 
+/// The most a facing pass may run past the stock, and the largest arc at its ends (mm).
+const MAX_FACE_END: f64 = 1000.0;
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes } => check_passes(passes),
+        Strategy::Face { passes, ends } => {
+            check_passes(passes)?;
+            if let Some(e) = ends
+                && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
+            {
+                return Err(format!("`ends` must be 0 to {MAX_FACE_END} mm"));
+            }
+            Ok(())
+        }
         Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
@@ -603,21 +803,26 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Chamfer2d { edges, width, tip_offset, leads } => {
+        Strategy::Chamfer2d { edges, width, tip_offset, leads, cusp, .. } => {
             refs("edges", edges)?;
             non_negative_length("width", *width)?;
             non_negative_length("tip_offset", *tip_offset)?;
+            positive_length("cusp", *cusp)?;
             match leads {
                 Some(l) => check_leads("leads", l),
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, feed_height, .. } => {
             refs("holes", holes)?;
+            non_negative_length("break_through", *break_through)?;
+            if let Some(h) = feed_height {
+                positive_length("feed_height", *h)?;
+            }
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
                 Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
@@ -668,16 +873,53 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             finite("angle", *angle)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
+        Strategy::Flow3d { faces, passes, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
+        Strategy::Blend3d { faces, passes, extension, curves, cusp, tolerance, surfaces, .. } => {
+            if let Some(c) = curves {
+                refs("curves.start", &c.start)?;
+                refs("curves.end", &c.end)?;
+            }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if !(extension.is_finite() && *extension >= 0.0) {
+                return Err("`extension` must be a length, 0 or more".into());
+            }
+            check_3d(faces, passes, *tolerance, &Boundary3d::Part, surfaces)
+        }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces }
         | Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, .. } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, .. } => {
+        Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, cusp, overlap, shallow_angle, edge_band, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
+            if let Some(c) = cusp
+                && !(c.is_finite() && *c > 0.0)
+            {
+                return Err("`cusp` must be a height above 0".into());
+            }
+            if let Some(o) = overlap {
+                non_negative_length("overlap", *o)?;
+            }
+            if shallow_angle.is_some_and(|a| !a.is_finite()) {
+                return Err("`shallow_angle` must be an angle in radians".into());
+            }
+            if !(edge_band.is_finite() && (0.0..=solidcraft_cam_model::MAX_EDGE_BAND).contains(edge_band)) {
+                return Err(format!("`edge_band` must be a share of the tool diameter from 0 to {}", solidcraft_cam_model::MAX_EDGE_BAND));
+            }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Bore { holes, passes, pitch, finishing_passes, direction, .. } => {
+        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, .. } => {
             refs("holes", holes)?;
             check_passes(passes)?;
             if passes.bottom >= passes.top {
@@ -691,6 +933,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             if !(1..=MAX_BORE_PASSES).contains(finishing_passes) {
                 return Err(format!("`finishing_passes` must be 1 to {MAX_BORE_PASSES}"));
+            }
+            if radial_passes.is_some_and(|n| !(1..=MAX_BORE_PASSES).contains(&n)) {
+                return Err(format!("`radial_passes` must be 1 to {MAX_BORE_PASSES}, or left out to clear the whole hole"));
             }
             if *direction == CutDirection::Both {
                 return Err("`direction` of a bore must be climb or conventional".into());
@@ -713,6 +958,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         Strategy::Engrave(e) => check_engrave(e),
         Strategy::Probe(p) => {
             refs("target", &p.target)?;
+            if p.picks.len() > solidcraft_cam_model::MAX_PROBE_PICKS {
+                return Err(format!("`picks` must be at most {} faces", solidcraft_cam_model::MAX_PROBE_PICKS));
+            }
+            if p.picks.iter().any(|k| solidcraft_cam_model::Probe::pick_name(k).is_none_or(|n| n.trim().is_empty())) {
+                return Err("`picks` must each be a face or a round wall of the stock or a fixture; part faces go in `target`".into());
+            }
             for (name, v) in [("overtravel", p.overtravel), ("clearance", p.clearance)] {
                 length(name, v)?;
                 if v <= 0.0 {
@@ -725,8 +976,20 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             p.update.check(p.probe)?;
             p.angle.check()?;
-            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
-                non_negative_length("update.null_band", *null_band)?;
+            non_negative_length("stock_left", p.stock_left)?;
+            if let Some(depth) = p.depth {
+                length("depth", depth)?;
+                if depth <= 0.0 {
+                    return Err("`depth` must be above zero".into());
+                }
+            }
+            match &p.update {
+                solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
+                solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
+                    non_negative_length("update.null_band", *null_band)?;
+                    length("update.limit", *limit)?;
+                }
+                solidcraft_cam_model::ProbeUpdate::CheckSize { tolerance } => length("update.tolerance", *tolerance)?,
             }
             Ok(())
         }
@@ -763,6 +1026,62 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     }
 }
 
+/// Largest 3D tolerance (mm): looser than this is not a toolpath.
+pub const MAX_TOLERANCE_3D: f64 = 5.0;
+/// Most points in a 3D boundary region, over all its loops.
+pub const MAX_BOUNDARY_POINTS: usize = 100_000;
+
+/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
+fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
+    refs("faces", faces)?;
+    let mut seen = std::collections::HashSet::new();
+    for g in surfaces {
+        if g.faces.is_empty() {
+            return Err("a surface group must name at least one face".into());
+        }
+        refs("surfaces.faces", &g.faces)?;
+        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
+            return Err(format!("face `{f}` is in two surface groups"));
+        }
+        match &g.role {
+            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
+                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
+            }
+            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
+            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
+        }
+    }
+    check_passes(passes)?;
+    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
+        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
+    }
+    match boundary {
+        Boundary3d::Stock | Boundary3d::Part => Ok(()),
+        Boundary3d::Faces { faces } => {
+            if faces.is_empty() {
+                return Err("a `faces` boundary must name at least one face".into());
+            }
+            refs("boundary.faces", faces)
+        }
+        Boundary3d::Region { loops } => {
+            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
+                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
+            }
+            for lp in loops {
+                if lp.len() < 3 {
+                    return Err("each boundary loop needs at least 3 points".into());
+                }
+                for p in lp {
+                    length("boundary point", p[0])?;
+                    length("boundary point", p[1])?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Whether `op` is a Manual NC entry (in any kind, so a tilted one is found and refused).
 pub fn is_manual_nc(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
@@ -772,7 +1091,7 @@ pub fn is_manual_nc(op: &Operation) -> bool {
 /// no coolant, no hand edits and no work plane.
 fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
     if matches!(op.kind, OperationKind::Positional { .. }) {
-        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+        return Err("a Manual NC entry has no work plane: make it a 3-axis toolpath".into());
     }
     if !op.tool.trim().is_empty() || op.preset.is_some() {
         return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
@@ -896,62 +1215,6 @@ fn check_locked_comp(l: &solidcraft_cam_model::LockedToolpath, comp: solidcraft_
     }
 }
 
-/// Largest 3D tolerance (mm): looser than this is not a toolpath.
-pub const MAX_TOLERANCE_3D: f64 = 5.0;
-/// Most points in a 3D boundary region, over all its loops.
-pub const MAX_BOUNDARY_POINTS: usize = 100_000;
-
-/// What every 3D strategy shares: faces (empty is every part face), passes, tolerance, boundary.
-fn check_3d(faces: &[String], passes: &Passes, tolerance: f64, boundary: &Boundary3d, surfaces: &[SurfaceGroup]) -> Result<(), Refusal> {
-    refs("faces", faces)?;
-    let mut seen = std::collections::HashSet::new();
-    for g in surfaces {
-        if g.faces.is_empty() {
-            return Err("a surface group must name at least one face".into());
-        }
-        refs("surfaces.faces", &g.faces)?;
-        if let Some(f) = g.faces.iter().find(|f| !seen.insert(f.as_str())) {
-            return Err(format!("face `{f}` is in two surface groups"));
-        }
-        match &g.role {
-            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
-                non_negative_length("surfaces.radial_stock_to_leave", *radial_stock_to_leave)?;
-                non_negative_length("surfaces.axial_stock_to_leave", *axial_stock_to_leave)?;
-            }
-            SurfaceRole::Avoid { clearance } => non_negative_length("surfaces.clearance", *clearance)?,
-            SurfaceRole::Ride { offset } => non_negative_length("surfaces.offset", *offset)?,
-        }
-    }
-    check_passes(passes)?;
-    if !(tolerance.is_finite() && tolerance > 0.0 && tolerance <= MAX_TOLERANCE_3D) {
-        return Err(format!("`tolerance` must be above 0 and at most {MAX_TOLERANCE_3D} mm"));
-    }
-    match boundary {
-        Boundary3d::Stock => Ok(()),
-        Boundary3d::Faces { faces } => {
-            if faces.is_empty() {
-                return Err("a `faces` boundary must name at least one face".into());
-            }
-            refs("boundary.faces", faces)
-        }
-        Boundary3d::Region { loops } => {
-            if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() > MAX_BOUNDARY_POINTS {
-                return Err(format!("a `region` boundary needs at least one loop and at most {MAX_BOUNDARY_POINTS} points"));
-            }
-            for lp in loops {
-                if lp.len() < 3 {
-                    return Err("each boundary loop needs at least 3 points".into());
-                }
-                for p in lp {
-                    length("boundary point", p[0])?;
-                    length("boundary point", p[1])?;
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
 /// Most roughing (or finishing) passes a 2D contour takes.
 pub const MAX_CONTOUR_PASSES: u32 = 50;
 
@@ -1019,12 +1282,16 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if let Some(feed) = op.free_feed {
+        rate("free_feed", feed)?;
+    }
     if is_manual_nc(op) {
         check_manual_op(op)?;
     }
     check_edits(&op.edits)?;
     check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
     check_fixtures_ignored(&op.fixtures_ignored)?;
+    check_feeds_filled(op)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
@@ -1101,7 +1368,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
 pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
     use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
     if edits.len() > MAX_EDITS {
-        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+        return Err(format!("a toolpath can hold at most {MAX_EDITS} toolpath edits"));
     }
     for (i, e) in edits.iter().enumerate() {
         if !name_is_valid(&e.id) {
@@ -1336,6 +1603,7 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
@@ -1423,8 +1691,12 @@ mod tests {
                 feed,
                 clearance,
                 from_stock: false,
+                picks: Vec::new(),
+                stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
+                print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1436,6 +1708,26 @@ mod tests {
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
         }
+        // A pick on the stock or a fixture is a face or a round wall; the part's go in `target`.
+        let picked = |pick: serde_json::Value| {
+            let mut s = probe(10.16, 1016.0, 5.08, "part::top");
+            if let Strategy::Probe(p) = &mut s {
+                p.target.clear();
+                p.picks = vec![serde_json::from_value(pick).unwrap()];
+            }
+            check_strategy(&s)
+        };
+        let face = json!({"kind": "face", "name": "+x"});
+        assert!(picked(json!({"on": "stock", "geometry": face})).is_ok());
+        assert!(picked(json!({"on": "fixture", "fixture": "vise", "body": "Jaw", "geometry": face})).is_ok());
+        for bad in [
+            json!({"on": "part", "body": "part", "geometry": face}),
+            json!({"on": "stock", "geometry": {"kind": "edge", "name": "+x+y"}}),
+            json!({"on": "stock", "geometry": {"kind": "face", "name": " "}}),
+            json!({"on": "datum", "fixture": "vise", "datum": "bed"}),
+        ] {
+            assert!(picked(bad.clone()).is_err(), "{bad}");
+        }
         // A tool offset is updated only from a bore or a boss, by a named tool, with a null band
         // that is a length not below 0.
         let updating = |probe: ProbeKind, tool: &str, null_band: f64| {
@@ -1446,8 +1738,12 @@ mod tests {
                 feed: 1016.0,
                 clearance: 5.08,
                 from_stock: false,
-                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                picks: Vec::new(),
+                stock_left: 0.0,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
+                print: Default::default(),
+                depth: None,
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());
@@ -1479,7 +1775,7 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Face { passes: passes() });
+        let facing = op(Strategy::Face { passes: passes(), ends: None });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
     }
@@ -1653,6 +1949,7 @@ mod tests {
             finish_stepover: 0.0,
             tabs: None,
             entry,
+            open_chain: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
@@ -1663,7 +1960,7 @@ mod tests {
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
-        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),
             bottom: r(F::Face { face: "Part::f3".into() }, -0.5),
@@ -1780,7 +2077,11 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
-        assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        let bodies = |also: &[&str]| Stock::Body { body: "Blank".into(), also: also.iter().map(|b| (*b).to_string()).collect() };
+        assert!(check_stock(&Stock::Body { body: " ".into(), also: Vec::new() }).is_err());
+        assert!(check_stock(&bodies(&["Tab"])).is_ok());
+        assert!(check_stock(&bodies(&[""])).is_err());
+        assert!(check_stock(&bodies(&["Tab", "Blank"])).is_err(), "a body is named once");
         // Saw cuts between setups: a zero or non-finite direction, a point that is not, too many,
         // and a long note are refused; a plain cut is fine.
         let cut = |point: [f64; 3], normal: [f64; 3]| solidcraft_cam_model::SawCut { point, normal, note: String::new() };
@@ -1852,9 +2153,10 @@ mod tests {
     #[test]
     fn workholding_is_checked_against_its_stock() {
         use solidcraft_cam_model::{
-            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide, WorkOffset,
         };
         let vise = FixtureDef {
+            proshop: None,
             id: "vise".into(),
             name: "Vise".into(),
             kind: FixtureKind::Vise,
@@ -1864,7 +2166,7 @@ mod tests {
                 FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
                 FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
             ],
-            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
             jaw_sets: vec![],
             seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
@@ -1877,19 +2179,150 @@ mod tests {
         let plain = || FixtureConfig {
             name: String::new(),
             jaw_set: None,
+            plain_jaws: false,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: Default::default(),
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None }], &stock).is_ok());
+        // Three vises, one per work offset (a VF-2SS table).
+        let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (number, at))| FixtureUse {
+                id: if i == 0 { String::new() } else { format!("{}-{}", vise.id, i + 1) },
+                offset: Some(WorkOffset::Standard { number }),
+                ..held(plain(), at.map(|origin| Frame { origin, ..Frame::IDENTITY })).remove(0)
+            })
+            .collect();
+        assert!(check_workholding(&three, &stock).is_ok());
+        // The same setup cut again in the two other vises (several parts per run).
+        let setup = |workholding: Vec<FixtureUse>, run_on: &[&str]| -> Setup {
+            let mut s: Setup = match serde_json::from_value(serde_json::json!({"id": "s", "name": "OP50", "op_number": 50, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, -30.0], "max": [80.0, 60.0, 0.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []}))
+            {
+                Ok(s) => s,
+                Err(e) => panic!("{e}"),
+            };
+            s.workholding = workholding;
+            s.run_on = run_on.iter().map(|id| solidcraft_cam_model::RunOn { use_id: (*id).into(), offset_place: None }).collect();
+            s
+        };
+        // Nothing is ever refused (go-through): a vise that can't run is a named red finding and
+        // drops out of the runs; the setup's own run is always first.
+        let left_out = |mut s: Setup| -> (Vec<String>, Vec<String>) {
+            refresh_run_findings(&mut s);
+            let said: Vec<String> = s
+                .run_findings()
+                .into_iter()
+                .chain(s.findings.clone())
+                .filter_map(|f| match f {
+                    solidcraft_cam_model::SetupFinding::RunLeftOut { why, .. } => Some(why),
+                    _ => None,
+                })
+                .collect();
+            (s.runs().into_iter().map(|r| r.use_id).collect(), said)
+        };
+        assert_eq!(left_out(setup(three.clone(), &[])), (vec!["vise".to_string()], vec![]));
+        let both = setup(three.clone(), &["vise-2", "vise-3"]);
+        assert_eq!(left_out(both.clone()), (vec!["vise".to_string(), "vise-2".into(), "vise-3".into()], vec![]));
+        // The holding vise listed again is run 1 either way, and not a problem.
+        assert_eq!(left_out(setup(three.clone(), &["vise-2", "vise"])).0, ["vise", "vise-2"]);
+        let offsets: Vec<_> = both.runs().iter().map(|r| (r.use_id.clone(), r.offset)).collect();
+        assert_eq!(
+            offsets,
+            [
+                ("vise".to_string(), WorkOffset::G54),
+                ("vise-2".into(), WorkOffset::Standard { number: 55 }),
+                ("vise-3".into(), WorkOffset::Standard { number: 56 })
+            ]
+        );
+        let turned = {
+            let mut t = three.clone();
+            t[2].at = Some(Frame { origin: [400.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+            t
+        };
+        let turned_again = turned.clone();
+        let other_grip = {
+            let mut t = three.clone();
+            t[1].config.grip = Some(10.0);
+            t
+        };
+        let no_offset = {
+            let mut t = three.clone();
+            t[1].offset = None;
+            t
+        };
+        let same_offset = {
+            let mut t = three.clone();
+            t[1].offset = Some(WorkOffset::G54);
+            t[0].offset = None;
+            t
+        };
+        for (bad, runs, why) in [
+            (setup(three.clone(), &["vise-9", "vise-3"]), vec!["vise", "vise-3"], "no such vise"),
+            (setup(three.clone(), &["vise-2", "vise-2"]), vec!["vise", "vise-2"], "listed twice"),
+            (setup(no_offset, &["vise-2", "vise-3"]), vec!["vise", "vise-3"], "no work offset"),
+            (setup(same_offset, &["vise-2"]), vec!["vise"], "already runs in G54"),
+            (setup(other_grip, &["vise-2"]), vec!["vise"], "same vise, set up the same way"),
+            (setup(turned, &["vise-2", "vise-3"]), vec!["vise", "vise-2"], "faces another way"),
+            (setup(held(plain(), None), &["vise-2"]), vec!["vise"], "no such vise"),
+        ] {
+            let (got, said) = left_out(bad.clone());
+            assert_eq!(got, runs, "{why}");
+            assert!(matches!(&said[..], [w] if w.contains(why)), "{why}: {said:?}");
+        }
+        // Two vises on one offset: the later one is left out.
+        let twice = {
+            let mut t = three.clone();
+            t[2].offset = Some(WorkOffset::Standard { number: 55 });
+            t
+        };
+        let (got, said) = left_out(setup(twice, &["vise-2", "vise-3"]));
+        assert_eq!((got, said.len()), (vec!["vise".to_string(), "vise-2".into()], 1));
+        // What the sheet, Post and Simulate read names a copy whose holding vise was regripped
+        // after the list was set, and one turned since, each once.
+        let mut regripped = setup(three.clone(), &["vise-2", "vise-3"]);
+        regripped.workholding[0].config.grip = Some(10.0);
+        let read = setup_for_readers(std::slice::from_ref(&regripped), &regripped);
+        let named = |s: &Setup, id: &str| {
+            s.findings.iter().filter(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == id)).count()
+        };
+        assert_eq!((named(&read, "vise-2"), named(&read, "vise-3"), read.runs().len()), (1, 1, 1));
+        let mut turned_later = setup(three.clone(), &["vise-2"]);
+        refresh_run_findings(&mut turned_later);
+        turned_later.workholding[1].at = Some(Frame { origin: [200.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+        let read = setup_for_readers(std::slice::from_ref(&turned_later), &turned_later);
+        assert_eq!((named(&read, "vise-2"), read.runs().len()), (1, 1));
+        // A stored file keeps its list: a bad offset place is cleared and said, a turned vise is
+        // stored as a finding, and a list past the limit is cut to it.
+        let far = solidcraft_cam_model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: solidcraft_cam_model::OffsetFrom::Typed };
+        let mut bad_place = setup(three.clone(), &["vise-2"]);
+        bad_place.run_on[0].offset_place = Some(far);
+        let mut m = Manufacture {
+            setups: vec![bad_place, setup(turned_again, &["vise-3"]), setup(three.clone(), &["vise-9", "vise-2", "vise-2", "vise"])],
+            ..Manufacture::default()
+        };
+        // The bad place, then the unknown, repeated and holding vises, each named.
+        assert_eq!(drop_bad_names(&mut m).len(), 4);
+        assert_eq!(m.setups[2].run_on.iter().map(|r| r.use_id.as_str()).collect::<Vec<_>>(), ["vise-2"]);
+        assert_eq!(m.setups[0].run_on.len(), 1);
+        assert!(m.setups[0].run_on[0].offset_place.is_none());
+        assert!(
+            m.setups[1].findings.iter().any(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == "vise-3"))
+        );
+        assert_eq!(m.setups[1].runs().len(), 1);
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
-        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
         let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
         for bad in [
@@ -1898,10 +2331,19 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None }],
+            vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
+            vec![
+                FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
+                FixtureUse {
+                    id: "vise-2".into(),
+                    offset: Some(WorkOffset::Standard { number: 55 }),
+                    ..held(plain(), Some(Frame::IDENTITY)).remove(0)
+                },
+            ],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
@@ -1931,6 +2373,7 @@ mod tests {
             internal: true,
             passes: Passes { bottom, ..passes() },
             pitch,
+            radial_passes: None,
             finishing_passes,
             spring_pass: false,
             direction,
@@ -1947,6 +2390,13 @@ mod tests {
             bore(None, 1, CutDirection::Climb, 0.0),
         ] {
             assert!(check_strategy(&bad).is_err(), "{bad:?}");
+        }
+        for (count, ok) in [(None, true), (Some(1), true), (Some(MAX_BORE_PASSES), true), (Some(0), false), (Some(MAX_BORE_PASSES + 1), false)] {
+            let mut s = bore(None, 1, CutDirection::Climb, -10.0);
+            if let Strategy::Bore { radial_passes, .. } = &mut s {
+                *radial_passes = count;
+            }
+            assert_eq!(check_strategy(&s).is_ok(), ok, "{count:?}");
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],
@@ -1972,10 +2422,15 @@ mod tests {
             boundary,
             surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
+            cusp: None,
+            overlap: None,
+            shallow_angle: None,
+            edge_band: 0.0,
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
         assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Stock)).is_ok());
+        assert!(check_strategy(&steep(0.7, 0.01016, Boundary3d::Part)).is_ok());
         assert!(check_strategy(&steep(0.0, 0.01016, Boundary3d::Stock)).is_err(), "no slope");
         assert!(check_strategy(&steep(std::f64::consts::FRAC_PI_2, 0.01016, Boundary3d::Stock)).is_err(), "vertical");
         assert!(check_strategy(&steep(0.7, 0.0, Boundary3d::Stock)).is_err(), "no tolerance");
@@ -1984,6 +2439,48 @@ mod tests {
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
+        let with = |cusp: Option<f64>, overlap: Option<f64>, shallow_angle: Option<f64>| match steep(0.7, 0.01016, Boundary3d::Stock) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp,
+                overlap,
+                shallow_angle,
+                edge_band: 0.0,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&with(Some(0.005), Some(0.0), Some(-0.5))).is_ok());
+        assert!(check_strategy(&with(Some(0.0), None, None)).is_err(), "no cusp height");
+        assert!(check_strategy(&with(Some(f64::NAN), None, None)).is_err());
+        assert!(check_strategy(&with(None, Some(-0.1), None)).is_err(), "negative overlap");
+        assert!(check_strategy(&with(None, None, Some(f64::INFINITY))).is_err());
+        let edges = |band: f64| match with(None, None, None) {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
+                faces,
+                passes,
+                slope,
+                tolerance,
+                boundary,
+                surfaces,
+                direction,
+                cusp: None,
+                overlap: None,
+                shallow_angle: None,
+                edge_band: band,
+            },
+            other => other,
+        };
+        assert!(check_strategy(&edges(0.3)).is_ok());
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND)).is_ok());
+        assert!(check_strategy(&edges(-0.1)).is_err(), "negative band");
+        assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND + 0.1)).is_err(), "band too wide");
+        assert!(check_strategy(&edges(f64::NAN)).is_err());
         let rough = Strategy::Adaptive3d {
             faces: vec![],
             passes: Passes { bottom: 5.0, ..passes() },
@@ -1991,6 +2488,7 @@ mod tests {
             tolerance: 0.1016,
             boundary: Boundary3d::Stock,
             surfaces: vec![],
+            rest: true,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let grouped = |surfaces: Vec<SurfaceGroup>| Strategy::Pencil3d {
@@ -2134,5 +2632,32 @@ mod tests {
         assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
         let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
         assert!(check_offset_place(Some(&far)).is_err());
+    }
+
+    #[test]
+    fn a_loaded_fixture_link_that_cannot_be_right_is_dropped_and_good_ones_kept() {
+        let long = "v".repeat(MAX_FIXTURE_USE_ID + 1);
+        let json = serde_json::json!({"setups": [{"id": "s", "name": "OP50", "op_number": null, "machine": null,
+            "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+            "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+            "fixture_bodies": [], "part_bodies": [], "operations": [],
+            "fixture_links": [{"use": "", "component": 7}, {"use": "haas-2", "component": 8},
+                              {"use": "haas-3", "component": 0}, {"use": "haas-2", "component": 9},
+                              {"use": "haas-4", "component": 7}, {"use": " ", "component": 10},
+                              {"use": long, "component": 11},
+                              {"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]},
+                              {"use": "haas-5", "component": 12, "occurrences": [0]}]}]});
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 6, "{dropped:?}");
+        let kept: Vec<(&str, u64)> = m.setups[0].fixture_links.iter().map(|l| (l.use_id.as_str(), l.component)).collect();
+        assert_eq!(kept, [("haas-2", 8), ("haas-4", 7), ("haas-2", 9)]);
+        assert!(drop_bad_names(&mut m).is_empty());
+        let saved = serde_json::to_value(&m.setups[0]).unwrap_or_default();
+        assert_eq!(saved["fixture_links"][0], serde_json::json!({"use": "haas-2", "component": 8}));
+        assert_eq!(saved["fixture_links"][2], serde_json::json!({"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]}));
     }
 }

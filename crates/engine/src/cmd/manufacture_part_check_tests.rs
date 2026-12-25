@@ -3,14 +3,15 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn,
+    Toolpath,
 };
 
 use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
@@ -38,6 +39,7 @@ fn through_the_plate(op: &str, dx: f64) -> Arc<Toolpath> {
             mv(MoveKind::Linear, [70.0 - dx, 20.0, 10.0]),
         ],
         findings: Vec::new(),
+        control_profile: None,
     })
 }
 
@@ -50,6 +52,48 @@ fn a_pocket_inside_its_floor_meets_nothing() {
     let check = coarse(&s, &setup, &toolpaths, &never);
     assert!(check.hits.is_empty(), "{:?}", check.hits);
     assert!(check.unchecked.is_empty() && !check.cancelled, "{check:?}");
+}
+
+#[test]
+fn a_face_mills_contour_round_a_floor_between_higher_walls_meets_nothing() {
+    // George's weldment (2026-12-23): 32 contours with a 2 in face mill, .35 in of flute on a .75
+    // in shank, ran and rapided into walls standing over the picked edge. A floor 126 x 60 at Z 12
+    // between two walls 30 high and 12 thick, all one body; its outline followed at the floor.
+    let mut s = crate::Session::default();
+    let mut block = |x: f64, z: f64, length: f64, height: f64, how: &str| {
+        let mut p = json!({"length": length, "width": 60, "height": height, "corner": [x, 0, z], "operation": how, "body_name": "Part"});
+        if how == "join" {
+            p["targets"] = json!(["Part"]);
+        }
+        run(&mut s, "solid.box", p);
+    };
+    block(0.0, 0.0, 150.0, 12.0, "new");
+    block(0.0, 12.0, 12.0, 30.0, "join");
+    block(138.0, 12.0, 12.0, 30.0, "join");
+    let mut mill = end_mill("T1");
+    for (what, value) in [("diameter", 50.8), ("flute_length", 8.89), ("shaft_diameter", 19.05)] {
+        mill[what] = json!(value);
+    }
+    mill["kind"] = json!("face_mill");
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let foot = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let foot = |pts: &[solidcraft_kernel_api::Vec3]| pts.len() >= 2 && pts.iter().all(|p| (p.z - 12.0).abs() < 1e-6 && (p.x - 12.0).abs() < 1e-6);
+        let at = b.body.edge_faces_and_points().iter().position(|(_, pts)| foot(pts)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[at])
+    };
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [foot], "passes": passes(16.0, 12.0), "side": "outside"});
+    add_op(&mut s, &setup, kind);
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let cut = toolpaths[0].1.moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 12.0).abs() < 1e-6).count();
+    assert!(cut > 1, "the floor's two free sides are cut: {:?}", toolpaths[0].1);
+    let check = coarse(&s, &setup, &toolpaths, &never);
+    assert!(check.hits.is_empty(), "{:?}", check.hits);
 }
 
 #[test]
@@ -156,12 +200,105 @@ fn a_part_body_not_in_the_design_is_said_and_none_left_is_unchecked() {
     assert_eq!(check.unchecked, vec![(op, "no part body to check against".to_string())]);
 }
 
+/// The plate held in the boxes vise of `manufacture_fixture_solids::tests`, read from `library`.
+fn plate_in_vise(library: &std::path::Path) -> (crate::Session, String, String) {
+    use crate::cmd::manufacture_fixture_solids::tests::{plain, vise, write_vise};
+    let hash = write_vise(library);
+    let (mut s, setup) = plate();
+    s.cam_fixture_folder = Some(library.to_string_lossy().into_owned());
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding =
+        vec![FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None }];
+    (s, setup, op)
+}
+
+/// The design's box of the vise's fixed jaw where the setup shows it, by its world name.
+fn fixed_jaw_in_design(s: &crate::Session, setup: &str) -> (String, cad_geom::Aabb3) {
+    let su = s.doc.manufacture.setups.iter().find(|x| x.id == setup).unwrap();
+    let links: Vec<u64> = su.fixture_links.iter().flat_map(|l| l.occurrences.iter().copied()).collect();
+    let hidden = &s.doc.visibility.hidden_bodies;
+    let frames = s.placed_document().body_frames_with_source(&s.model.state());
+    let (world, ..) = frames
+        .iter()
+        .find(|(w, source, _, path, _)| source == "Fixed" && path.iter().any(|o| links.contains(o)) && !hidden.contains(w))
+        .expect("the fixed jaw is shown");
+    let bounds = s.world_state().unwrap().body(world).unwrap().body.exact_bounds().unwrap();
+    (world.clone(), bounds)
+}
+
+/// A rapid straight down at (x, y) from `top` to `bottom`, and back up.
+pub(crate) fn plunge(op: &str, x: f64, y: f64, top: f64, bottom: f64) -> Arc<Toolpath> {
+    Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [x, y, top]), mv(MoveKind::Rapid, [x, y, bottom]), mv(MoveKind::Rapid, [x, y, top])],
+        ..(*through_the_plate(op, 0.0)).clone()
+    })
+}
+
+fn hits_fixture(check: &PartCheck, x: f64, y: f64) -> bool {
+    check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && (h.at.x - x).abs() <= 1e-6 && (h.at.y - y).abs() <= 1e-6)
+}
+
+#[test]
+fn a_rapid_into_a_library_vise_is_a_collision_shown_in_the_design_or_not() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup}));
+    let (_, jaw) = fixed_jaw_in_design(&s, &setup);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    // Shown in the design (a linked model): the jaw is hit, and nothing says it went unchecked.
+    let check = coarse(&s, &setup, &[(op.clone(), down.clone())], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+    assert!(!check.partly.iter().any(|(_, why)| why.contains("not checked")), "{check:?}");
+    // The same rapid stopping above the jaw meets nothing.
+    let above = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z + 5.0);
+    assert!(coarse(&s, &setup, &[(op.clone(), above)], &never).hits.is_empty());
+    // Read from the library instead (the links forgotten): the same hit, where the setup puts it.
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].fixture_links.clear();
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+}
+
+#[test]
+fn a_linked_vise_is_checked_where_the_design_has_it() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    run(&mut s, "cam.setup.fixtures_in_design", json!({"setup": setup}));
+    let (_, jaw) = fixed_jaw_in_design(&s, &setup);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0);
+    // Its library model gone: the jaw shown in the design is still checked and hit.
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let check = coarse(&s, &setup, &[(op.clone(), plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0))], &never);
+    assert!(hits_fixture(&check, x, y), "{check:?}");
+    assert!(!check.partly.iter().any(|(_, why)| why.contains("not checked")), "{check:?}");
+}
+
+#[test]
+fn a_library_vise_with_no_model_and_no_design_link_is_named_unchecked_for_every_operation() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, setup, op) = plate_in_vise(library.path());
+    let floor = floor_face(&s);
+    let second = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    std::fs::remove_file(library.path().join("vise.step")).unwrap();
+    let paths = [(op.clone(), through_the_plate(&op, 0.0)), (second.clone(), through_the_plate(&second, 0.0))];
+    let check = coarse(&s, &setup, &paths, &never);
+    for o in [&op, &second] {
+        assert!(check.partly.iter().any(|(x, why)| x == o && why.contains("fixture vise was not checked")), "{o}: {check:?}");
+    }
+    assert!(check.unchecked.is_empty(), "the part WAS checked: {check:?}");
+    assert!(!check.hits.iter().any(|h| matches!(h.kind, EventKind::FixtureCollision { .. })), "{check:?}");
+}
+
 #[test]
 fn library_fixtures_are_said_to_be_unchecked() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let def = FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "vise".into(),
         kind: FixtureKind::Vise,
@@ -180,7 +317,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     };
     let config = FixtureConfig {
         name: "as is".into(),
-        jaw_set: None,
+        jaw_set: None, plain_jaws: false,
+        gripper: false,
         opening: Opening::ToStock,
         grip: None,
         turn: QuarterTurn::R0,
@@ -188,9 +326,9 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
-    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("fixture vise was not checked")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
     assert!(check.hits.iter().any(|h| h.kind == EventKind::Gouge), "the part is still checked: {check:?}");
 }
@@ -205,6 +343,53 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
     let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
+}
+
+#[test]
+fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
+    use solidcraft_doc::manufacture::model::{SetupFinding, Stock};
+    let def = crate::cmd::manufacture_fixture_solids::tests::vise(&"0".repeat(64));
+    let plain = crate::cmd::manufacture_fixture_solids::tests::plain();
+    let mut su = crate::cmd::manufacture_fixture_solids::tests::setup(
+        Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None },
+        def.clone(),
+        plain.clone(),
+    );
+    assert!(super::workholding_notes(&su).is_empty());
+    // Two Kurt vises, neither with a place on the table: the second is named.
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
+    let notes = super::workholding_notes(&su);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
+    // Given its place: no note.
+    su.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    assert!(super::workholding_notes(&su).is_empty());
+    // A template that named a fixture twice: said until cleared.
+    su.workholding.truncate(1);
+    su.findings = vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }];
+    let notes = super::workholding_notes(&su);
+    assert!(notes.len() == 1 && notes[0].contains("named fixture vise twice"), "{notes:?}");
+}
+
+#[test]
+fn a_3d_operation_checks_with_the_least_stock_any_cut_group_leaves() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut p = passes(20.0, 15.0);
+    p["radial_stock_to_leave"] = json!(0.3);
+    p["axial_stock_to_leave"] = json!(0.2);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": p, "angle": 0.0, "surfaces": [
+            {"faces": [floor], "role": {"role": "cut", "radial_stock_to_leave": 0.1, "axial_stock_to_leave": 0.25}},
+            {"faces": ["part::other"], "role": {"role": "avoid", "clearance": 0.0}}
+        ]}),
+    );
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    // The cut group's radial 0.1 is stricter than the passes' 0.3; its axial 0.25 is not; the
+    // avoid group's clearance is not a stock to leave.
+    assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (0.1, 0.2));
 }
 
 #[test]
@@ -224,7 +409,7 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     // George, 2026-12-10: "We don't have to gouge check if we never gouge". A 3D strategy drops
     // the tool on the part itself; its flutes on feed moves are not checked again by default.
     let (mut s, setup) = plate();
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "stepover": 1.0, "angle": 0.0}));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes(20.0, 15.0), "angle": 0.0}));
     let t = through_the_plate(&op, 0.0);
     let paths = [(op.clone(), t.clone())];
     let left_out = super::part_gouges_watched(&s, &setup, &paths, &never, &|_| {}, false).unwrap();
@@ -248,4 +433,463 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(!super::made_against_the_part(&edited));
     edited.edits[0].on = false;
     assert!(super::made_against_the_part(&edited));
+}
+
+/// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
+/// 2026-12-23). Also where the edge runs smoothly on into a rounded corner, and the tool's own round
+/// goes past its end: an orange note, no gouge (Vera on #697).
+#[test]
+fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    chamfer_one_edge(false);
+    chamfer_one_edge(true);
+}
+
+fn chamfer_one_edge(rounded_corners: bool) {
+    const INCH: f64 = 25.4;
+    let (mut s, setup) = plate();
+    if rounded_corners {
+        run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [60, 0, 10]], "radius": 0.375 * INCH, "body": "Part"}));
+    }
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let past_end = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("goes on smoothly past this end")));
+    assert_eq!(past_end, rounded_corners, "{:?}", t.findings);
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.01 * INCH;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
+}
+
+/// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,
+/// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
+/// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
+#[test]
+fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
+    let (mut s, setup) = plate();
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    let mut blunt = mill.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // The plate's four top outside edges and the hole's top edge, all at Z20.
+    let edges: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let outside = |x: f64, y: f64| x.abs() < 1e-9 || (x - 60.0).abs() < 1e-9 || y.abs() < 1e-9 || (y - 40.0).abs() < 1e-9;
+        let rim = |x: f64, y: f64| (cad_geom::det::hypot(x - 45.0, y - 20.0) - 3.0).abs() < 1e-6;
+        b.body
+            .edge_faces_and_points()
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, pts))| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && (outside(p.x, p.y) || rim(p.x, p.y))))
+            .map(|(i, _)| crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i]))
+            .collect()
+    };
+    assert_eq!(edges.len(), 5, "{edges:?}");
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 2.0, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    // The same moves one width (2 mm) lower: a chamfer twice the width asked for, round every
+    // edge, is a gouge (Theo, 2026-12-22).
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 2.0;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
+    // The same mill with a 0.020 in flat at its tip: its own toolpath is no gouge, and the sharp
+    // one's, half the flat nearer the edges, is (2D Chamfer left the flat out until 2026-12-25).
+    blunt["id"] = json!("T3");
+    blunt["number"] = json!(3);
+    blunt["tip_diameter"] = json!(0.508);
+    run(&mut s, "cam.tools.add", json!({"tools": [blunt]}));
+    let flat = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T3", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 2.0, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sharp = Arc::clone(t);
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, own) = toolpaths.iter().find(|(o, _)| *o == flat).expect("the flat one's toolpath");
+    let gouges = |t: &Arc<Toolpath>| {
+        let check = coarse(&s, &setup, &[(flat.clone(), Arc::clone(t))], &never);
+        check.hits.iter().filter(|h| h.operation == flat && h.kind == EventKind::Gouge).count()
+    };
+    assert_eq!(gouges(own), 0);
+    assert!(gouges(&sharp) > 0);
+}
+
+/// A 0.010 in break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:
+/// comparison part 6 had 25 false gouges 0.0041 to 0.0051 in deep on one): on straight edges, on
+/// round and rounded inside corners, in a pocket's and a notch's sharp inside corners, and round
+/// a hole. The same moves 0.002 in deeper are one.
+#[test]
+fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
+    use crate::cmd::manufacture_toolpath::tests::end_mill;
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 70, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // Two corner notches (inside corners at (70, 50) and (25, 50)) and a pocket 6 deep.
+    for (at, size) in [([70, 50, 0], [30, 20, 20]), ([0, 50, 0], [25, 20, 20]), ([20, 10, 14], [30, 20, 6])] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "solid.fillet", json!({"edges": [[25, 50, 10]], "radius": 6}));
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [100, 0, 10]], "radius": 8}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(6.35);
+    mill["shaft_diameter"] = json!(6.35);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    // Every edge of the top face.
+    let edges: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let all = b.body.edge_faces_and_points();
+        let top = all.iter().enumerate().filter(|(_, (_, pts))| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9));
+        top.map(|(i, _)| crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])).collect()
+    };
+    assert!(edges.len() >= 14, "{edges:?}");
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.254, "tip_offset": 1.0}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let fine = PartCheckOptions { tolerance: 0.01, resolution: 0.02, pose_step: 2.0, ..PartCheckOptions::default() };
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.is_empty(), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.002 * 25.4;
+    }
+    let check = check_with(&s, &setup, &[(op.clone(), Arc::new(lower))], &never, &fine).unwrap();
+    assert!(gouges(&check) > 0, "{check:?}");
+}
+
+/// A chamfer cut past chamfers modelled on the part (George, 2026-12-22, like Fusion) is checked
+/// against the whole chamfer from the sharp edge each replaced: no gouge, the toolpath's note
+/// says how far past the model it cuts, and the same cut 0.002 in deeper is a gouge (Verify
+/// Vera: the picked edges exempt up to the width, with a note; deeper stays red).
+#[test]
+fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
+    use crate::cmd::manufacture_toolpath::tests::{end_mill, part_edge};
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    // The modelled chamfers' bottom edges: the plate's four at Z19, the hole's at Z19.5.
+    let edges: Vec<String> = [
+        part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.y - 40.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| p.x.abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.x - 60.0).abs() < 1e-9 && (p.z - 19.0).abs() < 1e-9),
+        part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (cad_geom::det::hypot(p.x - 45.0, p.y - 20.0) - 3.0).abs() < 1e-6),
+    ]
+    .into();
+    // 0.254 mm (0.010 in) past the model, as on George's MD995101S.
+    let width = 0.254;
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": width, "tip_offset": 0.5,
+                        "past_model": true}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let said = made["generated"][0]["findings"].to_string();
+    assert!(said.contains("past the modeled chamfer, as set"), "{said}");
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    // 0.002 in deeper: past what was asked, round every edge, read with the exact check's
+    // tolerance (0.01 mm; the cone is 0.0508 / √2 ≈ 0.036 mm into the chamfer) (Verify Vera).
+    let fine = PartCheckOptions { tolerance: 0.01, resolution: 0.02, pose_step: 2.0, ..PartCheckOptions::default() };
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.002 * 25.4;
+    }
+    let check = check_with(&s, &setup, &[(op.clone(), Arc::new(lower))], &never, &fine).unwrap();
+    assert!(gouges(&check) > 0, "{check:?}");
+    // An operation saved before Width meant past the model (past_model false): its Width is the
+    // whole chamfer from the sharp edge, 1.254 here, and that is all the check allows, so 0.002 in
+    // past it is a gouge (Verify Vera on #662: an old op's real over-cut is never exempted at
+    // the model's width and Width together).
+    let old = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 1.0 + width, "tip_offset": 0.5,
+                        "past_model": false}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == old).expect("the old chamfer's toolpath");
+    let old_gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == old && h.kind == EventKind::Gouge).count();
+    let check = check_with(&s, &setup, &[(old.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(old_gouges(&check), 0, "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.002 * 25.4;
+    }
+    let check = check_with(&s, &setup, &[(old.clone(), Arc::new(lower))], &never, &fine).unwrap();
+    assert!(old_gouges(&check) > 0, "{check:?}");
+}
+
+/// One long edge of a slot closed at one end, chamfered .005 in with the tip .05 in below: the
+/// tool stops short of the end wall, whose own edge it nicked .0018 in (Fusion comparison part 9's
+/// small hits at the ends of the picked edges, 2026-12-24).
+#[test]
+fn a_chamfer_ending_at_an_inside_corner_leaves_the_next_edge_sharp() {
+    const INCH: f64 = 25.4;
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 41, "width": 10, "height": 6, "corner": [-1, 15, 15], "operation": "cut", "targets": ["Part"]}));
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(0.25 * INCH);
+    mill["shaft_diameter"] = json!(0.25 * INCH);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let edges = b.body.edge_faces_and_points();
+        let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 15.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6;
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the slot's edge");
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &solidcraft_doc::naming::edge_names(b)[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [edge], "width": 0.005 * INCH, "tip_offset": 0.05 * INCH, "open_chain": true});
+    let feeds = json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind});
+    let op = run(&mut s, "cam.operation.create", feeds)["operation"].as_str().unwrap().to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("toolpath");
+    let far = t.moves.iter().map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!((far - (40.0 - 0.055 * INCH)).abs() < 1e-3, "{far}");
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &PartCheckOptions::default()).unwrap();
+    assert!(check.hits.is_empty(), "{:?}", check.hits);
+}
+
+/// The plate held in the test vise (G54), with the same vise twice more on the table, level with
+/// it 200 and 400 mm further along X, in G55 and G56, each running a copy (several parts per run, plan #608); a
+/// vise listed that the setup does not have is left out. vise-2 stands `rise` mm higher (on a
+/// riser). Returns the session, the setup, the operation and the holding vise's fixed jaw box
+/// (WCS = design).
+pub(crate) fn plate_in_three_vises(library: &std::path::Path) -> (crate::Session, String, String, cad_geom::Aabb3) {
+    plate_in_three_vises_raised(library, 0.0)
+}
+
+fn plate_in_three_vises_raised(library: &std::path::Path, rise: f64) -> (crate::Session, String, String, cad_geom::Aabb3) {
+    use solidcraft_doc::manufacture::model::{RunOn, WorkOffset};
+    let (mut s, setup, op) = plate_in_vise(library);
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[i];
+    su.workholding[0].offset = Some(WorkOffset::G54);
+    // Where the holding vise stands, so the others stand level with it, 200 and 400 along X.
+    let held = solidcraft_cam_fixture::place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame;
+    for (id, number, x, z) in [("vise-2", 55, 200.0, rise), ("vise-3", 56, 400.0, 0.0)] {
+        let mut u = su.workholding[0].clone();
+        u.id = id.into();
+        u.at = Some(Frame { origin: [held.origin[0] + x, held.origin[1], held.origin[2] + z], ..held });
+        u.offset = Some(WorkOffset::Standard { number });
+        su.workholding.push(u);
+        su.run_on.push(RunOn { use_id: id.into(), offset_place: None });
+    }
+    su.run_on.push(RunOn { use_id: "gone".into(), offset_place: None });
+    assert_eq!(su.runs().len(), 3, "{:?}", su.run_findings());
+    let su = s.doc.manufacture.setups[i].clone();
+    let solids = crate::cmd::manufacture_fixture_solids::fixture_solids(&su, Some(library), None, &|| false).unwrap();
+    let holder = su.workholding[0].use_id().to_string();
+    let jaw = solids.solids.iter().find(|f| f.fixture == holder && f.body == "Fixed").expect("the holding vise's fixed jaw");
+    let jaw = jaw.solid.exact_bounds().unwrap();
+    (s, setup, op, jaw)
+}
+
+/// Three vises: a rapid down that is clear in the holding vise lands, in the copies, on the
+/// holding vise's jaw (G55) and on vise-2's jaw (G56); each hit is named by its vise and offset,
+/// none in G54, and the vise the setup does not have is never checked or named.
+#[test]
+fn a_rapid_clear_in_the_holding_vise_hits_the_jaws_beside_it_in_the_copies() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0 - 200.0, (jaw.min.y + jaw.max.y) / 2.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    let fixture_hits =
+        |run: &str| check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. }) && h.run.as_deref() == Some(run)).count();
+    assert!(fixture_hits("in vise-2 (G55)") > 0, "{check:?}");
+    assert!(fixture_hits("in vise-3 (G56)") > 0, "{check:?}");
+    assert_eq!(fixture_hits("in vise (G54)"), 0, "{check:?}");
+    // Where: on the jaw it meets in the design (the holder's at x, vise-2's 200 further).
+    for (run, at) in [("in vise-2 (G55)", x + 200.0), ("in vise-3 (G56)", x + 400.0)] {
+        assert!(check.hits.iter().filter(|h| h.run.as_deref() == Some(run)).all(|h| (h.at.x - at).abs() <= 1e-6), "{run}: {check:?}");
+    }
+    let said = format!("{check:?}");
+    assert!(!said.contains("gone"), "{said}");
+    // The moves between vises go over the top of every vise and stock, and meet nothing.
+    let over = check.link_height.expect("moves between vises");
+    assert!(over > jaw.max.z, "{over} vs {jaw:?}");
+    assert!(!check.hits.iter().any(|h| h.run.as_deref().is_some_and(|r| r.starts_with("on the way"))), "{check:?}");
+}
+
+/// A rapid across from the holding vise's stock toward the next copy meets that copy's stock,
+/// said as the stock in vise-2 (G55), not as a fixture or the part.
+#[test]
+fn a_rapid_into_the_next_copys_stock_is_named_as_that_stock() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, _) = plate_in_three_vises(library.path());
+    // In the plate's stock box's height (z 0..21), from x 30 to 230 along y 20: into copy 2.
+    let across = Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [100.0, 20.0, 40.0]), mv(MoveKind::Rapid, [100.0, 20.0, 40.0])],
+        ..(*through_the_plate(&op, 0.0)).clone()
+    });
+    let check = coarse(&s, &setup, &[(op.clone(), across.clone())], &never);
+    assert!(!check.hits.iter().any(|h| h.met.is_some()), "40 mm up clears every stock: {check:?}");
+    let low = Arc::new(Toolpath {
+        moves: vec![mv(MoveKind::Rapid, [30.0, 20.0, 40.0]), mv(MoveKind::Rapid, [30.0, 20.0, 10.0]), mv(MoveKind::Rapid, [230.0, 20.0, 10.0])],
+        ..(*across).clone()
+    });
+    let check = coarse(&s, &setup, &[(op.clone(), low)], &never);
+    assert!(
+        check.hits.iter().any(|h| h.met.as_deref() == Some("the stock in vise-2 (G55)") && h.run.as_deref() == Some("in vise (G54)")),
+        "{check:?}"
+    );
+}
+
+/// vise-2 on a 200 mm riser: its copy's passes stand 200 mm higher than the holding vise's, so
+/// the moves between vises go over the top of them there, not over the holder's (Verify Vera on
+/// #631), and the height is said in the holding vise's offset.
+#[test]
+fn the_moves_between_vises_go_over_a_raised_copys_passes() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises_raised(library.path(), 200.0);
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0 + 500.0);
+    // Well clear of every vise in y, from 30 over the holder's jaw down to 10 under it.
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z - 10.0);
+    let check = coarse(&s, &setup, &[(op.clone(), down)], &never);
+    let over = check.link_height.expect("moves between vises");
+    assert!(over > jaw.max.z + 230.0, "{over} vs the raised copy's pass top {}", jaw.max.z + 230.0);
+    assert_eq!(check.link_offset.as_deref(), Some("G54"));
+}
+
+/// A toolpath on a tilted plane: the moves between vises out of and into it are not checked,
+/// and it says so, so it reads as not fully checked (amber), never as clear.
+#[test]
+fn a_tilted_plane_in_several_vises_reads_as_not_fully_checked() {
+    let library = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (s, setup, op, jaw) = plate_in_three_vises(library.path());
+    let (x, y) = ((jaw.min.x + jaw.max.x) / 2.0, (jaw.min.y + jaw.max.y) / 2.0 + 500.0);
+    let down = plunge(&op, x, y, jaw.max.z + 30.0, jaw.max.z + 20.0);
+    let tilted = Arc::new(Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])), ..(*down).clone() });
+    let check = coarse(&s, &setup, &[(op.clone(), tilted)], &never);
+    assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("moves between vises were not checked")), "{check:?}");
+}
+
+/// The moves between vises follow the post's own slots (Verify Vera on #631): a Manual NC entry
+/// between two cuts and a left-out operation never break or add a move between vises; by tool
+/// the cuts go in snake order, by part each part is finished before the next.
+#[test]
+fn the_moves_between_vises_follow_the_posts_order_past_manual_nc_and_left_out_entries() {
+    use solidcraft_doc::manufacture::model::{RunOrder, Visit};
+    let slots = [(Visit::Cuts, Some(0)), (Visit::Typed, None), (Visit::LeftOut, None), (Visit::Cuts, Some(1))];
+    // By tool: cut 0 in runs 0, 1, 2; the entry once; cut 1 back in 2, 1, 0.
+    let all = [Some(0), Some(1), Some(2)];
+    assert_eq!(super::link_pairs(&slots, &all, RunOrder::ByTool), vec![((0, 0), (0, 1)), ((0, 1), (0, 2)), ((1, 2), (1, 1)), ((1, 1), (1, 0))]);
+    // By part: cut 0, the entry, cut 1 in run 0, then the same in run 1 and run 2.
+    assert_eq!(super::link_pairs(&slots, &all, RunOrder::ByPart), vec![((1, 0), (0, 1)), ((1, 1), (0, 2))]);
+    // One run: nothing moves between vises.
+    assert!(super::link_pairs(&slots, &[Some(0)], RunOrder::ByTool).is_empty());
+    // The third copy's vise could not be placed: the post still cuts it, so the snake still
+    // turns there, and no move to, from or around it is checked (Verify Vera on #631).
+    assert_eq!(super::link_pairs(&slots, &[Some(0), Some(1), None], RunOrder::ByTool), vec![((0, 0), (0, 1)), ((1, 1), (1, 0))]);
+    // The middle one: by part the post goes 0, then it, then 2; no move straight from 0 to 2.
+    assert!(super::link_pairs(&slots, &[Some(0), None, Some(1)], RunOrder::ByPart).is_empty());
 }

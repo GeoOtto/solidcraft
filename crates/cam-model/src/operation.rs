@@ -16,6 +16,12 @@ pub struct Operation {
     pub spindle_rpm: f64,
     pub cutting_feed: f64,
     pub plunge_feed: f64,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole
+    /// tool is clear of the stock (George 2026-12-22, beside Fusion). `None`: worked out from the
+    /// cutting feed ([`worked_out_free_feed`]), so it follows a change of that feed. A typed one
+    /// is used as typed, slower than the cut too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_feed: Option<f64>,
     pub coolant: crate::Coolant,
     /// Where cutter radius compensation is done; most strategies use `Computer`.
     #[serde(default)]
@@ -40,6 +46,12 @@ pub struct Operation {
     /// is set. Older designs read `Typed`.
     #[serde(default)]
     pub feeds_source: FeedsSource,
+    /// The speeds, feeds and steps the shop's speeds-and-feeds table filled in, and where each
+    /// came from. A field not listed was typed (or came from a preset) and is never filled again;
+    /// a field listed is filled afresh when the tool or the setup's material changes, and leaves
+    /// the list once a person types it. Empty for an operation never filled, and older designs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<FilledFeed>,
     /// Set when the operation was rebuilt from another CAM program's job (plan
     /// `cam-plan/Plan - Rebuilt SurfCAM operations (2026-12-09).md`): where it came from, the
     /// source's own toolpath kept beside it, and what did not carry over. `None` for an operation
@@ -110,6 +122,72 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+    /// Where the two cuts differ only in air: above the Conservative in-process stock the
+    /// operations before it leave, grown by [`ImportedFrom::COMPARE_TOLERANCE`], or beside it
+    /// (leads, links and overruns that differ, Verify Vera on #570 and 2026-12-24).
+    /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
+    /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_air: Option<ImportInAir>,
+    /// Why air could not be told apart (the stock before the operation could not be made): every
+    /// difference was then counted in `deeper` and `leaves`, air or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
+}
+
+/// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportInAir {
+    /// Most the two cuts' heights differ there, mm, and where.
+    pub most: f64,
+    pub at: crate::Vec3,
+    /// The XY box holding every such difference, mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
+}
+
+/// One value the shop's speeds-and-feeds table filled in on an operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilledFeed {
+    pub field: FeedField,
+    pub from: FeedFrom,
+}
+
+/// The operation values the speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    /// `Passes::stepover`.
+    Stepover,
+    /// `Passes::stepdown`.
+    Stepdown,
+}
+
+/// Where a filled value came from, said in words on the form and the setup sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeedFrom {
+    /// A row of the shop's table for this material, tool, cut and size. `row` is the row's own
+    /// words ("Aluminum · as supplied · end mill · adaptive · 1/4\"").
+    ShopRow { row: String },
+    /// The shop's row for the nearest tool size the table has (`row_diameter`, mm); a chip load
+    /// is scaled to this tool's size.
+    NearestDiameter { row: String, row_diameter: f64 },
+    /// The tool's own preset, used before a built-in value when the table has no row.
+    ToolPreset { name: String },
+    /// Worked out from the shop's materials file for `material` and what the tool is made of, when
+    /// the table has no row and the tool no preset for it.
+    MaterialsFile { material: String },
+    /// Built-in starting values: the table has no row for this material, tool or cut.
+    BuiltIn { why: String },
 }
 
 /// Where an operation's speeds and feeds came from.
@@ -121,7 +199,8 @@ pub enum FeedsSource {
     Typed,
     /// The tool's preset named by `Operation::preset`.
     Preset,
-    /// Worked out from the materials file for the setup's material.
+    /// Worked out for the setup's material: from the shop's speeds-and-feeds table
+    /// ([`Operation::feeds_filled`] says which row) or the materials file.
     Calculated,
 }
 
@@ -137,19 +216,35 @@ pub enum OperationKind {
     MultiAxis(MultiAxisStrategy),
 }
 
+impl OperationKind {
+    /// The strategy a 3-axis or 3+2 operation runs; `None` for simultaneous multi-axis.
+    pub fn strategy(&self) -> Option<&Strategy> {
+        match self {
+            OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. } => Some(strategy),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+}
+
 /// The 2.5D and 3D strategies. Geometry is named by design face and edge ids, resolved through
 /// `kernel-api` by the strategy crate. `Engrave` is text cut on a flat face ([`Engrave`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
+    /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
+    /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
     Face {
         passes: Passes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
-    /// (less any radial stock), at the final depth only. Older files read 1, 0 and 0: one pass
-    /// on the edge at every depth, as before.
+    /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
+    /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
+    /// A `passes.stepdown` of 0 is one pass at full depth, or as few even ones as the flutes reach
+    /// (George, 2026-12-23).
     /// `entry`: where each loop starts, picked on the part (George, 2026-12-07: "we even have a
     /// button to select the position"): a point in design coordinates, mm, so it stays put when
     /// the WCS or a 3+2 plane moves; each loop starts at its point nearest the pick, on a 3+2
@@ -171,6 +266,15 @@ pub enum Strategy {
         tabs: Option<Tabs>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<Vec3>,
+        /// Cut only the picked edges, as open chains, instead of the whole face loop each lies
+        /// on (Verify Vera, 2026-12-20). `side` then reads per chain: `Outside` the air side,
+        /// `Inside` the metal side, `On` the tool centre on the edge. Picks that close a loop
+        /// cut that loop as a closed contour with a note; separate runs cut as their own chains;
+        /// a fork or a gap leaves that run out with a red finding. False (older files and the
+        /// default): one picked edge means its whole loop, as before. Left out of the file when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -208,19 +312,51 @@ pub enum Strategy {
     /// below the chamfer's lower edge. Depth is measured from the operation's top.
     ///
     /// The wall-side edge of a chamfer already modelled in the part: the engine passes the sharp edge the
-    /// chamfer replaced (the wall-side edge carried up to the top face's plane), so the strategy
-    /// cuts the same chamfer it would on an unchamfered part, with `width` the modelled chamfer's
-    /// (#237, integrator 2026-12-07).
+    /// chamfer replaced (the wall-side edge carried up to the top face's plane) and the modelled
+    /// chamfer's width across the top (`Geometry::region_chamfers`/`opening_chamfers`), and
+    /// with `past_model` `width` is cut PAST it: 0 cuts the chamfer as modelled (George,
+    /// 2026-12-22, like Fusion; until then `width` was the whole chamfer's, #237).
     Chamfer2d {
         edges: Vec<String>,
+        /// The chamfer's leg (45°), or the edge radius when `profile` is [`EdgeProfile::Radius`].
         width: f64,
+        /// How far below the chamfer's wall leg a pointed tool's tip runs. Read only for a
+        /// pointed tool cutting a [`EdgeProfile::Chamfer`] in one pass; a stepped cut ignores it.
         tip_offset: f64,
+        /// Chamfer or round (George, 2026-12-21). Older files read as a chamfer.
+        #[serde(default, skip_serializing_if = "EdgeProfile::is_chamfer")]
+        profile: EdgeProfile,
+        /// The largest ridge (mm) left between steps when the edge is cut in steps (any tool but a
+        /// pointed one on a chamfer). `0 < cusp < width`. Radial and axial stock to leave, when
+        /// the operation has them, are taken along the profile's normal.
+        #[serde(default = "default_chamfer_cusp")]
+        cusp: f64,
         /// Arc on and arc off at each loop's start (George, 2026-12-07). `None` (older files)
         /// goes straight down beside the edge as before; new operations start with
         /// [`Leads::for_tool`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         leads: Option<Leads>,
+        /// `width` is the extra cut past a chamfer already modelled on a picked edge (George,
+        /// 2026-12-22: "extra like Fusion"; 0 cuts it as modelled). `false` in a file saved before
+        /// that (a command that leaves it out means `true`): `width` is then the whole chamfer from the
+        /// sharp edge, as it was, and a modelled pick is shown red
+        /// ([`crate::toolpath::FindingKind::ChamferWidthUnconfirmed`]) until the operation is
+        /// saved with a new Width. The form writes `true` for a new operation. Sharp edges cut
+        /// `width` either way.
+        #[serde(default)]
+        past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
+    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
+    /// the cycle goes deeper than the hole's depth by the tool's point length
+    /// (`(diameter / 2) / tan(tip_angle / 2)`) when `tip_through`, plus `break_through` (mm), so
+    /// a through hole is drilled to its full diameter. Taps ignore `tip_through` (a tap's depth
+    /// is the thread's); `break_through` applies to every cycle. Older files read off and 0.
     Drill {
         holes: Vec<String>,
         cycle: DrillCycle,
@@ -230,6 +366,19 @@ pub enum Strategy {
         /// ordinary drilling op, each hole to its own depth. Serde default, so older files read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chamfer: Option<HoleChamfer>,
+        #[serde(default)]
+        tip_through: bool,
+        #[serde(default)]
+        break_through: f64,
+        /// A hole that runs through the part is drilled on to the bottom of the stock (then the
+        /// point and `break_through` past it), so the stock left under the part is cut too. A
+        /// blind hole keeps its own depth. Left out of the file when off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_stock_bottom: bool,
+        /// Feed height (mm above each hole's top): the cycle's R plane, where it starts feeding.
+        /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_height: Option<f64>,
     },
     /// Helical thread milling, internal or external. Fields after `pitch` decided 2026-12-06
     /// (integrator; `cam-plan/Plan - Thread milling (2026-12-06).md` section 3). Every one has a
@@ -272,12 +421,20 @@ pub enum Strategy {
         spring_pass: bool,
         #[serde(default)]
         direction: ThreadDirection,
+        /// Where the cutting feed is measured. Left out of the file at the default, the cutting
+        /// edge, which is how every older file reads (George's card, 2026-12-22).
+        #[serde(default, skip_serializing_if = "ThreadFeed::is_default")]
+        feed_at: ThreadFeed,
     },
     /// Helical boring of round holes (`internal`) or bosses, picked by their round wall face as
     /// for `Drill`: down on a helix at `pitch` per turn (mm; None = 10% of the tool's diameter),
     /// then a flat circle at `passes.bottom`, in radial rings `passes.stepover` apart from the
     /// drilled hole (or from solid) out to the wall less `passes.radial_stock_to_leave`.
     /// `finishing_passes` more turns at the full radius, `spring_pass` one repeat there.
+    /// `radial_passes` cuts only that many rings inside a round hole, counted in from the wall
+    /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
+    /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
+    /// 2026-12-23 (integrator, comparison part 7).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -287,6 +444,8 @@ pub enum Strategy {
         passes: Passes,
         #[serde(default)]
         pitch: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radial_passes: Option<u32>,
         #[serde(default = "one_pass")]
         finishing_passes: u32,
         #[serde(default)]
@@ -318,6 +477,11 @@ pub enum Strategy {
     ///
     /// 3D adaptive roughing: level by level from `passes.top` down to `passes.bottom` every
     /// `passes.stepdown`, each level cleared like `Adaptive2d` at `passes.stepover` radial width.
+    /// `rest`: cut only where the operations before this one left material (the simulation's
+    /// conservative stock, which never shows less than is there); off clears everything inside
+    /// the boundary. Saved files read off; a new operation starts with it on (the shop's
+    /// roughing is rest roughing on almost every job). First in its setup, it reads the setup's
+    /// stock, which is ordinary roughing.
     Adaptive3d {
         faces: Vec<String>,
         passes: Passes,
@@ -328,6 +492,8 @@ pub enum Strategy {
         boundary: Boundary3d,
         #[serde(default)]
         surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        rest: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.
@@ -339,6 +505,54 @@ pub enum Strategy {
         tolerance: f64,
         #[serde(default)]
         boundary: Boundary3d,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// Flow finishing (aka Flowline): passes that follow the picked faces' own lines, one way or
+    /// the other (`along`), no more than `passes.stepover` apart measured on the face, each
+    /// dropped onto the whole part so nothing else is cut into. The faces are the boundary.
+    Flow3d {
+        faces: Vec<String>,
+        passes: Passes,
+        #[serde(default)]
+        along: FlowLines,
+        /// The scallop height to leave (mm). Set, a round-ended tool's passes are spaced by it
+        /// and the face's own curve, in place of `passes.stepover`; a flat end mill keeps the
+        /// stepover and the toolpath says so. `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
+        #[serde(default)]
+        surfaces: Vec<SurfaceGroup>,
+        #[serde(default)]
+        direction: CutDirection,
+    },
+    /// Blend finishing (Fusion's 3D Blend offsetting from the surface boundary; not the Blend band
+    /// inside Steep and Shallow): passes that follow the outline of the picked faces and step in
+    /// from it, no more than `passes.stepover` apart measured on the faces, each dropped onto the
+    /// whole part so nothing else is cut into. The faces are the boundary.
+    Blend3d {
+        faces: Vec<String>,
+        passes: Passes,
+        /// How far past the faces' outline the passes carry on, straight on in line with the faces
+        /// (mm; George, 2026-12-22: "adding the tanget extension in there on blend would be
+        /// fantastic"). 0 stops at the outline.
+        #[serde(default)]
+        extension: f64,
+        /// Two curves along the picked faces' edges for the passes to run between, from `start` to
+        /// `end`. `None`: they step in from the faces' outline.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curves: Option<BlendCurves>,
+        #[serde(default)]
+        order: BlendOrder,
+        /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        #[serde(default = "finish_tolerance")]
+        tolerance: f64,
         #[serde(default)]
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
@@ -396,6 +610,28 @@ pub enum Strategy {
         surfaces: Vec<SurfaceGroup>,
         #[serde(default)]
         direction: CutDirection,
+        /// The scallop height to leave (mm). Set, the passes are spaced so a ball or bull nose
+        /// leaves no taller ridge at the surface's own slope, in place of `passes.stepdown` and
+        /// `passes.stepover`; a flat end mill leaves no defined ridge, so it keeps those and the
+        /// toolpath says so. `None` uses `passes`.
+        #[serde(default)]
+        cusp: Option<f64>,
+        /// How far each kind of pass reaches into the other's part (mm). `None` is half the
+        /// stepover.
+        #[serde(default)]
+        overlap: Option<f64>,
+        /// The shallow passes' direction (radians, counter-clockwise from +X seen from +Z).
+        /// `None` runs them along X.
+        #[serde(default)]
+        shallow_angle: Option<f64>,
+        /// How wide a band along the edge of each shallow area is finished by passes that follow
+        /// the edge, wrapping round fillets and corners, before parallel passes finish the
+        /// middle, as a share of the tool's diameter (0.3 = 30%). George, 2026-12-06: parallel
+        /// leaves step marks where the tool is a little too big for a radius, and the band
+        /// should follow the tool size and stepover, not a set number of passes. 0 is parallel
+        /// only. At most [`MAX_EDGE_BAND`].
+        #[serde(default)]
+        edge_band: f64,
     },
     Engrave(Engrave),
     /// Measure the part with a spindle probe and update the setup's own work offset (shop rule:
@@ -463,6 +699,114 @@ pub enum Strategy {
     ManualNc(crate::manual::ManualNc),
 }
 
+fn one() -> u32 {
+    1
+}
+
+/// A thread's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadHand {
+    #[default]
+    Right,
+    Left,
+}
+
+/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
+/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
+/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadDirection {
+    #[default]
+    Climb,
+    Conventional,
+}
+
+/// Which of a picked face's own lines Flow follows (George, 2026-12-22: "We just need a flow
+/// toolpath"): the ones that run longer across the face, or the one or the other way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowLines {
+    /// The lines that are longer (measured on the face), so the tool turns round least.
+    #[default]
+    Longer,
+    U,
+    V,
+}
+
+/// The two curves Blend's passes run between: edges of the picked faces, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlendCurves {
+    pub start: Vec<String>,
+    pub end: Vec<String>,
+}
+
+/// Which of Blend's passes are cut first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendOrder {
+    /// From the faces' outline to the middle, or from the start curve to the end curve.
+    #[default]
+    OutsideIn,
+    InsideOut,
+}
+
+/// Where a thread mill's cutting feed is measured. The tool orbits a circle smaller than the
+/// thread it cuts inside a hole (larger round a boss), so its center and its cutting edge move at
+/// different speeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadFeed {
+    /// The edge moves at the cutting feed: inside a hole the program's feed, the center's, is
+    /// slower.
+    #[default]
+    CuttingEdge,
+    /// The program's feed is the cutting feed as given: inside a hole the edge moves faster.
+    ToolCenter,
+}
+
+impl ThreadFeed {
+    /// Whether it is the default, which files leave out.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
+/// Climb or Conventional, the 3D finishing passes all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutDirection {
+    #[default]
+    Climb,
+    Conventional,
+    /// Both ways, the tool staying down between passes where it can.
+    Both,
+}
+
+/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
+/// the chamfer (mm), as `Strategy::Chamfer2d`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceChamfer {
+    pub width: f64,
+    pub tip_offset: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one_pass() -> u32 {
+    1
+}
+
+/// The widest edge band a steep and shallow operation may ask for, as a share of the tool's
+/// diameter.
+pub const MAX_EDGE_BAND: f64 = 2.0;
+
 /// Default 3D roughing tolerance: 0.004 in (George's pick, 2026-12-05).
 pub fn rough_tolerance() -> f64 {
     0.1016
@@ -478,9 +822,15 @@ pub fn finish_tolerance() -> f64 {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "boundary", rename_all = "snake_case")]
 pub enum Boundary3d {
-    /// Within the setup's stock outline.
+    /// Within the setup's stock outline. What a saved operation without a boundary reads (it
+    /// meant the stock when saved); a new operation starts with `Part`.
     #[default]
     Stock,
+    /// Within the outline of the part seen along the tool axis, grown by the tool's diameter
+    /// and the radial stock to leave, so the tool reaches round the outside walls (George, 2026-12-08:
+    /// "the default should not be for it to cut the entire stock profile. It should just be the
+    /// profile of the part").
+    Part,
     /// Within the silhouette of these design faces.
     Faces { faces: Vec<String> },
     /// Within these closed loops, exact as given (straight lines, no arcs: a screen that draws
@@ -514,58 +864,6 @@ pub enum SurfaceRole {
     /// Helper faces, not part of the part: the tool rides on them as if they were solid, `offset`
     /// above them (a cap over a hole keeps the tool from dropping in). Never cut.
     Ride { offset: f64 },
-}
-
-fn one() -> u32 {
-    1
-}
-
-/// A thread's hand.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadHand {
-    #[default]
-    Right,
-    Left,
-}
-
-/// Which way a thread mill cuts. Climb on an internal thread orbits counter-clockwise (G03)
-/// with M03; conventional reverses the orbit and the Z direction, so the groove keeps its hand.
-/// Kept apart from the 3D strategies' cut direction, which has a both-ways choice a thread has not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadDirection {
-    #[default]
-    Climb,
-    Conventional,
-}
-
-/// Which way a pass cuts. Decided 2026-12-05 (integrator, with the 3D settings); the bore reads
-/// Climb or Conventional, the 3D finishing passes all three.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CutDirection {
-    #[default]
-    Climb,
-    Conventional,
-    /// Both ways, the tool staying down between passes where it can.
-    Both,
-}
-
-/// A trace's chamfer: the chamfer's width on the curve and how far the tool's tip goes below
-/// the chamfer (mm), as `Strategy::Chamfer2d`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TraceChamfer {
-    pub width: f64,
-    pub tip_offset: f64,
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn one_pass() -> u32 {
-    1
 }
 
 /// Text engraved on a flat face. A control with its own engraving cycle (Haas G47) cuts it in its
@@ -779,6 +1077,58 @@ impl Leads {
     }
 }
 
+/// The ends of a facing pass, in mm: how far it runs past the stock and the upright arcs it comes
+/// down and goes up on, out in the air past that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnds {
+    /// How far the tool's centre runs past the stock (or the picked face) at both ends. Half the
+    /// tool's diameter is the edge of the cutter just leaving it.
+    pub extension: f64,
+    /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
+    pub arc_radius: f64,
+}
+
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
+
+/// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
+pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
+
+impl FaceEnds {
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, on arcs
+    /// [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't finite or above 0 counts as 0.
+    #[must_use]
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: (0.5 + FACE_RUN_OUT_OF_DIAMETER) * d, arc_radius: FACE_ARC_OF_DIAMETER * d }
+    }
+
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. Unchanged unless
+    /// both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
+    }
+}
+
 /// The four heights of [`Passes`] as references plus offsets. Every level and offset is measured
 /// along the tool axis in the operation's own work plane: on a 3+2 operation, the tilted plane's
 /// Z (as `cam.geometry.measure` answers it for that `work_plane`), not the WCS Z.
@@ -795,6 +1145,12 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
+    /// Nobody typed this height: it was worked out. On a bore's bottom each hole goes to its own,
+    /// and `offset` is the deepest. A clearance or a retract stands over the part, the stock and
+    /// the fixtures, and the form fills it in again when the operation is opened. The height itself is `from` and `offset`. Older files have
+    /// none: typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// What a height is measured from.
@@ -916,6 +1272,19 @@ impl Default for TabPlacement {
 /// Most tabs on one loop.
 pub const MAX_TABS: u32 = 100;
 
+impl Tabs {
+    /// The tabs a contour starts with, for a part `plate` thick and an outline `outline` long (mm):
+    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never over .125 in
+    /// tall (they are cleaned off by hand), and never fewer or smaller than 4 of .250 x .040 in
+    /// (George, 2026-12-06), which is also what a length that is no number gives.
+    pub fn starting(plate: f64, outline: f64) -> Tabs {
+        const IN: f64 = 25.4;
+        let height = if plate.is_finite() { (plate * 0.1).clamp(0.04 * IN, 0.125 * IN) } else { 0.04 * IN };
+        let along = if outline.is_finite() { (outline / (6.0 * IN)).round().clamp(4.0, f64::from(MAX_TABS)) } else { 4.0 };
+        Tabs { placement: TabPlacement::Even { count: along as u32 }, width: 0.25 * IN, height, ramp: true }
+    }
+}
+
 /// How 2D adaptive handles spots where the engagement would exceed its limit. `SlowFeed` (the
 /// default) keeps the fast path and lowers the feed over those spans; `EvenBite` reshapes the path
 /// so the limit holds, at a longer cycle time (and still slows any span left over the limit).
@@ -927,6 +1296,16 @@ pub enum HeavyBite {
     SlowFeed,
     EvenBite,
 }
+
+/// The free feed a cutting feed works out to when the operation types none
+/// ([`Operation::free_feed`]): three times as fast, at most 200 in/min, never slower than the cut.
+pub fn worked_out_free_feed(cutting: f64) -> f64 {
+    let fast = cutting * 3.0;
+    if fast.is_finite() { fast.min(MOST_FREE_FEED).max(cutting) } else { cutting }
+}
+
+/// The fastest a free feed is worked out to, mm/min (200 in/min); a typed one may be faster.
+pub const MOST_FREE_FEED: f64 = 5080.0;
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
 /// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control
@@ -950,6 +1329,59 @@ pub enum Side {
     Inside,
     On,
 }
+
+impl Strategy {
+    /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
+    /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
+    /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
+    /// what the last such cut left and corrects its tool.
+    pub fn wall_cut(&self) -> Option<(f64, &[String])> {
+        let (passes, picked) = match self {
+            Strategy::Contour2d { passes, edges, .. } | Strategy::Slot { passes, edges, .. } => (passes, edges),
+            Strategy::Pocket2d { passes, faces, .. } | Strategy::Adaptive2d { passes, faces, .. } => (passes, faces),
+            Strategy::Bore { passes, holes, .. } => (passes, holes),
+            _ => return None,
+        };
+        Some((passes.radial_stock_to_leave, picked))
+    }
+}
+
+/// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;
+/// the shop sets its own in shop defaults).
+pub const DEFAULT_CHAMFER_CUSP: f64 = 0.0254;
+
+/// The whole chamfer a [`Strategy::Chamfer2d`] cuts on one picked edge, measured from the sharp
+/// edge (mm): with `past_model` the operation's `width` past the model's own `modelled` chamfer
+/// (0 on a sharp edge), else `width` alone, as files saved before 2026-12-22 meant it. The one
+/// rule the strategy and the part check read.
+#[must_use]
+pub fn chamfer_whole_width(width: f64, modelled: f64, past_model: bool) -> f64 {
+    if past_model { width + modelled.max(0.0) } else { width }
+}
+
+fn default_chamfer_cusp() -> f64 {
+    DEFAULT_CHAMFER_CUSP
+}
+
+/// The shape a [`Strategy::Chamfer2d`] cuts on its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeProfile {
+    /// A 45° chamfer, `width` along each leg.
+    #[default]
+    Chamfer,
+    /// A round of radius `width`, tangent to the top face and the wall.
+    Radius,
+}
+
+impl EdgeProfile {
+    pub fn is_chamfer(&self) -> bool {
+        *self == EdgeProfile::Chamfer
+    }
+}
+
+/// A drilling cycle's R plane above each hole's top when the operation names none, mm.
+pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 /// How big a chamfer a [`Strategy::Drill`] makes on each hole's top edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
