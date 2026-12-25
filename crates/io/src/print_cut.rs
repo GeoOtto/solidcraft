@@ -160,6 +160,12 @@ pub fn text_strips(page: &PageLines, spans: &[TextSpan], view: &FoundView, cut: 
                     ends.extend([*a, *b]);
                 }
             }
+            // A dimension's line in one piece, its number over or beside it, ends far from the words.
+            for (k, l) in lines.iter().enumerate() {
+                if taken.len() < MAX_LEADER && !taken.contains(&k) && runs_by(*l, start, end, tall) && between_witnesses(k, &lines) {
+                    taken.push(k);
+                }
+            }
             for _ in 0..LEADER_RUNS {
                 let mut next = Vec::new();
                 for (k, [a, b]) in lines.iter().enumerate() {
@@ -174,6 +180,43 @@ pub fn text_strips(page: &PageLines, spans: &[TextSpan], view: &FoundView, cut: 
             TextStrips { middle: mid(start, end), strips: std::iter::once(strip(start, end, tall * 0.6)).chain(leader).collect() }
         })
         .collect()
+}
+
+/// Whether a line passes right by words from `start` to `end`, `tall` high: under, over or beside them.
+fn runs_by([a, b]: [[f64; 2]; 2], start: [f64; 2], end: [f64; 2], tall: f64) -> bool {
+    let long = sheet_length([b[0] - a[0], b[1] - a[1]]);
+    if long <= MEETS_MM {
+        return false;
+    }
+    let way = [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
+    let at = |p: [f64; 2]| {
+        let d = [p[0] - a[0], p[1] - a[1]];
+        (d[0] * way[0] + d[1] * way[1], d[0] * way[1] - d[1] * way[0])
+    };
+    let ((u0, v0), (u1, v1)) = (at(start), at(end));
+    let middle = f64::midpoint(u0, u1);
+    // The words' own height counts as far as they run along it.
+    let along = (u1 - u0).abs() / sheet_length([u1 - u0, v1 - v0]).max(1e-9);
+    let off = if v0 * v1 < 0.0 { 0.0 } else { v0.abs().min(v1.abs()) };
+    middle >= 0.0 && middle <= long && off <= tall * (1.0 + 0.5 * along)
+}
+
+/// Whether line `k` is drawn between two that cross it square and run on past it on both sides: a
+/// dimension's line between its witness lines, not an edge of the part, whose neighbours end at it.
+fn between_witnesses(k: usize, lines: &[[[f64; 2]; 2]]) -> bool {
+    let Some([a, b]) = lines.get(k).copied() else { return false };
+    let long = sheet_length([b[0] - a[0], b[1] - a[1]]).max(1e-9);
+    let way = [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
+    let crossed = |p: [f64; 2]| {
+        lines.iter().any(|l| {
+            let at = l.map(|q| {
+                let d = [q[0] - p[0], q[1] - p[1]];
+                (d[0] * way[0] + d[1] * way[1], d[0] * way[1] - d[1] * way[0])
+            });
+            at.iter().all(|(u, _)| u.abs() <= MEETS_MM) && at[0].1.min(at[1].1) < -MEETS_MM && at[0].1.max(at[1].1) > MEETS_MM
+        })
+    };
+    crossed(a) && crossed(b)
 }
 
 /// What no view owns and that is not wholly inside the piece cut out: the sheet's border, the
