@@ -146,6 +146,23 @@ pub(super) fn forget() {
     kept().clear();
 }
 
+/// Compares the design's bodies with those its kept toolpaths were made from, each pair once
+/// ([`same_part`] remembers it), with the store free meanwhile.
+fn compare_bodies(s: &Session, st: &ModelState) {
+    let mut pairs: Vec<(Body, Body)> = Vec::new();
+    for e in store().iter().filter(|e| e.session == s.uid) {
+        for (name, was) in &e.bodies {
+            let Some(is) = st.body(name).map(|b| &b.body).filter(|is| !is.same_shape(was)) else { continue };
+            if !pairs.iter().any(|(a, b)| a.same_shape(is) && b.same_shape(was)) {
+                pairs.push((is.clone(), was.clone()));
+            }
+        }
+    }
+    for (is, was) in &pairs {
+        same_part(is, was);
+    }
+}
+
 fn of(s: &Session, files: &Files) -> Arc<Statuses> {
     // The view asks in every frame, and a design without any must not have its bodies placed for
     // that (a dragged joint moves them on the GPU).
@@ -163,6 +180,10 @@ fn of(s: &Session, files: &Files) -> Arc<Statuses> {
     let asked: Vec<(&Operation, &str)> = s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().map(|o| (o, su.id.as_str()))).collect();
     for (op, _) in asked.iter().filter(|(o, _)| !o.suppressed) {
         key_kept(s, &op.id, files);
+    }
+    // The bodies likewise, compared the first time they are others than those kept.
+    if let Some(st) = &st {
+        compare_bodies(s, st);
     }
     let from = Checked::now(s, files.stamps.clone());
     let (statuses, changes) = {
@@ -238,6 +259,7 @@ struct LetGoOf {
     key: u64,
     edits: u64,
     bodies: Vec<(String, Body)>,
+    picks: Vec<(String, Option<Named>)>,
 }
 
 /// The toolpaths let go of ([`make_room`]), the oldest first.
@@ -255,7 +277,7 @@ fn was_let_go(s: &Session, st: Option<&ModelState>, op: &Operation, files: &File
     let list = let_go();
     let Some(was) = list.iter().find(|w| w.session == s.uid && w.operation == op.id) else { return Has::None };
     let key = key_kept(s, &op.id, files).is_some_and(|(k, setup)| k == was.key && setup == was.setup);
-    if key && edits_of(s, &op.id) == Some(was.edits) && st.is_some_and(|st| bodies_unchanged(st, &was.bodies)) {
+    if key && edits_of(s, &op.id) == Some(was.edits) && st.is_some_and(|st| bodies_unchanged(st, &was.bodies, &was.picks)) {
         Has::LetGo
     } else {
         Has::OutOfDate { last: None }
@@ -286,7 +308,15 @@ pub(super) fn make_room(store: &mut Vec<Entry>, session: u64, op_id: &str, draft
         if list.len() >= MOST_LET_GO {
             list.remove(0);
         }
-        list.push(LetGoOf { session: e.session, operation: e.operation, setup: e.setup, key: e.key, edits: e.edits, bodies: e.bodies });
+        list.push(LetGoOf {
+            session: e.session,
+            operation: e.operation,
+            setup: e.setup,
+            key: e.key,
+            edits: e.edits,
+            bodies: e.bodies,
+            picks: e.picks,
+        });
     }
 }
 
@@ -358,7 +388,7 @@ fn model_number(s: &Session) -> u64 {
     }
     let bodies: Vec<(String, Body)> = st.bodies.iter().map(|b| (b.name.clone(), b.body.clone())).collect();
     let was = at.map(|i| list.remove(i));
-    let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && x.same_shape(y)));
+    let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && same_part(x, y)));
     let number = same.map_or_else(
         || {
             *count += 1;
