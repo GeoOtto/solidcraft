@@ -807,6 +807,9 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     if let Some(workholding) = crate::manufacture_workholding::workholding_param(doc, &f.workholding)? {
         p.insert("workholding".into(), workholding);
     }
+    if let Some(avoid) = crate::manufacture_workholding::clearance_param(doc, &f.workholding)? {
+        p.insert("fixture_avoid".into(), avoid);
+    }
     if let Some(bodies) = crate::manufacture_workholding::design_param(&f.workholding) {
         p.insert("fixture_bodies".into(), bodies);
     }
@@ -3202,6 +3205,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let mut fixture = |ui: &mut egui::Ui| {
         crate::manufacture_workholding::show(app, ui, &mut f.workholding);
         crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
+        crate::manufacture_workholding::show_clearance(ui, &app.session.doc, &mut f.workholding);
     };
     // With nothing in it there is no folding it away and forgetting it (George, 2026-12-23).
     if empty {

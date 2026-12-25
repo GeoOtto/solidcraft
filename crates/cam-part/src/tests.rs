@@ -1678,6 +1678,40 @@ fn a_side_read_off_its_cube_is_the_side_asked_at_the_point() {
 }
 
 #[test]
+fn a_shallow_gouge_into_a_doubted_body_is_always_told() {
+    // .001 to .007 in deep, where a point told inside is asked again further off its face.
+    let mut dice = Dice(43);
+    for (name, body) in parts_of_every_face() {
+        let plain = PartSolid::new(vec![body.clone()]).unwrap();
+        let mut doubted = PartSolid::new(vec![body.clone()]).unwrap();
+        let loose = body.vertex_point(0).map(|v| crate::facets::Loose::at_corner(v, 0.8)).into_iter().collect();
+        doubted.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose });
+        let faces: Vec<usize> = (0..body.face_count()).collect();
+        let (lo, hi) = plain.bounds();
+        let edges: Vec<Vec3> = body.edge_polylines(0.5).unwrap().into_iter().flatten().collect();
+        let mut points = Vec::new();
+        for k in 0..4000 {
+            // All through the body, and every other one close in to an edge.
+            let x = if k % 2 == 0 {
+                Vec3::new(dice.between(lo.x, hi.x), dice.between(lo.y, hi.y), dice.between(lo.z, hi.z))
+            } else {
+                edges[(dice.next() * edges.len() as f64) as usize % edges.len()] + dice.unit() * dice.between(0.05, 0.6)
+            };
+            if points.len() >= 600 || plain.signed_distance(x).unwrap() > -0.03 {
+                continue;
+            }
+            let near = body.closest_to_point(&faces, &[], [x.x, x.y, x.z]).unwrap().unwrap();
+            let foot = Vec3::new(near.to[0], near.to[1], near.to[2]);
+            points.push(foot + (x - foot) * (dice.between(0.0254, 0.178).min(near.distance) / near.distance));
+        }
+        assert!(points.len() > 300, "{name}: {}", points.len());
+        let want = plain.signed_distances(&points).unwrap();
+        assert!(want.iter().all(|d| *d < -0.02), "{name}");
+        assert_eq!(doubted.signed_distances(&points).unwrap(), want, "{name}");
+    }
+}
+
+#[test]
 #[ignore = "timing, run by hand"]
 fn time_the_sides_of_points_beside_a_doubted_body() {
     use std::time::Instant;

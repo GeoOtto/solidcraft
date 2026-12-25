@@ -427,7 +427,8 @@ pub(crate) fn say_less(findings: &mut Vec<Finding>, less: &[(usize, [f64; 2])]) 
         let Some(Finding { at, kind: FindingKind::FixtureBlocked { fixture, .. } }) = findings.get(*i) else { continue };
         // A Note's braces stand for its lengths; a name keeps none.
         let name = fixture.replace(['{', '}'], "");
-        let text = format!("Clearance to fixtures is {{}}: at {{}} the tool runs over {name} and this is cut");
+        let text =
+            format!("Clearance to fixtures is {{}}. At {{}} the tool runs over {name} and this is cut: set it in the setup, or on this toolpath");
         let note = Finding { at: *at, kind: FindingKind::note(text, lengths) };
         findings.push(note);
     }

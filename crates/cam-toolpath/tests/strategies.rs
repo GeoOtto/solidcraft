@@ -6098,7 +6098,7 @@ fn a_cut_kept_off_low_jaws_names_the_clearance_that_cuts_it() {
     };
     let said = |t: &Toolpath| -> Vec<Vec<f64>> {
         let less = t.findings.iter().filter_map(|f| match &f.kind {
-            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures is {}: at {} the tool runs over vise") => Some(lengths.clone()),
+            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures is {}. At {} the tool runs over vise and this is cut") => Some(lengths.clone()),
             _ => None,
         });
         less.collect()

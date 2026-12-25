@@ -19,8 +19,8 @@ use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
-    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, JawsTurned, Mount, Opening, Parallels, QuarterTurn,
-    ReversedJaws, Seat, SetupFinding, WorkOffset,
+    DesignPiece, FixtureAvoid, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, JawsTurned, Mount,
+    Opening, Parallels, QuarterTurn, ReversedJaws, Seat, SetupFinding, WorkOffset,
 };
 use solidcraft_theme::Tokens;
 
@@ -170,6 +170,11 @@ pub struct WorkholdingFields {
     /// Fixtures left out of the view by the eye on their card (use ids), while the form is open.
     /// The view only: the check still keeps the tool clear of them.
     pub hidden: Vec<String>,
+    /// How far the setup's toolpaths stay off its fixtures, and what the box opened with: one
+    /// value for all, each toolpath can have its own (a jaw run over close needed it typed on
+    /// every toolpath, 2026-12-25).
+    pub clearance: String,
+    pub clearance_was: String,
     /// The setup's stock height along its Z, mm, from the drawn stock: with no shop height,
     /// ticked parallels start tall enough that the part stands [`PARALLEL_SHOWS`] above the jaws.
     pub stock_height: Option<f64>,
@@ -596,7 +601,47 @@ pub fn edit_fields(doc: &Document, s: &Value) -> WorkholdingFields {
     f.design = s["fixture_bodies"].as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_owned)).collect();
     f.design_was = Some(f.design.clone());
     f.build.on_machine = crate::manufacture_on_machine::OnMachine::opened(&s["offset_place"]);
+    let avoid = serde_json::from_value::<Option<FixtureAvoid>>(s["fixture_avoid"].clone()).ok().flatten();
+    clearance_opens(doc, &mut f, FixtureAvoid::of(avoid, None));
     f
+}
+
+fn clearance_opens(doc: &Document, f: &mut WorkholdingFields, avoid: FixtureAvoid) {
+    f.clearance = length_input::shown(doc, avoid.radial);
+    f.clearance_was.clone_from(&f.clearance);
+}
+
+/// The setup's Clearance to fixtures, once there is something to stay off.
+pub fn show_clearance(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFields) {
+    if f.clearance_was.is_empty() {
+        clearance_opens(doc, f, FixtureAvoid::DEFAULT);
+    }
+    if f.uses.is_empty() && f.design.is_empty() && f.clearance == f.clearance_was {
+        return;
+    }
+    ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_clearance_tip"), |ui| {
+        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), &mut f.clearance);
+    });
+}
+
+/// The `fixture_avoid` parameter the box makes: `None` while it is as it opened. Emptied, it
+/// clears the setup's. The shop's own distance typed is the setup's own like any other, so it
+/// stands over a person's default too.
+pub fn clearance_param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
+    let typed = f.clearance.trim();
+    if typed == f.clearance_was.trim() {
+        return Ok(None);
+    }
+    if typed.is_empty() {
+        return Ok(Some(json!({"set": null})));
+    }
+    let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fixture_clearance"), reason = reason).to_string();
+    let off = length_input::eval(doc, typed, Kind::Length).map_err(|e| bad(&e.to_string()))?;
+    let avoid = FixtureAvoid { radial: off, axial: off };
+    if !avoid.is_valid() {
+        return Err(bad(typed));
+    }
+    Ok(Some(json!({"set": {"radial": off, "axial": off}})))
 }
 
 /// Fields for a NEW setup holding `uses` (a setup template's fixtures). The library is read on the

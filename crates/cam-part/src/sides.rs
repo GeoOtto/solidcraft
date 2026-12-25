@@ -74,10 +74,15 @@ pub(crate) fn cramped(room: f64) -> bool {
     room < 2.0 * FURTHEST_SOLVED
 }
 
-/// A point on the side of `p` with room about it: straight off `foot`, the nearest place of the
-/// nearest face, as far as no face is nearer to it than the way back to `p` (`clear` gives how near one
-/// can be at the least), so none stands between. `None` in a gap or a wall too thin for that.
-pub(crate) fn further(p: Vec3, foot: Vec3, clear: &dyn Fn(Vec3) -> f64) -> Option<Vec3> {
+/// Square to both [`WAYS`] and to the kernel's own line along X, so a point moved along it is on
+/// no wrong line that holds the three asks of the one it was moved from.
+const ACROSS: Vec3 = Vec3::new(0.0, -0.6, 0.8);
+
+/// Two points on the side of `p` with room about them. The first is straight off `foot`, the nearest
+/// place of the nearest face, as far as no face is nearer to it than the way back to `p` (`clear`
+/// gives how near one can be at the least), so none stands between. The second is a quarter of
+/// that way from the first, [`ACROSS`]. `None` in a gap or a wall too thin for that.
+pub(crate) fn further(p: Vec3, foot: Vec3, clear: &dyn Fn(Vec3) -> f64) -> Option<[Vec3; 2]> {
     let off = p - foot;
     let long = off.dot(off).sqrt();
     if !(long > 1e-6) {
@@ -85,7 +90,10 @@ pub(crate) fn further(p: Vec3, foot: Vec3, clear: &dyn Fn(Vec3) -> f64) -> Optio
     }
     AWAY.iter().find_map(|&s| {
         let q = p + off * (s / long);
-        (clear(q) > s).then_some(q)
+        // Away from the face where it can be told.
+        let across = if ACROSS.dot(off) < 0.0 { -ACROSS } else { ACROSS };
+        let beside = q + across * (s / 4.0);
+        (clear(q) > s && !cramped(clear(beside))).then_some([q, beside])
     })
 }
 
@@ -239,14 +247,37 @@ mod tests {
                 let (class, _) = one(p, step_in(clear(p), FURTHEST, 0.001).unwrap(), &|q| told(q, p.y, p.z));
                 let truth = if off > 0.0 { PointClass::Outside } else { PointClass::Inside };
                 assert_ne!(class, truth, "all three asks are on the line");
-                let q = further(p, out * 10.0, &clear).unwrap();
-                // Straight up the line the point further off is on it still, and its own asks get past.
-                let (class, n) = one(q, step_in(clear(q), FURTHEST, 0.001).unwrap(), &|r| told(r, p.y, p.z));
-                assert_eq!(class, truth, "{p:?}");
-                turned += n;
+                for q in further(p, out * 10.0, &clear).unwrap() {
+                    // Straight up the line the point further off is on it still, and its own asks get past.
+                    let (class, n) = one(q, step_in(clear(q), FURTHEST, 0.001).unwrap(), &|r| told(r, p.y, p.z));
+                    assert_eq!(class, truth, "{p:?}");
+                    turned += n;
+                }
             }
         }
         assert!(turned > 0, "some of them needed their own second ask");
+    }
+
+    #[test]
+    fn a_seam_along_the_way_the_asks_are_moved_never_turns_a_true_gouge() {
+        // Wrong lines side by side along the ways, so all three asks of one point can sit on them.
+        let clear = |p: Vec3| (p.length() - 10.0).abs();
+        for k in 0..400_u32 {
+            let a = f64::from(k) * 0.0157;
+            let out = Vec3::new(a.cos(), a.sin() * 0.8, a.sin() * -0.6);
+            let p = out * 9.93;
+            let two = further(p, out * 10.0, &clear).unwrap();
+            for held in two {
+                let said = two.map(|q| {
+                    one(q, step_in(clear(q), FURTHEST, 0.001).unwrap(), &|r| {
+                        let on = (r - held).dot(ACROSS).abs() < 0.025;
+                        if on { PointClass::Outside } else { PointClass::Inside }
+                    })
+                    .0
+                });
+                assert_eq!(said.iter().filter(|&&c| c == PointClass::Outside).count(), 1, "{p:?}: {said:?}");
+            }
+        }
     }
 
     #[test]
@@ -256,8 +287,8 @@ mod tests {
         assert_eq!(further(Vec3::new(0.0, 0.0, 0.02), Vec3::ZERO, &clear), None);
         // One 1.2 mm thick has room for the .5 and no more.
         let clear = |p: Vec3| p.z.abs().min((p.z - 1.2).abs());
-        let q = further(Vec3::new(0.0, 0.0, 0.02), Vec3::ZERO, &clear).unwrap();
-        assert!((q.z - 0.52).abs() < 1e-9, "{q:?}");
+        let [q, beside] = further(Vec3::new(0.0, 0.0, 0.02), Vec3::ZERO, &clear).unwrap();
+        assert!((q.z - 0.52).abs() < 1e-9 && (beside - q - ACROSS * 0.125).length() < 1e-9, "{q:?} {beside:?}");
         // On the face there is no way off it, and with nothing known of what is near, none is taken.
         assert_eq!((further(Vec3::ZERO, Vec3::ZERO, &clear), further(Vec3::Z, Vec3::ZERO, &|_| f64::NAN)), (None, None));
     }

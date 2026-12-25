@@ -46,6 +46,9 @@ pub const PLUNGE_SHARE: f64 = 0.5;
 /// at one diameter deep.
 const ADAPTIVE_WIDTH: f64 = 0.1;
 const ADAPTIVE_DEPTH: f64 = 1.0;
+/// The same for a face mill, whatever it cuts: its inserts take a wide, shallow pass, and half its
+/// diameter would be the whole insert at once.
+pub const FACE_MILL_DEPTH: f64 = 0.02;
 /// The heaviest built-in chip load, inches.
 const MAX_BUILT_IN_CHIP: f64 = 0.010;
 /// The fastest spindle speed ever answered, when the machine's own is not known.
@@ -480,8 +483,24 @@ pub fn suggest(table: Result<&Table, &str>, q: &Query) -> Suggestion {
         None => None,
     };
     let (woc, doc) = steps.unwrap_or((None, None));
+    // The shop's depth for a face mill stands on its adaptive rows alone, and holds for any cut.
+    let faces = q.tool == "face mill";
+    let deep = (faces && doc.is_none())
+        .then(|| {
+            let (Some((g, b)), Ok(t)) = (&q.material, table) else { return None };
+            let of = Query { cut: "adaptive".into(), ..q.clone() };
+            let (r, _) = best_row(t, &of, g, b)?;
+            Some(Given { value: r.doc_x_dia? * diameter, from: FeedFrom::ShopRow { row: r.words() } })
+        })
+        .flatten();
     let stepover = step(woc, ADAPTIVE_WIDTH, "a tenth of the tool's diameter");
-    let stepdown = step(doc, ADAPTIVE_DEPTH, "one tool diameter deep");
+    let stepdown = match (step(doc, ADAPTIVE_DEPTH, "one tool diameter deep"), deep) {
+        (_, Some(d)) => Some(d),
+        (_, None) if faces && doc.is_none() => {
+            Some(Given { value: FACE_MILL_DEPTH * diameter, from: FeedFrom::BuiltIn { why: "a fiftieth of the face mill's diameter".into() } })
+        }
+        (s, None) => s,
+    };
     Suggestion {
         surface_speed,
         chip,

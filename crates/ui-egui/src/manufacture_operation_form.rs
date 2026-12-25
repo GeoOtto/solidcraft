@@ -662,6 +662,8 @@ pub struct OperationForm {
     /// What the box stood for when the form opened: the operation's own distances, its setup's or
     /// the built-in ones. The operation gets its own only once the box says something else.
     pub(crate) fixture_avoid: FixtureAvoid,
+    /// Whether the setup has its own clearance: it then stands over the person's own default.
+    pub(crate) setup_clearance: bool,
     /// A contour's holding tabs.
     pub contour_tabs: crate::manufacture_contour_tabs::TabRows,
     /// Face: ends the operation was saved with, for the tool of diameter `face_ends_tool`. `None`,
@@ -1105,6 +1107,12 @@ pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, ki
     .to_kind(kind)
 }
 
+/// How deep a pass starts (mm) until the shop's table or the tool says: half the tool's diameter,
+/// and a face mill's shallow pass.
+fn start_depth(tool: &Tool) -> f64 {
+    tool.diameter * if tool.kind == ToolKind::FaceMill { solidcraft_cam_library::shop_feeds::FACE_MILL_DEPTH } else { 0.5 }
+}
+
 impl OperationForm {
     /// A new operation in `setup`: the strategy's defaults, the first tool, heights from the stock.
     pub(crate) fn new(doc: &Document, program: &Value, setup: &str, strategy: StrategyChoice) -> OperationForm {
@@ -1213,6 +1221,7 @@ impl OperationForm {
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_avoid: FixtureAvoid::DEFAULT,
+            setup_clearance: p.setup(setup).is_some_and(|s| s.fixture_avoid.is_some()),
             contour_tabs: crate::manufacture_contour_tabs::TabRows::new(doc),
             contour_entry: None,
             face_ends: None,
@@ -1871,7 +1880,7 @@ impl OperationForm {
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
                 (_, Some(s)) => len(self.within_tool(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(self.within_tool(tool, d * 0.5)),
+                (_, None) => len(self.within_tool(tool, start_depth(tool))),
             };
             // A chamfer saved to go straight down goes on doing so with another tool.
             if self.chamfer_leads != Some(None) {
@@ -2368,7 +2377,7 @@ impl OperationForm {
             self.stepdown = match (choice, preset, tool) {
                 (_, Some(s), Some(t)) => length_input::shown(doc, self.within_tool(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, self.within_tool(t, t.diameter * 0.5)),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, self.within_tool(t, start_depth(t))),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
