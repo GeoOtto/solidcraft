@@ -1923,6 +1923,36 @@ fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
     assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
 }
 
+/// George's 2-10865 (12-24): with bar left under the part to hold it by, the vise starts on that
+/// bar, and a deeper grip says the jaws are where the sides get cut.
+#[test]
+fn a_vise_starts_on_the_bar_under_the_part_and_a_deeper_grip_is_said() {
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    crate::manufacture_fixture_build::add(&h.app.session.doc, &mut f.workholding, &crate::manufacture_fixture_build::tests::vise());
+    (f.stock.side, f.stock.bottom) = ("2 mm".into(), "5 mm".into());
+    let panel = Panel::new(340.0);
+    let draw = |h: &mut Harness, f: &mut SetupForm| {
+        for _ in 0..3 {
+            panel.frame(&mut h.app, f, Vec::new());
+        }
+        length_input::eval(&h.app.session.doc, &f.workholding.uses[0].grip, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+    };
+    let grip = draw(&mut h, &mut f);
+    assert!(f.workholding.bar_under.is_some_and(|bar| (bar - 5.0).abs() < 1e-6), "{:?}", f.workholding.bar_under);
+    assert!((grip - (5.0 - 0.254)).abs() < 1e-2, "{grip}");
+    assert_eq!(setup_checks(&h.app.session.doc, &f).0.line, tr!("ui.cam.setup_ready"));
+    f.workholding.uses[0].grip = "8 mm".into();
+    draw(&mut h, &mut f);
+    let (checks, _) = setup_checks(&h.app.session.doc, &f);
+    assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_bottom", name = "VISE", by = &tenths(&h.app.session.doc, 3.0)));
+    // With nothing to cut off the sides the jaws hold the part itself.
+    f.stock.side = "0".into();
+    draw(&mut h, &mut f);
+    assert_eq!(f.workholding.bar_under, None);
+    assert_eq!(setup_checks(&h.app.session.doc, &f).0.line, tr!("ui.cam.setup_ready"));
+}
+
 /// A new setup reads "No machine" until one is picked, saves that way, and the next setup starts on
 /// the last one's (George, 2026-12-23: nothing blank, and never one picked for him).
 #[test]

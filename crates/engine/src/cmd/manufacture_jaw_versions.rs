@@ -48,7 +48,7 @@ pub struct JawVersions {
 pub fn jaw_versions(s: &Session, params: &serde_json::Value, use_id: &str) -> Result<JawVersions, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::held_box("cam.setup.create", s, &setup).ok(),
         _ => None,
     };
     let at = setup.workholding.iter().position(|u| u.use_id() == use_id).ok_or_else(|| format!("fixture {use_id:?} is not in this setup"))?;

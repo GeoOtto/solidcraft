@@ -3,7 +3,7 @@
 //! setup starts with no fixture.
 
 use serde_json::json;
-use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, ModelRef, PartRole, Seat, Slide};
+use solidcraft_engine::doc::manufacture::model::{DatumKind, FixtureDatum, FixtureKind, FixturePart, Frame, ModelRef, PartRole, Seat, Slide};
 
 use super::*;
 use crate::scenario::Harness;
@@ -195,7 +195,7 @@ fn a_folder_of_models_with_no_library_list_says_so() {
     let mut f = new_fields();
     refresh(&mut h.app, &mut f);
     assert!(f.library.is_empty() && f.uses.is_empty());
-    assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_empty").as_ref()));
+    assert_eq!(f.library_note.as_deref(), Some(tr!("ui.cam.fix_library_not_here", folder = f.folder.as_str()).as_str()));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -244,13 +244,63 @@ fn ticking_parallels_fills_in_the_shops_height() {
     let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     u.parallels = false;
     u.parallel_height.clear();
-    tick_parallels(&doc, &mut u, "1.5", None);
+    tick_parallels(&doc, &mut u, "1.5", None, None);
     assert!(u.parallels);
     assert_eq!(u.parallel_height, "1.5");
     u.parallel_height = "2".into();
-    tick_parallels(&doc, &mut u, "1.5", None);
-    tick_parallels(&doc, &mut u, "1.5", None);
+    tick_parallels(&doc, &mut u, "1.5", None, None);
+    tick_parallels(&doc, &mut u, "1.5", None, None);
     assert_eq!(u.parallel_height, "2");
+}
+
+/// George's home PC (12-24) was set to a folder inside the shop's library: the library it is in is
+/// found, Preferences is put on it, and it is said once.
+#[test]
+fn a_folder_inside_the_library_finds_it_one_folder_up() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-one-up-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let inside = root.join("part-fixtures");
+    std::fs::create_dir_all(&inside).unwrap();
+    let mut h = Harness::new();
+    let open = |h: &mut Harness| {
+        h.app.preferences.cam_fixture_library = inside.to_string_lossy().into_owned();
+        let mut f = new_fields();
+        refresh(&mut h.app, &mut f);
+        f
+    };
+    // No library there either: the setting stays, and the folder is named.
+    let f = open(&mut h);
+    assert_eq!((h.app.preferences.cam_fixture_library.as_str(), f.library_found), (inside.to_string_lossy().as_ref(), None));
+    library_with_a_vise(&root);
+    let f = open(&mut h);
+    assert_eq!(h.app.preferences.cam_fixture_library, root.to_string_lossy());
+    assert_eq!(f.folder, root.to_string_lossy());
+    assert_eq!((f.library.len(), f.library_note.clone()), (1, None));
+    assert!(f.library_found.as_ref().is_some_and(|said| said.contains("part-fixtures")), "{:?}", f.library_found);
+    // Set right now: nothing to say the next time.
+    let mut again = new_fields();
+    refresh(&mut h.app, &mut again);
+    assert_eq!((again.library.len(), again.library_found), (1, None));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// George's 2-10865 (12-24): .100 of bar under the part, and the vise came in .1875 deep, .125 on
+/// parallels, where the outside gets cut.
+#[test]
+fn a_vise_starts_on_the_bar_under_the_part() {
+    let doc = inch_doc();
+    let (stock, bar) = (Some(0.375 * 25.4), Some(2.54));
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
+    u.parallels = false;
+    follow_jaws(&doc, &mut u, stock, bar);
+    let grip = length_input::eval(&doc, &u.grip, Kind::Length).unwrap();
+    assert!((grip - 0.09 * 25.4).abs() < 1e-3, "{}", u.grip);
+    u.parallel_height.clear();
+    tick_parallels(&doc, &mut u, "", stock, bar);
+    let height = length_input::eval(&doc, &u.parallel_height, Kind::Length).unwrap();
+    assert!((height - (40.0 - 0.09 * 25.4)).abs() < 1e-3, "{}", u.parallel_height);
+    // Plenty of bar: as deep as without a part to mind.
+    assert_eq!(starting_grip(40.0, 60.0, Some(100.0)), starting_grip(40.0, 60.0, None));
 }
 
 /// George (2026-12-19, "I like the parallel presets"): with no shop height, ticked parallels
@@ -264,7 +314,7 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
     u.parallel_fixed.clear();
     u.parallel_moving.clear();
     // Jaws 40 mm tall, stock 30 mm: 40 + 6.35 - 30 = 16.35 mm of parallels.
-    tick_parallels(&doc, &mut u, "", Some(30.0));
+    tick_parallels(&doc, &mut u, "", Some(30.0), None);
     assert_eq!(u.parallel_height, length_input::shown(&doc, 16.35));
     assert_eq!(u.parallel_fixed, length_input::shown(&doc, 3.175));
     assert_eq!(u.parallel_moving, length_input::shown(&doc, 3.175));
@@ -273,9 +323,32 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
         let mut v = fresh_use(&doc, &vise(), &WorkholdingFields::default());
         v.parallels = false;
         v.parallel_height.clear();
-        tick_parallels(&doc, &mut v, "", Some(stock));
+        tick_parallels(&doc, &mut v, "", Some(stock), None);
         assert_eq!(v.parallel_height, length_input::shown(&doc, height), "{stock} mm stock");
     }
+}
+
+/// Every vise has places for zero, the ones the library names if it names any; the one that holds
+/// the stock comes first, and two like vises are told apart.
+#[test]
+fn a_vise_that_names_no_places_still_has_some_for_zero() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields::default();
+    for _ in 0..2 {
+        let u = fresh_use(&doc, &vise(), &f);
+        f.uses.push(u);
+    }
+    let found = crate::manufacture_window::zero_fixtures(&f);
+    let ids = |k: usize| found[k].datums.iter().filter(|d| !d.2).map(|d| d.0.as_str()).collect::<Vec<_>>();
+    assert_eq!(ids(0), ["vise:bed", "vise:fixed_jaw", "vise:width"], "one place an axis");
+    assert_eq!(found[0].id, holder_of(&f).unwrap().0);
+    assert_ne!(found[0].id, found[1].id);
+    let frame = Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] };
+    let bed =
+        |id: &str| FixtureDatum { id: id.into(), name: "Bed".into(), kind: DatumKind::Plane, frame, moves_with_jaw: false, on_fixed_jaw: false };
+    f.uses[0].def.datums = vec![bed("own")];
+    let found = crate::manufacture_window::zero_fixtures(&f);
+    assert_eq!(found[0].datums, vec![("own".to_string(), "Bed".to_string(), false)]);
 }
 
 /// A vise added starts in the setup's offset, the next ones in the next free ones; the setup's
@@ -366,7 +439,7 @@ fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
         seat.jaw_width = Some(152.4);
     }
     let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
-    follow_jaws(&doc, &mut u, None);
+    follow_jaws(&doc, &mut u, None, None);
     assert_eq!(u.grip, length_input::shown(&doc, 40.0), "the full jaw height");
     assert_eq!(u.parallel_length, length_input::shown(&doc, 152.4), "the jaws' width");
     assert_eq!(config_of(&doc, &u).unwrap().grip, None, "still the jaws' own: sent blank");
@@ -375,17 +448,17 @@ fn the_grip_and_parallels_length_show_the_jaws_own_until_typed_over() {
     if let Some(seat) = u.def.seat.as_mut() {
         seat.jaw_height = 50.0;
     }
-    follow_jaws(&doc, &mut u, None);
+    follow_jaws(&doc, &mut u, None, None);
     assert_eq!(u.grip, length_input::shown(&doc, 50.0));
 
     // Typed over: kept, sent, and no longer follows.
     u.grip = "1".into();
-    follow_jaws(&doc, &mut u, None);
+    follow_jaws(&doc, &mut u, None, None);
     assert_eq!(config_of(&doc, &u).unwrap().grip, Some(25.4));
     if let Some(seat) = u.def.seat.as_mut() {
         seat.jaw_height = 45.0;
     }
-    follow_jaws(&doc, &mut u, None);
+    follow_jaws(&doc, &mut u, None, None);
     assert_eq!(u.grip, "1");
     u.parallels = true;
     u.parallel_height = "1".into();
@@ -406,7 +479,7 @@ fn the_grip_follows_the_stock_height_until_typed_over() {
     }
     let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
     let at = |u: &mut UseFields, h: Option<f64>| {
-        follow_jaws(&doc, u, h.map(|h| h * 25.4));
+        follow_jaws(&doc, u, h.map(|h| h * 25.4), None);
         (u.grip.clone(), config_of(&doc, u).unwrap().grip.map(|g| (g / 25.4 * 1e4).round() / 1e4))
     };
     assert_eq!(at(&mut u, Some(1.5)), (inch(1.25), Some(1.25)));
@@ -442,23 +515,23 @@ fn the_grip_follows_the_jaws_picked() {
     let thin = Some(0.375 * 25.4);
     for height in [thin, None] {
         let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
-        follow_jaws(&doc, &mut u, thin);
+        follow_jaws(&doc, &mut u, thin, None);
         assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "plain jaws: half of thin stock");
         u.jaw_set = 1;
-        follow_jaws(&doc, &mut u, height);
+        follow_jaws(&doc, &mut u, height, None);
         assert_eq!(u.grip, length_input::shown(&doc, 2.5), "the grippers' own height ({height:?})");
         assert!(config_of(&doc, &u).unwrap().grip.is_none_or(|g| g <= 2.5), "sent no deeper than the jaws");
         u.jaw_set = 0;
-        follow_jaws(&doc, &mut u, thin);
+        follow_jaws(&doc, &mut u, thin, None);
         assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "and back");
         u.gripper = true;
-        follow_jaws(&doc, &mut u, thin);
+        follow_jaws(&doc, &mut u, thin, None);
         assert_eq!(u.grip, length_input::shown(&doc, 2.5), "Gripper ticked picks the same jaws");
         u.gripper = false;
-        follow_jaws(&doc, &mut u, thin);
+        follow_jaws(&doc, &mut u, thin, None);
         u.grip = "0.25".into();
         u.jaw_set = 1;
-        follow_jaws(&doc, &mut u, height);
+        follow_jaws(&doc, &mut u, height, None);
         assert_eq!(u.grip, "0.25", "typed: the person's");
     }
 }
@@ -488,7 +561,7 @@ fn opening_a_saved_setup_moves_no_vise() {
     assert_eq!((f.uses[0].grip.clone(), grip(&f)), (length_input::shown(&doc, 50.0), None), "the whole of the new jaws");
     // On tall stock the whole jaw is what the stock gives, so it follows from there.
     let mut f = saved(None);
-    for (h, want) in [(tall, None), (short, Some(starting_grip(40.0, 20.0)))] {
+    for (h, want) in [(tall, None), (short, Some(starting_grip(40.0, 20.0, None)))] {
         f.stock_height = h;
         follow_stock(&doc, &mut f);
         assert_eq!(grip(&f).map(|g| (g * 1e3).round()), want.map(|g| (g * 1e3).round()));
@@ -506,7 +579,7 @@ fn a_saved_setup_of_the_vise_keeps_its_name_while_the_grip_follows() {
     let mut def = vise();
     def.configs = vec![FixtureConfig { name: "Kurt".into(), ..plain_config() }];
     let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
-    follow_jaws(&doc, &mut u, Some(20.0));
+    follow_jaws(&doc, &mut u, Some(20.0), None);
     let c = config_of(&doc, &u).unwrap();
     assert!(c.name == "Kurt" && c.grip.is_some(), "{c:?}");
     assert_eq!(use_fields(&doc, def, &c, None).config, u.config, "and opens as it again");
@@ -581,4 +654,45 @@ fn stock_too_wide_for_the_jaws_is_told_how_far_they_open_reversed() {
     let wide = open_too_far(&doc, &f, &found, &[(id, 279.4)]);
     assert!(plain.len() == 1 && !plain[0].contains("11"), "{plain:?}");
     assert!(wide.len() == 1 && wide[0].starts_with(&plain[0]) && wide[0].contains("11"), "{wide:?}");
+}
+
+/// The shop's 2-10865, 2026-12-24: after the flip the jaws stayed as wide as the bar, with the part
+/// loose between them.
+#[test]
+fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { last_stock: true, ..Default::default() };
+    f.uses.push(fresh_use(&doc, &vise(), &f));
+    follow_stock(&doc, &mut f);
+    let c = config_of(&doc, &f.uses[0]).unwrap();
+    assert_eq!((c.opening, c.name.as_str()), (Opening::ToPart, "Turned"), "still the saved setup");
+    assert_eq!(use_fields(&doc, vise(), &c, None).opening, 2, "and opens so again");
+    // Another kind of stock is closed on again, until the person picks.
+    f.last_stock = false;
+    follow_stock(&doc, &mut f);
+    assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    f.last_stock = true;
+    f.uses[0].opening_follows = false;
+    follow_stock(&doc, &mut f);
+    assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    // An opening typed now is round the part; one a setup was saved with stays where it was.
+    let typed = UseFields { opening: 1, opening_value: "1".into(), typed_on_part: true, ..f.uses[0].clone() };
+    let c = config_of(&doc, &typed).unwrap();
+    assert_eq!(c.opening, Opening::ValueOnPart { mm: 25.4 });
+    assert!(use_fields(&doc, vise(), &c, None).typed_on_part);
+    let saved = FixtureConfig { opening: Opening::Value { mm: 25.4 }, ..plain_config() };
+    assert_eq!(config_of(&doc, &use_fields(&doc, vise(), &saved, None)).unwrap().opening, saved.opening);
+    // A setup saved closed on the stock stays so.
+    let mut saved = WorkholdingFields { last_stock: true, uses: vec![use_fields(&doc, vise(), &plain_config(), None)], ..Default::default() };
+    follow_stock(&doc, &mut saved);
+    assert_eq!(config_of(&doc, &saved.uses[0]).unwrap().opening, Opening::ToStock);
+}
+
+#[test]
+fn jaws_on_the_parts_own_sides_are_a_note_and_nothing_to_put_right() {
+    let doc = inch_doc();
+    let f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    let found = [JawsAbove { fixture: "kurt6".into(), by: 2.54, over: JawsOver::PartSides }];
+    assert!(jaws_above(&doc, &f, &found).is_empty());
+    assert_eq!(on_sides(&found), [("kurt6".to_string(), 2.54)]);
 }

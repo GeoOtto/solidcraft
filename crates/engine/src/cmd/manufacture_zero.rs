@@ -5,6 +5,7 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use cad_geom::det::DetMath;
+use solidcraft_cam_fixture::zero_places::{self, VisePlace};
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -16,7 +17,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 /// Said for a kind of geometry a newer version wrote.
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
-use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
+use super::manufacture::{body_box_in_wcs, from_wcs, held_box, to_wcs};
 use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
@@ -344,12 +345,19 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
 }
 
 /// The exact geometry of a library fixture's datum, in design coordinates: the datum's frame in
-/// the fixture's model, carried by where the fixture (or its moving jaw) is placed.
+/// the fixture's model, carried by where the fixture (or its moving jaw) is placed. Or that of a
+/// place every vise has ([`VisePlace`]), by its id.
 fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, String> {
     let gone = || format!("fixture {fixture:?} is no longer in this setup");
     // By the fixture's own id in the setup, never its place in the list.
     let at = c.workholding.iter().position(|u| u.use_id() == fixture).ok_or_else(gone)?;
     let u = &c.workholding[at];
+    // A place worked out from the vise itself: the library need not name it.
+    if let Some(which) = VisePlace::of_id(datum) {
+        let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
+        let found = zero_places::at(c.workholding, &placed, fixture, which).ok_or_else(|| format!("fixture {:?} has no place {datum:?}", u.def.name))?;
+        return Ok(ZeroRule::Plane { point: from_wcs(c.wcs, found.point), normal: wcs_vector(c.wcs, found.normal) });
+    }
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
     if let Some(jaw) = solidcraft_cam_fixture::reversed::turned_away(u, d) {
         return Err(format!(
@@ -651,7 +659,7 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
 fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.zero", s, setup).ok(),
         _ => None,
     };
     // A named place of a vise joined to the part is where the vise stands now.

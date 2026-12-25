@@ -8,6 +8,7 @@
 //! that unit per minute.
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_pick::{VisePlace, places_of};
 use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::SolveApp;
@@ -2570,16 +2571,39 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     Some(place)
 }
 
-/// The setup's fixtures that have named places for zero, known as the setup knows them.
+/// The setup's fixtures with places for zero, known as the setup knows them: the ones the library
+/// names, else the ones every vise has. The fixture that holds the stock is first.
 pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
-    w.uses
+    let own = |def: &solidcraft_engine::doc::manufacture::model::FixtureDef| {
+        places_of(def).into_iter().map(|p| (p.id().to_string(), vise_place_name(p).to_string(), !p.sets_zero())).collect()
+    };
+    let holder = crate::manufacture_workholding::holder_of(w).map(|(id, _)| id);
+    let mut out: Vec<_> = w
+        .uses
         .iter()
         .map(|u| crate::manufacture_setup::ZeroFixture {
-            id: u.def.id.clone(),
-            name: u.def.name.clone(),
-            datums: u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect(),
+            id: u.use_id().to_string(),
+            name: w.called(u).to_string(),
+            datums: if u.def.datums.is_empty() {
+                own(&u.def)
+            } else {
+                u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect()
+            },
         })
-        .collect()
+        .collect();
+    out.sort_by_key(|x| Some(&x.id) != holder.as_ref());
+    out
+}
+
+/// What a place every vise has is called.
+fn vise_place_name(p: VisePlace) -> &'static str {
+    match p {
+        VisePlace::Bed => tr!("ui.cam.zero_vise_bed"),
+        VisePlace::FixedJaw => tr!("ui.cam.zero_vise_fixed_jaw"),
+        VisePlace::Width => tr!("ui.cam.zero_vise_width"),
+        VisePlace::Between => tr!("ui.cam.zero_vise_between"),
+        VisePlace::JawTop => tr!("ui.cam.zero_vise_jaw_top"),
+    }
 }
 
 /// For a setup being edited whose zero was made from picks: what happened when the picks no
@@ -2990,6 +3014,10 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         let (min, max) = drawn?.made.as_ref()?.1?;
         Some(max[2] - min[2])
     });
+    f.workholding.bar_under = drawn.and_then(|p| p.bar_under);
+    f.workholding.last_stock = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
+    f.workholding.left_on = drawn.map(|p| p.left_where_held.clone()).unwrap_or_default();
+    f.workholding.on_sides = drawn.map(|p| crate::manufacture_workholding::on_sides(&p.jaws_above)).unwrap_or_default();
     crate::manufacture_workholding::follow_stock(&app.session.doc, &mut f.workholding);
     let empty = crate::manufacture_workholding::nothing_holds(&f.workholding);
     let summary = fixture_summary(&f.workholding);

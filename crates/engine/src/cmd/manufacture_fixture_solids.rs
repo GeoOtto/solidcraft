@@ -672,7 +672,7 @@ pub const TABLE_STEP_UNMEASURED: f64 = 254.0;
 pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str, new: Option<&FixtureUse>, folder: Option<&Path>) -> Result<Frame, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::held_box("cam.setup.create", s, &setup).ok(),
         _ => None,
     };
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
@@ -709,7 +709,7 @@ pub fn table_place(s: &crate::Session, params: &serde_json::Value, beside: &str,
 pub fn hold_stock_in(s: &crate::Session, params: &serde_json::Value, holder: &str) -> Result<Vec<FixtureUse>, String> {
     let setup = super::manufacture::setup_preview(s, params).map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.setup.create", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::held_box("cam.setup.create", s, &setup).ok(),
         _ => None,
     };
     solidcraft_cam_fixture::hold_stock_in(&setup.workholding, &setup.stock, stock_box, holder).map_err(|e| e.to_string())
