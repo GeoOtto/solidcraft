@@ -116,9 +116,19 @@ pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows:
     let one = |height: Height, now: f64, follows: bool| {
         let m = form.heights_from.of(height);
         let typed = HeightRef { from: HeightFrom::Absolute, offset: now, follows };
-        let Some(level) = m.level.filter(|_| m.from != HeightFrom::Absolute) else { return typed };
-        // A height typed since moves the offset, not what it is measured from.
-        let offset = form.eval(doc, &m.offset, ValueKind::Length).ok().filter(|o| (level + o - now).abs() < SAME).unwrap_or(now - level);
+        if m.from == HeightFrom::Absolute {
+            return typed;
+        }
+        let offset = form.eval(doc, &m.offset, ValueKind::Length).ok();
+        let offset = match m.level {
+            // A height typed since moves the offset, not what it is measured from.
+            Some(level) => offset.filter(|o| (level + o - now).abs() < SAME).unwrap_or(now - level),
+            // Not read yet: the toolpath reads it when it is made.
+            None => match offset {
+                Some(offset) => offset,
+                None => return typed,
+            },
+        };
         HeightRef { from: m.from.clone(), offset, follows: false }
     };
     let [t, b, c, r] = now;

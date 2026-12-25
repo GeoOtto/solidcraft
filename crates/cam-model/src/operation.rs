@@ -1242,10 +1242,11 @@ pub struct UnresolvedHeight {
 
 impl HeightRefs {
     /// The four heights against `levels`: the top first, since the others may be measured from
-    /// it. The first height that can't be resolved is the error; the caller keeps its last
-    /// absolute values and says which.
-    pub fn resolve(&self, levels: &HeightLevels<'_>) -> Result<ResolvedHeights, UnresolvedHeight> {
-        let level = |name: &'static str, r: &HeightRef, top: Option<f64>| -> Result<f64, UnresolvedHeight> {
+    /// it. One that can't be resolved keeps its number in `last` and is named beside them; the
+    /// others go on.
+    pub fn resolve(&self, levels: &HeightLevels<'_>, last: ResolvedHeights) -> (ResolvedHeights, Vec<UnresolvedHeight>) {
+        let mut lost = Vec::new();
+        let mut level = |name: &'static str, r: &HeightRef, top: Option<f64>, last: f64| -> f64 {
             let base = match &r.from {
                 HeightFrom::Absolute => Some(0.0),
                 HeightFrom::Top => top,
@@ -1257,17 +1258,21 @@ impl HeightRefs {
                 HeightFrom::Face { face } => (levels.face)(face),
             };
             match base {
-                Some(z) if z.is_finite() && r.offset.is_finite() => Ok(z + r.offset),
-                _ => Err(UnresolvedHeight { height: name, from: r.from.clone() }),
+                Some(z) if z.is_finite() && r.offset.is_finite() => z + r.offset,
+                _ => {
+                    lost.push(UnresolvedHeight { height: name, from: r.from.clone() });
+                    last
+                }
             }
         };
-        let top = level("top", &self.top, None)?;
-        Ok(ResolvedHeights {
+        let top = level("top", &self.top, None, last.top);
+        let heights = ResolvedHeights {
             top,
-            bottom: level("bottom", &self.bottom, Some(top))?,
-            clearance: level("clearance", &self.clearance, Some(top))?,
-            retract: level("retract", &self.retract, Some(top))?,
-        })
+            bottom: level("bottom", &self.bottom, Some(top), last.bottom),
+            clearance: level("clearance", &self.clearance, Some(top), last.clearance),
+            retract: level("retract", &self.retract, Some(top), last.retract),
+        };
+        (heights, lost)
     }
 }
 

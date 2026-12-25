@@ -171,6 +171,20 @@ fn a_picked_face_is_followed_and_a_plain_pick_is_a_number() {
     assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("18 mm", Choice::Typed));
 }
 
+/// Saved in the moment a new plane's levels are being read: what a height is
+/// measured from is kept, and the toolpath measures it there.
+#[test]
+fn a_height_saved_before_its_level_is_read_keeps_what_it_is_measured_from() {
+    let (app, _, mut form) = job();
+    pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
+    form.heights_from.of_mut(Height::Clearance).offset = "12".into();
+    next_frame(&app, &mut form, false);
+    form.heights_from.read_again();
+    let made = refs(&app.session.doc, &form, [21.0, 20.0, 35.0, 25.0], [false; 3]).unwrap();
+    assert_eq!((&made.clearance.from, made.clearance.offset), (&HeightFrom::FixtureTop, 12.0));
+    assert_eq!(made.top.from, HeightFrom::Absolute);
+}
+
 /// What a height is measured from taken away: the height stays, and the form says so.
 #[test]
 fn a_height_whose_fixture_or_face_is_gone_stays_and_says_so() {
