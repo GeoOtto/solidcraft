@@ -274,7 +274,7 @@ pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Opti
     };
     if let Some(radius) = radius_of(cand) {
         // Taken for a round with no sign on the print, but drawn between two faces.
-        if let Some(spot) = maybe_length(row, pick).and_then(&length) {
+        if let Some(spot) = maybe_length(row, pick).and_then(length) {
             return Some(spot);
         }
         let own = rounds_of(rims, &size.candidates, radius, pick);
@@ -564,7 +564,7 @@ impl Near<'_> {
     }
 
     /// From a center to each flat level the size away.
-    fn from_center(&self, a: &End, at: [f64; 3], levels: &Levels, spans: &mut Spans) {
+    fn spans_from(&self, a: &End, at: [f64; 3], levels: &Levels, spans: &mut Spans) {
         for (i, along) in levels.from_point(Vec3::from(at), self.cand.size) {
             if let Some((b, faces)) = self.level(levels, i) {
                 spans.push(Span { along, a: a.clone(), b }, faces, vec![at]);
@@ -592,12 +592,12 @@ impl Near<'_> {
     fn to_flats(&self, spans: &mut Spans) {
         for (at, hole) in self.holes() {
             for levels in self.levels() {
-                self.from_center(&End::of_hole(hole, self.sheet), at, levels, spans);
+                self.spans_from(&End::of_hole(hole, self.sheet), at, levels, spans);
             }
         }
         for (at, axis) in self.side_on() {
             for levels in self.levels().filter(|l| place::edge_on(l.dir, axis)) {
-                self.from_center(&End::of_axis(Vec3::from(at)), at, levels, spans);
+                self.spans_from(&End::of_axis(Vec3::from(at)), at, levels, spans);
             }
         }
     }
@@ -648,7 +648,7 @@ impl Near<'_> {
         for (i, (at, axis)) in edges.iter().enumerate() {
             let a = End::of_axis(Vec3::from(*at));
             for levels in self.levels().filter(|l| parallel(l.dir, *axis)) {
-                self.from_center(&a, *at, levels, spans);
+                self.spans_from(&a, *at, levels, spans);
             }
             for (to, _) in edges.iter().skip(i + 1).filter(|(_, other)| parallel(*axis, *other)) {
                 for along in place::ways_along(self.sheet, Vec3::from(*at), Vec3::from(*to), self.cand.size) {
