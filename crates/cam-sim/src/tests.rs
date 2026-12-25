@@ -4460,7 +4460,7 @@ fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
 /// Tilted work planes on the plate, each with a slot along X its tool can cut: leaning 30° each
 /// way, in at the front side, and from below.
 fn tilted_planes() -> [(&'static str, ([f64; 3], [f64; 3], [f64; 3])); 4] {
-    let (s, c) = (PI / 6.0).sin_cos();
+    let (s, c) = cad_geom::det::sin_cos(PI / 6.0);
     [
         ("30 forward", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, -s, c])),
         ("30 back", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, s, c])),
