@@ -35,6 +35,7 @@ use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, ImportCompare, ImportInAir, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
 };
 use solidcraft_doc::manufacture_locked as locked;
+use solidcraft_geom::Vec3Geom;
 use solidcraft_math::{Rigid3, Vec3};
 
 use super::CommandSpec;
