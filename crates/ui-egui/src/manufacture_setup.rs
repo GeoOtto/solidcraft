@@ -211,6 +211,18 @@ fn reference_words(pick: &Value) -> Option<String> {
     }
 }
 
+/// A distance box as it is said after its place: " +0.5", " -0.25"; nothing for none.
+fn away_words(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() || text.parse::<f64>() == Ok(0.0) {
+        String::new()
+    } else if text.starts_with(['-', '+']) {
+        format!(" {text}")
+    } else {
+        format!(" +{text}")
+    }
+}
+
 /// A clicked spot in words, by what it snapped to.
 fn spot_words(pick: &Value) -> String {
     if let Some(words) = reference_words(pick) {
@@ -1446,8 +1458,16 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
         let x = side(["ui.cam.side_left", "ui.cam.side_centre", "ui.cam.side_right"][s[0].min(2)]);
         let y = side(["ui.cam.side_front", "ui.cam.side_centre", "ui.cam.side_back"][s[1].min(2)]);
         let z = side(["ui.cam.side_bottom", "ui.cam.side_middle", "ui.cam.side_top"][s[2].min(2)]);
-        tr!("ui.cam.origin_words", what = &side(what), z = &z, y = &y, x = &x).to_string()
+        let mut words = tr!("ui.cam.origin_words", what = &side(what), z = &z, y = &y, x = &x).to_string();
+        for (i, axis) in AXIS_NAMES.iter().enumerate() {
+            let away = away_words(&f.away[i]);
+            if !away.is_empty() {
+                words.push_str(&format!(" · {}{away}", axis.to_uppercase()));
+            }
+        }
+        words
     };
+    let row = |i: usize, r: &AxisFrom| format!("{}{}", axis_words(i, r, f.names()), away_words(&f.away[i]));
     match &f.origin {
         Origin::AsSet => None,
         Origin::Stock(s) => Some(boxed("ui.cam.origin_word_stock", s)),
@@ -1455,15 +1475,7 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
         Origin::Design => Some(tr!("ui.cam.origin_design").to_string()),
         Origin::Picked(None) => Some(tr!("ui.cam.origin_none_picked").to_string()),
         Origin::Picks(picks) => Some(tr!("ui.cam.zero_from_picks", n = &picks.len().to_string()).to_string()),
-        Origin::Axes(rows) => Some(
-            tr!(
-                "ui.cam.origin_axes_words",
-                x = &axis_words(0, &rows[0], f.names()),
-                y = &axis_words(1, &rows[1], f.names()),
-                z = &axis_words(2, &rows[2], f.names())
-            )
-            .to_string(),
-        ),
+        Origin::Axes(rows) => Some(tr!("ui.cam.origin_axes_words", x = &row(0, &rows[0]), y = &row(1, &rows[1]), z = &row(2, &rows[2])).to_string()),
         Origin::Picked(Some((r, _))) => Some(match st.and_then(|st| zero_kind(st, r)) {
             Some(Zero::Corner) => tr!("ui.cam.zero_corner").to_string(),
             Some(Zero::RoundCentre) => tr!("ui.cam.zero_round_centre").to_string(),
@@ -1812,6 +1824,7 @@ mod tests {
         assert!(axis_words(2, &AxisFrom::Spot(Some(bed.clone())), f.names()).contains("Bed"));
         f.away[2] = "1 in".into();
         let picks = f.zero_picks(&doc).unwrap();
+        assert!(origin_words(&f, None).unwrap().contains("Bed +1 in"), "{:?}", origin_words(&f, None));
         assert!(picks.contains(&json!({"on": "away", "axis": "z", "by": 25.4, "pick": bed})), "{picks:?}");
         let Origin::Axes(rows) = f.origin.clone() else { panic!() };
         assert_eq!(axes_rows(&picks), Some((rows, [0.0, 0.0, 25.4])), "opens again as it was saved");
