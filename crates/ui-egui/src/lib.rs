@@ -223,7 +223,10 @@ mod manufacture_engrave_view;
 mod manufacture_export;
 pub mod manufacture_feeds;
 mod manufacture_figure_words;
+mod manufacture_fixture_jaw_edit;
+mod manufacture_fixture_library;
 mod manufacture_fixture_read;
+mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
@@ -247,6 +250,7 @@ pub mod manufacture_setup;
 mod manufacture_shop_feeds;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
+mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
 mod manufacture_tool_picker;
@@ -4155,7 +4159,7 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import"
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
@@ -5039,7 +5043,7 @@ impl SolveApp {
     /// Is a body drawn in the view, and picked there? A shown body at 0% ([`Self::display_opacity`])
     /// is neither, though the Browser shows it as shown.
     pub(crate) fn body_drawn(&self, name: &str) -> bool {
-        self.body_visible(name) && self.display_opacity(name) > 0.0
+        self.body_visible(name) && self.display_opacity(name) > 0.0 && !manufacture_fixture_library::model_alone(self)
     }
 
     /// Everything shown as selected, including the Assistant's temporary highlights.

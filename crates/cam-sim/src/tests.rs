@@ -1208,6 +1208,7 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         stock,
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
