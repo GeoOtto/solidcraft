@@ -771,6 +771,64 @@ pub struct Zero {
     pub at: [Option<f64>; 3],
     /// The way the callout counts from it along each axis: 1, -1, or 0 when not known.
     pub toward: [f64; 3],
+    /// Only for a callout whose own line stands at what it is for: nothing else says it counts from
+    /// this zero.
+    pub at_line: bool,
+}
+
+/// How far from the end of an ordinate's line to `end` of a span going `along`, when the line
+/// stands at it. The line may step aside to keep clear of the next one: each piece is looked at.
+fn drawn_to(sheet: &Sheet, lines: &[Vec3], along: Vec3, end: &End) -> Option<f64> {
+    let letter = sheet.wide.min(sheet.high);
+    let across = sheet.toward().cross(along);
+    let pieces = lines.as_chunks::<2>().0.iter().filter(|[p, q]| {
+        (*q - *p)
+            .normalized()
+            .is_some_and(|way| way.dot(along).abs() <= SQUARE)
+    });
+    let tip = |[p, q]: &[Vec3; 2]| {
+        if p.dist(sheet.middle) > q.dist(sheet.middle) {
+            *p
+        } else {
+            *q
+        }
+    };
+    pieces
+        .flat_map(|piece| end.from.iter().map(move |at| *at - tip(piece)))
+        .filter(|off| off.dot(along).abs() <= letter * AT_LINE)
+        .map(|off| off.dot(across).abs())
+        .min_by(f64::total_cmp)
+}
+
+/// The places an ordinate could be counted from, each a model axis and where along it: the other
+/// end of every span its own line stands at one end of. Empty for a callout with a dimension line
+/// of its own, or no line by its words.
+pub fn counted_from(sheet: &Sheet, spans: &[Span], lines: &[Vec3]) -> Vec<(usize, f64)> {
+    let near = by_words(sheet, lines);
+    let mut out: Vec<(usize, f64)> = Vec::new();
+    if !measures_along(sheet, lines).is_empty() {
+        return out;
+    }
+    for s in spans {
+        let axis = <[f64; 3]>::from(s.along)
+            .iter()
+            .position(|part| part.abs() > 1.0 - 1e-9);
+        let Some(axis) = axis.filter(|_| near.iter().any(|l| l.way.dot(s.along).abs() <= SQUARE))
+        else {
+            continue;
+        };
+        for (end, other) in [(&s.a, &s.b), (&s.b, &s.a)] {
+            let from = other.from.first().map(|p| <[f64; 3]>::from(*p)[axis]);
+            if let Some(from) = from.filter(|_| drawn_to(sheet, lines, s.along, end).is_some())
+                && !out
+                    .iter()
+                    .any(|(k, at)| *k == axis && (at - from).abs() <= SAME_MM)
+            {
+                out.push((axis, from));
+            }
+        }
+    }
+    out
 }
 
 /// The span counted from the print's zero: the one with an end there and the other on the side the
@@ -796,37 +854,17 @@ pub fn span_from_zero<'a>(
         .filter(|s| counts(s))
         .filter_map(|s| Some((s, s.end_from(zero)?)))
         .collect();
-    let letter = sheet.wide.min(sheet.high);
-    // How far from the end of the callout's line to what a span ends at, for one the line stands at.
-    // The line may step aside to keep clear of the next one: each piece of it is looked at.
-    let drawn_to = |s: &Span, end: &End| {
-        let across = sheet.toward().cross(s.along);
-        let pieces = lines.as_chunks::<2>().0.iter().filter(|[p, q]| {
-            (*q - *p)
-                .normalized()
-                .is_some_and(|way| way.dot(s.along).abs() <= SQUARE)
-        });
-        let tip = |[p, q]: &[Vec3; 2]| {
-            if p.dist(sheet.middle) > q.dist(sheet.middle) {
-                *p
-            } else {
-                *q
-            }
-        };
-        pieces
-            .flat_map(|piece| end.from.iter().map(move |at| *at - tip(piece)))
-            .filter(|off| off.dot(s.along).abs() <= letter * AT_LINE)
-            .map(|off| off.dot(across).abs())
-            .min_by(f64::total_cmp)
-    };
     let drawn: Vec<(&Span, f64)> = if own || near.is_empty() {
         Vec::new()
     } else {
         counted
             .iter()
-            .filter_map(|(s, end)| Some((*s, drawn_to(s, end)?)))
+            .filter_map(|(s, end)| Some((*s, drawn_to(sheet, lines, s.along, end)?)))
             .collect()
     };
+    if zero.at_line && drawn.is_empty() {
+        return None;
+    }
     let nearest = drawn
         .iter()
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -1244,6 +1282,7 @@ mod tests {
             let zero = Zero {
                 at: [Some(20.0), None, None],
                 toward: [side, 0.0, 0.0],
+                at_line: false,
             };
             let s = span_from_zero(sheet, &spans, lines, &zero)?;
             let end = s.end_from(&zero)?.from[0];
@@ -1275,6 +1314,34 @@ mod tests {
             None,
             "its line stands at neither"
         );
+    }
+
+    #[test]
+    fn an_ordinates_line_tells_what_it_could_be_counted_from() {
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        // Twelve from 20 to either side, and twelve further along.
+        let spans = [
+            span(8.0, 20.0, 0.0),
+            span(20.0, 32.0, 0.0),
+            span(50.0, 62.0, 0.0),
+        ];
+        let over = small(32.0, 40.0);
+        let to_it = line([32.0, 38.0], [32.0, 1.0]);
+        assert_eq!(counted_from(&over, &spans, &to_it), [(0, 20.0)]);
+        assert!(counted_from(&over, &spans, &[]).is_empty());
+        let level = line([20.0, 40.0], [44.0, 40.0]);
+        assert!(
+            counted_from(&over, &spans, &level).is_empty(),
+            "its own dimension line"
+        );
+        // With only the line to go by, one with no line is told nothing.
+        let zero = Zero {
+            at: [Some(20.0), None, None],
+            at_line: true,
+            ..Zero::default()
+        };
+        let to = |lines: &[Vec3]| span_from_zero(&over, &spans[1..], lines, &zero).is_some();
+        assert!(to(&to_it) && !to(&[]) && !to(&line([26.0, 38.0], [26.0, 1.0])));
     }
 
     #[test]
