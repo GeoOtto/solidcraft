@@ -2074,7 +2074,7 @@ fn clear_of_hole(faces: &[FaceRoom], h: &Hole, radius: f64, start: f64, own: boo
     let floor = h.top - h.depth;
     faces.iter().all(|f| {
         let beside = |k: usize, at: f64| (f.lo[k] - at).max(at - f.hi[k]).max(0.0);
-        if f.lo[2] > start || beside(0, h.at.x).hypot(beside(1, h.at.y)) > column {
+        if f.lo[2] > start || beside(0, h.at.x).det_hypot(beside(1, h.at.y)) > column {
             return true;
         }
         match f.shape {
@@ -2085,7 +2085,7 @@ fn clear_of_hole(faces: &[FaceRoom], h: &Hole, radius: f64, start: f64, own: boo
                 (z - floor).abs() < 1e-6 && wider
             }
             FaceShape::Round { at, radius: r, slope } => {
-                let off = (at[0] - h.at.x).hypot(at[1] - h.at.y);
+                let off = (at[0] - h.at.x).det_hypot(at[1] - h.at.y);
                 let (lo, hi) = (f.lo[2], f.hi[2].min(start));
                 // Its narrowest: at the height nearest the axis's point.
                 let narrowest = r + slope * (at[2].clamp(lo, hi.max(lo)) - at[2]).abs();

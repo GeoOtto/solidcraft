@@ -2399,7 +2399,7 @@ impl OperationForm {
         let point = || {
             let t = doc.manufacture.tool(&self.tool)?;
             let half = t.tip_angle.filter(|a| *a > 1e-3 && *a <= std::f64::consts::PI)? / 2.0;
-            Some(t.diameter / 2.0 / half.tan())
+            Some(t.diameter / 2.0 / cad_geom::det::DetMath::det_tan(half))
         };
         self.strategy == StrategyChoice::Drill
             && !self.hole_chamfer

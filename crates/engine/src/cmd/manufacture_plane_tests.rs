@@ -824,6 +824,7 @@ fn a_parts_edges_are_read_once_and_again_once_it_changes() {
 #[test]
 fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
     use crate::cmd::manufacture_toolpath::open_under_by;
+    use cad_geom::det::DetMath;
     // On a 40 x 40 plate from Z10 to Z20 with a 10 hole at 20, 20.
     let block = |name: &str, at: [f64; 3], size: [f64; 3], operation: &str| {
         let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": operation});
@@ -868,12 +869,12 @@ fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
         ),
     ];
     let tilt = 0.35_f64;
-    let lean = [tilt.sin(), 0.0, tilt.cos()];
+    let lean = [tilt.det_sin(), 0.0, tilt.det_cos()];
     let turned = ([5.0, 3.0, 2.0], [0.8, 0.6, 0.0], up);
     let mut wrong = Vec::new();
     // Drilled square to the plate, square with the setup turned, and leaning over in a tilted plane.
     for (way, axis, plane) in
-        [("square", up, None), ("turned", up, Some(turned)), ("leaning", lean, Some(([0.0; 3], [tilt.cos(), 0.0, -tilt.sin()], lean)))]
+        [("square", up, None), ("turned", up, Some(turned)), ("leaning", lean, Some(([0.0; 3], [tilt.det_cos(), 0.0, -tilt.det_sin()], lean)))]
     {
         for (what, more, other, open) in &cases {
             let mut s = Session::default();
