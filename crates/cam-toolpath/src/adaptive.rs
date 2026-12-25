@@ -1683,7 +1683,7 @@ fn piece_plan_rounding<K: Regions>(
             continue;
         }
         if chains.is_empty() {
-            let unreached = match reached_the_wall(kernel, &piece, &prev, stop) {
+            let unreached = match reached_the_wall(kernel, &piece, &prev, r, stop) {
                 Err(ToolpathError::Kernel(_)) if go_back(&mut fronts, &mut prev, &mut settling) => {
                     base = None;
                     continue;
@@ -2372,14 +2372,30 @@ type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain
 /// Checks exactly that the fronts, now ended, reached the whole piece: the fronts can stop
 /// growing short of the wall where their bands are built a little short (see [`chain_band`]),
 /// and stopping there silently would leave floor uncut. Anything of `piece` outside the last
-/// front region wider than [`MIN_FRONT_WIDTH`] is named by a point of it, to be reported and left.
-fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
+/// front region wider than [`MIN_FRONT_WIDTH`] is named by a point of it, to be reported and left,
+/// unless the tool (radius `r`) cut all it would cut there from beside it: where the fronts close
+/// in on the middle of a narrow strip, a spot the tool's centre never went over is no stock left.
+fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], r: f64, stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
     let left = kernel.region_boolean(std::slice::from_ref(piece), last, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
     if left.is_empty() {
         return Ok(None);
     }
     let wide = offset_regions_until(kernel, &left, -MIN_FRONT_WIDTH, stop)?;
-    Ok(wide.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()))
+    let stands = |spot: &Region2| -> Result<f64, ToolpathError> {
+        let there = offset_regions_until(kernel, std::slice::from_ref(spot), r, stop)?;
+        let cut = offset_regions_until(kernel, last, r, stop)?;
+        let left = crate::remaining::combine(kernel, &there, &cut, BoolOp::Cut)?;
+        Ok(left.iter().map(area_of).sum())
+    };
+    for spot in &wide {
+        match stands(spot) {
+            Ok(area) if area <= POST_LEAST => {}
+            // What the kernel can't measure is named.
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(spot.outer.segs.first().map(|s| s.start())),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
 }
 
 /// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
