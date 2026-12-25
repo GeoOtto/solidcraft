@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use cad_geom::flat_text;
 use egui::epaint::TextShape;
 use egui::{Color32, Galley, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 
@@ -31,13 +32,20 @@ pub(crate) fn line(painter: &egui::Painter, points: Vec<Pos2>, width: f32, ink: 
     painter.add(Shape::line(points, Stroke::new(width, ink.gamma_multiply(fade))));
 }
 
-/// Which way text lying flat reads, from the screen steps of its right and down: turned to face
-/// the reader when seen from behind, and never upside down.
+/// A step or place on the screen as solidcore's plain numbers, and back.
+fn wide(v: Vec2) -> cad_values::Vec2 {
+    cad_values::Vec2::new(f64::from(v.x), f64::from(v.y))
+}
+
+fn narrow(v: cad_values::Vec2) -> Vec2 {
+    vec2(v.x as f32, v.y as f32)
+}
+
+/// Which way text lying flat reads ([`flat_text::readable`]), from the screen steps of its right
+/// and down.
 pub(crate) fn readable(right: Vec2, down: Vec2) -> (Vec2, Vec2) {
-    let mirrored = right.x * down.y - right.y * down.x < 0.0;
-    let right = if mirrored { -right } else { right };
-    let steep = right.x.abs() < 1e-3 * right.length();
-    if (steep && right.y > 0.0) || (!steep && right.x < 0.0) { (-right, -down) } else { (right, down) }
+    let (right, down) = flat_text::readable(wide(right), wide(down));
+    (narrow(right), narrow(down))
 }
 
 /// Where the corners of a box of `size` lie, its middle at `centre`: top left, top right, bottom
@@ -57,8 +65,8 @@ fn flat(galley: &Galley, centre: Pos2, right: Vec2, down: Vec2) -> Galley {
         let row = Arc::make_mut(&mut placed.row);
         let mut own = Rect::NOTHING;
         for v in &mut row.visuals.mesh.vertices {
-            let p = at + v.pos.to_vec2() - middle;
-            v.pos = centre + right * p.x + down * p.y;
+            let p = wide(at + v.pos.to_vec2() - middle);
+            v.pos = narrow(flat_text::laid(wide(centre.to_vec2()), wide(right), wide(down), p)).to_pos2();
             own.extend_with(v.pos);
         }
         row.visuals.mesh_bounds = own;
@@ -86,22 +94,6 @@ pub(crate) fn text(painter: &egui::Painter, galley: &Galley, centre: Pos2, right
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn flat_text_never_reads_mirrored_or_upside_down() {
-        let turned = |r: Vec2, d: Vec2| r.x * d.y - r.y * d.x;
-        for (r, d) in [
-            (vec2(1.0, 0.0), vec2(0.0, 1.0)),
-            (vec2(-1.0, 0.0), vec2(0.0, 1.0)),
-            (vec2(-0.8, 0.3), vec2(-0.2, -0.9)),
-            (vec2(0.0, 1.0), vec2(-1.0, 0.0)),
-            (vec2(0.4, -0.7), vec2(-0.5, -0.3)),
-        ] {
-            let (right, down) = readable(r, d);
-            assert!(turned(right, down) > 0.0, "{r:?} {d:?} reads mirrored");
-            assert!(right.x > 0.0 || (right.x == 0.0 && right.y < 0.0), "{r:?} {d:?} reads upside down: {right:?}");
-        }
-    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
