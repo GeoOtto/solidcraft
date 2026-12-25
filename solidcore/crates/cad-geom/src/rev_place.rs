@@ -98,7 +98,9 @@ pub struct Placing {
     /// the same block, whatever changed in it.
     pub same_outside: bool,
     /// So does every such flat but those that face one way or its opposite: the same block, made
-    /// thinner, longer or wider.
+    /// thinner, longer or wider. At least half of its other faces lie where they lay too, or are
+    /// round ones moved by less than their radius: another part cut from a bar of that size has
+    /// holes of its own.
     pub one_size: bool,
     /// The part of the two solids' area whose surfaces lie on each other, wherever they end.
     pub in_place: f64,
@@ -237,7 +239,7 @@ fn compared<A: Measured, B: Measured>(
         }
         let matches = compare(old, new, &motion, limits, stop)?;
         let (same_outside, one_size, in_place) =
-            outside(old.shape(), new.shape(), &matches, limits);
+            outside((old.shape(), new.shape()), &matches, &motion, limits);
         out.push(Placing {
             motion,
             same_outside,
@@ -252,13 +254,21 @@ fn compared<A: Measured, B: Measured>(
 }
 
 /// [`Placing::same_outside`], [`Placing::one_size`] and [`Placing::in_place`].
-fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, bool, f64) {
+fn outside(
+    (old, new): (&Shape, &Shape),
+    m: &Matches,
+    motion: &Rigid3,
+    limits: Limits,
+) -> (bool, bool, f64) {
     let there = |m: &FaceMatch| m.state.unchanged() || m.state == State::Outline && !m.off(limits);
     let (mut found, mut area) = (0.0, 0.0);
     let mut held = true;
+    // The faces but for the outer flats, and those of them in place.
+    let (mut inner, mut kept) = (0_usize, 0_usize);
     // The way the first flat that lies elsewhere faces, and whether all of them do.
     let (mut off, mut one_way): (Option<Vec3>, bool) = (None, true);
-    for (shape, m) in [(old, &m.old), (new, &m.new)] {
+    let back = motion.inverse();
+    for (shape, m, other, to) in [(old, &m.old, new, motion), (new, &m.new, old, &back)] {
         let mut ways: Vec<Vec3> = Vec::new();
         for (f, m) in shape.faces.iter().zip(m) {
             let own = if f.area.is_finite() {
@@ -270,13 +280,19 @@ fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, bool
             if there(m) {
                 found += own;
             }
-            let Form::Plane { normal, point } = f.form else {
+            let outer = match f.form {
+                Form::Plane { normal, point } => {
+                    let past = |p: &Vec3| (*p - point).dot(normal) > limits.same;
+                    let inside = shape.edges.iter().flat_map(|e| &e.points).any(past);
+                    (!inside).then_some(normal)
+                }
+                _ => None,
+            };
+            let Some(normal) = outer else {
+                inner += 1;
+                kept += usize::from(there(m) || beside(&f.form, other, to, limits));
                 continue;
             };
-            let past = |p: &Vec3| (*p - point).dot(normal) > limits.same;
-            if shape.edges.iter().flat_map(|e| &e.points).any(past) {
-                continue;
-            }
             if there(m) {
                 ways.push(normal);
             } else {
@@ -289,7 +305,34 @@ fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, bool
         held &= across.is_some_and(|c| ways.iter().any(|w| w.dot(c).abs() > 0.01));
     }
     let in_place = if area > 0.0 { found / area } else { 0.0 };
-    (held && off.is_none(), held && one_way, in_place)
+    let one_size = held && one_way && 2 * kept >= inner;
+    (held && off.is_none(), one_size, in_place)
+}
+
+/// Whether a round face, carried `to` where `other` lies, has one of its size there within its
+/// radius: the same hole, moved a little.
+fn beside(form: &Form, other: &Shape, to: &Rigid3, limits: Limits) -> bool {
+    let Form::Cylinder {
+        origin,
+        axis,
+        radius,
+    } = form
+    else {
+        return false;
+    };
+    let (at, along) = (to.point(*origin), to.vector(*axis));
+    other.faces.iter().any(|f| match f.form {
+        Form::Cylinder {
+            origin,
+            axis,
+            radius: r,
+        } => {
+            (r - radius).abs() <= limits.same
+                && axis.cross(along).len() <= 1e-6
+                && (origin - at).cross(along).len() <= *radius
+        }
+        _ => false,
+    })
 }
 
 /// A face as a landmark: its kind and size, and a place that goes with it.

@@ -1096,6 +1096,40 @@ fn a_block_with_one_size_changed_is_the_same_block() {
             assert_eq!(lines(&old, &part(size, 0.06, away)), said, "{size:?} {away}");
         }
     }
+    // A pocket in its top tells which face stayed: the pocket is as it was, whichever is the old one.
+    let deep = |h: f64, more: f64, z: f64| {
+        made(&[
+            boxed(6.0 * IN, 4.0 * IN, h * IN),
+            hole((2.3 + more) * IN, 1.7 * IN, 0.6 * IN),
+            hole(0.6 * IN, 0.6 * IN, 0.125 * IN),
+            cut_box([IN, 1.5 * IN, IN], [4.2 * IN, IN, (h - 0.25) * IN]),
+            moved([0.0, 0.0, 1.0], 0.0, [0.0, 0.0, z * IN]),
+        ])
+    };
+    for z in [0.0, -0.05, 1.0] {
+        let (a, b) = (deep(0.75, 0.0, 0.0), deep(0.8, 0.06, z));
+        for (a, b, by) in [(&a, &b, "0.0600"), (&b, &a, "-0.0600")] {
+            let l = lines(a, b);
+            assert!(l.len() == 2 && l.iter().all(|l| !l.contains("pocket")) && l[1].ends_with(&format!("moved {by} 0.0000 0.0000")), "{z}: {l:?}");
+        }
+    }
+    // The other way round, and another part of the same outline, are not it.
+    let other = |h: f64, at: &[[f64; 3]]| {
+        let mut all = vec![boxed(6.0 * IN, 4.0 * IN, h * IN)];
+        all.extend(at.iter().map(|[x, y, r]| hole(x * IN, y * IN, r * IN)));
+        made(&all)
+    };
+    let ours = [[2.3, 1.7, 0.6], [0.6, 0.6, 0.125], [5.1, 3.2, 0.1875]];
+    let turned = ours.map(|[x, y, r]| [6.0 - x + if r == 0.6 { 0.06 } else { 0.0 }, 4.0 - y, r]);
+    let theirs = [[3.4, 2.1, 0.5], [1.1, 3.3, 0.2], [4.6, 0.9, 0.16]];
+    let a = other(0.75, &ours);
+    for (b, same) in [(other(0.7, &turned), true), (other(0.7, &theirs), false)] {
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let all = placings(&solid(a).unwrap(), &solid(b).unwrap(), LIMITS, 0.05, &|| false).unwrap();
+            assert_eq!(all[0].lined_up(), same, "{:.3} {:.3}", all[0].share, all[0].in_place);
+            assert!(!same || (all[0].motion.x.x + 1.0).abs() < 1e-6 && all.iter().skip(1).all(|p| p.motion.x.x < -0.5 || !p.lined_up()), "{:?}", all[0].motion);
+        }
+    }
     let block = |l: f64, w: f64| made(&[boxed(l * IN, w * IN, 0.75 * IN), hole(IN, IN, 0.3 * IN)]);
     let (a, b) = (block(6.0, 4.0), block(4.5, 3.0));
     let all = placings(&solid(&a).unwrap(), &solid(&b).unwrap(), LIMITS, 0.05, &|| false).unwrap();
