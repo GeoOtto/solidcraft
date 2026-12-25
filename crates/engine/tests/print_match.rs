@@ -3230,6 +3230,19 @@ fn a_zero_on_a_bore_moves_its_own_part_and_names_the_bore() {
     run(&mut s, "edit.undo", json!({}));
     assert!(bodies(&s).iter().all(|x| x.abs() < 1e-9), "one undo puts it back");
 
+    // Two rows whose 0s are at different places: said with both, and X stays.
+    let mut s = plates(&[(32.0, 3.0), (70.0, 8.0), (81.0, 2.0), (95.0, 3.0)]);
+    // 32, 70 and 81 mm from the left end.
+    let ends = [(".000", 60.0, 90.0), ("1.260", 92.0, 90.0), ("2.756", 130.0, 90.0), ("3.189", 141.0, 90.0)];
+    let plane = put_ordinates(&mut s, &[&row[..], &ends[..]].concat());
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    let mut two: Vec<f64> = zero["differ_mm"][0].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    two.sort_by(f64::total_cmp);
+    assert!(two.len() == 2 && two[0].abs() < 1e-6 && (two[1] - 70.0).abs() < 1e-6, "{zero}");
+    assert!(zero["zero_mm"][0].is_null() && zero["at_origin"] == false, "{zero}");
+    assert!(s.execute("print.zero_move", &json!({"plane": plane})).is_err());
+
     // The same holes again 54 mm along: two bores fit the row.
     let mut s = plates(&[(20.0, 3.0), (58.0, 8.0), (69.0, 2.0), (83.0, 3.0), (74.0, 1.0), (112.0, 8.0), (123.0, 2.0), (137.0, 3.0)]);
     let plane = put_ordinates(&mut s, &row);
