@@ -38,7 +38,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer, default_fixture"),
+        .params("folder: the fixture library folder → name, fixtures: [CAM-model fixture], problems: [{index, id?, message}], newer, default_fixture, hashes: [each entry's hash, the `was` of cam.fixtures.save/remove]"),
     CommandSpec::new("cam.fixtures.add", "Add Fixture", crate::checked!("cam.fixtures.add", add))
         .icon("import")
         .contract(&ADD)
@@ -71,7 +71,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("folder; path: the model file inside the folder (STEP) → bodies: [name], sha256"),
 ];
 
-fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
+pub(super) fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
     let dir = Path::new(folder);
     if folder.trim().is_empty() || !dir.is_dir() {
         return Err(bad(cmd, format!("{folder:?} is not a folder")));
@@ -81,13 +81,13 @@ fn library_path(cmd: &str, folder: &str) -> Result<PathBuf> {
 
 /// A library as read, with the file's bytes (`None` when there was no file yet), so a save can
 /// tell whether someone else saved it meanwhile.
-struct Read {
-    imported: fixture::Imported,
-    bytes: Option<Vec<u8>>,
+pub(super) struct Read {
+    pub(super) imported: fixture::Imported,
+    pub(super) bytes: Option<Vec<u8>>,
 }
 
 /// The file's bytes as they are now; `None` when there is no file.
-fn library_bytes(cmd: &str, path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn library_bytes(cmd: &str, path: &Path) -> Result<Option<Vec<u8>>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -97,7 +97,7 @@ fn library_bytes(cmd: &str, path: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// The library in `folder`; an empty one when the folder has no library file yet.
-fn read_library(cmd: &str, folder: &str, must_exist: bool) -> Result<Read> {
+pub(super) fn read_library(cmd: &str, folder: &str, must_exist: bool) -> Result<Read> {
     let path = library_path(cmd, folder)?;
     let Some(bytes) = library_bytes(cmd, &path)? else {
         if must_exist {
@@ -113,6 +113,8 @@ fn read_library(cmd: &str, folder: &str, must_exist: bool) -> Result<Read> {
 /// lost), was written by a newer SolidCraft, or changed since it was read (another PC saved the
 /// shared folder meanwhile: read it again and redo the change).
 fn write_library(cmd: &str, folder: &str, read: &Read, library: &FixtureLibrary) -> Result<()> {
+    // The library changes: a model it lacked may be in it now.
+    super::manufacture_fixture_design::forget_library_finds(Path::new(folder));
     if !read.imported.problems.is_empty() {
         return Err(bad(
             cmd,
@@ -185,9 +187,11 @@ fn library(_s: &mut Session, p: &Value) -> Result<Value> {
     let read = read_library(CMD, &r.folder, false)?;
     let fixtures = read.imported.library.fixtures.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
     let problems = read.imported.problems.iter().map(|p| json!({"index": p.index, "id": p.id, "message": p.message})).collect::<Vec<_>>();
+    let hashes = read.imported.library.fixtures.iter().map(super::manufacture_fixture_edit::entry_hash).collect::<Vec<_>>();
+    let back = read.imported.library.fixtures.iter().map(fixture::edit::fixed_jaw_at_back).collect::<Vec<_>>();
     let default = read.imported.library.default_fixture.as_ref().filter(|d| read.imported.library.fixtures.iter().any(|f| &f.id == *d));
     Ok(
-        json!({"name": read.imported.library.name, "fixtures": fixtures, "problems": problems, "newer": read.imported.newer.is_some(), "default_fixture": default}),
+        json!({"name": read.imported.library.name, "fixtures": fixtures, "problems": problems, "newer": read.imported.newer.is_some(), "default_fixture": default, "hashes": hashes, "fixed_jaw_back": back}),
     )
 }
 
@@ -253,7 +257,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let stock_box = match (&setup.stock, r.stock_box) {
         (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
-        (_, None) => None,
+        (_, None) => super::manufacture_toolpath::fixture_stock_box(s, setup),
     };
     let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
     let mut findings = placed.findings.clone();
@@ -263,18 +267,31 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("{folder:?} is not a folder")));
         }
         for u in &setup.workholding {
-            match model_hash(dir, &u.def.model.path) {
-                Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.def.id.clone(), path: u.def.model.path.clone() }),
-                Ok(h) if h != u.def.model.sha256 => {
-                    findings.push(SetupFinding::ModelChanged { fixture: u.def.id.clone(), path: u.def.model.path.clone() })
+            // The fixture's model, and a fitted jaw set's own file.
+            let fitted = placed.fixtures.iter().find(|f| f.id == u.use_id()).and_then(|f| f.jaw_set.as_ref());
+            let own = fitted.and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n)).and_then(|j| j.model.as_ref());
+            for m in std::iter::once(&u.def.model).chain(own) {
+                match model_hash(dir, &m.path) {
+                    Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.use_id().to_string(), path: m.path.clone() }),
+                    Ok(h) if h != m.sha256 => findings.push(SetupFinding::ModelChanged { fixture: u.use_id().to_string(), path: m.path.clone() }),
+                    Ok(_) => {}
                 }
-                Ok(_) => {}
             }
         }
     }
-    let fixtures =
-        placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip})).collect::<Vec<_>>();
-    let bodies = placed.bodies.iter().map(|b| json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)})).collect::<Vec<_>>();
+    let fixtures = placed
+        .fixtures
+        .iter()
+        .map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip, "jaw_set": f.jaw_set}))
+        .collect::<Vec<_>>();
+    let bodies = placed
+        .bodies
+        .iter()
+        .map(|b| match &b.model {
+            None => json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame)}),
+            Some(m) => json!({"fixture": b.fixture, "body": b.body, "frame": frame_json(&b.frame), "model": m.path}),
+        })
+        .collect::<Vec<_>>();
     let mut unchecked = Vec::new();
     if r.check_models {
         let Some(folder) = &r.folder else { return Err(bad(CMD, "`check_models` needs `folder`")) };

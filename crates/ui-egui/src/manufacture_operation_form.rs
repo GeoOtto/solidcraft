@@ -29,7 +29,7 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
-    Engrave, EngraveContent, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
+    Engrave, EngraveContent, FaceEnds, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
     ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
     TraceChamfer, WorkOffset,
 };
@@ -609,6 +609,10 @@ pub struct OperationForm {
     /// form shows them (Fern).
     pub chamfer_profile: EdgeProfile,
     pub chamfer_cusp: f64,
+    /// Face: the passes' run past the stock and the arcs at their ends, as the operation holds
+    /// them (`None`: worked out from the tool), and the diameter of the tool they were for.
+    pub face_ends: Option<FaceEnds>,
+    face_ends_tool: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -1079,6 +1083,8 @@ impl OperationForm {
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             rest: false,
+            face_ends: None,
+            face_ends_tool: 0.0,
             serial: false,
             text: String::new(),
             digits: ENGRAVE_DIGITS.to_string(),
@@ -1222,6 +1228,27 @@ impl OperationForm {
         self
     }
 
+    /// The ends a facing operation is saved with: what it holds, keeping its run past the stock and
+    /// its share of an arc when the form's tool is another size.
+    fn saved_face_ends(&self, doc: &Document) -> Option<FaceEnds> {
+        let ends = self.face_ends?;
+        Some(doc.manufacture.tool(&self.tool).map_or(ends, |t| ends.for_another_tool(self.face_ends_tool, t.diameter)))
+    }
+
+    /// What a facing's row says: how far the cutter's edge runs past the stock, and the arc.
+    fn face_ends_text(&self, doc: &Document) -> Option<String> {
+        let d = doc.manufacture.tool(&self.tool)?.diameter;
+        let ends = self.saved_face_ends(doc).unwrap_or_else(|| FaceEnds::for_tool(d));
+        let shown = |mm: f64| length_input::shown(doc, mm);
+        let (run, arc) = (ends.extension - 0.5 * d, shown(ends.arc_radius));
+        // Saved with less than half the cutter: its edge never gets past the stock.
+        Some(if run < 0.0 {
+            tr!("ui.cam_op_face_ends_short", run = &shown(-run), arc = &arc).to_string()
+        } else {
+            tr!("ui.cam_op_face_ends_value", run = &shown(run), arc = &arc).to_string()
+        })
+    }
+
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
     fn lead_share(&self) -> f64 {
         self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
@@ -1268,6 +1295,7 @@ impl OperationForm {
                 form.strategy = choice;
                 form.cutting_feed_unseen = choice == StrategyChoice::Drill;
                 form.read_strategy(doc, s);
+                form.face_ends_tool = p.tool(&o.tool).map_or(0.0, |t| t.diameter);
             }
             None => {
                 form.kept_kind = Some(o.kind.clone());
@@ -1298,7 +1326,10 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes } => self.read_passes(doc, passes),
+            Strategy::Face { passes, ends } => {
+                self.face_ends = *ends;
+                self.read_passes(doc, passes);
+            }
             Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
@@ -2254,7 +2285,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()? },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.saved_face_ends(doc) },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
@@ -5120,6 +5151,17 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// How far a facing runs past the stock and its arc, to read: the cutter sets them. One saved with
+/// its own says so, with a button back to the cutter's.
+fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let Some(text) = form.face_ends_text(doc) else { return };
+    let help = if form.face_ends.is_some() { tr!("ui.cam_op_face_ends_own") } else { tr!("ui.cam_op_tip_face_ends") };
+    tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_face_ends"), &text));
+    if form.face_ends.is_some() && action(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter"), tr!("ui.cam_op_tip_face_ends_cutter")) {
+        form.face_ends = None;
+    }
+}
+
 /// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
 /// none) where there is nothing to choose.
 fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
@@ -5262,6 +5304,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = depths;
         }
         draw_contour_passes(doc, ui, form);
+        if form.strategy == StrategyChoice::Face {
+            face_ends_row(doc, ui, form);
+        }
     }
 
     form.follow_groups(doc);

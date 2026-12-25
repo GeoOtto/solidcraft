@@ -211,6 +211,27 @@ pub struct FixtureGeometry {
     pub top_faces: Vec<f64>,
 }
 
+/// One fixture of the setup's workholding as the machinist fits it: which jaws go on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetFixture {
+    /// Its id in the setup.
+    pub id: String,
+    /// The library's name for it ("6 in Kurt").
+    pub name: String,
+    /// The jaw set fitted ("gripper", "dovetail", "soft"), whether the setup names it or it was
+    /// picked for the stock; `None` for the plain jaws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<String>,
+    /// The work offset its parts run in, as the control reads it ("G55", "G154 P3"), when the
+    /// setup gives it one (three vises on one table, one offset each).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<String>,
+    /// The fixture's record page in ProShop (the library's `proshop` link, `https://` only), so
+    /// the sheet can open it; `None` when the library entry has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proshop: Option<String>,
+}
+
 /// What the time worked out from the toolpaths alone does not count (before a program is posted).
 const TOOLPATH_TIME_LEAVES_OUT: [&str; 6] = [
     "speeding up and slowing down",
@@ -230,6 +251,11 @@ pub struct SetupExtras {
     pub stock_box: Option<BoxWcs>,
     pub part: Option<PartGeometry>,
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding placed, with the jaws each fixture takes (the caller places it).
+    pub workholding: Vec<SheetFixture>,
+    /// What placing the workholding found that the machinist must know before loading (jaws
+    /// picked for the stock, jaws wanted but missing); shown with the setup's own findings.
+    pub placement_findings: Vec<SetupFinding>,
     /// The posted program's time on the machine, when one was posted and could be read back.
     pub program_time: Option<NcTime>,
 }
@@ -267,6 +293,9 @@ pub struct SheetSetup {
     pub part: Option<PartGeometry>,
     #[serde(default)]
     pub fixtures: Vec<FixtureGeometry>,
+    /// The workholding in the setup's order, each with the jaws it takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workholding: Vec<SheetFixture>,
     /// Lowest and highest tool tip, mm, in this setup's WCS.
     pub min_z: Option<f64>,
     pub max_z: Option<f64>,
@@ -549,6 +578,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         stock_box: stock_box(&setup.stock).or(extras.stock_box.filter(|b| box_size(*b).is_some())),
         part: extras.part,
         fixtures: extras.fixtures,
+        workholding: extras.workholding,
         min_z: total.z_range.map(|r| r.0),
         max_z: total.z_range.map(|r| r.1),
         cutting_distance: total.cutting_distance,
@@ -569,7 +599,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         plan_picture: extras.plan_picture,
         tools,
         operations,
-        findings: setup.findings.iter().map(|f| setup_finding(f, input.units())).collect(),
+        findings: setup_findings(setup, &extras.placement_findings, input.units()),
         before_loading: saw_steps(input, setup),
     }
 }
@@ -623,6 +653,18 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
         .collect()
 }
 
+/// The setup's own findings, then what placing its workholding found, each said once.
+fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: SheetUnits) -> Vec<SheetFinding> {
+    let mut out: Vec<SheetFinding> = Vec::new();
+    for f in setup.findings.iter().chain(placed) {
+        let line = setup_finding(f, units);
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,
 /// an unknown one as a plain warning.
 pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFinding {
@@ -652,6 +694,12 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             "fixture_missing",
             format!("Fixture {fixture} is not in the fixture library: the setup was made without it, so nothing checks the stock against it"),
         ),
+        SetupFinding::StockHeldTwice { fixture, first } => {
+            ("stock_held_twice", format!("Fixture {fixture} holds the same stock as {first}: give it a place on the table, or take it out"))
+        }
+        SetupFinding::FixtureTwiceInTemplate { fixture } => {
+            ("fixture_twice_in_template", format!("The setup's template named fixture {fixture} twice: the setup was made with the first only"))
+        }
         SetupFinding::ZeroNotFromTemplate { why } => {
             ("zero_not_from_template", format!("The zero was not set from the setup's template ({why}): set the zero for this job"))
         }
@@ -660,6 +708,34 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         }
         SetupFinding::PreOpDiffers { other, what } => {
             ("pre_op_differs", format!("This setup and {other} do not agree on the dovetail blank: {what}"))
+        }
+        SetupFinding::JawSetMissing { fixture, wanted, why } if why.is_empty() => (
+            "jaw_set_missing",
+            format!("Fixture {fixture} has no {wanted} jaws with their height set: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::JawSetMissing { fixture, wanted, why } => (
+            "jaw_set_missing",
+            format!("Fixture {fixture}: {why}, so its {wanted} jaws can't be used: it is shown with its plain jaws, so the stock may not sit as cut"),
+        ),
+        SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
+            "opening_not_on_stock",
+            format!(
+                "{fixture}: the jaws are opened to {}, but the stock is {} across them: set the opening to the stock",
+                length(*opening, units, true),
+                length(*stock, units, true)
+            ),
+        ),
+        SetupFinding::OffsetDiffersFromFixture { fixture, fixture_offset, setup_offset } => (
+            "offset_differs_from_fixture",
+            format!(
+                "Fixture {fixture} holds the stock and runs in {}, but this setup's program uses {}",
+                work_offset_code(*fixture_offset).unwrap_or_else(|| "an offset that does not exist".into()),
+                work_offset_code(*setup_offset).unwrap_or_else(|| "an offset that does not exist".into())
+            ),
+        ),
+        SetupFinding::JawSetPicked { fixture, set } => ("jaw_set_picked", format!("Fixture {fixture}: {set} jaws, picked for this stock")),
+        SetupFinding::ParallelsLeftOut { fixture } => {
+            ("parallels_left_out", format!("Fixture {fixture}: parallels left out, the dovetail stock sits on its step"))
         }
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
@@ -754,7 +830,8 @@ fn clean_extras(setup: &str, mut e: SetupExtras, warnings: &mut Vec<String>) -> 
     e
 }
 
-fn work_offset_code(offset: WorkOffset) -> Option<String> {
+/// A work offset as the control reads it ("G55", "G154 P3"); `None` for one that does not exist.
+pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
     if !offset.is_valid() {
         return None;
     }

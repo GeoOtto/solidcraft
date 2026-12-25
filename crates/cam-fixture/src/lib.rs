@@ -12,13 +12,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod answers;
+pub mod edit;
 pub mod place;
+pub mod saved;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};
 use solidcraft_format::{Family, FormatError, Formats, Newer};
 
-pub use place::{PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, place, stock_bounds};
+pub use place::{PlaceError, PlacedBody, PlacedFixture, PlacedParallel, Placement, StockBox, hold_stock_in, mount_place, place, stock_bounds};
 
 /// The largest fixture library file read, in bytes.
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -217,6 +220,11 @@ fn text(name: &str, s: &str) -> Result<(), String> {
     if s.trim().is_empty() || s.chars().count() > 500 { Err(format!("`{name}` must be text of 1 to 500 characters")) } else { Ok(()) }
 }
 
+/// 64 lower-case hex digits.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A model path: relative to the library folder, `/` between names, no `..`, no drive or root.
 pub fn model_path_is_valid(path: &str) -> bool {
     !path.is_empty()
@@ -239,8 +247,13 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
     if !model_path_is_valid(&def.model.path) {
         return Err("the model's path must be relative to the library folder, with `/` between names and no `..`".into());
     }
-    if def.model.sha256.len() != 64 || !def.model.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if !is_sha256(&def.model.sha256) {
         return Err("the model's sha256 must be 64 lower-case hex digits".into());
+    }
+    if let Some(link) = &def.proshop
+        && !edit::proshop_link_is_valid(link)
+    {
+        return Err(format!("the ProShop link must start with https:// and be at most {} characters, with no spaces", edit::MAX_LINK_CHARS));
     }
     items("parts", def.parts.len())?;
     items("jaw sets", def.jaw_sets.len())?;
@@ -275,6 +288,12 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if d.moves_with_jaw && def.slide.is_none() {
             return Err(format!("datum `{}` moves with the jaw, but the fixture has no slide", d.id));
+        }
+        if d.moves_with_jaw && d.on_fixed_jaw {
+            return Err(format!("datum `{}` is on both jaws: say which one it rides", d.id));
+        }
+        if d.on_fixed_jaw && def.slide.is_none() {
+            return Err(format!("datum `{}` rides the fixed jaw, but the fixture has no slide", d.id));
         }
     }
     if let Some(seat) = &def.seat {
@@ -326,6 +345,34 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if def.jaw_sets[..i].iter().any(|o| o.name == j.name) {
             return Err(format!("two jaw sets are named `{}`", j.name));
         }
+        if let Some(m) = &j.model {
+            if !model_path_is_valid(&m.path) {
+                return Err(format!(
+                    "jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`",
+                    j.name
+                ));
+            }
+            if !is_sha256(&m.sha256) {
+                return Err(format!("jaw set `{}`: its model's sha256 must be 64 lower-case hex digits", j.name));
+            }
+            let has_jaws = def.parts.iter().any(|p| matches!(p.role, PartRole::FixedJaw | PartRole::MovingJaw));
+            if has_jaws && j.replaces.is_empty() {
+                return Err(format!("jaw set `{}` has its own model, so it must name the fixture's jaw bodies it replaces", j.name));
+            }
+        }
+        if let Some(f) = &j.frame {
+            frame("jaw set frame", f)?;
+        }
+        if let Some(d) = j.grip_inset {
+            // Below 0 the grip faces stand forward of the jaw faces (stepped soft jaws).
+            length("jaw set's grip inset", d)?;
+        }
+        items("replaced bodies", j.replaces.len())?;
+        for b in &j.replaces {
+            if !def.parts.iter().any(|p| p.bodies.iter().any(|x| x == b)) {
+                return Err(format!("jaw set `{}` replaces body `{b}`, which no part of the fixture has", j.name));
+            }
+        }
         if let Some(seat) = &j.seat {
             frame("jaw set seat", &seat.frame)?;
             positive("jaw set's jaw height", seat.jaw_height)?;
@@ -340,6 +387,9 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if def.configs[..i].iter().any(|o| o.name == c.name) {
             return Err(format!("two configurations are named `{}`", c.name));
         }
+        if c.plain_jaws && c.jaw_set.is_some() {
+            return Err(format!("configuration `{}` names a jaw set and plain jaws both", c.name));
+        }
         if let Some(j) = &c.jaw_set
             && !def.jaw_sets.iter().any(|s| &s.name == j)
         {
@@ -353,8 +403,8 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let solidcraft_cam_model::Opening::Value { mm } = c.opening {
             length("opening", mm)?;
-            if mm < 0.0 {
-                return Err("`opening` must not be negative".into());
+            if mm < 0.0 && !def.slide.is_some_and(|s| s.centering) {
+                return Err("`opening` below 0 (jaws flipped past closed) is only for a centering vise".into());
             }
         }
     }
