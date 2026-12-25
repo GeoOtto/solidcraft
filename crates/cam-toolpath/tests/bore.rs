@@ -19,6 +19,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    both_ways: false,
 };
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 

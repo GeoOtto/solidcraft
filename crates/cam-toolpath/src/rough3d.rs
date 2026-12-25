@@ -329,7 +329,7 @@ fn cleared_down_to(moves: &[Move], z: f64, from: f64, floors: &[Floor], top: f64
 }
 
 /// The XY box of the regions (arcs by their whole circle).
-fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
+pub(crate) fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     let mut add = |x: f64, y: f64, r: f64| {
@@ -1421,7 +1421,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 air.as_deref(),
                 kept,
             ) {
-                Ok(Cleared { moves, findings, mut uncut }) => {
+                Ok(Cleared { moves, findings, mut uncut, .. }) => {
                     uncut.append(&mut standing);
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
@@ -1844,6 +1844,7 @@ mod tests {
             feed_plane: None,
             link: 3000.0,
             link_gap: 0.1,
+            both_ways: false,
         };
         let s = Rough3d {
             top: 20.0,

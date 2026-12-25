@@ -23,6 +23,10 @@ pub(crate) struct Path {
     role: MoveRole,
 }
 
+/// How far above a floor already cut the plunge feed starts, mm (.1 in): the way down to there is
+/// through air.
+pub const LANDING: f64 = 2.54;
+
 /// The feed of a helix falling at `angle` that cuts all the way round: the cutting feed, held so
 /// that the tool never goes straight down faster than the plunge feed, and never under the ramp's.
 pub(crate) fn helix_feed(feeds: &Feeds, angle: f64) -> f64 {
@@ -214,6 +218,23 @@ impl Path {
         }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);
+    }
+
+    /// [`Self::retract_and_enter`] where the tool's whole column is already cut (or air) down to
+    /// `z`: down at `fast` to [`LANDING`] above it, the plunge feed only from there.
+    pub fn retract_and_land(&mut self, p: Vec2, z: f64, retract: f64, clearance: f64, fast: f64) {
+        self.retract_and_enter(p, z, retract, clearance);
+        let above = z + LANDING;
+        let plunge = self.feeds.plunge;
+        if fast > plunge
+            && let [.., before, down] = self.moves.as_mut_slice()
+            && before.to[2] > above + TOL
+        {
+            down.to[2] = above;
+            down.feed = fast;
+            self.pos = Some([p.x, p.y, above]);
+            self.line([p.x, p.y, z], plunge);
+        }
     }
 
     /// Ramps down along `segs` (a closed loop starting at the current point) from `z_from` to

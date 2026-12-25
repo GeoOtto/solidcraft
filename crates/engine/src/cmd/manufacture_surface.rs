@@ -232,11 +232,19 @@ pub(crate) fn generate_3d_with(
                 _ => None,
             };
             let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
+            // The most side load the passes take without leaving stock standing: a larger optimal load
+            // is cut at that and said, never refused (George, 2026-12-08: Generate never refuses).
+            let style = solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp;
+            let most = solidcraft_cam_toolpath::adaptive::most_load(style) * cutter.radius;
+            let over = optimal_load.is_finite() && *optimal_load > most && cutter.radius > 0.0;
+            // (A load typed as exactly the most can come out a rounding past it.)
+            let load_note = (over && *optimal_load > most + 1e-6)
+                .then(|| FindingKind::note(solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE, &[*optimal_load, most]));
             let s = Rough3d {
                 top: passes.top,
                 bottom: passes.bottom,
                 stepdown: passes.stepdown,
-                ae: *optimal_load,
+                ae: if over { most } else { *optimal_load },
                 tolerance,
                 ramp_angle: passes.ramp_angle,
                 helix_diameter: passes.helix_diameter,
@@ -244,7 +252,7 @@ pub(crate) fn generate_3d_with(
                 // fixture or stock that stands above it (Verify Vera on #365), as finishing does.
                 retract_height: link_z,
                 clearance_height: passes.clearance_height.max(link_z),
-                style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                style,
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
@@ -263,7 +271,11 @@ pub(crate) fn generate_3d_with(
             let at_once: rough3d::Spread<'_> = &levels_at_once;
             let got = rough3d::rough_outside(&Solidcore, part, &stack, cutter, &regions, &s, &feeds, left, fixtures, stop, Some(at_once), outside)
                 .map_err(|e| e.to_string())?;
-            (got.moves, got.findings)
+            let mut found = got.findings;
+            if let Some(kind) = load_note {
+                found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
+            }
+            (got.moves, found)
         }
         Strategy::Parallel3d { angle, direction, .. } => {
             // Smoothed by default at half the tolerance (George, 2026-12-06), the passes made at
