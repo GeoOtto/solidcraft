@@ -430,7 +430,10 @@ fn a_small_change_says_how_much() {
         m.old[6]
     );
     // The flat it goes through has not moved: only its edge has.
-    assert_eq!((m.old[1].state, m.old[1].off(LIMITS)), (State::Outline, false));
+    assert_eq!(
+        (m.old[1].state, m.old[1].off(LIMITS)),
+        (State::Outline, false)
+    );
     let m = told(&a, &Plate::new([100.0, 60.0, 20.01], &HOLES, None));
     assert!(
         m.old[1].state == State::Slight && (m.old[1].apart - 0.01).abs() < 1e-6,
@@ -579,6 +582,92 @@ impl Measured for Free {
         } else {
             Answer::Beyond
         }
+    }
+}
+
+/// A plate whose free-form top the kernel can say nothing about.
+struct Blind(Plate);
+impl Measured for Blind {
+    fn shape(&self) -> &Shape {
+        &self.0.shape
+    }
+    fn to_edge(&self, edge: usize, p: Vec3, reach: f64) -> Answer<f64> {
+        self.0.to_edge(edge, p, reach)
+    }
+    fn to_face(&self, face: usize, p: Vec3, reach: f64) -> Answer<Foot> {
+        if matches!(self.0.shape.faces[face].form, Form::Free(_)) {
+            return Answer::Unknown;
+        }
+        self.0.to_face(face, p, reach)
+    }
+}
+
+/// Another outline explains nothing about a surface that could not be measured.
+#[test]
+fn a_free_form_face_that_ends_elsewhere_and_was_not_measured_is_unsure() {
+    let made = |size: [f64; 3]| {
+        let mut p = Plate::new(size, &HOLES, None);
+        p.shape.faces[1].form = Form::Free(None);
+        Blind(p)
+    };
+    for longer in [0.0, 0.5, 2.54] {
+        let m = whole(&made(SIZE), &made([SIZE[0] + longer, SIZE[1], SIZE[2]]));
+        assert_eq!(m.old[1].state, State::Unsure, "{longer}");
+        assert_eq!(m.new[1].state, State::Unsure, "{longer}");
+    }
+}
+
+/// A round flat alone, its outline known at points from `start` on.
+struct Disc(Shape);
+impl Disc {
+    fn new(start: f64) -> Disc {
+        let at = |k: usize| {
+            let a = start + TURN * k as f64 / 8.0;
+            Vec3::new(50.0 * det::cos(a), 50.0 * det::sin(a), 0.0)
+        };
+        Disc(Shape {
+            faces: vec![FaceShape {
+                form: Form::Plane {
+                    normal: Vec3::Z,
+                    point: Vec3::ZERO,
+                },
+                edges: vec![0],
+                inside: vec![Inside {
+                    at: Vec3::ZERO,
+                    out: Vec3::Z,
+                }],
+                area: 7854.0,
+            }],
+            edges: vec![EdgeShape {
+                points: (0..=8).map(at).collect(),
+                faces: vec![0],
+            }],
+        })
+    }
+}
+impl Measured for Disc {
+    fn shape(&self) -> &Shape {
+        &self.0
+    }
+    fn to_edge(&self, _: usize, p: Vec3, _: f64) -> Answer<f64> {
+        Answer::Is((p.len() - 50.0).abs())
+    }
+    fn to_face(&self, _: usize, p: Vec3, _: f64) -> Answer<Foot> {
+        Answer::Is(Foot {
+            distance: p.z.abs(),
+            out: Vec3::Z,
+        })
+    }
+}
+
+/// The most a lining up can explain is never less than what it does.
+#[test]
+fn a_round_flat_known_at_other_points_is_not_ruled_out() {
+    let (a, b) = (Disc::new(0.0), Disc::new(TURN / 16.0));
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let found = whole(a, b).share(&a.0, &b.0);
+        assert_eq!(found, 1.0);
+        assert!(share_at_most(a, b, &Rigid3::IDENTITY, LIMITS) >= found);
     }
 }
 

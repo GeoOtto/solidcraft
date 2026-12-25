@@ -740,18 +740,26 @@ fn most<'s, X: Measured, Y: Measured>(
     near: f64,
 ) -> impl Iterator<Item = f64> + 's {
     x.forms.iter().zip(&x.points).map(move |(form, points)| {
-        let theirs: Vec<&Vec<Vec3>> = y
+        let theirs: Vec<(usize, &Vec<Vec3>)> = y
             .forms
             .iter()
             .zip(&y.points)
-            .filter(|(f, p)| gap_within(form, points, f, p, near).is_some())
-            .map(|(_, p)| p)
+            .enumerate()
+            .filter(|(_, (f, p))| gap_within(form, points, f, p, near).is_some())
+            .map(|(j, (_, p))| (j, p))
             .collect();
         if theirs.is_empty() {
             return 0.0;
         }
-        let round = Span::of(theirs.into_iter().flatten().copied());
-        let past = |s: Span| points.iter().any(|p| !s.holds(*p, near));
+        // Their outlines may bow out of the box of the points along them.
+        let bow = theirs
+            .iter()
+            .filter_map(|(j, _)| y.solid.shape().faces.get(*j))
+            .flat_map(|f| &f.edges)
+            .filter_map(|e| y.edges.get(*e))
+            .fold(0.0_f64, |m, e| m.max(e.2));
+        let round = Span::of(theirs.into_iter().flat_map(|(_, p)| p).copied());
+        let past = |s: Span| points.iter().any(|p| !s.holds(*p, near + bow));
         match form {
             Form::Plane { .. } if round.is_none_or(past) => 0.5,
             _ => 1.0,
@@ -972,6 +980,10 @@ fn together<A: Measured, B: Measured>(
     // the other says nothing.
     if free && surface == Answer::Beyond {
         return (State::Changed, 0.0, None);
+    }
+    // Nothing else says that such a surface is the same.
+    if free && surface == Answer::Unknown {
+        return (State::Unsure, gap, spaced());
     }
     let on = match surface {
         Answer::Is(d) => gap.max(d),

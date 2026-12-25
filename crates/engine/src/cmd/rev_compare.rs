@@ -2,7 +2,7 @@
 //! up and matched face by face on their exact surfaces ([`cad_geom::rev_match`]), and what differs
 //! is told as holes, pockets, slots and faces. Only the shape is compared, never the print.
 
-use cad_geom::rev_changes::{Change, Kind, Part, What, changes};
+use cad_geom::rev_changes::{Also, Change, Kind, Part, What, changes};
 use cad_geom::rev_match::{FaceMatch, Limits, Measured, State};
 use cad_geom::rev_place::{Placing, placings};
 use cad_geom::rigid::Rigid3;
@@ -13,7 +13,7 @@ use super::CommandSpec;
 use super::manufacture_casting_feature::FeatureMap;
 use super::rev_solid::{RevSolid, face_reads};
 use crate::params::bad;
-use crate::schema::rev_compare::{CompareRevsParams, RevChange, RevComparison, RevCounts, RevKind, RevPart, RevPlacing, RevWhat};
+use crate::schema::rev_compare::{CompareRevsParams, RevAlso, RevChange, RevComparison, RevCounts, RevKind, RevPart, RevPlacing, RevWhat};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -28,7 +28,7 @@ pub static COMMANDS: &[CommandSpec] =
             "old, new: body names (default: the two selected bodies, or the design's only two, the first as the old one); placing?: which of the \
              answer's `placings` to tell the rest for (default 0, the best) → lined_up, loose, placings (share, as_it_lies, turned_deg, axes, shift, \
              apart_mm), faces: [old, new] counts, changes: a row for each feature that changed (what: moved | resized | offset | reshaped | slight | \
-             outline | new | gone | unsure, with its amounts in mm; old and new: kind, faces, at), unexplained_volume_mm3. Same means within \
+             outline | new | gone | unsure, with its amounts in mm; also: size | depth | shape changed on it besides; old and new: kind, faces, at), unexplained_volume_mm3. Same means within \
              .0001 in. Only the shape is compared: threads, tolerances and notes are on the print",
         )];
 
@@ -147,7 +147,12 @@ fn row(c: &Change) -> RevChange {
         What::Gone => RevWhat::Gone,
         What::Unsure => RevWhat::Unsure,
     };
-    RevChange { what, old: c.old.as_ref().map(part), new: c.new.as_ref().map(part) }
+    let also = |a: &Also| match *a {
+        Also::Size(from_mm, to_mm) => RevAlso::Size { from_mm, to_mm },
+        Also::Depth => RevAlso::Depth,
+        Also::Shape => RevAlso::Shape,
+    };
+    RevChange { what, also: c.also.iter().map(also).collect(), old: c.old.as_ref().map(part), new: c.new.as_ref().map(part) }
 }
 
 fn placed(p: &Placing) -> RevPlacing {

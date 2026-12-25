@@ -25,7 +25,7 @@ use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodi
 use solidcraft_engine::doc::appearance::Look;
 use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_engine::geom::{Mesh, MeshGeom as _, Vec3Geom as _};
-use solidcraft_engine::schema::rev_compare::{RevChange, RevKind, RevPart, RevWhat};
+use solidcraft_engine::schema::rev_compare::{RevAlso, RevChange, RevKind, RevPart, RevWhat};
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_viewport::Camera;
 
@@ -130,6 +130,8 @@ struct Card {
     answer: Answer,
     /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
     moved: bool,
+    /// A setup uses the new body, so it was not moved.
+    used: bool,
     /// What stays lit.
     lit: Option<Lit>,
     hovered: Option<Lit>,
@@ -167,6 +169,8 @@ pub(crate) struct Shown {
     document: String,
     views: [u64; 2],
     names: [String; 2],
+    /// What they are called over the views.
+    labels: Vec<String>,
     looks: [HashMap<usize, Tone>; 2],
     tags: Vec<Tag>,
     /// The triangles of what is gone, where the new body lies.
@@ -212,6 +216,7 @@ pub fn start(app: &mut SolveApp) {
         job: None,
         answer: Answer::None,
         moved: false,
+        used: false,
         lit: None,
         hovered: None,
         opened: None,
@@ -235,7 +240,22 @@ fn bodies(app: &SolveApp) -> Vec<String> {
     world.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect()
 }
 
-/// The old and the new body to start on: the two picked ones, else the first and the last.
+/// What the bodies are called here: one that came in as a file of its own has the file's name
+/// (the body in it is often called the same on every rev), else its own.
+fn labels(app: &SolveApp, names: &[String]) -> Vec<String> {
+    let (world, doc) = (crate::open_meshing::shown_world(app), &app.session.doc);
+    let homes: HashMap<&str, u64> = world.bodies.iter().map(|b| (b.name.as_str(), doc.model_body_component(b))).collect();
+    let label = |name: &String| {
+        let home = homes.get(name.as_str()).filter(|id| **id != 0)?;
+        let part = &doc.components.iter().find(|c| c.id == *home)?.name;
+        let alone = homes.values().filter(|id| *id == home).count() == 1;
+        Some(if alone { part.clone() } else { format!("{part}: {name}") })
+    };
+    names.iter().map(|n| label(n).unwrap_or_else(|| n.clone())).collect()
+}
+
+/// The old and the new body to start on: the two picked ones, else the design's only two. With
+/// more, which one is the new rev is the person's to say.
 fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
     let mut of: Vec<&String> = Vec::new();
     for s in picked {
@@ -248,9 +268,11 @@ fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
     if let [a, b] = of.as_slice() {
         return [Some((*a).clone()), Some((*b).clone())];
     }
-    let old = names.first().cloned();
-    let new = names.last().filter(|n| Some(*n) != old.as_ref()).cloned();
-    [old, new]
+    match (names, of.as_slice()) {
+        ([a, b], _) => [Some(a.clone()), Some(b.clone())],
+        (_, [a]) => [Some((*a).clone()), None],
+        _ => [names.first().cloned(), None],
+    }
 }
 
 /// Start a comparison when the two bodies, or their shapes, are others than the last one's.
@@ -309,12 +331,36 @@ fn poll(app: &mut SolveApp, card: &mut Card, wait: bool) {
     arrived(app, card);
 }
 
-/// An answer came: bring the new body onto the old one when it lies elsewhere, else show it.
+/// Whether a setup of the design uses the body `name`, or the component it is in: as its part, its
+/// stock, a fixture or a jaw, or by a pick on it.
+fn in_a_setup(app: &SolveApp, name: &str) -> bool {
+    let doc = &app.session.doc;
+    let world = crate::open_meshing::shown_world(app);
+    let home = world.body(name).map(|b| doc.model_body_component(b)).filter(|id| *id != 0);
+    let pieces = doc.manufacture.setups.iter().flat_map(|s| &s.workholding).flat_map(|u| u.piece.iter().chain(&u.jaws));
+    if pieces.into_iter().any(|p| Some(p.component) == home) {
+        return true;
+    }
+    let mut left = vec![serde_json::to_value(&doc.manufacture.setups).unwrap_or_default()];
+    while let Some(v) = left.pop() {
+        match v {
+            serde_json::Value::String(s) if s.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")) => return true,
+            serde_json::Value::Array(a) => left.extend(a),
+            serde_json::Value::Object(o) => left.extend(o.into_iter().map(|(_, v)| v)),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// An answer came: bring the new body onto the old one when it lies elsewhere, else show it. One a
+/// setup uses stays where it is until a person presses the fit.
 fn arrived(app: &mut SolveApp, card: &mut Card) {
     let Answer::Found(found) = &card.answer else { return };
     if place(found).is_none() && found.placings.first().is_some_and(|p| p.lined_up()) && !card.moved {
         card.moved = true;
-        if bring(app, card, 0) {
+        card.used = card.picks[1].as_ref().is_some_and(|new| in_a_setup(app, new));
+        if !card.used && bring(app, card, 0) {
             return;
         }
     }
@@ -335,7 +381,8 @@ fn bring(app: &mut SolveApp, card: &Card, n: usize) -> bool {
     let matrix = json!([row(m.x.x, m.y.x, m.z.x, m.shift.x), row(m.x.y, m.y.y, m.z.y, m.shift.y), row(m.x.z, m.y.z, m.z.z, m.shift.z)]);
     match app.run("solid.move", json!({"bodies": [new], "matrix": matrix})) {
         Ok(_) => {
-            app.set_status(tr!("ui.rev_compare.moved", name = new).to_string(), false);
+            let name = labels(app, std::slice::from_ref(new)).pop().unwrap_or_default();
+            app.set_status(tr!("ui.rev_compare.moved", name = &name).to_string(), false);
             true
         }
         Err(e) => {
@@ -410,7 +457,16 @@ fn show_two(app: &mut SolveApp, card: &mut Card) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     read.shapes.iter().for_each(|s| Arc::as_ptr(s).hash(&mut h));
     (views, &read.names, n, rows.len()).hash(&mut h);
-    let shown = Shown { document: card.document.clone(), views, names: read.names.clone(), looks, tags, ghost, key: h.finish() | 1 };
+    let shown = Shown {
+        document: card.document.clone(),
+        views,
+        names: read.names.clone(),
+        labels: labels(app, &read.names),
+        looks,
+        tags,
+        ghost,
+        key: h.finish() | 1,
+    };
     SHOWN.set(Some(Rc::new(shown)));
     card.framed.done = None;
 }
@@ -509,7 +565,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
 /// The view's name, and the rows' numbers on the part.
 pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
     let Some((s, n)) = side(app) else { return };
-    let label = if n == 0 { tr!("ui.rev_compare.old_view", name = &s.names[0]) } else { tr!("ui.rev_compare.new_view", name = &s.names[1]) };
+    let name = s.labels.get(n).unwrap_or(&s.names[n]);
+    let label = if n == 0 { tr!("ui.rev_compare.old_view", name = name) } else { tr!("ui.rev_compare.new_view", name = name) };
     let mut bounds = proj.rect;
     if let Some(right) = crate::shell::left_panels(app).iter().map(|r| r.right()).reduce(f32::max) {
         bounds.min.x = bounds.min.x.max(right).min(bounds.max.x);
@@ -607,6 +664,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let names = bodies(app);
+    let labels = labels(app, &names);
     let t = solidcraft_theme::Tokens::get();
     let title = tr!("cmd.inspect.compare_revs").to_string();
     let screen = ctx.content_rect();
@@ -626,10 +684,10 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     card.picks.iter_mut().zip([("sc_rev_compare_old", tr!("ui.rev_compare.old")), ("sc_rev_compare_new", tr!("ui.rev_compare.new"))])
                 {
                     ui_kit::text(ui, label, ui_kit::Text::Inline);
-                    let current = pick.clone().unwrap_or_default();
+                    let current = names.iter().position(|n| Some(n) == pick.as_ref()).and_then(|n| labels.get(n)).cloned().unwrap_or_default();
                     ui_kit::bounded_dropdown_menu(ui, id, &current, t.form_card_width * 0.5, |ui| {
-                        for name in &names {
-                            if ui.selectable_label(pick.as_ref() == Some(name), name).clicked() {
+                        for (name, label) in names.iter().zip(&labels) {
+                            if ui.selectable_label(pick.as_ref() == Some(name), label).clicked() {
                                 *pick = Some(name.clone());
                             }
                         }
@@ -653,7 +711,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 Answer::Failed(e) => {
                     ui_kit::text(ui, e, ui_kit::Text::Error("rev_compare_error"));
                 }
-                Answer::Found(found) => answer(ui, found, &mut card.lit, &mut hovered, &mut ask, &len),
+                Answer::Found(found) => answer(ui, found, card.used, &mut card.lit, &mut hovered, &mut ask, &len),
             }
         });
     card.hovered = hovered;
@@ -672,6 +730,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
 fn answer(
     ui: &mut egui::Ui,
     found: &RevCompared,
+    used: bool,
     lit: &mut Option<Lit>,
     hovered: &mut Option<Lit>,
     ask: &mut Option<Ask>,
@@ -688,12 +747,40 @@ fn answer(
         ui_kit::text(ui, tr!("ui.rev_compare.loose"), ui_kit::Text::Report("rev_compare_loose", true));
     }
     let rows = rows_of(found, n);
-    if rows.is_empty() {
+    if !rows.is_empty() {
+        ui_kit::text(ui, &tr!("ui.rev_compare.count", count = &rows.len().to_string()), ui_kit::Text::Note("rev_compare_count"));
+        list(ui, &rows, lit, hovered, len);
+    } else {
         match found.volume {
             Some(_) => ui_kit::text(ui, tr!("ui.rev_compare.volume_differs"), ui_kit::Text::Error("rev_compare_volume")),
             None => ui_kit::text(ui, tr!("ui.rev_compare.no_change"), ui_kit::Text::SuccessReport("rev_compare_none")),
         };
     }
+    if found.placings.iter().filter(|p| p.lined_up()).count() > 1 || here.is_none() {
+        if used && here.is_none() {
+            ui_kit::text(ui, tr!("ui.rev_compare.in_a_setup"), ui_kit::Text::Note("rev_compare_in_a_setup"));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui_kit::text(ui, tr!("ui.rev_compare.fits"), ui_kit::Text::Inline);
+            for (i, p) in found.placings.iter().enumerate().filter(|(_, p)| p.lined_up()) {
+                let share = format!("{:.0}", p.share * 100.0);
+                let text = tr!("ui.rev_compare.fit", number = &(i + 1).to_string(), share = &share);
+                if ui_kit::choice_chip(ui, &format!("rev_compare_fit_{i}"), &text, here == Some(i)).clicked() && here != Some(i) {
+                    *ask = Some(Ask::Fit(i));
+                }
+            }
+        });
+    }
+    ui.columns(2, |half| {
+        if let [left, right] = half {
+            notes(left, p, hovered);
+            ui_kit::text(right, tr!("ui.rev_compare.shape_only"), ui_kit::Text::Note("rev_compare_shape_only"));
+        }
+    });
+}
+
+/// A line for each change; pointing at one lights its faces, a click keeps them lit.
+fn list(ui: &mut egui::Ui, rows: &[RevChange], lit: &mut Option<Lit>, hovered: &mut Option<Lit>, len: &dyn Fn(f64) -> String) {
     let height = (ui_kit::row_height() + ui.spacing().item_spacing.y) * LIST_ROWS;
     egui::ScrollArea::vertical().id_salt("rev_compare_rows").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -711,24 +798,6 @@ fn answer(
                 }
             }
         });
-    });
-    if found.placings.iter().filter(|p| p.lined_up()).count() > 1 || here.is_none() {
-        ui.horizontal_wrapped(|ui| {
-            ui_kit::text(ui, tr!("ui.rev_compare.fits"), ui_kit::Text::Inline);
-            for (i, p) in found.placings.iter().enumerate().filter(|(_, p)| p.lined_up()) {
-                let share = format!("{:.0}", p.share * 100.0);
-                let text = tr!("ui.rev_compare.fit", number = &(i + 1).to_string(), share = &share);
-                if ui_kit::choice_chip(ui, &format!("rev_compare_fit_{i}"), &text, here == Some(i)).clicked() && here != Some(i) {
-                    *ask = Some(Ask::Fit(i));
-                }
-            }
-        });
-    }
-    ui.columns(2, |half| {
-        if let [left, right] = half {
-            notes(left, p, hovered);
-            ui_kit::text(right, tr!("ui.rev_compare.shape_only"), ui_kit::Text::Note("rev_compare_shape_only"));
-        }
     });
 }
 
@@ -790,9 +859,12 @@ fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
     let sized = matches!(row.what, RevWhat::Resized { .. } | RevWhat::Reshaped | RevWhat::New | RevWhat::Gone);
     let of = |p: &Option<RevPart>| p.as_ref().map(|p| if sized { name(&p.kind, len) } else { short_name(&p.kind) });
     let what = of(&row.old).or_else(|| of(&row.new)).unwrap_or_default();
-    match row.what {
+    let hole = matches!(row.old.as_ref().map(|p| p.kind), Some(RevKind::Hole { .. }));
+    let told = match row.what {
         RevWhat::Moved { by } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),
         RevWhat::Resized { to_mm, .. } => tr!("ui.rev_compare.resized", what = &what, size = &len(to_mm)),
+        RevWhat::Offset { out_mm, .. } if hole && out_mm < 0.0 => tr!("ui.rev_compare.deeper", what = &what, by = &len(-out_mm)),
+        RevWhat::Offset { out_mm, .. } if hole => tr!("ui.rev_compare.shallower", what = &what, by = &len(out_mm)),
         RevWhat::Offset { by, .. } if by[0].abs().max(by[1].abs()) < NAMED && by[2] > 0.0 => {
             tr!("ui.rev_compare.higher", what = &what, by = &len(by[2]))
         }
@@ -809,7 +881,15 @@ fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
         RevWhat::Gone => tr!("ui.rev_compare.is_gone", what = &what),
         RevWhat::Unsure => tr!("ui.rev_compare.unsure", what = &what),
     }
-    .to_string()
+    .to_string();
+    row.also.iter().fold(told, |row, also| {
+        match also {
+            RevAlso::Size { to_mm, .. } => tr!("ui.rev_compare.also_size", row = &row, size = &len(*to_mm)),
+            RevAlso::Depth => tr!("ui.rev_compare.also_depth", row = &row),
+            RevAlso::Shape => tr!("ui.rev_compare.also_shape", row = &row),
+        }
+        .to_string()
+    })
 }
 
 #[cfg(test)]

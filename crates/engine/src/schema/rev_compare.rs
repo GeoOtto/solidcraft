@@ -111,6 +111,18 @@ pub enum RevWhat {
     Unsure,
 }
 
+/// What else changed on a feature that moved, or has another diameter or place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "also", rename_all = "snake_case")]
+pub enum RevAlso {
+    /// Its diameter (mm).
+    Size { from_mm: f64, to_mm: f64 },
+    /// How deep a hole is.
+    Depth,
+    /// Anything else of its shape.
+    Shape,
+}
+
 /// What a feature is, in mm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -141,6 +153,9 @@ pub struct RevPart {
 pub struct RevChange {
     #[serde(flatten)]
     pub what: RevWhat,
+    /// What changed on it besides; left out when nothing did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<RevAlso>,
     pub old: Option<RevPart>,
     pub new: Option<RevPart>,
 }

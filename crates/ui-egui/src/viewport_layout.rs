@@ -557,7 +557,7 @@ pub(crate) fn shared_room(views: [Rect; 2], obstacles: &[Rect]) -> Option<Layout
     let viewport = Rect::from_center_size(Pos2::ZERO, views[0].size().min(views[1].size()));
     let seen: Vec<Rect> = views.iter().flat_map(|v| obstacles.iter().map(|o| o.translate(-v.center().to_vec2()))).collect();
     let drawable = free_rect(viewport, &seen);
-    drawable.is_positive().then(|| Layout {
+    drawable.is_positive().then_some(Layout {
         viewport,
         drawable,
         middle: drawable,

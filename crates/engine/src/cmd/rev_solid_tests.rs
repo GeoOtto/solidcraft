@@ -1,7 +1,7 @@
 //! Two revisions of made-up parts, compared face by face on real solids. What comes out is judged
 //! by the change itself, and by laying points of every face found the same on the other solid.
 
-use cad_geom::rev_changes::{Change, Kind, What, changes};
+use cad_geom::rev_changes::{Also, Change, Kind, What, changes};
 use cad_geom::rev_match::{Limits, Matches, Measured, State, compare};
 use cad_geom::rev_place::placings;
 use cad_geom::rigid::Rigid3;
@@ -101,7 +101,7 @@ fn unchanged_lies_on(a: &Body, m: &[cad_geom::rev_match::FaceMatch], b: &Body, t
             continue;
         }
         asked[f] += 1;
-        let [p, q, r] = t.map(|i| Vec3::from(mesh.positions[i as usize]));
+        let [p, q, r] = t.map(|i| mesh.positions[i as usize]);
         let flat = (p + q + r) * (1.0 / 3.0);
         // The middle of a facet of a round face lies off the face.
         let Some(uv) = qa.face_uv(f, flat, 0.5) else { continue };
@@ -335,7 +335,11 @@ fn line(c: &Change) -> String {
         What::Slight { by: d, .. } => format!("slight {}", n(d)),
         w => format!("{w:?}").to_lowercase(),
     };
-    format!("{} > {}: {what}", kind(&c.old), kind(&c.new))
+    let also = |a: &Also| match a {
+        Also::Size(a, b) => format!(", {} to {}", n(*a), n(*b)),
+        a => format!(", {a:?}").to_lowercase(),
+    };
+    format!("{} > {}: {what}{}", kind(&c.old), kind(&c.new), c.also.iter().map(also).collect::<String>())
 }
 
 fn lines(a: &Body, b: &Body) -> Vec<String> {
@@ -412,6 +416,56 @@ fn small_and_shape_changes_are_told() {
     assert_eq!(lines(&a, &base(5.0, 10.0 + 0.05 * IN, 30.0)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.1811: out -0.0500"]);
     assert_eq!(lines(&a, &base(5.0, 10.0, 30.0 + 0.1 * IN)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.2811: out -0.1000"]);
     assert!(lines(&a, &a).is_empty());
+}
+
+/// A blind hole as drawn on a print: flat, or with a drill point and a chamfer.
+fn blind(x: f64, d: f64, deep: f64, point: bool) -> Body {
+    let mut steps = vec![boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), round(d / 2.0, 50.0, [x, 40.0, 40.0 - deep], "cut")];
+    if point {
+        let r = d / 2.0;
+        steps.push((
+            "solid.cone",
+            json!({"base": [x, 40.0, 40.0 - deep], "axis": [0, 0, -1], "radius": r, "height": r * 0.6, "operation": "cut", "targets": ["Part"]}),
+        ));
+    }
+    made(&steps)
+}
+
+#[test]
+fn a_depth_that_changed_is_never_left_out() {
+    let i = |x: f64| x * IN;
+    let a = blind(40.0, i(0.5), i(0.75), false);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(1.0), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth"]);
+    // The floor, hardly deeper, is told on its own with its amount.
+    assert_eq!(
+        lines(&a, &blind(40.0, i(0.531), i(0.7502), false)),
+        ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth", "hole 0.5000 > hole 0.5310: slight 0.0002"]
+    );
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(1.25), false)), ["hole 0.5000 > hole 0.5000: out -0.5000"]);
+    let a = blind(40.0, i(0.5), i(0.75), true);
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(1.0), true)), ["hole 0.5000 > hole 0.5000: out -0.2500"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(0.5), true)), ["hole 0.5000 > hole 0.5000: out 0.2500"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), true)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, shape"]);
+}
+
+#[test]
+fn a_size_that_changed_on_a_moved_hole_is_said() {
+    let i = |x: f64| x * IN;
+    let (x, to) = (40.0, 40.0 + i(0.15));
+    let a = blind(x, i(0.5), i(0.75), false);
+    let moved = "hole 0.5000 > hole 0.5000: moved 0.1500 0.0000 0.0000";
+    assert_eq!(lines(&a, &blind(to, i(0.5), i(0.75), false)), [moved]);
+    assert_eq!(lines(&a, &blind(to, i(0.5015), i(0.75), false)), ["hole 0.5000 > hole 0.5015: moved 0.1500 0.0000 0.0000, 0.5000 to 0.5015"]);
+    let l = lines(&a, &blind(to, i(0.5), i(0.7505), false));
+    assert!(matches!(l.as_slice(), [l, floor] if l.ends_with(", depth") && floor.ends_with("slight 0.0005")), "{l:?}");
+    let pocket = |x: f64, wide: f64| made(&[boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), cut_box([20.0, wide, 10.0], [x, 40.0, 30.0])]);
+    let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0 + i(0.0008)));
+    // The wall hardly off its old place is told on its own with its amount.
+    assert!(matches!(l.as_slice(), [l, wall] if l.ends_with(", shape") && wall.ends_with("slight 0.0008")), "{l:?}");
+    let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0));
+    assert!(matches!(l.as_slice(), [l] if l.contains("moved 0.1500") && !l.ends_with("shape")), "{l:?}");
 }
 
 /// Two holes swapped for two others as near: no pairing is guessed. The plate isn't square, or a

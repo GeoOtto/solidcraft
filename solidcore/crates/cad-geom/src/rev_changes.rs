@@ -78,6 +78,17 @@ pub enum What {
     Unsure,
 }
 
+/// What else changed on a feature told as moved, resized or offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Also {
+    /// Its diameter, from and to.
+    Size(f64, f64),
+    /// Where a round wall ends: a hole's depth.
+    Depth,
+    /// Anything else of its shape.
+    Shape,
+}
+
 /// One version's side of a row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
@@ -94,6 +105,8 @@ pub struct Part {
 pub struct Change {
     /// What became of it.
     pub what: What,
+    /// What changed on it besides.
+    pub also: Vec<Also>,
     /// In the old version, in its own place.
     pub old: Option<Part>,
     /// In the new version.
@@ -201,6 +214,65 @@ impl Side<'_> {
             }
         }
         out
+    }
+
+    /// Where the round wall of `radius` among `faces` starts and ends along `axis` from `origin`.
+    /// `None` for an end that is not cut square, within `flat`.
+    fn ends(
+        &self,
+        faces: &[usize],
+        (origin, axis, radius): (Vec3, Vec3, f64),
+        flat: f64,
+    ) -> [Option<f64>; 2] {
+        let on_it = |f: &&crate::rev_match::FaceShape| match f.form {
+            Form::Cylinder {
+                origin: o,
+                axis: a,
+                radius: r,
+            } => {
+                let own = (self.to.point(o), self.to.vector(a));
+                (r - radius).abs() <= 1e-9 * (1.0 + radius)
+                    && one_axis((origin, axis), own, 1e-6 * (1.0 + radius))
+            }
+            _ => false,
+        };
+        let runs: Vec<[f64; 2]> = faces
+            .iter()
+            .filter_map(|f| self.shape.faces.get(*f))
+            .filter(on_it)
+            .flat_map(|f| &f.edges)
+            .filter_map(|e| self.shape.edges.get(*e))
+            .map(|e| {
+                let along = e
+                    .points
+                    .iter()
+                    .map(|p| (self.to.point(*p) - origin).dot(axis));
+                along.fold([f64::INFINITY, f64::NEG_INFINITY], |[l, h], x| {
+                    [l.min(x), h.max(x)]
+                })
+            })
+            .collect();
+        let lo = runs.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let hi = runs.iter().map(|r| r[1]).fold(f64::NEG_INFINITY, f64::max);
+        let square = |at: f64| {
+            runs.iter()
+                .any(|[l, h]| (l - at).abs() <= flat && (h - at).abs() <= flat)
+                .then_some(at)
+        };
+        [square(lo), square(hi)]
+    }
+
+    /// The cones among `faces`: the way each opens, and its half angle.
+    fn cones(&self, faces: &[usize]) -> Vec<(Vec3, f64)> {
+        let forms = faces.iter().filter_map(|f| self.shape.faces.get(*f));
+        forms
+            .filter_map(|f| match f.form {
+                Form::Cone {
+                    axis, half_angle, ..
+                } => Some((self.to.vector(axis), half_angle)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the feature `whole` is.
@@ -349,14 +421,22 @@ fn groups(
     out
 }
 
-/// The shift that lays every face of `a` on one of `b` of the same kind and size.
-fn shift(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, within: f64) -> Option<Vec3> {
+/// The shift that lays every face of `a` on one of `b` of the same kind and nearly the same size,
+/// and those pairs.
+fn shift(
+    a: &Side<'_>,
+    ga: &Group,
+    b: &Side<'_>,
+    gb: &Group,
+    within: f64,
+) -> Option<(Vec3, Vec<(usize, usize)>)> {
     if ga.whole.len() != gb.whole.len() {
         return None;
     }
     let by = b.middle(&gb.whole)? - a.middle(&ga.whole)?;
     let tight = 10.0 * within;
     let mut left: Vec<usize> = gb.whole.clone();
+    let mut pairs = Vec::new();
     for f in &ga.whole {
         let (fa, ma) = (a.shape.faces.get(*f)?, a.middle(&[*f])?);
         let i = left.iter().position(|g| {
@@ -370,9 +450,165 @@ fn shift(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, within: f64) -> Opt
                         && (fa.area - fb.area).abs() <= 0.01 * (fa.area + fb.area)
                 })
         })?;
-        left.swap_remove(i);
+        pairs.push((*f, left.swap_remove(i)));
     }
-    Some(by)
+    Some((by, pairs))
+}
+
+/// Whether a wall ends elsewhere, one square end for the other.
+fn ends_elsewhere(x: [Option<f64>; 2], y: [Option<f64>; 2], same: f64) -> bool {
+    x.into_iter().zip(y).any(|(p, q)| match (p, q) {
+        (Some(p), Some(q)) => (p - q).abs() > same,
+        (None, None) => false,
+        _ => true,
+    })
+}
+
+/// What a feature told as [`What::Moved`] is besides: the pairing allows for a little, and a little
+/// more on a diameter is a change.
+fn besides_moved(
+    a: &Side<'_>,
+    ga: &Group,
+    b: &Side<'_>,
+    gb: &Group,
+    (by, pairs): &(Vec3, Vec<(usize, usize)>),
+    same: f64,
+) -> Vec<Also> {
+    let mut out: Vec<Also> = Vec::new();
+    let mut shape = false;
+    let theirs = b.rounds(&gb.whole);
+    for x in a.rounds(&ga.whole) {
+        let from = (x.0 + *by, x.1);
+        let Some(y) = theirs
+            .iter()
+            .filter(|y| y.3 == x.3 && one_axis(from, (y.0, y.1), 20.0 * same))
+            .min_by(|p, q| (p.2 - x.2).abs().total_cmp(&(q.2 - x.2).abs()))
+        else {
+            shape = true;
+            continue;
+        };
+        let whole = x.4 >= WHOLE_TURN && y.4 >= WHOLE_TURN;
+        if (x.2 - y.2).abs() > same {
+            if whole {
+                out.push(Also::Size(2.0 * x.2, 2.0 * y.2));
+            } else {
+                shape = true;
+            }
+        }
+        let long = |[l, h]: [Option<f64>; 2]| l.zip(h).map(|(l, h)| h - l);
+        let p = long(a.ends(&ga.whole, (x.0, x.1, x.2), same));
+        let q = long(b.ends(&gb.whole, (y.0, x.1, y.2), same));
+        if p.zip(q).is_some_and(|(p, q)| (p - q).abs() > same) {
+            if whole && x.3 {
+                out.push(Also::Depth);
+            } else {
+                shape = true;
+            }
+        }
+    }
+    let form = |s: &Side<'_>, f: usize| s.shape.faces.get(f).map(|f| moved_plane(&f.form, &s.to));
+    // How far each flat is from its partner out of the material, and which way that is.
+    let mut flats: Vec<(Vec3, f64)> = Vec::new();
+    for (f, g) in pairs {
+        if let (Some(Some((n, p))), Some(Some((_, q)))) = (form(a, *f), form(b, *g)) {
+            flats.push((n, (q - p).dot(n)));
+        }
+        let (Some(x), Some(y)) = (a.shape.faces.get(*f), b.shape.faces.get(*g)) else {
+            continue;
+        };
+        let round = matches!(x.form, Form::Cylinder { .. });
+        shape |= !round && !alike(&x.form, &a.to, &y.form, &b.to, same);
+    }
+    // Two walls that face each other moved alike when nothing between them grew.
+    shape |= flats.iter().enumerate().any(|(i, (n, d))| {
+        let rest = flats.iter().skip(i + 1);
+        rest.into_iter()
+            .any(|(m, e)| n.dot(*m) <= -PARALLEL && (d + e).abs() > same)
+    });
+    out.dedup();
+    if shape {
+        out.push(Also::Shape);
+    }
+    out
+}
+
+/// A flat's way out of the material and a point of it.
+fn moved_plane(form: &Form, to: &Rigid3) -> Option<(Vec3, Vec3)> {
+    match form {
+        Form::Plane { normal, point } => Some((to.vector(*normal), to.point(*point))),
+        _ => None,
+    }
+}
+
+/// Whether one feature has a cone (a drill point, a chamfer) the other has not.
+fn other_cones(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group) -> bool {
+    let (x, y) = (a.cones(&ga.whole), b.cones(&gb.whole));
+    let without = |p: &[(Vec3, f64)], q: &[(Vec3, f64)]| {
+        p.iter().any(|(w, g)| {
+            !q.iter()
+                .any(|(v, h)| w.dot(*v) >= PARALLEL && (g - h).abs() <= 1e-6)
+        })
+    };
+    without(&x, &y) || without(&y, &x)
+}
+
+/// What a feature told as [`What::Resized`] is besides.
+fn besides_resized(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, same: f64) -> Vec<Also> {
+    let mut out = Vec::new();
+    if let ([x], [y]) = (a.rounds(&ga.main).as_slice(), b.rounds(&gb.main).as_slice()) {
+        let p = a.ends(&ga.whole, (x.0, x.1, x.2), same);
+        let q = b.ends(&gb.whole, (y.0, x.1, y.2), same);
+        // Both from one place on the axis.
+        let off = (y.0 - x.0).dot(x.1);
+        let q = q.map(|e| e.map(|e| e + off));
+        if ends_elsewhere(p, q, same) {
+            out.push(if x.3 { Also::Depth } else { Also::Shape });
+        }
+    }
+    if other_cones(a, ga, b, gb) && !out.contains(&Also::Shape) {
+        out.push(Also::Shape);
+    }
+    out
+}
+
+/// How far the one end of a hole that lies elsewhere moved, all its walls being where they were:
+/// into the material is negative, as for [`What::Offset`].
+fn deeper(
+    a: &Side<'_>,
+    ga: &Group,
+    b: &Side<'_>,
+    gb: &Group,
+    limits: Limits,
+) -> Option<(f64, Vec3)> {
+    let hole = |s: &Side<'_>, g: &Group| {
+        matches!(s.kind(&g.whole), Kind::Hole(_)) && s.rounds(&g.main).is_empty()
+    };
+    let (ra, rb) = (a.rounds(&ga.whole), b.rounds(&gb.whole));
+    if !hole(a, ga) || !hole(b, gb) || ra.len() != rb.len() {
+        return None;
+    }
+    let mut found = None;
+    for x in &ra {
+        let y = rb.iter().find(|y| {
+            y.3 == x.3
+                && (y.2 - x.2).abs() <= limits.same
+                && one_axis((x.0, x.1), (y.0, y.1), limits.near)
+        })?;
+        let off = (y.0 - x.0).dot(x.1);
+        let p = a.ends(&ga.whole, (x.0, x.1, x.2), limits.same);
+        let q = b.ends(&gb.whole, (y.0, x.1, y.2), limits.same);
+        for ((p, q), way) in p.into_iter().zip(q).zip([-1.0, 1.0]) {
+            let d = match (p, q) {
+                (None, None) => continue,
+                (Some(p), Some(q)) => q + off - p,
+                _ => return None,
+            };
+            if d.abs() > limits.same && found.replace((-way * d, x.1 * d)).is_some() {
+                return None;
+            }
+        }
+    }
+    found
 }
 
 /// Whether two surfaces are of one kind and size, the same way round.
@@ -524,8 +760,8 @@ fn nearest(
         .collect()
 }
 
-/// The rows: what moved, grew, changed, came and went, largest first within each sort. `motion`
-/// carries the old version onto the new; `old_feature` and `new_feature` give the faces that go
+/// The rows: first what could not be measured, then what grew, moved, sits elsewhere, changed,
+/// came and went, then small changes. `motion` carries the old version onto the new; `old_feature` and `new_feature` give the faces that go
 /// with a face as one hole, slot or pocket.
 #[must_use]
 pub fn changes(
@@ -550,13 +786,18 @@ pub fn changes(
     let mut ours = wrap(groups(&matches.old, old_feature, gone));
     let mut theirs = wrap(groups(&matches.new, new_feature, gone));
     let mut out = Vec::new();
+    unsure(&a, &b, matches, old_feature, new_feature, &mut out);
     let outline = |m: &[FaceMatch], f: usize| m.get(f).is_some_and(|m| m.state == State::Outline);
     let scores: [Score<'_>; 4] = [
         &|x, y| {
             resized(&a, x, &b, y, limits.near).map(|[d, e]| ((d - e).abs(), What::Resized(d, e)))
         },
-        &|x, y| shift(&a, x, &b, y, limits.same).map(|v| (v.len(), What::Moved(v))),
-        &|x, y| offset(&a, x, &b, y).map(|(out, by)| (out.abs(), What::Offset { out, by })),
+        &|x, y| shift(&a, x, &b, y, limits.same).map(|(v, _)| (v.len(), What::Moved(v))),
+        &|x, y| {
+            offset(&a, x, &b, y)
+                .or_else(|| deeper(&a, x, &b, y, limits))
+                .map(|(out, by)| (out.abs(), What::Offset { out, by }))
+        },
         &|x, y| {
             let d = a.middle(&x.main).zip(b.middle(&y.main));
             let met = |f: &usize| {
@@ -584,8 +825,17 @@ pub fn changes(
                     .filter(|f| g.main.contains(f) || moved && outline(m, *f))
                     .collect()
             };
+            let also = match what {
+                What::Moved(_) => shift(&a, &x, &b, &y, limits.same)
+                    .map(|found| besides_moved(&a, &x, &b, &y, &found, limits.same))
+                    .unwrap_or_default(),
+                What::Resized(..) => besides_resized(&a, &x, &b, &y, limits.same),
+                What::Offset { .. } if other_cones(&a, &x, &b, &y) => vec![Also::Shape],
+                _ => Vec::new(),
+            };
             out.push(Change {
                 what,
+                also,
                 old: Some(a.part(&x, with(&x, &matches.old))),
                 new: Some(b.part(&y, with(&y, &matches.new))),
             });
@@ -594,6 +844,7 @@ pub fn changes(
     for g in theirs.iter().flatten() {
         out.push(Change {
             what: What::New,
+            also: Vec::new(),
             old: None,
             new: Some(b.part(g, g.main.clone())),
         });
@@ -601,6 +852,7 @@ pub fn changes(
     for g in ours.iter().flatten() {
         out.push(Change {
             what: What::Gone,
+            also: Vec::new(),
             old: Some(a.part(g, g.main.clone())),
             new: None,
         });
@@ -613,7 +865,6 @@ pub fn changes(
         [old_feature, new_feature],
         &mut out,
     );
-    unsure(&a, &b, matches, old_feature, new_feature, &mut out);
     out
 }
 
@@ -656,6 +907,7 @@ fn close(
         let to = theirs(&g.main);
         out.push(Change {
             what: What::Slight { by, points },
+            also: Vec::new(),
             old: Some(a.part(&g, g.main.clone())),
             new: Some(b.part(&to, to.main.clone())),
         });
@@ -700,6 +952,7 @@ fn close(
         let (x, y) = (alone(ours), alone(m.with.clone()));
         out.push(Change {
             what: What::Outline,
+            also: Vec::new(),
             old: Some(a.part(&x, x.main.clone())),
             new: Some(b.part(&y, y.main.clone())),
         });
@@ -719,6 +972,7 @@ fn unsure(
     for g in groups(&matches.old, old_feature, is) {
         out.push(Change {
             what: What::Unsure,
+            also: Vec::new(),
             old: Some(a.part(&g, g.main.clone())),
             new: None,
         });
@@ -726,6 +980,7 @@ fn unsure(
     for g in groups(&matches.new, new_feature, is) {
         out.push(Change {
             what: What::Unsure,
+            also: Vec::new(),
             old: None,
             new: Some(b.part(&g, g.main.clone())),
         });

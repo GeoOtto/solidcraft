@@ -103,6 +103,26 @@ fn a_rev_that_came_in_elsewhere_is_moved_onto_the_old_one_once() {
 }
 
 #[test]
+fn a_body_a_setup_uses_is_moved_only_by_a_press() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, true);
+    plate(&mut h, "Rev B", [150.0, 30.0, -7.0], 10.0, false);
+    h.app.run("cam.setup.create", json!({"part_bodies": ["Rev B"]})).unwrap();
+    assert!(in_a_setup(&h.app, "Rev B") && !in_a_setup(&h.app, "Rev A") && !in_a_setup(&h.app, "Rev"));
+    let low =
+        |app: &SolveApp| crate::open_meshing::shown_world(app).body("Rev B").map(|b| b.mesh().positions.iter().fold(f64::MAX, |m, p| m.min(p.x)));
+    start(&mut h.app);
+    settle(&mut h);
+    assert_eq!(listed(), ["Hole 8.00 is gone"]);
+    assert!(low(&h.app).is_some_and(|x| (x - 150.0).abs() < 1e-6), "{:?}", low(&h.app));
+    let mut card = CARD.take().expect("the card is open");
+    assert!(bring(&mut h.app, &card, 0));
+    card.used = false;
+    CARD.set(Some(card));
+    assert!(low(&h.app).is_some_and(|x| x.abs() < 1e-6), "{:?}", low(&h.app));
+}
+
+#[test]
 fn both_parts_stand_in_the_room_above_the_card_and_move_together() {
     let mut h = harness();
     plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
@@ -149,6 +169,19 @@ fn a_design_opened_in_its_place_has_one_view() {
 }
 
 #[test]
+fn a_rev_in_a_component_goes_by_the_name_of_its_file() {
+    let mut h = harness();
+    plate(&mut h, "Part", [0.0; 3], 10.0, false);
+    let id = h.app.run("component.create", json!({"name": "plate_B"})).unwrap()["component"].clone();
+    h.app.run("component.activate", json!({"component": id})).unwrap();
+    plate(&mut h, "Part (2)", [0.0; 3], 12.0, false);
+    let names = ["Part", "Part (2)"].map(String::from);
+    assert_eq!(labels(&h.app, &names), ["Part", "plate_B"]);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [300, 0, 0], "body_name": "Pin"})).unwrap();
+    assert_eq!(labels(&h.app, &names), ["Part", "plate_B: Part (2)"]);
+}
+
+#[test]
 fn a_row_lights_its_faces_on_both() {
     let mut h = harness();
     plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
@@ -165,12 +198,14 @@ fn a_row_lights_its_faces_on_both() {
 }
 
 #[test]
-fn the_two_picked_bodies_are_compared_else_the_first_and_the_last() {
+fn the_two_picked_bodies_are_compared_else_the_only_two() {
     let names = ["A", "B", "C"].map(String::from);
     let body = |b: &str| Sel::Face { body: b.into(), index: 0, point: Vec3::ZERO };
     let some = |a: &str, b: &str| [Some(a.to_string()), Some(b.to_string())];
     assert_eq!(first_picks(&[body("C"), body("C"), body("B")], &names), some("C", "B"));
-    assert_eq!(first_picks(&[body("B")], &names), some("A", "C"));
+    assert_eq!(first_picks(&[body("B")], &names), [Some("B".into()), None]);
+    assert_eq!(first_picks(&[], &names), [Some("A".into()), None]);
+    assert_eq!(first_picks(&[body("B")], &names[..2]), some("A", "B"));
     assert_eq!(first_picks(&[], &names[..1]), [Some("A".into()), None]);
 }
 
@@ -178,7 +213,7 @@ fn the_two_picked_bodies_are_compared_else_the_first_and_the_last() {
 fn rows_read_in_shop_words() {
     let part = |kind| Some(RevPart { kind, faces: vec![0], at: [0.0; 3] });
     let hole = |diameter| part(RevKind::Hole { diameter });
-    let row = |what, old, new| words(&RevChange { what, old, new }, &|mm| format_length(mm, "in", PLACES));
+    let row = |what, old, new| words(&RevChange { what, also: Vec::new(), old, new }, &|mm| format_length(mm, "in", PLACES));
     let pocket = || part(RevKind::Pocket { width: 25.4, length: 50.8 });
     let flat = || part(RevKind::Flat);
     assert_eq!(row(RevWhat::Resized { from_mm: 25.4, to_mm: 28.575 }, hole(25.4), hole(28.575)), "Hole 1.0000 in is now 1.1250 in");
@@ -187,6 +222,15 @@ fn rows_read_in_shop_words() {
     // A floor that went down is lower, whichever way its metal lies.
     assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [0.0, 0.0, -1.27] }, flat(), flat()), "Face is 0.0500 in lower");
     assert_eq!(row(RevWhat::Offset { out_mm: 1.27, by: [0.0, -1.27, 0.0] }, flat(), flat()), "Face moved 0.0500 in -Y");
+    // A hole's floor says how deep it is, whichever way it stands.
+    assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [1.27, 0.0, 0.0] }, hole(6.35), hole(6.35)), "Hole is 0.0500 in deeper");
+    assert_eq!(row(RevWhat::Offset { out_mm: 1.27, by: [0.0, 0.0, 1.27] }, hole(6.35), hole(6.35)), "Hole is 0.0500 in shallower");
+    let also = vec![RevAlso::Size { from_mm: 6.35, to_mm: 6.858 }, RevAlso::Depth, RevAlso::Shape];
+    let moved = RevChange { what: RevWhat::Moved { by: [3.81, 0.0, 0.0] }, also, old: hole(6.35), new: hole(6.858) };
+    assert_eq!(
+        words(&moved, &|mm| format_length(mm, "in", PLACES)),
+        "Hole moved 0.1500 in +X, and its size is now 0.2700 in, and its depth changed, and its shape changed"
+    );
     assert_eq!(row(RevWhat::New, None, hole(12.7)), "Hole 0.5000 in is new");
     assert_eq!(row(RevWhat::Gone, part(RevKind::Slot { width: 6.35, length: 25.4 }), None), "Slot 0.2500 in x 1.0000 in is gone");
 }
