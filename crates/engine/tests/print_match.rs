@@ -757,6 +757,44 @@ fn a_round_parts_hole_from_its_axis_and_bolt_circle_are_accepted() {
     assert_eq!(exported["pmi"]["dimensions"].as_u64(), Some(2), "{exported}");
 }
 
+/// Two bolt circles of one size: the first was taken without a word. One of its own, or both called
+/// out, goes on by itself.
+#[test]
+fn a_bolt_circle_the_part_has_twice_waits_for_a_person() {
+    let bosses = |centers: &[f64]| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 200, "width": 80, "height": 10, "corner": [-50, -40, 0]}));
+        for x in centers {
+            let up =
+                |radius: f64, base: [f64; 3], op: &str| json!({"radius": radius, "height": 20, "base": base, "axis": [0, 0, 1], "operation": op});
+            run(&mut s, "solid.cylinder", up(10.0, [*x, 0.0, 0.0], "join"));
+            for (dx, dy) in [(-30.0, 0.0), (30.0, 0.0), (0.0, 30.0)] {
+                run(&mut s, "solid.cylinder", up(3.0, [x + dx, dy, 0.0], "cut"));
+            }
+        }
+        s
+    };
+    let asked = |count: u32| {
+        json!([{"number": 1, "page": 1, "kind": "dimension", "value": 60.0, "places": 2, "count": count, "diameter_sign": true,
+        "deviations": [0.05, -0.05], "lines": ["\u{00D8}60.00 B.C."]}])
+    };
+    // Three holes are "3X"; two circles are "2X".
+    for (centers, count, waits) in [(vec![0.0], 1, false), (vec![0.0, 100.0], 1, true), (vec![0.0, 100.0], 3, true), (vec![0.0, 100.0], 2, false)] {
+        let mut s = bosses(&centers);
+        let plane = run(&mut s, "print.to_model", print_of(asked(count), "mm"))["plane"].as_u64().unwrap();
+        assert_eq!(s.doc.manufacture.prints[0].rows[0].size.as_ref().unwrap().candidates[0].what, "bolt_circle");
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 999}]}));
+        if !waits {
+            assert!(done["accepted"][0]["one_of"].is_null() && done["accepted"][0]["number"] == json!(1), "{centers:?} {count}X: {done}");
+            continue;
+        }
+        assert!(done["accepted"] == json!([]) && done["left"][0]["why"].as_str().unwrap().contains("in 2 places"), "{centers:?} {count}X: {done}");
+        // By itself it goes on, and says it is one of two.
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+        assert_eq!(done["accepted"][0]["one_of"], json!(2), "{count}X: {done}");
+    }
+}
+
 /// The list a person goes down: every balloon as printed with where it stands, "Leave off" takes
 /// a row's note away for good (a rerun leaves it off), and Accept can still take it later.
 #[test]

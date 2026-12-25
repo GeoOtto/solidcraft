@@ -323,10 +323,10 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
         // Another size of the part reads the same on the print, and its lines don't say this one.
         let reads_same = |r: &PrintRow| {
             let t = standing.get(&r.number).filter(|t| t.laid && !its_size(r) && super::print_faces::another_reads_same(r))?;
-            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| z.count.max(1)))
+            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first())))
         };
         let elsewhere = |r: &PrintRow| {
-            let places = r.size.as_ref().map_or(1, |z| z.count.max(1));
+            let places = r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first()));
             standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
         };
         let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r)).or_else(|| reads_same(r))?));
