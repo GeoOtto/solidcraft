@@ -22,6 +22,9 @@
 //! - With "Along the tool" on, only what a tool standing as the picked setup's or toolpath's does
 //!   can make shows: sizes and places looking down it, and depths along it (George, 2026-12-24:
 //!   "an option to show dimensions in line with this tool axis").
+//! - A callout with several places (4X, TYP) has a tag at each as well, 24.1 to 24.4 (George's card,
+//!   2026-12-24): a click on one opens its line with that place alone lit, a click on the callout
+//!   with all of them.
 //! - A callout with no place on the part says so on its line ([`on_part`]).
 //!
 //! Where everything stands is worked out when the design changes, not every frame.
@@ -34,9 +37,9 @@ use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 use solidcraft_engine::SectionPlane;
-use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord};
+use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord, PrintRow};
 use solidcraft_engine::geom::Vec3Geom as _;
-use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
+use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
 
 use crate::view_pick::InTheWay;
@@ -45,6 +48,8 @@ use crate::{SolveApp, manufacture_print_rows, print_look};
 
 /// A print's plane and the callout's balloon number.
 pub(crate) type Key = (u64, u64);
+/// A callout, and which of its places when it is one's tag that is meant.
+pub(crate) type Hit = (Key, Option<u32>);
 
 /// A tag's radius, points, and the room beside it.
 const TAG_RADIUS: f32 = 9.0;
@@ -55,6 +60,8 @@ const LEAST_TEXT: f32 = 4.5;
 const WRAP: f32 = 220.0;
 /// Room between two callouts beside their points, points.
 const APART: f32 = 5.0;
+/// How far a place's tag stands from the place, points: beside a small hole, not over it.
+const PLACE_OFF: f32 = 14.0;
 /// Most view tiles whose sight is kept.
 const MAX_TILES: usize = 8;
 /// The kinds of callout that are a length, to give in the other unit as well.
@@ -84,9 +91,36 @@ struct Dim {
     on_view: Option<OnView>,
     /// The places it has on the faces it is for, drawn instead of its view's picture of it.
     on_faces: Vec<Place>,
+    /// Its numbered places, when it covers several.
+    numbered: Vec<Numbered>,
     /// The note standing for it, while it waits or once it is accepted as a note.
     note: Option<u64>,
     annotation: Option<PrintAnnotation>,
+}
+
+/// One place of a callout with several: its sub-number, its label (24.3), where it is and the way
+/// it faces, and its other end when it goes through.
+struct Numbered {
+    sub: u32,
+    label: String,
+    at: Vec3,
+    out: Vec3,
+    far: Option<Vec3>,
+}
+
+/// What `print.laid_rows` says of a callout: its view and corners, its places on the faces it is
+/// for, and the other ends of its numbered ones.
+struct Laid {
+    canvas: u64,
+    corners: [[f64; 3]; 4],
+    places: Vec<Place>,
+    far_ends: Vec<FarEnd>,
+}
+
+#[derive(serde::Deserialize)]
+struct FarEnd {
+    sub: u32,
+    at: [f64; 3],
 }
 
 /// A callout on the face it is for, from one side (`print.laid_rows`' `on_faces`).
@@ -202,8 +236,8 @@ impl Place {
     }
 }
 
-/// A callout as drawn last: the view tile, whose it is and its corners on screen.
-type Drawn = (Rect, Key, [Pos2; 4]);
+/// A callout or a place's tag as drawn last: the view tile, whose it is and its corners on screen.
+type Drawn = (Rect, Hit, [Pos2; 4]);
 
 /// A dimension of an annotation plane as drawn this frame: the view tile, the plane, the dimension
 /// and its value's corners, bottom left, bottom right, top right, top left.
@@ -222,10 +256,10 @@ thread_local! {
     static KNOWN: RefCell<Option<Known>> = const { RefCell::new(None) };
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
     /// The callout under the pointer over the part.
-    static HOVERED: RefCell<Option<Key>> = const { RefCell::new(None) };
+    static HOVERED: RefCell<Option<Hit>> = const { RefCell::new(None) };
     static SIGHT: RefCell<Vec<Sight>> = const { RefCell::new(Vec::new()) };
     /// A callout clicked on the part, until the list has jumped to it.
-    static CLICKED: RefCell<Option<Key>> = const { RefCell::new(None) };
+    static CLICKED: RefCell<Option<Hit>> = const { RefCell::new(None) };
 }
 
 fn with_known<R>(app: &SolveApp, f: impl FnOnce(&Known) -> R) -> Option<R> {
@@ -259,12 +293,12 @@ pub(crate) fn on_part(app: &SolveApp, key: Key) -> Option<bool> {
 }
 
 /// The callout under the pointer over the part, for the list to light.
-pub(crate) fn hovered() -> Option<Key> {
+pub(crate) fn hovered() -> Option<Hit> {
     HOVERED.with(|h| *h.borrow())
 }
 
 /// The callout clicked on the part, told once, for the list to jump to.
-pub(crate) fn clicked() -> Option<Key> {
+pub(crate) fn clicked() -> Option<Hit> {
     CLICKED.with(|c| c.borrow_mut().take())
 }
 
@@ -314,9 +348,9 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             }
             .filter(|id| app.session.doc.notes.iter().any(|n| n.id == *id));
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
-            let mut on_faces = Vec::new();
-            let on_view = views.remove(&number).map(|(canvas, corners, places)| {
-                on_faces = places;
+            let (mut on_faces, mut far_ends) = (Vec::new(), Vec::new());
+            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, far_ends: ends }| {
+                (on_faces, far_ends) = (places, ends);
                 let (upright, lines) = set_of(&kept.text, corners);
                 let on_section = print.laid.iter().any(|l| l.canvas == canvas && solidcraft_engine::cmd::print_view_is_section(l));
                 OnView { canvas, corners, upright, lines, on_section }
@@ -355,6 +389,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 status: status.map(str::to_owned),
                 on_view,
                 on_faces,
+                numbered: numbered(kept, &far_ends),
                 note,
                 annotation,
             });
@@ -371,17 +406,27 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
     known
 }
 
-/// Where each callout lies on the views that show: its canvas and corners, and its places on the
-/// faces it is for.
-fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, (u64, [[f64; 3]; 4], Vec<Place>)> {
+/// Where each callout lies on the views that show.
+fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, Laid> {
     let Ok(v) = app.run("print.laid_rows", json!({"plane": plane})) else { return HashMap::new() };
     let rows = v["rows"].as_array().into_iter().flatten().filter(|r| r["shown"] == true);
     rows.filter_map(|r| {
         let corners = serde_json::from_value(r["corners"].clone()).ok()?;
         let places = serde_json::from_value(r["on_faces"].clone()).unwrap_or_default();
-        Some((r["number"].as_u64()?, (r["canvas"].as_u64()?, corners, places)))
+        let far_ends = serde_json::from_value(r["far_ends"].clone()).unwrap_or_default();
+        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, far_ends }))
     })
     .collect()
+}
+
+/// The places of a callout to tag, labelled as the list labels them.
+fn numbered(row: &PrintRow, far_ends: &[FarEnd]) -> Vec<Numbered> {
+    if row.left_off {
+        return Vec::new();
+    }
+    let far = |sub: u32| far_ends.iter().find(|f| f.sub == sub).map(|f| Vec3::from(f.at));
+    let places = row.places.iter().filter(|p| p.sub > 0);
+    places.map(|p| Numbered { sub: p.sub, label: row.place_label(p.sub), at: Vec3::from(p.at), out: Vec3::from(p.out), far: far(p.sub) }).collect()
 }
 
 /// Whether the design still has a dimension, frame or datum (a note is looked at by itself).
@@ -462,12 +507,16 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         }
         beside_points(app, painter, proj, k, ink, &mut drawn);
         let tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
+        let open = manufacture_print_rows::row_open(app);
+        let subs = place_tags(proj, k, axis, &mut sight, open, &drawn, &tags);
         // The pointer, and what the list has lit or open.
         let ctx = painter.ctx();
         let pointer = ctx.pointer_hover_pos().filter(|p| tile.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == painter.layer_id()));
         let key_of = |i: usize| k.dims.get(i).map(|d| d.key);
         if let Some(p) = pointer {
-            let under = drawn.iter().zip(&tags).rev().find(|((_, q), t)| holds(q, p) || holds(&tag_box(t), p)).and_then(|((i, _), _)| key_of(*i));
+            let sub = subs.iter().rev().find(|s| s.rect.contains(p)).and_then(|s| Some((key_of(s.dim)?, Some(s.sub))));
+            let whole = || drawn.iter().zip(&tags).rev().find(|((_, q), t)| holds(q, p) || holds(&tag_box(t), p));
+            let under = sub.or_else(|| whole().and_then(|((i, _), _)| Some((key_of(*i)?, None))));
             if under != hovered() {
                 ctx.request_repaint();
             }
@@ -475,8 +524,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         } else if ctx.pointer_hover_pos().is_none_or(|p| !DRAWN.with(|d| d.borrow().iter().any(|(t, ..)| t.contains(p)))) {
             HOVERED.with(|h| *h.borrow_mut() = None);
         }
-        let lit = hovered().or_else(|| manufacture_print_rows::row_under_pointer(app));
-        let open = manufacture_print_rows::row_open(app);
+        let lit = hovered().map(|(key, _)| key).or_else(|| manufacture_print_rows::row_under_pointer(app));
         let t = Tokens::get();
         for ((i, q), at) in drawn.iter().zip(&tags) {
             let Some(dim) = k.dims.get(*i) else { continue };
@@ -494,12 +542,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             tag(painter, dim.key.1, *at, if picked { t.accent } else { own });
             crate::scenario::publish_target(&format!("print_dim:{}", dim.key.1), Rect::from_points(q));
         }
+        let place_open = manufacture_print_rows::place_open(app);
+        for s in &subs {
+            let Some(dim) = k.dims.get(s.dim) else { continue };
+            // Every place with its callout open or pointed at, one alone when it is the one picked.
+            let picked = Some(dim.key) == open && place_open.is_none_or(|p| p == (dim.key, s.sub));
+            let own = manufacture_print_rows::state_colour(Some(dim.state), dim.status.as_deref());
+            let pointed = hovered().map_or(Some(dim.key) == lit, |(key, sub)| key == dim.key && sub.is_none_or(|n| n == s.sub));
+            place_tag(painter, s, if picked { t.accent } else { own }, picked || pointed);
+            crate::scenario::publish_target(&format!("print_place:{}", s.label), s.rect);
+        }
         DRAWN.with(|d| {
             let mut d = d.borrow_mut();
             for ((i, q), at) in drawn.iter().zip(&tags) {
                 let Some(key) = key_of(*i) else { continue };
-                d.extend([(tile, key, *q), (tile, key, tag_box(at))]);
+                d.extend([(tile, (key, None), *q), (tile, (key, None), tag_box(at))]);
             }
+            d.extend(subs.iter().filter_map(|s| Some((tile, (key_of(s.dim)?, Some(s.sub)), corners_of(s.rect)))));
         });
     });
     sight.keep();
@@ -512,9 +571,9 @@ pub(crate) fn click(app: &SolveApp, p: Pos2, held: egui::Modifiers) -> bool {
     if held.shift || held.ctrl || held.command || crate::manufacture_window::form_open(app) || manufacture_print_rows::pointing(app) {
         return false;
     }
-    let on = DRAWN.with(|d| d.borrow().iter().rev().find(|(tile, _, q)| tile.contains(p) && holds(q, p)).map(|(_, key, _)| *key));
-    let Some(key) = on.filter(|_| with_known(app, |_| ()).is_some()) else { return false };
-    CLICKED.with(|c| *c.borrow_mut() = Some(key));
+    let on = DRAWN.with(|d| d.borrow().iter().rev().find(|(tile, _, q)| tile.contains(p) && holds(q, p)).map(|(_, hit, _)| *hit));
+    let Some(hit) = on.filter(|_| with_known(app, |_| ()).is_some()) else { return false };
+    CLICKED.with(|c| *c.borrow_mut() = Some(hit));
     true
 }
 
@@ -606,13 +665,18 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
     let (r, d) = print_look::readable(r, d);
     let centre = start + (below_end - start) * 0.5;
     print_look::text(painter, &galley, centre, r, d, ink, 1.0);
+    let mut reach = galley.size().x;
     if let Some(other) = &dim.other {
         let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
         let under = (galley.size().y + galley_other.size().y) * 0.5;
         print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
+        reach = reach.max(galley_other.size().x);
         let foot = d * galley_other.size().y;
         if d.dot(below - start) > 0.0 { (below, below_end) = (below + foot, below_end + foot) } else { (start, end) = (start + foot, end + foot) }
     }
+    // Out to the ends of its longest line, which may be wider than its box on the print.
+    let more = (end - start).normalized() * ((reach * scale - box_size.x) * 0.5).max(0.0);
+    (start, below, end, below_end) = (start - more, below - more, end + more, below_end + more);
     let taken = [below, below_end, end, start];
     let width = (line_high * 0.09).clamp(0.9, 1.6);
     for l in &p.lines {
@@ -655,6 +719,9 @@ struct Sight {
     bodies: Vec<InTheWay>,
     /// Whether a callout's place shows what it measures.
     answers: HashMap<(Key, usize), bool>,
+    /// Whether an end of a callout's numbered place shows, by its sub-number and whether it is the
+    /// far one.
+    places: HashMap<(Key, u32, bool), bool>,
     /// The point each thing was last seen by, asked first while the view turns.
     last: HashMap<(Key, usize, usize), usize>,
 }
@@ -670,6 +737,7 @@ impl Sight {
             cuts: cuts.to_vec(),
             bodies: crate::view_pick::in_the_way(app),
             answers: HashMap::new(),
+            places: HashMap::new(),
             last: HashMap::new(),
         };
         let kept = SIGHT.with(|s| {
@@ -679,17 +747,29 @@ impl Sight {
         });
         let Some(kept) = kept.filter(|k| k.document == now.document && k.revision == now.revision) else { return now };
         let same = kept.vp == now.vp && kept.cuts == now.cuts && kept.bodies == now.bodies;
-        Self { answers: if same { kept.answers } else { HashMap::new() }, last: kept.last, ..now }
+        let (answers, places) = if same { (kept.answers, kept.places) } else { Default::default() };
+        Self { answers, places, last: kept.last, ..now }
     }
 
     fn keep(self) {
         SIGHT.with(|s| {
             let mut s = s.borrow_mut();
             // A view that is gone, or was another size.
-            s.retain(|k| !k.tile.intersects(self.tile));
+            // Views side by side share an edge.
+            s.retain(|k| !k.tile.shrink(1.0).intersects(self.tile));
             s.truncate(MAX_TILES);
             s.push(self);
         });
+    }
+
+    /// Whether an end of a numbered place, facing `way`, faces us, not cut away, with nothing of the
+    /// model in front of it.
+    fn shows_place(&mut self, proj: &Proj, end: (Key, u32, bool), at: Vec3, way: Vec3) -> bool {
+        let Self { cuts, bodies, places, .. } = self;
+        *places.entry(end).or_insert_with(|| {
+            let faces_us = proj.to_screen(at).is_some_and(|q| proj.ray(q).1.dot(way) < -1e-3);
+            faces_us && cuts.iter().all(|s| s.keeps(at, 1e-6)) && crate::view_pick::in_sight(bodies, proj, at, cuts)
+        })
     }
 
     /// Whether each thing a place is for shows a point of itself: not cut away, and nothing of the
@@ -813,10 +893,81 @@ fn clear_of([a, b]: [Pos2; 2], q: &[Pos2; 4]) -> Vec<[Pos2; 2]> {
     [(0.0, from), (to, 1.0)].into_iter().filter(|(s, e)| e > s).map(|(s, e)| [at(s), at(e)]).collect()
 }
 
+/// A place's tag as laid out: whose it is, the point it is for and its box.
+struct SubTag<'a> {
+    dim: usize,
+    sub: u32,
+    label: &'a str,
+    point: Pos2,
+    rect: Rect,
+}
+
+/// The tags of the callouts' numbered places that can be seen, each beside its place, off the
+/// callouts' words where there is room for it. One with no room among the tags is left out: zoomed
+/// in it is there, and the callout itself still shows. The open callout's come first, so they are
+/// the ones that stay.
+fn place_tags<'a>(
+    proj: &Proj,
+    k: &'a Known,
+    axis: Option<Vec3>,
+    sight: &mut Sight,
+    open: Option<Key>,
+    drawn: &[(usize, [Pos2; 4])],
+    tags: &[(Pos2, f32)],
+) -> Vec<SubTag<'a>> {
+    // At a slant the words lean, so a tag keeps off their own box, not the upright one round it.
+    let words: Vec<(Rect, Loop2)> = drawn.iter().map(|(_, q)| (Rect::from_points(q), outline(q))).collect();
+    let on_words = |r: &Rect| {
+        let tag = outline(&corners_of(*r));
+        let mid = Vec2::new(f64::from(r.center().x), -f64::from(r.center().y));
+        let mut near = words.iter().filter(|(round, _)| round.intersects(*r));
+        near.any(|(_, w)| loop_holds(w, mid) != Some(false) || loop_distance(&tag, w, 0.5).is_none_or(|d| d <= 0.5))
+    };
+    let mut taken: Vec<Rect> = tags.iter().map(|(at, r)| Rect::from_center_size(*at, vec2(*r, *r) * 2.0)).collect();
+    let mut out: Vec<SubTag> = Vec::new();
+    let (first, rest): (Vec<_>, Vec<_>) = k.dims.iter().enumerate().partition(|(_, d)| Some(d.key) == open);
+    for (dim, d) in first.into_iter().chain(rest) {
+        for n in &d.numbered {
+            for (far, at, way) in [(false, Some(n.at), n.out), (true, n.far, -n.out)] {
+                let Some(at) = at.filter(|_| axis.is_none_or(|a| down_the_tool(way, a))) else { continue };
+                let Some(point) = proj.to_screen(at) else { continue };
+                let size = vec2(TAG_RADIUS * 0.72 * n.label.chars().count() as f32 + 5.0, TAG_RADIUS * 1.6);
+                let off = vec2(PLACE_OFF + size.x * 0.5 - TAG_GAP, PLACE_OFF);
+                // Up and right of it, else the first of the other corners that is clear.
+                let corners = [vec2(1.0, -1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)];
+                let free: Vec<Rect> = corners
+                    .map(|c| Rect::from_center_size(point + off * c, size))
+                    .into_iter()
+                    .filter(|r| proj.rect.intersects(*r) && !taken.iter().any(|t| t.intersects(*r)))
+                    .collect();
+                let clear = free.iter().find(|r| !on_words(r));
+                let Some(rect) = clear.or(free.first()).copied() else { continue };
+                if sight.shows_place(proj, (d.key, n.sub, far), at, way) {
+                    taken.push(rect);
+                    out.push(SubTag { dim, sub: n.sub, label: &n.label, point, rect });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A place's tag: its number in a small box, a short line back to the place.
+fn place_tag(painter: &egui::Painter, s: &SubTag, colour: Color32, strong: bool) {
+    let near = pos2(s.point.x.clamp(s.rect.left(), s.rect.right()), s.point.y.clamp(s.rect.top(), s.rect.bottom()));
+    print_look::line(painter, vec![near, s.point], if strong { 1.6 } else { 1.0 }, colour, 1.0);
+    let ring = Stroke::new(if strong { 2.0 } else { 1.1 }, colour);
+    painter.rect(s.rect, s.rect.height() * 0.5, Tokens::get().panel, ring, egui::StrokeKind::Middle);
+    painter.text(s.rect.center(), egui::Align2::CENTER_CENTER, s.label, FontId::proportional(TAG_RADIUS * 1.15), colour);
+}
+
+fn corners_of(r: Rect) -> [Pos2; 4] {
+    [r.left_bottom(), r.right_bottom(), r.right_top(), r.left_top()]
+}
+
 /// The box round a tag, for the pointer.
 fn tag_box((at, radius): &(Pos2, f32)) -> [Pos2; 4] {
-    let r = Rect::from_center_size(*at, vec2(*radius, *radius) * 2.0);
-    [r.left_bottom(), r.right_bottom(), r.right_top(), r.left_top()]
+    corners_of(Rect::from_center_size(*at, vec2(*radius, *radius) * 2.0))
 }
 
 /// A tag: the callout's number in its ring.

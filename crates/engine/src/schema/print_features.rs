@@ -823,6 +823,18 @@ pub struct PrintLaidRow {
     /// view's picture shows it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on_faces: Vec<PrintFacePlace>,
+    /// The other ends of its numbered places that have one to be tagged at (holes through).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub far_ends: Vec<PrintFarEnd>,
+}
+
+/// The end of a numbered place away from the one it is listed at.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFarEnd {
+    /// The place's sub-number, from 1.
+    pub sub: u32,
+    /// The middle of that end, in the model, mm.
+    pub at: [f64; 3],
 }
 
 /// A callout on the face it is for, as read from one side. Places are in the model, mm.

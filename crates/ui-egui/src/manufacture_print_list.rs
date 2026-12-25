@@ -639,7 +639,10 @@ fn list(
                 out.hovered = sizes_faces(row);
                 out.row = Some(key);
             } else if linked && out.row.is_none() {
-                out.hovered = sizes_faces(row);
+                // Under the pointer on the part: one place's tag, or the callout with all of them.
+                let sub = crate::manufacture_print_dims::hovered().and_then(|(of, sub)| sub.filter(|_| of == key));
+                let place = sub.and_then(|n| row["places_listed"].as_array()?.iter().find(|p| p["sub"] == n));
+                out.hovered = place.map_or_else(|| sizes_faces(row), faces);
             }
             if is_open {
                 out.selected = sizes_faces(row);
