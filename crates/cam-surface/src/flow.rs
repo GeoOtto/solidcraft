@@ -344,25 +344,32 @@ fn tip_of(on: OnFace, cutter: &Piece) -> Option<f64> {
 /// when none of the face can be read or reached from above.
 pub fn lowest_tip(guide: &Part3d, face: FlowFace, corner: f64) -> Option<f64> {
     let view = FaceView::of(guide, face)?;
-    // Both ways across the face, each line on whichever core is free: a form asks this of every picked face
-    // while the person waits, some 7 ms a face on one core.
-    let lines = 2 * (GAP_SAMPLES + 1);
-    let lowest_on = |line: usize| {
-        let (along_u, i) = (line.is_multiple_of(2), line / 2);
+    let corner = corner.max(0.0);
+    // A form asks this of every picked face on the window's own thread, so the way a place faces (four more
+    // places read) is worked out only where the tip could go lower than it does already: never more than
+    // the round end's radius under the place.
+    let mut lowest: Option<f64> = None;
+    for along_u in [true, false] {
         let (_, x) = view.ranges(along_u);
-        let c = x[0] + (x[1] - x[0]) * (i as f64 / GAP_SAMPLES as f64).clamp(EDGE_NUDGE, 1.0 - EDGE_NUDGE);
-        let on = view
-            .inside_stretches(along_u, c)
-            .into_iter()
-            .flat_map(|[t0, t1]| (0..=GAP_SAMPLES).map(move |k| t0 + (t1 - t0) * k as f64 / GAP_SAMPLES as f64));
-        on.filter_map(|t| {
-            let (u, v) = view.uv(along_u, t, c);
-            let OnFace { p, n: Some(n), .. } = view.at(u, v)? else { return None };
-            (n[2] >= -crate::blend::UPRIGHT).then(|| p[2] - corner.max(0.0) * (1.0 - n[2].clamp(0.0, 1.0)))
-        })
-        .reduce(f64::min)
-    };
-    solidcraft_cam_par::map(lines, lowest_on).into_iter().flatten().reduce(f64::min)
+        for i in 0..=GAP_SAMPLES {
+            let c = x[0] + (x[1] - x[0]) * (i as f64 / GAP_SAMPLES as f64).clamp(EDGE_NUDGE, 1.0 - EDGE_NUDGE);
+            for [t0, t1] in view.inside_stretches(along_u, c) {
+                for k in 0..=GAP_SAMPLES {
+                    let (u, v) = view.uv(along_u, t0 + (t1 - t0) * k as f64 / GAP_SAMPLES as f64, c);
+                    let Some(p) = view.point(u, v) else { continue };
+                    if lowest.is_some_and(|low| p[2] - corner >= low) {
+                        continue;
+                    }
+                    let Some(OnFace { n: Some(n), .. }) = view.at(u, v) else { continue };
+                    if n[2] >= -crate::blend::UPRIGHT {
+                        let tip = p[2] - corner * (1.0 - n[2].clamp(0.0, 1.0));
+                        lowest = Some(lowest.map_or(tip, |low| low.min(tip)));
+                    }
+                }
+            }
+        }
+    }
+    lowest
 }
 
 /// One line across the face: its stretches inside the trim, in order along it, and the way the

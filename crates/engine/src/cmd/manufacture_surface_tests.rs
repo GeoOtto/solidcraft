@@ -1881,6 +1881,12 @@ fn a_ball_finishes_a_countersink_from_the_measured_tip_height() {
     assert!((m["items"][1]["tip_low"].as_f64().unwrap() - low).abs() < 1e-6);
     let flat = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": halves, "tip_radius": 0.0}));
     assert!((flat["items"][0]["tip_low"].as_f64().unwrap() - edge).abs() < 1e-3);
+    // A pick added to one already measured is measured too, and the first keeps its answer.
+    let ask = |s: &mut Session, refs: Vec<&String>| run(s, "cam.geometry.measure", json!({"setup": setup, "refs": refs, "tip_radius": r}));
+    let lows = |m: &Value| -> Vec<f64> { m["items"].as_array().unwrap().iter().map(|i| i["tip_low"].as_f64().unwrap()).collect() };
+    let one = lows(&ask(&mut s, vec![&halves[1]]));
+    let both = lows(&ask(&mut s, vec![&halves[0], &halves[1]]));
+    assert_eq!((both[0], both[1]), (low, one[0]));
     assert!(run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": halves}))["items"][0].get("tip_low").is_none());
 
     let mut ball = end_mill();

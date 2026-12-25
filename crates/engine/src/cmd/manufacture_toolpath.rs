@@ -21,6 +21,7 @@
 pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
 pub use solidcraft_cam_toolpath::{floor_over, flute_passes};
 use solidcraft_kernel::api::eval::CurveEval as _;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7591,6 +7592,39 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// How low a tool's tip goes on each face measured, for the design at one revision ([`tips_kept`]).
+struct TipsKept {
+    session: u64,
+    revision: u64,
+    setup: String,
+    /// The frame measured in and the tool's round end, bit for bit.
+    at: [u64; 10],
+    lows: HashMap<String, Option<f64>>,
+}
+
+static TIPS: Mutex<Option<TipsKept>> = Mutex::new(None);
+
+/// [`super::manufacture_surface::tips_low`], each face worked out once per design revision, setup,
+/// frame and round end: an open form measures all its picks again with every one added, on the
+/// window's own thread, some 5 ms a face. A draft's session is asked afresh: its revision is its own.
+fn tips_kept(s: &Session, st: &ModelState, setup: &Setup, frame: &Frame, refs: &[String], radius: f64) -> Vec<Option<f64>> {
+    let work_out = |refs: &[String]| super::manufacture_surface::tips_low(st, setup, frame, refs, radius);
+    if is_draft(s) {
+        return work_out(refs);
+    }
+    let ([ox, oy, oz], [xx, xy, xz], [zx, zy, zz]) = (frame.origin, frame.x, frame.z);
+    let at = [ox, oy, oz, xx, xy, xz, zx, zy, zz, radius].map(f64::to_bits);
+    let kept = || TIPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let same = |k: &TipsKept| k.session == s.uid && k.revision == s.doc_revision() && k.setup == setup.id && k.at == at;
+    let mut lows = kept().take_if(|k| same(k)).map(|k| k.lows).unwrap_or_default();
+    let new: Vec<String> = refs.iter().filter(|r| !lows.contains_key(*r)).cloned().collect();
+    let found = work_out(&new);
+    lows.extend(new.into_iter().zip(found));
+    let out = refs.iter().map(|r| lows.get(r).copied().flatten()).collect();
+    *kept() = Some(TipsKept { session: s.uid, revision: s.doc_revision(), setup: setup.id.clone(), at, lows });
+    out
+}
+
 pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
     let item =
         |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter, tip_low: None };
@@ -7644,10 +7678,10 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         .map_err(|e| bad(CMD, e))?;
     let items = match r.tip_radius {
         Some(radius) if !(radius.is_finite() && radius >= 0.0) => return Err(bad(CMD, "`tip_radius` is a length, zero or more")),
-        Some(radius) => items
-            .into_iter()
-            .map(|i| MeasuredItem { tip_low: super::manufacture_surface::tip_low(&st, &setup, &frame, &i.reference, radius), ..i })
-            .collect(),
+        Some(radius) => {
+            let lows = tips_kept(s, &st, &setup, &frame, &r.refs, radius);
+            items.into_iter().zip(lows).map(|(i, tip_low)| MeasuredItem { tip_low, ..i }).collect()
+        }
         None => items,
     };
     let mut part_top: Option<f64> = None;
