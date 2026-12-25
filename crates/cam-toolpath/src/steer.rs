@@ -1409,12 +1409,14 @@ fn rounded<K: Regions>(level: &Level<'_, K>, points: &[Vec2]) -> Result<Vec<Vec2
 }
 
 /// `points` with those that run along a wall, held [`KEEP_IN`] off it, on the wall itself: the lines
-/// and arcs along it are then the wall's own and leave nothing.
+/// and arcs along it are then the wall's own and leave nothing. The first stays, as the way in ends
+/// there.
 fn onto_walls<K: Regions>(level: &Level<'_, K>, points: &[Vec2]) -> Result<Vec<Vec2>, ToolpathError> {
     points
         .iter()
-        .map(|&p| {
-            if level.marks.0[level.sq.of(p)] & (MAY | SIDE) == MAY {
+        .enumerate()
+        .map(|(i, &p)| {
+            if i == 0 || level.marks.0[level.sq.of(p)] & (MAY | SIDE) == MAY {
                 return Ok(p);
             }
             let near = level.room_sides.near(p, 1.5 * KEEP_IN).into_iter().map(|s| s.point_at(s.closest_param(p)));

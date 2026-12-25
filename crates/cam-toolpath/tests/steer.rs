@@ -406,6 +406,13 @@ fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
     let (made, told) =
         steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds(), &entry, Stop::NEVER, &air).expect(case.name);
     assert!(made.uncut.is_empty(), "{} at {degrees}: {} places left uncut", case.name, made.uncut.len());
+    // A control stops at an arc whose two ends aren't equally far from its centre.
+    for w in made.moves.windows(2) {
+        if let MoveKind::Arc { center, .. } = w[1].kind {
+            let [from, to] = [w[0].to, w[1].to].map(|p| v(p[0], p[1]).dist(v(center[0], center[1])));
+            assert!((from - to).abs() < 1e-6, "{} at {degrees}: an arc {from} and {to} from its centre", case.name);
+        }
+    }
     (case, told, made.moves)
 }
 
