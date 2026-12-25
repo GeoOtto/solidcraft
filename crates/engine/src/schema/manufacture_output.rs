@@ -69,6 +69,10 @@ pub struct SimulationIssue {
     /// the playback marks it.
     #[serde(default)]
     pub move_index: Option<usize>,
+    /// The other moves of the same operation this one line stands for (the stock check's "may
+    /// touch" lines are folded into one per operation): each is marked like `move_index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_at: Vec<usize>,
 }
 
 /// The result of `cam.simulate`.

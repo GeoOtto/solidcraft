@@ -250,6 +250,11 @@ impl DexelStock {
         self.top
     }
 
+    /// Whether `other` stands on the same grid (its columns are this one's, one for one).
+    pub(crate) fn same_grid(&self, other: &DexelStock) -> bool {
+        self.nx == other.nx && self.ny == other.ny && self.cell == other.cell && self.x0 == other.x0 && self.y0 == other.y0
+    }
+
     fn layout(&self) -> Layout {
         Layout { x0: self.x0, y0: self.y0, cell: self.cell, nx: self.nx, top: self.top }
     }
@@ -478,6 +483,21 @@ fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
     deepest
 }
 
+/// The heights from the lowest to the highest where any of `cut` overlaps a column's material by
+/// more than 1e-9 mm.
+fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let mut out: Option<(f64, f64)> = None;
+    for &(c0, c1) in cut {
+        for &(m0, m1) in col {
+            let (a, b) = (c0.max(m0), c1.min(m1));
+            if b - a > 1e-9 {
+                out = Some(out.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
+            }
+        }
+    }
+    out
+}
+
 /// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
 /// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
 /// pose) is clear of the material in every column the tool overlaps (`true` without one).
@@ -536,7 +556,27 @@ pub(crate) struct Strip<'a> {
     columns: &'a mut [Vec<(f64, f64)>],
 }
 
+/// A strip's material as it stood at one moment (see [`Strip::copy`]).
+pub(crate) struct StripCopy {
+    g: Layout,
+    j0: usize,
+    columns: Vec<Vec<(f64, f64)>>,
+}
+
+impl StripCopy {
+    /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
+    /// [`Strip::overlap`].
+    pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+    }
+}
+
 impl Strip<'_> {
+    /// The strip's material as it is now, kept apart from later cuts.
+    pub(crate) fn copy(&self) -> StripCopy {
+        StripCopy { g: self.g, j0: self.j0, columns: self.columns.to_vec() }
+    }
+
     fn rows(&self) -> (usize, usize) {
         (self.j0, self.j0 + self.columns.len() / self.g.nx.max(1))
     }
@@ -679,6 +719,65 @@ impl Strip<'_> {
             }
         }
         removed
+    }
+
+    /// Whether every column of the strip where the pieces `part` accepts meet material at a pose
+    /// lies within `band` (and the cell's own width) of a column that a cut has lowered since
+    /// `origin`, the setup's first stock: a column of this strip as it is now, any other as it
+    /// stood in `at_start` (when the run began). That cut must have gone down past where the
+    /// pieces meet the column (less the skin): one that only faced the top left no skin 10 mm
+    /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
+    /// `true` when the pieces meet nothing here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn in_cut_skin(
+        &self,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+        band: f64,
+        origin: &DexelStock,
+        at_start: &DexelStock,
+    ) -> bool {
+        let Some((lo, hi)) = cutter.bounds(tip, axis, part) else { return true };
+        let (r0, r1) = self.rows();
+        let Some((i0, i1, ja, jb)) = self.g.range(lo, hi, (r0, r1)) else { return true };
+        let (nx, ny, cell) = (self.g.nx, origin.ny, self.g.cell);
+        if !(band.is_finite() && band >= 0.0 && cell > 0.0) {
+            return false;
+        }
+        let reach = band + cell;
+        let r = (reach / cell).ceil().min(64.0) as usize;
+        // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
+        // `band` is the skin and a cell, of which half a cell is slack.
+        let floor = band - cell / 2.0;
+        let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
+            let Some(first) = origin.columns.get(j * nx + i) else { return false };
+            let now = if (r0..r1).contains(&j) { self.columns.get((j - r0) * nx + i) } else { at_start.columns.get(j * nx + i) };
+            now.is_some_and(|c| c != first && !c.iter().any(|&(a, b)| a < z1 && b > z0 + floor))
+        };
+        let mut cut = Vec::new();
+        for j in ja..=jb {
+            for i in i0..=i1 {
+                let Some(col) = self.columns.get((j - r0) * nx + i) else { continue };
+                if col.is_empty() {
+                    continue;
+                }
+                let (x, y) = self.g.center(i, j);
+                cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+                let Some(met) = met(&cut, col) else { continue };
+                let near = (j.saturating_sub(r)..=(j + r).min(ny.saturating_sub(1))).any(|jj| {
+                    (i.saturating_sub(r)..=(i + r).min(nx.saturating_sub(1))).any(|ii| {
+                        let (di, dj) = (ii.abs_diff(i) as f64 * cell, jj.abs_diff(j) as f64 * cell);
+                        di * di + dj * dj <= reach * reach && lowered(ii, jj, met)
+                    })
+                });
+                if !near {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest

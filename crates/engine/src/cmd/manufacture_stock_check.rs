@@ -270,31 +270,134 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
         };
         let edge = margin(record.after.dexels.cell());
+        // The tool reaching only the thin layer the stock check keeps along cuts already made
+        // (the eroded tool cleared everything, and every column it met is in a cut's skin):
+        // that layer is the check's own extra material, so it is said in one plain note per
+        // operation, not a warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed
+        // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
+        // within the margin of the check's cells, "may touch" lines are folded into one line per
+        // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
+        let mut thin: Vec<(usize, f64)> = Vec::new();
+        let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion {
+            if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
+                thin.push((e.move_index, e.depth));
+            } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
                 // the wall's height), not how far into real material: Bill read "3.000 mm deep
                 // (... 0.407 mm margin)" as a contradiction. Say what it is instead.
                 let deep = format!(", {} deep", length_words(e.depth, units));
                 let head = issue.message.strip_suffix(deep.as_str()).unwrap_or(&issue.message).to_string();
                 issue.message = format!(
-                    "{head} (may touch: it only reaches the thin layer (about {}) that the stock check keeps along cuts already made)",
+                    "{head} (may touch: it reaches no deeper than the stock check's thin layer (about {}), but in stock no cut has reached)",
                     length_words(edge, units)
                 );
+                may_touch.push((issue, true));
             } else if holds(&issue.kind) && e.depth.is_finite() && e.depth <= edge {
                 issue.message = format!("{} (may touch: within the stock check's {} margin)", issue.message, length_words(edge, units));
+                may_touch.push((issue, false));
+            } else {
+                out.issues.push(issue);
             }
-            out.issues.push(issue);
+        }
+        if let Some(note) = thin_layer_note(&name, &thin, edge, units) {
+            out.notes.push(note);
+        }
+        // Each kind in its own line: stock no cut has reached, then within the cells' margin
+        // (Verify Vera, 2026-12-20: a mixed line took the margin lines' depths as a length).
+        let (uncut, margin_only): (Vec<_>, Vec<_>) = may_touch.into_iter().partition(|(_, u)| *u);
+        for lines in [uncut, margin_only] {
+            if let Some(folded) = fold_may_touch(&name, lines, edge, units) {
+                out.issues.push(folded);
+            }
+        }
+        // A shank no wider than the cut brushing the skin this operation's own cuts left: counted
+        // in a plain note, not a problem (Verify Vera, 2026-12-10).
+        if !report.skin_brushes.is_empty() {
+            let n = report.skin_brushes.len();
+            let deepest = report.skin_brushes.iter().map(|b| b.depth).fold(0.0, f64::max);
+            out.notes.push(format!(
+                "{name}: the shank brushes the in-process stock's safety skin on {n} feed move{} (at most {} deep), not counted",
+                if n == 1 { "" } else { "s" },
+                length_words(deepest, units)
+            ));
         }
         if report.truncated {
-            out.notes.push(format!("{name} has more problems than are listed"));
+            out.notes.push(format!(
+                "{name}: past {} problems, the rest are not listed (the check went on to the end of the operation)",
+                report.events.len()
+            ));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
         out.unchecked.extend(left_out.into_iter().map(|w| format!("{name}, against the stock: {w}")));
     }
     out
+}
+
+/// One operation's moves that reach only the stock check's thin layer, as `(move index, depth)`
+/// in move order, in one plain note: how many, the first move, the deepest. `None` for none.
+/// The depth is how much of the kept layer the tool runs through (up a wall it cut, the wall's
+/// height), not how far into real material.
+pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
+    let (first, _) = moves.first()?;
+    let n = moves.len();
+    let deepest = moves.iter().map(|(_, d)| *d).filter(|d| d.is_finite()).fold(0.0, f64::max);
+    Some(format!(
+        "{name}: the tool runs through the stock check's thin layer (about {}) on {n} move{}, from move {}, at most {} deep: only the stock check's own extra material, not counted",
+        length_words(edge, units),
+        if n == 1 { "" } else { "s" },
+        first + 1,
+        length_words(deepest, units)
+    ))
+}
+
+/// `lines`, one operation's "may touch" issues in move order, as one issue: the first move's,
+/// with how many there are and the deepest, and every other move kept to be marked. Each line
+/// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
+/// layer, its depth how far it runs through that layer, not how far into the stock), else within
+/// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
+/// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
+/// Shallow rapids as a real depth).
+pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+    let units = units.into();
+    let uncut = lines.iter().any(|(_, u)| *u);
+    // Said of the kind the line names only: a length along the move for stock no cut has
+    // reached, a depth for the margin.
+    let deepest = lines.iter().filter(|(_, u)| *u == uncut).filter_map(|(i, _)| i.depth).fold(0.0, f64::max);
+    let mut lines = lines.into_iter().map(|(i, _)| i);
+    let mut first = lines.next()?;
+    let rest: Vec<SimulationIssue> = lines.collect();
+    // In stock no cut has reached, the figure is how far along the move the tool runs through the
+    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
+    // 2026-12-20: the detail line read "0.4099 in deep").
+    let depth = (!uncut).then_some(deepest);
+    if rest.is_empty() {
+        if uncut {
+            first.depth = None;
+        }
+        return Some(first);
+    }
+    let n = rest.len() + 1;
+    let from = first.move_index.map_or_else(String::new, |m| format!(", from move {}", m + 1));
+    first.message = if uncut {
+        format!(
+            "{name}: the tool may touch stock no cut has reached on {n} moves{from}: it comes no further into it than the stock check's thin layer (about {}), along up to {} of a move",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    } else {
+        format!(
+            "{name}: the tool may touch the stock on {n} moves{from}, within the stock check's {} margin (the size of its cells), at most {} deep",
+            length_words(edge, units),
+            length_words(deepest, units)
+        )
+    };
+    first.depth = depth;
+    first.also_at = rest.iter().filter_map(|i| i.move_index).collect();
+    Some(first)
 }
 
 fn name_of(setup: &Setup, op: &str) -> String {

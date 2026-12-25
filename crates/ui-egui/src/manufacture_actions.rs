@@ -373,15 +373,19 @@ pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
     if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
-/// One hit as a line: what, how deep and where, in the design's unit.
+/// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
+/// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
+/// words) is said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
-    let depth = hit.depth.map_or_else(|| "–".to_string(), |d| format_length(d, unit, 4));
     let at = hit.at.map_or_else(
         || "–".to_string(),
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
-    tr!("manufacture.output.hit", what = &hit.what, depth = &depth, at = &at).to_string()
+    match hit.depth {
+        Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
+        None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
+    }
 }
 
 /// The box the view frames to show a hit.
@@ -474,11 +478,17 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     let Some(list) = v.get("issues").and_then(Value::as_array) else {
         return Vec::new();
     };
+    // A folded line (the stock check's "may touch" lines, one per operation) marks every move
+    // it stands for: its own and `also_at`'s.
     list.iter()
-        .filter_map(|i| {
-            let move_index = usize::try_from(i.get("move_index")?.as_u64()?).ok()?;
+        .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
-            Some(PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+            let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
+            i.get("move_index")
+                .into_iter()
+                .chain(also)
+                .filter_map(|m| usize::try_from(m.as_u64()?).ok())
+                .map(move |move_index| PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
         })
         .collect()
 }

@@ -187,6 +187,7 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
         depth: e.depth.is_finite().then_some(e.depth),
         design_at: None,
         move_index: Some(e.move_index),
+        also_at: Vec::new(),
     }
 }
 
@@ -283,6 +284,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 depth: h.depth,
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
+                in_cut_skin: false,
             };
             // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
             // and another run's stock said as such, never as the part.
@@ -430,8 +432,7 @@ fn post_what_can_be(
 /// left out by the program itself with a warning.
 fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
     let left_out = |id: &str| {
-        refused.iter().any(|(r, _)| r == id)
-            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+        refused.iter().any(|(r, _)| r == id) || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
     };
     toolpaths.iter().all(|t| left_out(&t.operation))
 }
@@ -596,6 +597,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             depth: None,
             design_at: None,
             move_index: None,
+            also_at: Vec::new(),
         });
     }
     if toolpaths.is_empty() {
@@ -730,7 +732,43 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
-                _ => format!("{op} has a finding this version does not know, so it is not checked"),
+                // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
+                // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
+                // does not know").
+                FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
+                    let why = match why {
+                        model::ProbeLeftOut::NoClearApproach => "no clear way to it",
+                        model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::Collision => "the probe would hit something on the way",
+                        model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
+                        model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
+                    };
+                    format!(
+                        "{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there",
+                        sheet::probe_name(*cycle)
+                    )
+                }
+                FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
+                FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
+                FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
+                FindingKind::CoreLeft { diameter, loose } => {
+                    let then = if *loose { ": it can come loose" } else { "" };
+                    format!("{op}: a core {} across is left standing in the middle of a bore{then}", length_in(*diameter, units))
+                }
+                // Read from a newer file: kept and said.
+                FindingKind::Other => format!("{op} has a finding this version does not know, so it is not checked"),
+                // These never hold the post (`holds_post` is false): not listed.
+                FindingKind::ManualPassThrough { .. }
+                | FindingKind::CornerEngagement { .. }
+                | FindingKind::EngagementOverLimit { .. }
+                | FindingKind::NoEntry { .. }
+                | FindingKind::Unreached
+                | FindingKind::TooNarrow { .. }
+                | FindingKind::EditLeftUncut { .. }
+                | FindingKind::Note { .. }
+                | FindingKind::FixtureBlocked { .. }
+                | FindingKind::HolderLimited { .. } => String::new(),
             };
             if !line.is_empty() && !out.contains(&line) {
                 out.push(line);
