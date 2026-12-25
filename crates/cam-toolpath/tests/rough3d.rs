@@ -2864,6 +2864,11 @@ fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
     let ball = |flutes: f64| Tool { kind: solidcraft_cam_model::ToolKind::BallEndMill, ..tool(flutes, 10.0, 0.0) };
     assert!(near(said(&ball(8.0), &down), [2.0, 3.0]));
     assert_eq!(said(&ball(10.0), &down), None);
+    // The stepdown filled in is held to that, but not to a sliver where the flutes are just over the
+    // radius (.2 a level): there it is the flutes', and the note says that the shank rubs.
+    assert!((ball(8.0).hold_stepdown(20.0, true) - 3.0).abs() < 1e-9);
+    assert_eq!((ball(8.0).hold_stepdown(20.0, false), ball(8.0).hold_stepdown(1.0, true)), (8.0, 1.0));
+    assert_eq!(ball(5.2).hold_stepdown(20.0, true), 5.2);
 }
 
 /// A stepdown as deep as the flutes leaves a foot of stock along a straight wall at every depth that no
