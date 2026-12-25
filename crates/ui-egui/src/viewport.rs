@@ -9699,6 +9699,7 @@ fn highlighted_cow(app: &SolveApp) -> std::borrow::Cow<'_, [Sel]> {
         && crate::agent_chat::hovered_chip(app).is_empty()
         && !crate::manufacture_inspect::lights(app)
         && !crate::manufacture_print_rows::lights(app)
+        && !crate::manufacture_operation_form::lights(app)
     {
         std::borrow::Cow::Borrowed(&app.session.selection)
     } else {
@@ -12202,6 +12203,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::select_other::hover_override(app);
     list_hover(app);
+    crate::manufacture_operation_form::hover_now(app, mods.alt);
     let over_preview = hover.filter(|_| inside && !navigating && !skip_picking && !held).map(|p| proj.ray(p));
     let feedback = (!(primary_down || resp.clicked())).then_some(ui.ctx());
     if preview_row_hover(app, over_preview, feedback) {

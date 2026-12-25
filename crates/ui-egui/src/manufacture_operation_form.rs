@@ -525,6 +525,9 @@ pub struct OperationForm {
     pub(crate) hover_pick: (String, Vec<Sel>),
     /// What the pointer is over is picked already: a click takes it out, so it shows unlit.
     pub(crate) hover_out: bool,
+    /// The face or edge the pointer is on, whether it is picked, and whether a click changed that
+    /// since the pointer came onto it ([`preview_hover`]).
+    pub(crate) hover_on: Option<HoverOn>,
     /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
@@ -1052,6 +1055,7 @@ impl OperationForm {
             hover_row: None,
             hover_pick: (String::new(), Vec::new()),
             hover_out: false,
+            hover_on: None,
             area: None,
             hole_boxes: None,
             auto_holes_for: None,
@@ -5123,6 +5127,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
         form.hover_pick = (String::new(), Vec::new());
         form.hover_out = false;
+        form.hover_on = None;
         return;
     };
     let (body, index, edge) = match &item {
@@ -5149,7 +5154,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     }
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
-    let (sels, out) = if want == Geometry::None {
+    let (sels, picked) = if want == Geometry::None {
         (Vec::new(), false)
     } else {
         let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
@@ -5176,8 +5181,36 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         });
         if refs.is_empty() { (Vec::new(), false) } else { (lit.collect(), out) }
     };
+    // Right after a click the view shows what it did, not what the next one would do: the hole just
+    // picked is lit under the pointer, one just taken out isn't.
+    let on = (body.clone(), index, edge);
+    let clicked = form.hover_on.as_ref().is_some_and(|h| h.on == on && (h.clicked || h.picked != picked));
+    form.hover_on = Some(HoverOn { on, picked, clicked });
     form.hover_pick = (key, sels);
-    form.hover_out = out;
+    form.hover_out = picked != clicked;
+}
+
+/// [`OperationForm::hover_on`]: the body, the face's or the edge's index, and whether it is an edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HoverOn {
+    on: (String, usize, bool),
+    picked: bool,
+    clicked: bool,
+}
+
+/// The open form's own look at what the pointer is on, as the view has just worked it out: drawn
+/// before the view, the form alone would light the picks a frame late.
+pub(crate) fn hover_now(app: &mut SolveApp, alone: bool) {
+    let Some(mut w) = app.manufacture.take() else { return };
+    if let Some(crate::manufacture_window::Form::Operation(form)) = &mut w.form {
+        preview_hover(app, form, alone);
+    }
+    app.manufacture = Some(w);
+}
+
+/// Whether a form is open whose picks the view lights ([`highlighted`]).
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| matches!(w.form, Some(crate::manufacture_window::Form::Operation(_))))
 }
 
 /// What an open operation form lights on the model: its picks, or only the row the pointer is on.
