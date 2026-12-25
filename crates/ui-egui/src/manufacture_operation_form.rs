@@ -2096,7 +2096,7 @@ impl OperationForm {
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
         self.take_clear(doc, typing);
-        if let Some(top) = self.stock_over_picks() {
+        if let Some(top) = self.top_by_stock(doc) {
             drive(&mut self.top, &mut self.filled.top, shown(top), typing);
         }
         if self.strategy == StrategyChoice::Contour {
@@ -2305,6 +2305,23 @@ impl OperationForm {
         Some(stock.max(picked))
     }
 
+    /// Where a face or a 3D toolpath starts on stock with no size of its own (a body, or what
+    /// another setup left): the top of that stock as it stands at the toolpath, so no first pass
+    /// goes in under stock nobody was told of.
+    fn unsized_stock_top(&self, doc: &Document) -> Option<f64> {
+        self.on_unsized_stock(doc).then(|| self.clear.answer().and_then(|c| c.stock_top)).flatten()
+    }
+
+    /// Whether the Top box waits for [`Self::unsized_stock_top`].
+    fn on_unsized_stock(&self, doc: &Document) -> bool {
+        (self.strategy == StrategyChoice::Face || self.strategy.is_3d()) && doc.manufacture.setup(&self.setup).and_then(stock_z).is_none()
+    }
+
+    /// The Top box where the stock decides it.
+    fn top_by_stock(&self, doc: &Document) -> Option<f64> {
+        self.stock_over_picks().or_else(|| self.unsized_stock_top(doc))
+    }
+
     /// Whether a 2D adaptive clears round the picks from outside the stock: as ticked or saved,
     /// else when the picks are the part's top and the cut goes below it. Stock given as a body or
     /// carried from another setup has no outline to come in from, so it is never ticked by itself.
@@ -2353,10 +2370,10 @@ impl OperationForm {
             return;
         }
         let (top, bottom) = match self.strategy {
-            StrategyChoice::Face => (z("stock_top").or(z("part_top")), z("part_top")),
+            StrategyChoice::Face => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), z("part_top")),
             // 3D: from the stock's top down to the lowest picked face, else the part's bottom
             // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
-            s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
+            s if s.is_3d() => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
             _ => (self.stock_over_picks().or(z("part_top")), lowest),
         };
         if let Some(t) = top {
@@ -2379,11 +2396,11 @@ impl OperationForm {
 
     /// How much longer to wait for the heights being read before the form's toolpath is made;
     /// `None` when all are typed.
-    pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
+    pub(crate) fn wait_for_heights(&self, doc: &Document) -> Option<std::time::Duration> {
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
         let ours = filled(&self.clearance, &self.filled.clearance)
             || filled(&self.retract, &self.filled.retract)
-            || (self.stock_over_picks().is_some() && filled(&self.top, &self.filled.top));
+            || ((self.stock_over_picks().is_some() || self.on_unsized_stock(doc)) && filled(&self.top, &self.filled.top));
         self.clear.wait().filter(|_| ours && self.strategy.has_passes())
     }
 

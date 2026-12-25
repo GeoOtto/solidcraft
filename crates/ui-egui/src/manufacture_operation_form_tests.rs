@@ -4979,6 +4979,40 @@ fn a_pocket_or_adaptive_on_the_parts_top_starts_at_the_stocks_top() {
     near(inch(&app, &form.top), part);
 }
 
+/// On stock left by another setup a face, and a 3D toolpath, start at that stock's top: the face
+/// went in at the finished height in one pass, under an inch of raw stock.
+#[test]
+fn a_face_on_the_last_setups_stock_starts_at_its_top() {
+    let (mut app, first) = job();
+    // 10 mm of stock under the part, over it once the part is turned over.
+    run(&mut app, "cam.setup.update", json!({"setup": first, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 10.0}}));
+    let flipped = json!({"part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first},
+        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}});
+    let setup = run(&mut app, "cam.setup.create", flipped)["setup"].as_str().unwrap().to_string();
+    let mm = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap();
+    let p = program(&mut app);
+    for strategy in [StrategyChoice::Face, StrategyChoice::Adaptive3d] {
+        // Both orders the answers come in.
+        for clear_first in [true, false] {
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            if clear_first {
+                read_clear(&app, None, &mut form);
+            }
+            measure(&mut app, &mut form);
+            read_clear(&app, None, &mut form);
+            form.drive_defaults(&app.session.doc);
+            assert!((mm(&app, &form.top) - 10.0).abs() < 1e-3, "{strategy:?}: {}", form.top);
+            // A typed top stays.
+            form.top = "4 mm".into();
+            form.drive_defaults(&app.session.doc);
+            assert_eq!(form.top, "4 mm");
+        }
+    }
+    let mut face = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut face);
+    assert!(mm(&app, &face.bottom).abs() < 1e-6, "down to the part: {}", face.bottom);
+}
+
 /// Theo and Bill, 2026-12-24: From outside ticks itself on the part's top with the bottom below
 /// it, and nowhere else; a tick by hand stays, and a saved toolpath keeps its own.
 #[test]
