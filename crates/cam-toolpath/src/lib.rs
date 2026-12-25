@@ -78,7 +78,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, MoveRole, Operation, OperationKind, Passes,
+    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
     ProbeLeftOut, Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
@@ -374,11 +374,22 @@ pub fn generate_with<K: Regions>(
         }
         Ok(mut t) => {
             if let Some(fx) = fixtures {
+                let less = cuts_down_to(op).map(|low| fixtures::cut_with_less(&t.findings, fx, low)).unwrap_or_default();
                 fixtures::call_by_piece(&mut t.findings, fx, tool);
+                fixtures::say_less(&mut t.findings, &less);
             }
             say_nothing_cut(&mut t);
             Ok(t)
         }
+    }
+}
+
+/// The lowest height `op` cuts to, for a strategy that clears or goes round down to its bottom.
+fn cuts_down_to(op: &Operation) -> Option<f64> {
+    match op.kind.strategy()? {
+        Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } => Some(passes.bottom + passes.axial_stock_to_leave),
+        Strategy::Contour2d { passes, .. } | Strategy::Face { passes, .. } => Some(passes.bottom),
+        _ => None,
     }
 }
 
@@ -422,6 +433,9 @@ fn nothing_probed(why: ProbeLeftOut) -> &'static str {
         ProbeLeftOut::NoClearApproach => "Nothing probed: something is in the way where the probe comes down. Move what it measures, or the fixture",
         ProbeLeftOut::WallTooShort => {
             "Nothing probed: the wall is too short for the probe at this depth. Measure nearer its top, or use a smaller ball"
+        }
+        ProbeLeftOut::FixtureUnder => {
+            "Nothing probed: a fixture is too close under the ball. Move the fixture, hold the part higher, or type a smaller depth"
         }
         ProbeLeftOut::Collision => "Nothing probed: the probe would touch something besides what it measures, a jaw or another wall",
         ProbeLeftOut::TooNarrow => "Nothing probed: the picked feature is too narrow for the probe. Use a smaller ball",
@@ -927,15 +941,11 @@ fn made<K: Regions>(
                 (Some(area), Some(fx)) => {
                     let (moves, found) = face_around(kernel, area, outline, cutter, passes, ends, &feeds, fx, tool, stop)?;
                     findings = found;
-                    if workholding.is_none() {
-                        findings.extend(face_steps_unchecked(&moves));
-                    }
                     moves
                 }
                 (Some(area), None) => {
                     let moves = face::face(area, cutter, passes, ends, &feeds)?;
                     findings.extend(over_stock(area, outline, cutter, passes, ends));
-                    findings.extend(face_steps_unchecked(&moves));
                     moves
                 }
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
@@ -996,15 +1006,6 @@ fn made<K: Regions>(
                             "The stock's size is not known, so the open contour runs out only {} past each end",
                             &[cutter.radius + open_chain::OPEN_RUN_OUT],
                         ),
-                    });
-                }
-                if workholding.is_none() {
-                    findings.push(Finding {
-                        at: [0.0, 0.0, passes.bottom],
-                        kind: FindingKind::FixtureUnchecked {
-                            fixture: fixtures::NO_WORKHOLDING.to_string(),
-                            reason: "the open contour runs out past the stock at full depth, and those run-outs were not checked against a vise or fixture: make sure both ends are clear".to_string(),
-                        },
                     });
                 }
             }
@@ -1117,16 +1118,6 @@ fn made<K: Regions>(
                 if entry.is_none() {
                     entry = o.entry;
                 }
-                if o.entry.is_some() && workholding.is_none() {
-                    let at = o.entry.unwrap_or_default();
-                    opened_notes.push(Finding {
-                        at: [at.x, at.y, passes.bottom],
-                        kind: FindingKind::FixtureUnchecked {
-                            fixture: fixtures::NO_WORKHOLDING.to_string(),
-                            reason: "the contour runs out past the stock's end at full depth, and those run-outs were not checked against a vise or fixture: make sure that side is clear".to_string(),
-                        },
-                    });
-                }
                 opened = o.regions;
                 &opened
             } else {
@@ -1192,9 +1183,6 @@ fn made<K: Regions>(
             };
             findings = found;
             findings.extend(off.note);
-            if off.ran_off && workholding.is_none() {
-                findings.extend(open_sides_unchecked(&moves, RUNS_OUT_PAST));
-            }
             moves
         }
         Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
@@ -1281,6 +1269,9 @@ fn made<K: Regions>(
                 ),
                 _ => None,
             };
+            // With no comp at the control the operation's own leads (George, 2026-12-07: arc on and
+            // off); one saved without any goes straight down beside the edge as it did.
+            let plain = leads.filter(|_| one_pass && comp.is_none()).and_then(comp::plain_leads);
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
@@ -1318,7 +1309,7 @@ fn made<K: Regions>(
                         *tip_offset,
                         heights,
                         keep.as_ref(),
-                        comp.as_ref(),
+                        (comp.as_ref(), plain.as_ref()),
                         &feeds,
                         stop,
                     )
@@ -1424,7 +1415,7 @@ fn made<K: Regions>(
                             .map_err(ToolpathError::kernel)?,
                     };
                     let rem = if *rest { remaining } else { None };
-                    let (moves, mut found) = match fixtures {
+                    let (moves, found) = match fixtures {
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
@@ -1432,12 +1423,6 @@ fn made<K: Regions>(
                         }
                         None => rest::adaptive_levels(kernel, &floor, cutter, passes, load, &feeds, style, rem, None, Some(&beside), stop)?,
                     };
-                    // No vise or fixture to check the open sides against: entered from outside
-                    // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
-                    // warning"), as 3D adaptive says it.
-                    if fixtures.is_none() {
-                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
-                    }
                     (moves, found)
                 }
                 None => {
@@ -1487,9 +1472,6 @@ fn made<K: Regions>(
                         _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
                     found.extend(off.note);
-                    if off.ran_off && workholding.is_none() {
-                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
-                    }
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
                     if *from_outside && !all_floors {
@@ -1852,20 +1834,6 @@ fn in_the_way_of(f: Finding, parts: &[&str]) -> Finding {
     }
 }
 
-/// Each facing level after the first steps down past the area's end, beside the stock: with no
-/// vise or fixture modelled that is not checked, so one red warning at the first step down
-/// (Verify Vera on #542).
-fn face_steps_unchecked(moves: &[Move]) -> Option<Finding> {
-    let step = moves.iter().enumerate().filter(|(_, m)| matches!(m.kind, MoveKind::Section { .. })).nth(1).map(|(i, _)| i + 1)?;
-    Some(Finding {
-        at: moves.get(step + 1).filter(|m| matches!(m.kind, MoveKind::Arc { .. }) && m.role == MoveRole::LeadIn).or(moves.get(step))?.to,
-        kind: FindingKind::FixtureUnchecked {
-            fixture: fixtures::NO_WORKHOLDING.to_string(),
-            reason: "each facing step comes down past the stock's end, and those step-downs were not checked against a vise or fixture: make sure that side is clear".to_string(),
-        },
-    })
-}
-
 /// How [`clear_around`] clears each level.
 #[derive(Clone, Copy)]
 enum Around<'a> {
@@ -2188,18 +2156,6 @@ struct OpenedEnds {
     regions: Vec<Region2>,
     entry: Option<Vec2>,
     notes: Vec<Finding>,
-}
-
-/// Why [`open_sides_unchecked`] warns: entered beside the stock, or run out past it.
-const CAME_IN_BESIDE: &str = "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear";
-const RUNS_OUT_PAST: &str = "it runs off this floor's open sides, and the part of the cut past the stock was not checked against a vise or fixture: make sure those sides are clear";
-
-/// The red warning for a toolpath that comes in beside the stock, or runs out past it, with no
-/// vise or fixture in the setup to check that against (George's card, 2026-12-09: "Yes, with a
-/// red warning"): at its first feed move.
-fn open_sides_unchecked(moves: &[Move], reason: &str) -> Option<Finding> {
-    let m = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid))?;
-    Some(Finding { at: m.to, kind: FindingKind::FixtureUnchecked { fixture: fixtures::NO_WORKHOLDING.to_string(), reason: reason.to_string() } })
 }
 
 /// The areas a pocket or adaptive clears for its picks ([`floors_run_off`]).

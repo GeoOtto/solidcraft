@@ -38,6 +38,10 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.feeds.suggest", "S
     .doc_only()
     .params("folder?: the folder holding shop-feeds.json (none, or one that can't be reached: the tool's own or built-in values); operation?: id; or setup: id, tool: id or whole tool, strategy?: tag → material_group, band, tool_kind, cut, values: [{field, value, from, why?}], surface_speed m/min, chip mm, chip_is, feed_per_rev mm, folder: read|not_set|unreachable, notes: [text]")];
 
+/// Said where the table's stepdown is more than the tool can cut level under level.
+const STEPDOWN_IN_FLUTES: &str = "the stepdown is held to the tool's flute length";
+const STEPDOWN_OVER_FOOT: &str = "the stepdown is held to keep the shank over the stock the tool's round end leaves along the walls at each depth";
+
 const SPEEDS: [FeedField; 3] = [FeedField::SpindleRpm, FeedField::CuttingFeed, FeedField::PlungeFeed];
 
 impl From<FillField> for FeedField {
@@ -257,7 +261,7 @@ impl Shop {
             .map(|(g, b)| (g.to_string(), b.to_string()))
     }
 
-    fn suggest(&self, m: &Manufacture, setup: &Setup, tool: &Tool, cut: &str) -> Option<(Query, Suggestion, Option<usize>)> {
+    fn suggest(&self, m: &Manufacture, setup: &Setup, tool: &Tool, cut: &str, down_walls: bool) -> Option<(Query, Suggestion, Option<usize>)> {
         let q = Query {
             material: self.material(setup),
             tool: shop_feeds::tool_words(tool.kind)?.to_string(),
@@ -270,9 +274,12 @@ impl Shop {
         };
         let mut s = shop_feeds::suggest(self.table.as_ref().map_err(String::as_str), &q);
         // The table's depth is the shop's usual; this tool may be shorter than theirs.
-        if let Some(d) = s.stepdown.as_mut().filter(|d| tool.flute_length > 0.0 && d.value > tool.flute_length) {
-            d.value = tool.flute_length;
-            s.notes.push("the stepdown is held to the tool's flute length".into());
+        if let Some(d) = s.stepdown.as_mut() {
+            let held = tool.hold_stepdown(d.value, down_walls);
+            if held < d.value {
+                d.value = held;
+                s.notes.push(if held == tool.flute_length { STEPDOWN_IN_FLUTES } else { STEPDOWN_OVER_FOOT }.into());
+            }
         }
         // With no row: the tool's own preset for the material, else the materials file's numbers,
         // else the tool's general preset, and the built-in ones only when there is nothing else.
@@ -309,6 +316,12 @@ fn cut_of_tag(tag: &str, tool: &Tool) -> Option<&'static str> {
         }
         _ => "2D and other",
     })
+}
+
+/// Whether a toolpath goes down level under level beside walls it leaves standing, where the tool's round
+/// end leaves a foot of stock its body must clear.
+fn down_walls(kind: &OperationKind) -> bool {
+    matches!(kind, OperationKind::ThreeAxis(Strategy::Adaptive3d { .. }) | OperationKind::Positional { strategy: Strategy::Adaptive3d { .. }, .. })
 }
 
 fn cut_of(kind: &OperationKind, tool: &Tool) -> Option<&'static str> {
@@ -409,7 +422,7 @@ fn preset_feeds(tool: &Tool, p: &model::Preset) -> (f64, f64) {
 /// The tool's preset brings its coolant with all three speeds, unless `keep_coolant`.
 pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool, shop: &Shop, m: &Manufacture, setup: &Setup) {
     let Some(tool) = m.tool(&op.tool) else { return };
-    let Some((_, s, chosen)) = cut_of(&op.kind, tool).and_then(|cut| shop.suggest(m, setup, tool, cut)) else { return };
+    let Some((_, s, chosen)) = cut_of(&op.kind, tool).and_then(|cut| shop.suggest(m, setup, tool, cut, down_walls(&op.kind))) else { return };
     let asked = |f: FeedField| fields.contains(&f);
     let put = |filled: &mut Vec<FilledFeed>, field: FeedField, from: FeedFrom| {
         filled.retain(|x| x.field != field);
@@ -635,9 +648,14 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
         // A tool on its own (the tool form): the cut its kind is mostly for.
         (None, None) => cut_of_tag(if holes_only(tool.kind) { "drill" } else { "contour2d" }, tool),
     };
+    let walls = match (&r.strategy, named) {
+        (Some(tag), _) => tag == "adaptive3d",
+        (None, Some((_, o))) => down_walls(&o.kind),
+        (None, None) => false,
+    };
     let shop = Shop::kept(&r.folder, false);
     let (q, g, chosen) = cut
-        .and_then(|c| shop.suggest(m, setup, tool, c))
+        .and_then(|c| shop.suggest(m, setup, tool, c, walls))
         .ok_or_else(|| bad(CMD, "this kind of toolpath takes no speeds and feeds from the table"))?;
     let speeds = [(FeedField::SpindleRpm, &g.spindle_rpm), (FeedField::CuttingFeed, &g.cutting_feed), (FeedField::PlungeFeed, &g.plunge_feed)];
     let steps = [(FeedField::Stepover, &g.stepover), (FeedField::Stepdown, &g.stepdown)];

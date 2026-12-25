@@ -261,7 +261,7 @@ struct PartIssues {
 
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
 /// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
-const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
+const PROBE_CHECKED: &str = "checked against the part and the fixtures when generated, not against the stock left";
 
 /// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
 /// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
@@ -786,11 +786,6 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
             let op = name_of(id);
             let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. } | FindingKind::StockChangeBroken { .. })).then(|| id.clone());
             let line = match &f.kind {
-                // No vise or fixture in the setup at all (George's card, 2026-12-09: entered from
-                // outside anyway, with a red warning): said as that, not as a fixture left out.
-                FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
-                    format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
-                }
                 // The setup's own line says it once, for every operation.
                 FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
                 FindingKind::FixtureUnchecked { fixture, reason } if model::kept_off_as_drawn(reason) => {
@@ -858,6 +853,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     let why = match why {
                         model::ProbeLeftOut::NoClearApproach => "no clear way to it",
                         model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                         model::ProbeLeftOut::Collision => "the probe would hit something on the way",
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -872,6 +868,12 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 }
                 FindingKind::ProbeTurnedJaw { jaw } => {
                     format!("{op} probes the back of {jaw}: that jaw is reversed, so pick the face that holds the stock")
+                }
+                FindingKind::ProbeNearFixture { fixture, gap } => {
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
                 }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {

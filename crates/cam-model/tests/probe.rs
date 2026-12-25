@@ -172,6 +172,7 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             update: ProbeUpdate::WorkOffset,
             angle: Default::default(),
             print: Default::default(),
+            depth: None,
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));

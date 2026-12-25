@@ -575,6 +575,26 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// 3D Adaptive's own stepdown stays under the flutes by the foot of stock the tool's corner leaves on the
+/// walls, so the shank clears it, and the form says so; a typed one stays (Vera, 2026-12-25).
+#[test]
+fn a_3d_adaptives_stepdown_left_alone_keeps_the_shank_off_the_walls() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    (short["flute_length"], short["shoulder_length"], short["corner_radius"]) = (json!(4.0), json!(4.0), json!(1.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+    form.drive_defaults(doc);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("3 mm", Some(4.0)));
+    form.stepdown = "4 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None), "typed: kept");
+    let form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None));
+}
+
 /// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
 /// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
 #[test]
@@ -1873,6 +1893,19 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert_eq!(params["kind"]["probe"], "bore");
     assert!((params["kind"]["overtravel"].as_f64().unwrap() - 7.62).abs() < 1e-9);
     assert!(params["kind"].get("update").is_none(), "the work offset is the default and is left out");
+    // The depth is worked out until one is typed, and a typed one comes back.
+    assert!(params["kind"].get("depth").is_none(), "{params}");
+    back.probe_depth_typed = true;
+    back.probe_depth = "0.25".into();
+    let (id, typed) = back.command(&app.session.doc).unwrap();
+    assert!((typed["kind"]["depth"].as_f64().unwrap() - 6.35).abs() < 1e-9);
+    run(&mut app, id, typed);
+    let p = program(&mut app);
+    let mut again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(again.probe_depth_typed && again.probe_depth.starts_with("0.25"), "{}", again.probe_depth);
+    // A face is touched from above: it has no depth, whatever was typed before.
+    again.probe_kind = 0;
+    assert!(again.command(&app.session.doc).unwrap().1["kind"].get("depth").is_none());
 
     // Probe Geometry on the same bore checks its size (George, 2026-12-22: the plain use), and
     // changes nothing on the control.
@@ -2471,6 +2504,18 @@ fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
         assert!(h.widget(row).is_none(), "{row} waits in the closed fold");
     }
     assert!(h.widget(tr!("ui.cam_op_probe_on")).is_none(), "a size is measured on the part");
+    // How deep it goes is on the page too: Automatic, and a box that is never blank once typed.
+    assert!(h.widget(tr!("ui.cam_op_probe_depth")).is_some() && h.widget(tr!("ui.cam_op_probe_depth_value")).is_none());
+    let form = |h: &mut crate::scenario::Harness| match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(crate::manufacture_window::Form::Operation(f)) => {
+            f.probe_depth_typed = true;
+            f.probe_depth.clone()
+        }
+        _ => panic!("no form"),
+    };
+    form(&mut h);
+    h.settle();
+    assert!(h.widget(tr!("ui.cam_op_probe_depth_value")).is_some() && !form(&mut h).is_empty());
     h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
     for row in rare {
         assert!(h.widget(row).is_some(), "{row} is in the open fold");
@@ -3125,6 +3170,25 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert_eq!(form.lead_radius, "5 mm");
+}
+
+/// A new 2D Chamfer leads on and off by its tool's size (George, 2026-12-07); one saved with no
+/// leads, or with its own, keeps them when it is opened and saved again.
+#[test]
+fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    let leads = form.kind(&app.session.doc).unwrap()["leads"].clone();
+    assert!((leads["radius"].as_f64().unwrap() - 2.5).abs() < 1e-9 && leads["lead_out"] == json!(true), "{leads}");
+    let (id, mut params) = form.command(&app.session.doc).unwrap();
+    for own in [json!(null), json!({"radius": 1.25, "sweep": 1.5, "straight": 0.0, "lead_out": false})] {
+        params["kind"]["leads"] = own.clone();
+        let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let p = program(&mut app);
+        let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], own);
+    }
 }
 
 /// A new Face holds no numbers of its own for its run past the stock and its arc:
@@ -4214,6 +4278,63 @@ fn split_pieces(app: &SolveApp, cone: bool) -> Vec<Sel> {
         })
         .map(|index| Sel::Face { body: b.name.clone(), index, point: Vec3::new(0.0, 0.0, 0.0) })
         .collect()
+}
+
+/// A Flow on a countersink starts with its bottom low enough for the ball to touch the whole cone
+/// (roadblock on 2-10865, 2026-12-25), follows the tool picked while nobody types one, and keeps a
+/// typed one.
+#[test]
+fn a_flows_bottom_goes_under_a_countersink_as_far_as_its_ball_needs() {
+    let (mut app, setup) = split_job();
+    let ball = |id: &str, number: i64, d: f64| {
+        let mut t = end_mill();
+        for (k, v) in [
+            ("id", json!(id)),
+            ("number", json!(number)),
+            ("kind", json!("ball_end_mill")),
+            ("diameter", json!(d)),
+            ("corner_radius", json!(d / 2.0)),
+        ] {
+            t[k] = v;
+        }
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [ball("b3", 11, 4.7625), ball("b4", 12, 6.35)]}));
+    let p = program(&mut app);
+    let cone = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &split_pieces(&app, true), Geometry::Surfaces).refs
+    };
+    let edge = run(&mut app, "cam.geometry.measure", json!({"setup": setup, "refs": cone}))["items"][0]["z_min"].as_f64().unwrap();
+    // The cone leans 45 degrees, so the ball touches it this far above its tip.
+    let under = |d: f64| edge - 0.5 * d * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    let bottom = |app: &SolveApp, form: &OperationForm| crate::length_input::eval(&app.session.doc, &form.bottom, ValueKind::Length).unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Flow);
+    form.geometry = cone.clone();
+    for (id, d) in [("b3", 4.7625), ("b4", 6.35)] {
+        form.take_tool(&app.session.doc, p.tool(id).unwrap());
+        assert_ne!(form.measured_for, tip_radius(&app.session.doc.manufacture, &form), "the next draw measures again");
+        measure(&mut app, &mut form);
+        let b = bottom(&app, &form);
+        assert!((b - under(d)).abs() < 2e-3, "{id}: {b} against {}", under(d));
+    }
+    // Saved and opened again it still goes with the tool.
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    back.take_tool(&app.session.doc, p.tool("b3").unwrap());
+    measure(&mut app, &mut back);
+    assert!((bottom(&app, &back) - under(4.7625)).abs() < 2e-3);
+    back.bottom = "0.2 in".into();
+    measure(&mut app, &mut back);
+    assert_eq!(back.bottom, "0.2 in", "a typed bottom stays");
+    // The other 3D toolpaths stop at the cone's own bottom edge, as before.
+    let mut par = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
+    par.geometry = cone;
+    par.take_tool(&app.session.doc, p.tool("b3").unwrap());
+    measure(&mut app, &mut par);
+    assert!((bottom(&app, &par) - edge).abs() < 2e-3);
 }
 
 /// One click on a round face takes all of it when it came in as two half faces, for a 3D

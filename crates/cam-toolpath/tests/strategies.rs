@@ -5,7 +5,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, HoleChamfer,
-    Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Leads, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath,
+    Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
@@ -738,6 +739,73 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     assert_eq!(tp.moves, plain.moves);
     assert!(tp.control_profile.is_none());
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
+}
+
+/// The way on and off a chamfer's loops with no comp at the control: an arc and a straight, down at
+/// their start and up at their end, in the air beside the edge (George, 2026-12-07).
+#[test]
+fn a_chamfer_leads_on_and_off_each_loop_and_goes_straight_down_only_where_there_is_no_room() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let leads = Leads::for_tool(6.35);
+    let make = |leads: Option<Leads>, hole: f64, clamp: Option<Region2>| {
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width: 0.254,
+            tip_offset: 1.016,
+            leads,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        let geo = Geometry {
+            regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
+            openings: vec![region(circle(v(-27.0, 0.0), hole), vec![])],
+            top: Some(0.0),
+            own_part: clamp.map(|c| OwnSection { name: "Part".into(), regions: vec![c], bottom: -10.0, top: 5.0, over: None }).into_iter().collect(),
+            ..Default::default()
+        };
+        generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+    };
+    let z = -(0.254 + 1.016);
+    // Where the tool goes down, and how far off the edge it cuts there.
+    let downs = |tp: &Toolpath| -> Vec<Vec2> {
+        let down = |w: &&[Move]| w[0].to[2] > z + 1.0 && (w[1].to[2] - z).abs() < 1e-9;
+        tp.moves.windows(2).filter(down).map(|w| v(w[1].to[0], w[1].to[1])).collect()
+    };
+    let off_the_plate = |p: Vec2| (p.x.abs() - 47.0).max(0.0).hypot((p.y.abs() - 25.5).max(0.0));
+    let in_the_hole = |p: Vec2| p.dist(v(-27.0, 0.0));
+    let led = make(Some(leads), 9.5, None);
+    assert!(led.findings.is_empty(), "{:?}", led.findings);
+    let at = downs(&led);
+    assert_eq!(at.len(), 2, "{at:?}");
+    // The arc's own radius farther off the edge than the cut (1.016 off it), a quarter turn on.
+    assert!(at.iter().any(|p| off_the_plate(*p) > 1.016 + leads.radius - 1e-6), "{at:?}");
+    assert!(at.iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - leads.radius), "{at:?}");
+    for role in [MoveRole::LeadIn, MoveRole::LeadOut] {
+        assert_eq!(led.moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. })).count(), 2, "{role:?}");
+    }
+    // Nothing the leads add comes nearer an edge than the cut itself.
+    for q in cut_points_at(&led.moves, z, 0.05) {
+        let clear = if in_the_hole(q) < 12.0 { in_the_hole(q) <= 9.5 - 1.016 + 1e-6 } else { off_the_plate(q) >= 1.016 - 1e-6 };
+        assert!(clear, "{q:?}");
+    }
+    // Saved with no leads: straight down on the cut, as before.
+    let plain = make(None, 9.5, None);
+    assert!(downs(&plain).iter().all(|p| (off_the_plate(*p) - 1.016).abs() < 1e-6 || (in_the_hole(*p) - (9.5 - 1.016)).abs() < 1e-6));
+    // A 3 mm hole has room only for a smaller arc: it is still led on, inside the hole.
+    let small = make(Some(leads), 1.5, None);
+    assert!(small.findings.is_empty() && downs(&small).len() == 2, "{:?}", small.findings);
+    assert!(cut_points_at(&small.moves, z, 0.05).iter().all(|q| in_the_hole(*q) <= 1.5 - 1.016 + 1e-6 || off_the_plate(*q) >= 1.016 - 1e-6));
+    // A wall standing over one end: the loop is cut where it is clear of it, straight down, and the
+    // hole still leads on.
+    let walled = make(Some(leads), 9.5, Some(region(rect(44.0, -30.0, 60.0, 30.0), vec![])));
+    assert!(walled.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", walled.findings);
+    assert!(cut_points_at(&walled.moves, z, 0.05).iter().all(|q| q.x <= 44.0));
+    assert!(downs(&walled).iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - 0.5));
 }
 
 #[test]
@@ -3231,25 +3299,15 @@ fn facing_steps_down_where_each_level_ends_and_runs_back() {
 }
 
 #[test]
-fn facing_in_steps_with_no_workholding_names_the_step_downs_red_once() {
-    // Verify Vera on #542: the step-downs past the stock's end are not checked against a vise
-    // when none is modelled: one red warning, at the first one. One level has none.
+fn facing_in_steps_with_no_workholding_says_nothing_of_it() {
+    // George's card (2026-12-25): "No line at all" where the setup has no vise or fixture.
     let face_op = |bottom: f64| {
         let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0), ends: None };
         generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
     };
-    let unchecked = |tp: &Toolpath| {
-        tp.findings
-            .iter()
-            .filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"))
-            .map(|f| f.at)
-            .collect::<Vec<_>>()
-    };
+    let unchecked = |tp: &Toolpath| tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count();
     let tp = face_op(-1.0);
-    let at = unchecked(&tp);
-    assert_eq!(at.len(), 1, "{:?}", tp.findings);
-    assert!((at[0][2] + 0.5).abs() < 1e-9 && (at[0][0] < 0.0 || at[0][0] > 100.0), "at the first step down past the stock: {:?}", at[0]);
-    assert!(unchecked(&face_op(-0.25)).is_empty());
+    assert_eq!(unchecked(&tp), 0, "{:?}", tp.findings);
 }
 
 // ---- slot ----------------------------------------------------------------------------------
@@ -5099,10 +5157,8 @@ fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock()
     // It comes down out on a run-out, in the air past the stock (Verify Vera on #541).
     let down = tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0).unwrap();
     assert!(down.to[1] < 0.0 || down.to[1] > 50.0, "first cut down at {:?}", down.to);
-    // No workholding modelled: the run-outs beside the stock are named red, once.
-    let unchecked =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
-    assert_eq!(unchecked, 1, "{:?}", tp.findings);
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
     // Without the open sides, the loop runs round the floor's ends, short of them by r.
     let (lo, hi) = span(&contour(Vec::new(), Vec::new()), 20.0 + r);
     assert!(lo >= r - 1e-6 && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
@@ -5657,6 +5713,46 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
         // The rest of the floor is still cut: the far side reaches y = 40 - r.
         let far = cuts.iter().map(|m| m.to[1]).fold(f64::NEG_INFINITY, f64::max);
         assert!(far > 34.9, "{far}");
+    }
+}
+
+#[test]
+fn a_cut_kept_off_low_jaws_names_the_clearance_that_cuts_it() {
+    // A look-alike of George's trial part (2026-12-24): cut from outside down to .0036" over the vise's
+    // jaws, which reach under both long sides; the .100" default left those sides uncut.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let (gap, inch) = (0.0036 * 25.4, 25.4);
+    let jaws = |top: f64| Boxes(vec![("vise", [-20.0, -40.0, -60.0], [80.0, 1.0, top]), ("vise", [-20.0, 39.0, -60.0], [80.0, 80.0, top])], vec![]);
+    let run = |strategy: &Strategy, top: f64, off: f64| {
+        let fx = Avoiding(jaws(top), solidcraft_cam_model::FixtureAvoid { radial: off, axial: off });
+        generate_with(&K, &setup(), &op(strategy.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let said = |t: &Toolpath| -> Vec<Vec<f64>> {
+        let less = t.findings.iter().filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures is {}: at {} the tool runs over vise") => Some(lengths.clone()),
+            _ => None,
+        });
+        less.collect()
+    };
+    let blocked = |t: &Toolpath| t.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. })).count();
+    let mut p = passes(0.0, -10.0, 5.0, 4.0);
+    p.axial_stock_to_leave = 0.0;
+    let pocket = Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false };
+    let outside =
+        Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    for s in [pocket, outside] {
+        let kept = run(&s, -10.0 - gap, 0.1 * inch);
+        assert_eq!(blocked(&kept), 1, "{:?}", kept.findings);
+        let less = said(&kept);
+        assert!(less.len() == 1 && (less[0][0] - 0.1 * inch).abs() < 1e-9 && (less[0][1] - 0.003 * inch).abs() < 1e-9, "{less:?}");
+        // And so it is: at that clearance nothing is left out and nothing more is said.
+        let cut = run(&s, -10.0 - gap, less[0][1]);
+        assert!(blocked(&cut) == 0 && said(&cut).is_empty(), "{:?}", cut.findings);
+        // Jaws above the cut, or less than .001" under it: no clearance is named.
+        for top in [-6.0, -10.0, -10.0 - 0.0005 * inch] {
+            let t = run(&s, top, 0.1 * inch);
+            assert!(blocked(&t) > 0 && said(&t).is_empty(), "{top}: {:?}", t.findings);
+        }
     }
 }
 
@@ -7672,11 +7768,8 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
             assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
         }
     }
-    // Nothing modelled holding it: one red warning to check the open sides.
-    let red: Vec<_> =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
-    assert_eq!(red.len(), 1, "{:?}", tp.findings);
-    assert!(red[0].kind.holds_post());
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
 }
 
 #[test]
@@ -8288,8 +8381,8 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
             let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
             assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}: {:?}", tp.findings);
             assert_eq!(uncut(&K, &floor, &tp.moves, r, -5.0), None, "{name}");
-            // No vise in the setup: one red line about the open sides.
-            assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count(), 1, "{name}: {:?}", tp.findings);
+            // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{name}: {:?}", tp.findings);
             // Arcs sampled as well: the tool's center never nearer a wall than its radius.
             for w in &boxes {
                 let near = nearest_below(&tp, [w[0], w[1], -5.0], [w[2], w[3], 0.0]);
@@ -8902,6 +8995,168 @@ fn an_open_side_of_hundreds_of_short_sides_is_run_off_and_its_walls_kept() {
             let q = v(20.5 + 59.0 * i / 20.0, -29.5 + 82.0 * j / 40.0);
             assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{kind}: uncut at {q:?}");
         }
+    }
+}
+
+/// Small sides that go round a corner of the floor close beside a wall, and right round a ring
+/// (Verify Vera, 2026-12-25): cleared past them all round, never in front of the wall.
+#[test]
+fn hundreds_of_short_sides_round_a_corner_or_a_ring_are_run_off_all_round() {
+    let r = tool().diameter / 2.0;
+    let arc = |c: Vec2, r: f64, from: f64, to: f64, n: usize| -> Vec<Vec2> {
+        let at = |i: usize| from + (to - from) * i as f64 / n as f64;
+        (0..=n).map(|i| v(c.x + r * at(i).det_cos(), c.y + r * at(i).det_sin())).collect()
+    };
+    // From the wall along the front, round the corner, and up the left side.
+    let mut corner: Vec<Vec2> = (0..20).map(|i| v(60.0 - 0.5 * f64::from(i), 0.0)).collect();
+    corner.extend(arc(v(50.0, 4.0), 4.0, 1.5 * PI, PI, 60));
+    corner.extend((1..=92).map(|i| v(46.0, 4.0 + 0.5 * f64::from(i))));
+    corner.push(v(60.0, 50.0));
+    let wall = region(rect(60.0, 0.0, 100.0, 50.0), vec![]);
+    let c = v(50.0, 25.0);
+    let mut round = arc(c, 22.0, 0.0, TAU, 500);
+    round.pop();
+    let ring = region(Loop2::polygon(&round), vec![circle(c, 8.0)]);
+    let corner = region(Loop2::polygon(&corner), vec![]);
+    for (name, floor, walls, right) in [("corner", corner, vec![wall], 60.0), ("ring", ring, vec![], 103.0)] {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }),
+            (
+                "adaptive",
+                Strategy::Adaptive2d {
+                    faces: vec![],
+                    passes: passes(0.0, -5.0, 5.0, 4.0),
+                    optimal_load: 2.0,
+                    from_outside: false,
+                    heavy_bite: Default::default(),
+                    rest: false,
+                },
+            ),
+        ] {
+            let (mut setup, mut geo) = open_floor(floor.clone(), walls.clone());
+            setup.stock = Stock::Box { min: [20.0, -10.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+            geo.obstacles[0].regions = walls.iter().cloned().chain([region(floor.outer.clone(), vec![])]).collect();
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{name}, {kind}: {:?}", tp.findings);
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let most = cut.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max);
+            assert!(walls.is_empty() || most <= right - r + 0.02, "{name}, {kind}: at x {most}, past the wall");
+            for (i, j) in (0..=20).flat_map(|i| (0..=30).map(move |j| (f64::from(i), f64::from(j)))) {
+                let q = v(20.5 + (right - 21.0) * i / 20.0, -9.5 + 62.0 * j / 30.0);
+                assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{name}, {kind}: uncut at {q:?}");
+            }
+        }
+    }
+}
+
+/// Where the kernel won't work the open sides out, a floor with nothing standing near is grown past
+/// the stock all round instead (Verify Vera, 2026-12-25); beside a wall it is cut as picked, and said.
+#[test]
+fn an_open_floor_the_kernel_refuses_is_grown_all_round_unless_a_wall_stands_near() {
+    let r = tool().diameter / 2.0;
+    let wall = region(rect(0.0, 0.0, 40.0, 50.0), vec![]);
+    for walls in [vec![], vec![wall]] {
+        let left = if walls.is_empty() { 0.0 } else { 40.0 };
+        let (setup, geo) = open_floor(region(rect(left, 0.0, 100.0, 50.0), vec![]), walls.clone());
+        let kernel = Refusing { asked: 0.into(), after: 0, of: if walls.is_empty() { 1 } else { 2 } };
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
+        let tp = generate(&kernel, &setup, &op(s), &tool(), &geo).unwrap();
+        let said = tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("could not be worked out"));
+        assert_eq!(said, !walls.is_empty(), "{:?}", tp.findings);
+        let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+        let (y0, y1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.y), b.max(q.y)));
+        if walls.is_empty() {
+            assert!(y0 - r < -3.0 && y1 + r > 53.0, "y {y0} to {y1}");
+        } else {
+            assert!(cut.iter().all(|q| q.x >= left + r - 0.02), "into the wall");
+        }
+    }
+}
+
+/// Verify Vera's shapes for an open side of many short sides (2026-12-25): the part read a little
+/// over the pick beside a leaning wall, a curve out over a ledge and then past the part, three
+/// quarters of a round floor, and a curve that turns in between two walls.
+#[test]
+fn an_open_side_of_short_sides_leaves_no_stock_beside_a_leaning_wall_or_past_a_ledge() {
+    let r = tool().diameter / 2.0;
+    let edge = |x: f64| 0.5 * (TAU * (x - 20.0) / 60.0).det_cos() - 0.5;
+    let front = |x0: f64, x1: f64, sides: usize| -> Vec<Vec2> {
+        (0..=sides).map(|i| x0 + (x1 - x0) * i as f64 / sides as f64).map(|x| v(x, edge(x))).collect()
+    };
+    let shape = |mut pts: Vec<Vec2>, back: &[Vec2]| {
+        pts.extend(back);
+        region(Loop2::polygon(&pts), vec![])
+    };
+    let wall = |x0: f64, x1: f64| region(rect(x0, 0.0, x1, 50.0), vec![]);
+    let arc = |c: Vec2, r: f64, from: f64, to: f64, n: usize| -> Vec<Vec2> {
+        let at = |i: usize| from + (to - from) * i as f64 / n as f64;
+        (0..=n).map(|i| v(c.x + r * at(i).det_cos(), c.y + r * at(i).det_sin())).collect()
+    };
+    let cut = |floor: &Region2, walls: Vec<Region2>, whole: Vec<Region2>, stock_y: f64| {
+        let (mut setup, mut geo) = open_floor(floor.clone(), walls);
+        setup.stock = Stock::Box { min: [-3.0, stock_y, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+        geo.obstacles[0].regions = whole;
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{:?}", tp.findings);
+        cut_points_at(&tp.moves, -5.0, 0.5)
+    };
+    let gone = |cut: &[Vec2], q: Vec2| cut.iter().any(|c| c.dist(q) <= r + 0.05);
+
+    // A wall leaning out over the floor by .4: as near it as with the front as one line.
+    let whole = || vec![shape(front(0.0, 100.0, 500), &[v(100.0, 50.0), v(0.0, 50.0)])];
+    let near = |cut: &[Vec2]| cut.iter().filter(|q| (10.0..45.0).contains(&q.y)).map(|q| q.x).fold(f64::INFINITY, f64::min);
+    let many = cut(&shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]), vec![wall(0.0, 20.4)], whole(), -30.0);
+    let line = cut(&region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![wall(0.0, 20.4)], vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], -30.0);
+    assert!((near(&many) - near(&line)).abs() < 0.02, "{} beside the wall, {} with one line", near(&many), near(&line));
+
+    // The part ends past the first 40% of the curve; past the rest lies a ledge 15 wide. The way out
+    // is as far as the stock stands past the part's own box, so past the ledge's 25 and the tool.
+    let ledge = region(rect(44.0, -15.0, 100.0, 1.0), vec![]);
+    let over = cut(
+        &shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]),
+        vec![wall(0.0, 20.0)],
+        whole().into_iter().chain([ledge]).collect(),
+        -40.0,
+    );
+    for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
+        let (past, on) = (v(20.5 + 21.5 * i / 20.0, -32.0 * j / 40.0), v(44.5 + 35.0 * i / 20.0, -10.0 * j / 40.0));
+        assert!(gone(&over, past), "past the part, uncut at {past:?}");
+        assert!(gone(&over, on), "over the ledge, uncut at {on:?}");
+    }
+
+    // A round floor, the part standing over the quarter beside its back right.
+    let c = v(50.0, 25.0);
+    let mut round = arc(c, 22.0, 0.0, TAU, 500);
+    round.pop();
+    let mut block = arc(c, 22.0, 0.0, FRAC_PI_2, 125);
+    block.extend([v(50.0, 50.0), v(100.0, 50.0), v(100.0, 25.0)]);
+    let block = region(Loop2::polygon(&block), vec![]);
+    let floor = shape(round, &[]);
+    let three = cut(&floor, vec![block.clone()], vec![floor.clone(), block], -3.0);
+    for (i, j) in (0..=30).flat_map(|i| (0..=20).map(move |j| (f64::from(i), f64::from(j)))) {
+        let (left, below) = (v(-2.5 + 52.0 * i / 30.0, -2.5 + 55.0 * j / 20.0), v(50.0 + 52.5 * i / 30.0, -2.5 + 27.0 * j / 20.0));
+        assert!(gone(&three, left), "round floor, uncut at {left:?}");
+        assert!(gone(&three, below), "round floor, uncut at {below:?}");
+    }
+    let into = three.iter().filter(|q| q.x > 50.0 && q.y > 25.0).map(|q| q.dist(c)).fold(0.0, f64::max);
+    assert!(into <= 22.0 - r + 0.05, "{into} from the middle of the round floor, into the block");
+
+    // A bite out of the floor's front, with a wall each side of its mouth.
+    let mut bite = vec![v(0.0, 0.0)];
+    bite.extend(arc(v(50.0, 8.0), 20.0, PI + 0.4, -0.4, 300));
+    let floor = shape(bite, &[v(100.0, 0.0), v(100.0, 50.0), v(0.0, 50.0)]);
+    let low = 8.0 - 20.0 * 0.4f64.det_sin();
+    let half = 20.0 * 0.4f64.det_cos();
+    let sides = vec![region(rect(0.0, -20.0, 50.0 - half, 0.0), vec![]), region(rect(50.0 + half, -20.0, 100.0, 0.0), vec![])];
+    let whole = [vec![floor.clone()], sides.clone()].concat();
+    let turned = cut(&floor, sides.clone(), whole, -40.0);
+    for (i, j) in (0..=20).flat_map(|i| (0..=30).map(move |j| (f64::from(i), f64::from(j)))) {
+        let q = v(50.0 + (half - 2.0) * (i / 10.0 - 1.0), low + 0.5 + (27.0 - low) * j / 30.0);
+        assert!(gone(&turned, q), "in the bite, uncut at {q:?}");
+    }
+    for q in turned.iter().filter(|q| (-20.0..0.0).contains(&q.y) && (10.0..90.0).contains(&q.x)) {
+        assert!((q.x - 50.0).abs() <= half - r + 0.05, "at {q:?}, into a wall beside the bite");
     }
 }
 
@@ -9602,7 +9857,7 @@ mod open_chains {
             let mut oc = front(true, false);
             oc.chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(to, 0.0) }];
             let (_, found) =
-                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, (None, None), &feeds(), Stop::NEVER).unwrap();
             found
         };
         assert!(notes(100.0).is_empty());

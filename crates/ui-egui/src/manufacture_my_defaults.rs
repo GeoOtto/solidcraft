@@ -807,13 +807,13 @@ fn follows_cusp(form: &OperationForm, field: Field) -> bool {
 
 /// `amount` as the box holds it for the form's tool; `None` for a share with no tool to go by.
 /// Never past what the tool can do: a stepover as wide as the tool, a stepdown as deep as its
-/// flutes.
+/// flutes, less in 3D Adaptive ([`Tool::hold_stepdown`]).
 fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> Option<Held> {
     let tool = doc.manufacture.tool(&form.tool);
     let diameter = tool.map(|t| t.diameter).filter(|d| *d > 0.0);
     let most = match field {
         F::Stepover | F::OptimalLoad => diameter,
-        F::Stepdown => tool.map(|t| t.flute_length).filter(|l| *l > 0.0),
+        F::Stepdown => tool.map(|t| form.within_tool(t, f64::INFINITY)),
         _ => None,
     };
     let length = |mm: f64| Held::Text(length_input::shown(doc, most.map_or(mm, |most| mm.min(most))));

@@ -209,6 +209,45 @@ fn a_vise_is_measured_where_its_jaws_are() {
     assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
 }
 
+/// A web across the vise's own jaws keeps the ball's tip a millimetre over them, and one that
+/// can't is made and named in red (the shop's bar, .003 in over the jaws, 2026-12-25).
+#[test]
+fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
+    let web = |parallels: f64| {
+        let dir = folder();
+        let config =
+            FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
+        let mut s = job(blank(), Some(config), dir.path());
+        let id = setup(&s).id.clone();
+        let made = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_y", "target": [], "from_stock": true},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        );
+        run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
+        let t: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": made["operation"]}))["toolpath"].clone()).unwrap();
+        let tip = t.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { z, .. }, .. } => Some(*z),
+            _ => None,
+        });
+        let close = t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeNearFixture { gap, .. } if f.kind.holds_post() => Some(*gap),
+            _ => None,
+        });
+        (tip, close, t)
+    };
+    // Jaws 40 tall, the blank's bottom at -30 on the parallels: their tops are at 10 - parallels.
+    // On 25 (-15) the tip is 7 under the top. On 16.5 (-6.5) that is .5 over them: lifted to 1.
+    let (tip, close, t) = web(25.0);
+    assert!((tip.unwrap() + 7.0).abs() < NEAR && close.is_none(), "{t:?}");
+    let (tip, close, t) = web(16.5);
+    assert!((tip.unwrap() + 5.5).abs() < NEAR && close.is_none(), "{t:?}");
+    // On 14.5 (-4.5) the wall's top lets the tip go no higher than -4: .5 over them, in red.
+    let (tip, close, t) = web(14.5);
+    assert!((tip.unwrap() + 4.0).abs() < NEAR && (close.unwrap() - 0.5).abs() < NEAR, "{t:?}");
+}
+
 /// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
 /// there and says so; the face that holds the stock now is not said (Verify Vera, 2026-12-24).
 #[test]
