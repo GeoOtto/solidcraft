@@ -1598,7 +1598,7 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
         (left + 45.0, 462.0, "1.575"),
         (side + 34.0, bottom + h / 2.0 - 3.0, ".787"),
         // Again, with no line of its own.
-        (left - 110.0, bottom + h / 2.0 - 3.0, ".787"),
+        (left + 10.0, bottom + h + 12.0, ".787"),
     ];
     let words = words.map(|(x, y, t)| (x as f32, y as f32, t));
     std::fs::write(&print, block_pages_with(1, &more, &words)).unwrap();
@@ -1635,9 +1635,8 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     // neither is taken for the other.
     let heights: Vec<_> = s.doc.manufacture.prints[0].rows.iter().filter(|r| r.text.contains(".787")).collect();
     assert!(heights.iter().all(|r| r.size.as_ref().is_some_and(|z| z.status == "matched" && z.candidates.len() > 1)), "{heights:?}");
-    let height_runs =
-        |number: u32| rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).unwrap_or_else(|| panic!("{rows}"))["runs"].clone();
-    let (told, untold): (Vec<Value>, Vec<Value>) = heights.iter().map(|r| height_runs(r.number)).partition(|r| !r.is_null());
+    let on_cut = rows["rows"].as_array().unwrap().iter().filter(|r| r["canvas"] == row["canvas"] && heights.iter().any(|h| r["number"] == h.number));
+    let (told, untold): (Vec<Value>, Vec<Value>) = on_cut.map(|r| r["runs"].clone()).partition(|r| !r.is_null());
     assert_eq!((told.len(), untold.len()), (1, 1), "{heights:?}");
     let up: [f64; 3] = serde_json::from_value(told[0].clone()).unwrap();
     assert!(up[2].abs() > 0.999, "{up:?}");
