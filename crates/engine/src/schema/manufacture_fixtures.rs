@@ -251,6 +251,11 @@ pub struct SetupPlacement {
     /// nothing checked them.
     #[schemars(with = "Vec<Value>")]
     pub unchecked: Vec<Value>,
+    /// `[{fixture, motion: {origin, x_axis, z_axis}}]`: each other vise the setup runs in (several
+    /// parts per run), set up as the one holding the stock; `motion` takes the stock and part to
+    /// the copy it holds. Empty when the setup runs once.
+    #[schemars(with = "Vec<Value>")]
+    pub runs: Vec<Value>,
 }
 
 /// A face picked on a fixture's model: the body's name and the face's number in it.
