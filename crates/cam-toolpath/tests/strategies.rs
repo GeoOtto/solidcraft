@@ -8865,6 +8865,41 @@ fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
     }
 }
 
+/// A floor whose open side is a curve drawn as hundreds of short sides, as other CAD writes one,
+/// between a wall and a thin rib (Verify Vera on #830): the strips past it were joined one side at
+/// a time, which took up to 20 s and was then refused, so the stock past it was left.
+#[test]
+fn an_open_side_of_hundreds_of_short_sides_is_run_off_and_its_walls_kept() {
+    let r = tool().diameter / 2.0;
+    let edge = |x: f64| 0.5 * (TAU * (x - 20.0) / 60.0).det_cos() - 0.5;
+    let under = |x0: f64, x1: f64, sides: usize| {
+        let mut pts: Vec<Vec2> = (0..=sides).map(|i| x0 + (x1 - x0) * i as f64 / sides as f64).map(|x| v(x, edge(x))).collect();
+        pts.extend([v(x1, 50.0), v(x0, 50.0)]);
+        region(Loop2::polygon(&pts), vec![])
+    };
+    let adaptive =
+        |passes| Strategy::Adaptive2d { faces: vec![], passes, optimal_load: 2.0, from_outside: false, heavy_bite: Default::default(), rest: false };
+    let pocket = |passes| Strategy::Pocket2d { faces: vec![], passes, rest: false };
+    for (kind, z, s) in [
+        ("pocket", -5.0, pocket(passes(0.0, -5.0, 5.0, 4.0))),
+        ("adaptive", -5.0, adaptive(passes(0.0, -5.0, 5.0, 4.0))),
+    ] {
+        let (mut setup, mut geo) = open_floor(under(20.0, 80.0, 300), vec![under(0.0, 20.0, 100), under(80.0, 84.0, 20)]);
+        setup.stock = Stock::Box { min: [-3.0, -30.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+        geo.obstacles[0].regions = vec![under(0.0, 100.0, 500)];
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{kind}: {:?}", tp.findings);
+        let cut = cut_points_at(&tp.moves, z, 0.5);
+        let (x0, x1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+        // Square off the curve's first short side, which leans .02 over the 40 out to the stock's edge.
+        assert!(x0 >= 20.0 + r - 0.04 && x1 <= 80.0 - r + 0.04, "{kind}: x {x0} to {x1}, past a wall");
+        for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
+            let q = v(20.5 + 59.0 * i / 20.0, -29.5 + 82.0 * j / 40.0);
+            assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{kind}: uncut at {q:?}");
+        }
+    }
+}
+
 /// The stock over a hole in an open floor goes with the floor, and a boss standing in one stays.
 #[test]
 fn an_open_floor_is_cleared_over_its_holes_too() {
