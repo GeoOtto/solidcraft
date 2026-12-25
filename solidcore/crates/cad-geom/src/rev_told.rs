@@ -14,6 +14,12 @@ const SQUARE: f64 = 1e-6;
 /// A round this near its farthest point is taken to reach it, whatever points its edge is given by.
 const REACHES: f64 = 0.02;
 
+/// A way that no part is likely to be drawn along.
+const UNEVEN: Vec3 = Vec3::new(0.5377, 0.6841, 0.4929);
+
+/// A round wall: a point of its axis, the axis, the radius, whether hollow, how much of a turn.
+type Round = (Vec3, Vec3, f64, bool, f64);
+
 /// What is different, each on its own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Told {
@@ -147,7 +153,7 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
         return out;
     };
     let (origin, way) = (first.0, first.1);
-    let one = |list: &[(Vec3, Vec3, f64, bool, f64)], o: Vec3| {
+    let one = |list: &[Round], o: Vec3| {
         list.iter()
             .all(|r| one_axis((o, way), (r.0, r.1), 1e-6 * (1.0 + r.2)))
     };
@@ -158,15 +164,19 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
         return out;
     }
     // A keyway's or a flat's corners, and its walls: where they lie round the hole's own axis.
-    let beside = |l: &[(Vec3, Vec3, f64, bool, f64)], o: Vec3| -> Vec<[f64; 5]> {
-        let place = |r: &(Vec3, Vec3, f64, bool, f64)| {
+    // Both from one place on the axis.
+    let there = second.0 - way * (second.0 - origin).dot(way);
+    let beside = |l: &[Round], o: Vec3| -> Vec<[f64; 5]> {
+        let place = |r: &Round| {
             let off = r.0 - o;
             let off = off - r.1 * off.dot(r.1);
+            // How far along the hole one across it lies is its end's place, below.
+            let off = off - way * off.dot(way);
             [r.2, f64::from(r.3), off.x, off.y, off.z]
         };
         l.iter().map(place).collect()
     };
-    out.shape |= unlike(&beside(&others, origin), &beside(&theirs, second.0), same);
+    out.shape |= unlike(&beside(&others, origin), &beside(&theirs, there), same);
     let along = |s: &Side<'_>, faces: &[usize], o: Vec3| -> Vec<[f64; 4]> {
         planes(s, faces, same)
             .into_iter()
@@ -178,7 +188,7 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
             })
             .collect()
     };
-    out.shape |= unlike(&along(a, x, origin), &along(b, y, second.0), same);
+    out.shape |= unlike(&along(a, x, origin), &along(b, y, there), same);
     let off = second.0 - origin;
     let across = off - way * off.dot(way);
     if across.len() > same {
@@ -249,6 +259,39 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
         out.by += way * *d;
         longer.clear();
     }
+    // A keyway may stop short of the hole's ends: every flat square to the axis, and every round
+    // across it, goes with one of the ends or stays.
+    let across = |s: &Side<'_>, faces: &[usize], rounds: &[Round], o: Vec3| -> Vec<[f64; 2]> {
+        let open: Vec<usize> = faces
+            .iter()
+            .copied()
+            .filter(|f| !(out.through.is_some() && closes(s, *f, o, way, same)))
+            .collect();
+        let flats = planes(s, &open, same).into_iter();
+        let flats = flats
+            .map(|(n, at)| (n.dot(way), at))
+            .filter(|(c, _)| c.abs() >= PARALLEL)
+            .map(|(c, at)| [c.signum(), c.signum() * at - origin.dot(way)]);
+        let ends = rounds.iter().filter(|r| r.1.dot(way).abs() < 0.1);
+        flats
+            .chain(ends.map(|r| [2.0 + r.2, (r.0 - origin).dot(way)]))
+            .collect()
+    };
+    let mut left = across(b, y, &theirs, second.0);
+    let mine = across(a, x, &others, origin);
+    let sorts = |l: &[[f64; 2]]| l.iter().map(|e| [e[0]]).collect::<Vec<_>>();
+    // One more or one fewer is another shape, not another depth.
+    let sorted = !unlike(&sorts(&mine), &sorts(&left), same);
+    let all = mine.into_iter().all(|[kind, at]| {
+        let found = left.iter().position(|[k, to]| {
+            let d = to - at;
+            !differ(kind, *k, same)
+                && (d.abs() <= same || went.iter().any(|e| !differ(d, *e, same)))
+        });
+        found.map(|i| left.swap_remove(i)).is_some()
+    });
+    out.shape |= !sorted;
+    out.depth |= sorted && !all;
     match longer.as_slice() {
         [] => {}
         _ if !hole => out.shape = true,
@@ -272,8 +315,33 @@ fn closes(s: &Side<'_>, f: usize, origin: Vec3, way: Vec3, same: f64) -> bool {
         Form::Plane { normal, .. } if s.to.vector(normal).dot(way).abs() < 0.1 => return false,
         _ => {}
     }
+    if let Form::Plane { .. } = face.form {
+        return covers(s, f, origin, way);
+    }
     let (_, [near, ring]) = reach(&s.points(&[f]), origin, way);
     ring > same && (near <= same || !differ(near, ring, 0.01 * ring))
+}
+
+/// Whether the axis `way` through `origin` goes through the flat `f`, not past it or through a hole
+/// in it: a line from there crosses its outline an odd number of times.
+fn covers(s: &Side<'_>, f: usize, origin: Vec3, way: Vec3) -> bool {
+    let edges = s.shape.faces.get(f).map_or(&[][..], |f| &f.edges);
+    let Some(u) = (UNEVEN - way * UNEVEN.dot(way)).normalized() else {
+        return false;
+    };
+    let v = way.cross(u);
+    let flat = |p: &Vec3| {
+        let w = s.to.point(*p) - origin;
+        [w.dot(u), w.dot(v)]
+    };
+    let mut odd = false;
+    for e in edges.iter().filter_map(|e| s.shape.edges.get(*e)) {
+        for w in e.points.windows(2) {
+            let [[x, y], [z, t]] = [w.first(), w.last()].map(|p| p.map_or([0.0; 2], flat));
+            odd ^= (y > 0.0) != (t > 0.0) && x + (z - x) * (y / (y - t)) > 0.0;
+        }
+    }
+    odd
 }
 
 /// Whether the cones of two holes are not each other's: a drill's point or a chamfer more or

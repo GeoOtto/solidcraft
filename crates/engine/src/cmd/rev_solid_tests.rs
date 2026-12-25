@@ -925,3 +925,44 @@ fn a_moved_hole_in_a_thinner_plate_is_only_moved() {
     let l = lines(&plate(20.0, 50.0), &plate(18.73, 52.54));
     assert_eq!(l, ["flat > flat: out -0.0500", "hole 0.3937 > hole 0.3937: moved 0.1000 0.0000 0.0000"]);
 }
+
+/// A keyway that stops partway down its bore: its end is told, whatever else changed; and a keyed
+/// bore made through goes through.
+#[test]
+fn a_keyway_that_stops_partway_is_told() {
+    // The bore's place, size and depth, and how far down the keyway goes.
+    let keyed = |x: f64, d: f64, deep: f64, key: f64| {
+        with_cuts(&[drilled(x, 2.0, d, deep), cut_box([0.25 * IN, 0.6 * IN, 3.0 * IN], [(x - 0.125) * IN, 2.0 * IN, (1.0 - key) * IN])])
+    };
+    let a = keyed(2.0, 1.0, 2.0, 0.5);
+    for (said, b) in [
+        ("out -0.1000", keyed(2.0, 1.0, 2.0, 0.6)),
+        ("moved 0.0500 0.0000 0.0000, depth", keyed(2.05, 1.0, 2.0, 0.6)),
+        ("1.0000 to 1.0050, depth", keyed(2.0, 1.005, 2.0, 0.6)),
+        ("moved 0.0500 0.0000 0.0000", keyed(2.05, 1.0, 2.0, 0.5)),
+    ] {
+        let l = lines(&a, &b);
+        assert!(matches!(l.as_slice(), [l] if l.ends_with(&format!(": {said}"))), "{said}: {l:?}");
+    }
+    let l = lines(&keyed(2.0, 1.0, 0.7, 0.7), &keyed(2.0, 1.0, 2.0, 2.0));
+    assert!(matches!(l.as_slice(), [l] if l.contains("through")), "{l:?}");
+    let l = lines(&keyed(2.0, 1.0, 0.7, 0.4), &keyed(2.0, 1.0, 0.8, 0.4));
+    assert!(matches!(l.as_slice(), [l] if l.contains("0.1000") && !l.contains("depth") && !l.contains("shape")), "{l:?}");
+}
+
+/// A boss or a pad that moved further than it is wide has moved, its top with it.
+#[test]
+fn a_pad_that_moved_past_its_own_width_is_moved() {
+    let on = |step: (&'static str, Value)| made(&[boxed(6.0 * IN, 4.0 * IN, IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN), step]);
+    let boss = |x: f64| on(round(0.25 * IN, 1.5 * IN, [x * IN, 2.0 * IN, 0.0], "join"));
+    let pad = |x: f64| {
+        on((
+            "solid.box",
+            json!({"length": 0.75 * IN, "width": 0.5 * IN, "height": 1.5 * IN, "corner": [x * IN, IN, 0.0], "operation": "join", "targets": ["Part"]}),
+        ))
+    };
+    for (a, b) in [(boss(2.0), boss(3.0)), (pad(1.0), pad(2.5))] {
+        let l = lines(&a, &b);
+        assert!(!l.is_empty() && !l.iter().any(|l| l.contains("gone") || l.contains("new")), "{l:?}");
+    }
+}
