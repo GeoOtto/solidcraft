@@ -752,7 +752,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
-            format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+            format!("{fixture}: the stock sits {} in the jaws (the library's guide is {} or more)", length(*grip, units, true), length(*min, units, true)),
         ),
         SetupFinding::GripTooDeep { fixture, grip, max } => (
             "grip_too_deep",

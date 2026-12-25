@@ -863,12 +863,14 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
+            // The library's least grip is a guide, not a limit: the shop's 2-10865 runs .096 in the
+            // jaws, with .100 of bar under the part.
+            SetupFinding::GripTooShallow { .. } => false,
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
-            SetupFinding::GripTooShallow { .. }
-            | SetupFinding::GripTooDeep { .. }
+            SetupFinding::GripTooDeep { .. }
             | SetupFinding::ParallelsAboveJaws { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::OpeningTooSmall { .. }

@@ -164,6 +164,7 @@ fn a_setup_finding_of_an_unknown_kind_is_kept_as_other() {
     let f: SetupFinding = serde_json::from_str(r#"{"kind":"clamp_too_loose","fixture":"v","torque":3.0}"#).unwrap();
     assert_eq!(f, SetupFinding::Other);
     let g = SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: 2.0, min: 3.0 };
+    assert!(!g.is_red(), "a guide from the library, not a limit");
     assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
 }
 
