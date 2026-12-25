@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 
+/// A library fixture of a setup shown in the design: its use (by [`crate::FixtureUse::use_id`])
+/// and the design component, linked to one of its model files, that holds its bodies. A fitted
+/// jaw set drawn in its own file has a link of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixtureLink {
+    #[serde(rename = "use")]
+    pub use_id: String,
+    pub component: u64,
+    /// The jaw set whose own model (`JawSet::model`) the component links; `None`: the fixture's
+    /// model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaw_set: Option<String>,
+    /// The component's placements that show this use, each one group of bodies that move
+    /// together (the base and fixed jaw, the moving jaw), placed by the setup. Empty in a link
+    /// that records only which component is workholding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occurrences: Vec<u64>,
+}
+
 /// One setup (one clamping of the part). Its name carries the shop's `OP<n>` so setup sheets and
 /// ProShop's Work Order ops line up.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +69,14 @@ pub struct Setup {
     /// Fixtures from the fixture library and how they are set up, placed around the stock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding: Vec<crate::FixtureUse>,
+    /// Library fixtures of this setup shown in the design (plan "Library fixtures linked into
+    /// Design", 2026-12-21): each names its use and the design component that shows it. While that
+    /// component is linked to the library file, the setup places it and every reader keeps reading
+    /// the placement ([`crate::FixtureUse`] through `cam_fixture::place`); once its link is broken
+    /// (edited in Design, the job's own copy) its bodies are read from the design instead. Its
+    /// bodies are workholding: never the part, never in an export, a mass or a part's drawing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixture_links: Vec<FixtureLink>,
     /// How far every toolpath of this setup keeps off its fixtures, unless an operation sets its
     /// own. `None`: the shop's default ([`crate::FixtureAvoid::DEFAULT`]). Readers read
     /// [`crate::FixtureAvoid::of`].
@@ -207,6 +234,10 @@ impl Setup {
         let picked = self.zero_from.as_ref().is_some_and(|z| !z.is_empty());
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::FixtureTwiceInTemplate { fixture } => workholding
+                .iter()
+                .find(|u| u.use_id() == fixture)
+                .is_some_and(|kept| workholding.iter().filter(|u| u.def.id == kept.def.id).count() < 2),
             crate::SetupFinding::ZeroNotFromTemplate { .. } => !picked,
             crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
@@ -557,7 +588,7 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         }
     };
     match strategy {
-        S::Face { passes: p }
+        S::Face { passes: p, .. }
         | S::Contour2d { passes: p, .. }
         | S::Pocket2d { passes: p, .. }
         | S::Adaptive2d { passes: p, .. }

@@ -343,6 +343,7 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         stock: Stock::Box { min: [-1.0, -1.0, -10.0], max: [101.0, 51.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
@@ -385,7 +386,7 @@ fn machine() -> Machine {
 /// A setup with a face (T1), a pocket (T2), a contour (T2 again) and an op not generated yet.
 fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
     let ops = vec![
-        op("face", "Face top", "t1", Strategy::Face { passes: passes() }),
+        op("face", "Face top", "t1", Strategy::Face { passes: passes(), ends: None }),
         op("pocket", "Pocket", "t2", Strategy::Pocket2d { faces: vec!["f1".into()], passes: passes(), rest: false }),
         op(
             "contour",
@@ -708,7 +709,7 @@ fn caller_extras_are_checked() {
                 FixtureGeometry { name: "vise".into(), bounds: good, top_faces: vec![1.0, f64::INFINITY] },
                 FixtureGeometry { name: "riser".into(), bounds: bad, top_faces: vec![] },
             ],
-            program_time: None,
+            ..SetupExtras::default()
         },
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
@@ -1202,4 +1203,69 @@ fn dimensions_are_said_in_both_units_and_positions_in_one() {
     let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
     assert!(!older.contains("dual_units"));
     assert_eq!(from_json(&older).map(|s| s.dual_units), Ok(true));
+}
+
+#[test]
+fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
+    use solidcraft_cam_sheet::SheetFixture;
+    let (mut setups, tools, paths, machines) = sample();
+    let build_with = |setups: &[Setup], extras: &BTreeMap<String, SetupExtras>| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras,
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    setups[0].findings = vec![SetupFinding::FixtureMissing { fixture: "riser".into() }];
+    let extras = BTreeMap::from([(
+        "s1".to_string(),
+        SetupExtras {
+            workholding: vec![
+                SheetFixture {
+                    id: "kurt".into(),
+                    name: "6 in Kurt".into(),
+                    jaws: Some("gripper".into()),
+                    offset: Some("G55".into()),
+                    proshop: Some("https://erp.example.com/procnc/fixtures/42".into()),
+                },
+                SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None, offset: None, proshop: None },
+            ],
+            placement_findings: vec![
+                SetupFinding::JawSetPicked { fixture: "kurt".into(), set: "gripper".into() },
+                SetupFinding::FixtureMissing { fixture: "riser".into() },
+            ],
+            ..SetupExtras::default()
+        },
+    )]);
+    let sheet = build_with(&setups, &extras);
+    let s = &sheet.setups[0];
+    assert_eq!(s.workholding.len(), 2);
+    assert_eq!(s.workholding[0].jaws.as_deref(), Some("gripper"));
+    // The setup's own finding, then the jaws picked; one said twice is shown once.
+    let kinds: Vec<_> = s.findings.iter().map(|f| f.kind.as_str()).collect();
+    assert_eq!(kinds, ["fixture_missing", "jaw_set_picked"]);
+    assert!(s.findings[1].text.contains("gripper"), "{:?}", s.findings[1]);
+    let json = solidcraft_cam_sheet::to_json(&sheet).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["setups"][0]["workholding"],
+        serde_json::json!([
+            {"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55", "proshop": "https://erp.example.com/procnc/fixtures/42"},
+            {"id": "kurt-2", "name": "6 in Kurt"}
+        ])
+    );
+    // No workholding: the field is left out.
+    let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();
+    assert!(!bare.contains("workholding"), "{bare}");
 }

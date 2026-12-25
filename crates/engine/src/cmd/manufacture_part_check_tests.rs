@@ -206,6 +206,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let def = FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "vise".into(),
         kind: FixtureKind::Vise,
@@ -224,7 +225,8 @@ fn library_fixtures_are_said_to_be_unchecked() {
     };
     let config = FixtureConfig {
         name: "as is".into(),
-        jaw_set: None,
+        jaw_set: None, plain_jaws: false,
+        gripper: false,
         opening: Opening::ToStock,
         grip: None,
         turn: QuarterTurn::R0,
@@ -232,7 +234,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         parallels: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: None, offset: None });
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     assert!(check.partly.iter().any(|(o, why)| *o == op && why.contains("library fixtures")), "{check:?}");
     assert!(check.unchecked.is_empty(), "the part WAS checked, so nothing says it was not: {check:?}");
@@ -249,6 +251,32 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": finish}));
     let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
     assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (-0.04, -0.0762));
+}
+
+#[test]
+fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
+    use solidcraft_doc::manufacture::model::{SetupFinding, Stock};
+    let def = crate::cmd::manufacture_fixture_solids::tests::vise(&"0".repeat(64));
+    let plain = crate::cmd::manufacture_fixture_solids::tests::plain();
+    let mut su = crate::cmd::manufacture_fixture_solids::tests::setup(
+        Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None },
+        def.clone(),
+        plain.clone(),
+    );
+    assert!(super::workholding_notes(&su).is_empty());
+    // Two Kurt vises, neither with a place on the table: the second is named.
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None });
+    let notes = super::workholding_notes(&su);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
+    // Given its place: no note.
+    su.workholding[1].at = Some(Frame { origin: [240.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    assert!(super::workholding_notes(&su).is_empty());
+    // A template that named a fixture twice: said until cleared.
+    su.workholding.truncate(1);
+    su.findings = vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }];
+    let notes = super::workholding_notes(&su);
+    assert!(notes.len() == 1 && notes[0].contains("named fixture vise twice"), "{notes:?}");
 }
 
 #[test]
