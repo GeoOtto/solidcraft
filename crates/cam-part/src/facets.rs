@@ -279,18 +279,18 @@ impl FacetSolid {
 /// The kernel's stop over the work of this thread, asked while a part's facets are put together:
 /// a casting has hundreds of thousands, a second or more of work after the mesher has ended
 /// (George, 2026-12-24: "Stop still doesn't work").
-struct Stopping(Option<Box<dyn Fn() -> bool>>);
+pub(crate) struct Stopping(Option<Box<dyn Fn() -> bool>>);
 
 /// Facets, corners or edges between two looks for a stop.
 const LOOK_EVERY: usize = 4096;
 
 impl Stopping {
-    fn here() -> Stopping {
+    pub(crate) fn here() -> Stopping {
         Stopping(solidcraft_kernel::stop_token().map(|t| -> Box<dyn Fn() -> bool> { Box::new(move || t.is_cancelled()) }))
     }
 
     /// An error once stopped; asked at every [`LOOK_EVERY`]th `n`.
-    fn look(&self, n: usize) -> Result<(), String> {
+    pub(crate) fn look(&self, n: usize) -> Result<(), String> {
         if n.is_multiple_of(LOOK_EVERY) && self.0.as_ref().is_some_and(|stopped| stopped()) { Err("stopped".into()) } else { Ok(()) }
     }
 }
@@ -711,12 +711,21 @@ impl Facets {
         let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
         let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
+        // Standing up it is round seen from above: a box in a corner of its own box is missed too.
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let wide = radius * (1.0 + 1e-9);
+        let most = wide * wide;
+        let round = |a: Vec3, b: Vec3| {
+            let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
+            !upright || x * x + y * y <= most
+        };
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
             // A cylinder `extra` wider and longer is in a box twice that larger.
             let grow = Vec3::new(node.extra, node.extra, node.extra) * 2.0;
-            if !boxes_meet((lo, hi), (node.lo - grow, node.hi + grow)) {
+            let (from, to) = (node.lo - grow, node.hi + grow);
+            if !boxes_meet((lo, hi), (from, to)) || !round(from, to) {
                 continue;
             }
             if node.count == 0 {
@@ -1023,10 +1032,17 @@ impl Obstacle for FacetSolid {
         // not the true one (on a convex face the chords lie inside the surface, so a point
         // between a chord and the arc reads outside), and the cells are searched instead.
         let mid = base + axis * ((h0 + h1) / 2.0);
-        if !self.bodies.iter().all(|b| b.surely_off(mid)) {
-            return None;
+        // Both from one look for the nearest facet of each body.
+        for b in &self.bodies {
+            let at = b.read(mid);
+            if at.high < 0.0 {
+                return Some(Ok(false));
+            }
+            if at.low <= 0.0 {
+                return None;
+            }
         }
-        Some(self.signed_distance(mid).map(|d| d > 0.0))
+        Some(Ok(true))
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
