@@ -256,6 +256,8 @@ pub(crate) fn generate_3d_with(
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
+                body_over: tool.stepdown_over_foot(),
+                foot_cut: tool.stepdown_cutting_foot(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -263,7 +265,7 @@ pub(crate) fn generate_3d_with(
             let known = stock.or(prism.as_ref().map(|p| p as &dyn Remaining));
             // A region the person drew holds the tool's center: no coming in past it.
             let past_boundary = !matches!(boundary, Boundary3d::Region { .. });
-            let outside = known.map(|stock| rough3d::Outside { stock, past_boundary });
+            let outside = known.map(|stock| rough3d::Outside { stock, standing: None, past_boundary });
             // Rest on with nothing cut before reads box stock too: round a blank close to the part
             // the passes went all the way round it where only its corners held stock (George,
             // 2026-12-24).
@@ -274,6 +276,9 @@ pub(crate) fn generate_3d_with(
             let mut found = got.findings;
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
+            }
+            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
+                found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
             (got.moves, found)
         }

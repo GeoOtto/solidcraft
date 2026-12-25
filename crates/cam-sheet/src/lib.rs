@@ -939,6 +939,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
+        FindingKind::StraightIntoStock { depth } => (
+            "straight_into_stock",
+            format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),
+        ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",

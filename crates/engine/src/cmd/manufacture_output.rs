@@ -775,6 +775,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     length_in(*cut, units),
                     length_in(*flutes, units)
                 ),
+                FindingKind::StraightIntoStock { depth } => {
+                    format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
+                }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => {
                     format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))

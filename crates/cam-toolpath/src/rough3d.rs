@@ -109,6 +109,12 @@ pub struct Rough3d {
     /// just off it ([`FLAT_ABOVE`]): exactly on it there is no room for the tool, and the whole
     /// stepdown over it was left (Finn, 2026-12-22).
     pub floors: Vec<[f64; 2]>,
+    /// The deepest stepdown that keeps the tool's body over the foot of stock its corner leaves along the
+    /// walls ([`solidcraft_cam_model::Tool::stepdown_over_foot`]); `None`, no stepdown brings it there.
+    pub body_over: Option<f64>,
+    /// The deepest stepdown whose next level cuts that foot away ([`solidcraft_cam_model::Tool::stepdown_cutting_foot`]);
+    /// `None`, a sharp corner leaves none.
+    pub foot_cut: Option<f64>,
 }
 
 /// The moves and what the strategy has to say about them.
@@ -300,6 +306,90 @@ enum Quiet {
 /// A level that was cut, and the stock it left standing within its reach ([`Cleared::uncut`]).
 type Floor = (f64, Vec<Region2>);
 
+/// Less of the foot than this, mm (.002 in), is not worth a line.
+const SHANK_ON_FOOT_LEAST: f64 = 0.05;
+
+/// Said where the shank runs through what the tool's rounded corner leaves at the foot of the level
+/// above.
+pub const SHANK_ON_FOOT_NOTE: &str = "The corner radius leaves a foot of stock along the walls at each depth, and the shank just over the flutes rubs up to {} of it at the next depth, moves between cuts along a wall too, so those run at the cutting feed. A stepdown of {} or less keeps the shank over it";
+
+/// The note for levels whose stepdown is about as deep as `tool`'s flutes are long, so its body runs
+/// through that foot at the next level: how much of its height, and
+/// [`solidcraft_cam_model::Tool::stepdown_over_foot`]. `None` where it
+/// stays clear, or there is no level below another.
+pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Option<FindingKind> {
+    let step = levels.windows(2).filter_map(|w| Some(w.first()? - w.last()?)).fold(0.0, f64::max);
+    let most = tool.stepdown_over_foot()?;
+    (step > most + SHANK_ON_FOOT_LEAST).then(|| FindingKind::note(SHANK_ON_FOOT_NOTE, &[step - most, most]))
+}
+
+/// The `moves` of the level at `z` with every one that does not cut held to the `cutting` feed where it comes
+/// within `near` of the edge of `area` (the tool's center): the shank rubs the foot of stock along the
+/// wall there, 200 in/min on George's plate (Vera, 2026-12-25). A line is split where it comes near.
+fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, feeds: &Feeds) -> Vec<Move> {
+    let cutting = feeds.cutting;
+    let edges: Vec<solidcraft_math::Seg2> = area.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect();
+    // Each edge with its box, by the box's left side, and the widest box: a move looks only at the edges
+    // whose boxes it comes near.
+    let mut edges: Vec<([f64; 4], solidcraft_math::Seg2)> = edges.into_iter().map(|s| (crate::trim::seg_box(&s), s)).collect();
+    edges.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    let widest = edges.iter().map(|(b, _)| b[2] - b[0]).fold(0.0, f64::max);
+    // The edges near a move through `points`.
+    let beside = |points: &[[f64; 3]]| -> Vec<&solidcraft_math::Seg2> {
+        let of = |i: usize| points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[i]), hi.max(p[i])));
+        let ((x0, x1), (y0, y1)) = (of(0), of(1));
+        let first = edges.partition_point(|(b, _)| b[0] < x0 - near - widest);
+        let over = edges.get(first..).unwrap_or_default().iter().take_while(|(b, _)| b[0] <= x1 + near);
+        over.filter(|(b, _)| b[2] >= x0 - near && b[1] <= y1 + near && b[3] >= y0 - near).map(|(_, s)| s).collect()
+    };
+    let by = |edges: &[&solidcraft_math::Seg2], p: [f64; 3]| edges.iter().any(|s| s.distance_to(solidcraft_math::Vec2::new(p[0], p[1])) < near);
+    let level = |p: [f64; 3]| (p[2] - z).abs() < TOL_LINK;
+    let mut out = Vec::with_capacity(moves.len());
+    let mut at: Option<[f64; 3]> = None;
+    for mut m in moves {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let Some(a) = at.replace(m.to) else {
+            out.push(m);
+            continue;
+        };
+        let b = m.to;
+        // A pass over what is already cut goes as fast as a link; one that cuts light, no more than so much faster.
+        let light = if matches!(m.role, solidcraft_cam_model::MoveRole::Cut) { crate::adaptive::FEED_UP_MAX } else { 1.0 };
+        let between = m.feed > cutting * light + 1e-6 && level(a) && level(b);
+        match m.kind {
+            MoveKind::Linear if between => {
+                let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (near / 2.0)).ceil().clamp(1.0, 1e4) as usize;
+                let on = |k: usize| std::array::from_fn(|i| if k == n { b[i] } else { a[i] + (b[i] - a[i]) * k as f64 / n as f64 });
+                let edges = beside(&[a, b]);
+                let by_wall = |p: [f64; 3]| by(&edges, p);
+                let mut slow = by_wall(a) || by_wall(on(1));
+                for k in 1..=n {
+                    let next = k < n && (by_wall(on(k)) || by_wall(on(k + 1)));
+                    if k == n || next != slow {
+                        out.push(Move { to: on(k), feed: if slow { cutting } else { m.feed }, ..m.clone() });
+                        slow = next;
+                    }
+                }
+                continue;
+            }
+            // An arc in or out of a pass is short: slowed whole, also where only its middle comes near.
+            MoveKind::Arc { center, normal, ccw } if between => {
+                let points = crate::keep_clear::arc_points(a, &m, center, normal, ccw);
+                let edges = beside(&points);
+                if points.iter().any(|&p| by(&edges, p)) {
+                    m.feed = cutting;
+                }
+            }
+            _ => {}
+        }
+        out.push(m);
+    }
+    out
+}
+
 /// The height a way in to the level at `z` may come down from: `from`, or, where any of it, ramping
 /// from there in `moves`, lies over stock the level at `from` left standing, the lowest of the
 /// `floors` above (from the top down) that left none there, else `top`.
@@ -455,6 +545,9 @@ pub struct Outside<'a> {
     /// stock outline as a prism): every part of the tool comes down outside it, grown by the part's
     /// radius and [`TOL_LINK`], at every height from its bottom up to the stock's top.
     pub stock: &'a dyn Remaining,
+    /// The stock's own shape, where `stock` is only the box around it: going straight down is
+    /// judged on it (never where the tool goes). `None`: on the stock left, else on `stock`.
+    pub standing: Option<&'a dyn Remaining>,
     /// Whether the tool's center may go past the boundary to come in from beside the stock. Not
     /// past a region the person drew: it holds the tool's center, and a level comes in from the
     /// side only where the region itself reaches the air.
@@ -511,7 +604,25 @@ pub fn rough_outside<K: Regions + Sync>(
     spread: Option<Spread<'_>>,
     outside: Option<Outside<'_>>,
 ) -> Result<Roughed, Rough3dError> {
-    rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, surface_stop, spread, outside, &Kept::default())
+    let mut got = rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, surface_stop, spread, outside, &Kept::default())?;
+    // Down through what the levels above really cut, at the link feed.
+    let stop = match surface_stop.flag() {
+        Some(f) => Stop::on(f),
+        None => Stop::NEVER,
+    };
+    let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
+    crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, feeds.link, stop)?;
+    // Entered by a ramp or a helix, the tool never comes straight down into stock on purpose.
+    if s.ramp_angle.is_some() {
+        let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
+        let top = known.and_then(Remaining::top).unwrap_or(s.top);
+        let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
+        let skin = known.map_or(0.0, Remaining::floor_skin);
+        if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
+            got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
+        }
+    }
+    Ok(got)
 }
 
 /// [`rough_outside`], with where the levels share their passes.
@@ -977,6 +1088,32 @@ struct Job<'a, K: Regions + Sync> {
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
+    /// Whether a foot stands along the walls over the level at `z` that the tool's body meets: one of the
+    /// levels above has the next one deeper below it than the flutes take off, and nothing cuts its foot
+    /// after that, at this level or any below ([`Rough3d::body_over`]).
+    fn foot_over(&self, z: f64) -> bool {
+        let s = self.s;
+        s.body_over.is_some_and(|over| self.foot_left(z, over).is_some())
+    }
+
+    /// The highest level over `z` with the next one more than `over` below it.
+    fn foot_left(&self, z: f64, over: f64) -> Option<f64> {
+        let s = self.s;
+        let zs = levels(s.top, s.bottom, s.stepdown).map(|zs| off_floors(zs, &s.floors, s)).unwrap_or_default();
+        zs.windows(2).find(|w| w[0] > z + TOL_LINK && w[0] - w[1] > over + SHANK_ON_FOOT_LEAST).map(|w| w[0])
+    }
+
+    /// The `moves` of the level at `z` kept off the feet standing on the walls above it as they go up and down.
+    fn off_the_feet(&self, moves: Vec<Move>, z: f64, here: &[Region2], area: &[Region2], stock: Option<&[Region2]>) -> Vec<Move> {
+        let (s, corner) = (self.s, self.cutter.corner);
+        let Some(foot) = s.foot_cut.and_then(|over| self.foot_left(z, over)) else { return moves };
+        let slack = 4.0 * s.tolerance;
+        let (cutting, plunge) = (self.feeds.cutting, self.feeds.plunge);
+        let feet =
+            crate::landing::Feet { z, top: foot + corner + slack, radius: self.cutter.radius, corner, slack, here, area, stock, cutting, plunge };
+        crate::landing::lifts_off_the_walls(moves, &feet)
+    }
+
     /// The room beside a level's area for the tool to come down outside the stock.
     fn beside_reach(&self) -> f64 {
         if self.outside.is_some() { 2.0 * self.cutter.radius + 2.0 * TOL_LINK } else { 0.0 }
@@ -1423,6 +1560,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             ) {
                 Ok(Cleared { moves, findings, mut uncut, .. }) => {
                     uncut.append(&mut standing);
+                    let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
                     // outline, then left and named, so the rest of the toolpath is still made.
@@ -1434,7 +1572,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         }
                         Err(e) => return Err(e.into()),
                     }
-                    out.moves = moves;
+                    out.moves = if self.foot_over(z) { slowed_by_walls(moves, &here, z, cutter.corner, feeds) } else { moves };
                     out.findings.extend(findings);
                     out.cut = true;
                     out.done = true;
@@ -1860,12 +1998,14 @@ mod tests {
             fine_stepdown: None,
             flats: Vec::new(),
             floors: Vec::new(),
+            body_over: None,
+            foot_cut: None,
         };
         let area = [block([-31.0, -26.0], [31.0, 26.0])];
         let kernel = solidcraft_kernel::backend::Solidcore;
         let made = |jaw: f64, kept: &Kept| {
             let jaw = Jaw(jaw);
-            let outside = Outside { stock: &Bar, past_boundary: true };
+            let outside = Outside { stock: &Bar, standing: None, past_boundary: true };
             let stop = solidcraft_cam_surface::Stop::NEVER;
             rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds, None, Some(&jaw), stop, None, Some(outside), kept).unwrap()
         };
@@ -1878,6 +2018,33 @@ mod tests {
             assert_eq!(shared.findings, alone.findings, "jaw up to {jaw}");
             assert_eq!(kept.sets(), sets, "jaw up to {jaw}");
         }
+    }
+
+    /// Beside a wall with a foot of stock on it a fast move is slowed, also an arc that only comes near
+    /// it in its middle (Vera, 2026-12-25).
+    #[test]
+    fn an_arc_that_dips_to_a_wall_in_its_middle_is_slowed() {
+        let mv = |kind, to| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 5000.0, role: Default::default() };
+        let area = [block([0.0, 0.0], [50.0, 50.0])];
+        let feeds = Feeds {
+            spindle_rpm: 5000.0,
+            cutting: 1000.0,
+            plunge: 500.0,
+            ramp: 500.0,
+            coolant: solidcraft_cam_model::Coolant::Off,
+            feed_plane: None,
+            link: 3000.0,
+            link_gap: 0.1,
+            both_ways: false,
+        };
+        // Half round about 25, `y`, 8 out, its lowest point 8 under that.
+        let feed = |y: f64| {
+            let dips = MoveKind::Arc { center: [25.0, y, 0.0], normal: [0.0, 0.0, 1.0], ccw: true };
+            let moves = vec![mv(MoveKind::Rapid, [17.0, y, 0.0]), mv(dips, [33.0, y, 0.0])];
+            slowed_by_walls(moves, &area, 0.0, 2.0, &feeds).last().map(|m| m.feed)
+        };
+        assert_eq!(feed(9.0), Some(1000.0), "1 off the wall in the middle, 9 at both ends");
+        assert_eq!(feed(11.0), Some(5000.0), "3 off it");
     }
 
     /// A way in ramps down from the last level that cut there, not from one that left it standing.

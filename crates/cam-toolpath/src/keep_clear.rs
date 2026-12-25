@@ -205,7 +205,7 @@ fn dist(a: Vec3, b: Vec3) -> f64 {
 
 /// Points along the arc move from `from` to `m.to` about `center` in the plane normal to
 /// `normal`, the ends included.
-fn arc_points(from: Vec3, m: &Move, center: Vec3, normal: Vec3, ccw: bool) -> Vec<Vec3> {
+pub(crate) fn arc_points(from: Vec3, m: &Move, center: Vec3, normal: Vec3, ccw: bool) -> Vec<Vec3> {
     let n_len = (normal[0].det_powi(2) + normal[1].det_powi(2) + normal[2].det_powi(2)).sqrt();
     if !(n_len > 0.0) {
         return vec![from, m.to];

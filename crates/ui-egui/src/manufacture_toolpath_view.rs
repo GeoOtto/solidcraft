@@ -569,6 +569,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::DeeperThanFlutes { cut, flutes } => {
             tr!("ui.cam.finding.deeper_than_flutes", cut = &length(*cut), flutes = &length(*flutes)).to_string()
         }
+        FindingKind::StraightIntoStock { depth } => tr!("ui.cam.finding.straight_into_stock", depth = &length(*depth)).to_string(),
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &length(*width), modelled = &length(*modelled)).to_string()
