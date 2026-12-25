@@ -11,7 +11,9 @@
 use std::collections::BTreeMap;
 
 use crate::det;
-use crate::rev_match::{Form, Limits, Matches, Measured, Shape, State, compare, share_at_most};
+use crate::rev_match::{
+    FaceMatch, Form, Limits, Matches, Measured, Shape, State, compare, share_at_most,
+};
 use crate::rigid::Rigid3;
 use crate::vec_geom::Vec3Geom;
 use cad_values::Vec3;
@@ -86,6 +88,11 @@ pub struct Placing {
     pub share: f64,
     /// How well they lie on each other.
     pub fit: Fit,
+    /// Every flat the part ends at lies where it lay, and they face enough ways to hold it still:
+    /// the same block, whatever changed in it.
+    pub same_outside: bool,
+    /// The part of the two solids' area whose surfaces lie on each other, wherever they end.
+    pub in_place: f64,
 }
 
 impl Placing {
@@ -93,7 +100,7 @@ impl Placing {
     /// that also moved, or of two different parts, it is not.
     #[must_use]
     pub fn lined_up(&self) -> bool {
-        self.share >= LINED_UP
+        self.share >= LINED_UP || self.same_outside && self.in_place >= LINED_UP
     }
 }
 
@@ -101,7 +108,8 @@ impl Placing {
 /// any, then the one that explains the most, of equal ones the one with the most faces the same, then
 /// the least turned. The first is always there, however little it explains
 /// ([`Placing::lined_up`]); the rest are those that explain nearly as much (`within` of the best
-/// share), such as a symmetric part turned over. `None` when `stop` says so.
+/// share), such as a symmetric part turned over. Where the outside of the part can stay as it was,
+/// it does: a pattern of holes that moved is not a block that moved round its holes. `None` when `stop` says so.
 #[must_use]
 pub fn placings<A: Measured, B: Measured>(
     old: &A,
@@ -142,21 +150,29 @@ pub fn placings<A: Measured, B: Measured>(
             continue;
         }
         let matches = compare(old, new, &motion, limits, stop)?;
+        let (same_outside, in_place) = outside(old.shape(), new.shape(), &matches, limits);
         out.push(Placing {
             motion,
+            same_outside,
+            in_place,
             share: matches.share(old.shape(), new.shape()),
             fit: Fit::of(&matches),
             matches,
         });
     }
     let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
-    out.retain(|p| p.share >= best - within.max(TIE));
+    out.retain(|p| p.share >= best - within.max(TIE) || p.same_outside);
+    let block = out.iter().filter(|p| p.same_outside).map(|p| p.share);
+    let block = block.fold(0.0, f64::max);
+    out.retain(|p| !p.same_outside || p.share >= block - within.max(TIE));
+    let best = if block > 0.0 { block } else { best };
     let turn = |p: &Placing| p.motion.angle_to(&Rigid3::IDENTITY);
     let stays = |p: &Placing| p.motion == Rigid3::IDENTITY && p.share >= best - TIE;
     out.sort_by(|p, q| {
         let level = |p: &Placing| (p.share * 1e9).round();
-        stays(q)
-            .cmp(&stays(p))
+        q.same_outside
+            .cmp(&p.same_outside)
+            .then(stays(q).cmp(&stays(p)))
             .then(level(q).total_cmp(&level(p)))
             .then(q.fit.same.cmp(&p.fit.same))
             .then(turn(p).total_cmp(&turn(q)))
@@ -171,6 +187,42 @@ pub fn placings<A: Measured, B: Measured>(
         }
     }
     Some(apart)
+}
+
+/// [`Placing::same_outside`] and [`Placing::in_place`].
+fn outside(old: &Shape, new: &Shape, m: &Matches, limits: Limits) -> (bool, f64) {
+    let there = |m: &FaceMatch| m.state.unchanged() || m.state == State::Outline && !m.off(limits);
+    let (mut found, mut area) = (0.0, 0.0);
+    let mut held = true;
+    for (shape, m) in [(old, &m.old), (new, &m.new)] {
+        let mut ways: Vec<Vec3> = Vec::new();
+        for (f, m) in shape.faces.iter().zip(m) {
+            let own = if f.area.is_finite() {
+                f.area.max(0.0)
+            } else {
+                0.0
+            };
+            area += own;
+            if there(m) {
+                found += own;
+            }
+            let Form::Plane { normal, point } = f.form else {
+                continue;
+            };
+            let past = |p: &Vec3| (*p - point).dot(normal) > limits.same;
+            if shape.edges.iter().flat_map(|e| &e.points).any(past) {
+                continue;
+            }
+            held &= there(m);
+            ways.push(normal);
+        }
+        // Flats that face three ways, no one in the plane of the others.
+        let first = ways.first().copied();
+        let across = first.and_then(|a| ways.iter().map(|b| a.cross(*b)).find(|c| c.len() > 0.1));
+        held &= across.is_some_and(|c| ways.iter().any(|w| w.dot(c).abs() > 0.01));
+    }
+    let in_place = if area > 0.0 { found / area } else { 0.0 };
+    (held, in_place)
 }
 
 /// A face as a landmark: its kind and size, and a place that goes with it.

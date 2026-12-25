@@ -62,6 +62,7 @@ pub mod rev_changes;
 pub mod rev_edge;
 pub mod rev_match;
 pub mod rev_place;
+mod rev_told;
 pub mod rigid;
 pub mod ring;
 pub mod rolling_circle;

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::CommandSpec;
 use super::manufacture_casting_feature::FeatureMap;
-use super::rev_solid::{RevSolid, face_reads};
+use super::rev_solid::{FaceRead, RevSolid, face_reads};
 use crate::params::bad;
 use crate::schema::rev_compare::{CompareRevsParams, RevAlso, RevChange, RevComparison, RevCounts, RevKind, RevPart, RevPlacing, RevWhat};
 use crate::schema::{TypedContract, output_schema_for};
@@ -28,8 +28,8 @@ pub static COMMANDS: &[CommandSpec] =
         .params(
             "old, new: body names (default: the two selected bodies, or the design's only two, the first as the old one); placing?: which of the \
              answer's `placings` to tell the rest for (default 0, the best) → lined_up, loose, placings (share, as_it_lies, turned_deg, axes, shift, \
-             apart_mm), faces: [old, new] counts, changes: a row for each feature that changed (what: moved | resized | offset | reshaped | slight | \
-             outline | new | gone | unsure, with its amounts in mm; also: size | depth | shape changed on it besides; old and new: kind, faces, at), unexplained_volume_mm3. Same means within \
+             apart_mm), faces: [old, new] counts, changes: a row for each feature that changed (what: moved | resized | offset | through | reshaped | slight | \
+             outline | new | gone | unsure, with its amounts in mm; also: size | depth | sides | through | shape changed on it besides, sides being the width or length its two kinds give; old and new: kind, faces, at), unexplained_volume_mm3. Same means within \
              .0001 in. Only the shape is compared: threads, tolerances and notes are on the print",
         )];
 
@@ -61,20 +61,8 @@ pub fn compare_rev_bodies(old: &Body, new: &Body, stop: &dyn Fn() -> bool) -> st
     if new.is_mesh() {
         return Err(RevSide::New);
     }
-    // `stop` answers on this thread alone: it is asked here all the while and handed on.
-    let stopped = AtomicBool::new(stop());
-    let heard = || stopped.load(Ordering::Relaxed);
-    let read = |i: usize| {
-        let body = if i % 2 == 0 { old } else { new };
-        let read = if i < 2 { (face_reads(body, &heard), None) } else { (None, (!heard()).then(|| FeatureMap::of(body))) };
-        Ok::<_, std::convert::Infallible>(read)
-    };
-    let Ok(read) = solidcraft_cam_par::try_map_polled(4, read, &mut || {
-        stopped.fetch_or(stop(), Ordering::Relaxed);
-    });
-    let mut read = read.into_iter();
-    let mut next = || read.next().unwrap_or_default();
-    let ((Some(x), _), (Some(y), _), (_, Some(f)), (_, Some(g))) = (next(), next(), next(), next()) else { return Ok(None) };
+    let read = if solidcraft_cam_par::threads() <= 1 { read_in_turn([old, new], stop) } else { read_together([old, new], stop) };
+    let Some(([x, y], [f, g])) = read else { return Ok(None) };
     let a = RevSolid::of(old, x).ok_or(RevSide::Old)?;
     let b = RevSolid::of(new, y).ok_or(RevSide::New)?;
     let Some(placings) = placings(&a, &b, REV_LIMITS, NEAR_FIT, stop) else { return Ok(None) };
@@ -98,6 +86,34 @@ pub fn compare_rev_bodies(old: &Body, new: &Body, stop: &dyn Fn() -> bool) -> st
         _ => None,
     };
     Ok(Some(RevCompared { placings, changes: rows, volume }))
+}
+
+/// Both bodies' faces, and which of them go together. `None` when stopped.
+type Read = ([Vec<FaceRead>; 2], [FeatureMap; 2]);
+
+/// On one core: `stop` itself is asked before every face.
+fn read_in_turn([old, new]: [&Body; 2], stop: &dyn Fn() -> bool) -> Option<Read> {
+    let faces = [face_reads(old, stop)?, face_reads(new, stop)?];
+    let map = |body: &Body| (!stop()).then(|| FeatureMap::of(body));
+    Some((faces, [map(old)?, map(new)?]))
+}
+
+/// On several. `stop` answers on this thread alone: it is asked here all the while and handed on.
+fn read_together([old, new]: [&Body; 2], stop: &dyn Fn() -> bool) -> Option<Read> {
+    let stopped = AtomicBool::new(stop());
+    let heard = || stopped.load(Ordering::Relaxed);
+    let read = |i: usize| {
+        let body = if i % 2 == 0 { old } else { new };
+        let read = if i < 2 { (face_reads(body, &heard), None) } else { (None, (!heard()).then(|| FeatureMap::of(body))) };
+        Ok::<_, std::convert::Infallible>(read)
+    };
+    let Ok(read) = solidcraft_cam_par::try_map_polled(4, read, &mut || {
+        stopped.fetch_or(stop(), Ordering::Relaxed);
+    });
+    let mut read = read.into_iter();
+    let mut next = || read.next().unwrap_or_default();
+    let ((x, _), (y, _), (_, f), (_, g)) = (next(), next(), next(), next());
+    Some(([x?, y?], [f?, g?]))
 }
 
 /// The rows of what changed, with the two lined up as fit `placing`.
@@ -147,6 +163,7 @@ fn row(c: &Change) -> RevChange {
         What::Moved(by) => RevWhat::Moved { by: by.into() },
         What::Resized(from_mm, to_mm) => RevWhat::Resized { from_mm, to_mm },
         What::Offset { out: out_mm, by } => RevWhat::Offset { out_mm, by: by.into() },
+        What::Through(through) => RevWhat::Through { through },
         What::Reshaped => RevWhat::Reshaped,
         What::Slight { by, points } => RevWhat::Slight { by_mm: by, at_points: points },
         What::Outline => RevWhat::Outline,
@@ -156,7 +173,9 @@ fn row(c: &Change) -> RevChange {
     };
     let also = |a: &Also| match *a {
         Also::Size(from_mm, to_mm) => RevAlso::Size { from_mm, to_mm },
-        Also::Depth => RevAlso::Depth,
+        Also::Depth(deeper_mm) => RevAlso::Depth { deeper_mm },
+        Also::Sides => RevAlso::Sides,
+        Also::Through(through) => RevAlso::Through { through },
         Also::Shape => RevAlso::Shape,
     };
     RevChange { what, also: c.also.iter().map(also).collect(), old: c.old.as_ref().map(part), new: c.new.as_ref().map(part) }
