@@ -339,7 +339,7 @@ fn covered(cut: &[Fed], at: [f64; 3], radius: f64, side: f64, reach: f64) -> boo
 }
 
 /// How far `p` is from the straight way from `a` to `b`.
-fn apart(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn apart(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l = dx * dx + dy * dy;
     let t = if l > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0) } else { 0.0 };

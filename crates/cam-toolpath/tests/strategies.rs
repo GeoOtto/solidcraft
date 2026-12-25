@@ -10635,3 +10635,127 @@ fn a_lead_beside_the_part_cuts_into_no_tab() {
     }
     assert!(whole > 30, "{whole}");
 }
+
+/// The most stock, mm of height, a fast move straight up or down of `moves` goes through with a tool of
+/// radius `r`, corner `c` and `flutes`: what every feed before it left is kept as heights at points
+/// round the tool, read from the moves alone. `stock` is the block, corner to corner.
+fn fast_through_stock(moves: &[Move], r: f64, c: f64, flutes: f64, stock: ([f64; 3], [f64; 3])) -> (f64, [f64; 3], usize) {
+    // How high the tool's end is, `d` out from its center.
+    let end = |d: f64| if d <= r - c { 0.0 } else { c - (c * c - (d - r + c).powi(2)).max(0.0).sqrt() };
+    let mut fed: Vec<(Vec2, f64)> = Vec::new();
+    let mut at = moves[0].to;
+    let (mut worst, mut seen) = ((0.0, [0.0; 3]), 0);
+    for m in moves.iter().filter(|m| !m.kind.is_marker()) {
+        let upright = m.to[0] == at[0] && m.to[1] == at[1] && (m.to[2] - at[2]).abs() > c;
+        let fast = m.kind == MoveKind::Rapid || (m.to[2] < at[2] && m.feed > 300.0);
+        if upright && fast && at[2].min(m.to[2]) < stock.1[2] {
+            seen += 1;
+            let here = v(at[0], at[1]);
+            let near: Vec<&(Vec2, f64)> = fed.iter().filter(|(p, _)| p.dist(here) < 2.0 * r).collect();
+            for k in 0..72 {
+                for out in [r - 0.05, r - 0.3 * c, r - 0.7 * c] {
+                    let q = here + Vec2::from_angle(TAU * k as f64 / 72.0) * out;
+                    if q.x < stock.0[0] || q.x > stock.1[0] || q.y < stock.0[1] || q.y > stock.1[1] {
+                        continue;
+                    }
+                    let low = at[2].min(m.to[2]) + end(out);
+                    let mut left = vec![(low, stock.1[2])];
+                    for (p, z) in &near {
+                        let d = p.dist(q);
+                        if d < r {
+                            let (a, b) = (z + end(d), z + flutes);
+                            left = left.into_iter().flat_map(|(l, h)| [(l, h.min(a)), (l.max(b), h)]).filter(|(l, h)| h - l > 1e-9).collect();
+                        }
+                    }
+                    let through: f64 = left.iter().map(|(l, h)| h - l).sum();
+                    if through > worst.0 {
+                        worst = (through, m.to);
+                    }
+                }
+            }
+        }
+        if m.kind != MoveKind::Rapid && (m.to[2] - at[2]).abs() < 1e-9 {
+            fed.extend(move_samples(at, m).into_iter().map(|p| (p, m.to[2])));
+        } else if m.kind != MoveKind::Rapid {
+            fed.push((v(m.to[0], m.to[1]), m.to[2]));
+        }
+        at = m.to;
+    }
+    (worst.0, worst.1, seen)
+}
+
+/// With a corner radius and a stepdown deeper than the flutes less that corner, each depth leaves the
+/// corner's foot on the walls for good. A rapid straight up beside them went through every one (Sully,
+/// 2026-12-25, from Bill on George's casting); now the tool steps off first, or goes up at feed.
+#[test]
+fn no_fast_way_up_or_down_goes_through_the_foot_a_corner_radius_leaves_on_the_wall() {
+    let (r, c, flutes) = (5.0, 2.0, 7.0);
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: c, flute_length: flutes, shaft_diameter: 9.0, ..tool() };
+    let mut s = setup();
+    let block = ([0.0, 0.0, -20.0], [100.0, 50.0, 0.0]);
+    s.stock = Stock::Box { min: block.0, max: block.1, tenon: None };
+    let p = |lead: f64| Passes { lead_radius: lead, ..passes(0.0, -19.5, 6.5, 3.0) };
+    let adaptive = |from_outside| Strategy::Adaptive2d {
+        faces: vec![],
+        passes: p(0.0),
+        optimal_load: 2.0,
+        from_outside,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    let contour = |lead: f64, side| Strategy::Contour2d {
+        edges: vec![],
+        passes: p(lead),
+        side,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.254,
+        tabs: None,
+        entry: None,
+        open_chain: false,
+    };
+    let inside = || vec![region(rect(10.0, 8.0, 90.0, 42.0), vec![])];
+    let post = || vec![region(rect(20.0, 15.0, 80.0, 35.0), vec![])];
+    let cases = [
+        ("adaptive inside", adaptive(false), inside()),
+        ("adaptive from outside", adaptive(true), post()),
+        ("pocket", Strategy::Pocket2d { faces: vec![], passes: p(0.0), rest: false }, inside()),
+        ("contour outside", contour(0.0, Side::Outside), post()),
+        ("contour inside", contour(0.0, Side::Inside), inside()),
+        ("contour, short lead", contour(1.0, Side::Inside), inside()),
+        ("contour, long lead", contour(3.0, Side::Outside), post()),
+    ];
+    let mut bad = Vec::new();
+    for (name, strategy, regions) in cases {
+        let geo = Geometry { regions, ..Default::default() };
+        let tp = generate(&K, &s, &op(strategy.clone()), &bull, &geo).unwrap();
+        let cuts = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. } | MoveKind::Linear)).count();
+        assert!(cuts(&tp) > 6, "{name}: {:?}", tp.findings);
+        let (through, at, seen) = fast_through_stock(&tp.moves, r, c, flutes, block);
+        eprintln!("{name}: {seen} fast ways, the worst through {through:.3}");
+        assert!(seen > 0, "{name}");
+        if through > 0.15 {
+            bad.push(format!("{name}: {through:.2} mm at {at:?}"));
+        }
+        // Stepping off cuts nothing that was to stay: the sides are where they were.
+        let sharp = Tool { flute_length: 25.0, ..bull.clone() };
+        let before = generate(&K, &s, &op(strategy), &sharp, &geo).unwrap();
+        let sides = |t: &Toolpath| {
+            let mut at = t.moves[0].to;
+            let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for m in t.moves.iter().filter(|m| !m.kind.is_marker()) {
+                if m.kind != MoveKind::Rapid {
+                    for q in move_samples(at, m) {
+                        b = [b[0].min(q.x), b[1].min(q.y), b[2].max(q.x), b[3].max(q.y)];
+                    }
+                }
+                at = m.to;
+            }
+            b
+        };
+        for (a, b) in sides(&tp).into_iter().zip(sides(&before)) {
+            assert!((a - b).abs() < 1e-6, "{name}: {:?} for {:?}", sides(&tp), sides(&before));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
