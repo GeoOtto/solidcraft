@@ -610,6 +610,11 @@ impl Documents {
         self.slots.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.tab == tab && slot.session.provisional))
     }
 
+    /// Whether a design other than the shown one, with the id `document`, is open.
+    pub(crate) fn holds(&self, document: &str) -> bool {
+        self.slots.iter().flatten().any(|slot| slot.session.document_id == document)
+    }
+
     /// Number of open designs (at least the active one).
     pub fn count(&self) -> usize {
         self.slots.len().max(1)

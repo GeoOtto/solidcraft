@@ -572,7 +572,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let Some(mut card) = CARD.take() else { return };
     if card.document != app.session.document_id {
-        if app.docs.slots.iter().flatten().any(|s| s.session.document_id == card.document) {
+        if app.docs.holds(&card.document) {
             CARD.set(Some(card));
         } else if card.tab == (app.docs.active, app.docs.count()) {
             // Another design was opened in its place: that one gets its single view back.
