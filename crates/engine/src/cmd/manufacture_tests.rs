@@ -350,7 +350,7 @@ fn a_duplicated_probe_checks_the_size_and_corrects_no_tool() {
         (json!({"set": "work_offset"}), "work_offset"),
     ] {
         let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": ["Part::F1"], "update": update});
-        std::sync::Arc::make_mut(&mut s.doc.manufacture).setups[0].operations[0].kind = serde_json::from_value(kind).unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].kind = serde_json::from_value(kind).unwrap();
         let copy = run(&mut s, "cam.operation.duplicate", json!({"operation": first}))["operation"].as_str().unwrap().to_string();
         let ops = &s.doc.manufacture.setups[0].operations;
         let set = |i: usize| serde_json::to_value(&ops[i].kind).unwrap()["update"].clone();
