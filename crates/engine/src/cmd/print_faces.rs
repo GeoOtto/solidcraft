@@ -533,7 +533,9 @@ impl Span {
     /// What tells it from the others of its size: the way it goes and where its two ends stand along
     /// that. Two holes in line across it are one place: one dimension is for both.
     fn place(&self) -> (Vec3, [f64; 2]) {
-        let along = if self.along.x + self.along.y * 0.5 + self.along.z * 0.25 < 0.0 { -self.along } else { self.along };
+        // One way for both senses: its first part plainly not 0 is positive.
+        let back = <[f64; 3]>::from(self.along).into_iter().find(|v| v.abs() > 1e-6).is_some_and(|v| v < 0.0);
+        let along = if back { -self.along } else { self.along };
         let at = |e: &End| e.from.first().map_or(0.0, |p| p.dot(along));
         let (a, b) = (at(&self.a), at(&self.b));
         (along, [a.min(b), a.max(b)])
