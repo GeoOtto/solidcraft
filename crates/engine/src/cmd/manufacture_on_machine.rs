@@ -60,7 +60,7 @@ fn work_out(s: &Session, setup: &mut model::Setup, was: Option<&str>) -> Option<
         Err(why) => return Some(why),
     };
     let around = match &setup.stock {
-        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match held_box("cam.setup.update", s, &setup) {
+        model::Stock::Body { .. } | model::Stock::FromSetup { .. } => match held_box("cam.setup.update", s, setup) {
             Ok(b) => Some(b),
             Err(EngineError::BadParams { msg, .. }) => return Some(format!("the stock can't be measured: {msg}")),
             Err(e) => return Some(format!("the stock can't be measured: {e}")),

@@ -162,12 +162,7 @@ fn earlier_cuts(s: &Session, st: &ModelState, setup: &Setup, spots: &mut [Spot],
         for op in earlier.operations.iter().filter(|o| !o.suppressed) {
             let (Some(path), Some(tool)) = (current_toolpath_in(s, st, &op.id), m.tool(&op.tool)) else { continue };
             // Into the frame the moves are in: the setup's, or the tilted plane's in it.
-            let plane = path.work_plane.map(|(origin, x_axis, z_axis)| Wcs {
-                origin: origin.into(),
-                x_axis: x_axis.into(),
-                z_axis: z_axis.into(),
-                offset: earlier.wcs.offset,
-            });
+            let plane = path.work_plane.map(|(origin, x_axis, z_axis)| Wcs { origin, x_axis, z_axis, offset: earlier.wcs.offset });
             let into = |p: Vec3| {
                 let p = to_wcs(&earlier.wcs, p.into());
                 Vec3::from(plane.as_ref().map_or(p, |plane| to_wcs(plane, p)))

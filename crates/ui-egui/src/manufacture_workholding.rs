@@ -1132,6 +1132,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut moving = f.uses.get(i).is_some_and(|u| f.build.moving.as_deref() == Some(u.use_id()));
     let mut takes_stock = false;
     let hold_note = f.hold_note.clone();
+    let last_stock = f.last_stock;
     let mut hold = None;
     let mut joints_were = None;
     let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| f.called(o).to_string());
