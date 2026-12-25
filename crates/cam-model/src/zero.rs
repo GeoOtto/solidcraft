@@ -37,6 +37,9 @@ pub const ZERO_AGREE_TOL: f64 = 1e-3;
 /// geometry is exact, so anything over it is a real move.
 pub const ZERO_MOVED_TOL: f64 = 1e-6;
 
+/// The farthest a [`ZeroPick::Away`] puts zero from its pick, mm (10 m: past any table here).
+pub const MAX_ZERO_AWAY: f64 = 1e4;
+
 /// One pick of a setup's zero: what it is on and which geometry of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "on", rename_all = "snake_case")]
@@ -66,6 +69,10 @@ pub enum ZeroPick {
     /// One setup axis from a side of an exact box, in the setup's axes: the stock's (refused on
     /// stock carried from an earlier setup, like every stock pick) or the part bodies'.
     Side { of: BoxOf, axis: SetupAxis, side: BoxSide },
+    /// One setup axis a typed distance from what another pick gives it: `by` mm along that axis,
+    /// toward its plus side (zero a set height over the vise's bed). The inner pick is any that
+    /// can set that axis: a side of a box on the same axis, or a pick as [`ZeroPick::Axes`] takes.
+    Away { axis: SetupAxis, by: f64, pick: Box<ZeroPick> },
     /// The zero point of an earlier setup in the program, by its id (George, 2026-12-21: "being
     /// able to select same origin as previous setup"): read as a spot in design coordinates, one
     /// plane per axis of this setup it sets. It reads that setup's stored `Wcs.origin`, never its
@@ -157,6 +164,16 @@ impl ZeroPick {
             Self::Sketch { id, .. } if id.is_empty() || id.len() > 200 => return Err("a sketch pick names the point or circle it is on".into()),
             _ => {}
         }
+        if let Self::Away { axis, by, pick } = self {
+            if !(by.is_finite() && by.abs() <= MAX_ZERO_AWAY) {
+                return Err("the distance typed for zero is not a usable one".into());
+            }
+            return match &**pick {
+                Self::Axes { .. } | Self::Away { .. } => Err("a distance from a pick holds a pick for some axes or another distance".into()),
+                Self::Side { axis: of, .. } if of != axis => Err("a distance along one axis is from a side on another".into()),
+                inner => inner.check(),
+            };
+        }
         let Self::Axes { axes, pick } = self else { return Ok(()) };
         if axes.is_empty() || axes.len() > 3 {
             return Err("a pick for some axes names one to three of X, Y and Z".into());
@@ -167,7 +184,7 @@ impl ZeroPick {
         if seen.len() != axes.len() {
             return Err("a pick names the same axis twice".into());
         }
-        if matches!(**pick, Self::Axes { .. }) {
+        if matches!(**pick, Self::Axes { .. } | Self::Away { .. }) {
             return Err("a pick for some axes holds another such pick".into());
         }
         if matches!(**pick, Self::Side { .. }) {
@@ -211,6 +228,20 @@ pub fn on_axes(rule: ZeroRule, axes: &[Vec3]) -> Result<Vec<ZeroRule>, String> {
         }
         _ => Err("the pick has no usable geometry".into()),
     }
+}
+
+/// `rule`, one a single setup axis is set by, moved `by` mm along `axis` (a direction, design
+/// coordinates).
+///
+/// # Errors
+/// An axis of no length, in words.
+pub fn moved_along(rule: ZeroRule, axis: Vec3, by: f64) -> Result<ZeroRule, String> {
+    let a = unit(axis).ok_or_else(|| "a setup axis has no length".to_string())?;
+    Ok(match rule {
+        ZeroRule::Plane { point, normal } => ZeroRule::Plane { point: add_scaled(point, a, by), normal },
+        ZeroRule::Line { point, direction } => ZeroRule::Line { point: add_scaled(point, a, by), direction },
+        ZeroRule::Point(q) => ZeroRule::Point(add_scaled(q, a, by)),
+    })
 }
 
 /// What a fixture datum is, read from its frame.

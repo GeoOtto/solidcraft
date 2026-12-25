@@ -793,7 +793,7 @@ pub fn setup_params(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> Re
     let offset = parse_offset(&f.offset).ok_or_else(|| tr!("ui.cam.bad_offset").to_string())?;
     let mut wcs = serde_json::Map::new();
     wcs.insert("offset".into(), offset);
-    f.place.params(&mut wcs, &mut p)?;
+    f.place.params(doc, &mut wcs, &mut p)?;
     p.insert("wcs".into(), Value::Object(wcs));
     if let Some((key, stock)) = crate::manufacture_stock::stock_param(doc, &f.stock)? {
         p.insert(key, stock);
@@ -2570,8 +2570,8 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
 /// The setup's fixtures with places for zero, known as the setup knows them: the ones the library
 /// names, else the ones every vise has. The fixture that holds the stock is first.
 pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
-    let own = |def: &solidcraft_engine::doc::manufacture::model::FixtureDef| {
-        places_of(def).into_iter().map(|p| (p.id().to_string(), vise_place_name(p).to_string(), !p.sets_zero())).collect()
+    let own = |def: &solidcraft_engine::doc::manufacture::model::FixtureDef, extra: bool| -> Vec<(String, String, bool)> {
+        places_of(def).into_iter().map(|p| (p.id().to_string(), vise_place_name(p).to_string(), extra || !p.sets_zero())).collect()
     };
     let holder = crate::manufacture_workholding::holder_of(w).map(|(id, _)| id);
     let mut out: Vec<_> = w
@@ -2581,9 +2581,11 @@ pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingField
             id: u.use_id().to_string(),
             name: w.called(u).to_string(),
             datums: if u.def.datums.is_empty() {
-                own(&u.def)
+                own(&u.def, false)
             } else {
-                u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect()
+                // The library's own make up its zero; the vise's bed is still there to pick.
+                let named = u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw));
+                named.chain(own(&u.def, true)).collect()
             },
         })
         .collect();
@@ -2600,6 +2602,63 @@ fn vise_place_name(p: VisePlace) -> &'static str {
         VisePlace::Between => tr!("ui.cam.zero_vise_between"),
         VisePlace::JawTop => tr!("ui.cam.zero_vise_jaw_top"),
     }
+}
+
+/// Keeps what the zero rows offer in step with the setup as last drawn: the fixtures' places,
+/// those square to each axis, and where a zero left as it is stands.
+fn keep_zero_places(app: &SolveApp, f: &mut SetupForm) {
+    f.place.fixtures = zero_fixtures(&f.workholding);
+    let doc = &app.session.doc;
+    if let Some((_, away)) = f.place.zero_was.as_deref().and_then(crate::manufacture_setup::axes_rows) {
+        f.place.away_was = away.map(|by| crate::length_input::shown(doc, by));
+    }
+    let Some((_, Some(drawn))) = &f.preview else { return };
+    f.place.square = [0, 1, 2].map(|axis| {
+        let square = drawn.zero_places.iter().filter(|p| p.axis == Some(axis));
+        square.map(|p| crate::manufacture_setup::datum_pick(&p.fixture, &p.place)).collect()
+    });
+    if matches!(f.place.origin, crate::manufacture_setup::Origin::AsSet) {
+        f.place.sides_now = drawn.zero_sides;
+    }
+}
+
+/// Takes a click in the view on a fixture of the open setup form while it waits for one for zero:
+/// a fixture in front of what the pointer is on in the design. One it can't use is said in the
+/// form. The design's own selection is then left alone.
+pub(crate) fn zero_click(app: &mut SolveApp, proj: &crate::viewport::Proj, clicked: Option<egui::Pos2>) {
+    let Some(p) = clicked.filter(|p| !crate::shell::covered(app, *p)) else { return };
+    let Some(Form::Setup(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
+    let made = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(|p| Some((p.made.clone()?, p.zero_places.clone())));
+    let Some((made, places)) = made.filter(|_| f.place.takes_fixture() && !f.workholding.uses.is_empty()) else { return };
+    let (o, d) = proj.ray(p);
+    let folder = crate::manufacture_fixture_view::library_folder(app, false);
+    let (origin, direction) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
+    let hit = solidcraft_engine::cmd::manufacture_zero_click::on_fixture(&made.0, made.1, &places, std::path::Path::new(&folder), origin, direction);
+    let hit = match hit {
+        Ok(None) => return,
+        Ok(Some(hit)) => {
+            let along = |q: [f64; 3]| (0..3).map(|k| (q[k] - origin[k]) * direction[k]).sum::<f64>();
+            // What the pointer is on in the design hides the fixture behind it.
+            use crate::viewport::Hit;
+            let design = match app.viewport.hover.as_ref() {
+                Some(Hit::Face { point, .. } | Hit::Edge { point, .. } | Hit::Vertex { point, .. }) => Some([point.x, point.y, point.z]),
+                Some(Hit::Plane { .. }) | None => None,
+                Some(_) => return,
+            };
+            if design.is_some_and(|q| along(q) <= along(hit.at)) {
+                return;
+            }
+            Ok(hit)
+        }
+        Err(why) => Err(shop_error(&why).to_string()),
+    };
+    if let Some(Form::Setup(f)) = app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        match hit {
+            Ok(hit) => f.place.take_fixture(&hit.fixture, hit.pick.and_then(|p| serde_json::to_value(p).ok())),
+            Err(why) => f.place.missed = Some(why),
+        }
+    }
+    let _ = app.run("select.set", json!({"items": []}));
 }
 
 /// For a setup being edited whose zero was made from picks: what happened when the picks no
@@ -2633,7 +2692,7 @@ fn params_without_picks(doc: &solidcraft_engine::doc::Document, probe: &SetupFor
 
 /// Asks the engine again what the form's zero picks give, when they or the setup changed.
 fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
-    let Some(picks) = f.place.zero_picks() else {
+    let Some(picks) = f.place.zero_picks(&app.session.doc) else {
         f.zero_read = None;
         return;
     };
@@ -2844,7 +2903,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     let why = preview.as_ref().err().filter(|_| !f.workholding.uses.is_empty()).map(|e| shop_error(e).to_string());
     let mut made = preview.ok();
     if made.is_none()
-        && probe.place.zero_picks().is_some()
+        && probe.place.zero_picks(&app.session.doc).is_some()
         && let Some(bare) = params_without_picks(&app.session.doc, &probe)
     {
         made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &bare).ok();
@@ -2873,7 +2932,7 @@ fn joined(parts: &[String]) -> String {
 
 /// The bodies being machined, as listed.
 pub(crate) fn part_summary(p: &crate::manufacture_setup::Placement) -> String {
-    p.part.join(", ")
+    p.part.iter().map(|b| p.body_words(b)).collect::<Vec<_>>().join(", ")
 }
 
 /// The stock's type, then its typed sizes: "Fixed box: 4.00 x 3.00 x 1.00".
@@ -2934,6 +2993,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let casting_tool = f.stock.casting.tool;
     let changes_were = f.stock.casting.changes.clone();
     let size = f.preview.as_ref().and_then(|(_, p)| p.as_ref()).and_then(stock_size);
+    f.place.called = crate::manufacture_operation_form::part_number(app);
     let summary = joined(&[part_summary(&f.place), material_summary(&f.material), stock_summary(&f.stock)]);
     setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_part_stock"), &summary, |ui| {
         crate::manufacture_setup::show_model(ui, &mut f.place);
@@ -3034,7 +3094,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
     let editing = f.editing.is_some();
-    let fixtures = zero_fixtures(&f.workholding);
+    keep_zero_places(app, f);
+    let fixtures = f.place.fixtures.clone();
     let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
     let moved = zero_moved_words(app, &mut *f);
     let follows =

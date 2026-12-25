@@ -963,11 +963,17 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
             if let Some(words) = holds.take_if(|_| beside) {
                 badge(ui, words);
             }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui_kit::text(ui, &name, ui_kit::Text::Cell);
-            });
+            // A name wider than the row goes under it, on as many lines as it takes.
+            if long <= room {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui_kit::text(ui, &name, ui_kit::Text::Cell);
+                });
+            }
         });
     });
+    if long > room {
+        ui_kit::text(ui, &name, ui_kit::Text::Report("cam_fix_name", false));
+    }
     if let Some(words) = holds {
         badge(ui, words);
     }

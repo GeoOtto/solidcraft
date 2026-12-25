@@ -170,6 +170,10 @@ pub struct Preview {
     pub stock_faces: Vec<Vec<[f64; 3]>>,
     /// Every joint point of the setup's fixtures; none while they can't be placed.
     pub joints: Vec<ShownJoint>,
+    /// The flat named places of the setup's fixtures zero can go on.
+    pub zero_places: Vec<super::manufacture_zero_click::ZeroPlace>,
+    /// The side of the stock zero is on along each setup axis, where it is on one.
+    pub zero_sides: [Option<usize>; 3],
     /// The setup itself, and its stock's box when the stock is a body or an earlier setup's
     /// result: what its fixtures are drawn from.
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
@@ -292,6 +296,10 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
             out.jaws_above = held.jaws_above(stock, part_at.as_ref());
         }
     }
+    if let Some((min, max)) = stock_at {
+        out.zero_sides = super::manufacture_zero_click::sides_of_zero(min, max);
+    }
+    out.zero_places = super::manufacture_zero_click::places(s, &setup);
     out.made = Some(Arc::new((setup, box_of)));
     Ok(out)
 }
