@@ -175,9 +175,12 @@ pub struct Preview {
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
     /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
     pub jaws_above: Vec<JawsAbove>,
+    /// What the earlier setup's toolpaths leave where the vise is placed on the finished part.
+    pub left_where_held: Vec<SetupFinding>,
     /// The bar under the part there is to hold it by while its sides get cut, mm ([`bar_under`]).
     pub bar_under: Option<f64>,
-    /// The vises that must open further to hold the stock than they are listed to.
+    /// The vises that must open further to hold the stock than they are listed to, or are opened
+    /// to a typed length that is not on it.
     pub open_too_far: Vec<SetupFinding>,
     /// Of those, the ones (by what the setup knows them by) that open wide enough with both jaws
     /// reversed, and how wide that is, mm.
@@ -273,7 +276,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
             .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
             .collect();
         out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
-        let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. });
+        let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. } | SetupFinding::OpeningNotOnStock { .. });
         out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
         let of_reversed = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotReversed { .. } | SetupFinding::OpeningTooSmall { .. });
         out.reversed = placed.findings.iter().filter(of_reversed).cloned().collect();
@@ -290,6 +293,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         if let Some(stock) = &stock_at {
             let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
             out.jaws_above = held.jaws_above(stock, part_at.as_ref());
+            out.left_where_held = super::manufacture_stock_holding::left_where_held(s, &setup, &held);
         }
     }
     out.made = Some(Arc::new((setup, box_of)));

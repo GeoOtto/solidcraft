@@ -327,11 +327,9 @@ fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
     let on_part = ([3.175, 3.175, -6.985], [53.975, 28.575, 0.0]);
     assert_eq!(held(Opening::ToPart, QuarterTurn::R0), on_part, "its sides and bottom, the stock's top");
     assert_eq!(held(Opening::ToStock, QuarterTurn::R0), bar);
-    // A typed opening too small for the bar is the part's; one for the bar is the bar's.
-    assert_eq!(held(Opening::Value { mm: 25.4 }, QuarterTurn::R0), on_part);
-    assert_eq!(held(Opening::Value { mm: 31.75 }, QuarterTurn::R0), bar);
-    assert_eq!(held(Opening::Value { mm: 50.8 }, QuarterTurn::R90), on_part, "turned, along X");
-    assert_eq!(held(Opening::Value { mm: 57.15 }, QuarterTurn::R90), bar);
+    // One typed round the part is the part's; one saved before that stays where it was.
+    assert_eq!(held(Opening::ValueOnPart { mm: 25.4 }, QuarterTurn::R90), on_part);
+    assert_eq!(held(Opening::Value { mm: 25.4 }, QuarterTurn::R0), bar);
     // Nothing of the part in the bar, or no vise that holds it.
     let away = ([100.0, 0.0, -5.0], [120.0, 20.0, -1.0]);
     let uses = [used("", vise(), FixtureConfig { opening: Opening::ToPart, ..config(4.0) }, None)];
@@ -341,4 +339,12 @@ fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
     let stock = Stock::FromSetup { setup: "op50".into(), cuts: vec![] };
     let placed = place(&uses, &stock, Some(on_the_part(&uses, bar, &part))).unwrap();
     assert!(placed.fixtures[0].opening.is_some_and(|mm| near(mm, 25.4)), "{:?}", placed.fixtures);
+    // A typed opening is where the jaws are: off the part, they don't hold it, and it says so.
+    for (mm, holds) in [(25.4, true), (28.0, false), (24.0, false)] {
+        let uses = [used("", vise(), FixtureConfig { opening: Opening::ValueOnPart { mm }, ..config(4.0) }, None)];
+        let held = on_the_part(&uses, bar, &part);
+        let placed = place(&uses, &stock, Some(held)).unwrap();
+        let off = placed.findings.iter().any(|f| matches!(f, SetupFinding::OpeningNotOnStock { opening, stock, .. } if *opening == mm && near(*stock, 25.4)));
+        assert_eq!((off, stock_holding(&uses, &stock, Some(held), &placed).holds.is_empty()), (!holds, !holds), "{mm}: {:?}", placed.findings);
+    }
 }

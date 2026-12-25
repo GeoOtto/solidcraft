@@ -73,6 +73,9 @@ pub struct UseFields {
     /// Nobody has picked how the jaws close: on the part in what an earlier setup left, which is
     /// smaller than the box round all of it, else on the stock.
     pub opening_follows: bool,
+    /// The typed opening is round the part in what an earlier setup left: typed since there is
+    /// such a thing, not opened from a setup saved with one round the bar.
+    pub typed_on_part: bool,
     pub opening_value: String,
     pub parallels: bool,
     pub parallel_height: String,
@@ -177,6 +180,8 @@ pub struct WorkholdingFields {
     pub last_stock: bool,
     /// The vises whose jaws hold the part's own sides, and by how much, mm, as last drawn.
     pub on_sides: Vec<(String, f64)>,
+    /// What the last setup leaves where a vise is placed on the finished part, as last drawn.
+    pub left_on: Vec<SetupFinding>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
 }
@@ -211,7 +216,11 @@ pub(crate) fn plain_config() -> FixtureConfig {
 
 /// `config` as the library keeps it, for a job of any stock.
 fn on_any_stock(config: &FixtureConfig) -> FixtureConfig {
-    let opening = if config.opening == Opening::ToPart { Opening::ToStock } else { config.opening };
+    let opening = match config.opening {
+        Opening::ToPart => Opening::ToStock,
+        Opening::ValueOnPart { mm } => Opening::Value { mm },
+        own => own,
+    };
     FixtureConfig { opening, ..config.clone() }
 }
 
@@ -254,14 +263,12 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         turn: turn_index(config.turn),
         opening: match config.opening {
             Opening::ToStock => 0,
-            Opening::Value { .. } => 1,
+            Opening::Value { .. } | Opening::ValueOnPart { .. } => 1,
             Opening::ToPart => 2,
         },
         opening_follows: false,
-        opening_value: match config.opening {
-            Opening::Value { mm } => len(mm),
-            Opening::ToStock | Opening::ToPart => String::new(),
-        },
+        typed_on_part: matches!(config.opening, Opening::ValueOnPart { .. }),
+        opening_value: config.opening.typed().map(len).unwrap_or_default(),
         parallels: p.is_some(),
         parallel_height: p.map(|p| len(p.height)).unwrap_or_default(),
         parallel_fixed: p.map(|p| len(p.fixed_thickness)).unwrap_or_default(),
@@ -510,6 +517,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: match u.opening {
             _ if u.def.slide.is_none() => Opening::ToStock,
+            1 if u.typed_on_part => Opening::ValueOnPart { mm: mm(&u.opening_value)? },
             1 => Opening::Value { mm: mm(&u.opening_value)? },
             2 => Opening::ToPart,
             _ => Opening::ToStock,
@@ -1053,7 +1061,7 @@ fn jaw_rows(
     u: &mut UseFields,
     shop_height: &str,
     (stock_height, bar): (Option<f64>, Option<f64>),
-    (last_stock, on_sides): (bool, Option<f64>),
+    (last_stock, on_sides, left_on): (bool, Option<f64>, &[SetupFinding]),
     own: &my_defaults::Saved,
     shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>,
 ) -> Option<my_defaults::Ask> {
@@ -1061,11 +1069,14 @@ fn jaw_rows(
     if u.def.slide.is_some() {
         let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed"), tr!("ui.cam.fix_opening_part")];
         let kinds = if last_stock { &kinds[..] } else { &kinds[..2] };
-        let was = u.opening;
+        let was = (u.opening, u.opening_value.clone());
         ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, kinds);
-        u.opening_follows &= u.opening == was;
+        u.opening_follows &= u.opening == was.0;
         if u.opening == 1 {
             ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
+        }
+        if (u.opening, &u.opening_value) != (was.0, &was.1) {
+            u.typed_on_part = last_stock;
         }
         reversed_row(ui, u);
     }
@@ -1095,6 +1106,9 @@ fn jaw_rows(
             let by = crate::manufacture_window::tenths(doc, by);
             ui_kit::text(ui, &tr!("ui.cam.fix_jaws_on_sides", by = &by), ui_kit::Text::Note("cam_fix_on_sides"));
         }
+    }
+    for (id, line) in left_lines(doc, u.use_id(), left_on) {
+        ui_kit::text(ui, &line, ui_kit::Text::Note(id));
     }
     asked
 }
@@ -1213,6 +1227,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             on_turn: u.on_turn,
             on_at: u.on_at,
             opening_follows,
+            typed_on_part: last_stock,
             idle: u.idle,
             group: u.group.clone(),
             table: u.table,
@@ -1362,7 +1377,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
-    let sides = (f.last_stock, f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by));
+    let sides = (f.last_stock, f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by), f.left_on.as_slice());
     if u.holds() {
         parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
     }
@@ -1459,6 +1474,21 @@ pub(crate) fn nothing_holds(f: &WorkholdingFields) -> bool {
     f.uses.is_empty() && f.design.is_empty()
 }
 
+/// What is said in the card of vise `id` of what the last setup leaves where it is placed.
+fn left_lines(doc: &Document, id: &str, found: &[SetupFinding]) -> Vec<(&'static str, String)> {
+    let line = |f: &SetupFinding| {
+        let SetupFinding::StockLeftWhereHeld { fixture, on_bed, by } = f else { return None };
+        let by = by.map(|by| crate::manufacture_window::tenths(doc, by));
+        (fixture == id).then(|| match (on_bed, by) {
+            (false, Some(by)) => ("cam_fix_left_on_sides", tr!("ui.cam.fix_left_on_sides", by = &by).to_string()),
+            (false, None) => ("cam_fix_left_on_sides", tr!("ui.cam.fix_left_on_sides_unknown").to_string()),
+            (true, Some(by)) => ("cam_fix_left_on_bottom", tr!("ui.cam.fix_left_on_bottom", by = &by).to_string()),
+            (true, None) => ("cam_fix_left_on_bottom", tr!("ui.cam.fix_left_on_bottom_unknown").to_string()),
+        })
+    };
+    found.iter().filter_map(line).collect()
+}
+
 /// The vises whose jaws hold the part's own sides with stock still on them, and by how much, mm.
 pub(crate) fn on_sides(above: &[JawsAbove]) -> Vec<(String, f64)> {
     above.iter().filter(|a| a.over == JawsOver::PartSides).map(|a| (a.fixture.clone(), a.by)).collect()
@@ -1483,13 +1513,23 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
         .collect()
 }
 
-/// Vises that would have to open further than they can to hold the stock, in the setup as last
-/// drawn.
+/// Vises that would have to open further than they can to hold the stock, or whose typed opening
+/// is not on it, in the setup as last drawn.
 pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding], reversed: &[(String, f64)]) -> Vec<String> {
     let line = |v: &SetupFinding| {
+        let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
+        let named = |id: &String| Some(f.uses.iter().find(|u| u.use_id() == id)?.def.name.as_str());
+        if let SetupFinding::OpeningNotOnStock { fixture, opening, stock } = v {
+            let (at, wide, by) = (shown(*opening), shown(*stock), shown((opening - stock).abs()));
+            let name = named(fixture)?;
+            return Some(if opening > stock {
+                tr!("ui.cam.fix_opening_loose", name = name, at = &at, wide = &wide, by = &by).to_string()
+            } else {
+                tr!("ui.cam.fix_opening_in", name = name, at = &at, wide = &wide, by = &by).to_string()
+            });
+        }
         let SetupFinding::OpeningOutOfRange { fixture, needed, max } = v else { return None };
         let u = f.uses.iter().find(|u| u.use_id() == fixture)?;
-        let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
         let said = tr!("ui.cam.fix_open_too_far", name = u.def.name.as_str(), needed = &shown(*needed), most = &shown(*max)).to_string();
         let wide = reversed.iter().find(|(id, _)| id == fixture).map(|(_, wide)| tr!("ui.cam.fix_open_reversed", wide = &shown(*wide)).to_string());
         Some([Some(said), wide].into_iter().flatten().collect::<Vec<_>>().join(" "))

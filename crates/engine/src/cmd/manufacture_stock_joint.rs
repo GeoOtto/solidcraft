@@ -11,6 +11,7 @@ use solidcraft_doc::manufacture::model::zero::{ZeroGeometry, ZeroPick, ZeroRule}
 use solidcraft_doc::manufacture::model::{JawPoint, JointMiss, Setup, SetupFinding, Stock, StockJoint, Vec3 as Point};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::api::record::Vec3;
+use solidcraft_kernel::query::Query;
 use solidcraft_math::Vec3Geom;
 
 use super::manufacture::{from_wcs, to_wcs};
@@ -327,9 +328,10 @@ fn beside<'a>(
     near: &dyn Fn(Point) -> bool,
 ) -> Result<Option<JointTarget>, String> {
     let (o, d) = ray;
-    let edges = parts.flat_map(|b| (0..b.body.edge_count()).map(move |i| (b, i)));
-    let under = edges.filter_map(|(b, i)| {
-        let points = b.body.edge_points(i, EDGE_SAG)?;
+    let parts: Vec<(&ModelBody, Query<'_>)> = parts.map(|b| (b, Query::of(&b.body))).collect();
+    let edges = parts.iter().flat_map(|(b, q)| (0..b.body.edge_count()).map(move |i| (*b, q, i)));
+    let under = edges.filter_map(|(b, query, i)| {
+        let points = query.edge_points(i, EDGE_SAG)?;
         let on = points.windows(2).filter_map(|w| {
             let far = (w[0].1 - o).len().max((w[1].1 - o).len());
             let (at, q) = solidcraft_geom::mesh_distance::closest_on_segments(o, o + d * far, w[0].1, w[1].1);
@@ -337,15 +339,15 @@ fn beside<'a>(
         });
         let (_, q) = on.min_by(|a, b| a.0.total_cmp(&b.0))?;
         let exact = solidcraft_kernel::point_closest(q, &b.body, solidcraft_kernel::Members::Edges(&[i])).ok().flatten().filter(|d| d.exact)?;
-        Some(((exact.to - o).dot(d), b, i, exact.to))
+        Some(((exact.to - o).dot(d), b, query.edge_faces(i), exact.to))
     });
-    let Some((far, b, edge, at)) = under.min_by(|a, b| a.0.total_cmp(&b.0)) else { return Ok(None) };
+    let Some((far, b, faces, at)) = under.min_by(|a, b| a.0.total_cmp(&b.0)) else { return Ok(None) };
     let of = |geometry| ZeroPick::Part { body: b.name.clone(), geometry };
     let to = if let Some(name) = snapped(b, (far, at), ray, near) {
         of(ZeroGeometry::Point { name })
     } else {
         let names = solidcraft_doc::naming::face_names(b);
-        let Some(name) = b.body.edge_faces(edge).into_iter().find_map(|f| names.get(f).filter(|n| !n.is_empty())) else { return Ok(None) };
+        let Some(name) = faces.into_iter().find_map(|f| names.get(f).filter(|n| !n.is_empty())) else { return Ok(None) };
         of(ZeroGeometry::OnFace { name: name.clone(), at: p(at) })
     };
     let at_wcs = point_of(st, &context(s, setup, &[]), &to, p(at))?;

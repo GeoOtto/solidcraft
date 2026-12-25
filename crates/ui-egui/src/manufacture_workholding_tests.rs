@@ -675,6 +675,13 @@ fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
     f.uses[0].opening_follows = false;
     follow_stock(&doc, &mut f);
     assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    // An opening typed now is round the part; one a setup was saved with stays where it was.
+    let typed = UseFields { opening: 1, opening_value: "1".into(), typed_on_part: true, ..f.uses[0].clone() };
+    let c = config_of(&doc, &typed).unwrap();
+    assert_eq!(c.opening, Opening::ValueOnPart { mm: 25.4 });
+    assert!(use_fields(&doc, vise(), &c, None).typed_on_part);
+    let saved = FixtureConfig { opening: Opening::Value { mm: 25.4 }, ..plain_config() };
+    assert_eq!(config_of(&doc, &use_fields(&doc, vise(), &saved, None)).unwrap().opening, saved.opening);
     // A setup saved closed on the stock stays so.
     let mut saved = WorkholdingFields { last_stock: true, uses: vec![use_fields(&doc, vise(), &plain_config(), None)], ..Default::default() };
     follow_stock(&doc, &mut saved);

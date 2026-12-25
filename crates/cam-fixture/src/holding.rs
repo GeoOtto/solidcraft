@@ -9,7 +9,7 @@
 //! closed on the stock's sides is in [`StockHolding::holds`], the ones standing on a place of their
 //! own as well as the one the stock places.
 
-use solidcraft_cam_model::{FixtureUse, Frame, JawGrip, Opening, QuarterTurn, SetupFinding, Stock, StockAxis, holding_use};
+use solidcraft_cam_model::{FixtureUse, Frame, JawGrip, SetupFinding, Stock, StockAxis, holding_use};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::place::{CLAMP_MARGIN, FRAME_TOL, Placement, StockBox, extent, frame_of, inch, rigid, stock_bounds};
@@ -32,19 +32,11 @@ pub fn bar_under(stock: &StockBox, part: &StockBox) -> Option<f64> {
 
 /// The box the vises of `workholding` close on, for a stock an earlier setup left, of which only
 /// the box round all of it (`bar`) is known: the `part`'s sides and bottom in it when the vise that
-/// holds it closes on the part ([`Opening::ToPart`]), or is opened by a typed length less than the
-/// bar is wide, which can only be meant for the part. Both boxes in the setup's WCS.
+/// holds it is on the part ([`Opening::on_part`]). Both boxes in the setup's WCS.
 #[must_use]
 pub fn on_the_part(workholding: &[FixtureUse], bar: StockBox, part: &StockBox) -> StockBox {
     let Some(u) = holding_use(workholding) else { return bar };
-    // The jaws close along Y, a quarter turned along X.
-    let k = usize::from(matches!(u.config.turn, QuarterTurn::R0 | QuarterTurn::R180));
-    let on_part = match u.config.opening {
-        Opening::ToPart => true,
-        Opening::ToStock => false,
-        Opening::Value { mm } => mm >= 0.0 && mm < bar.1[k] - bar.0[k] - JAW_TOP_TOL,
-    };
-    if !on_part {
+    if !u.config.opening.on_part() {
         return bar;
     }
     let (min, max) = bar;
@@ -198,7 +190,7 @@ pub fn stock_holding(workholding: &[FixtureUse], stock: &Stock, stock_box: Optio
         }
         match jaws_on(u, stock, &bounds, placement) {
             Some(Ok(hold)) => {
-                if matches!(u.config.opening, Opening::Value { mm } if mm < 0.0) {
+                if u.config.opening.typed().is_some_and(|mm| mm < 0.0) {
                     out.cautions.push(HoldNote::Flipped { fixture: id.to_string() });
                 }
                 out.holds.push(hold);

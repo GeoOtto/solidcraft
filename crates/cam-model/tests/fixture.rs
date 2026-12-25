@@ -853,7 +853,17 @@ fn an_opening_on_the_part_is_saved_so_that_an_older_build_opens_it() {
     assert_eq!(json(Opening::ToStock), r#"{"kind":"to_stock"}"#);
     assert_eq!(json(Opening::ToPart), r#"{"kind":"to_stock","on_part":true}"#);
     assert_eq!(json(Opening::Value { mm: 25.4 }), r#"{"kind":"value","mm":25.4}"#);
-    for o in [Opening::ToStock, Opening::ToPart, Opening::Value { mm: -3.0 }] {
+    assert_eq!(json(Opening::ValueOnPart { mm: 25.4 }), r#"{"kind":"value","mm":25.4,"on_part":true}"#);
+    for o in [Opening::ToStock, Opening::ToPart, Opening::Value { mm: -3.0 }, Opening::ValueOnPart { mm: 1.0 }] {
         assert_eq!(serde_json::from_str::<Opening>(&json(o)).unwrap(), o);
     }
+    // As the builds before it read an opening: the key is passed over, not refused.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Before {
+        ToStock,
+        Value { mm: f64 },
+    }
+    assert_eq!(serde_json::from_str::<Before>(&json(Opening::ToPart)).unwrap(), Before::ToStock);
+    assert_eq!(serde_json::from_str::<Before>(&json(Opening::ValueOnPart { mm: 25.4 })).unwrap(), Before::Value { mm: 25.4 });
 }
