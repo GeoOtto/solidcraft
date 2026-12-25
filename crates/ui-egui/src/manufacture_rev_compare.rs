@@ -312,7 +312,7 @@ fn came_in(app: &SolveApp, card: &mut Card) {
     let world = crate::open_meshing::session_world(&app.session);
     let mut new: Vec<String> = exact_bodies(&world).into_iter().filter(|n| !there.contains(n)).collect();
     if let Some(name) = new.pop() {
-        card.picks[1] = Some(name).filter(|_| new.is_empty());
+        card.picks[1] = new.is_empty().then_some(name);
     }
 }
 
