@@ -3883,6 +3883,37 @@ fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
     }
 }
 
+/// A lead arc with no room anywhere beside a loop leaves a short straight: said once, at the edge, and
+/// not where the arc fits (Bill, 2026-12-25).
+#[test]
+fn a_chamfers_lead_arc_with_no_room_is_said_once() {
+    let mut mill = tool();
+    mill.kind = ToolKind::ChamferMill;
+    mill.diameter = 6.35;
+    mill.corner_radius = 0.0;
+    mill.tip_angle = Some(FRAC_PI_2);
+    let mut ball = tool();
+    ball.kind = ToolKind::BallEndMill;
+    ball.diameter = 6.35;
+    ball.corner_radius = 3.175;
+    let geo = Geometry { openings: vec![region(rect(0.0, 0.0, 9.0, 9.0), vec![])], top: Some(0.0), ..Default::default() };
+    for (t, radius, said) in [(&mill, 40.0, 1), (&ball, 40.0, 1), (&mill, 1.0, 0), (&ball, 1.0, 0), (&mill, 0.0, 0)] {
+        let s = Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 0.75,
+            tip_offset: 0.5,
+            leads: Some(Leads { radius, ..Leads::for_tool(6.35) }),
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            open_chain: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), t, &geo).unwrap();
+        let notes = tp.findings.iter().filter(|f| format!("{:?}", f.kind).contains("does not fit beside this edge")).count();
+        assert_eq!(notes, said, "{:?} {radius}: {:?}", t.kind, tp.findings);
+    }
+}
+
 // ---- engagement ----------------------------------------------------------------------------
 
 #[test]

@@ -211,11 +211,17 @@ pub fn chamfer_around<K: Regions>(
     let leads = leads
         .filter(|_| comp.is_none())
         .map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), (offset, width + offset)).beside(l.beside, (top, z), wide));
+    // The first place the lead's arc has no room, and the radius asked for.
+    let mut straight = None;
     let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
     let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside, RegionPlace::Inside)), entry: None };
     for cp in paths {
         stop.check()?;
-        if let Some(Led { on, segs, off }) = leads.as_ref().map(|l| l.led(&cp, stop)).transpose()?.flatten() {
+        let led = leads.as_ref().map(|l| l.led(&cp, stop)).transpose()?;
+        if let Some(room) = &leads {
+            straight = straight.or_else(|| room.no_arc(led.as_ref().and_then(Option::as_ref), &cp));
+        }
+        if let Some(Led { on, segs, off }) = led.flatten() {
             if let Some(p) = on.first().or(segs.first()).map(|s| s.start()) {
                 path.retract_and_enter(p, z, retract, clearance);
                 crate::comp::cut_plain(&mut path, &on, &segs, &off, z);
@@ -252,6 +258,7 @@ pub fn chamfer_around<K: Regions>(
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
     findings.extend(log.findings());
+    findings.extend(no_arc_note(straight, z));
     Ok((path.finish(clearance), findings))
 }
 
@@ -273,6 +280,13 @@ fn end_round_notes(chains: &[OpenChain], past: f64, top: f64, findings: &mut Vec
         let text = "The picked edge goes on smoothly past this end, so the tool's round also cuts {} of what comes next. Pick that edge too, or check that it can stay";
         findings.push(Finding { at: [p.x, p.y, top], kind: FindingKind::note(text, &[past]) });
     }
+}
+
+/// The note at the first place (and the radius asked for) where a lead's arc had no room.
+fn no_arc_note(straight: Option<(Vec2, f64)>, z: f64) -> Option<Finding> {
+    let (p, radius) = straight?;
+    let text = "The lead radius of {} does not fit beside this edge, so the tool goes on or off it straight there. A smaller lead radius may fit";
+    Some(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[radius]) })
 }
 
 /// A flat, bull or ball end mill's radius `up` from its tip.
@@ -422,6 +436,19 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
             }
         }
         Ok(Some(led))
+    }
+
+    /// Where `cp` starts, and the radius asked for, when the arc on or off has no room in `led`.
+    fn no_arc(&self, led: Option<&Led>, cp: &CentrePath) -> Option<(Vec2, f64)> {
+        let arc = |pieces: &[Seg2]| pieces.iter().any(|s| matches!(s, Seg2::Arc { .. }));
+        let whole = led.is_some_and(|l| arc(&l.on) && (arc(&l.off) || !self.leads.lead_out_arc));
+        // In a round hole a lead is as small as the hole makes it; nothing to say.
+        let hole = matches!(cp, CentrePath::Round(lp, RegionPlace::Inside) if lp.segs.iter().all(|s| matches!(s, Seg2::Arc { .. })));
+        if whole || hole || self.leads.radius <= REACH_SLACK {
+            return None;
+        }
+        let at = led.and_then(|l| l.segs.first()).copied().or_else(|| cp.segs(None).first().copied())?;
+        Some((at.start(), self.leads.radius))
     }
 
     /// Whether the straight from `a` to `b` stays on the side the tool centre may go beside a loop.
@@ -725,6 +752,8 @@ pub fn chamfer_stepped<K: Regions>(
     let mut ends: Vec<Vec2> = Vec::new();
     // Where the tool stood after each: past its way off, where it had one.
     let mut stood: Vec<Option<[f64; 3]>> = Vec::new();
+    // The first place the lead's arc has no room, the radius asked for, and the height there.
+    let mut straight = None;
     // How far a loop may start from the last one's end and still be followed down: a little more
     // than the step itself (the steps are centres `step` apart at most).
     let reach = steps.windows(2).map(|w| (w[1].offset - w[0].offset).hypot(w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
@@ -744,8 +773,12 @@ pub fn chamfer_stepped<K: Regions>(
         let mut next_ends = Vec::new();
         let mut next_stood = Vec::new();
         for (i, cp) in paths.iter().enumerate() {
+            let led = room.as_ref().map(|r| r.led(cp, stop)).transpose()?;
+            if let Some(room) = &room {
+                straight = straight.or_else(|| room.no_arc(led.as_ref().and_then(Option::as_ref), cp).map(|(p, radius)| (p, radius, z)));
+            }
             if let Some(room) = &room
-                && let Some(Led { on, segs, off }) = room.led(cp, stop)?
+                && let Some(Led { on, segs, off }) = led.flatten()
                 && let Some(p) = on.first().or(segs.first()).map(|s| s.start())
             {
                 // From this path's own last way off to its next way on, beside the edge. From another
@@ -788,6 +821,9 @@ pub fn chamfer_stepped<K: Regions>(
     }
     let past = steps.iter().map(|s| past_end(radius_at(radius, tool.corner_radius, s.depth), s.offset)).fold(0.0, f64::max);
     end_round_notes(chains, past, top, &mut findings);
+    if let Some((p, radius, z)) = straight {
+        findings.extend(no_arc_note(Some((p, radius)), z));
+    }
     // A narrow spot is named once, as the deepest step (the widest offset) found it.
     findings.append(&mut narrow);
     for (fixture, length, p) in blocked {
