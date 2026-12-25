@@ -434,13 +434,15 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
             could.cut |= own.more;
             // With places left out, another could stand where its lines end, so they tell nothing,
             // and what the view counts from tells only with a line of its own at the other end: a
-            // place left out with both is the same one. With sizes left out neither does.
+            // place left out with both is the same one. Not with several sizes: the one left out
+            // may be the other size at that line. With sizes left out neither tells.
+            let counts = !alike.cut && (!own.more || alike.by_size(size).len() == 1);
             let from = |zero: &place::Zero| {
                 let zero = place::Zero { at_line: zero.at_line || own.more, ..*zero };
                 place::span_from_zero(sheet, &own.spans, lines, &zero)
             };
             let drawn = place::drawn_span(sheet, &own.spans, lines).filter(|_| !own.more);
-            let counted = from(&told.zero).or_else(|| from(&told.by_line)).filter(|_| !alike.cut);
+            let counted = from(&told.zero).or_else(|| from(&told.by_line)).filter(|_| counts);
             for span in &own.spans {
                 let is = |of: Option<&Span>| of.is_some_and(|of| std::ptr::eq(of, span));
                 could.add_length(span, is(drawn), is(counted), place::drawn_another_way(sheet, lines, span.along));

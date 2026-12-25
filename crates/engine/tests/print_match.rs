@@ -3215,23 +3215,34 @@ fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
     const IN: f64 = 25.4;
     let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
     // The last has two sizes as near to 1.00, .995 and 1.005, one from each edge: a person picks today.
-    let cases = [(true, 18, 0.0, 2.0, true), (false, 18, 0.0, 2.0, false), (true, 18, 0.0004, 2.0, false), (true, 1, 0.0, 1.995, true)];
+    // Or many .995 from the far edge, which fill the list, and one of each from the 0: the 1.005 is
+    // on the list, which goes by x, and the .995 its line stands at is not.
+    let cases = [
+        (true, 18, 0.0, 2.0, true),
+        (false, 18, 0.0, 2.0, false),
+        (true, 18, 0.0004, 2.0, false),
+        (true, 1, 0.0, 1.995, true),
+        (true, 18, 0.0, 3.005, false),
+    ];
     for (line, many, step, far, wants) in cases {
-        let low = if many > 1 { 1.0 } else { 0.995 };
-        let mut s = Session::default();
-        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 3.0 * IN, "height": 0.5 * IN}));
-        let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 3.0 * 72.0);
-        let row = (1..=many).map(|k| (0.42 * f64::from(k), low + step * f64::from(k - 1)));
+        let low = if far == 2.0 { 1.0 } else { 0.995 };
+        let (wide, of_row, at_low, top) = if far > 2.0 { (4.0, far, 7.56, 2.35) } else { (3.0, low, 0.42, far) };
         // The highest hole is as far from the other edge as well.
-        for (at, up) in row.chain([(0.7, 0.6), (0.7, 1.7), (0.7, far)]) {
+        let last = if far > 2.0 { vec![(0.7, top), (at_low, low), (0.42, 1.005)] } else { vec![(0.7, top)] };
+        let row = (1..=many).map(|k| (0.42 * f64::from(k), of_row + step * f64::from(k - 1)));
+        let holes = row.chain([(0.7, 0.6), (0.7, 1.7)]).chain(last);
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": wide * IN, "height": 0.5 * IN}));
+        let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, wide * 72.0);
+        for (at, up) in holes {
             let hole = json!({"radius": 0.1 * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"});
             run(&mut s, "solid.cylinder", hole);
             drawn += &circle([x(at), y(up)], 7.2);
         }
-        let text = if step > 0.0 || far < 2.0 { "1.00" } else { "1.000" };
-        let high = format!("{far:.3}");
+        let text = if step > 0.0 || far != 2.0 { "1.00" } else { "1.000" };
+        let high = format!("{top:.3}");
         let mut words = Vec::new();
-        for (up, text, to) in [(0.0, ".000", 0.0), (0.6, ".600", 0.7), (low, text, 0.42), (1.7, "1.700", 0.7), (far, high.as_str(), 0.7)] {
+        for (up, text, to) in [(0.0, ".000", 0.0), (0.6, ".600", 0.7), (low, text, at_low), (1.7, "1.700", 0.7), (top, high.as_str(), 0.7)] {
             words.push(((x(0.0) - 60.0) as f32, (y(up) - 3.5) as f32, text));
             if line || up != low {
                 drawn += &format!("0.5 w {} {2} m {} {2} l S ", x(0.0) - 34.0, x(to), y(up));
