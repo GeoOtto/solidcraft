@@ -449,7 +449,9 @@ pub(crate) fn simulate_asked(
             if let Some(Some(columns)) = columns.get(k) {
                 let top = span.from + span.axis_from * cutter.length();
                 for (part, column, inner) in columns {
-                    let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner.as_ref(), first_stock) else { continue };
+                    let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner.as_ref(), first_stock) else {
+                        continue;
+                    };
                     let within = inner.is_some() && inner_clear;
                     let skin = match own_cuts.as_mut() {
                         Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
