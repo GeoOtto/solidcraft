@@ -18,6 +18,7 @@
 //! entry that ramps along a kept cut are skipped as `not_editable_here` too; so are edits that
 //! could go where the strategy did not (leads, staying down).
 
+use cad_geom::det::DetMath;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -45,24 +46,29 @@ const MOVE: TypedContract<EditMoveParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.toolpath.passes", "Toolpath Passes", crate::checked!("cam.toolpath.passes", passes))
+        .icon("cam_generate")
         .contract(&PASSES)
         .output(output_schema_for::<PassesResult>)
         .noundo()
         .read_only()
         .params("operation: id → passes: [{index, start, end, z, length}] of its current (edited) toolpath, the references edits name passes by"),
     CommandSpec::new("cam.toolpath.edit.add", "Edit Toolpath", crate::checked!("cam.toolpath.edit.add", edit_add))
+        .icon("edit")
         .contract(&ADD)
         .output(output_schema_for::<EditResult>)
         .params("operation: id; edit: {edit: trim|delete_passes|delete_span|split|reverse|move_pass|link|lead, ...}; on?: bool (true) → operation, edit: id (added last)"),
     CommandSpec::new("cam.toolpath.edit.update", "Change Toolpath Edit", crate::checked!("cam.toolpath.edit.update", edit_update))
+        .icon("edit")
         .contract(&UPDATE)
         .output(output_schema_for::<EditResult>)
         .params("operation: id; edit: id; on?: bool; kind?: {edit: ..., ...} → operation, edit"),
     CommandSpec::new("cam.toolpath.edit.delete", "Delete Toolpath Edit", crate::checked!("cam.toolpath.edit.delete", edit_delete))
+        .icon("delete")
         .contract(&DELETE)
         .output(output_schema_for::<EditResult>)
         .params("operation: id; edit: id → operation, edit"),
     CommandSpec::new("cam.toolpath.edit.move", "Move Toolpath Edit", crate::checked!("cam.toolpath.edit.move", edit_move))
+        .icon("move")
         .contract(&MOVE)
         .output(output_schema_for::<EditResult>)
         .params("operation: id; edit: id; before?: edit id (absent: last) → operation, edit"),
@@ -328,7 +334,7 @@ fn ramps(t: &Toolpath, added: &[std::ops::Range<usize>]) -> usize {
             let (Some(m), Some(prev)) = (t.moves.get(i), i.checked_sub(1).and_then(|j| t.moves.get(j))) else { return false };
             let dz = (m.to[2] - prev.to[2]).abs() > 1e-9;
             match m.kind {
-                MoveKind::Linear => dz && (m.to[0] - prev.to[0]).hypot(m.to[1] - prev.to[1]) > 1e-9,
+                MoveKind::Linear => dz && (m.to[0] - prev.to[0]).det_hypot(m.to[1] - prev.to[1]) > 1e-9,
                 // A helix, even a whole turn that ends above where it began.
                 MoveKind::Arc { .. } => dz,
                 _ => false,
@@ -365,7 +371,7 @@ fn passes(s: &mut Session, p: &Value) -> Result<Value> {
     let r: PassesParams = crate::schema::read(CMD, p)?;
     find(CMD, s, &r.operation)?;
     let t = super::manufacture_toolpath::current_toolpath(s, &r.operation)
-        .ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+        .ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     let refs = solidcraft_cam_edit::pass_refs(&t);
     Ok(json!({ "operation": r.operation, "passes": refs }))
 }
@@ -401,7 +407,7 @@ fn edit_update(s: &mut Session, p: &Value) -> Result<Value> {
     let r: EditUpdateParams = crate::schema::read(CMD, p)?;
     let at = find(CMD, s, &r.operation)?;
     let mut edits = s.doc.manufacture.setups[at.0].operations[at.1].edits.clone();
-    let e = edits.iter_mut().find(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this operation", r.edit)))?;
+    let e = edits.iter_mut().find(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this toolpath", r.edit)))?;
     let before = e.clone();
     if let Some(on) = r.on {
         e.on = on;
@@ -421,7 +427,7 @@ fn edit_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let r: EditRefParams = crate::schema::read(CMD, p)?;
     let at = find(CMD, s, &r.operation)?;
     let mut edits = s.doc.manufacture.setups[at.0].operations[at.1].edits.clone();
-    let i = edits.iter().position(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this operation", r.edit)))?;
+    let i = edits.iter().position(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this toolpath", r.edit)))?;
     edits.remove(i);
     set_edits(CMD, s, at, edits)?;
     Ok(json!({ "operation": r.operation, "edit": r.edit }))
@@ -432,13 +438,13 @@ fn edit_move(s: &mut Session, p: &Value) -> Result<Value> {
     let r: EditMoveParams = crate::schema::read(CMD, p)?;
     let at = find(CMD, s, &r.operation)?;
     let mut edits = s.doc.manufacture.setups[at.0].operations[at.1].edits.clone();
-    let i = edits.iter().position(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this operation", r.edit)))?;
+    let i = edits.iter().position(|e| e.id == r.edit).ok_or_else(|| bad(CMD, format!("no edit {:?} on this toolpath", r.edit)))?;
     if r.before.as_deref() == Some(r.edit.as_str()) {
         return Err(bad(CMD, "an edit can't move before itself"));
     }
     let e = edits.remove(i);
     let to = match &r.before {
-        Some(b) => edits.iter().position(|x| x.id == *b).ok_or_else(|| bad(CMD, format!("`before`: no edit {b:?} on this operation")))?,
+        Some(b) => edits.iter().position(|x| x.id == *b).ok_or_else(|| bad(CMD, format!("`before`: no edit {b:?} on this toolpath")))?,
         None => edits.len(),
     };
     edits.insert(to, e);

@@ -71,22 +71,32 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
     let op = generated(&mut h);
     let t = Tokens::get();
     let colours = painted(&h);
-    assert!(colours.contains(&t.accent), "cuts in the accent colour");
-    assert!(colours.contains(&t.warning), "rapids in the warning colour");
+    let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
+    assert!(colours.contains(&cut), "cuts in the cutting colour");
+    assert!(colours.contains(&rapid), "rapids in their own colour");
+    assert_ne!(cut, rapid);
+    // Each kind of move its own colour, only cutting blue (George, 2026-12-11).
+    let colours_of: std::collections::HashSet<_> = t.toolpath_moves.iter().collect();
+    assert_eq!(colours_of.len(), t.toolpath_moves.len(), "every kind of move its own colour");
+    let roles = roles_in(&solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session));
+    assert!(roles.contains(&ShownRole::Cut) && roles.contains(&ShownRole::Rapid), "{roles:?}");
+    // Picked alone, it keeps its colours: it stands out only among others.
     set_picked(&h.ctx, Some(op.clone()));
     assert_eq!(picked(&h.ctx), Some(op.clone()));
     let colours = painted(&h);
-    assert!(colours.iter().all(|c| *c == t.sel_edge), "the picked operation in the selection colour");
+    assert!(colours.contains(&cut) && !colours.contains(&faded(cut)), "{colours:?}");
     set_picked(&h.ctx, None);
     set_shown(&h.ctx, false);
     assert!(painted(&h).is_empty());
     set_shown(&h.ctx, true);
     assert!(!painted(&h).is_empty());
-    // Editing the operation leaves its old toolpath undrawn until it is generated again.
+    // Editing the operation leaves its old toolpath drawn faded, as out of date, until it is
+    // generated again (George, 2026-12-08).
     h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
-    assert!(painted(&h).is_empty());
+    let colours = painted(&h);
+    assert!(!colours.is_empty() && !colours.contains(&cut) && colours.contains(&faded(cut)), "faded, not gone");
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
-    assert!(!painted(&h).is_empty());
+    assert!(painted(&h).contains(&cut));
     // Coloured by feed only while the window's tick box is on: cuts leave the accent colour for
     // the feed scale, rapids keep theirs, and the legend corner gets the key.
     assert!(feed_legend(&h.app).is_none());
@@ -96,8 +106,8 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
         w.feed_colours = true;
     }
     let colours = painted(&h);
-    assert!(colours.contains(&t.warning) && !colours.contains(&t.accent), "{colours:?}");
-    assert!(colours.iter().any(|c| *c != t.warning), "cuts drawn in the feed scale: {colours:?}");
+    assert!(colours.contains(&rapid) && !colours.contains(&cut), "{colours:?}");
+    assert!(colours.iter().any(|c| !t.toolpath_moves.contains(c)), "cuts drawn in the feed scale: {colours:?}");
     let (_, _, rows) = feed_legend(&h.app).expect("a key while coloured by feed");
     assert_eq!(rows.len(), 3);
     h.app.manufacture = None;
@@ -146,6 +156,9 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     );
     assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00").to_string());
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
+    let core = |loose| finding_text(&FindingKind::CoreLeft { diameter: 1.5, loose });
+    assert_eq!(core(true), tr!("ui.cam.finding.core_loose", diameter = "1.50 mm (0.0591 in)").to_string());
+    assert_eq!(core(false), tr!("ui.cam.finding.core_left", diameter = "1.50 mm (0.0591 in)").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
     // A Manual NC entry's typed lines: the moving kind tells the operator to single-block them.
@@ -172,7 +185,13 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, feed, points: Vec::new(), moves: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath {
+        rapid,
+        role: if rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        feed,
+        points: Vec::new(),
+        moves: Vec::new(),
+    };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),
@@ -193,4 +212,41 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     assert_eq!(feed_colour(&t, 1.0), solidcraft_theme::srgb(fast));
     let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
     assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
+}
+
+/// On a graphics card a toolpath's moves are lines in the model scene, its rapids dashed, made
+/// once and kept while the camera moves. Projecting and making every point again in every frame
+/// made an orbit or zoom choppy (George, 2026-12-17).
+#[test]
+fn on_a_graphics_card_the_moves_are_kept_in_the_model_scene() {
+    let mut h = Harness::new();
+    generated(&mut h);
+    let t = Tokens::get();
+    let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
+    // Without a card, as in the other tests, every move is painted.
+    let colours = painted(&h);
+    assert!(colours.contains(&cut) && colours.contains(&rapid));
+    h.app.viewport.gpu = Some(crate::gpu::GpuTarget {
+        format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm,
+        depth: None,
+        samples: 1,
+        tess: false,
+        oit: false,
+        edges: false,
+    });
+    set_shown(&h.ctx, false);
+    prepare(&h.app, &h.ctx);
+    assert_eq!(scene_key(&h.app), 0, "hidden: nothing of it in the scene");
+    let without = crate::viewport::build_scene(&h.app).overlay.len();
+    set_shown(&h.ctx, true);
+    prepare(&h.app, &h.ctx);
+    let key = scene_key(&h.app);
+    assert_ne!(key, 0);
+    let scene = crate::viewport::build_scene(&h.app);
+    assert!(!scene.dashed.is_empty(), "the rapids are dashed lines in it");
+    assert!(scene.overlay.len() > without, "the cuts are lines in it");
+    let colours = painted(&h);
+    assert!(!colours.contains(&cut) && !colours.contains(&rapid), "no move is painted again each frame: {colours:?}");
+    prepare(&h.app, &h.ctx);
+    assert_eq!(scene_key(&h.app), key, "the same toolpaths, the same look: the scene is kept");
 }

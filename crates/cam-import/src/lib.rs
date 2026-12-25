@@ -75,11 +75,13 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use files::{BundleFiles, FolderBundle, MemoryBundle};
+pub use files::{BundleFiles, FolderBundle, MemoryBundle, file_in};
 pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
+/// The file in a job's folder that says what the job is.
+pub const JOB_FILE: &str = "job.json";
 /// Largest `job.json` read, bytes.
 pub const MAX_JOB_BYTES: u64 = 16 * 1024 * 1024;
 /// Most moves one operation's file may hold (as `doc::manufacture::MAX_LOCKED_MOVES`).
@@ -131,6 +133,8 @@ pub enum Note {
     OperationRefused { operation: String, why: String },
     /// A tool was left out (with every operation that used it).
     ToolRefused { tool: String, why: String },
+    /// A tool came in with something in it to check.
+    ToolCheck { tool: String, why: String },
     /// A tool came with no holder: the part check can't prove the holder clear until one is set.
     NoHolder { tool: String },
     /// A setup came with no stock: its imported toolpaths stay "not checked" until stock is set and
@@ -150,21 +154,22 @@ pub enum Note {
 impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Note::OperationRefused { operation, why } => write!(f, "Operation {operation} was not imported: {why}"),
+            Note::OperationRefused { operation, why } => write!(f, "{operation} was not imported: {why}"),
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
+            Note::ToolCheck { tool, why } => write!(f, "Tool {tool}: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
             Note::NoStock { setup } => write!(f, "Setup {setup} has no stock: set the stock before the part check"),
             Note::RebuildRefused { operation, why } => {
-                write!(f, "Operation {operation} came in as an imported toolpath only, not rebuilt: {why}")
+                write!(f, "{operation} came in as an imported toolpath only, not rebuilt: {why}")
             }
             Note::StockRule { setup, rule } => {
                 write!(f, "Setup {setup}: the stock is the box the other program worked out ({rule}); check it fits")
             }
             Note::OutOfDate { operation } => {
-                write!(f, "Operation {operation}: its toolpath was out of date in the other program, so it can't be compared")
+                write!(f, "{operation}: its moves were out of date in the other program, so it can't be compared")
             }
             Note::ProgramOperationMissing { program, operation } => {
-                write!(f, "Program {program} named operation {operation}, which did not come in")
+                write!(f, "Program {program} named {operation}, which did not come in")
             }
         }
     }
@@ -184,6 +189,8 @@ pub struct ImportedSetup {
     pub machine: Option<String>,
     /// Body names from the job's `bodies`.
     pub part_bodies: Vec<String>,
+    /// Which placement of its part body the setup's part is, from 1 in the model file's order.
+    pub part_placement: u32,
     pub fixture_bodies: Vec<String>,
     /// Library fixtures, as the exporter mapped them; not checked to exist here.
     pub fixtures: Vec<ImportedFixture>,
@@ -387,6 +394,8 @@ struct SetupIn {
     #[serde(default)]
     part_bodies: Vec<String>,
     #[serde(default)]
+    part_placement: Option<u32>,
+    #[serde(default)]
     fixture_bodies: Vec<String>,
     #[serde(default)]
     fixtures: Vec<FixtureIn>,
@@ -512,7 +521,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Reads a job folder. `files` gives the folder's files by relative path; [`FolderBundle`] reads
 /// a folder on disk and refuses any path that leaves it.
 pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
-    let bytes = files.read("job.json", MAX_JOB_BYTES).map_err(Refusal)?;
+    let bytes = files.read(JOB_FILE, MAX_JOB_BYTES).map_err(Refusal)?;
     let job: JobFile = serde_json::from_slice(&bytes).map_err(|e| Refusal(format!("job.json can't be read: {e}")))?;
     if job.format != FORMAT {
         return refuse(format!("job.json is format {:?}; this version reads {FORMAT}", job.format));
@@ -521,7 +530,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         return refuse(format!("`source` is longer than {MAX_SOURCE_CHARS} characters"));
     }
     if job.setups.len() > MAX_SETUPS || job.tools.len() > MAX_TOOLS || job.operations.len() > MAX_OPERATIONS {
-        return refuse(format!("a job holds at most {MAX_SETUPS} setups, {MAX_TOOLS} tools and {MAX_OPERATIONS} operations"));
+        return refuse(format!("a job holds at most {MAX_SETUPS} setups, {MAX_TOOLS} tools and {MAX_OPERATIONS} toolpaths"));
     }
     if let Some(m) = &job.model {
         files::relative(m).map_err(Refusal)?;
@@ -580,6 +589,9 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         };
         known(&s.part_bodies, "part body")?;
         known(&s.fixture_bodies, "fixture body")?;
+        if s.part_placement == Some(0) || (s.part_placement.is_some() && s.part_bodies.len() != 1) {
+            return refuse(format!("setup {}: a part placement counts from 1 and needs exactly one part body", s.name));
+        }
         if s.fixtures.len() > MAX_FIXTURES {
             return refuse(format!("setup {}: it uses more than {MAX_FIXTURES} fixtures", s.name));
         }
@@ -601,6 +613,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             op_number: s.op_number,
             machine: s.machine,
             part_bodies: s.part_bodies,
+            part_placement: s.part_placement.unwrap_or(1),
             fixture_bodies: s.fixture_bodies,
             fixtures,
         });
@@ -609,13 +622,14 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
     let mut tools: Vec<Tool> = Vec::new();
     for (i, t) in job.tools.into_iter().enumerate() {
         let label = t.get("id").and_then(|v| v.as_str()).map_or_else(|| format!("{}", i + 1), str::to_string);
-        let tool: Tool = match serde_json::from_value(t) {
+        let mut tool: Tool = match serde_json::from_value(t) {
             Ok(tool) => tool,
             Err(e) => {
                 notes.push(Note::ToolRefused { tool: label, why: format!("it can't be read ({e})") });
                 continue;
             }
         };
+        let point = solidcraft_cam_library::point_from_side_angle(i, &mut tool);
         let errors: Vec<String> = solidcraft_cam_library::check_tool(i, &tool)
             .into_iter()
             .filter(|p| p.severity == solidcraft_cam_library::Severity::Error)
@@ -628,6 +642,9 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         if tools.iter().any(|o| o.id == tool.id) {
             notes.push(Note::ToolRefused { tool: label, why: "another tool has the same id".into() });
             continue;
+        }
+        if let Some(p) = point {
+            notes.push(Note::ToolCheck { tool: tool.id.clone(), why: format!("its {} {}", p.field, p.message) });
         }
         if tool.holder.is_none() {
             notes.push(Note::NoHolder { tool: tool.id.clone() });
@@ -666,7 +683,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             ));
         }
         if p.number.is_some_and(|n| n == 0 || n > MAX_PROGRAM_NUMBER) || p.operations.len() > MAX_OPERATIONS {
-            return refuse(format!("program {}: its number is 1 to {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} operations", p.name));
+            return refuse(format!("program {}: its number is 1 to {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} toolpaths", p.name));
         }
         let mut held = Vec::new();
         for id in p.operations {
@@ -717,7 +734,7 @@ fn setup_stock(
             Ok(Stock::Cylinder { center, radius, z_min, z_max })
         }
         StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
-            Some(_) => Ok(Stock::Body { body }),
+            Some(_) => Ok(Stock::Body { body, also: Vec::new() }),
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {
@@ -742,7 +759,7 @@ fn operation(
         return Err(format!("its id and name must be set and at most {MAX_NAME_CHARS} characters"));
     }
     if !ids.insert(op.id.clone()) {
-        return Err("another operation has the same id".into());
+        return Err("another toolpath has the same id".into());
     }
     if !setups.contains(&op.setup) {
         return Err(format!("its setup {:?} is not in the job", op.setup));
@@ -834,6 +851,7 @@ fn operation(
     };
     let operation = Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: op.id,
         name: op.name,
@@ -848,6 +866,7 @@ fn operation(
         suppressed: op.suppressed,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: None,
     };
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {

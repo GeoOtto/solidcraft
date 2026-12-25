@@ -171,7 +171,8 @@ pub struct SetupCreateParams {
     /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
     /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "body", "body", "also": [...]}` (a design body, such as a casting, and any more
+    /// bodies that make up the stock with it) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
@@ -244,6 +245,18 @@ pub struct SetupUpdateParams {
     /// The material as the job states it; an empty string clears it.
     #[serde(default)]
     pub material_text: Option<String>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed
+    /// material or machine fills afresh every value the table filled in this setup's operations.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it. A changed material then fills from the
+    /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that keeps it read beside its window. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -310,10 +323,21 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole tool
+    /// is clear of the stock. Left out or 0: worked out from the cutting feed, three times it and
+    /// at most 5080.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer (the path allows for the tool, no G41/G42), wear (G41/G42,
+    /// D holds the difference from the tool's size), inverse_wear, or control (G41/G42 on the
+    /// part's edge, D holds the tool's size). Computer when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     /// What to cut, in the CAM model's form, for example
     /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
     #[schemars(with = "Value")]
@@ -328,6 +352,33 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
+    /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
+    /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
+    /// steps), so the table may fill them too.
+    #[serde(default)]
+    pub fill: Vec<FillField>,
+}
+
+/// A value the shop's speeds-and-feeds table fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FillField {
+    SpindleRpm,
+    CuttingFeed,
+    PlungeFeed,
+    Stepover,
+    Stepdown,
 }
 
 /// Change an operation. Only the fields given change.
@@ -348,15 +399,26 @@ pub struct OperationUpdateParams {
     pub cutting_feed: Option<f64>,
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min; 0 works it out from the cutting feed again. Left out:
+    /// kept.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer, wear, inverse_wear or control. Left out: kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub kind: Option<Value>,
     /// Suppressed operations stay in the program but make no toolpath and are not posted.
     #[serde(default)]
     pub suppressed: Option<bool>,
+    /// With `suppressed` alone: more operations suppressed or not in the same step (one undo).
+    #[serde(default)]
+    pub also: Vec<String>,
     /// For an operation rebuilt from an imported job: lines of what did not carry over that the
     /// programmer has dealt with, each exactly as the operation holds it. They are taken off, so
     /// their red findings go. Only lines it holds can be taken off; none can be added.
@@ -369,14 +431,32 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
+    /// kind of cut fills afresh every value that was filled before; typed values stay.
+    #[serde(default)]
+    pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
+    /// With `feeds_folder`: values to take from the shop's table again, typed or not.
+    #[serde(default)]
+    pub fill: Vec<FillField>,
 }
 
-/// Name one operation.
+/// Delete an operation, or several in one step.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
-pub struct OperationRef {
+pub struct OperationDeleteParams {
     /// The operation's id.
     pub operation: String,
+    /// More operations deleted with it in the same step (one undo), from any setup.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Move an operation within its setup or to another setup.
@@ -431,6 +511,34 @@ pub struct ProgramParams {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SetupId {
     pub setup: String,
+}
+
+/// The result of `cam.setup.update`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetupUpdated {
+    pub setup: String,
+    /// The operations whose speeds and feeds were filled afresh for the changed material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_filled: Vec<String>,
+    /// The operations that kept the old material's speeds and feeds, because the new ones did not
+    /// fit the operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds_kept: Vec<String>,
+    /// The later setups whose zero was taken from this one's and followed it (George, 2026-12-21:
+    /// "i would like it to follow").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedZero>,
+}
+
+/// A setup whose zero followed an earlier setup's zero it was taken from.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowedZero {
+    pub setup: String,
+    /// How far its zero moved, mm (0 when it could not follow).
+    pub by: f64,
+    /// Why it could not follow, in words; its zero then stayed where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The result of the operation commands that make or change one.

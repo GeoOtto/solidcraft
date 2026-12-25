@@ -1,6 +1,7 @@
 //! Fixture solids from a STEP model, the obstacles made of them, the part check against what the
 //! jaws hold, and the dovetail blank's volume against the hand formula.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{
@@ -188,27 +189,27 @@ fn a_dovetail_blank_keeps_only_the_tenon_below_its_top() {
     // a trapezoid w wide at its top and w + 2 h tan a at its foot, so the slab beside it goes:
     // L · h · (across − w − h tan a).
     let (h, a) = (0.080 * 25.4, 45f64.to_radians());
-    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.tan());
+    let removed = |length: f64, across: f64, w: f64| length * h * (across - w - h * a.det_tan());
     for (along, length, across, w) in [
         (StockAxis::X, 80.0, 60.0, 20.0),
         (StockAxis::Y, 60.0, 80.0, 20.0),
         // A foot as wide as the box: only the two flank wedges go, 2 · ½ · h · (h tan a) · L.
-        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.tan()),
+        (StockAxis::X, 80.0, 60.0, 60.0 - 2.0 * h * a.det_tan()),
     ] {
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: Some(Tenon { width: w, height: h, angle: a, along }) };
         let blank = box_stock_solid(&stock).unwrap().unwrap();
         let want = 80.0 * 60.0 * 30.0 - removed(length, across, w);
         let got = blank.volume_at(0.0).unwrap();
         assert!((got - want).abs() < 1e-6 * want, "{along:?} {w}: {got} vs {want}");
-        if (across - w - 2.0 * h * a.tan()).abs() < 1e-9 {
-            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.tan()) * length).abs() < 1e-9);
+        if (across - w - 2.0 * h * a.det_tan()).abs() < 1e-9 {
+            assert!((removed(length, across, w) - 2.0 * 0.5 * h * (h * a.det_tan()) * length).abs() < 1e-9);
         }
         let b = blank.exact_bounds().unwrap();
         assert!(near(b.max, [80.0, 60.0, 0.0]) && (b.min.z + 30.0).abs() < 1e-6, "{b:?}");
     }
     let plain = Stock::Box { min: [0.0; 3], max: [1.0, 2.0, 3.0], tenon: None };
     assert!((box_stock_solid(&plain).unwrap().unwrap().volume_at(0.0).unwrap() - 6.0).abs() < 1e-9);
-    assert!(box_stock_solid(&Stock::Body { body: "Part".into() }).unwrap().is_none());
+    assert!(box_stock_solid(&Stock::Body { body: "Part".into(), also: Vec::new() }).unwrap().is_none());
 }
 
 #[test]
@@ -235,7 +236,7 @@ fn a_round_stock_is_held_by_its_outline_and_a_box_less_one_is_not_passed() {
     let zones = held_zones(&setup(tube, vise(&hash), plain()), None).unwrap();
     assert_eq!(zones, vec![("vise".to_owned(), ([5.0, 0.0, -30.0], [55.0, 50.0, 0.0]))]);
     // A body stock with no box given: the check can't be made, and says so.
-    let body = Stock::Body { body: "Part".into() };
+    let body = Stock::Body { body: "Part".into(), also: Vec::new() };
     let why = held_zones(&setup(body.clone(), vise(&hash), plain()), None).unwrap_err();
     assert!(why.contains("box"), "{why}");
     let part = vec![("Part".to_owned(), box_stock_solid(&Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None }).unwrap().unwrap())];

@@ -1353,6 +1353,17 @@ impl PanelRuntime {
         self.drop_owner_controllers(&owner, local)
     }
 
+    /// The designs whose content controllers are kept, each once.
+    pub fn retained_documents(&self) -> BTreeSet<&DocumentId> {
+        self.controllers
+            .keys()
+            .filter_map(|key| match &key.owner {
+                ContentOwner::Document(document) => Some(document),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn drop_owner_controllers(&mut self, owner: &ContentOwner, local: &mut dyn PanelLocalServices) -> PanelResult<()> {
         for (key, retained) in &self.controllers {
             if key.owner == *owner {

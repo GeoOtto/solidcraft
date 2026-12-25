@@ -7,6 +7,8 @@
 //! column (the lowest point the flutes reach over the span is found by convex minimisation); any
 //! other span is cut pose by pose at half a cell apart.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::Stock;
@@ -52,7 +54,7 @@ impl DexelStock {
             Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
                 DexelStock::tube(*center, *outer_radius, *inner_radius, *z_min, *z_max, cell)
             }
-            Stock::Body { body } => {
+            Stock::Body { body, .. } => {
                 Err(SimError::Stock(format!("stock from body {body} is not supported yet: build the dexel stock from the body's exact sections")))
             }
             Stock::FromSetup { setup, .. } => Err(SimError::Stock(format!("stock from setup {setup}: pass that setup's simulated stock"))),
@@ -183,6 +185,50 @@ impl DexelStock {
             return &[];
         }
         self.columns.get(j * self.nx + i).map_or(&[], |c| c.as_slice())
+    }
+
+    /// Rounds every height to a multiple of `step`, outward, so material is only added, and joins
+    /// the pieces of a column with nothing left between them. A height within a millionth of a
+    /// step of a multiple is that multiple.
+    pub(crate) fn round_heights_out(&mut self, step: f64) {
+        const NEAR: f64 = 1e-6;
+        for column in &mut self.columns {
+            for (lo, hi) in column.iter_mut() {
+                (*lo, *hi) = ((*lo / step + NEAR).floor() * step, (*hi / step - NEAR).ceil() * step);
+            }
+            column.dedup_by(|next, kept| {
+                let meet = next.0 <= kept.1;
+                if meet {
+                    kept.1 = kept.1.max(next.1);
+                }
+                meet
+            });
+            column.retain(|(lo, hi)| lo < hi);
+            if let Some((_, hi)) = column.last() {
+                self.top = self.top.max(*hi);
+            }
+        }
+    }
+
+    /// Puts material into column (i, j) over `span`, joined with what it meets there or comes
+    /// within a cell of: a thinner gap would be a hollow or a slit the material never had.
+    pub(crate) fn fill(&mut self, i: usize, j: usize, span: (f64, f64)) {
+        if i >= self.nx || span.0 >= span.1 {
+            return;
+        }
+        let cell = self.cell;
+        let Some(column) = self.columns.get_mut(j * self.nx + i) else { return };
+        let (mut lo, mut hi) = span;
+        column.retain(|&(a, b)| {
+            let apart = b + cell < lo || a > hi + cell;
+            if !apart {
+                (lo, hi) = (lo.min(a), hi.max(b));
+            }
+            apart
+        });
+        let at = column.partition_point(|c| c.0 < lo);
+        column.insert(at, (lo, hi));
+        self.top = self.top.max(hi);
     }
 
     /// The material's volume, mm³ (each column standing for its cell).
@@ -357,6 +403,41 @@ impl Layout {
     }
 }
 
+/// The band of the XY plane a leaning tool stands over: every point of the tool is within its
+/// radius of the vertical plane through its axis. The box around a tool leaning across both X and
+/// Y is mostly empty, so its columns are taken from this band instead.
+struct Band {
+    tip: Vec3,
+    /// The way the axis leans in XY (unit), or `None` for one square to it (the box is exact).
+    lean: Option<(f64, f64)>,
+    radius: f64,
+}
+
+impl Band {
+    fn new(tip: Vec3, axis: Vec3, radius: f64) -> Band {
+        let across = (axis.x * axis.x + axis.y * axis.y).sqrt();
+        let lean = (across > 1e-6).then(|| (axis.x / across, axis.y / across));
+        // The slack keeps a column exactly on the edge, which the cut itself then decides.
+        Band { tip, lean, radius: radius + 1e-6 }
+    }
+
+    /// The columns of row `j` within `i0..=i1` that the band crosses, or `None` for none.
+    fn row(&self, g: &Layout, j: usize, i0: usize, i1: usize) -> Option<(usize, usize)> {
+        let Some((lx, ly)) = self.lean else { return Some((i0, i1)) };
+        let (_, y) = g.center(0, j);
+        // Distance from the plane, `(y - tip.y)·lx - (x - tip.x)·ly`, between -radius and radius.
+        let along = (y - self.tip.y) * lx;
+        if ly.abs() < 1e-6 {
+            return Some((i0, i1));
+        }
+        let (a, b) = ((along - self.radius) / ly, (along + self.radius) / ly);
+        let at = |v: f64| (self.tip.x + v - g.x0) / g.cell;
+        let from = at(a.min(b)).ceil().max(i0 as f64);
+        let to = at(a.max(b)).floor().min(i1 as f64);
+        (from <= to).then_some((from as usize, to as usize))
+    }
+}
+
 /// Takes `cut` (any intervals, possibly overlapping) out of a column; returns the length removed.
 fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
@@ -426,11 +507,17 @@ fn overlap_in(
     let mut cut_inner = Vec::new();
     let mut deepest: Option<f64> = None;
     let mut inner_clear = true;
+    let band = Band::new(tip, axis, cutter.max_radius(part));
     for j in ja..=jb {
+        let Some((i0, i1)) = band.row(g, j, i0, i1) else { continue };
         for i in i0..=i1 {
             let Some(col) = columns.get((j - j0) * g.nx + i) else { continue };
-            if col.is_empty() {
-                continue;
+            // A column whose material all lies at or below the lowest the pieces reach meets
+            // nothing (an overlap counts past 1e-9), nor does one that all lies at or above the
+            // highest (a tool coming from below): passed over before solving for it.
+            match (col.first(), col.last()) {
+                (Some(&(bottom, _)), Some(&(_, top))) if top > low && bottom < hi.z => {}
+                _ => continue,
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
@@ -502,12 +589,22 @@ impl Strip<'_> {
     /// columns, mm.
     pub(crate) fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let flutes = |k: ToolPart| k == ToolPart::Flutes;
+        let Some(low) = cutter.lowest_z(tip, axis, flutes) else { return 0.0 };
+        if low >= self.g.top {
+            return 0.0;
+        }
         let Some((lo, hi)) = cutter.bounds(tip, axis, flutes) else { return 0.0 };
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let band = Band::new(tip, axis, cutter.max_radius(flutes));
         let mut cut = Vec::new();
         let mut removed = 0.0;
         for j in j0..=j1 {
+            let Some((i0, i1)) = band.row(&self.g, j, i0, i1) else { continue };
             for i in i0..=i1 {
+                // Nothing there to cut: no material, or all of it below the tool.
+                if self.columns.get((j - self.j0) * self.g.nx + i).and_then(|c| c.last()).is_none_or(|top| top.1 <= low) {
+                    continue;
+                }
                 let (x, y) = self.g.center(i, j);
                 cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
                 removed += self.subtract(i, j, &mut cut);
@@ -519,9 +616,14 @@ impl Strip<'_> {
     /// Cuts the flutes swept along a feed span out of the strip; returns the length removed, summed
     /// over its columns, mm.
     pub(crate) fn cut_span(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        let vertical = span.fixed_axis() && (span.axis_from - Vec3::Z).len2() < 1e-18 && cutter.flutes_widen();
-        if vertical {
-            return self.cut_vertical(cutter, span);
+        if span.fixed_axis() && cutter.flutes_widen() {
+            if (span.axis_from - Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, false);
+            }
+            // A setup turned over cuts the stock from below: the same sweep, upside down.
+            if (span.axis_from + Vec3::Z).len2() < 1e-18 {
+                return self.cut_vertical(cutter, span, true);
+            }
         }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
@@ -533,17 +635,22 @@ impl Strip<'_> {
         removed
     }
 
-    /// The exact sweep of a vertical tool along a straight span.
-    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span) -> f64 {
+    /// The exact sweep of a vertical tool along a straight span: the tool pointing down, or up
+    /// from below with `from_below`. From below everything is worked out in a stock turned upside
+    /// down (every height with its sign changed), where the tool points down.
+    fn cut_vertical(&mut self, cutter: &Cutter, span: &Span, from_below: bool) -> f64 {
         let radius = cutter.max_radius(|k| k == ToolPart::Flutes);
         let flute = cutter.flute_length();
-        let (a, b) = (span.from, span.to);
+        let turned = |v: Vec3| if from_below { Vec3::new(v.x, v.y, -v.z) } else { v };
+        let (a, b) = (turned(span.from), turned(span.to));
         let lo = a.min(b) - Vec3::new(radius, radius, 0.0);
         let hi = a.max(b) + Vec3::new(radius, radius, 0.0);
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::with_capacity(1);
+        let mut candidates = Vec::with_capacity(16);
+        let profile = cutter.bottom_profile();
         let mut removed = 0.0;
         for j in j0..=j1 {
             for i in i0..=i1 {
@@ -569,18 +676,30 @@ impl Strip<'_> {
                     continue;
                 }
                 let dist = |t: f64| (ex + t * dx).det_hypot(ey + t * dy);
-                let low = |t: f64| a.z + (b.z - a.z) * t + cutter.flute_bottom(dist(t).min(radius)).unwrap_or(flute);
+                let low = |t: f64| a.z + (b.z - a.z) * t + crate::cutter::bottom_in(&profile, dist(t).min(radius)).unwrap_or(flute);
                 // f is convex on t0..t1 (a convex, widening profile of a convex distance plus a
-                // linear height); flat moves have their minimum at the nearest point.
-                let t_best = if (b.z - a.z).abs() < 1e-12 {
-                    if l2 < 1e-24 { t0 } else { (-(ex * dx + ey * dy) / l2).clamp(t0, t1) }
-                } else {
-                    golden_min(low, t0, t1)
-                };
-                let z_low = low(t_best).min(low(t0)).min(low(t1));
-                let z_high = a.z.max(b.z) + flute;
+                // linear height): its minimum is at an end or at one of the cutter's few candidate
+                // points along the line (`sweep_low_candidates`), each a real height of
+                // the sweep, so the lowest of them is the exact bottom of the cut.
+                let mut z_low = low(t0).min(low(t1));
+                if l2 >= 1e-24 {
+                    let length = l2.sqrt();
+                    let nearest = -(ex * dx + ey * dy) / l2;
+                    let (px, py) = (ex + nearest * dx, ey + nearest * dy);
+                    candidates.clear();
+                    crate::cutter::sweep_low_candidates(&profile, px.det_hypot(py), (b.z - a.z) / length, &mut candidates);
+                    for &u in &candidates {
+                        let t = nearest + u / length;
+                        if t > t0 && t < t1 {
+                            z_low = z_low.min(low(t));
+                        }
+                    }
+                }
+                // The flutes' top is highest at one end of the part of the span that passes over
+                // this column.
+                let z_high = (a.z + (b.z - a.z) * t0).max(a.z + (b.z - a.z) * t1) + flute;
                 cut.clear();
-                cut.push((z_low, z_high));
+                cut.push(if from_below { (-z_high, -z_low) } else { (z_low, z_high) });
                 removed += self.subtract(i, j, &mut cut);
             }
         }
@@ -716,67 +835,111 @@ fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
 /// The most steps one column may take when a solid is sampled into a stock.
 const MAX_COLUMN_STEPS: usize = 100_000;
 
+/// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
+/// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
+///
+/// Where a boss stands on a plate the walk can land on the face they share (distance 0, not
+/// inside) and leave the material for one step: runs no more than two steps apart are one, so
+/// the column is not split there. It only ever adds material.
+fn solid_column(
+    solid: &dyn Obstacle,
+    to_solid: &Rigid3,
+    at: [f64; 2],
+    span: (f64, f64),
+    eps: f64,
+    stop: &AtomicBool,
+) -> Result<Option<Vec<(f64, f64)>>, SimError> {
+    let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(at[0], at[1], z)));
+    let (mut z, end) = span;
+    let mut col: Vec<(f64, f64)> = Vec::new();
+    let add = |col: &mut Vec<(f64, f64)>, a: f64, b: f64| match col.last_mut() {
+        Some(last) if a - last.1 <= 2.0 * eps => last.1 = b,
+        _ => col.push((a, b)),
+    };
+    let mut d = sd(z)?;
+    let mut start = (d < 0.0).then_some(z);
+    let mut steps = 0usize;
+    while z < end {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        steps += 1;
+        if steps > MAX_COLUMN_STEPS {
+            return Err(SimError::TooMuchWork(format!("over {MAX_COLUMN_STEPS} steps in one column of the solid: use a larger cell")));
+        }
+        if !d.is_finite() {
+            return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
+        }
+        z = (z + d.abs().max(eps)).min(end);
+        d = sd(z)?;
+        match (start, d < 0.0) {
+            (None, true) => start = Some(z),
+            (Some(a), false) => {
+                add(&mut col, a, z);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(a) = start
+        && end > a
+    {
+        add(&mut col, a, end);
+    }
+    Ok(Some(col))
+}
+
 impl DexelStock {
     /// The stock of a solid (a casting, a body of the design): each column's material where the
     /// solid's signed distance is negative along it, found by stepping the distance (exact in
     /// sign and 1-Lipschitz, so no step crosses the surface by more than `cell / 100`). The grid
     /// covers `min..max` in the stock's own frame, which `to_solid` takes into the solid's.
     ///
+    /// The rows are sampled on every core, the same answer on any number of them. `cancel` is
+    /// asked on this thread every few milliseconds and stops every row; `None` once it has.
+    ///
     /// # Errors
     /// As [`DexelStock::from_stock`], an empty result, or a solid that cannot answer.
-    pub fn from_solid(solid: &dyn Obstacle, to_solid: &Rigid3, min: [f64; 3], max: [f64; 3], cell: f64) -> Result<DexelStock, SimError> {
+    pub fn from_solid(
+        solid: &(dyn Obstacle + Sync),
+        to_solid: &Rigid3,
+        min: [f64; 3],
+        max: [f64; 3],
+        cell: f64,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<DexelStock>, SimError> {
         if !(min[2].is_finite() && max[2].is_finite() && max[2] > min[2]) {
             return Err(SimError::Stock(format!("the solid's Z extent {} to {} is empty", min[2], max[2])));
         }
         let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
-        let eps = s.cell / 100.0;
-        let mut top = f64::NEG_INFINITY;
-        for j in 0..s.ny {
-            for i in 0..s.nx {
-                let (x, y) = s.center(i, j);
-                let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(x, y, z)));
-                let mut col = Vec::new();
-                let mut z = min[2];
-                let mut d = sd(z)?;
-                let mut start = (d < 0.0).then_some(z);
-                let mut steps = 0usize;
-                while z < max[2] {
-                    steps += 1;
-                    if steps > MAX_COLUMN_STEPS {
-                        return Err(SimError::TooMuchWork(format!("over {MAX_COLUMN_STEPS} steps in one column of the solid: use a larger cell")));
-                    }
-                    if !d.is_finite() {
-                        return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
-                    }
-                    z = (z + d.abs().max(eps)).min(max[2]);
-                    d = sd(z)?;
-                    match (start, d < 0.0) {
-                        (None, true) => start = Some(z),
-                        (Some(a), false) => {
-                            col.push((a, z));
-                            start = None;
-                        }
-                        _ => {}
+        let stop = AtomicBool::new(false);
+        let rows = solidcraft_cam_par::try_map_polled(
+            s.ny,
+            |j| {
+                let mut row = Vec::with_capacity(s.nx);
+                for i in 0..s.nx {
+                    let (x, y) = s.center(i, j);
+                    match solid_column(solid, to_solid, [x, y], (min[2], max[2]), s.cell / 100.0, &stop)? {
+                        Some(col) => row.push(col),
+                        None => return Ok(None),
                     }
                 }
-                if let Some(a) = start
-                    && max[2] > a
-                {
-                    col.push((a, max[2]));
+                Ok::<_, SimError>(Some(row))
+            },
+            &mut || {
+                if cancel() {
+                    stop.store(true, Ordering::Relaxed);
                 }
-                if let Some(&(_, b)) = col.last() {
-                    top = top.max(b);
-                }
-                if let Some(c) = s.columns.get_mut(j * s.nx + i) {
-                    *c = col;
-                }
-            }
-        }
+            },
+        )?;
+        let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
+        s.columns = rows.into_iter().flatten().collect();
+        let top = s.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
         if !top.is_finite() {
             return Err(SimError::Stock("the solid has no material inside the stock's box".into()));
         }
         s.top = top;
-        Ok(s)
+        Ok(Some(s))
     }
 
     /// The column holding `(x, y)`, or `None` outside the grid.
@@ -966,32 +1129,4 @@ impl DexelStock {
         }
         m
     }
-}
-
-/// The minimum of a convex function on `lo..=hi` by golden-section search.
-fn golden_min(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
-    const G: f64 = 0.618_033_988_749_894_8;
-    let (mut a, mut b) = (lo, hi);
-    let mut c = b - G * (b - a);
-    let mut d = a + G * (b - a);
-    let (mut fc, mut fd) = (f(c), f(d));
-    for _ in 0..60 {
-        if (b - a).abs() < 1e-12 {
-            break;
-        }
-        if fc < fd {
-            b = d;
-            d = c;
-            fd = fc;
-            c = b - G * (b - a);
-            fc = f(c);
-        } else {
-            a = c;
-            c = d;
-            fc = fd;
-            d = a + G * (b - a);
-            fd = f(d);
-        }
-    }
-    (a + b) / 2.0
 }

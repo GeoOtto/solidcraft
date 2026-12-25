@@ -1,9 +1,10 @@
 //! A setup's zero from picks: how the picks are written and read, and where they put zero.
 
 use cad_geom::det::DetMath;
-use solidcraft_cam_model::zero::{solve, zero_moved};
+use solidcraft_cam_model::zero::{on_axes, solve, zero_moved};
 use solidcraft_cam_model::{
-    DatumKind, FixtureDatum, Frame, MAX_ZERO_PICKS, Setup, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve,
+    BoxOf, BoxSide, DatumKind, FixtureDatum, Frame, MAX_ZERO_RULES, Setup, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick,
+    ZeroRule, ZeroSolve,
 };
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -125,7 +126,7 @@ fn two_parallel_faces_apart_clash_and_nearly_parallel_faces_are_refused() {
 
 #[test]
 fn hostile_rules_are_refused_in_words_and_never_panic() {
-    let many = vec![plane([0.0; 3], Z); MAX_ZERO_PICKS + 1];
+    let many = vec![plane([0.0; 3], Z); MAX_ZERO_RULES + 1];
     assert!(solve(&many).unwrap_err().contains("at most"));
     for bad in [
         plane([0.0; 3], [0.0; 3]),
@@ -160,10 +161,14 @@ fn picks_and_datums_are_written_and_read_by_name() {
         ZeroPick::Part { body: "Plate".into(), geometry: ZeroGeometry::Axis { name: "bore1".into() } },
         ZeroPick::Stock { geometry: ZeroGeometry::MidFaces { a: "-x".into(), b: "+x".into() } },
         ZeroPick::DesignFixture { body: "Nest".into(), geometry: ZeroGeometry::Point { name: "v3".into() } },
+        ZeroPick::Construction { feature: 42, name: "Point1".into() },
+        ZeroPick::Sketch { sketch: 7, id: "c3".into() },
     ];
     let text = serde_json::to_string(&picks).unwrap();
     assert!(text.starts_with(r#"[{"on":"datum","fixture":"kurt-dx6","datum":"fixed-jaw"},{"on":"fixture","fixture":"kurt-dx6","body":"Stationary/Body3","geometry":{"kind":"face","name":"f12"}}"#), "{text}");
     assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+    assert!(text.ends_with(r#"{"on":"construction","feature":42,"name":"Point1"},{"on":"sketch","sketch":7,"id":"c3"}]"#), "{text}");
+    assert!(ZeroPick::Sketch { sketch: 7, id: String::new() }.check().is_err());
     // A kind of pick from a newer version reads as unknown (so the zero is not checked), not as
     // an error that loses the setup.
     let newer: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"probe_result","cycle":"p1"}]"#).unwrap();
@@ -213,4 +218,95 @@ fn a_face_taken_as_agreeing_is_still_held_to_the_zero_far_along_it() {
     let edge = ZeroRule::Line { point: [0.0, 5.0, 0.0], direction: [0.0, b.det_sin(), b.det_cos()] };
     let got = solve(&[plane([0.0, 5.0, 0.0], Y), plane([0.0, 0.0, 0.0], X), edge, plane([0.0, 0.0, 150.0], Z)]).unwrap();
     assert!(matches!(got, ZeroSolve::Clash { second: 2, by, .. } if by > 0.5), "{got:?}");
+}
+
+#[test]
+fn a_clicked_spot_sets_x_and_y_and_a_face_sets_z() {
+    // George, 2026-12-21: click a spot for X and Y, then Z from the stock bottom.
+    let mut rules = on_axes(ZeroRule::Point([2.0, 3.0, 7.0]), &[X, Y]).unwrap();
+    rules.extend(on_axes(plane([9.0, 9.0, -1.0], Z), &[Z]).unwrap());
+    assert!(near(pinned(&rules), [2.0, 3.0, -1.0]));
+    // One axis from a clicked spot, the other two from the front and bottom faces.
+    let mut rules = on_axes(ZeroRule::Point([4.0, 8.0, 8.0]), &[X]).unwrap();
+    rules.extend(on_axes(plane([0.0, -2.0, 0.0], Y), &[Y]).unwrap());
+    rules.extend(on_axes(plane([0.0, 0.0, -1.0], Z), &[Z]).unwrap());
+    assert!(near(pinned(&rules), [4.0, -2.0, -1.0]));
+    // A bore axis along Z sets X and Y.
+    let rules = on_axes(line([1.0, 1.0, 5.0], Z), &[X, Y]).unwrap();
+    assert_eq!(rules.len(), 2);
+}
+
+#[test]
+fn a_pick_that_can_not_set_its_axes_is_refused_in_words() {
+    assert!(on_axes(plane([0.0, 0.0, 0.0], Z), &[X]).unwrap_err().contains("square"));
+    assert!(on_axes(plane([0.0, 0.0, 0.0], Z), &[Z, X]).is_err());
+    assert!(on_axes(line([0.0, 0.0, 0.0], Z), &[Z]).is_err());
+    assert!(on_axes(ZeroRule::Point([0.0; 3]), &[]).is_err());
+    let stock = ZeroPick::Stock { geometry: ZeroGeometry::Point { name: "corner".into() } };
+    let ok = ZeroPick::Axes { axes: vec![SetupAxis::X, SetupAxis::Y], pick: Box::new(stock.clone()) };
+    assert_eq!(ok.check(), Ok(()));
+    let twice = ZeroPick::Axes { axes: vec![SetupAxis::X, SetupAxis::X], pick: Box::new(stock.clone()) };
+    assert!(twice.check().is_err());
+    let none = ZeroPick::Axes { axes: vec![], pick: Box::new(stock.clone()) };
+    assert!(none.check().is_err());
+    let nested = ZeroPick::Axes { axes: vec![SetupAxis::Z], pick: Box::new(ok.clone()) };
+    assert!(nested.check().is_err());
+    // A box side names its own axis: wrapping it to set another one is refused (Verify Vera, #633).
+    let side = ZeroPick::Side { of: BoxOf::Stock, axis: SetupAxis::Y, side: BoxSide::Min };
+    assert_eq!(side.check(), Ok(()));
+    let wrapped = ZeroPick::Axes { axes: vec![SetupAxis::X], pick: Box::new(side) };
+    assert!(wrapped.check().unwrap_err().contains("own axis"));
+}
+
+#[test]
+fn axis_picks_box_sides_and_face_spots_are_written_and_read_by_name() {
+    let picks = vec![
+        ZeroPick::Axes {
+            axes: vec![SetupAxis::X, SetupAxis::Y],
+            pick: Box::new(ZeroPick::Part { body: "Part".into(), geometry: ZeroGeometry::OnFace { name: "Face12".into(), at: [1.0, 2.0, 3.0] } }),
+        },
+        ZeroPick::Side { of: BoxOf::Stock, axis: SetupAxis::Z, side: BoxSide::Min },
+    ];
+    let text = serde_json::to_string(&picks).unwrap();
+    assert!(text.contains(r#"{"on":"side","of":"stock","axis":"z","side":"min"}"#), "{text}");
+    assert!(text.contains(r#""axes":["x","y"]"#) && text.contains(r#""kind":"on_face""#), "{text}");
+    assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+}
+
+#[test]
+fn a_pick_kind_from_a_newer_version_reads_as_unknown_and_a_point_may_set_z_alone() {
+    // Verify Vera on #630: a design with a kind this build does not know still opens.
+    let picks: Vec<ZeroPick> = serde_json::from_str(r#"[{"on":"some_later_kind","x":1},{"on":"side","of":"part","axis":"x","side":"mid"}]"#).unwrap();
+    assert_eq!(picks[0], ZeroPick::Unknown);
+    // A later geometry kind inside a pick this build knows reads too (Verify Vera on #633).
+    let later: ZeroPick = serde_json::from_str(r#"{"on":"part","body":"Part","geometry":{"kind":"some_later_geometry","u":0.5}}"#).unwrap();
+    assert_eq!(later, ZeroPick::Part { body: "Part".into(), geometry: ZeroGeometry::Unknown });
+    assert_eq!(picks[1], ZeroPick::Side { of: BoxOf::Part, axis: SetupAxis::X, side: BoxSide::Mid });
+    let rules = on_axes(ZeroRule::Point([4.0, 5.0, 6.0]), &[Z]).unwrap();
+    assert_eq!(rules, vec![plane([4.0, 5.0, 6.0], Z)]);
+}
+
+#[test]
+fn an_earlier_setups_zero_is_written_and_read_by_its_id() {
+    // George, 2026-12-21: "being able to select same origin as previous setup".
+    let picks = vec![
+        ZeroPick::Axes { axes: vec![SetupAxis::X, SetupAxis::Y], pick: Box::new(ZeroPick::Setup { setup: "setup-1".into() }) },
+        ZeroPick::Side { of: BoxOf::Stock, axis: SetupAxis::Z, side: BoxSide::Min },
+    ];
+    let text = serde_json::to_string(&picks).unwrap();
+    assert!(text.contains(r#"{"on":"setup","setup":"setup-1"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
+    assert!(picks.iter().all(|p| p.check().is_ok()));
+    assert!(ZeroPick::Setup { setup: String::new() }.check().is_err());
+    // The pick inside an axes pick is checked too (Verify Vera on #633).
+    let inner = ZeroPick::Axes { axes: vec![SetupAxis::X], pick: Box::new(ZeroPick::Setup { setup: String::new() }) };
+    assert!(inner.check().is_err());
+}
+
+#[test]
+fn a_zero_followed_note_is_written_and_read_by_name() {
+    let f = solidcraft_cam_model::SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 };
+    let text = serde_json::to_string(&f).unwrap();
+    assert_eq!(text, r#"{"kind":"zero_followed","from":"OP 50","by":0.254}"#);
+    assert_eq!(serde_json::from_str::<solidcraft_cam_model::SetupFinding>(&text).unwrap(), f);
 }

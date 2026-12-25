@@ -21,11 +21,14 @@
 use serde::Serialize;
 
 use crate::print_read::{PrintPage, TextSpan};
+use crate::print_titles::{holds_size, is_view_title, title_end};
 
 /// Pieces on one baseline closer than this many ems join into one line.
 const LINE_GAP_EMS: f64 = 1.5;
 /// A line this many ems or less under another (baseline to baseline) may continue it.
 const NEXT_LINE_EMS: f64 = 2.2;
+/// Two lines whose right ends (or centres) are this many ems apart or less are set as one.
+const ALIGNED_EMS: f64 = 1.0;
 /// A title block's tolerance line joins its value across this many ems (a drawn ± leaves room).
 const TOLERANCE_GAP_EMS: f64 = 12.0;
 /// Two values one over the other differ by at most this share to be a limit dimension.
@@ -80,6 +83,10 @@ pub struct Callout {
     pub bracketed: Option<f64>,
     /// Deviations from the value as written: upper, then lower (signed).
     pub deviations: Option<[f64; 2]>,
+    /// Tolerances written in the callout that `deviations` does not hold, as printed: a depth's, an
+    /// angle's or a counterbore's own (`.50 ±.01 DEEP`), or half of a pair (`+.005` alone).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tolerances_left: Vec<String>,
     /// A limit dimension's two values as written, low then high (".130 over .125").
     pub limits: Option<[f64; 2]>,
     /// A hole note's counterbore: its diameter and depth as written.
@@ -167,8 +174,8 @@ impl Line {
     }
 }
 
-fn join(pieces: &[Piece]) -> String {
-    let mut sorted: Vec<&Piece> = pieces.iter().collect();
+fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
+    let mut sorted: Vec<&Piece> = pieces.into_iter().collect();
     sorted.sort_by(|a, b| a.u0.total_cmp(&b.u0));
     let mut out = String::new();
     let mut end = f64::NEG_INFINITY;
@@ -187,7 +194,8 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
     // in: a numbered group is one callout, whatever lies near it.
     let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
-    for s in &page.spans {
+    let spans = apart_from_title(&page.spans);
+    for s in &spans {
         let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
@@ -196,7 +204,7 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     }
     let mut found = Vec::new();
     for ((key, group), spans) in directions {
-        let (c, s) = ((key as f64).to_radians().cos(), (key as f64).to_radians().sin());
+        let (s, c) = cad_geom::det::sin_cos((key as f64).to_radians());
         let pieces: Vec<Piece> = spans
             .iter()
             .map(|t| {
@@ -226,7 +234,9 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
             found.push(read_block(page.number, key as f64, &lines));
         }
     }
+    read_tolerance_table(page, &mut found);
     place_callouts(page, &mut found);
+    mark_zone_marks(page, &mut found);
     // Top to bottom in bands of 5 mm, then left to right.
     found.sort_by(|a, b| {
         let band = |c: &Callout| (-(c.box_mm[1][1] / 5.0).floor()) as i64;
@@ -236,6 +246,116 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
         c.number = first + i;
     }
     found
+}
+
+/// The decimal places a title block's tolerance table names by a pattern: `X.X`, `.XX`, `X.XXX`.
+fn places_pattern(text: &str) -> Option<u8> {
+    let t = text.trim().trim_end_matches(['=', ':', ' ']).to_ascii_uppercase();
+    let (whole, places) = t.split_once('.')?;
+    let all_x = |p: &str| p.chars().all(|c| c == 'X');
+    (whole.len() <= 1 && all_x(whole) && all_x(places) && (1..=4).contains(&places.len())).then_some(places.len() as u8)
+}
+
+/// A tolerance table's value: `±0.13`, `+/-.005`, or `.005` where the sign is drawn as lines. A bare
+/// whole number is a sheet number, a scale or a revision, never a tolerance.
+fn table_tolerance(text: &str) -> Option<f64> {
+    let t = text.trim().trim_start_matches(['=', ':', ' ']);
+    let signed = t.strip_prefix('\u{00B1}').or_else(|| t.strip_prefix("+/-"));
+    let t = signed.unwrap_or(t).trim();
+    if !t.chars().all(|c| c.is_ascii_digit() || c == '.') || (signed.is_none() && !t.contains('.')) {
+        return None;
+    }
+    number(t).filter(|v| *v > 0.0 && *v <= MAX_TABLE_TOLERANCE)
+}
+
+/// Reads a tolerance table written as patterns (`X.X ±0.3`, `X.XX ±0.13`) as the print's default
+/// tolerances: the value right of its pattern on one line, else right under it. One pattern alone
+/// is not a table.
+fn read_tolerance_table(page: &PrintPage, found: &mut [Callout]) {
+    let mut rows: Vec<(u8, f64, [&TextSpan; 2])> = Vec::new();
+    for s in &page.spans {
+        if let Some((pattern, value)) = s.text.trim().split_once(char::is_whitespace) {
+            if let (Some(places), Some(tolerance)) = (places_pattern(pattern), table_tolerance(value)) {
+                rows.push((places, tolerance, [s, s]));
+            }
+            continue;
+        }
+        let Some(places) = places_pattern(&s.text) else { continue };
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        // Each value's place seen from the pattern: along its line, and down from it.
+        let seen = |t: &TextSpan| {
+            let (dx, dy) = (t.at[0] - s.at[0], t.at[1] - s.at[1]);
+            (dx * cos + dy * sin, dx * sin - dy * cos)
+        };
+        let values = || {
+            let turned = |t: &&TextSpan| (t.angle - s.angle).abs() < 0.5;
+            page.spans.iter().filter(turned).filter_map(|t| Some((t, table_tolerance(&t.text)?, seen(t))))
+        };
+        let beside = values()
+            .filter(|(_, _, (along, down))| *along > 0.0 && *along <= s.length + TABLE_VALUE_EMS * s.size && down.abs() <= 0.6 * s.size)
+            .min_by(|a, b| a.2.0.total_cmp(&b.2.0));
+        let under = || {
+            values()
+                .filter(|(t, _, (along, down))| {
+                    *down > 0.6 * s.size && *down <= 2.5 * s.size && *along < s.length + s.size && *along + t.length > -s.size
+                })
+                .min_by(|a, b| a.2.1.total_cmp(&b.2.1))
+        };
+        if let Some((t, tolerance, _)) = beside.or_else(under) {
+            rows.push((places, tolerance, [s, t]));
+        }
+    }
+    if rows.iter().all(|r| rows.first().is_some_and(|f| f.0 == r.0)) {
+        return;
+    }
+    for (places, tolerance, spans) in rows {
+        for (i, s) in spans.into_iter().enumerate() {
+            let holds = |c: &&mut Callout| {
+                (0..2).all(|k| s.at[k] >= c.box_mm[0][k] - 0.5 && s.at[k] <= c.box_mm[1][k] + 0.5)
+                    && c.lines.iter().any(|l| l.contains(s.text.trim()))
+            };
+            let Some(c) = found.iter_mut().find(holds) else { continue };
+            c.kind = CalloutKind::ToleranceNote;
+            if i == 0 {
+                c.defaults.push(DefaultTolerance { places: Some(places), angular: false, fractional: false, tolerance });
+            }
+        }
+    }
+}
+
+/// The largest tolerance a title block's table gives, in the print's unit: a bigger number beside
+/// a pattern is something else.
+const MAX_TABLE_TOLERANCE: f64 = 5.0;
+/// A tolerance stands within this many of its ems of the pattern it goes with.
+const TABLE_VALUE_EMS: f64 = 12.0;
+/// Zone marks inside a wide border sit within this of the sheet's edge, mm.
+const WIDE_BORDER_MM: f64 = 25.0;
+
+/// Marks the border's zone letters and numbers a wide border carries further in: one character
+/// with its twin across the sheet, both beside the edge.
+fn mark_zone_marks(page: &PrintPage, found: &mut [Callout]) {
+    let size = [page.width_mm, page.height_mm];
+    let marks: Vec<(usize, String, [f64; 2])> = found
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let text: String = c.lines.concat().chars().filter(|ch| !ch.is_whitespace()).collect();
+            let alone = text.chars().count() == 1 && text.chars().all(char::is_alphanumeric);
+            alone.then(|| (i, text, [0, 1].map(|k| (c.box_mm[0][k] + c.box_mm[1][k]) / 2.0)))
+        })
+        .collect();
+    for (i, text, at) in &marks {
+        let twin = |k: usize| {
+            let across = |a: f64, b: f64| a <= WIDE_BORDER_MM && b >= size[k] - WIDE_BORDER_MM;
+            marks.iter().any(|(j, other, to)| {
+                j != i && other == text && (at[1 - k] - to[1 - k]).abs() <= 3.0 && (across(at[k], to[k]) || across(to[k], at[k]))
+            })
+        };
+        if twin(0) || twin(1) {
+            found[*i].place = Place::Border;
+            found[*i].kind = CalloutKind::Note;
+        }
+    }
 }
 
 /// Words that name a title block, a revision table or a parts list.
@@ -445,7 +565,7 @@ fn stacked(mut pieces: Vec<Piece>) -> Vec<Line> {
     // Biggest first, by size steps of about 3% (a stacked piece can read a hair bigger than its
     // value), and within a step a value before a sign or a signed piece, so a value gathers its
     // tolerance before the tolerance's own pieces are taken as lines.
-    let step = |p: &Piece| if p.size > 0.0 && p.size.is_finite() { -(p.size.ln() / 0.03).round() as i64 } else { 0 };
+    let step = |p: &Piece| if p.size > 0.0 && p.size.is_finite() { -(cad_geom::det::ln(p.size) / 0.03).round() as i64 } else { 0 };
     let signed = |p: &Piece| p.text.trim_start().starts_with(['+', '-', '\u{00B1}']);
     pieces.sort_by(|a, b| step(a).cmp(&step(b)).then(signed(a).cmp(&signed(b))).then(a.u0.total_cmp(&b.u0)));
     let mut taken = vec![false; pieces.len()];
@@ -512,7 +632,11 @@ fn lines_of(mut singles: Vec<Line>) -> Vec<Line> {
             let s = l.size().max(size);
             // A title block's tolerance line keeps its value across the room a drawn sign leaves.
             let gap = if is_tolerance_note(&l.text()) || is_tolerance_note(&line_text) { TOLERANCE_GAP_EMS } else { LINE_GAP_EMS };
-            (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s
+            let near = (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s;
+            // A size beside a view's title is not the title's.
+            let of_title = |title: &str, other: &str| title_end(title).is_some() && holds_size(other);
+            near && (!(of_title(&l.text(), &line_text) || of_title(&line_text, &l.text()))
+                || is_view_title(&join(l.pieces.iter().chain(&line.pieces))))
         });
         match joined {
             Some(l) => {
@@ -534,18 +658,76 @@ fn has_words(text: &str) -> bool {
     letters >= 1 || symbols
 }
 
+/// A line that only counts or qualifies the callout over it, and so may sit right-aligned or
+/// centred under it: every word a count (`(3)`, `4X`, `4`) or one of [`COUNT_WORDS`] (Vera:
+/// never a free note such as "BREAK ALL EDGES").
+fn no_value(text: &str) -> bool {
+    let mut words = text.split_whitespace().peekable();
+    words.peek().is_some()
+        && words.all(|w| {
+            let up = w.to_ascii_uppercase();
+            let count = up.strip_prefix('(').and_then(|r| r.strip_suffix(')')).or_else(|| up.strip_suffix('X')).unwrap_or(&up);
+            (!count.is_empty() && count.chars().all(|c| c.is_ascii_digit())) || COUNT_WORDS.contains(&up.trim_end_matches('.'))
+        })
+}
+
+/// The words a count line under a callout may carry besides its number.
+const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
+
+/// A span that holds a view's title and then a size ("SCALE 1 : 1 2.000") as two, each where its
+/// words are: the size was lost with the title (Vera, 2026-12-24).
+fn apart_from_title(spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut out = Vec::with_capacity(spans.len());
+    for s in spans {
+        let cut = title_end(&s.text).filter(|end| holds_size(s.text.get(*end..).unwrap_or_default()));
+        let Some((title, size)) = cut.and_then(|end| s.text.split_at_checked(end)) else {
+            out.push(s.clone());
+            continue;
+        };
+        let size = size.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | ','));
+        let all = s.text.chars().count().max(1) as f64;
+        let ends = s.length * title.chars().count() as f64 / all;
+        let starts = s.length * (all - size.chars().count() as f64) / all;
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        let part = |text: &str, from: f64, to: f64| {
+            let mut part = TextSpan { text: text.to_owned(), at: [s.at[0] + cos * from, s.at[1] + sin * from], length: to - from, ..s.clone() };
+            for p in &mut part.corners {
+                let run = (p[0] - s.at[0]) * cos + (p[1] - s.at[1]) * sin;
+                let by = run.clamp(from, to) - run;
+                *p = [p[0] + cos * by, p[1] + sin * by];
+            }
+            part
+        };
+        out.push(part(title, 0.0, ends));
+        out.push(part(size, starts, s.length));
+    }
+    out
+}
+
 /// A line just under another continues it when it carries words.
 fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
     lines.sort_by(|a, b| b.v().total_cmp(&a.v()).then(a.u0().total_cmp(&b.u0())));
     let mut out: Vec<Vec<Line>> = Vec::new();
     for line in lines {
         let text = line.text();
+        let title = is_view_title(&text);
         let fits = out.iter_mut().rev().take(64).find(|block| {
             let Some(last) = block.last() else { return false };
             let s = last.size().max(line.size());
             let drop = last.v() - line.v();
             let overlap = line.u0() <= last.u1() + 0.5 * s && line.u1() >= last.u0() - 0.5 * s;
-            let near_left = (line.u0() - last.u0()).abs() <= 4.0 * s;
+            // Lined up on the left, on the right or on the centre: a note set right-aligned
+            // ("⌀ 10.0 DRILL THRU" over "(3) HOLES", measured on a shop print) starts its short
+            // line well right of the long one's start.
+            // Only a line with no value of its own, so stacked dimensions stay apart.
+            let aligned = || {
+                (line.u1() - last.u1()).abs() <= ALIGNED_EMS * s || ((line.u0() + line.u1()) - (last.u0() + last.u1())).abs() <= 2.0 * ALIGNED_EMS * s
+            };
+            // A view's title and its scale go together, and with nothing else.
+            if title != is_view_title(&last.text()) {
+                return false;
+            }
+            let near_left = (title && aligned()) || (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
             let continues =
                 drop > 0.5 * s && drop <= NEXT_LINE_EMS * s && overlap && near_left && has_words(&text) && !is_tolerance_note(&last.text());
             continues || (block.len() == 1 && limit_pair(last, &line))
@@ -627,6 +809,106 @@ fn is_thread(token: &str) -> bool {
     metric || numbered || unified || fraction_pitch
 }
 
+/// The text with a value's tolerance set apart from it: `2.362±.005`, `2.362 +/- .005` and
+/// `1.575+.005/-.002` read as `2.362 ±.005`, `2.362 ±.005` and `1.575 +.005 -.002`. A minus is
+/// only taken for a sign after a plus in the same word, so `1/4-20` and `1-1/2` are left alone.
+fn apart_from_tolerance(text: &str) -> String {
+    let text = text.replace("+/-", "\u{00B1}");
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut chars = text.chars().peekable();
+    let mut after_plus = false;
+    while let Some(ch) = chars.next() {
+        let signs_a_number = chars.peek().is_some_and(|n| n.is_ascii_digit() || *n == '.');
+        match ch {
+            '\u{00B1}' => {
+                while chars.next_if(|n| n.is_whitespace()).is_some() {}
+                out.push(' ');
+            }
+            '+' if signs_a_number => {
+                after_plus = true;
+                out.push(' ');
+            }
+            '-' if after_plus && signs_a_number => out.push(' '),
+            '/' if after_plus && chars.peek() == Some(&'-') => continue,
+            '/' if after_plus && chars.peek() == Some(&'.') => {
+                out.push(' ');
+                continue;
+            }
+            _ if ch.is_whitespace() => after_plus = false,
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A signed number of a tolerance: `+.005`, `-.002`.
+fn signed(word: &str) -> Option<f64> {
+    let bare = word.strip_prefix(['+', '-']).filter(|b| b.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
+    number(bare).map(|v| if word.starts_with('-') { -v } else { v })
+}
+
+/// Two deviations written straight after a value, on its own line: `+.005 -.002`, or one of them
+/// and a zero with no sign (`+.005 .000`).
+fn written_deviations(after: &[&str]) -> Option<[f64; 2]> {
+    let zero = |w: &str| (w.chars().all(|c| c == '0' || c == '.') && number(w) == Some(0.0)).then_some(0.0);
+    let (first, second) = (after.first()?, after.get(1)?);
+    let (a, b) = match (signed(first), signed(second)) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, zero(second)?),
+        (None, Some(b)) => (zero(first)?, b),
+        (None, None) => return None,
+    };
+    Some([a.max(b), a.min(b)])
+}
+
+/// The tolerances written in a callout, as printed, a pair as one: `±.01`, `+.005 -.002`. One in
+/// brackets is the other unit's and is left out.
+fn written_tolerances(words: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_brackets = false;
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        in_brackets |= w.starts_with('[');
+        if in_brackets {
+            in_brackets = !w.ends_with(']');
+        } else if written_deviations(&words[i..]).is_some() {
+            out.push(words[i..i + 2].join(" "));
+            i += 1;
+        } else if w.strip_prefix('\u{00B1}').and_then(number).or_else(|| signed(w)).is_some() {
+            out.push((*w).to_owned());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A `±.005` that belongs to the value it follows. Only a value in the other unit in brackets, a
+/// unit or a word such as TYP may stand between them: after another number or an X the tolerance is
+/// that one's, as in `.03 X 45° ±1°` and `Ø.250 .50 ±.01 DEEP`.
+fn plus_minus_after(after: &[&str]) -> Option<f64> {
+    let mut in_brackets = false;
+    for w in after {
+        in_brackets |= w.starts_with('[');
+        if in_brackets {
+            in_brackets = !w.ends_with(']');
+            continue;
+        }
+        if let Some(t) = w.strip_prefix('\u{00B1}') {
+            return number(t);
+        }
+        if !matches!(w.trim_end_matches('.').to_ascii_uppercase().as_str(), "TYP" | "REF" | "BASIC" | "THRU" | "MM" | "IN" | "\u{00B0}") {
+            return None;
+        }
+    }
+    None
+}
+
+/// The depth before a DEEP: the last word that is neither in brackets nor a tolerance.
+fn depth_before(words: &[&str]) -> Option<f64> {
+    words.iter().rev().find(|w| !w.starts_with(['[', '\u{00B1}', '+', '-']) && !w.ends_with(']')).and_then(|w| number(w))
+}
+
 fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     let texts: Vec<String> = lines.iter().map(Line::text).collect();
     let all: Vec<&Piece> = lines.iter().flat_map(|l| l.pieces.iter().chain(&l.upper).chain(&l.lower)).collect();
@@ -645,7 +927,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
             || (i > 0 && up.contains(" X ") && t.contains('\u{00B0}') && !up.contains("CHAMFER"))
     };
     let main_text: Vec<&str> = texts.iter().enumerate().filter(|(i, t)| !cbore_line(t) && !csk_line(*i, t)).map(|(_, t)| t.as_str()).collect();
-    let main_joined = main_text.join(" ");
+    let main_joined = apart_from_tolerance(&main_text.join(" "));
     let words: Vec<&str> = main_joined.split_whitespace().collect();
     let mut c = Callout {
         number: 0,
@@ -660,6 +942,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         fraction: false,
         bracketed: None,
         deviations: None,
+        tolerances_left: Vec::new(),
         limits: None,
         counterbore: None,
         countersink: None,
@@ -674,6 +957,10 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         defaults: Vec::new(),
         scan: false,
     };
+    if texts.iter().all(|t| is_view_title(t)) {
+        // Its scale is no size (George, 2026-12-24: "SCALE 1 : 1" was read as a 1 mm dimension).
+        return c;
+    }
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;
         c.defaults = texts.iter().flat_map(|t| default_tolerances(t)).collect();
@@ -739,6 +1026,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         let is_count = up.ends_with('X') && up.len() > 1 && up[..up.len() - 1].chars().all(|c| c.is_ascii_digit()) || up.starts_with('(');
         !is_count && !is_thread(w) && !w.starts_with('[') && number(w.trim_start_matches(['\u{2300}', '\u{00D8}', 'R', 'C', 'r'])).is_some()
     });
+    let mut value_end = value_word.map_or(words.len(), |i| i + 1);
     if let Some(i) = value_word {
         let w = words[i];
         let body = w.trim_start_matches(['\u{2300}', '\u{00D8}']);
@@ -751,6 +1039,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
             && frac < 1.0
         {
             c.value = c.value.map(|whole| whole + frac);
+            value_end = i + 2;
             c.fraction = true;
         }
         c.places = (!c.fraction).then(|| decimal_places(body)).flatten();
@@ -771,17 +1060,24 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     }
     // Depth: "DEEP" after a value, or a depth sign before one.
     if let Some(i) = words.iter().position(|w| w.eq_ignore_ascii_case("DEEP")) {
-        // The value before it, past a bracketed value in the other unit.
-        c.depth = words[..i].iter().rev().find(|w| !w.starts_with('[') && !w.ends_with(']')).and_then(|w| number(w));
+        c.depth = depth_before(&words[..i]);
     }
     if let Some(i) = words.iter().position(|w| w.starts_with('\u{21A7}')) {
         c.depth = number(words[i].trim_start_matches('\u{21A7}')).or_else(|| words.get(i + 1).and_then(|w| number(w)));
     }
     // The value's own stacked deviations (a bracketed value's come after and are not its).
-    c.deviations = lines
-        .iter()
-        .find_map(|l| l.tols.first().map(|(_, d)| *d))
-        .or_else(|| words.iter().find_map(|w| w.strip_prefix('\u{00B1}').and_then(number)).map(|t| [t, -t]));
+    let stacked = lines.iter().find_map(|l| l.tols.first().map(|(_, d)| *d));
+    let on_line = written_deviations(&words[value_end..]).or_else(|| plus_minus_after(&words[value_end..]).map(|t| [t, -t]));
+    c.deviations = stacked.or(on_line);
+    // What else is written: said on the row, never lost without a word.
+    let apart = apart_from_tolerance(&joined);
+    c.tolerances_left = written_tolerances(&apart.split_whitespace().collect::<Vec<_>>());
+    if stacked.is_none() && on_line.is_some() {
+        let used = written_tolerances(&words[value_end..]).into_iter().next();
+        if let Some(i) = c.tolerances_left.iter().position(|t| Some(t) == used.as_ref()) {
+            c.tolerances_left.remove(i);
+        }
+    }
     // A limit dimension: two values one over the other.
     if lines.len() >= 2
         && let (Some(a), Some(b)) = (number(&texts[0]), number(&texts[1]))
@@ -791,15 +1087,15 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         c.limits = Some([a.min(b), a.max(b)]);
     }
     for (i, t) in texts.iter().enumerate() {
-        let ws: Vec<&str> = t.split_whitespace().collect();
+        let apart = apart_from_tolerance(t);
+        let ws: Vec<&str> = apart.split_whitespace().collect();
         let first_value = ws.iter().find_map(|w| number(w.trim_start_matches(['\u{2334}', '\u{2335}', '\u{2300}', '\u{00D8}'])));
         if cbore_line(t) {
             let depth = ws
                 .iter()
                 .position(|w| w.starts_with('\u{21A7}'))
                 .and_then(|k| number(ws[k].trim_start_matches('\u{21A7}')).or_else(|| ws.get(k + 1).and_then(|w| number(w))));
-            let depth =
-                depth.or_else(|| ws.iter().position(|w| w.eq_ignore_ascii_case("DEEP")).and_then(|k| k.checked_sub(1)).and_then(|k| number(ws[k])));
+            let depth = depth.or_else(|| ws.iter().position(|w| w.eq_ignore_ascii_case("DEEP")).and_then(|k| depth_before(&ws[..k])));
             c.counterbore = Some([first_value, depth]);
         } else if csk_line(i, t) {
             let degrees = ws.iter().filter(|w| w.ends_with('\u{00B0}')).find_map(|w| number(w.trim_end_matches('\u{00B0}')));

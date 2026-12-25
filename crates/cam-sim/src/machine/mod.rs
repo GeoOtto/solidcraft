@@ -12,6 +12,7 @@ pub mod fit;
 pub mod pair;
 pub mod place;
 pub mod posted;
+pub mod program_time;
 pub mod replay;
 pub mod scene;
 
@@ -23,5 +24,6 @@ pub use pair::{
 };
 pub use place::{MachineAt, MachinePose, machine_at, nominal_offset, pose_for_tip};
 pub use posted::{NOMINAL, PostedCheck, PostedOffsets, PostedReport, ROUGH_SHAPES, check_posted, check_posted_with, tool_lengths};
+pub use program_time::{TimeOptions, program_time};
 pub use replay::{JointFrom, NotChecked, Replay, ReplayOptions, replay};
 pub use scene::{JointSample, MachineCheck, MachineFinding, SceneError, SceneOptions, SpindleTool, WorkBody, WorkKind, check_path, check_path_with};

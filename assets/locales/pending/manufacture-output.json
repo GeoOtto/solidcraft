@@ -20,7 +20,7 @@
     "manufacture.output.lost": "The simulation or post stopped without an answer.",
     "manufacture.output.more_hits": "And {count} more places.",
     "manufacture.output.more_notes": "And {count} more.",
-    "manufacture.output.nothing_to_cut": "Add an operation to simulate or post this setup.",
+    "manufacture.output.nothing_to_cut": "Add a toolpath to simulate or post this setup.",
     "manufacture.output.operation_problems": "Simulate: {count} problems",
     "manufacture.output.pick_setup": "Pick a setup to simulate or post.",
     "manufacture.output.post": "Post",
@@ -41,8 +41,9 @@
     "manufacture.output.stopped": "Simulation stopped.",
     "manufacture.output.stopping": "Stopping…",
     "manufacture.output.stopping_after": "Stopping once the check of {operation} ends. Nothing is posted.",
-    "prefs.manufacture.check_every_operation": "Check every operation for gouges",
-    "prefs.manufacture.check_every_operation_help": "Also check 3D operations, which are made against the part and can't cut into it. Slow on a big 3D finish.",
+    "manufacture.output.time_leaves_out": "The time does not count: {list}.",
+    "prefs.manufacture.check_every_operation": "Check every toolpath for gouges",
+    "prefs.manufacture.check_every_operation_help": "Also check 3D toolpaths, which are made against the part and can't cut into it. Slow on a big 3D finish.",
     "prefs.manufacture.simulate": "Simulate"
   },
   "ar": {
@@ -65,7 +66,7 @@
     "manufacture.output.lost": "توقفت المحاكاة أو الإخراج دون إجابة.",
     "manufacture.output.more_hits": "و{count} مواضع أخرى.",
     "manufacture.output.more_notes": "و{count} أخرى.",
-    "manufacture.output.nothing_to_cut": "أضف عملية لمحاكاة هذا الإعداد أو إخراجه.",
+    "manufacture.output.nothing_to_cut": "أضف مسار أداة لمحاكاة هذا الإعداد أو إخراجه.",
     "manufacture.output.operation_problems": "المحاكاة: {count} مشكلات",
     "manufacture.output.pick_setup": "اختر إعدادًا لمحاكاته أو إخراجه.",
     "manufacture.output.post": "إخراج البرنامج",
@@ -86,8 +87,9 @@
     "manufacture.output.stopped": "توقفت المحاكاة.",
     "manufacture.output.stopping": "جارٍ الإيقاف…",
     "manufacture.output.stopping_after": "سيتوقف عند انتهاء فحص {operation}. لن يُخرج أي شيء.",
-    "prefs.manufacture.check_every_operation": "فحص كل عملية بحثًا عن الحفر",
-    "prefs.manufacture.check_every_operation_help": "افحص أيضًا العمليات ثلاثية الأبعاد، التي تُصنع على القطعة نفسها ولا يمكنها القطع فيها. بطيء في تشطيب ثلاثي الأبعاد كبير.",
+    "manufacture.output.time_leaves_out": "لا يشمل الوقت: {list}.",
+    "prefs.manufacture.check_every_operation": "فحص كل مسار أداة بحثًا عن الحفر",
+    "prefs.manufacture.check_every_operation_help": "افحص أيضًا مسارات الأداة ثلاثية الأبعاد، التي تُصنع على القطعة نفسها ولا يمكنها القطع فيها. بطيء في تشطيب ثلاثي الأبعاد كبير.",
     "prefs.manufacture.simulate": "المحاكاة"
   },
   "de": {
@@ -110,7 +112,7 @@
     "manufacture.output.lost": "Simulation oder Ausgabe endete ohne Antwort.",
     "manufacture.output.more_hits": "Und {count} weitere Stellen.",
     "manufacture.output.more_notes": "Und {count} weitere.",
-    "manufacture.output.nothing_to_cut": "Fügen Sie eine Operation hinzu, um diese Aufspannung zu simulieren oder auszugeben.",
+    "manufacture.output.nothing_to_cut": "Fügen Sie einen Werkzeugweg hinzu, um diese Aufspannung zu simulieren oder auszugeben.",
     "manufacture.output.operation_problems": "Simulation: {count} Probleme",
     "manufacture.output.pick_setup": "Wähle eine Aufspannung zum Simulieren oder Ausgeben.",
     "manufacture.output.post": "Ausgeben",
@@ -131,8 +133,9 @@
     "manufacture.output.stopped": "Simulation angehalten.",
     "manufacture.output.stopping": "Halte an…",
     "manufacture.output.stopping_after": "Hält an, sobald die Prüfung von {operation} endet. Es wird nichts ausgegeben.",
-    "prefs.manufacture.check_every_operation": "Jede Operation auf Ausbrüche prüfen",
-    "prefs.manufacture.check_every_operation_help": "Auch 3D-Operationen prüfen, die am Bauteil selbst erzeugt werden und nicht hineinschneiden können. Langsam bei einer großen 3D-Schlichtbearbeitung.",
+    "manufacture.output.time_leaves_out": "Nicht in der Zeit enthalten: {list}.",
+    "prefs.manufacture.check_every_operation": "Jeden Werkzeugweg auf Ausbrüche prüfen",
+    "prefs.manufacture.check_every_operation_help": "Auch 3D-Werkzeugwege prüfen, die am Bauteil selbst erzeugt werden und nicht hineinschneiden können. Langsam bei einer großen 3D-Schlichtbearbeitung.",
     "prefs.manufacture.simulate": "Simulieren"
   },
   "he": {
@@ -155,7 +158,7 @@
     "manufacture.output.lost": "ההדמיה או יצירת הפלט נעצרו ללא תשובה.",
     "manufacture.output.more_hits": "ועוד {count} מקומות.",
     "manufacture.output.more_notes": "ועוד {count}.",
-    "manufacture.output.nothing_to_cut": "הוסיפו פעולה כדי להדמות או להפיק פלט להכנה זו.",
+    "manufacture.output.nothing_to_cut": "הוסיפו מסלול כלי כדי להדמות או להפיק פלט להכנה זו.",
     "manufacture.output.operation_problems": "סימולציה: {count} בעיות",
     "manufacture.output.pick_setup": "בחר הגדרה כדי להדמות או להפיק פלט.",
     "manufacture.output.post": "פלט תוכנית",
@@ -176,8 +179,9 @@
     "manufacture.output.stopped": "ההדמיה נעצרה.",
     "manufacture.output.stopping": "עוצר…",
     "manufacture.output.stopping_after": "ייעצר כשבדיקת {operation} תסתיים. שום דבר לא ייוצא.",
-    "prefs.manufacture.check_every_operation": "בדוק כל פעולה לחיתוך יתר",
-    "prefs.manufacture.check_every_operation_help": "בדוק גם פעולות תלת-ממד, שנוצרות מול החלק עצמו ואינן יכולות לחתוך לתוכו. איטי בגימור תלת-ממד גדול.",
+    "manufacture.output.time_leaves_out": "הזמן אינו כולל: {list}.",
+    "prefs.manufacture.check_every_operation": "בדוק כל מסלול כלי לחיתוך יתר",
+    "prefs.manufacture.check_every_operation_help": "בדוק גם מסלולי כלי תלת-ממדיים, שנוצרים מול החלק עצמו ואינם יכולים לחתוך לתוכו. איטי בגימור תלת-ממד גדול.",
     "prefs.manufacture.simulate": "סימולציה"
   },
   "ja": {
@@ -200,7 +204,7 @@
     "manufacture.output.lost": "シミュレーションまたは出力が応答なしで終了しました。",
     "manufacture.output.more_hits": "ほかに {count} か所。",
     "manufacture.output.more_notes": "ほかに {count} 件。",
-    "manufacture.output.nothing_to_cut": "このセットアップをシミュレーションまたはポストするには加工を追加してください。",
+    "manufacture.output.nothing_to_cut": "このセットアップをシミュレーションまたはポストするにはツールパスを追加してください。",
     "manufacture.output.operation_problems": "シミュレーション: 問題 {count} 件",
     "manufacture.output.pick_setup": "シミュレーションまたは出力するセットアップを選んでください。",
     "manufacture.output.post": "ポスト",
@@ -221,8 +225,9 @@
     "manufacture.output.stopped": "シミュレーションを停止しました。",
     "manufacture.output.stopping": "停止中…",
     "manufacture.output.stopping_after": "{operation} の確認が終わり次第停止します。何も出力されません。",
-    "prefs.manufacture.check_every_operation": "すべての工程の削り込みをチェック",
-    "prefs.manufacture.check_every_operation_help": "部品に対して作成され部品に食い込めない3D工程もチェックします。大きな3D仕上げでは時間がかかります。",
+    "manufacture.output.time_leaves_out": "この時間に含まれないもの: {list}。",
+    "prefs.manufacture.check_every_operation": "すべてのツールパスの削り込みをチェック",
+    "prefs.manufacture.check_every_operation_help": "部品に対して作成され部品に食い込めない3Dツールパスもチェックします。大きな3D仕上げでは時間がかかります。",
     "prefs.manufacture.simulate": "シミュレーション"
   },
   "ko": {
@@ -245,7 +250,7 @@
     "manufacture.output.lost": "시뮬레이션 또는 출력이 응답 없이 멈췄습니다.",
     "manufacture.output.more_hits": "그 밖에 {count}곳.",
     "manufacture.output.more_notes": "그 밖에 {count}건.",
-    "manufacture.output.nothing_to_cut": "이 셋업을 시뮬레이션하거나 포스트하려면 가공을 추가하세요.",
+    "manufacture.output.nothing_to_cut": "이 셋업을 시뮬레이션하거나 포스트하려면 공구 경로를 추가하세요.",
     "manufacture.output.operation_problems": "시뮬레이션: 문제 {count}개",
     "manufacture.output.pick_setup": "시뮬레이션하거나 출력할 셋업을 선택하세요.",
     "manufacture.output.post": "포스트",
@@ -266,8 +271,9 @@
     "manufacture.output.stopped": "시뮬레이션을 멈췄습니다.",
     "manufacture.output.stopping": "멈추는 중…",
     "manufacture.output.stopping_after": "{operation} 확인이 끝나면 멈춥니다. 아무것도 출력되지 않습니다.",
-    "prefs.manufacture.check_every_operation": "모든 작업의 과삭 검사",
-    "prefs.manufacture.check_every_operation_help": "부품에 맞춰 만들어져 부품을 파고들 수 없는 3D 작업도 검사합니다. 큰 3D 정삭에서는 느립니다.",
+    "manufacture.output.time_leaves_out": "이 시간에 포함되지 않는 것: {list}.",
+    "prefs.manufacture.check_every_operation": "모든 공구 경로의 과삭 검사",
+    "prefs.manufacture.check_every_operation_help": "부품에 맞춰 만들어져 부품을 파고들 수 없는 3D 공구 경로도 검사합니다. 큰 3D 정삭에서는 느립니다.",
     "prefs.manufacture.simulate": "시뮬레이션"
   },
   "vi": {
@@ -290,7 +296,7 @@
     "manufacture.output.lost": "Mô phỏng hoặc xuất đã dừng mà không có kết quả.",
     "manufacture.output.more_hits": "Và {count} chỗ khác.",
     "manufacture.output.more_notes": "Và {count} mục khác.",
-    "manufacture.output.nothing_to_cut": "Thêm một nguyên công để mô phỏng hoặc xuất lần gá này.",
+    "manufacture.output.nothing_to_cut": "Thêm một đường chạy dao để mô phỏng hoặc xuất lần gá này.",
     "manufacture.output.operation_problems": "Mô phỏng: {count} vấn đề",
     "manufacture.output.pick_setup": "Chọn một thiết lập để mô phỏng hoặc xuất chương trình.",
     "manufacture.output.post": "Xuất chương trình",
@@ -311,8 +317,9 @@
     "manufacture.output.stopped": "Đã dừng mô phỏng.",
     "manufacture.output.stopping": "Đang dừng…",
     "manufacture.output.stopping_after": "Sẽ dừng khi kiểm tra {operation} xong. Không xuất gì cả.",
-    "prefs.manufacture.check_every_operation": "Kiểm tra cắt lẹm cho mọi nguyên công",
-    "prefs.manufacture.check_every_operation_help": "Kiểm tra cả các nguyên công 3D, vốn được tạo theo chính chi tiết và không thể cắt vào nó. Chậm với nguyên công tinh 3D lớn.",
+    "manufacture.output.time_leaves_out": "Thời gian chưa tính: {list}.",
+    "prefs.manufacture.check_every_operation": "Kiểm tra cắt lẹm cho mọi đường chạy dao",
+    "prefs.manufacture.check_every_operation_help": "Kiểm tra cả các đường chạy dao 3D, vốn được tạo theo chính chi tiết và không thể cắt vào nó. Chậm với đường chạy dao tinh 3D lớn.",
     "prefs.manufacture.simulate": "Mô phỏng"
   },
   "zh": {
@@ -335,7 +342,7 @@
     "manufacture.output.lost": "仿真或输出未给出结果就停止了。",
     "manufacture.output.more_hits": "另有 {count} 处。",
     "manufacture.output.more_notes": "另有 {count} 条。",
-    "manufacture.output.nothing_to_cut": "添加一个加工操作后即可仿真或后处理此装夹。",
+    "manufacture.output.nothing_to_cut": "添加一条刀具路径后即可仿真或后处理此装夹。",
     "manufacture.output.operation_problems": "仿真：{count} 个问题",
     "manufacture.output.pick_setup": "请选择要模拟或输出的设置。",
     "manufacture.output.post": "后处理",
@@ -356,8 +363,9 @@
     "manufacture.output.stopped": "仿真已停止。",
     "manufacture.output.stopping": "正在停止…",
     "manufacture.output.stopping_after": "{operation} 的检查结束后停止。不会输出任何程序。",
-    "prefs.manufacture.check_every_operation": "检查每个工序是否过切",
-    "prefs.manufacture.check_every_operation_help": "也检查3D工序；它们按零件本身生成，不会切入零件。大型3D精加工时较慢。",
+    "manufacture.output.time_leaves_out": "该时间不包括：{list}。",
+    "prefs.manufacture.check_every_operation": "检查每个刀具路径是否过切",
+    "prefs.manufacture.check_every_operation_help": "也检查3D刀具路径；它们按零件本身生成，不会切入零件。大型3D精加工时较慢。",
     "prefs.manufacture.simulate": "仿真"
   }
 }

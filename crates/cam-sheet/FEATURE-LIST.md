@@ -49,7 +49,8 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 |---|---|---|
 | `number` | number | The balloon number |
 | `kind` | string | `diameter`, `linear`, `radius`, `angle`, `thread`, `gdt`, `finish`, `note` |
-| `count` | number | How many places it applies to (4 for "4X"); 1 when absent |
+| `count` | number, optional | How many places it applies to (4 for "4X"). Left out when the print says TYP with no number and nobody has said how many: a reader never takes that as 1 (changed 2026-12-24) |
+| `places_list` | list, optional | Each place of a callout with a `count` of 2 or more: `{sub, label, at, model_value}`. `label` is the balloon and sub-number (`24.1`, or in two digits from ten places on: `24.01`), `at` a point on it in the model's coordinates and `model_value` that place's own measured size (left out where it isn't measured), both in the print's units. ProShop keeps one reading a dim, so a reader writes one row a place, tagged with its `label`. When the model does not have exactly `count` of them the list is left out, a warning says so and the row is not `accepted_by_person`: a row with a `count` of 2 or more and no full `places_list` is never accepted, a distance printed `2X` included (added 2026-12-24 within version 1; proshop-project #50) |
 | `nominal_text` | string | The callout as printed |
 | `tolerance_text` | string or null | Its tolerance as printed, when it has its own |
 | `nominal` | number or null | The nominal value |
@@ -68,8 +69,11 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `source` | string | `text` (the print's text), `scan` (read from a picture), `step_pmi`, `typed` |
 | `accepted_by_person` | bool | A person has seen and accepted it |
 | `operation` | object or null | `setup_id`, `op_number` (the ProShop op: the setup's op number, as on the setup sheet) |
+| `final_inspection` | bool, optional | Checked at final inspection, not on a machining op; `operation` is null then. Left out when false (added 2026-12-21 within version 1) |
 | `picture` | string or null | The callout cropped from the print, beside this file |
 
 **The tolerance a reader writes:** `upper`/`lower` when they are set; else `default_upper`/`default_lower` when `default_applied`; else none (never zero). Default limits on a row the default does not apply to, only one of the two, or with the lower above the upper, are left out with a warning; a missing side is never read as 0.
+
+**Which op checks a row (added 2026-12-21 within version 1):** `operation` names the setup (the ProShop op) when a person picked one or SolidCraft suggested one; `final_inspection: true` with `operation` null means a person put it on final inspection; neither means no op is known, and the reader picks by its own rule (the ProShop side uses op 2000). A row with both keeps `operation` and drops `final_inspection` with a warning. A reader that does not know `final_inspection` sees a row with no op.
 
 **Chamfers (added 2026-12-10 within version 1):** kind `chamfer` has its leg in `nominal` (with `upper`/`lower` or `default_*` as any row), its angle in `angle`, and the count in `count`. A reader that does not know `chamfer` reads it as `other` and keeps the row. An angle that is not a number or not above 0 and at most 90 degrees is left out with a warning, and so is any angle on a row that is not a chamfer; the angle's tolerance is kept only with an angle, with both sides and the lower not above the upper (a missing side is never read as 0).

@@ -1514,6 +1514,14 @@ fn assert_same_measure(a: &crate::BodyMeasure, b: &crate::BodyMeasure) {
     assert_eq!((a.faces, a.edges, a.vertices, a.shells, &a.merged), (b.faces, b.edges, b.vertices, b.shells, &b.merged));
 }
 
+/// The warning names the faces, by the number a pick gives: a count alone sent a person looking.
+#[test]
+fn faces_left_out_of_the_view_are_named() {
+    assert_eq!(super::face_names(&[3]), "face 3");
+    assert_eq!(super::face_names(&[3, 34, 46, 48]), "face 3, face 34, face 46, face 48");
+    assert_eq!(super::face_names(&[3, 34, 46, 48, 75, 173]), "face 3, face 34, face 46, face 48 and 2 more");
+}
+
 #[test]
 fn parallel_import_retains_units_order_sources_and_partial_failure_across_batches() {
     let mut text = String::from(HEAD);
@@ -4911,6 +4919,67 @@ fn watched_import_reports_progress_and_stops_on_cancel_without_caching() {
     assert_eq!(step_import_shared(&text).unwrap().bodies.len(), 41);
     // Without a watch nothing is reported or stopped.
     assert_eq!(step_import(&boxes_step(2, "unwatched")).unwrap().bodies.len(), 2);
+}
+
+/// A read under a kernel stop pressed part way (Generate reading a vise for the first time) fails
+/// as cancelled: never a short import with the rest noted as not in the design, and nothing kept
+/// for the text, for a file of a few parts and of many.
+#[test]
+fn an_import_under_a_pressed_kernel_stop_is_never_short_nor_kept() {
+    struct Presses(solidcraft_smlib::stop::Stop, usize, std::sync::atomic::AtomicUsize);
+    impl crate::watch::Watch for Presses {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn progress(&self, _: &'static str, _: usize, _: usize) {
+            if self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= self.1 {
+                self.0.stop();
+            }
+        }
+    }
+    for (parts, after) in [(3, 0), (3, 2), (41, 0), (41, 3)] {
+        let text = boxes_step(parts, &format!("stopped import {parts} {after}"));
+        let stop = solidcraft_smlib::stop::Stop::new();
+        let watch = Arc::new(Presses(stop.clone(), after, Default::default()));
+        let read = crate::watch::watching(watch, || stop.within(|| step_import_shared(&text).map(|i| i.bodies.len())));
+        assert!(stop.is_stopped());
+        assert!(read.as_ref().is_err_and(|e| e.to_string().contains("cancelled")), "{parts} parts, stopped after {after}: {read:?}");
+        assert_eq!(step_import_shared(&text).unwrap().bodies.len(), parts);
+    }
+}
+
+/// The same, stopped at every point of the read: three bored discs, stopped at the n-th time the
+/// kernel looks for a stop (Verify Vera: 9 of 511 stops gave two bodies of the three, and went on
+/// giving two). A read whose stop was pressed by its end is an error; read again it is whole.
+#[test]
+fn an_import_stopped_at_any_point_is_an_error_and_reads_whole_again() {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let bodies: Vec<_> = (0..3)
+        .map(|i| {
+            let x = 60.0 * i as f64;
+            let disc = cylinder(Vec3::new(x, 0.0, 0.0), up, 20.0, 30.0).unwrap();
+            let hole = cylinder(Vec3::new(x + 5.0 + i as f64, 0.0, -1.0), up, 6.0, 40.0).unwrap();
+            boolean(&disc, &hole, BoolOp::Cut).unwrap().unwrap()
+        })
+        .collect();
+    let refs: Vec<_> = bodies.iter().collect();
+    let mut stopped = 0;
+    for n in (1..400_u64).chain((400..6000).step_by(50)) {
+        // A new text each time, so nothing is kept from the read before.
+        let text = step_export(&refs, &format!("stopped at {n}")).unwrap();
+        let (read, spent) = solidcraft_smlib::stop::within_polls(n, || step_import_shared(&text).map(|i| i.bodies.len()));
+        if spent {
+            stopped += 1;
+            assert!(read.is_err(), "stopped at {n}, yet {read:?}");
+        } else {
+            assert_eq!(read.unwrap(), 3, "never stopped, {n}");
+        }
+        if n % 10 == 0 || (60..80).contains(&n) {
+            assert_eq!(step_import_shared(&text).unwrap().bodies.len(), 3, "read again after a stop at {n}");
+        }
+    }
+    println!("stopped {stopped} reads");
+    assert!(stopped > 50, "only {stopped} of the reads were stopped");
 }
 
 #[test]
@@ -12355,8 +12424,8 @@ fn an_imported_curve_draws_within_its_chord_tolerance() {
     let dist = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt();
     for pair in drawn.windows(2) {
         assert!((dist(pair[0], centre) - r).abs() < 1e-9 && (dist(pair[1], centre) - r).abs() < 1e-9);
-        let half = (0.5 * dist(pair[0], pair[1]) / r).asin();
-        assert!(r * (1.0 - half.cos()) <= 0.01 + 1e-12, "{pair:?}");
+        let half = (0.5 * dist(pair[0], pair[1]) / r).det_asin();
+        assert!(r * (1.0 - half.det_cos()) <= 0.01 + 1e-12, "{pair:?}");
     }
     assert!(near(arc.point(arc.span()[0]).unwrap(), arc.ends[0]));
 }

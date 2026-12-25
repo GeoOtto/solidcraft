@@ -4,7 +4,7 @@ use crate::print_read::TextSpan;
 /// A span at `x, y` millimetres reading along `angle`, `size` mm, half an em a character.
 fn span(text: &str, x: f64, y: f64, size: f64, angle: f64) -> TextSpan {
     let length = 0.5 * size * text.chars().count() as f64;
-    let (c, s) = (angle.to_radians().cos(), angle.to_radians().sin());
+    let (s, c) = cad_geom::det::sin_cos(angle.to_radians());
     let end = [x + length * c, y + length * s];
     let (nx, ny) = (-s, c);
     TextSpan {
@@ -64,6 +64,90 @@ fn values_stacked_one_under_another_stay_apart() {
 }
 
 #[test]
+fn a_tolerance_written_on_the_sizes_own_line_is_read() {
+    let one = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        (c[0].kind, c[0].value, c[0].places, c[0].deviations)
+    };
+    let size = |value, places, deviations| (CalloutKind::Dimension, Some(value), Some(places), Some(deviations));
+    assert_eq!(one("1.575 +.005 -.002"), size(1.575, 3, [0.005, -0.002]));
+    assert_eq!(one("1.575 -.002 +.005"), size(1.575, 3, [0.005, -0.002]));
+    assert_eq!(one("1.575+.005/-.002"), size(1.575, 3, [0.005, -0.002]));
+    // Both on one side of the size.
+    assert_eq!(one("1.575 +.005 +.002"), size(1.575, 3, [0.005, 0.002]));
+    for text in ["2.362 \u{00B1}.005", "2.362\u{00B1}.005", "2.362 \u{00B1} .005", "2.362 +/-.005", "2.362+/- .005"] {
+        assert_eq!(one(text), size(2.362, 3, [0.005, -0.005]), "{text}");
+    }
+    // A dash is no sign on its own, and one signed number is not a tolerance.
+    assert_eq!((one("1-1/2").1, one("1-1/2").3), (Some(1.5), None));
+    assert_eq!(one("1/4-20 UNC-2B").3, None);
+    assert_eq!((one("2.362 +.005").1, one("2.362 +.005").3), (Some(2.362), None));
+    // Past a mixed fraction's second half, the value in the other unit, or TYP.
+    assert_eq!((one("1 3/4 \u{00B1}.01").1, one("1 3/4 \u{00B1}.01").3), (Some(1.75), Some([0.01, -0.01])));
+    assert_eq!(one("2.362 [60.0] \u{00B1}.005"), size(2.362, 3, [0.005, -0.005]));
+    assert_eq!(one("2.362 TYP \u{00B1}.005"), size(2.362, 3, [0.005, -0.005]));
+    // The other unit's own tolerance is not this one's.
+    assert_eq!(one("2.362 [60.0\u{00B1}0.1]").3, None);
+}
+
+/// A tolerance after a second number is that number's: never put on the first, where a wide one
+/// would pass a size that is out.
+#[test]
+fn a_tolerance_belongs_to_the_number_before_it() {
+    let one = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        c.into_iter().next().unwrap()
+    };
+    for text in [".03 X 45\u{00B0}\u{00B1}1\u{00B0}", ".03 X 45\u{00B0} \u{00B1}1\u{00B0}"] {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.degrees, c.deviations), (CalloutKind::Chamfer, Some(0.03), Some(45.0), None), "{text}");
+    }
+    let holes = [
+        "\u{00D8}.250 .50\u{00B1}.01 DEEP",
+        "\u{00D8}.250 .50 \u{00B1}.01 DEEP",
+        "\u{00D8}.250 .50 +.01 -.00 DEEP",
+        "\u{00D8}.250 \u{21A7}.50\u{00B1}.01",
+        "\u{00D8}.250 \u{21A7} .50 \u{00B1}.01",
+    ];
+    for text in holes {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.depth, c.deviations), (CalloutKind::Hole, Some(0.25), Some(0.5), None), "{text}");
+    }
+    let c = one("\u{00D8}.250\u{00B1}.002 .50\u{00B1}.01 DEEP");
+    assert_eq!((c.value, c.depth, c.deviations), (Some(0.25), Some(0.5), Some([0.002, -0.002])));
+    let c = one("CBORE \u{00D8}.500\u{00B1}.005 .25 \u{00B1}.01 DEEP");
+    assert_eq!(c.counterbore, Some([Some(0.5), Some(0.25)]));
+    for text in ["45\u{00B0}\u{00B1}1\u{00B0}", "45\u{00B0} \u{00B1}1\u{00B0}"] {
+        let c = one(text);
+        assert_eq!((c.kind, c.value, c.deviations), (CalloutKind::Angle, Some(45.0), Some([1.0, -1.0])), "{text}");
+    }
+}
+
+/// A printed tolerance that is not the size's own is kept as printed, so the row can say so.
+#[test]
+fn a_tolerance_that_is_not_the_sizes_is_kept_as_printed() {
+    let left = |text: &str| {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        (c[0].deviations, c[0].tolerances_left.clone())
+    };
+    assert_eq!(left(".03 X 45\u{00B0}\u{00B1}1\u{00B0}"), (None, vec!["\u{00B1}1\u{00B0}".to_owned()]));
+    assert_eq!(left("\u{00D8}.250\u{00B1}.002 .50 \u{00B1}.01 DEEP"), (Some([0.002, -0.002]), vec!["\u{00B1}.01".to_owned()]));
+    assert_eq!(left("\u{00D8}.250 .50 +.01 -.00 DEEP"), (None, vec!["+.01 -.00".to_owned()]));
+    // Half of a pair.
+    assert_eq!(left("2.362 +.005"), (None, vec!["+.005".to_owned()]));
+    // A zero needs no sign.
+    assert_eq!(left("1.575 +.005 .000"), (Some([0.005, 0.0]), vec![]));
+    assert_eq!(left("1.575 +.005/.000"), (Some([0.005, 0.0]), vec![]));
+    assert_eq!(left("30 0 -0.1"), (Some([0.0, -0.1]), vec![]));
+    // The size's own, and the other unit's in brackets, are not left over.
+    assert_eq!(left("2.362 \u{00B1}.005 [60.0 \u{00B1}0.1]"), (Some([0.005, -0.005]), vec![]));
+    assert_eq!(left("4X \u{00D8}.250 THRU"), (None, vec![]));
+}
+
+#[test]
 fn a_stacked_tolerance_joins_its_value() {
     // " 1.251" + "+" + "-" + ".001" + ".000", the deviations smaller, above and below the baseline.
     let c = read(vec![
@@ -110,6 +194,16 @@ fn radius_chamfer_and_angle_callouts() {
     assert_eq!(c[0].radius, Some(0.06));
     assert_eq!(c[3].value, Some(0.125));
     assert!(c[3].fraction && c[3].places.is_none());
+}
+
+/// A chamfer with its inch size in brackets and its count after TYP (George, 2026-12-24).
+#[test]
+fn a_typical_chamfer_keeps_its_count() {
+    for text in ["1.0 [.04] x 45\u{00B0} TYP (4)", "4X 1.0 [.04] X 45\u{00B0}"] {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        assert_eq!((c[0].kind, c[0].value, c[0].degrees, c[0].count), (CalloutKind::Chamfer, Some(1.0), Some(45.0), Some(4)), "{text}");
+    }
 }
 
 #[test]
@@ -231,6 +325,88 @@ fn counts_on_each_side_add_up() {
 fn a_sentence_is_a_note() {
     let c = read(vec![span("BREAK ALL SHARP EDGES .010 MAX", 100.0, 100.0, 3.0, 0.0)]);
     assert_eq!(c[0].kind, CalloutKind::Note, "{c:#?}");
+}
+
+/// A section's or a view's title with its scale is never a size (George, 2026-12-24: "SECTION B-B
+/// SCALE 1 : 1" was a 1 mm dimension), and takes no callout beside it with it.
+#[test]
+fn a_views_title_and_its_scale_are_not_a_size() {
+    for text in [
+        "SECTION B-B",
+        "SECTION B - B",
+        "SECTION B-B SCALE 1 : 1",
+        "SECT. B-B (1:2)",
+        "DETAIL C SCALE 4:1 (2 PLACES)",
+        "DETAIL C1 2 : 1",
+        "VIEW A-A SCALE: 1/2",
+        "VIEW A ROTATED 90\u{00B0} CCW",
+        "A-A SCALE 2:1",
+        "SCALE 1 : 1",
+        "SCALE:2:1",
+        "SCALE 4X",
+        "SCALE NTS",
+    ] {
+        assert!(is_view_title(text), "{text}");
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!((c.len(), c[0].kind, c[0].value, c[0].degrees), (1, CalloutKind::Note, None, None), "{text}: {c:#?}");
+    }
+    for text in [
+        "2.000",
+        "1/2",
+        "4X 1/8\" X 45\u{00B0}",
+        "C.13",
+        "R1/2",
+        "M6 X 1",
+        "A-B",
+        "1.0 X 45\u{00B0} TYP (4)",
+        "SEE DETAIL A",
+        "SCALE FREE SURFACE",
+        "VIEW .250",
+    ] {
+        assert!(!is_view_title(text), "{text}");
+    }
+    // Centered over its scale, and a hole note under both stays its own callout.
+    let c = read(vec![
+        span("SECTION B-B", 100.0, 100.0, 3.0, 0.0),
+        span("SCALE 1 : 1", 100.0, 95.5, 3.0, 0.0),
+        span("\u{00D8}.250 THRU", 100.0, 91.0, 3.0, 0.0),
+    ]);
+    let kinds: Vec<(CalloutKind, Option<f64>, usize)> = c.iter().map(|c| (c.kind, c.value, c.lines.len())).collect();
+    assert_eq!(kinds, [(CalloutKind::Note, None, 2), (CalloutKind::Hole, Some(0.25), 1)], "{c:#?}");
+}
+
+#[test]
+fn a_size_on_a_view_titles_line_is_kept() {
+    let sizes = |c: &[Callout]| c.iter().filter(|c| c.kind != CalloutKind::Note).map(|c| (c.kind, c.value, c.count)).collect::<Vec<_>>();
+    let hole = |count| (CalloutKind::Hole, Some(0.25), count);
+    for (title, size, want) in [
+        ("DETAIL C SCALE 2:1", ".250 THRU", hole(None)),
+        ("DETAIL C SCALE 2:1", "4X \u{00D8}.250 THRU", hole(Some(4))),
+        ("SECTION A-A (2 : 1)", "\u{00D8}.250 THRU", hole(None)),
+        ("SCALE 1 : 1", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+        ("VIEW A ROTATED 90\u{00B0} CCW", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+    ] {
+        let line = format!("{title} {size}");
+        assert!(is_view_title(title) && !is_view_title(&line), "{line}");
+        // As one piece, along the sheet and up it.
+        for angle in [0.0, 90.0] {
+            let c = read(vec![span(&line, 100.0, 100.0, 3.0, angle)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line}: {c:#?}");
+            let (title, size) = if c[0].kind == CalloutKind::Note { (&c[0], &c[1]) } else { (&c[1], &c[0]) };
+            let k = usize::from(angle > 0.0);
+            assert!(title.box_mm[1][k] <= size.box_mm[0][k] + 1e-9, "each where its words are: {c:#?}");
+        }
+        // As two pieces, the size either side of the title.
+        let long = 3.0 * title.chars().count() as f64;
+        for x in [100.0 + long, 100.0 - 0.7 * 3.0 * size.chars().count() as f64] {
+            let c = read(vec![span(title, 100.0, 100.0, 3.0, 0.0), span(size, x, 100.0, 3.0, 0.0)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line} at {x}: {c:#?}");
+        }
+    }
+    // A scale printed in pieces is still one title.
+    let pieces = [("DETAIL C", 100.0), ("SCALE", 114.0), (".5", 123.0), (":", 127.5), ("1", 130.5)];
+    let c = read(pieces.iter().map(|(t, x)| span(t, *x, 100.0, 3.0, 0.0)).collect());
+    assert_eq!((c.len(), c[0].kind), (1, CalloutKind::Note), "{c:#?}");
 }
 
 #[test]
@@ -431,4 +607,97 @@ fn routing_and_stock_lists_are_sheet_text() {
     assert_eq!(stock.place, Place::TitleBlock, "{stock:#?}");
     let notes = c.iter().find(|x| x.lines.first().is_some_and(|l| l.contains("BREAK"))).unwrap_or_else(|| panic!("{c:#?}"));
     assert_eq!(notes.place, Place::Drawing, "{notes:#?}");
+}
+
+#[test]
+fn a_right_aligned_hole_count_under_its_note_joins_it() {
+    // As measured on a shop print: "(3) HOLES" set right-aligned under a longer, smaller line,
+    // its start further right than four ems.
+    // The spans' lengths as measured: both end at 122.9 mm.
+    let mut note = span("\u{2300}10.0 DRILL THRU", 85.6, 448.6, 3.87, 0.0);
+    note.length = 37.3;
+    let mut count = span("(3) HOLES", 102.4, 443.4, 4.13, 0.0);
+    count.length = 20.5;
+    let c = read(vec![note, count]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].count, Some(3));
+    assert_eq!(c[0].value, Some(10.0));
+    // A right-aligned line with a value of its own stays its own callout.
+    let mut long = span("12.0 [.47] START HERE", 50.0, 100.0, 3.0, 0.0);
+    long.length = 40.0;
+    let mut short = span("8.0 REF", 75.0, 95.0, 3.0, 0.0);
+    short.length = 15.0;
+    let c = read(vec![long, short]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+    // A free note set right-aligned under a dimension is no count of it: it stays apart (Vera).
+    let mut size = span("2.362", 80.0, 100.0, 3.0, 0.0);
+    size.length = 10.0;
+    let mut note = span("BREAK ALL EDGES", 62.0, 95.0, 3.0, 0.0);
+    note.length = 28.0;
+    let c = read(vec![size, note]);
+    assert_eq!(c.len(), 2, "{c:#?}");
+    assert!(c.iter().any(|k| k.value == Some(2.362)), "{c:#?}");
+}
+
+/// A metric title block with its tolerances as a table, each ± under its pattern, and zone letters
+/// 15 mm in from the sheet's edge (George's metric finger, 2026-12-23: its limits were the written
+/// decimals', and D, C and B came on the list as callouts).
+#[test]
+fn a_tolerance_table_of_patterns_and_a_wide_borders_letters_are_read() {
+    let mut spans = vec![
+        span("METRIC LIMITS", 353.8, 84.1, 4.2, 0.0),
+        span("(UNLESS OTHERWISE NOTED)", 344.7, 79.7, 3.5, 0.0),
+        span("X.X", 399.9, 83.8, 4.2, 0.0),
+        span("\u{00B1}0.3", 399.3, 79.4, 3.5, 0.0),
+        span("X.XX", 416.7, 83.8, 4.2, 0.0),
+        span("\u{00B1}0.13", 416.3, 79.4, 3.5, 0.0),
+        span("X.XXX", 433.4, 83.8, 4.2, 0.0),
+        span("\u{00B1}0.013", 433.4, 79.4, 3.5, 0.0),
+        span("42.0", 200.0, 200.0, 4.2, 0.0),
+        // A lone datum letter on a view, with no twin at the border.
+        span("A", 250.0, 210.0, 4.2, 0.0),
+    ];
+    for (letter, y) in [("D", 376.3), ("C", 268.4), ("B", 160.4)] {
+        spans.push(span(letter, 15.2, y, 4.2, 0.0));
+        spans.push(span(letter, 541.0, y, 4.2, 0.0));
+    }
+    let sheet = PrintPage { width_mm: 558.8, height_mm: 431.8, ..page(spans) };
+    let c = callouts(&sheet, 1);
+    let mut defaults: Vec<(Option<u8>, f64)> = c.iter().flat_map(|c| &c.defaults).map(|d| (d.places, d.tolerance)).collect();
+    defaults.sort_by_key(|d| d.0);
+    assert_eq!(defaults, [(Some(1), 0.3), (Some(2), 0.13), (Some(3), 0.013)], "{c:#?}");
+    let named = |t: &str| c.iter().filter(|c| c.lines == [t]).map(|c| (c.kind, c.place)).collect::<Vec<_>>();
+    for letter in ["D", "C", "B"] {
+        assert_eq!(named(letter), [(CalloutKind::Note, Place::Border); 2], "{letter}");
+    }
+    assert_eq!(named("A"), [(CalloutKind::Note, Place::Drawing)]);
+    assert_eq!(named("42.0"), [(CalloutKind::Dimension, Place::Drawing)]);
+}
+
+/// The same table with each tolerance beside its pattern, or in one text with it; one pattern
+/// alone is not a table.
+#[test]
+fn a_tolerance_beside_its_pattern_is_read_and_one_pattern_alone_is_not() {
+    let defaults = |spans: Vec<TextSpan>| -> Vec<(Option<u8>, f64)> {
+        let mut d: Vec<_> = read(spans).iter().flat_map(|c| &c.defaults).map(|d| (d.places, d.tolerance)).collect();
+        d.sort_by_key(|d| d.0);
+        d
+    };
+    let rows = vec![
+        span(".XX", 330.0, 40.0, 2.0, 0.0),
+        span("\u{00B1}.01", 340.0, 40.0, 2.0, 0.0),
+        span(".XXX", 330.0, 36.0, 2.0, 0.0),
+        span("\u{00B1}.005", 340.0, 36.0, 2.0, 0.0),
+        span(".XXXX \u{00B1}.0005", 330.0, 32.0, 2.0, 0.0),
+    ];
+    assert_eq!(defaults(rows), [(Some(2), 0.01), (Some(3), 0.005), (Some(4), 0.0005)]);
+    assert!(defaults(vec![span("X.X", 100.0, 100.0, 3.0, 0.0), span("\u{00B1}0.3", 110.0, 100.0, 3.0, 0.0)]).is_empty());
+    // A sheet number or a scale beside the patterns is not a tolerance (Verify Vera).
+    let numbers = vec![
+        span(".XX", 330.0, 40.0, 2.0, 0.0),
+        span("2", 340.0, 40.0, 2.0, 0.0),
+        span(".XXX", 330.0, 36.0, 2.0, 0.0),
+        span("1", 340.0, 36.0, 2.0, 0.0),
+    ];
+    assert!(defaults(numbers).is_empty());
 }

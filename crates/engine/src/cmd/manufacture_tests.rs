@@ -1,5 +1,6 @@
 //! Manufacture commands: setups, operations and tools; saving, undo and hostile input.
 
+use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
 
@@ -119,6 +120,23 @@ fn a_manual_nc_entry_is_made_without_a_tool() {
     }
 }
 
+/// Made without a tool, a Manual NC entry is still edited, renamed and turned off like any other.
+#[test]
+fn a_manual_nc_entry_is_edited_without_a_tool() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
+    let other = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the bore"});
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": other, "name": "Look at it"}));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let made = &program(&mut s)["setups"][0]["operations"][0];
+    assert_eq!((&made["name"], &made["kind"]["text"], &made["suppressed"]), (&json!("Look at it"), &json!("check the bore"), &json!(true)));
+    let before = s.doc.manufacture.clone();
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "kind": face()})).is_err());
+    assert_eq!(s.doc.manufacture, before);
+}
+
 #[test]
 fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let mut s = session_with_part();
@@ -155,6 +173,13 @@ fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let p = program(&mut s);
     assert_eq!(p["setups"][0]["operations"][0]["suppressed"], json!(true));
     assert_eq!(p["setups"][0]["operations"][0]["cutting_feed"], json!(1500.0));
+
+    // Cutter compensation: Computer unless asked for, kept by an update that doesn't name it.
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], json!("computer"));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "compensation": "wear"}));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1400.0}));
+    assert_eq!(program(&mut s)["setups"][0]["operations"][0]["compensation"], json!("wear"));
+    assert!(s.execute("cam.operation.update", &json!({"operation": a, "compensation": "g41"})).is_err());
 
     // A tool in use can't be removed; once its operations are gone it can.
     assert!(s.execute("cam.tool.remove", &json!({"tool": "em10"})).is_err());
@@ -196,6 +221,43 @@ fn an_operation_moves_to_another_setup() {
         let e = s.execute("cam.operation.move", &params).unwrap_err().to_string();
         assert!(e.contains(says), "{params}: {e}");
     }
+    // Several suppressed, then deleted, each in one undo step; a wrong id does nothing at all.
+    let suppressed = |s: &mut Session| -> Vec<bool> {
+        let p = program(s);
+        let setups = p["setups"].as_array().unwrap();
+        setups.iter().flat_map(|x| x["operations"].as_array().unwrap()).map(|o| o["suppressed"] == true).collect()
+    };
+    run(&mut s, "cam.operation.update", json!({"operation": ops[0], "also": [op, ops[2]], "suppressed": true}));
+    assert_eq!(suppressed(&mut s), [true, false, true, true]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(suppressed(&mut s), [false; 4]);
+    for (params, says) in [
+        (json!({"operation": ops[0], "also": [op], "suppressed": true, "spindle_rpm": 5000.0}), "`suppressed` alone"),
+        (json!({"operation": ops[0], "also": [op]}), "`suppressed` alone"),
+        (json!({"operation": ops[0], "also": [op], "suppressed": false}), "nothing to change"),
+        (json!({"operation": ops[0], "also": ["nope"], "suppressed": true}), "nope"),
+    ] {
+        let e = s.execute("cam.operation.update", &params).unwrap_err().to_string();
+        assert!(e.contains(says), "{params}: {e}");
+    }
+    let e = s.execute("cam.operation.delete", &json!({"operation": ops[0], "also": [op, "nope"]})).unwrap_err().to_string();
+    assert!(e.contains("nope"), "{e}");
+    assert_eq!(ids(&mut s, 0), ops, "nothing deleted");
+    let many = vec![op.clone(); solidcraft_doc::manufacture::MAX_OPERATIONS];
+    for cmd in ["cam.operation.delete", "cam.operation.generate", "cam.operation.move", "cam.operation.update"] {
+        let mut p = json!({"operation": ops[0], "also": many});
+        if cmd == "cam.operation.update" {
+            p["suppressed"] = json!(true);
+        }
+        let e = s.execute(cmd, &p).unwrap_err().to_string();
+        assert!(e.contains("too many"), "{cmd}: {e}");
+    }
+    run(&mut s, "cam.operation.delete", json!({"operation": ops[2], "also": [op, ops[0], ops[2]]}));
+    assert_eq!(ids(&mut s, 0), std::slice::from_ref(&ops[1]));
+    assert!(ids(&mut s, 1).is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(ids(&mut s, 0), ops);
+    assert_eq!(ids(&mut s, 1), std::slice::from_ref(&op));
 }
 
 #[test]
@@ -423,13 +485,45 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
 }
 
+/// George (2026-12-22): the stock can be any bodies or components picked, not one body.
+#[test]
+fn a_stock_of_several_bodies_is_all_of_them() {
+    let mut s = session_with_part();
+    let boxed = |s: &mut Session, name: &str, size: [f64; 3], at: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "body_name": name}));
+    };
+    boxed(&mut s, "Blank", [60.0, 50.0, 30.0], [0.0; 3]);
+    boxed(&mut s, "Tab", [10.0, 10.0, 30.0], [70.0, 0.0, 0.0]);
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock}));
+    assert_eq!(stock_of(&mut s, 0), stock);
+    let setup = s.doc.manufacture.setups[0].clone();
+    let (min, max) = crate::cmd::manufacture::stock_box("test", &s, &setup.wcs, &setup.stock, 0).unwrap();
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [80.0, 50.0, 30.0]), "{min:?} {max:?}");
+    let st = s.world_state().unwrap();
+    let solid = |stock: &solidcraft_doc::manufacture::model::Stock| crate::cmd::manufacture_stock_check::stock_solid(&st, stock);
+    let both = solid(&setup.stock).unwrap().unwrap();
+    assert_eq!((both.name.as_str(), &both.note), ("Blank\nTab", &None));
+    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both.solid);
+    assert!((hi.x - lo.x - 80.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    // One gone from the design is named.
+    let mut gone = setup.stock;
+    if let solidcraft_doc::manufacture::model::Stock::Body { also, .. } = &mut gone {
+        also.push("Nope".into());
+    }
+    assert!(solid(&gone).is_err_and(|e| e.contains("Nope")));
+    for bad in [json!(["Nope"]), json!(["Blank"]), json!([""])] {
+        assert!(s.execute("cam.setup.create", &json!({"stock": {"kind": "body", "body": "Blank", "also": bad}})).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn stock_from_a_solid_and_updating_a_relative_stock() {
     let mut s = session_with_part();
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
     assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
-    // A relative box follows the part only on "update stock".
+    // Other part bodies given with no stock leave a relative box as it is until "update stock".
     let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
     run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));
@@ -748,7 +842,7 @@ fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_par
     let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
     let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
     let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
-    assert!(e.contains("make the operation in that setup"), "{e}");
+    assert!(e.contains("make the toolpath in that setup"), "{e}");
     run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
     let p = program(&mut s);
     let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];
@@ -832,6 +926,207 @@ fn a_setup_zero_is_pinned_by_picks_on_the_part_and_the_stock() {
     assert_eq!(program(&mut s), before);
 }
 
+/// George (2026-12-21): "click somewhere for x and y to be and then set z to bottom of stock or
+/// model or whatever i need", or click for one axis and take the others from faces. Plan "Zero set
+/// axis by axis" with Verify Vera's points.
+#[test]
+fn a_zero_is_set_axis_by_axis_from_a_clicked_spot_and_box_sides() {
+    let mut s = session_with_part();
+    let top = flat_face(&mut s, "Part", [0.0, 0.0, 1.0]);
+    let spot = |at: [f64; 3]| json!({"on": "part", "body": "Part", "geometry": {"kind": "on_face", "name": top, "at": at}});
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    let create = |s: &mut Session, picks: Value| {
+        s.execute("cam.setup.create", &json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}))
+    };
+    // X and Y from a spot clicked on the part's top, Z from the bottom of the stock.
+    let picks = json!([
+        {"on": "axes", "axes": ["x", "y"], "pick": spot([10.0, 5.0, 20.0])},
+        {"on": "side", "of": "stock", "axis": "z", "side": "min"},
+    ]);
+    create(&mut s, picks.clone()).unwrap();
+    assert!(close(origin(&mut s, 0), [10.0, 5.0, -0.5]), "{:?}", origin(&mut s, 0));
+    assert_eq!(program(&mut s)["setups"][0]["zero_from"], picks);
+    assert_eq!(crate::cmd::manufacture_zero::check_setup(&s, &s.doc.manufacture.setups[0]), crate::cmd::manufacture_zero::ZeroCheck::Holds);
+    // X from the spot, Y from the part's front, Z from the part's top (the middle of its box too).
+    let picks = json!([
+        {"on": "axes", "axes": ["x"], "pick": spot([10.0, 5.0, 20.0])},
+        {"on": "side", "of": "part", "axis": "y", "side": "min"},
+        {"on": "side", "of": "part", "axis": "z", "side": "max"},
+    ]);
+    create(&mut s, picks).unwrap();
+    assert!(close(origin(&mut s, 1), [10.0, 0.0, 20.0]), "{:?}", origin(&mut s, 1));
+    let picks = json!([{"on": "axes", "axes": ["z"], "pick": spot([10.0, 5.0, 20.0])}, {"on": "side", "of": "part", "axis": "x", "side": "mid"}, {"on": "side", "of": "part", "axis": "y", "side": "mid"}]);
+    create(&mut s, picks).unwrap();
+    assert!(close(origin(&mut s, 2), [20.0, 15.0, 20.0]), "{:?}", origin(&mut s, 2));
+
+    // Refused in words, naming the pick and its axes, nothing made: a spot off its face, a face
+    // set to an axis it is not square to, a box side wrapped in an axes pick, a missing axis.
+    let before = program(&mut s);
+    let side_face = flat_face(&mut s, "Part", [1.0, 0.0, 0.0]);
+    for (picks, says) in [
+        (
+            json!([{"on": "axes", "axes": ["x", "y"], "pick": spot([10.0, 5.0, 25.0])}, {"on": "side", "of": "stock", "axis": "z", "side": "min"}]),
+            "no longer on that face",
+        ),
+        (
+            json!([{"on": "axes", "axes": ["y"], "pick": {"on": "part", "body": "Part", "geometry": {"kind": "face", "name": side_face}}}]),
+            "zero pick 1: Y: the face is not square",
+        ),
+        (json!([{"on": "axes", "axes": ["x"], "pick": {"on": "side", "of": "part", "axis": "y", "side": "min"}}]), "own axis"),
+        (json!([{"on": "axes", "axes": ["x", "x"], "pick": spot([10.0, 5.0, 20.0])}]), "same axis twice"),
+        (json!([{"on": "axes", "axes": ["x", "y"], "pick": spot([10.0, 5.0, 20.0])}]), "slide along Z"),
+    ] {
+        let e = create(&mut s, picks.clone()).unwrap_err();
+        assert!(e.to_string().contains(says), "{picks}: {e}");
+    }
+    assert_eq!(program(&mut s), before);
+}
+
+/// George (2026-12-21): "being able to select same origin as previous setup", and "i would like
+/// it to follow". An earlier setup's zero is read as a spot; moving that zero by a command moves
+/// every setup that took it in the same step, operations staying put on the part. One that can not
+/// follow stays and says why. A setup gone or put later leaves it unresolved (Verify Vera on #630).
+#[test]
+fn a_zero_can_be_taken_from_an_earlier_setup_and_follows_it() {
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    let mut s = session_with_part();
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    let corner = json!({"at": "stock", "x": "min", "y": "min", "z": "max"});
+    let first = run(&mut s, "cam.setup.create", json!({"name": "First", "stock_around": around, "wcs": {"origin_at": corner}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(close(origin(&mut s, 0), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 0));
+    let create =
+        |s: &mut Session, wcs: Value| run(s, "cam.setup.create", json!({"stock_around": around, "wcs": wcs}))["setup"].as_str().unwrap().to_string();
+    // X and Y the same as the first setup's, Z from the bottom of this setup's stock.
+    let picks = json!([
+        {"on": "axes", "axes": ["x", "y"], "pick": {"on": "setup", "setup": first}},
+        {"on": "side", "of": "stock", "axis": "z", "side": "min"},
+    ]);
+    let second = create(&mut s, json!({"origin_at": {"at": "picks", "picks": picks}}));
+    assert!(close(origin(&mut s, 1), [-2.0, -2.0, -0.5]), "{:?}", origin(&mut s, 1));
+    // The whole zero, in a setup turned over: the same point in the design.
+    let all = json!([{"on": "setup", "setup": first}]);
+    let third = create(&mut s, json!({"z_axis": [0, 0, -1], "x_axis": [1, 0, 0], "origin_at": {"at": "picks", "picks": all}}));
+    assert!(close(origin(&mut s, 2), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 2));
+    // The whole zero and its own stock top, which agree now.
+    let with_top = json!([{"on": "setup", "setup": first}, {"on": "side", "of": "stock", "axis": "z", "side": "max"}]);
+    let fourth = create(&mut s, json!({"origin_at": {"at": "picks", "picks": with_top}}));
+    assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
+    // Its own zero is refused in words.
+    let own = json!([{"on": "setup", "setup": second}]);
+    let e = s.execute("cam.setup.update", &json!({"setup": second, "wcs": {"origin_at": {"at": "picks", "picks": own}}})).unwrap_err().to_string();
+    assert!(e.contains("from itself"), "{e}");
+
+    // An operation in the second setup: its toolpath goes out of date when the zero follows.
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1)]}));
+    let op = run(&mut s, "cam.operation.create", json!({"setup": second, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
+    let key_before = crate::cmd::manufacture_toolpath::key_of(&s, &op).unwrap().0;
+    let before_move = program(&mut s);
+
+    // The first setup's zero moves to the stock's right front bottom: the second and third follow
+    // in the same step, the fourth's stock top no longer agrees, so it stays and says why.
+    let got = run(&mut s, "cam.setup.update", json!({"setup": first, "wcs": {"origin_at": {"at": "stock", "x": "max", "y": "min", "z": "min"}}}));
+    assert!(close(origin(&mut s, 0), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 0));
+    assert!(close(origin(&mut s, 1), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 1));
+    assert!(close(origin(&mut s, 2), [42.0, -2.0, -0.5]), "{:?}", origin(&mut s, 2));
+    assert!(close(origin(&mut s, 3), [-2.0, -2.0, 21.0]), "{:?}", origin(&mut s, 3));
+    let followed = got["followed"].as_array().unwrap();
+    assert_eq!(followed.len(), 3, "{got}");
+    assert_eq!(followed[0]["setup"], second.as_str());
+    assert!((followed[0]["by"].as_f64().unwrap() - 44.0).abs() < 1e-6, "{got}");
+    assert_eq!(followed[1]["setup"], third.as_str());
+    assert_eq!(followed[2]["setup"], fourth.as_str());
+    assert!(followed[2]["why"].as_str().unwrap().contains("do not agree"), "{got}");
+    assert_eq!(check_setup(&s, &s.doc.manufacture.setups[1]), ZeroCheck::Holds);
+    // A follower left behind says so from what is saved, after the answer is gone (Verify Vera on
+    // #648): its picks no longer agree.
+    assert!(matches!(check_setup(&s, &s.doc.manufacture.setups[3]), ZeroCheck::Unresolved(_)));
+    // The followers carry a note naming the setup they followed; saving one again takes it off.
+    assert_eq!(program(&mut s)["setups"][1]["findings"], json!([{"kind": "zero_followed", "from": "First", "by": 44.0}]));
+    assert_ne!(crate::cmd::manufacture_toolpath::key_of(&s, &op).unwrap().0, key_before);
+    run(&mut s, "cam.setup.update", json!({"setup": third, "name": "Flipped"}));
+    assert!(program(&mut s)["setups"][2].get("findings").is_none_or(|f| f.as_array().is_some_and(Vec::is_empty)), "{}", program(&mut s)["setups"][2]);
+    run(&mut s, "edit.undo", json!({}));
+    // Undo of the first setup's edit puts every follower back as it was.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(program(&mut s), before_move);
+    run(&mut s, "edit.redo", json!({}));
+    assert!(close(origin(&mut s, 1), [42.0, -2.0, -0.5]));
+    // The stock stayed where it was in the design while the second setup's zero moved.
+    let (min, max) = stock_box(&mut s, 1);
+    assert!(close(min, [-44.0, 0.0, 0.0]) && close(max, [0.0, 34.0, 21.5]), "{min:?} {max:?}");
+
+    // Put later than the setup that reads it: unresolved, the order is never refused.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.swap(0, 1);
+    match check_setup(&s, &s.doc.manufacture.setups[0]) {
+        ZeroCheck::Unresolved(why) => assert!(why.contains("now comes after this setup"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.swap(0, 1);
+    // Gone: unresolved, and the zero stays.
+    run(&mut s, "cam.setup.delete", json!({"setup": first}));
+    match check_setup(&s, &s.doc.manufacture.setups[0]) {
+        ZeroCheck::Unresolved(why) => assert!(why.contains("no longer in the program"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(close(origin(&mut s, 0), [42.0, -2.0, -0.5]));
+}
+
+/// Verify Vera on #630: a side of the stock carried from an earlier setup is refused, top and
+/// sides as well as the bottom, since that box is deliberately too big; a setup whose stock turns
+/// carried afterwards keeps its zero, and its box picks report as unresolved, naming the axis.
+#[test]
+fn a_carried_stock_has_no_box_side_to_put_zero_on() {
+    let mut s = session_with_part();
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.5});
+    let first = run(&mut s, "cam.setup.create", json!({"stock_around": around}))["setup"].as_str().unwrap().to_string();
+    let sides = json!([
+        {"on": "side", "of": "part", "axis": "x", "side": "min"},
+        {"on": "side", "of": "part", "axis": "y", "side": "min"},
+        {"on": "side", "of": "stock", "axis": "z", "side": "max"},
+    ]);
+    let e = s
+        .execute("cam.setup.create", &json!({"stock": {"kind": "from_setup", "setup": first}, "wcs": {"origin_at": {"at": "picks", "picks": sides}}}))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("zero pick 3: Z: This stock is carried from the setup before"), "{e}");
+    let second = run(&mut s, "cam.setup.create", json!({"stock_around": around, "wcs": {"origin_at": {"at": "picks", "picks": sides}}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let was = origin(&mut s, 1);
+    assert!(close(was, [0.0, 0.0, 21.0]), "{was:?}");
+    run(&mut s, "cam.setup.update", json!({"setup": second, "stock": {"kind": "from_setup", "setup": first}}));
+    assert!(close(origin(&mut s, 1), was));
+    match crate::cmd::manufacture_zero::check_setup(&s, &s.doc.manufacture.setups[1]) {
+        crate::cmd::manufacture_zero::ZeroCheck::Unresolved(why) => assert!(why.contains("Z: This stock is carried"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Verify Vera on #630: the part's box in a turned setup is its real reach along each setup axis,
+/// never the turned corners of its box in the design's axes. A round part in a setup turned 30
+/// degrees about Z: its lowest X in the setup is one radius from its axis.
+#[test]
+fn a_turned_setup_measures_the_parts_real_box() {
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 20, "base": [0, 0, 0], "body_name": "Part"}));
+    let (c, n) = (30.0_f64.to_radians().det_cos(), 30.0_f64.to_radians().det_sin());
+    let turned = |origin_at: Value| json!({"part_bodies": ["Part"], "wcs": {"x_axis": [c, n, 0.0], "z_axis": [0, 0, 1], "origin_at": origin_at}});
+    let want = [-10.0 * c + 10.0 * n, -10.0 * n - 10.0 * c, 0.0];
+    let sides = json!([
+        {"on": "side", "of": "part", "axis": "x", "side": "min"},
+        {"on": "side", "of": "part", "axis": "y", "side": "min"},
+        {"on": "side", "of": "part", "axis": "z", "side": "min"},
+    ]);
+    run(&mut s, "cam.setup.create", turned(json!({"at": "picks", "picks": sides})));
+    assert!(close(origin(&mut s, 0), want), "{:?} want {want:?}", origin(&mut s, 0));
+    run(&mut s, "cam.setup.create", turned(json!({"at": "model", "x": "min", "y": "min", "z": "min"})));
+    assert!(close(origin(&mut s, 1), want), "{:?} want {want:?}", origin(&mut s, 1));
+}
+
 /// Verify Vera, on the plan: a stored zero and picks that disagree are never saved together, and
 /// a zero never moves by itself.
 #[test]
@@ -886,6 +1181,146 @@ fn another_way_of_setting_zero_drops_the_picks_and_a_changed_part_only_reports()
     assert!(close(origin(&mut s, 0), stored));
 }
 
+/// George (2026-12-22): clicking a circle should put zero at its center, and a construction point
+/// should be pickable. A hole's or boss's wall and rim, a corner, a construction point, axis and
+/// plane, and a sketch point and circle all give zero; one that is gone says so.
+#[test]
+fn zero_goes_on_a_circles_center_and_on_construction_and_sketch_geometry() {
+    use crate::Sel;
+    use crate::cmd::manufacture_pick::Clicked;
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup, corner, read, reference, spot};
+    use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    // An inch design: bare lengths sent are inches; points, sent (a base) and read back, are mm.
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 1.0, "height": 1.0, "base": [12.7, 25.4, 0], "body_name": "Part"}));
+    let plane = run(&mut s, "construct.plane.offset", json!({"base": "XY", "offset": 2.0, "name": "Two inch"}))["feature"].as_u64().unwrap();
+    let axis = run(&mut s, "construct.axis.two_planes", json!({"a": "XZ", "b": "YZ", "name": "Spine"}))["feature"].as_u64().unwrap();
+    let point =
+        run(&mut s, "construct.point.three_planes", json!({"a": "Two inch", "b": "XZ", "c": "YZ", "name": "Peg"}))["feature"].as_u64().unwrap();
+    let sketch = run(&mut s, "sketch.create", json!({"plane": "XY"}))["sketch"].as_u64().unwrap();
+    run(&mut s, "sketch.circle.center", json!({"center": [76.2, 50.8], "radius": 0.5}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [1, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let st = s.world_state().unwrap();
+    let ss = st.sketch(sketch).unwrap();
+    let round = |c: &&solidcraft_sketch::Curve| matches!(c.kind, solidcraft_sketch::CurveKind::Circle { .. });
+    let circle = ss.sketch.curves.iter().find(round).unwrap().id.clone();
+    let line = ss.sketch.curves.iter().find(|c| !round(c)).unwrap().id.clone();
+
+    // Clicks: the round wall and the rim give the center.
+    let b = st.body("Part").unwrap();
+    let wall = (0..b.body.face_count())
+        .find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(solidcraft_kernel::FaceSurface::Cylinder { .. })))
+        .unwrap();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let on_wall = |axes: &[[f64; 3]]| spot(&st, Clicked::Face { body: "Part", index: wall }, [38.1, 25.4, 10.0], axes).unwrap().1;
+    // For Z the wall has no height to give: the spot clicked is kept.
+    assert!(matches!(on_wall(&[z]), ZeroGeometry::OnFace { .. }) && matches!(on_wall(&[x, z]), ZeroGeometry::OnFace { .. }));
+    let wall = on_wall(&[x, y]);
+    assert!(matches!(wall, ZeroGeometry::Axis { .. }), "{wall:?}");
+    let rim =
+        (0..b.body.edge_count()).find(|i| solidcraft_kernel::edge_circle(&b.body, *i).is_some_and(|c| (c.center.z - 25.4).abs() < 1e-9)).unwrap();
+    let (_, rim) = spot(&st, Clicked::Edge { body: "Part", index: rim, near: [38.1, 25.4, 25.4] }, [38.1, 25.4, 25.4], &[x, y]).unwrap();
+    assert!(corner(&st, "Part", [0.0, 0.0, 99.0]).is_err() && corner(&st, "Nope", [0.0; 3]).is_err());
+    let named = |f: u64, n: &str| ZeroPick::Construction { feature: f, name: n.into() };
+    let peg = named(point, "Peg");
+    assert_eq!(reference(&st, &Sel::ConstructionPoint { name: "Peg".into(), feature: Some(point) }), Some(Ok(peg.clone())));
+    let round = ZeroPick::Sketch { sketch, id: circle.clone() };
+    assert_eq!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: circle }), Some(Ok(round.clone())));
+    assert!(reference(&st, &Sel::ExternalSketchCurve { sketch, id: line }).unwrap().is_err(), "a line has no center");
+    assert_eq!(reference(&st, &Sel::Axis { name: "X".into(), feature: None }), None, "the origin's own axis is no feature");
+
+    // What each gives.
+    let params = json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let at = |picks: &[ZeroPick]| read(&s, &params, picks).unwrap();
+    let part = |geometry: ZeroGeometry| ZeroPick::Part { body: "Part".into(), geometry };
+    let zero = |picks: &[ZeroPick], want: [f64; 3]| {
+        let got = at(picks);
+        assert!(got.zero.as_ref().is_ok_and(|p| close(*p, want)), "{picks:?}: {got:?}");
+    };
+    // The rim closes on a vertex of the same name: the center wins, in the picks and in the plain
+    // origin by geometry.
+    let ZeroGeometry::Point { name } = &rim else { panic!("{rim:?}") };
+    let geometry = format!("Part::{name}");
+    assert_eq!(crate::cmd::manufacture_pick::zero_kind(&st, &geometry), Some(crate::cmd::manufacture_pick::Zero::RoundCentre));
+    let by_geometry = json!({"wcs": {"origin_at": {"at": "point", "geometry": geometry}}, "stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}});
+    assert!(close(crate::cmd::manufacture::setup_preview(&s, &by_geometry).unwrap().wcs.origin, [12.7, 25.4, 25.4]));
+    zero(&[part(rim)], [12.7, 25.4, 25.4]);
+    zero(&[part(wall), named(plane, "Two inch")], [12.7, 25.4, 50.8]);
+    zero(std::slice::from_ref(&peg), [0.0, 0.0, 50.8]);
+    zero(std::slice::from_ref(&round), [76.2, 50.8, 0.0]);
+    assert_eq!(at(&[named(axis, "Spine")]).pins, vec![Ok("X Y".to_string())]);
+    // Inside an axis-by-axis zero: X and Y at the sketch circle's center, Z at the stock's bottom.
+    let rows = json!([
+        {"on": "axes", "axes": ["x", "y"], "pick": round},
+        {"on": "side", "of": "stock", "axis": "z", "side": "min"},
+    ]);
+    zero(&serde_json::from_value::<Vec<ZeroPick>>(rows).unwrap(), [76.2, 50.8, 0.0]);
+    let gone = at(&[named(9999, "Gone"), ZeroPick::Sketch { sketch, id: "nope".into() }]);
+    assert!(gone.pins.iter().all(Result::is_err), "{gone:?}");
+
+    // Saved on the construction point, the zero holds against it; a point that is gone leaves it
+    // unresolved, by name.
+    let picks = json!([peg]);
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_around": {"side": 0.1, "top": 0.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "picks", "picks": picks}}}),
+    );
+    let setup = s.doc.manufacture.setups[0].clone();
+    assert!(close(setup.wcs.origin, [0.0, 0.0, 50.8]));
+    assert_eq!(check_setup(&s, &setup), ZeroCheck::Holds);
+    let mut lost = setup;
+    lost.zero_from = Some(vec![named(9999, "Peg")]);
+    assert!(matches!(check_setup(&s, &lost), ZeroCheck::Unresolved(why) if why.contains("Peg")));
+}
+
+/// The setup form's helpers: a click read as a pick, and the picks read before anything is
+/// saved, with the axes each pins and what is still missing.
+#[test]
+fn the_form_reads_a_click_and_the_picks_before_saving() {
+    use crate::cmd::manufacture_pick::Clicked;
+    use crate::cmd::manufacture_zero::{clicked, read};
+    use solidcraft_doc::manufacture::model::{ZeroGeometry, ZeroPick};
+    let mut s = session_with_part();
+    let (top, back) = (flat_face(&mut s, "Part", [0.0, 0.0, 1.0]), flat_face(&mut s, "Part", [0.0, 1.0, 0.0]));
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let index = solidcraft_doc::naming::face_names(b).iter().position(|n| *n == top).unwrap();
+    assert_eq!(clicked(&st, Clicked::Face { body: "Part", index }).unwrap(), ("Part".to_string(), ZeroGeometry::Face { name: top.clone() }));
+    // A box's edges are straight: an edge is a line pick.
+    let (_, edge) = clicked(&st, Clicked::Edge { body: "Part", index: 0, near: [0.0; 3] }).unwrap();
+    assert!(matches!(edge, ZeroGeometry::Edge { .. }));
+    assert!(clicked(&st, Clicked::Face { body: "Nope", index: 0 }).is_err());
+    assert!(clicked(&st, Clicked::Face { body: "Part", index: 999 }).is_err());
+
+    let part = |name: &str| ZeroPick::Part { body: "Part".into(), geometry: ZeroGeometry::Face { name: name.into() } };
+    let params = json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}, "wcs": {"origin_at": {"at": "design"}}});
+    let corner = ZeroPick::Stock { geometry: ZeroGeometry::Point { name: "-x-y+z".into() } };
+    let got = read(&s, &params, &[part(&top), part(&back), part("no such face")]).unwrap();
+    assert_eq!(got.pins[0], Ok("Z".to_string()));
+    assert_eq!(got.pins[1], Ok("Y".to_string()));
+    assert!(got.pins[2].as_ref().is_err_and(|e| e.contains("no face")));
+    assert!(got.zero.as_ref().is_err_and(|e| e.contains("zero pick 3")));
+    let got = read(&s, &params, &[part(&top), part(&back)]).unwrap();
+    assert!(got.zero.as_ref().is_err_and(|e| e.contains("slide along X")), "{got:?}");
+    let got = read(&s, &params, &[corner]).unwrap();
+    assert_eq!(got.pins, vec![Ok("X Y Z".to_string())]);
+    assert!(got.zero.is_ok_and(|p| close(p, [-2.0, -2.0, 21.0])));
+    // Picks for some axes read as the axes they set (Verify Vera on #656): X and Y from the
+    // stock's corner, Z from the stock's bottom.
+    let side: ZeroPick = serde_json::from_value(json!({"on": "side", "of": "stock", "axis": "z", "side": "min"})).unwrap();
+    let axes: ZeroPick =
+        serde_json::from_value(json!({"on": "axes", "axes": ["x", "y"], "pick": {"on": "stock", "geometry": {"kind": "point", "name": "-x-y+z"}}}))
+            .unwrap();
+    let got = read(&s, &params, &[side, axes]).unwrap();
+    assert_eq!(got.pins, vec![Ok("Z".to_string()), Ok("X Y".to_string())]);
+    assert!(got.zero.as_ref().is_ok_and(|p| close(*p, [-2.0, -2.0, 0.0])), "{:?}", got.zero);
+    // Nothing was made.
+    assert!(program(&mut s)["setups"].as_array().is_none_or(Vec::is_empty));
+}
+
 /// Where the work offset sits on the machine (#433): typed on create or update, carried by a
 /// zero move, cleared with `null`, a value past the limit refused with nothing changed.
 #[test]
@@ -916,4 +1351,28 @@ fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
     assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
     run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
     assert_eq!(place(&mut s), Value::Null);
+}
+
+#[test]
+fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwise() {
+    // Verify Vera on #661: a scripted or MCP 2D chamfer that leaves `past_model` out cuts its
+    // Width past a modelled chamfer, as the form's does; only a file saved before 2026-12-22
+    // reads it false. One that says false keeps it, in either orientation.
+    let three = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5});
+    let tilted = json!({"kind": "positional", "strategy": {"strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5}});
+    use super::{OperationKind, command_kind, model, read_kind};
+    let past = |k: &OperationKind| match k {
+        OperationKind::ThreeAxis(model::Strategy::Chamfer2d { past_model, .. }) => Some(*past_model),
+        _ => None,
+    };
+    assert_eq!(past(&read_kind("t", &three).unwrap()), Some(true));
+    assert_eq!(command_kind(&tilted)["strategy"]["past_model"], json!(true), "a tilted one too");
+    let mut said = three.clone();
+    said["past_model"] = json!(false);
+    assert_eq!(past(&read_kind("t", &said).unwrap()), Some(false));
+    // As a file reads it: false.
+    assert_eq!(past(&serde_json::from_value::<OperationKind>(three).unwrap()), Some(false));
+    // Other strategies are passed through untouched.
+    let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
+    assert_eq!(command_kind(&face), face);
 }

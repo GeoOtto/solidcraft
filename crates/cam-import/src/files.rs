@@ -23,6 +23,18 @@ pub(crate) fn relative(relative: &str) -> Result<(), String> {
     if bad { Err(format!("{relative:?} is not a file inside the job's folder")) } else { Ok(()) }
 }
 
+/// The path of the file at `rel` in the job folder `root`, for a caller that opens it itself (the
+/// model): refused when it is not there, or lies outside the folder (a link may point out of it).
+pub fn file_in(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    relative(rel)?;
+    let inside = root.canonicalize().map_err(|e| format!("the job's folder can't be opened ({e})"))?;
+    let real = inside.join(rel).canonicalize().map_err(|e| format!("{rel} can't be opened ({e})"))?;
+    if !real.starts_with(&inside) {
+        return Err(format!("{rel} is outside the job's folder"));
+    }
+    Ok(root.join(rel))
+}
+
 /// A job folder on disk.
 pub struct FolderBundle {
     root: PathBuf,

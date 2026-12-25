@@ -18,6 +18,10 @@
 //! - under TCPC a `G01` at the machine's top feed is read as a rapid: that is how the post writes
 //!   one there, since Haas allows no rapid with G234 on.
 //!
+//! - cutter compensation (`G41`/`G42 D` until `G40`): an operation posted with Wear or Inverse wear
+//!   writes the tool's centre at nominal size, so its moves are read as written, which is where the
+//!   tool goes while its wear offset is 0. [`read_back_posted`] is told which operations those are.
+//!
 //! Not followed move by move, and said so in a finding: engraved text (`G47`, the control's own
 //! letters), the Renishaw probing cycles (`G65 P9811`..`P9816` and the angle cycle `P9843`,
 //! which end where they started; the protected move `P9810` is read as a feed move), the checks
@@ -25,9 +29,11 @@
 //! after a check on `#v` (read as no turn until `G69`: the post turns by the angle probed at the
 //! machine, within the check's tolerance; [`read_back_probed`] turns them by a value given for
 //! that angle). Any other `G68` (a typed angle, or a variable with no
-//! check) is unread and X and Y are unknown until `G69`; an `IF` that is not a `#3000` alarm is
-//! unread. A block the reader does not know is a
-//! finding with its line, never skipped silently; the blocks after it are still read.
+//! check) is unread and X and Y are unknown until `G69`. An `IF` that is not a `#3000` alarm is
+//! unread. A block the reader does not know is a finding with its line, never skipped silently; the
+//! blocks after it are still read. A `G41`/`G42` in any other operation writes the part's edge, and
+//! the control moves the tool off it by an offset the program doesn't hold: X and Y are unknown
+//! until `G40`.
 //!
 //! What a typed Manual NC line can hold that this post never writes, and the reader will not guess
 //! at, is a finding too: an incremental (`G91`) move on an axis whose place is not known (that axis
@@ -38,10 +44,15 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
-use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
+use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
+
+/// The control's length step (Haas: 4 places in inch, 3 in mm), in mm: a posted arc's ends sit on
+/// its circle only to within this rounding (`NcReadBack::resolution`).
+const INCH_STEP_MM: f64 = 0.00254;
+const MM_STEP_MM: f64 = 0.001;
 
 /// Haas Setting 22, Can Cycle Delta Z, at its default (inches): how far `G73` backs off after a
 /// peck, and how far above the last peck's depth `G83` comes back down at rapid
@@ -64,6 +75,28 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
     read_back_probed(text, machine, operations, &[])
 }
 
+/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+#[must_use]
+pub fn operation_comment(name: &str) -> String {
+    comment_text(name)
+}
+
+/// [`read_back`], told each operation's cutter compensation, so the moves under `G41`/`G42` in one
+/// posted with Wear or Inverse wear are followed. Two operations of one name read as one: they are
+/// followed only when both write the tool's centre.
+pub fn read_back_posted(text: &str, machine: &Machine, operations: &[(&str, Compensation)]) -> NcReadBack {
+    let names: Vec<&str> = operations.iter().map(|(name, _)| *name).collect();
+    let mut r = Reader::new(machine, &names);
+    let centre = |name: &String| {
+        // Not Computer: its post writes no G41, so one there was typed (Manual NC).
+        let mut same = operations.iter().filter(|(o, _)| comment_text(o) == *name).peekable();
+        same.peek().is_some() && same.all(|(_, comp)| matches!(comp, Compensation::Wear | Compensation::InverseWear))
+    };
+    r.centre_comp = r.sections.iter().filter(|name| centre(name)).cloned().collect();
+    r.read(text);
+    r.out
+}
+
 /// [`read_back`], with the values the program's probed variables are taken to hold at the
 /// machine (`(520, 0.3)`: `#520` holds 0.3), for a "what if the part sits turned" reading.
 ///
@@ -76,10 +109,7 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
 pub fn read_back_probed(text: &str, machine: &Machine, operations: &[&str], probed: &[(u32, f64)]) -> NcReadBack {
     let mut r = Reader::new(machine, operations);
     r.probed = probed.to_vec();
-    for (i, raw) in text.lines().enumerate() {
-        r.line = i + 1;
-        r.read_line(raw.trim());
-    }
+    r.read(text);
     r.out
 }
 
@@ -140,6 +170,10 @@ struct Reader {
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
+    /// The operations whose `G41`/`G42` moves are the tool's centre ([`read_back_posted`]).
+    centre_comp: Vec<String>,
+    /// `G41`/`G42` is in force on a part edge: X and Y stay unknown until `G40`.
+    comp_edge: bool,
     /// The values the probed variables are taken to hold ([`read_back_probed`]).
     probed: Vec<(u32, f64)>,
     /// A `G68` followed by a probed value: the centre X Y (mm, in the work offset) and the angle
@@ -175,7 +209,8 @@ impl Reader {
     fn new(machine: &Machine, operations: &[&str]) -> Self {
         let top = if machine.max_feed.is_finite() && machine.max_feed > 0.0 { machine.max_feed } else { machine.rapid_feed };
         Self {
-            out: NcReadBack::default(),
+            // Read as inch until G21 says otherwise (see `inch`).
+            out: NcReadBack { resolution: INCH_STEP_MM, ..NcReadBack::default() },
             line: 0,
             sections: operations.iter().map(|o| comment_text(o)).collect(),
             section: None,
@@ -202,8 +237,18 @@ impl Reader {
             units_named: false,
             guards: Vec::new(),
             turned_unknown: false,
+            centre_comp: Vec::new(),
+            comp_edge: false,
             probed: Vec::new(),
             turn: None,
+        }
+    }
+
+    /// Every line of the program, in order.
+    fn read(&mut self, text: &str) {
+        for (i, raw) in text.lines().enumerate() {
+            self.line = i + 1;
+            self.read_line(raw.trim());
         }
     }
 
@@ -262,7 +307,7 @@ impl Reader {
                 self.unknown.retain(|u| *u != l);
             }
         }
-        if self.turned_unknown {
+        if self.turned_unknown || self.comp_edge {
             self.lose_xy(&mut to);
         }
         self.at = to;
@@ -281,6 +326,7 @@ impl Reader {
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
             if self.sections.contains(&text) {
+                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
                 self.section = Some(text);
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);
@@ -313,6 +359,9 @@ impl Reader {
         };
         if ws.iter().any(|w| w.letter == 'G' && w.number == Some(68.0)) {
             return self.turn(raw, &ws);
+        }
+        if ws.iter().any(|w| w.letter == 'G' && w.number == Some(10.0)) {
+            return self.offset_c(raw, &ws);
         }
         self.text = raw.to_string();
         // P is a number, not a length or time, on these: `G154 P7`, `G65 P9810`, `G47 P0`, `G187 P3`.
@@ -354,10 +403,20 @@ impl Reader {
         }
     }
 
+    /// Names `what` when it runs outside the XY plane: the post always writes `G17` before it, and
+    /// it is read as if it had.
+    fn needs_g17(&mut self, what: &str) {
+        if self.plane != 17 {
+            let what = format!("{what} with G{} in force: it needs G17, and is read as if it had it", self.plane);
+            self.out.findings.push(NcFinding::NotFollowed { line: self.line, what });
+        }
+    }
+
     /// One block: its modal codes, then its motion. An error leaves the modal state as the codes
     /// before the error set it.
     fn block(&mut self, b: &Block) -> Result<(), String> {
         if b.g.contains(&65) {
+            self.needs_g17("a macro call");
             return self.macro_call(b);
         }
         let mut machine = false;
@@ -365,6 +424,7 @@ impl Reader {
         let mut motion = None;
         let mut engrave = false;
         let mut dwell = false;
+        let mut comp = None;
         for &g in &b.g {
             match g {
                 0 => motion = Some(Motion::Rapid),
@@ -380,6 +440,7 @@ impl Reader {
                 21 => {
                     self.inch = false;
                     self.units_stated = true;
+                    self.out.resolution = self.out.resolution.min(MM_STEP_MM);
                 }
                 28 => home = true,
                 // G69 ends a G68 turn (see `turn`). After one the reader couldn't follow, X and
@@ -388,7 +449,9 @@ impl Reader {
                     self.turned_unknown = false;
                     self.turn = None;
                 }
-                40 | 94 => {}
+                40 => self.comp_edge = false,
+                41 | 42 => comp = Some(g),
+                94 => {}
                 43 => {
                     let h = b.get('H').and_then(whole).ok_or("G43 has no H word")?;
                     self.h = Some(h);
@@ -426,6 +489,9 @@ impl Reader {
                 g => return Err(format!("G{g} is not a code this reader knows")),
             }
         }
+        if let Some(g) = comp {
+            self.compensation(g, b, motion.or(self.motion))?;
+        }
         if let Some(f) = b.get('F') {
             self.feed = self.length(f);
         }
@@ -450,6 +516,9 @@ impl Reader {
             }
         }
         // Stops and the spindle stop come after the block's motion; checked below.
+        if engrave || matches!(motion, Some(Motion::Cycle(_))) {
+            self.needs_g17(if engrave { "G47" } else { "a canned cycle" });
+        }
         if engrave {
             self.engrave(b)?;
         } else if dwell {
@@ -477,6 +546,24 @@ impl Reader {
                 3 | 6 | 8 | 9 | 10 | 11 | 12 | 13 | 73 | 74 | 83 | 84 | 88 | 89 => {}
                 m => return Err(format!("M{m} is not a code this reader knows")),
             }
+        }
+        Ok(())
+    }
+
+    /// `G41`/`G42 D`: nothing to follow where the program's X and Y are the tool's centre; else they
+    /// are lost until `G40`.
+    fn compensation(&mut self, g: u32, b: &Block, motion: Option<Motion>) -> Result<(), String> {
+        if !self.section.as_ref().is_some_and(|name| self.centre_comp.contains(name)) {
+            self.comp_edge = true;
+            let what = format!("G{g}: the control moves the tool off the programmed line by its offset, which the program doesn't hold");
+            self.out.findings.push(NcFinding::NotFollowed { line: self.line, what });
+        }
+        self.needs_g17("cutter compensation");
+        if b.get('D').and_then(whole).is_none() {
+            return Err(format!("G{g} has no D word"));
+        }
+        if !matches!(motion, Some(Motion::Rapid | Motion::Linear)) {
+            return Err(format!("G{g} comes on over a straight move, not on an arc or in a cycle"));
         }
         Ok(())
     }
@@ -533,6 +620,8 @@ impl Reader {
                 let rapid = self.tcpc && self.top_feed > 0.0 && (self.feed - self.top_feed).abs() < FEED_SAME;
                 self.move_to(if rapid { NcMotionKind::Rapid } else { NcMotionKind::Linear }, to);
             }
+            // Off the arc by an offset nobody knows here: only where Z ends is known.
+            Motion::Cw | Motion::Ccw if self.comp_edge => self.move_to(NcMotionKind::Linear, to),
             Motion::Cw | Motion::Ccw => {
                 let start = self.at.xyz().ok_or("an arc whose start is not known")?;
                 // The plane's two offset words, which axes they are, and its normal.
@@ -732,8 +821,9 @@ impl Reader {
         let Some((condition, then)) = if_parts(without_sequence(raw)) else {
             return self.unread(raw, "an IF the reader can't take apart");
         };
-        if !then.trim_start().starts_with("#3000=") {
-            return self.unread(raw, "an IF that does more than raise an alarm (#3000): the reader can't follow it");
+        // #3006 is the control's message stop: the program waits and goes on at Cycle Start.
+        if !["#3000=", "#3006="].iter().any(|stop| then.trim_start().starts_with(stop)) {
+            return self.unread(raw, "an IF that does more than raise an alarm or a stop (#3000, #3006): the reader can't follow it");
         }
         if let Some(guard) = guard(condition) {
             self.guards.retain(|(v, _)| *v != guard.0);
@@ -741,7 +831,7 @@ impl Reader {
         }
         self.out.findings.push(NcFinding::NotFollowed {
             line: self.line,
-            what: "a check the control makes at the machine (IF ... #3000 alarm): read as passing".into(),
+            what: "a check the control makes at the machine (IF ... #3000 alarm or #3006 stop): read as passing".into(),
         });
     }
 
@@ -788,6 +878,43 @@ impl Reader {
             line: self.line,
             what: format!("G68 turns the moves after it by the angle probed at the machine, up to {b} degrees (the check before it) until G69: they are read unturned"),
         });
+    }
+
+    /// `G10 L2|L20 P<n> G91 C#v`: the post adds the angle probed at the machine to the work
+    /// offset's C, after a check that alarms when `#v` is over the tolerance (angle plan step 6).
+    /// The moves after it are read with C as written, not turned by that angle, and said so with
+    /// how far it may be. `G10 ... G91 C-#v` takes it back off after the setup's last operation.
+    /// `G91` stays in force, as at the control (the post writes `G90` next). Any other `G10`
+    /// changes an offset the reader doesn't follow: unread.
+    fn offset_c(&mut self, raw: &str, ws: &[Word]) {
+        self.text = raw.to_string();
+        let is = |w: &Word, l: char, n: f64| w.letter == l && w.number == Some(n);
+        let known = ws.iter().all(|w| {
+            w.letter == 'N' || w.letter == 'P' || w.letter == 'C' || is(w, 'G', 10.0) || is(w, 'G', 91.0) || is(w, 'L', 2.0) || is(w, 'L', 20.0)
+        });
+        let limit = c_variable(raw).and_then(|v| self.guards.iter().find(|(g, _)| *g == v).map(|(_, b)| *b));
+        let incremental = ws.iter().any(|w| is(w, 'G', 91.0));
+        // `C-#v`: the post taking the angle back off after the setup's last operation.
+        let back_off = raw.contains("C-#") && c_variable(raw).is_some();
+        match (known && incremental, limit) {
+            (true, _) if back_off => {
+                self.absolute = false;
+                self.out.findings.push(NcFinding::NotFollowed {
+                    line: self.line,
+                    what: "G10 takes the angle probed at the machine back off the work offset's C".into(),
+                });
+            }
+            (true, Some(b)) => {
+                self.absolute = false;
+                self.out.findings.push(NcFinding::NotFollowed {
+                    line: self.line,
+                    what: format!(
+                        "G10 adds the angle probed at the machine, up to {b} degrees (the check before it), to the work offset's C: the moves after it are read with C as written"
+                    ),
+                });
+            }
+            _ => self.unread(raw, "G10 changes a work offset by a value this reader doesn't follow"),
+        }
     }
 
     /// A `G68` the reader can't follow: unread, and X and Y unknown until `G69`.
@@ -903,6 +1030,14 @@ fn assigned_variable(t: &str) -> Option<u32> {
 /// The variable in a block's `R#v`.
 fn r_variable(raw: &str) -> Option<u32> {
     let rest = &raw[raw.find("R#")? + 2..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// The variable of a `C#v` word.
+fn c_variable(raw: &str) -> Option<u32> {
+    let at = raw.find("C#").map(|i| i + 2).or_else(|| raw.find("C-#").map(|i| i + 3))?;
+    let rest = &raw[at..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }

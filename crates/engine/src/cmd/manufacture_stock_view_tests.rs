@@ -1,9 +1,10 @@
 use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
+use solidcraft_kernel::FaceSurface;
 
-use super::{STOPPED, begin_stock_view};
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate, run};
+use super::{STOPPED, begin_stock_view, stock_toolpaths};
+use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     let mut lo = [f64::INFINITY; 3];
@@ -47,6 +48,7 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
     assert!(shown.notes.is_empty(), "{:?}", shown.notes);
@@ -75,6 +77,106 @@ fn an_operation_with_no_toolpath_is_named_and_a_stop_or_unknown_operation_is_ref
     assert!(begin_stock_view(&s, "no such operation").is_err());
     run(&mut s, "cam.operation.update", json!({"operation": empty, "suppressed": true}));
     assert!(begin_stock_view(&s, &empty).is_err());
+}
+
+/// A semi-finish contour, a probe, the finish contour and a size probe: the probes cut nothing, so
+/// the stock is the one the two contours leave, nothing is said to be missing from it, and
+/// Simulate names the probes once, in plain words, with no red line and the rest still checked.
+#[test]
+fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_line_in_simulate() {
+    let build = |probed: bool| {
+        let (mut s, setup) = plate();
+        run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+        let edge = front_bottom_edge(&s);
+        let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+        let contour = |s: &mut crate::Session, leave: f64| {
+            let mut p = passes(21.0, 0.0);
+            p["radial_stock_to_leave"] = json!(leave);
+            add_op(s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}))
+        };
+        let probe = |s: &mut crate::Session| {
+            run(
+                s,
+                "cam.operation.create",
+                json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+                       "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+            )["operation"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let mut ops = vec![contour(&mut s, 0.5)];
+        if probed {
+            ops.push(probe(&mut s));
+        }
+        ops.push(contour(&mut s, 0.0));
+        if probed {
+            ops.push(probe(&mut s));
+        }
+        for op in &ops {
+            run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        }
+        (s, setup, ops)
+    };
+    let shown = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let (mut bare, bare_setup, two) = build(false);
+    let (semi, finished) = (shown(&bare, &two[0]), shown(&bare, &two[1]));
+    // The finish takes the last .5 mm off all round, 20 deep.
+    assert!(volume(&semi) - volume(&finished) > 0.4 * 200.0 * 20.0, "{} {}", volume(&semi), volume(&finished));
+
+    let (mut s, setup, ops) = build(true);
+    for (op, want) in [(&ops[1], &semi), (&ops[2], &finished), (&ops[3], &finished)] {
+        let got = shown(&s, op);
+        assert!(got.notes.is_empty(), "{:?}", got.notes);
+        assert!((volume(&got) - volume(want)).abs() < 1e-6, "{} {}", volume(&got), volume(want));
+    }
+
+    let probes = [&ops[1], &ops[3]].map(|id| s.doc.manufacture.setups[0].operations.iter().find(|o| o.id == *id).unwrap().name.clone());
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let plain = run(&mut bare, "cam.simulate", json!({"setup": bare_setup}));
+    // Red as without the probes, line for line, and nothing else left unchecked for them. The
+    // second contour's name counts the probe before it, so it is put back first.
+    let name = |s: &crate::Session, id: &str| s.doc.manufacture.setups[0].operations.iter().find(|o| o.id == id).unwrap().name.clone();
+    let red = |r: &serde_json::Value, named: String| [&r["alerts"], &r["unchecked"]].map(|v| v.to_string().replace(&named, "the finish"));
+    assert_eq!(red(&r, name(&s, &ops[2])), red(&plain, name(&bare, &two[1])), "{r}");
+    let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Probing (")).collect();
+    assert!(said.len() == 1 && said[0].contains("not against the stock left") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
+}
+
+/// The stock display never makes a toolpath (Bill, 2026-12-23: a stopped Generate's toolpath came
+/// out of it 30 seconds later): an operation whose Generate was stopped stays without one until
+/// Generate, and the stock follows once it has one.
+#[test]
+fn the_stock_shown_never_makes_the_toolpath_a_stop_left_out() {
+    use crate::cmd::manufacture_toolpath::{begin_generate, operations_without_toolpath, toolpaths_made};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let stopped = begin_generate(&s, &json!({"operation": op})).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(stopped.stopped, [op.as_str()]);
+    let before = stock_toolpaths(&s, &op);
+    assert!(before.missing);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes[0].contains("has no toolpath yet"), "{:?}", shown.notes);
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "uncut: {} vs {full}", volume(&shown));
+    assert_eq!(operations_without_toolpath(&s), [op.as_str()], "nothing was made");
+    assert_eq!(stock_toolpaths(&s, &op), before);
+    let made = toolpaths_made();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let after = stock_toolpaths(&s, &op);
+    assert!(toolpaths_made() > made && !after.missing && after.key != before.key);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes.is_empty() && volume(&shown) < full - 1000.0, "cut: {} of {full}, {:?}", volume(&shown), shown.notes);
+    // A probe after it that has not been generated takes nothing away from that stock.
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let probe = run(&mut s, "cam.operation.create", probe)["operation"].as_str().unwrap().to_string();
+    assert!(!stock_toolpaths(&s, &probe).missing);
+    let after = begin_stock_view(&s, &probe).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(after.notes.is_empty() && (volume(&after) - volume(&shown)).abs() < 1e-6, "{} {:?}", volume(&after), after.notes);
 }
 
 #[test]
@@ -111,8 +213,204 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     assert!(super::run_notes(mfg, &done).is_empty());
     // A setup whose stock body is not given is named, and the run goes on.
     let mut gone = su.clone();
-    gone.stock = Stock::Body { body: "Gone".into() };
+    gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");
+}
+
+/// George, 2026-12-23: "when the setup stock is edited or a toolpath above it is edited it should
+/// not show the old in process stock". A stock shown stops holding as soon as its blank or a
+/// toolpath cut from it changes, and until the new toolpaths are made the stock is the one before
+/// the changed toolpath. What changes after it leaves it standing.
+#[test]
+fn an_edit_above_puts_the_old_stock_away_and_shows_the_one_before_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let face =
+        |s: &mut crate::Session, bottom: f64| add_op(s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, bottom)}));
+    let first = face(&mut s, 20.5);
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let last = face(&mut s, 20.0);
+    let generate = |s: &mut crate::Session| run(s, "cam.operation.generate", json!({"setup": setup}));
+    let shown = |s: &crate::Session, op: &str| begin_stock_view(s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    generate(&mut s);
+    let (at_first, at_pocket, at_last) = (stock_toolpaths(&s, &first), stock_toolpaths(&s, &pocket), stock_toolpaths(&s, &last));
+    let (after_first, after_last) = (volume(&shown(&s, &first)), volume(&shown(&s, &last)));
+    assert!(after_last < after_first - 1000.0, "{after_last} of {after_first}");
+    assert!(!at_last.missing && at_last.still_holds(&at_last) && at_last.still_holds(&at_pocket) && !at_pocket.still_holds(&at_last));
+
+    // The pocket is edited: the stock with its old cut is gone, the one the first face left stands
+    // and is what is shown, with the pocket named.
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 17.0)}}),
+    );
+    let now = stock_toolpaths(&s, &last);
+    assert!(now.missing && !now.still_holds(&at_last) && !now.still_holds(&at_pocket) && now.still_holds(&at_first));
+    assert_eq!(now.key, at_first.key);
+    let held = shown(&s, &last);
+    assert!((volume(&held) - after_first).abs() < 1e-6, "{} vs {after_first}", volume(&held));
+    assert!(held.notes.iter().any(|n| n.contains("has no toolpath yet")) && held.notes.len() == 2, "{:?}", held.notes);
+    // The stock after the first face never read the pocket: it stays.
+    assert_eq!(stock_toolpaths(&s, &first), at_first);
+
+    // Made again, the stock has the shallower pocket.
+    generate(&mut s);
+    let made = stock_toolpaths(&s, &last);
+    assert!(!made.missing && made.key != at_last.key);
+    let deeper = shown(&s, &last);
+    assert!(deeper.notes.is_empty() && volume(&deeper) > after_last + 500.0, "{:?}", deeper.notes);
+
+    // Moved, turned off and deleted: none of them leaves the stock it was cut from standing.
+    let mut before = made;
+    let changes = [
+        ("cam.operation.move", json!({"operation": pocket, "before": first})),
+        ("cam.operation.update", json!({"operation": pocket, "suppressed": true})),
+        ("cam.operation.delete", json!({"operation": first})),
+        // The blank itself: 3 mm to the sides instead of 2.
+        ("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 3.0, "top": 1.0, "bottom": 0.0}})),
+    ];
+    for (id, params) in changes {
+        run(&mut s, id, params.clone());
+        assert!(!stock_toolpaths(&s, &last).still_holds(&before), "{id} {params}");
+        generate(&mut s);
+        before = stock_toolpaths(&s, &last);
+        assert!(!before.missing, "{id} {params}");
+    }
+    // Before anything is made for the new blank, it is the new blank that is shown.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 5.0, "top": 1.0, "bottom": 0.0}}));
+    let blank = shown(&s, &last);
+    let full = rounded_out(&blank, ([-5.0, -5.0, 0.0], [65.0, 45.0, 21.0]));
+    assert!((volume(&blank) - full).abs() < 1e-6, "{} vs {full}", volume(&blank));
+}
+
+/// A setup cut from another's leftover stock: an edit in the first puts the second's stock away
+/// too, and what is shown is the first's stock before the edited toolpath.
+#[test]
+fn an_edit_in_the_setup_a_stock_comes_from_puts_the_later_setups_stock_away() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let face = add_op(&mut s, &second, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    run(&mut s, "cam.operation.generate", json!({"setup": second}));
+    let before = stock_toolpaths(&s, &face);
+    assert!(!before.missing);
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": pocket, "kind": {"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 17.0)}}),
+    );
+    assert!(!stock_toolpaths(&s, &face).still_holds(&before));
+    let shown = begin_stock_view(&s, &face).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "{} vs {full}, {:?}", volume(&shown), shown.notes);
+}
+
+/// A probe and a Manual NC line cut nothing: not generated, edited or moved, they leave the stock
+/// after them standing and shown whole, with nothing said to be missing from it.
+#[test]
+fn a_probe_or_a_manual_line_out_of_date_leaves_the_stock_up() {
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "", "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the part"},
+               "spindle_rpm": 0.0, "cutting_feed": 0.0, "plunge_feed": 0.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": face}));
+    let before = stock_toolpaths(&s, &face);
+    assert!(!before.missing);
+    let shown = begin_stock_view(&s, &face).unwrap().run(&AtomicBool::new(false)).unwrap();
+    let faced = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 20.0]));
+    assert!(shown.notes.is_empty() && (volume(&shown) - faced).abs() < 1.0, "{} vs {faced}, {:?}", volume(&shown), shown.notes);
+    run(&mut s, "cam.operation.update", json!({"operation": probe, "cutting_feed": 900.0}));
+    run(
+        &mut s,
+        "cam.operation.update",
+        json!({"operation": line, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip the part"}}),
+    );
+    run(&mut s, "cam.operation.move", json!({"operation": line, "before": probe}));
+    let now = stock_toolpaths(&s, &face);
+    assert!(!now.missing && now.still_holds(&before) && now.key == before.key);
+}
+
+/// An inch design with the plate (`plate`), an imported STEP blank around it in its own
+/// component, and an outside contour round the plate and an engrave on its top.
+fn plate_in_a_blank() -> (crate::Session, String, Vec<String>, String) {
+    let path = std::env::temp_dir().join(format!("solidcraft-stock-blank-{}-{:?}.step", std::process::id(), std::thread::current().id()));
+    let mut made = crate::Session::default();
+    run(
+        &mut made,
+        "solid.box",
+        json!({"length": "2.75 in", "width": "1.75 in", "height": "0.9 in", "corner": ["-0.125 in", "-0.0625 in", 0], "body_name": "Blank"}),
+    );
+    run(&mut made, "file.export", json!({"path": path.to_string_lossy()}));
+    let (mut s, setup) = plate();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let before: Vec<String> = s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let blank = s.world_state().unwrap().bodies.iter().map(|b| b.name.clone()).find(|n| !before.contains(n)).unwrap();
+    let edge = crate::cmd::manufacture_toolpath::tests::front_bottom_edge(&s);
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let engrave = json!({"kind": "three_axis", "strategy": "engrave", "content": {"content": "text", "text": "I"}, "start": [5.0, 5.0], "top": 20.0,
+        "face": null, "height": 4.0, "depth": 0.2, "angle": 0.0, "clearance": 2.0, "sharp_corners": false});
+    let ops = [contour, engrave].map(|kind| add_op(&mut s, &setup, kind)).to_vec();
+    (s, setup, ops, blank)
+}
+
+#[test]
+fn a_body_as_stock_generates_shows_its_stock_and_is_checked_and_stops() {
+    let (mut s, setup, ops, blank) = plate_in_a_blank();
+    // The imported blank, then the part itself.
+    for (body, high) in [(blank.as_str(), 22.86), ("Part", 20.0)] {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": body}}));
+        let made = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(made["generated"].as_array().map(Vec::len), Some(ops.len()), "{made}");
+        for op in &ops {
+            let shown = begin_stock_view(&s, op).unwrap().run(&AtomicBool::new(false)).unwrap();
+            assert!(shown.notes.is_empty(), "{body} after {op}: {:?}", shown.notes);
+            let (lo, hi) = bounds(&shown.positions);
+            assert!((hi[2] - high).abs() < 0.05 && lo[2].abs() < 0.05, "{body}: {lo:?} {hi:?}");
+        }
+        let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        assert!(!r.to_string().contains("could not be measured"), "{r}");
+        // Stop, pressed while the body is being read, ends it.
+        let stop = AtomicBool::new(false);
+        let job = begin_stock_view(&s, &ops[1]).unwrap();
+        let late = std::thread::scope(|scope| {
+            let running = scope.spawn(|| job.run(&stop).map(|_| ()));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let clock = std::time::Instant::now();
+            let ended = running.join().unwrap();
+            // A machine fast enough has it done before the Stop.
+            assert!(ended.is_ok() || ended == Err(STOPPED.to_owned()), "{ended:?}");
+            clock.elapsed()
+        });
+        assert!(late.as_secs() < 5, "{late:?}");
+    }
 }
