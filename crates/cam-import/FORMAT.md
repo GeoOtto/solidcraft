@@ -27,6 +27,13 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 - Each moves file: 64 MiB. The cap applies to Millmold's stored copy of the moves too.
 - All moves files together: 512 MiB. This counts each file read **and** Millmold's stored copy, so keep the raw moves to roughly half of it.
 
+**Opening an export.** `cam.job.open` (File > Open Fusion Export..., or starting the app with `--cam-job "<folder>"`) makes a new, unsaved design from the export: its model first, then the job. It needs `model`. The design that is open is never touched, and nothing is written to the export.
+
+- The folder may be the export itself, a folder of exports, or a part's folder: the newest export in `<part>/CAM_Data/Fusion export/` is opened then.
+- Write an export as `<name>.partial` and rename it last. A folder ending in `.partial` is never opened.
+- An export inside `<part>/CAM_Data/Fusion export/` belongs to that part: the design's programs go to that part's `G-Code` folder, unless the app was started for a job.
+- The answer lists the toolpaths that can be edited, the locked ones, and those left out with the reason.
+
 **Unknown keys** are refused, so a misspelled key is caught, never silently dropped. In an operation or its `work_plane`, that operation is left out, named with the key. In a setup, its stock, a body, a program or a fixture, the whole job is refused. Only the top level of `job.json` ignores unknown keys. Spell keys exactly as written here.
 
 ## `job.json`
@@ -55,7 +62,8 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `stock` | object | no | See *Stock*. Left out: Millmold sizes a box around the part and says so. |
 | `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
 | `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
-| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. |
+| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. A STEP file keeps a solid once however often it is placed, so one name stands for every placement: in `fixture_bodies` all of them become fixtures, with a note; in `part_bodies` it is one of them, the first unless `part_placement` says which. |
+| `part_placement` | whole number from 1 | no | Which placement of the setup's part body this setup cuts, counted in the model file's order. Only with exactly one name in `part_bodies`; leave it out for the first; when there are several, a note then says that only the first is the setup's part. |
 | `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |
 
 ### Stock
@@ -139,7 +147,7 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 | `source_settings` | object | The source's setting names and values. Shown only. At most 200 entries and 32,000 chars as JSON. |
 | `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`). |
 | `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
-| `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`. Model coordinates. |
+| `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`, to the point of the tool. Model coordinates. |
 
 Each kind reads these fields and picks:
 
@@ -148,7 +156,7 @@ Each kind reads these fields and picks:
 | `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
 | `contour2d` | `edges`, the chain cut: whole closed loops only for now (an open chain keeps the op as its imported toolpath, with a note, until an open-chain contour is built) | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
 | `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
-| `drill` | `holes` | `cycle` (a hole's own `depth` sets how deep) |
+| `drill` | `holes` | `cycle`. Each hole's `depth` sets how deep: what it goes past the floor of the model's hole becomes the drill's point and break-through. The op stays locked, with the reason, when its holes go past their floors by different amounts or stop short of them. |
 | `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |
 
 An example `chamfer2d` block, in inches: a 0.008 in edge break round the top of a 14 by 13.75 by 0.75 in plate (only the first of the four top edges is shown):

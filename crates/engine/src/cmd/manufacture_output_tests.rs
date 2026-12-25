@@ -216,11 +216,11 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
-    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    let gcode = scratch("ending").join("1234-501.a").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    let program = gcode.join("OP50").join("1234-501.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
@@ -276,6 +276,32 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     let r = run(&mut s, "cam.post", json!({"setup": second}));
     assert!(!r["alerts"].to_string().contains("same program name"), "{r}");
     assert!(r["program"].as_str().unwrap().ends_with("102936_OP50-2A.nc"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// OP50.a is another piece of the part: the letter on the part, its own folder spelled as the shop
+/// has it, and the same O number as OP50 (George, 2026-12-24, proshop-project #27).
+#[test]
+fn an_op_with_a_letter_posts_as_its_own_piece() {
+    use solidcraft_cam_sheet::job_file::JobOp;
+    let (mut s, setup, _) = session_with_setup("102936_OP50-1A");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "102936.a_OP50-1A");
+    let gcode = job_folder(&mut s, "lettered-op");
+    s.cam_job.ops = [None, Some("A")].map(|l| JobOp { op: 50, letter: l.map(String::from), ..JobOp::default() }).to_vec();
+    for (setup, folder, name) in [(&setup, "OP50", "102936_OP50-1A"), (&second, "OP50.A", "102936.a_OP50-1A")] {
+        let r = run(&mut s, "cam.post", json!({"setup": setup}));
+        let program = gcode.join(folder).join(format!("{name}.nc"));
+        assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
+        let text = std::fs::read_to_string(&program).unwrap();
+        // The control reads capitals only, so the first line is in them.
+        assert!(text.contains("O05001") && text.contains(&name.to_ascii_uppercase()), "{text}");
+        assert!(!r["warnings"].to_string().contains("O05001") && !r["alerts"].to_string().contains("same program name"), "{r}");
+    }
+    // With only OP50.A on the Work Order, a setup that doesn't say so is filed as OP50, and that is said.
+    s.cam_job.ops.remove(0);
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(r["warnings"].to_string().contains("has OP50.A but no plain OP50"), "{r}");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
