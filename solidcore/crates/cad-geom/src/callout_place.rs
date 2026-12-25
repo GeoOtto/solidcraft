@@ -21,6 +21,8 @@ const OFF_MM: f64 = 0.05;
 const PAST_ENDS: f64 = 10.0;
 /// How near a leader's end is to the round it points at, as a share of the letters' height.
 const AT_RIM: f64 = 0.5;
+/// How near its words a leader's end is the one at them, as a share of the letters' height.
+const AT_WORDS: f64 = 1.5;
 /// A direction's part smaller than this is none.
 const NO_PART: f64 = 1e-6;
 /// How far short of what it measures a dimension's drawn line may stop (its arrow's head is drawn
@@ -340,23 +342,36 @@ fn outside(rim: &Rim, p: Vec3, n: Vec3) -> f64 {
     (across - n * across.dot(n)).len() - rim.radius
 }
 
-/// The rim one of a callout's leader's ends is at, or inside, of those the sheet sees end on.
+/// The rim a callout's leader ends at, or inside, of those the sheet sees end on. The end at the
+/// words points at nothing. None when rounds on two axes are about as near an end.
 pub fn rim_pointed_at(rims: &[Rim], sheet: &Sheet, leader: &[Vec3]) -> Option<Rim> {
     let n = sheet.toward();
-    let near = sheet.wide.min(sheet.high) * AT_RIM;
+    let letter = sheet.wide.min(sheet.high);
+    let at_words = |p: &Vec3| {
+        let off = |d: Vec3| (*p - sheet.middle).dot(d).abs() - sheet.half(d);
+        off(sheet.right) <= letter * AT_WORDS && off(sheet.up) <= letter * AT_WORDS
+    };
+    // A leader too short to tell its two ends apart by that is all there is to go by.
+    let tips: Vec<Vec3> = leader.iter().copied().filter(|p| !at_words(p)).collect();
+    let ends = if tips.is_empty() { leader } else { &tips };
+    let near = letter * AT_RIM;
     let gap = |r: &Rim| {
-        leader
-            .iter()
+        ends.iter()
             .map(|p| outside(r, *p, n))
             .filter(|d| *d <= near)
             .map(f64::abs)
             .min_by(f64::total_cmp)
     };
-    rims.iter()
+    let within: Vec<(Rim, f64)> = rims
+        .iter()
         .filter(|r| parallel(r.axis, n))
         .filter_map(|r| Some((*r, gap(r)?)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(r, _)| r)
+        .collect();
+    let (rim, least) = *within.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let unsure = within
+        .iter()
+        .any(|(r, d)| *d < least * 2.0 + letter * 0.25 && !on_line(r.center, rim.center, n));
+    (!unsure).then_some(rim)
 }
 
 /// The rim a callout stands nearest to, of those the sheet sees end on. `plainly`: none when
@@ -1045,6 +1060,32 @@ mod tests {
         assert_eq!(
             levels.from_point(Vec3::new(5.0, 0.0, 0.0), 5.0),
             [(1, Vec3::X), (0, -Vec3::X)]
+        );
+    }
+
+    #[test]
+    fn a_leader_ends_at_its_arrow_and_not_at_the_hole_its_words_are_beside() {
+        let hole = |x: f64| Rim {
+            center: Vec3::new(x, 0.0, 0.0),
+            axis: Vec3::Z,
+            radius: 3.0,
+        };
+        let holes = [hole(0.0), hole(40.0)];
+        // Words right over the second hole, the leader's end at them nearer its rim than the arrow's
+        // is to the first.
+        let sheet = callout(40.0, 5.5);
+        let words = Vec3::new(35.5, 3.0, 0.0);
+        let at = |leader: &[Vec3]| rim_pointed_at(&holes, &sheet, leader).map(|r| r.center.x);
+        assert_eq!(at(&[Vec3::new(3.6, 0.0, 0.0), words]), Some(0.0));
+        // Ends on two rounds alike tell neither.
+        assert_eq!(
+            at(&[Vec3::new(3.2, 0.0, 0.0), Vec3::new(40.0, -3.1, 0.0)]),
+            None
+        );
+        assert_eq!(
+            at(&[Vec3::new(20.0, 0.0, 0.0), words]),
+            None,
+            "ends at nothing"
         );
     }
 }

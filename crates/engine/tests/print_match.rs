@@ -1495,6 +1495,24 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     assert!(listed(&mut s, untold)["one_of"].is_null());
 }
 
+/// A size names the first sixteen of its places: with more of them on the part, a callout over
+/// several is still in doubt, however many it says.
+#[test]
+fn a_size_with_more_places_than_it_names_is_in_doubt_whatever_its_count() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 230, "width": 40, "height": 20}));
+    for k in 0..20u32 {
+        let base = [15.0 + 10.5 * f64::from(k), 7.25, 0.0];
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": base, "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let up = json!([{"number": 1, "page": 1, "kind": "dimension", "value": 7.25, "places": 2, "count": 4, "deviations": [0.1, -0.1], "lines": ["4X 7.25"]}]);
+    let plane = run(&mut s, "print.to_model", print_of(up, "mm"))["plane"].as_u64().unwrap();
+    assert_eq!(s.doc.manufacture.prints[0].rows[0].size.as_ref().map(|z| z.count), Some(4));
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 999}]}));
+    assert!(done["accepted"] == json!([]) && done["left"][0]["number"] == 1, "{done}");
+    assert_eq!(s.doc.manufacture.prints[0].rows[0].one_of, Some(5), "{done}");
+}
+
 /// Not told which place is meant, a size still isn't in doubt when one dimension is for all of them
 /// (holes in line across it) or a person picked its faces. And a print's plane stays where it is once
 /// a dimension is on it, whatever is accepted next.

@@ -313,8 +313,8 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
     // Each view sees the lengths along it; one seen by two views is one place.
     let lengths = |mm: f64| {
         let seen: Vec<Spans> = Sheet::standard().iter().map(|sheet| Spans::of(st, rims, size, mm, pick, sheet)).collect();
-        // A list cut short is never sure of one.
-        let least = if seen.iter().any(|s| s.more) { 2 } else { 1 };
+        // A list cut short is always in doubt, also for a callout over several places.
+        let least = if seen.iter().any(|s| s.more) { usize::try_from(size.count).map_or(2, |n| n.max(1) + 1) } else { 1 };
         place::count_spans(&seen.into_iter().flat_map(|s| s.spans).collect::<Vec<_>>()).max(least)
     };
     let count = match radius_of(cand) {
