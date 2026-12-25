@@ -1457,28 +1457,6 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
     assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
 
-    // What a dimension was put between, on its plane, in inches: left, right, bottom and top.
-    let reach = |s: &Session| -> Vec<(String, [f64; 4])> {
-        let planes = s.doc.annotations.planes.iter();
-        let of = |pl: &solidcraft_doc::annotations::AnnotationPlane| {
-            let box_of = |c: &solidcraft_sketch::Curve| {
-                let [x0, x1, y0, y1] = match &c.kind {
-                    solidcraft_sketch::CurveKind::Line { a, b } => {
-                        let (a, b) = (pl.sketch.points[*a].pos, pl.sketch.points[*b].pos);
-                        [a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y)]
-                    }
-                    solidcraft_sketch::CurveKind::Circle { c, r } => {
-                        let c = pl.sketch.points[*c].pos;
-                        [c.x - r, c.x + r, c.y - r, c.y + r]
-                    }
-                    other => panic!("{other:?}"),
-                };
-                (format!("{}/{}", pl.id, c.id), [x0, x1, y0, y1].map(|v| v / IN))
-            };
-            pl.sketch.curves.iter().map(box_of).collect::<Vec<_>>()
-        };
-        planes.flat_map(of).collect()
-    };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
     let number = |s: &Session, text: &str| {
         s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text}")).number
@@ -3063,6 +3041,94 @@ fn a_prints_section_moves_to_the_prints_zero_with_the_part() {
 }
 
 /// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
+/// What each dimension was put between, on its plane, in inches: left, right, bottom and top.
+fn reach(s: &Session) -> Vec<(String, [f64; 4])> {
+    const IN: f64 = 25.4;
+    let planes = s.doc.annotations.planes.iter();
+    let of = |pl: &solidcraft_doc::annotations::AnnotationPlane| {
+        let box_of = |c: &solidcraft_sketch::Curve| {
+            let [x0, x1, y0, y1] = match &c.kind {
+                solidcraft_sketch::CurveKind::Line { a, b } => {
+                    let (a, b) = (pl.sketch.points[*a].pos, pl.sketch.points[*b].pos);
+                    [a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y)]
+                }
+                solidcraft_sketch::CurveKind::Circle { c, r } => {
+                    let c = pl.sketch.points[*c].pos;
+                    [c.x - r, c.x + r, c.y - r, c.y + r]
+                }
+                other => panic!("{other:?}"),
+            };
+            (format!("{}/{}", pl.id, c.id), [x0, x1, y0, y1].map(|v| v / IN))
+        };
+        pl.sketch.curves.iter().map(box_of).collect::<Vec<_>>()
+    };
+    planes.flat_map(of).collect()
+}
+
+/// Sizes counted from a bore's center, each on one straight line to the hole it is for: a 0 is as
+/// often on a bore as on a face, and the same size is on both sides of it (tags 6, 14, 15, 19, 20
+/// and 22 of a real print, 2026-12-25).
+#[test]
+fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
+    const IN: f64 = 25.4;
+    let holes = [(1.0, 0.1), (2.5, 0.1), (4.0, 0.4), (5.5, 0.1), (7.0, 0.1)];
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 420.0 + v * 72.0);
+    let under = y(0.0) - 40.0;
+    let told = |lines: bool| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 1.8 * IN, "height": 0.5 * IN}));
+        let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 1.8 * 72.0);
+        for (at, r) in holes {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+            );
+            drawn += &circle([x(at), y(1.0)], r * 72.0);
+            if lines {
+                drawn += &format!("0.5 w {0} {1} m {0} {2} l S ", x(at), under + 10.0, y(1.0));
+            }
+        }
+        let words = [(1.0, "3.000"), (2.5, "1.500"), (4.0, ".000"), (5.5, "1.500"), (7.0, "3.000")];
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99992_Rev_A.pdf");
+        std::fs::write(&print, drawn_print(&words.map(|(at, t)| ((x(at) - 10.0) as f32, under as f32, t)), &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        let rows: Vec<(u64, f64)> = listed["prints"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["text"].as_str().is_some_and(|t| t.contains("1.500") || t.contains("3.000")))
+            .map(|r| (r["number"].as_u64().unwrap(), r["area"][0].as_f64().unwrap()))
+            .collect();
+        assert_eq!(rows.len(), 4, "{listed}");
+        assert!((listed["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 4.0 * IN).abs() < 1e-6, "{listed}");
+        // What each was put between, across the part, left to right on the sheet.
+        let mut rows = rows;
+        rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rows.iter()
+            .map(|(n, _)| {
+                let before = reach(&s);
+                // With another, as Accept all does it.
+                let asked = json!([{"number": n, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+                let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+                done["accepted"].as_array().unwrap().first()?;
+                let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+                Some(new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[0]), e[1].max(c[1])]))
+            })
+            .collect::<Vec<_>>()
+    };
+    let got = told(true);
+    for (got, want) in got.iter().zip([[0.9, 4.4], [2.4, 4.4], [3.6, 5.6], [3.6, 7.1]]) {
+        assert!(got.is_some_and(|g| (g[0] - want[0]).abs() < 1e-6 && (g[1] - want[1]).abs() < 1e-6), "{got:?} is not {want:?}");
+    }
+    // The holes are alike on both sides: with no line, none is told, and none is guessed.
+    assert_eq!(told(false), [None, None, None, None]);
+}
+
 fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
     json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],
         "box_mm": [[x - 2.0, y - 4.0], [x + 2.0, y + 4.0]]})

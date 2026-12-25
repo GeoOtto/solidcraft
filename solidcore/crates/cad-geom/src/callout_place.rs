@@ -30,6 +30,9 @@ const NO_PART: f64 = 1e-6;
 /// How far short of what it measures a dimension's drawn line may stop (its arrow's head is drawn
 /// apart from it), as a share of the letters' height.
 const ARROW: f64 = 1.25;
+/// How far from the place it stands at an ordinate's line may be drawn, as a share of the letters'
+/// height.
+const AT_LINE: f64 = 0.3;
 /// How nearly along its size a dimension's drawn line runs, as the cosine: about 1 degree.
 const DRAWN_ALONG: f64 = 0.9998;
 /// How square a drawn line runs to a direction: about 1 degree, as the cosine.
@@ -602,6 +605,24 @@ impl Span {
         (along, [a.min(b), a.max(b)])
     }
 
+    /// The end it has away from `zero`, when its other end is there and it goes along a model axis
+    /// the way the callout counts.
+    fn end_from(&self, zero: &Zero) -> Option<&End> {
+        let axis = <[f64; 3]>::from(self.along)
+            .iter()
+            .position(|part| part.abs() > 1.0 - 1e-9)?;
+        let place = |e: &End| e.from.first().map(|p| <[f64; 3]>::from(*p)[axis]);
+        let (a, b, at) = (place(&self.a)?, place(&self.b)?, zero.at[axis]?);
+        let from = |here: f64, there: f64| {
+            (here - at).abs() <= SAME_MM && (there - at) * zero.toward[axis] >= 0.0
+        };
+        if from(a, b) {
+            Some(&self.b)
+        } else {
+            from(b, a).then_some(&self.a)
+        }
+    }
+
     /// Where its ends stand along it from the callout, and how far off to the side they are.
     fn stands(&self, sheet: &Sheet) -> (f64, f64, f64) {
         let across = sheet.toward().cross(self.along);
@@ -741,14 +762,24 @@ pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Optio
     (!unsure).then_some(*best)
 }
 
-/// The span counted from the print's zero (the place of it along each model axis, where it has
-/// one): the one with an end there. None when that is none or more than one place. Its line, when it
-/// has one by its words, comes from what it is for, square to the way it counts.
+/// The print's zero as a callout counted from it has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Zero {
+    /// Its place along each model axis, where it has one.
+    pub at: [Option<f64>; 3],
+    /// The way the callout counts from it along each axis: 1, -1, or 0 when not known.
+    pub toward: [f64; 3],
+}
+
+/// The span counted from the print's zero: the one with an end there and the other on the side the
+/// callout counts to. Its line, when it has one by its words, comes from what it is for, square to
+/// the way it counts, so of several places it is the one that line stands at. None when that is
+/// none or more than one place.
 pub fn span_from_zero<'a>(
     sheet: &Sheet,
     spans: &'a [Span],
     lines: &[Vec3],
-    zero: [Option<f64>; 3],
+    zero: &Zero,
 ) -> Option<&'a Span> {
     let near = by_words(sheet, lines);
     let own = !measures_along(sheet, lines).is_empty();
@@ -758,25 +789,55 @@ pub fn span_from_zero<'a>(
         }
         near.is_empty() || near.iter().any(|l| l.way.dot(s.along).abs() <= SQUARE)
     };
-    let from = |s: &&Span| {
-        if !counts(s) {
-            return false;
-        }
-        let (along, at) = s.stand();
-        <[f64; 3]>::from(along)
-            .into_iter()
-            .zip(zero)
-            .any(|(part, zero)| {
-                part > 1.0 - 1e-9
-                    && zero.is_some_and(|z| at.iter().any(|a| (a - z).abs() <= SAME_MM))
-            })
+    let counted: Vec<(&Span, &End)> = spans
+        .iter()
+        .filter(|s| counts(s))
+        .filter_map(|s| Some((s, s.end_from(zero)?)))
+        .collect();
+    let letter = sheet.wide.min(sheet.high);
+    // How far from the end of the callout's line to what a span ends at, for one the line stands at.
+    // The line may step aside to keep clear of the next one: each piece of it is looked at.
+    let drawn_to = |s: &Span, end: &End| {
+        let across = sheet.toward().cross(s.along);
+        let pieces = lines.as_chunks::<2>().0.iter().filter(|[p, q]| {
+            (*q - *p)
+                .normalized()
+                .is_some_and(|way| way.dot(s.along).abs() <= SQUARE)
+        });
+        let tip = |[p, q]: &[Vec3; 2]| {
+            if p.dist(sheet.middle) > q.dist(sheet.middle) {
+                *p
+            } else {
+                *q
+            }
+        };
+        pieces
+            .flat_map(|piece| end.from.iter().map(move |at| *at - tip(piece)))
+            .filter(|off| off.dot(s.along).abs() <= letter * AT_LINE)
+            .map(|off| off.dot(across).abs())
+            .min_by(f64::total_cmp)
     };
-    let mut counted = spans.iter().filter(from);
-    let first = counted.next()?;
+    let drawn: Vec<(&Span, f64)> = if own || near.is_empty() {
+        Vec::new()
+    } else {
+        counted
+            .iter()
+            .filter_map(|(s, end)| Some((*s, drawn_to(s, end)?)))
+            .collect()
+    };
+    let nearest = drawn
+        .iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(s, _)| *s);
+    let first = nearest.or_else(|| counted.first().map(|(s, _)| *s))?;
     let stand = first.stand();
-    counted
-        .all(|s| same_place(&s.stand(), &stand))
-        .then_some(first)
+    let one = |s: &Span| same_place(&s.stand(), &stand);
+    let alone = if drawn.is_empty() {
+        counted.iter().all(|(s, _)| one(s))
+    } else {
+        drawn.iter().all(|(s, _)| one(s))
+    };
+    alone.then_some(first)
 }
 
 /// The span the callout stands at on the print: between its ends, or nearest to that. None when
@@ -1135,11 +1196,14 @@ mod tests {
         let shoulder = line([1.5, 10.0], [9.0, 10.0]);
         assert!(!drawn_another_way(&sheet, &shoulder, Vec3::Y));
         // Nor is it counted from the zero the other way; an ordinate's line runs square to it.
-        let zeros = [Some(0.0); 3];
+        let zeros = Zero {
+            at: [Some(0.0); 3],
+            ..Zero::default()
+        };
         let spans = [span(0.0, 20.0, 20.0)];
-        assert!(span_from_zero(&sheet, &spans, &lines, zeros).is_none());
+        assert!(span_from_zero(&sheet, &spans, &lines, &zeros).is_none());
         let ordinate = line([-3.0, 13.0], [-3.0, 20.0]);
-        assert!(span_from_zero(&sheet, &spans, &ordinate, zeros).is_some());
+        assert!(span_from_zero(&sheet, &spans, &ordinate, &zeros).is_some());
     }
 
     #[test]
@@ -1149,13 +1213,62 @@ mod tests {
             span(0.0, 12.0, 0.0),
             span(12.0, 24.0, 0.0),
         ];
-        let from = |zero: [Option<f64>; 3]| {
-            span_from_zero(&callout(20.0, -8.0), &spans, &[], zero).map(|s| s.a.from[0].x)
+        let from = |at: [Option<f64>; 3]| {
+            let zero = Zero {
+                at,
+                ..Zero::default()
+            };
+            span_from_zero(&callout(20.0, -8.0), &spans, &[], &zero).map(|s| s.a.from[0].x)
         };
         assert_eq!(from([Some(0.0), None, None]), Some(0.0));
         assert_eq!(from([Some(12.0), None, None]), None, "two are at it");
         assert_eq!(from([None, Some(0.0), None]), None, "the other way's zero");
         assert_eq!(from([Some(5.0), None, None]), None);
+    }
+
+    #[test]
+    fn an_ordinate_goes_where_its_own_line_stands() {
+        // Counted from a bore at 20: a hole 12 to either side of it, and one more 30 up from the
+        // right one.
+        let mut far = span(20.0, 32.0, 0.0);
+        far.b.from = vec![Vec3::new(32.0, 30.0, 0.0)];
+        let spans = [span(8.0, 20.0, 0.0), span(20.0, 32.0, 0.0), far];
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        let to = |sheet: &Sheet, lines: &[Vec3], side: f64| {
+            let zero = Zero {
+                at: [Some(20.0), None, None],
+                toward: [side, 0.0, 0.0],
+            };
+            let s = span_from_zero(sheet, &spans, lines, &zero)?;
+            let end = s.end_from(&zero)?.from[0];
+            Some([end.x, end.y])
+        };
+        let over = small(32.0, 40.0);
+        assert_eq!(to(&over, &[], 0.0), None, "either side of it");
+        // The side it counts to tells, and so does its line; the line tells the hole too.
+        assert_eq!(to(&over, &[], -1.0), Some([8.0, 0.0]));
+        assert_eq!(
+            to(&over, &line([32.0, 38.0], [32.0, 31.0]), 0.0),
+            Some([32.0, 30.0])
+        );
+        assert_eq!(
+            to(&over, &line([32.0, 38.0], [32.0, 1.0]), 0.0),
+            Some([32.0, 0.0])
+        );
+        // One that steps aside on its way to its words.
+        let aside = small(35.0, 40.0);
+        let stepped = [
+            line([35.0, 38.0], [35.0, 36.0]),
+            line([35.0, 36.0], [32.0, 34.0]),
+            line([32.0, 34.0], [32.0, 31.0]),
+        ]
+        .concat();
+        assert_eq!(to(&aside, &stepped, 0.0), Some([32.0, 30.0]));
+        assert_eq!(
+            to(&aside, &stepped[..2], 0.0),
+            None,
+            "its line stands at neither"
+        );
     }
 
     #[test]
