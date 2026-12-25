@@ -899,7 +899,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         && w.generating.is_none()
         // The open form's own toolpath first: the two made at once are both slower.
         && !w.live.generating()
-        && !w.live.about_to(ctx.input(|i| i.time))
+        && !w.live.about_to(ctx, ctx.input(|i| i.time))
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {

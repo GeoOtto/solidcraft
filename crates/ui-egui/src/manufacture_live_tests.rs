@@ -414,6 +414,11 @@ fn the_saved_toolpaths_wait_for_a_form_being_typed_in_and_never_for_good() {
             "closed" => w.form = None,
             _ => {}
         }
+        // Nobody touches the window: only the frames it asks for are drawn, and the wait still ends.
+        if how == "unread" {
+            h.frames_at_rest(4.0 * PAUSE_S, 0.02);
+            assert!(h.app.manufacture.as_ref().unwrap().generating.is_some() || made(&h), "started without a mouse move");
+        }
         wait_for(&mut h, how, &made);
     }
 }
