@@ -5185,6 +5185,47 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     (form.side, form.side_set) = (0, true);
     pick(&mut app, &mut form, &|q| pocket(q, 10.0));
     assert_eq!(form.side, 0, "the person's own side stays");
+    // Through Open chain on and off too, with another loop picked after it.
+    for open in [true, false] {
+        set_open_chain(&mut form, open);
+        form.open_chain_set = true;
+    }
+    form.clear_picks();
+    pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+    assert_eq!(form.side, 0, "still theirs");
+}
+
+/// The same part's slot, 2026-12-25: from straight above the edge under the mouse is the wall's top
+/// one, and the contour then "cuts no depth". It goes down to the wall's foot, never through a floor.
+#[test]
+fn a_contour_picked_by_the_top_edge_goes_down_to_its_walls_foot() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    // Half the pocket goes 4 mm deeper.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 4, "height": 4, "corner": [30, 5, 6], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let pocket = |q: &Vec3, z: f64| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let cases: [(&str, &dyn Fn(&Vec3) -> bool, &str); 3] = [
+        ("the pocket's top: its higher floor", &|q| pocket(q, 20.0), "10 mm"),
+        ("the pocket's higher floor: as picked", &|q| pocket(q, 10.0) && q.y > 12.9, "10 mm"),
+        ("the part's top", &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6, "0 mm"),
+    ];
+    for (what, on, bottom) in cases {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        click_edge(&mut app, on);
+        live_pick(&mut app, &mut form, false);
+        measure(&mut app, &mut form);
+        assert_eq!(form.bottom, bottom, "{what}: {:?} {:?}", form.geometry, form.walls_foot);
+        assert_eq!(form.no_depth(&app.session.doc), None, "{what}");
+    }
+    // One wall alone that ends on both floors: the higher.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    set_open_chain(&mut form, true);
+    form.open_chain_set = true;
+    click_edge(&mut app, |q| (q.x - 30.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    measure(&mut app, &mut form);
+    assert_eq!((form.geometry.len(), form.bottom.as_str()), (1, "10 mm"));
 }
 
 /// The look-alike's walk, 2026-12-25: from straight above, all there is of a bore to click is its

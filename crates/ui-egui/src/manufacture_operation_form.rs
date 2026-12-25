@@ -641,6 +641,8 @@ pub struct OperationForm {
     /// Drilling: how far (mm) the drill can go on under every picked hole before it meets the
     /// part; `None` where a hole can't be read.
     pub(crate) open_under: Option<f64>,
+    /// Where the walls that hang from a contour's picked edges end (`walls_foot`), mm.
+    pub(crate) walls_foot: Option<f64>,
     pub break_through: String,
     /// How far the tool stays off the setup's fixtures, sideways and over them (George, 2026-12-24:
     /// "where can i overide the clearance to be smaller").
@@ -1184,6 +1186,7 @@ impl OperationForm {
             drill_depth: 0,
             tip_through: false,
             open_under: None,
+            walls_foot: None,
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_avoid: FixtureAvoid::DEFAULT,
@@ -2409,6 +2412,11 @@ impl OperationForm {
             // 3D: from the stock's top down to the lowest picked face, else the part's bottom
             // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
             s if s.is_3d() => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
+            // Picked by the edges its walls hang from on the part's top, as a click from straight above
+            // does, a contour goes down to their foot; at the edges themselves it would cut nothing.
+            StrategyChoice::Contour if lowest.zip(z("part_top")).is_some_and(|(low, top)| low >= top - 1e-6) => {
+                (self.stock_over_picks().or(z("part_top")), self.walls_foot.or(lowest))
+            }
             _ => (self.stock_over_picks().or(z("part_top")), lowest),
         };
         if let Some(t) = top {
@@ -5705,6 +5713,13 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
             solidcraft_engine::cmd::manufacture_toolpath::open_under(&st, setup, form.plane(), &form.geometry)
         });
     }
+    form.walls_foot = None;
+    if form.strategy == StrategyChoice::Contour {
+        let foot = |st: std::sync::Arc<_>| {
+            solidcraft_engine::cmd::manufacture_plane::walls_foot(&st, &app.session, &form.setup, form.plane(), &form.geometry)
+        };
+        form.walls_foot = app.session.world_state().ok().and_then(foot);
+    }
     if let Ok(answer) = app.run("cam.geometry.measure", params) {
         let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
         let walls = items.clone().map(|i| {
@@ -6334,11 +6349,8 @@ fn draw_side(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
                 form.side = if at == 1 { 2 } else { 0 };
             } else {
                 let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-                tip(ui, tr!("ui.cam_op_tip_side"), |ui| {
-                    let was = form.side;
-                    let drawn = layout::picture_choice(ui, tr!("ui.cam_op_side"), &sides, &["offset", "boundary_fill", "line"], &mut form.side);
-                    form.side_set |= form.side != was;
-                    drawn
+                form.side_set |= tip(ui, tr!("ui.cam_op_tip_side"), |ui| {
+                    layout::picture_choice(ui, tr!("ui.cam_op_side"), &sides, &["offset", "boundary_fill", "line"], &mut form.side)
                 });
             }
         }
