@@ -2024,6 +2024,89 @@ fn a_move_through_a_vise_jaw_is_a_fixture_hit_and_one_beside_it_is_not() {
     assert_eq!(hits_of(&tool), vec![]);
 }
 
+/// Two clamps, 10 and 30 tall: how far in a hit goes is over the clamp it is in, at the place on
+/// the move where it is, whatever stands beside it and however low the move ends.
+#[test]
+fn a_fixture_hit_is_as_deep_as_the_tool_is_in_that_fixture() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    use solidcraft_cam_toolpath::fixtures::ToolBody;
+    fn block(a: [f64; 2], b: [f64; 2]) -> Region2 {
+        let p = [Vec2::new(a[0], a[1]), Vec2::new(b[0], a[1]), Vec2::new(b[0], b[1]), Vec2::new(a[0], b[1])];
+        Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 4] }).collect() }, holes: vec![] }
+    }
+    struct Clamps;
+    const CLAMPS: [(&str, [f64; 2], [f64; 2], f64); 2] = [("low", [0.0, 0.0], [40.0, 40.0], 10.0), ("tall", [200.0, 0.0], [240.0, 40.0], 30.0)];
+    impl solidcraft_cam_toolpath::fixtures::Fixtures for Clamps {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<(String, Region2)>, String> {
+            Ok(CLAMPS.iter().filter(|c| low < c.3).map(|(n, a, b, _)| (n.to_string(), block(*a, *b))).collect())
+        }
+        fn top(&self) -> Option<f64> {
+            Some(30.0)
+        }
+        fn top_near(&self, name: &str, _at: Vec2, _reach: f64) -> Option<f64> {
+            CLAMPS.iter().find(|c| c.0 == name).map(|c| c.3)
+        }
+        fn unchecked(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn names(&self) -> Vec<String> {
+            CLAMPS.iter().map(|c| c.0.to_string()).collect()
+        }
+        fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+            solidcraft_cam_model::FixtureAvoid { radial: 0.0, axial: 0.0 }
+        }
+    }
+    let hits = |moves: &[Move]| solidcraft_cam_toolpath::keep_clear::fixture_hits(&K, &Clamps, &flat_tool(10.0), moves, 10).map(|h| h.0).unwrap();
+    // Level across the low clamp, 1.5 under its top and 21.5 under the other's; its sides are far off.
+    let across = hits(&[Move::rapid([20.0, -60.0, 8.5]), Move::linear([20.0, 100.0, 8.5], 1000.0, MoveRole::Cut)]);
+    assert_eq!(across.len(), 1, "{across:?}");
+    assert!(across[0].fixture == "low" && (across[0].depth - 1.5).abs() < 1e-6, "{across:?}");
+    // The same across the tall one.
+    let across = hits(&[Move::rapid([220.0, -60.0, 28.0]), Move::linear([220.0, 100.0, 28.0], 1000.0, MoveRole::Cut)]);
+    assert!(across.len() == 1 && across[0].fixture == "tall" && (across[0].depth - 2.0).abs() < 1e-6, "{across:?}");
+    // Sloping down over the low clamp to 60 under its foot: deepest between where it goes in and
+    // where the clamp's far side is nearer, read as low as the points beside it.
+    let past = hits(&[Move::rapid([20.0, 20.0, 12.0]), Move::linear([20.0, 180.0, -60.0], 1000.0, MoveRole::Cut)]);
+    assert_eq!(past.len(), 1, "{past:?}");
+    assert!((past[0].at[1] - 37.5).abs() < 1e-6 && (past[0].depth - 7.0).abs() < 1e-6, "{past:?}");
+    // A slope whose lowest point over the clamp (the tool's edge on the clamp's far side, y 45, or
+    // coming up over its near side, y -5) is just over its top is no hit, however low the move
+    // ends; .010 in lower it is.
+    for (y0, y1, edge) in [(-60.0_f64, 180.0_f64, 45.0), (180.0, -60.0, -5.0)] {
+        for (a, b) in [(y0, y1), (y1, y0)] {
+            // Either way along the same line.
+            let line = |z: f64| {
+                let h = |y: f64| [20.0, y, z + 0.5 * (edge - y) * (y1 - y0).signum()];
+                hits(&[Move::rapid(h(a)), Move::linear(h(b), 1000.0, MoveRole::Cut)])
+            };
+            assert_eq!(line(10.01), [], "from {a} to {b}");
+            let low = line(10.01 - 0.254);
+            assert!(low.len() == 1 && low[0].fixture == "low" && low[0].depth > 0.0 && low[0].depth < 0.25, "{low:?}");
+        }
+    }
+    // The tool's center beside the clamp all the way, its edge 1 over it.
+    let beside = hits(&[Move::rapid([44.0, -60.0, 8.5]), Move::linear([44.0, 100.0, 8.5], 1000.0, MoveRole::Cut)]);
+    assert!(beside.len() == 1 && beside[0].fixture == "low" && (beside[0].depth - 1.0).abs() < 1e-6, "{beside:?}");
+    // One move over both: the flutes pass over the low one and are in the tall one, 3 deep.
+    let both = hits(&[Move::rapid([-60.0, 20.0, 27.0]), Move::linear([300.0, 20.0, 27.0], 1000.0, MoveRole::Cut)]);
+    assert!(both.len() == 1 && both[0].fixture == "tall" && (both[0].depth - 3.0).abs() < 1e-6, "{both:?}");
+    // The flutes pass beside the tall clamp; a holder 9 up and 66 wide is in it, and over the low.
+    let mut held = flat_tool(10.0);
+    (held.body_length, held.flute_length) = (9.0, 6.0);
+    held.holder = Some(solidcraft_cam_model::Holder {
+        description: String::new(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 66.0, upper_diameter: 66.0 }],
+    });
+    let along = |x: f64| {
+        let moves = [Move::rapid([x, -60.0, 12.0]), Move::linear([x, 100.0, 12.0], 1000.0, MoveRole::Cut)];
+        solidcraft_cam_toolpath::keep_clear::fixture_hits(&K, &Clamps, &held, &moves, 10).map(|h| h.0).unwrap()
+    };
+    assert_eq!(along(60.0), []);
+    let wide = along(180.0);
+    assert!(wide.len() == 1 && wide[0].fixture == "tall" && wide[0].body == ToolBody::Holder && (wide[0].depth - 9.0).abs() < 1e-6, "{wide:?}");
+}
+
 /// Round bar stock (`radius` about the axis) as the simulation leaves it: its section is made of
 /// square columns `cell` wide, so its outline goes round in steps.
 struct SteppedBar {

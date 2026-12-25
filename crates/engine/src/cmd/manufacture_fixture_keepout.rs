@@ -19,6 +19,7 @@
 
 use std::path::Path;
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use solidcraft_cam_toolpath::resolve::{frame_plane, section_regions};
@@ -51,6 +52,14 @@ pub struct KeepoutBox {
     pub piece: String,
     pub min: [f64; 3],
     pub max: [f64; 3],
+}
+
+impl KeepoutBox {
+    /// Whether it comes within `reach` of `at`, seen from above.
+    fn reached(&self, at: Vec2, reach: f64) -> bool {
+        let (dx, dy) = ((self.min[0] - at.x).max(at.x - self.max[0]).max(0.0), (self.min[1] - at.y).max(at.y - self.max[1]).max(0.0));
+        dx.det_hypot(dy) <= reach
+    }
 }
 
 /// The setup's fixtures in one operation's frame.
@@ -442,12 +451,14 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
         self.avoid
     }
 
+    fn top_near(&self, name: &str, at: Vec2, reach: f64) -> Option<f64> {
+        let slack = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL * 2.0;
+        self.boxes.iter().filter(|b| b.fixture == name && b.reached(at, reach + slack)).map(|b| b.max[2]).reduce(f64::max)
+    }
+
     fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
-        let near = |b: &&KeepoutBox| {
-            let (dx, dy) = ((b.min[0] - at.x).max(at.x - b.max[0]).max(0.0), (b.min[1] - at.y).max(at.y - b.max[1]).max(0.0));
-            let slack = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL * 2.0;
-            b.fixture == name && dx.hypot(dy) <= reach + slack && b.min[2] <= high + slack && b.max[2] >= low - slack
-        };
+        let slack = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL * 2.0;
+        let near = |b: &&KeepoutBox| b.fixture == name && b.reached(at, reach + slack) && b.min[2] <= high + slack && b.max[2] >= low - slack;
         // The highest is the one met first on the way down.
         self.boxes.iter().filter(near).max_by(|a, b| a.max[2].total_cmp(&b.max[2])).map(|b| b.piece.clone())
     }

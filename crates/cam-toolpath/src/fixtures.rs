@@ -61,6 +61,12 @@ pub trait Fixtures {
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String>;
     /// A height at or above the highest fixture point, if there is any fixture.
     fn top(&self) -> Option<f64>;
+    /// A height at or above every point of fixture `name` within `reach` of `at`, seen from above;
+    /// `None` where that is not told (`top` is then all that is known). A riser's corner is not as
+    /// tall as the vise standing on another.
+    fn top_near(&self, _name: &str, _at: Vec2, _reach: f64) -> Option<f64> {
+        None
+    }
     /// The fixtures the engine could not check (a model missing, changed or not read), each with
     /// the reason. They count as unknown, never as clear.
     fn unchecked(&self) -> Vec<(String, String)>;
@@ -252,6 +258,9 @@ impl Fixtures for Surroundings<'_> {
     }
     fn top(&self) -> Option<f64> {
         self.fixtures.and_then(|f| f.top())
+    }
+    fn top_near(&self, name: &str, at: Vec2, reach: f64) -> Option<f64> {
+        self.fixtures.and_then(|f| f.top_near(name, at, reach))
     }
     fn unchecked(&self) -> Vec<(String, String)> {
         self.fixtures.map_or_else(Vec::new, |f| f.unchecked())
