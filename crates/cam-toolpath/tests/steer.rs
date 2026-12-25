@@ -69,6 +69,8 @@ struct Judged {
     worst: f64,
     rise: f64,
     left: f64,
+    /// Of that, what the tool could have reached with .001 in to spare.
+    missed: f64,
     moves: usize,
     shortest: f64,
     /// Lines and arcs under .010 in.
@@ -124,6 +126,7 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
     let r = case.radius * IN;
     let load = case.load * IN;
     let px = (load / 12.0).min(0.2);
+    let (area, _) = area_and_air(case);
     let (low, high) = corners(&case.stock);
     let (nx, ny) = (((high.x - low.x) / px) as usize + 1, ((high.y - low.y) / px) as usize + 1);
     let mid = |i: usize, j: usize| v(low.x + (i as f64 + 0.5) * px, low.y + (j as f64 + 0.5) * px);
@@ -234,6 +237,9 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
     for k in 0..stands.len() {
         if stands[k] && case.floor.iter().any(|g| holds(g, mid(k % nx, k / nx))) {
             out.left += px * px / IN / IN;
+            let (p, reach) = (mid(k % nx, k / nx), r - 0.001 * IN);
+            let near = |g: &Region2| holds(g, p) || g.loops().flat_map(|l| &l.segs).any(|s| s.distance_to(p) <= reach);
+            out.missed += if area.iter().any(near) { px * px / IN / IN } else { 0.0 };
         }
     }
     out
@@ -401,6 +407,54 @@ fn turned(g: &Region2, by: f64) -> Region2 {
 /// The new core on every small case turned by many angles: none may come out far worse than the
 /// rest, as the squares it is laid out in lie otherwise each time.
 /// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
+/// What the steered core makes of `case`, turned by `degrees`.
+fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
+    let turn = |r: &[Region2]| r.iter().map(|g| turned(g, degrees.to_radians())).collect::<Vec<_>>();
+    let case = Case { name: case.name, floor: turn(&case.floor), stock: turn(&case.stock), radius: case.radius, load: case.load };
+    let (area, air) = area_and_air(&case);
+    let entry =
+        adaptive::Entry { from: 0.0, ramp_angle: Some(0.035), helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+    let cutter = Cutter { radius: case.radius * IN, centre_cutting: None, corner: 0.0 };
+    let (made, told) =
+        steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds(), &entry, Stop::NEVER, &air).expect(case.name);
+    assert!(made.uncut.is_empty(), "{} at {degrees}: {} places left uncut", case.name, made.uncut.len());
+    (case, told, made.moves)
+}
+
+/// Every small shape, straight and turned: the load holds, no more is left than the tool can't
+/// reach, it stays down, and next to no move is under .010 in.
+#[test]
+fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
+    // Inches over 1.25 times the load, and lifts.
+    let most = [
+        ("open pocket", 0.3, 1),
+        ("open, island", 0.6, 1),
+        ("boss on a block", 0.3, 1),
+        ("slot .7 for a .5 tool", 0.4, 1),
+        ("slot .55 for a .5 tool", 3.5, 1),
+        ("closed pocket, island", 0.8, 4),
+        ("uneven casting", 0.4, 1),
+        ("75% load", 0.05, 1),
+    ];
+    for case in cases() {
+        let Some(&(_, over, lifts)) = most.iter().find(|m| m.0 == case.name) else { continue };
+        for degrees in [0.0, 9.0, 31.0] {
+            let (case, _, moves) = steered(&case, degrees);
+            let j = judge(&case, &moves, -0.25 * IN);
+            assert!(j.over <= over && j.missed == 0.0 && j.lifts <= lifts && j.tiny * 50 <= j.moves.max(100), "{} at {degrees}: {j:?}", case.name);
+        }
+    }
+}
+
+#[test]
+fn a_level_comes_out_the_same_on_one_core() {
+    for case in cases().iter().filter(|c| ["open, island", "uneven casting"].contains(&c.name)) {
+        let many = steered(case, 9.0).2;
+        let one = solidcraft_cam_par::with_threads(1, || steered(case, 9.0).2);
+        assert!(format!("{many:?}") == format!("{one:?}"), "{}", case.name);
+    }
+}
+
 #[test]
 #[ignore = "a comparison to read, not a check"]
 fn at_every_angle() {

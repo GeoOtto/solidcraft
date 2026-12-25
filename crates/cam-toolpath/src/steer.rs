@@ -15,7 +15,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::TAU;
 
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, MoveRole};
@@ -530,6 +530,78 @@ struct Hold {
     aim: f64,
     most: f64,
     bend: f64,
+}
+
+impl<'a, K: Regions> Level<'a, K> {
+    /// The squares of a level: `area` for the tool's centre, `material` the stock, `air` where it
+    /// may come down.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        kernel: &'a K,
+        area: &'a [Region2],
+        material: &'a [Region2],
+        air: &[Region2],
+        r: f64,
+        ae: f64,
+        gap: f64,
+        stop: Stop,
+    ) -> Result<Level<'a, K>, ToolpathError> {
+        let mut bounds = area.iter().flat_map(|g| &g.outer.segs).map(|s| s.bounds());
+        let Some(first) = bounds.next() else { return Err(ToolpathError::NoGeometry) };
+        let (low, high) = bounds
+            .fold((first.min, first.max), |(a, b), c| (Vec2::new(a.x.min(c.min.x), a.y.min(c.min.y)), Vec2::new(b.x.max(c.max.x), b.y.max(c.max.y))));
+        let rim = Vec2::new(r + 1.0, r + 1.0);
+        let (low, high) = (low - rim, high + rim);
+        let wide = high - low;
+        let size = (ae / SQUARES_PER_LOAD).min(r / SQUARES_PER_RADIUS).max((wide.x * wide.y / MOST_SQUARES).sqrt());
+        let sq = Squares { size, low, nx: (wide.x / size) as usize + 2, ny: (wide.y / size) as usize + 2 };
+        stop.check()?;
+        let n = sq.nx * sq.ny;
+        let mut marks = Marks(vec![0; n]);
+        sq.fill(area, &mut marks, MAY);
+        sq.near_sides(area, KEEP_IN + size, &mut marks, SIDE);
+        sq.fill(material, &mut marks, SOLID);
+        sq.near_sides(material, size, &mut marks, EDGE);
+        sq.fill(air, &mut marks, AIR);
+        // Stock no tool can get at is none of its work.
+        // (All of a square, seen as closely as slivers are looked for; along the walls the walls are asked.)
+        let whole = r - std::f64::consts::FRAC_1_SQRT_2 * (size + LOOK) - 0.05 * size;
+        marks.set_by_distance(&sq, (MAY, false), r, WITHIN, &|d| d <= whole);
+        marks.set_by_distance(&sq, (MAY, false), r, LEFT, &|d| d <= r - size);
+        // Open the area by a disc: what no disc reaches is tight.
+        let disc = TIGHT * r + 0.5 * size;
+        marks.set_by_distance(&sq, (MAY, true), disc, FOR_NOW, &|d| d > disc);
+        let bend = TIGHT * r + BEND * r;
+        marks.set_by_distance(&sq, (FOR_NOW, false), bend, TIGHT_THERE, &|d| d > bend);
+        for m in &mut marks.0 {
+            for (what, needs) in [(LEFT, SOLID), (TIGHT_THERE, MAY)] {
+                if *m & needs == 0 {
+                    *m &= !what;
+                }
+            }
+        }
+        let mut room_sides = SegGrid::new(r);
+        for s in area.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
+            room_sides.push(*s);
+        }
+        let far = r + gap + 3.0 * size;
+        Ok(Level {
+            kernel,
+            room: area.iter().map(Places::new).collect(),
+            room_sides,
+            stock: material.iter().map(Places::new).collect(),
+            r,
+            gap,
+            marks,
+            off: vec![0.0; n],
+            taken: 0,
+            far,
+            been: Been::new(low, high, r / 3.0),
+            steps: Vec::new(),
+            front: Default::default(),
+            sq,
+        })
+    }
 }
 
 impl<K: Regions> Level<'_, K> {
@@ -1757,61 +1829,8 @@ pub fn clear_level<K: Regions>(
         Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
         Err(_) => material,
     };
-    let mut bounds = area.iter().flat_map(|g| &g.outer.segs).map(|s| s.bounds());
-    let Some(first) = bounds.next() else { return Err(ToolpathError::NoGeometry) };
-    let (low, high) = bounds
-        .fold((first.min, first.max), |(a, b), c| (Vec2::new(a.x.min(c.min.x), a.y.min(c.min.y)), Vec2::new(b.x.max(c.max.x), b.y.max(c.max.y))));
-    let rim = Vec2::new(r + 1.0, r + 1.0);
-    let (low, high) = (low - rim, high + rim);
-    let wide = high - low;
-    let size = (ae / SQUARES_PER_LOAD).min(r / SQUARES_PER_RADIUS).max((wide.x * wide.y / MOST_SQUARES).sqrt());
-    let sq = Squares { size, low, nx: (wide.x / size) as usize + 2, ny: (wide.y / size) as usize + 2 };
-    stop.check()?;
-    let n = sq.nx * sq.ny;
-    let mut marks = Marks(vec![0; n]);
-    sq.fill(area, &mut marks, MAY);
-    sq.near_sides(area, KEEP_IN + size, &mut marks, SIDE);
-    sq.fill(material, &mut marks, SOLID);
-    sq.near_sides(material, size, &mut marks, EDGE);
-    sq.fill(air, &mut marks, AIR);
-    // Stock no tool can get at is none of its work.
-    // (All of a square, seen as closely as slivers are looked for; along the walls the walls are asked.)
-    let whole = r - std::f64::consts::FRAC_1_SQRT_2 * (size + LOOK) - 0.05 * size;
-    marks.set_by_distance(&sq, (MAY, false), r, WITHIN, &|d| d <= whole);
-    marks.set_by_distance(&sq, (MAY, false), r, LEFT, &|d| d <= r - size);
-    // Open the area by a disc: what no disc reaches is tight.
-    let disc = TIGHT * r + 0.5 * size;
-    marks.set_by_distance(&sq, (MAY, true), disc, FOR_NOW, &|d| d > disc);
-    let bend = TIGHT * r + BEND * r;
-    marks.set_by_distance(&sq, (FOR_NOW, false), bend, TIGHT_THERE, &|d| d > bend);
-    for m in &mut marks.0 {
-        for (what, needs) in [(LEFT, SOLID), (TIGHT_THERE, MAY)] {
-            if *m & needs == 0 {
-                *m &= !what;
-            }
-        }
-    }
-    let mut room_sides = SegGrid::new(r);
-    for s in area.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
-        room_sides.push(*s);
-    }
-    let far = r + feeds.link_gap + 3.0 * size;
-    let mut level = Level {
-        kernel,
-        room: area.iter().map(Places::new).collect(),
-        room_sides,
-        stock: material.iter().map(Places::new).collect(),
-        r,
-        gap: feeds.link_gap,
-        marks,
-        off: vec![0.0; n],
-        taken: 0,
-        far,
-        been: Been::new(low, high, r / 3.0),
-        steps: Vec::new(),
-        front: Default::default(),
-        sq,
-    };
+    let mut level = Level::new(kernel, area, material, air, r, ae, feeds.link_gap, stop)?;
+    let size = level.sq.size;
     level.refresh_all();
     let limit = side_cut_angle(ae, r);
     let holds = [
@@ -2045,4 +2064,43 @@ fn boxed(a: Vec2, b: Vec2) -> Region2 {
     let c = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];
     let segs = (0..4).map(|i| Seg2::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
     Region2 { outer: cad_values::Loop2 { segs }, holes: Vec::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_kernel::backend::Solidcore;
+
+    use super::*;
+
+    const IN: f64 = 25.4;
+
+    fn block(w: f64, h: f64) -> Vec<Region2> {
+        vec![boxed(Vec2::new(0.0, 0.0), Vec2::new(w, h))]
+    }
+
+    /// Two passes a 1.5 in tool takes side by side at a load of three quarters of it, `apart` more
+    /// than its width: whether what stands between them is told.
+    fn told_between(apart: f64) -> bool {
+        let r = 0.75 * IN;
+        let block = block(8.0 * IN, 6.0 * IN);
+        let area = vec![boxed(Vec2::new(-2.0 * r, -2.0 * r), Vec2::new(8.0 * IN + 2.0 * r, 6.0 * IN + 2.0 * r))];
+        let mut level = Level::new(&Solidcore, &area, &block, &[], r, 1.125 * IN, 0.0, Stop::NEVER).expect("a level");
+        for y in [3.0 * IN - r - 0.5 * apart, 3.0 * IN + r + 0.5 * apart] {
+            level.mark_along(&[Seg2::Line { a: Vec2::new(-1.5 * r, y), b: Vec2::new(8.0 * IN + 1.5 * r, y) }]);
+        }
+        level.look_for_slivers(Stop::NEVER).expect("looked for");
+        // Between the two, away from what neither came near.
+        groups(&level).iter().flatten().any(|k| {
+            let p = level.sq.at(*k);
+            (p.y - 3.0 * IN).abs() < 0.2 * IN && p.x > 0.0 && p.x < 8.0 * IN
+        })
+    }
+
+    #[test]
+    fn a_sliver_three_thousandths_wide_is_named_at_a_big_load() {
+        assert!(told_between(0.003 * IN));
+        assert!(told_between(0.001 * IN));
+        // Two passes well over each other leave nothing, and nothing is said.
+        assert!(!told_between(-0.05 * IN));
+    }
 }

@@ -616,3 +616,53 @@ fn angle_gap(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TAU);
     d.min(TAU - d)
 }
+
+#[cfg(test)]
+mod span_tests {
+    use cad_values::Loop2;
+    use solidcraft_kernel::backend::Solidcore;
+
+    use super::*;
+
+    /// Round a slotted plate with a hole, some of it cut by lines and arcs, both ways of measuring
+    /// the bite give the same.
+    #[test]
+    fn the_bite_by_spans_is_the_bite_of_the_whole_circle() {
+        let v = Vec2::new;
+        let hole = vec![Seg2::Arc { center: v(28.0, 20.0), radius: 6.0, start: 0.0, sweep: TAU }];
+        let outer =
+            Loop2::polygon(&[v(0.0, 0.0), v(40.0, 0.0), v(40.0, 30.0), v(18.0, 30.0), v(18.0, 22.0), v(10.0, 22.0), v(10.0, 30.0), v(0.0, 30.0)]);
+        let floor = [Region2 { outer, holes: vec![Loop2 { segs: hole }] }];
+        let r = 6.35;
+        let cut = [
+            Seg2::Line { a: v(-8.0, -4.0), b: v(20.0, -3.0) },
+            Seg2::Arc { center: v(20.0, 4.0), radius: 7.0, start: -FRAC_PI_2, sweep: 1.9 },
+            Seg2::Arc { center: v(6.0, 34.0), radius: 3.0, start: 0.4, sweep: -2.2 },
+            Seg2::Line { a: v(44.0, 10.0), b: v(41.0, 16.0) },
+        ];
+        let mut walls = SegGrid::new(2.0 * r);
+        for s in floor.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
+            walls.push(*s);
+        }
+        let mut swept = SegGrid::new(2.0 * r);
+        for s in cut {
+            swept.push(s);
+        }
+        let places = [floor.iter().map(Places::new).collect::<Vec<_>>(), Vec::new()];
+        let mut some = 0;
+        for i in 0..23 {
+            for j in 0..19 {
+                let at = v(-7.3 + 2.41 * f64::from(i), -7.1 + 2.37 * f64::from(j));
+                let way = Vec2::from_angle(0.7 * f64::from(i) + 1.3 * f64::from(j));
+                let one = engagement_in_grids(&Solidcore, &floor, &[], &walls, &swept, &places, at, r, way).expect("a bite");
+                for last in [None, cut.last().copied()] {
+                    let count = if last.is_some() { cut.len() - 1 } else { cut.len() };
+                    let by_spans = engagement_by_spans(&Solidcore, &places[0], &walls, (&swept, count, last), at, [r, r], way).expect("a bite");
+                    assert!((one - by_spans).abs() < 1e-6, "at {at:?} going {way:?}: {one} and {by_spans}");
+                }
+                some += usize::from(one > 0.05 && one < 3.0);
+            }
+        }
+        assert!(some > 60, "{some} bites part way");
+    }
+}
