@@ -110,8 +110,11 @@ pub struct Rough3d {
     /// stepdown over it was left (Finn, 2026-12-22).
     pub floors: Vec<[f64; 2]>,
     /// The deepest stepdown that keeps the tool's body over the foot of stock its corner leaves along the
-    /// walls ([`body_over_foot`]); `None`, no stepdown brings it there.
+    /// walls ([`solidcraft_cam_model::Tool::stepdown_over_foot`]); `None`, no stepdown brings it there.
     pub body_over: Option<f64>,
+    /// The deepest stepdown whose next level cuts that foot away ([`solidcraft_cam_model::Tool::stepdown_cutting_foot`]);
+    /// `None`, a sharp corner leaves none.
+    pub foot_cut: Option<f64>,
 }
 
 /// The moves and what the strategy has to say about them.
@@ -404,17 +407,20 @@ struct KeptOut {
 
 /// The one line for all that keeps the tool out: its own where that is one thing, else what is in the way
 /// of what, from the highest place down, with the stick-out (and neck) that clears it all, so nobody
-/// lengthens the tool for one line and meets the next (Vera, 2026-12-25). Red where any of it is.
-fn stops_short(kept: &[KeptOut]) -> Option<Finding> {
+/// lengthens the tool for one line and meets the next (Vera, 2026-12-25). Red where any of it is. The
+/// stock left starts at the depth over the first one not cut: of `levels` or the `top` (it named the one
+/// not cut, -3.5 with the last cut at -3; Bill, 2026-12-25).
+fn stops_short(kept: &[KeptOut], levels: &[f64], top: f64) -> Option<Finding> {
     use solidcraft_cam_surface::Part;
     let first = kept.iter().max_by(|a, b| a.at[2].total_cmp(&b.at[2]))?;
+    let from = levels.iter().copied().filter(|&z| z > first.at[2] + TOL_LINK).fold(top, f64::min);
     let line = |why: String, lengths: Vec<f64>| {
         let red = kept.iter().any(|k| k.red);
         let kind = if red { FindingKind::LeftUncut { why, lengths } } else { FindingKind::note(why, &lengths) };
         Finding { at: first.at, kind }
     };
     if kept.len() == 1 {
-        return Some(line(first.why.to_string(), vec![first.at[2], first.needs]));
+        return Some(line(first.why.to_string(), vec![from, first.needs]));
     }
     let has = |part: Part| kept.iter().any(|k| k.part == part);
     let who: Vec<&str> =
@@ -429,7 +435,7 @@ fn stops_short(kept: &[KeptOut]) -> Option<Finding> {
         _ => "stock still standing",
     };
     let most = |shank: bool| kept.iter().filter(|k| (k.part == Part::Shank) == shank).map(|k| k.more).fold(0.0, f64::max);
-    let mut lengths = vec![first.at[2]];
+    let mut lengths = vec![from];
     let clears = match (has(Part::Shank), has(Part::Holder) || has(Part::Spindle)) {
         (true, true) => {
             lengths.extend([most(true), most(false)]);
@@ -1196,7 +1202,7 @@ fn rough_with<K: Regions + Sync>(
         }
     }
     kept_out.extend(in_the_way);
-    out.findings.extend(stops_short(&kept_out));
+    out.findings.extend(stops_short(&kept_out, &zs, s.top));
     sums.lap(&mut t, "the part in the way of the holder");
     let ridge = crate::adaptive::floor_ridge(cutter.radius, cutter.corner, s.ae);
     if ridge >= crate::adaptive::FLOOR_RIDGE_LEAST && standing.bands.lock().is_ok_and(|b| !b.is_empty()) {
@@ -1554,9 +1560,25 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// after that, at this level or any below ([`Rough3d::body_over`]).
     fn foot_over(&self, z: f64) -> bool {
         let s = self.s;
-        let Some(over) = s.body_over else { return false };
+        s.body_over.is_some_and(|over| self.foot_left(z, over).is_some())
+    }
+
+    /// The highest level over `z` with the next one more than `over` below it.
+    fn foot_left(&self, z: f64, over: f64) -> Option<f64> {
+        let s = self.s;
         let zs = levels(s.top, s.bottom, s.stepdown).map(|zs| off_floors(zs, &s.floors, s)).unwrap_or_default();
-        zs.windows(2).any(|w| w[0] > z && w[0] - w[1] > over + SHANK_ON_FOOT_LEAST)
+        zs.windows(2).find(|w| w[0] > z + TOL_LINK && w[0] - w[1] > over + SHANK_ON_FOOT_LEAST).map(|w| w[0])
+    }
+
+    /// The `moves` of the level at `z` kept off the feet standing on the walls above it as they go up and down.
+    fn off_the_feet(&self, moves: Vec<Move>, z: f64, here: &[Region2], area: &[Region2], stock: Option<&[Region2]>) -> Vec<Move> {
+        let (s, corner) = (self.s, self.cutter.corner);
+        let Some(foot) = s.foot_cut.and_then(|over| self.foot_left(z, over)) else { return moves };
+        let slack = 4.0 * s.tolerance;
+        let (cutting, plunge) = (self.feeds.cutting, self.feeds.plunge);
+        let feet =
+            crate::landing::Feet { z, top: foot + corner + slack, radius: self.cutter.radius, corner, slack, here, area, stock, cutting, plunge };
+        crate::landing::lifts_off_the_walls(moves, &feet)
     }
 
     /// The stock the holder is kept off: what is left of it, else the setup's.
@@ -2261,6 +2283,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             ) {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
                     uncut.append(&mut standing);
+                    let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
@@ -3195,6 +3218,7 @@ mod tests {
             flats: Vec::new(),
             floors: Vec::new(),
             body_over: None,
+            foot_cut: None,
         }
     }
 

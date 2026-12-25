@@ -152,21 +152,30 @@ impl Tool {
         if self.kind == ToolKind::BallEndMill { self.diameter / 2.0 } else { self.corner_radius }
     }
 
-    /// The deepest stepdown, mm, that keeps the tool's body over the foot of stock its round end leaves
-    /// along each wall over a level's floor. `None` where the tool leaves none, its body is slim enough
-    /// to miss it, or the flutes are no longer than the foot is high.
+    /// The deepest stepdown, mm, whose next level cuts away the foot of stock the round end leaves
+    /// along each wall over a floor: the flutes less the round end. Past it the foot stands for good,
+    /// and the tool meets it wherever it goes down or up beside that wall. `None` for a sharp end.
+    #[must_use]
+    pub fn stepdown_cutting_foot(&self) -> Option<f64> {
+        let (r, c) = (self.diameter / 2.0, self.round_end());
+        (c > 0.0 && c <= r && self.flute_length > 0.0).then(|| (self.flute_length - c).max(0.0))
+    }
+
+    /// [`Tool::stepdown_cutting_foot`] where the tool's body over the flutes is wide enough to meet a
+    /// foot left standing. (A shank a little slimmer than the cutter clears it on paper from a deeper
+    /// stepdown on, by nothing: .272 for a paper .274 still rubbed .020 in 27 places, Bill, 2026-12-25.)
+    /// `None` where the tool leaves no foot, its body is slim enough to miss it, or the flutes are no
+    /// longer than the foot is high. Over a slim neck it counts from the neck's top.
     #[must_use]
     pub fn stepdown_over_foot(&self) -> Option<f64> {
         let (r, c) = (self.diameter / 2.0, self.round_end());
-        // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
-        let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).det_powi(2)).max(0.0).sqrt();
         let mut from = self.flute_length;
+        // Where the lowest of the body that meets a foot starts.
         let mut most = f64::INFINITY;
         let mut body = |to: f64, across: f64| {
             if to > from {
-                let foot = foot(across);
-                if foot > 0.0 {
-                    most = most.min(from - foot);
+                if across / 2.0 > r - c {
+                    most = most.min(from);
                 }
                 from = to;
             }
@@ -180,6 +189,7 @@ impl Tool {
             body(top, s.lower_diameter.max(s.upper_diameter));
         }
         body(f64::INFINITY, self.shaft_diameter);
+        let most = most - c;
         (c > 0.0 && c <= r && most > 0.0 && most.is_finite()).then_some(most)
     }
 

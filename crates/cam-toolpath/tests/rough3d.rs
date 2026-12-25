@@ -121,6 +121,7 @@ fn settings() -> Rough3d {
         flats: Vec::new(),
         floors: Vec::new(),
         body_over: None,
+        foot_cut: None,
     }
 }
 
@@ -677,6 +678,7 @@ fn big_plate_timing() {
         flats: Vec::new(),
         floors: Vec::new(),
         body_over: None,
+        foot_cut: None,
     };
     let t0 = std::time::Instant::now();
     let all =
@@ -3071,7 +3073,10 @@ fn the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said() {
     let hit = deep.hit(&short, 0.0);
     assert!(hit < 0.2, "{hit}");
     let said = holder_red(&short).expect("the stock left for the holder's sake is named in red");
-    assert!((said[0] - 25.0).abs() < 1e-6 && (said[1] - 50.508).abs() < 1e-6, "left from 25 down, 50 and the .5 kept clear of clears it: {said:?}");
+    assert!(
+        (said[0] - 30.0).abs() < 1e-6 && (said[1] - 50.508).abs() < 1e-6,
+        "left from 30 down, the last depth cut, 50 and the .5 kept clear of clears it: {said:?}"
+    );
     // The same toolpath with the levels worked out many at a time.
     assert_eq!(short.moves, deep.rough(Some(&on_threads)).moves);
     // Long enough, it goes all the way down and nothing is said; the holder is never looked at.
@@ -3097,7 +3102,7 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
             })
         };
         let short = said(20.0).expect("the part is named");
-        assert!((25.0..=30.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
+        assert!((30.0..=35.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
         assert_eq!(said(20.0 + short[1]), None, "that much more clears it");
     }
 }
@@ -3174,7 +3179,7 @@ fn a_boss_the_holder_would_hit_over_a_clear_ledge_is_said() {
     };
     let (at, short) = said(20.0, None).expect("the boss is named");
     assert!(at[0] < -10.0, "beside the boss: {at:?}");
-    assert!((25.0..=30.0).contains(&short[0]), "{short:?}");
+    assert!((30.0..=35.0).contains(&short[0]), "the last floor cut over the first one kept off: {short:?}");
     assert!((15.0..=20.6).contains(&short[1]), "what clears it over the floor at 10, not over the ledge: {short:?}");
     assert_eq!(said(20.0 + short[1], None), None, "that much more clears it");
 }
@@ -3205,11 +3210,10 @@ fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
     };
     let near = |got: Option<[f64; 2]>, want: [f64; 2]| got.is_some_and(|g| g.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
     // 5 a level, a corner of 2: a shank as wide as the cutter meets all 2 of the foot, one .5 slimmer
-    // each side 2 - sqrt(4 - 1.5^2) of it, one 2 slimmer none.
+    // each side could clear the rest of it by nothing, so it asks for the same; one 2 slimmer meets none.
     let down = [10.0, 5.0, 0.0];
     assert!(near(said(&tool(5.0, 10.0, 2.0), &down), [2.0, 3.0]));
-    let slim = said(&tool(5.0, 9.0, 2.0), &down);
-    assert!(near(slim, [0.677_124_344, 4.322_875_656]), "{slim:?}");
+    assert!(near(said(&tool(5.0, 9.0, 2.0), &down), [2.0, 3.0]));
     assert_eq!(said(&tool(5.0, 6.0, 2.0), &down), None);
     // With the flutes over the foot, a sharp corner, the stepdown it asks for, or one level alone: nothing.
     assert_eq!(said(&tool(7.0, 10.0, 2.0), &down), None);
@@ -3239,7 +3243,13 @@ fn a_stepdown_held_under_the_flutes_keeps_the_shank_off_the_foot_along_a_wall() 
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
         let stepdown = tool.hold_stepdown(4.0, held);
         assert_eq!(stepdown, if held { 3.0 } else { 4.0 });
-        let s = Rough3d { stepdown, style: FrontStyle::Rounded, body_over: tool.stepdown_over_foot(), ..settings() };
+        let s = Rough3d {
+            stepdown,
+            style: FrontStyle::Rounded,
+            body_over: tool.stepdown_over_foot(),
+            foot_cut: tool.stepdown_cutting_foot(),
+            ..settings()
+        };
         let got = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
         let (across, tall) = (0.05, 0.02);
         let (nx, nz) = (60, 800);
@@ -3289,7 +3299,14 @@ fn moves_between_cuts_along_a_wall_with_a_foot_on_it_run_at_the_cutting_feed() {
             &stack,
             cutter,
             &[square(30.0)],
-            &Rough3d { bottom: 2.5, style: FrontStyle::Rounded, ae: 1.0, body_over: tool.stepdown_over_foot(), ..settings() },
+            &Rough3d {
+                bottom: 2.5,
+                style: FrontStyle::Rounded,
+                ae: 1.0,
+                body_over: tool.stepdown_over_foot(),
+                foot_cut: tool.stepdown_cutting_foot(),
+                ..settings()
+            },
             &feeds(),
             None,
             Stop::NEVER,
@@ -3317,7 +3334,62 @@ fn moves_between_cuts_along_a_wall_with_a_foot_on_it_run_at_the_cutting_feed() {
     let (long, short) = (made(12.0), made(4.0));
     assert!(long.0 > 0 && long.1 > 0, "flutes over the foot: links along the wall as fast as any {long:?}");
     assert!(short.0 == 0 && short.1 == 0 && short.2 > 0, "only the ones by the wall are slowed: {short:?}");
-    assert!((long.3 - short.3).abs() < 1e-6, "the same way: {long:?} {short:?}");
+    assert!((0.0..20.0).contains(&(short.3 - long.3)), "the same way, but for the steps off the wall before a lift: {long:?} {short:?}");
+}
+
+/// The lift out of a level steps off a wall with feet of stock standing on it first, over floor already
+/// cut: straight up beside it the flutes went through seven of them at a fast move (Bill on George's
+/// casting, 2026-12-25). Where there's no room to step off, in a slot, it goes up at the cutting feed.
+/// With flutes long enough no foot is left, and the ways up stay as they were.
+#[test]
+fn a_lift_beside_a_wall_with_feet_on_it_steps_off_it_first() {
+    // The cutter goes round the boss, with its corner's foot 2 wide on the boss's sides, and in a slot.
+    let boss = boss_on_plate(16.0);
+    let block = |from: [f64; 3], to: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(from[0], from[1], from[2]), Vec3::new(to[0], to[1], to[2])));
+    let walls = [
+        block([-40.0, -40.0, 0.0], [40.0, -7.0, 16.0]),
+        block([-40.0, 7.0, 0.0], [40.0, 40.0, 16.0]),
+        block([-40.0, -40.0, -5.0], [40.0, 40.0, 0.0]),
+    ];
+    let slot = Part3d::read(&[walls[0].record(), walls[1].record(), walls[2].record()], &Frame::IDENTITY).unwrap();
+    // The fast ways up closer to a wall than the foot is wide, those off it, and those at a feed.
+    let made = |part: &Part3d, wall: &dyn Fn([f64; 3]) -> f64, half: f64, flutes: f64| {
+        let tool = Tool { corner_radius: 2.0, flute_length: flutes, shoulder_length: flutes, ..flat_tool(10.0) };
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let s = Rough3d {
+            bottom: 2.5,
+            style: FrontStyle::Rounded,
+            ae: 1.0,
+            body_over: tool.stepdown_over_foot(),
+            foot_cut: tool.stepdown_cutting_foot(),
+            ..settings()
+        };
+        let stock = BoxStock { half, top: 16.0 };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let got = rough_outside(&K, part, &stack, cutter, &[square(half + 5.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        assert!(!got.moves.is_empty(), "{:?}", got.findings);
+        let (mut at, mut by, mut off, mut fed) = (got.moves[0].to, 0, 0, 0);
+        for m in got.moves.iter().filter(|m| !m.kind.is_marker()) {
+            if m.to[0] == at[0] && m.to[1] == at[1] && at[2] < 11.0 && m.to[2] > at[2] + 2.0 {
+                match matches!(m.kind, MoveKind::Rapid) {
+                    true if wall(at) < 7.0 - 0.01 => by += 1,
+                    true => off += 1,
+                    false if m.feed <= feeds().cutting => fed += 1,
+                    false => {}
+                }
+            }
+            at = m.to;
+        }
+        (by, off, fed, cut_length(&got.moves))
+    };
+    let round = |p: [f64; 3]| (p[0].abs() - 10.0).max(0.0).hypot((p[1].abs() - 10.0).max(0.0));
+    let within = |p: [f64; 3]| 7.0 - p[1].abs();
+    let (long, short) = (made(&boss, &round, 25.0, 12.0), made(&boss, &round, 25.0, 4.0));
+    let (slot_long, slot_short) = (made(&slot, &within, 25.0, 12.0), made(&slot, &within, 25.0, 4.0));
+    println!("{long:?} {short:?} {slot_long:?} {slot_short:?}");
+    assert!(long.0 > 0, "flutes over the foot: straight up beside the wall {long:?}");
+    assert!(short.0 == 0 && short.1 + short.2 > 0, "off the wall first: {short:?}");
+    assert!(slot_long.0 > 0 && slot_short.0 == 0 && slot_short.2 > 0, "no room in the slot: {slot_long:?} {slot_short:?}");
 }
 
 /// The stock over a clamp, up to the lowest level that may go over it, still stands: a holder high
@@ -3368,7 +3440,7 @@ fn the_spindle_stays_off_stock_still_standing_and_is_named() {
         _ => None,
     });
     let more = more.expect("the spindle is named in red");
-    assert!((more[0] - 25.0).abs() < 1e-6 && (more[1] - 30.508).abs() < 1e-6, "{more:?}");
+    assert!((more[0] - 30.0).abs() < 1e-6 && (more[1] - 30.508).abs() < 1e-6, "{more:?}");
 }
 
 /// More tool below the holder does not help a shank wider than the cutter: it is named itself.
