@@ -175,9 +175,6 @@ struct Known {
     texts: HashMap<u64, Arc<Vec<[f64; 5]>>>,
 }
 
-/// How nearly along the tool counts as along it: about 0.1 degree, as the cosine.
-const ALONG: f64 = 0.999_998;
-
 /// Which way the tool stands, from its tip to the spindle, for the picked toolpath (its own tilt
 /// when it has one), else the picked setup, else the only setup; none with nothing to go by.
 #[cfg(not(target_arch = "wasm32"))]

@@ -275,7 +275,7 @@ fn round_points(center: Vec3, radius: f64, sheet: &Sheet, count: usize, off: f64
     let lift = sheet.toward() * off;
     (0..count)
         .map(|k| {
-            let (s, c) = (TAU * k as f64 / count as f64).sin_cos();
+            let (s, c) = crate::det::sin_cos(TAU * k as f64 / count as f64);
             center + (sheet.right * c + sheet.up * s) * radius + lift
         })
         .collect()
@@ -614,7 +614,13 @@ mod tests {
 
     #[test]
     fn along_the_tool_is_within_a_tenth_of_a_degree() {
-        let tilted = |deg: f64| Vec3::new(deg.to_radians().sin(), 0.0, deg.to_radians().cos());
+        let tilted = |deg: f64| {
+            Vec3::new(
+                crate::det::sin(deg.to_radians()),
+                0.0,
+                crate::det::cos(deg.to_radians()),
+            )
+        };
         assert!(faces_along(tilted(0.1), Vec3::Z) && !faces_along(tilted(0.2), Vec3::Z));
         assert!(!faces_along(-Vec3::Z, Vec3::Z));
         assert!(arrows_along(
