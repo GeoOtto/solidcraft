@@ -1066,6 +1066,36 @@ pub fn hole_countersink(
     })
 }
 
+/// The round wall of the hole whose modelled countersink is at face `face`, or beside edge `edge`
+/// (its wide rim): from above the countersink is what there is to click. `None` when there is no
+/// countersink there, or it goes round a boss, or no round wall along the tool axis is under it.
+pub fn countersunk_wall(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: Option<usize>,
+    edge: Option<usize>,
+) -> Option<usize> {
+    let b = st.body(body)?;
+    let all = b.edge_points();
+    let beside = |e: usize| all.get(e).into_iter().flat_map(|(faces, _)| faces.iter().map(|g| *g as usize));
+    let cone = |g: &usize| matches!(true_shape::face_surface(&b.body, *g), Some(FaceSurface::Cone { .. }));
+    let sunk = face.into_iter().chain(edge.into_iter().flat_map(beside)).find(cone)?;
+    let (low, _) = chamfer_edges(st, s, setup, plane, body, sunk)?;
+    let wall = low.into_iter().flat_map(beside).find(|g| face_level(st, s, setup, plane, body, *g) == FaceLevel::Along)?;
+    let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, wall) else { return None };
+    // A hole's opens out over its wall; a boss's goes in.
+    let out = |p: &Vec3| {
+        let v = flatten(sub(arr(*p), arr(origin)), arr(axis.vec()));
+        dot(v, v).sqrt() - radius
+    };
+    let rims = b.body.topology().face_edge_loops(sunk).unwrap_or_default();
+    let widest = rims.iter().flatten().filter_map(|(e, _)| all.get(*e as usize)).flat_map(|(_, pts)| pts.iter().map(out)).fold(0.0, f64::max);
+    (widest > LEVEL_MM).then_some(wall)
+}
+
 /// [`chamfer_edges`] for a click on edge `edge`: the chamfer chain of a modelled chamfer face
 /// beside it, when the edge is on that chain's wall side.
 pub fn chamfer_of_edge(
