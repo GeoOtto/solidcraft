@@ -1,6 +1,6 @@
 //! The stock check that holds a post: a rapid that takes the tool through material, or the shank
 //! or holder rubbing material on a feed move (the classic crash). Run on the job's in-process
-//! stock (`cam_sim::process::run`): the setups the stock comes from are cut first, in order, so
+//! stock (`cam_sim::process::run_ends`): the setups the stock comes from are cut first, in order, so
 //! a setup whose stock is an earlier setup's is checked against what that setup left, not a
 //! fresh box.
 //!
@@ -295,7 +295,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         runs.push(SetupRun { setup: su, operations: ops });
     }
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = match cam_sim::process::run(&runs, &bodies, &options, cancel) {
+    let stock = match cam_sim::process::run_ends(&runs, &bodies, &options, cancel) {
         Ok(stock) => stock,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
@@ -366,7 +366,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 continue;
             }
         };
-        let edge = margin(record.after.dexels.cell());
+        let edge = margin(done.map_or(0.0, |d| d.end.dexels.cell()));
         // The tool reaching only the thin layer the stock check keeps along cuts already made
         // (the eroded tool cleared everything, and every column it met is in a cut's skin):
         // that layer is the check's own extra material, so it is said in one plain note per
