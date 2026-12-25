@@ -8865,6 +8865,45 @@ fn an_open_floor_runs_out_only_beside_the_pick_and_as_far_as_each_side_needs() {
     }
 }
 
+/// The stock over a hole in an open floor goes with the floor, and a boss standing in one stays.
+#[test]
+fn an_open_floor_is_cleared_over_its_holes_too() {
+    let r = tool().diameter / 2.0;
+    let c = v(50.0, 25.0);
+    let floor = region(rect(20.0, 0.0, 100.0, 50.0), vec![circle(c, 8.0)]);
+    let left = region(rect(0.0, 0.0, 20.0, 50.0), vec![]);
+    let boss = region(circle(c, 8.0), vec![]);
+    for (standing, over) in [(vec![left.clone()], true), (vec![left, boss], false)] {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }),
+            (
+                "adaptive",
+                Strategy::Adaptive2d {
+                    faces: vec![],
+                    passes: passes(0.0, -5.0, 5.0, 4.0),
+                    optimal_load: 2.0,
+                    from_outside: false,
+                    heavy_bite: Default::default(),
+                    rest: false,
+                },
+            ),
+        ] {
+            let (setup, geo) = open_floor(floor.clone(), standing.clone());
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let near = cut.iter().map(|q| q.dist(c)).fold(f64::INFINITY, f64::min);
+            if over {
+                for (q, a) in (0..=8).flat_map(|k| (0..24).map(move |j| (f64::from(k), TAU * f64::from(j) / 24.0))) {
+                    let p = v(c.x + q * a.det_cos(), c.y + q * a.det_sin());
+                    assert!(cut.iter().any(|m| m.dist(p) <= r + 0.05), "{kind}: stock left over the hole at {p:?}");
+                }
+            } else {
+                assert!(near >= 8.0 + r - 0.02, "{kind}: {near} from the middle of the boss");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_contour_helix_that_goes_all_the_way_round_cuts_at_the_cutting_feed() {
     // SurfCAM row 39 (2026-12-23): an outside helix ran its whole 3,861 in at the plunge feed, 128

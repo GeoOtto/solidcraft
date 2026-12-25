@@ -74,6 +74,10 @@ pub(crate) fn run_off<K: Regions>(kernel: &K, picked: &[Region2], sides: &[Floor
                     Ok(all)
                 };
                 let (mut strips, mut far) = (union(near)?, union(far)?);
+                for h in &pick.holes {
+                    let over = over_hole(kernel, h, off.over_part)?;
+                    strips = if strips.is_empty() { over } else { boolean(&strips, &over, BoolOp::Union)? };
+                }
                 if !far.is_empty() && !off.whole.is_empty() {
                     far = boolean(&far, off.whole, BoolOp::Cut)?;
                 }
@@ -106,6 +110,19 @@ pub(crate) fn run_off<K: Regions>(kernel: &K, picked: &[Region2], sides: &[Floor
         out = if ran_off && !out.is_empty() { boolean(&out, &area, BoolOp::Union)? } else { out.into_iter().chain(area).collect() };
     }
     Ok((out, ran_off))
+}
+
+/// The room out over the hole `h` of a pick, `reach` in from its edge all round: stock standing
+/// over a hole or a lower floor there is cleared like that past an open side. What stands in it (a
+/// boss) is taken away after.
+fn over_hole<K: Regions>(kernel: &K, h: &Loop2, reach: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let hole = [counter_clockwise(h.clone())];
+    let mut over = offset_regions(kernel, &hole, OVERLAP)?;
+    let middle = offset_regions(kernel, &hole, -reach)?;
+    if !middle.is_empty() {
+        over = crate::remaining::combine(kernel, &over, &middle, BoolOp::Cut)?;
+    }
+    Ok(over)
 }
 
 /// What is just past a stretch of a pick's edge.
