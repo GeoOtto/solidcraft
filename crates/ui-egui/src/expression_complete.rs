@@ -287,7 +287,10 @@ fn complete_in(ui: &mut egui::Ui, resp: &egui::Response, text: &mut String, quot
     // A unit right after a number (`2 in`, `10 mm`, the form every dialog starts its sizes in)
     // is a unit, not the start of a name: no popup there, so nothing sits over the OK button.
     let number_before = before.is_some_and(|c| c.is_ascii_digit() || c == '.' || c == ')');
-    let suppress_unit = !popup.explicit && number_before && unit_token(&ctx, &popup.word);
+    // Nor with the caret within that unit, where a click on the box often puts it.
+    let rest = text.chars().skip(cursor).take_while(|c| c.is_alphanumeric() || *c == '_');
+    let whole: String = popup.word.chars().chain(rest).collect();
+    let suppress_unit = !popup.explicit && number_before && unit_token(&ctx, &whole);
     let wants_completions = !popup.dismissed
         && (popup.every
             || (!suppress_unit && (popup.explicit || !popup.word.is_empty()) && !popup.word.chars().next().is_some_and(|c| c.is_ascii_digit())));
@@ -816,6 +819,28 @@ mod tests {
         e.key(Key::Tab);
         assert!(e.accepted && e.text.starts_with("2 * "));
         assert_ne!(e.text, "2 * width");
+    }
+
+    /// A click in a box often leaves the caret within its unit: no list opens over the boxes below,
+    /// also with a parameter that starts the same.
+    #[test]
+    fn a_caret_within_a_numbers_unit_opens_no_popup() {
+        for (text, at) in [("1.1047 in", 8), ("1.1047in", 7), ("(1 + 2) mm", 9), ("40 mm + width", 4), ("90 deg", 4)] {
+            let mut e = Editor::new(text);
+            e.app.run("parameters.add", json!({"name": "inset", "expression": "1 mm"})).unwrap();
+            let mut state = egui::TextEdit::load_state(&e.ctx, e.id).unwrap();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+            state.store(&e.ctx, e.id);
+            e.frames(3);
+            assert_eq!((e.popup(), e.cursor()), (None, at), "{text}");
+        }
+        // Within a name there it still opens.
+        let mut e = Editor::new("2 * width");
+        let mut state = egui::TextEdit::load_state(&e.ctx, e.id).unwrap();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(6))));
+        state.store(&e.ctx, e.id);
+        e.frames(3);
+        assert!(e.popup().is_some());
     }
 
     /// A unit right after a number is a unit: `10 mm` opens no popup even with a parameter
