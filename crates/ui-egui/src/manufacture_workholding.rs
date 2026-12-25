@@ -182,6 +182,9 @@ pub struct WorkholdingFields {
     pub on_sides: Vec<(String, f64)>,
     /// What the last setup leaves where a vise is placed on the finished part, as last drawn.
     pub left_on: Vec<SetupFinding>,
+    /// Whether the last setup's toolpaths cut the sides a vise would hold to size; `None` while
+    /// that is being read.
+    pub sides_cut: Option<bool>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
 }
@@ -939,11 +942,16 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
 
 /// [`follow_jaws`] for every fixture of the setup, whether or not its card is in sight.
 pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
-    let (height, bar, last) = (f.stock_height, f.bar_under, f.last_stock);
+    let (height, bar, last, sides_cut) = (f.stock_height, f.bar_under, f.last_stock, f.sides_cut);
     f.uses.iter_mut().for_each(|u| {
         // Jaws closed on the part, once the stock is not an earlier setup's, close on the stock.
-        if u.opening_follows || (u.opening == 2 && !last) {
-            u.opening = if last { 2 } else { 0 };
+        if !last && u.opening == 2 {
+            u.opening = 0;
+        }
+        // On the part once its sides are cut: before that, as after a first squaring, its finished
+        // sides are inside the stock.
+        if let Some(cut) = sides_cut.filter(|_| u.opening_follows) {
+            u.opening = if last && cut { 2 } else { 0 };
         }
         follow_jaws(doc, u, height, bar);
     });
@@ -1107,7 +1115,8 @@ fn jaw_rows(
             ui_kit::text(ui, &tr!("ui.cam.fix_jaws_on_sides", by = &by), ui_kit::Text::Note("cam_fix_on_sides"));
         }
     }
-    for (id, line) in left_lines(doc, u.use_id(), left_on) {
+    let on_part = u.opening == 2 || (u.opening == 1 && u.typed_on_part);
+    for (id, line) in left_lines(doc, u.use_id(), if on_part { left_on } else { &[] }) {
         ui_kit::text(ui, &line, ui_kit::Text::Note(id));
     }
     asked

@@ -49,7 +49,7 @@ pub fn take_off(spots: &mut [Spot], out: Vec3, path: &Toolpath, tool: &Tool) {
         let (Some(a), axis) = (start, Vec3::from(m.axis)) else { continue };
         match &m.kind {
             MoveKind::Linear => pass(spots, out, (a, to), axis, r, tool),
-            MoveKind::Arc { center, normal, ccw } => {
+            MoveKind::Arc { center, normal, ccw } if near_side(spots, out, (a, to), (Vec3::from(*center), Vec3::from(*normal)), r) => {
                 let mut p = a;
                 for q in arc_points(a, to, Vec3::from(*center), Vec3::from(*normal), *ccw) {
                     pass(spots, out, (p, q), axis, r, tool);
@@ -59,6 +59,16 @@ pub fn take_off(spots: &mut [Spot], out: Vec3, path: &Toolpath, tool: &Tool) {
             _ => {}
         }
     }
+}
+
+/// Whether an arc from `a` to `b` can come nearer the side than what is left on some spot: most are
+/// nowhere near it, and following one takes as long as many straight moves.
+fn near_side(spots: &[Spot], out: Vec3, (a, b): (Vec3, Vec3), (center, normal): (Vec3, Vec3), r: f64) -> bool {
+    let (Some(side), Some(most)) = (spots.first().map(|s| s.at.dot(out)), spots.iter().map(|s| s.left).max_by(f64::total_cmp)) else { return false };
+    // Its circle's furthest reach toward the side, or its end's on one that goes down.
+    let over = normal.dot(out).clamp(-1.0, 1.0);
+    let nearest = center.dot(out) - (a - center).len() * (1.0 - over * over).sqrt();
+    nearest.min(a.dot(out)).min(b.dot(out)) - r - side <= most.min(FAR)
 }
 
 /// Points along an arc from `a` to `b`, `b` the last: halved until there are enough of them.

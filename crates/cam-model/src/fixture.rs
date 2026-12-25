@@ -927,7 +927,10 @@ pub enum JointMiss {
 }
 
 /// The least grip that is only a note, mm (.040 in): with less in the jaws it is red.
-const LEAST_GRIP: f64 = 1.0;
+pub const LEAST_GRIP: f64 = 1.0;
+/// The guide the shop's vises got in the library before anyone had a maker's figure, mm: ours, a
+/// guess. Any other was typed or is the maker's.
+const GUESSED_GRIP: f64 = 3.0;
 
 impl SetupFinding {
     /// Whether the person at the machine must act on it before cutting: said in red on Post and
@@ -937,7 +940,7 @@ impl SetupFinding {
         match self {
             // The library's least grip is a guide, not a limit: the shop's 2-10865 runs .096 in the
             // jaws, with .100 of bar under the part (Verify Vera, 2026-12-25: with a floor).
-            SetupFinding::GripTooShallow { grip, .. } => *grip < LEAST_GRIP,
+            SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } => false,
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {

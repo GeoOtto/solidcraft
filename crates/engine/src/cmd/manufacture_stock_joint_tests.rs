@@ -510,6 +510,12 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
             .filter_map(|f| if let SetupFinding::StockLeftWhereHeld { on_bed, by, .. } = f { Some((*on_bed, by.map(|by| (by * 1e3).round() / 1e3))) } else { None })
             .collect();
         assert!(now.findings.iter().filter(|f| matches!(f, SetupFinding::StockLeftWhereHeld { .. })).all(|f| !f.is_red()));
+        // The setup form reads the same beside the window.
+        let left = |f: &&SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { .. });
+        let shown = crate::cmd::manufacture_stock_holding::begin_left_in_view(s, later).and_then(|job| job.run(&Default::default())).unwrap_or_default();
+        if later.workholding[0].config.opening.on_part() {
+            assert_eq!(shown.iter().collect::<Vec<_>>(), now.findings.iter().filter(left).collect::<Vec<_>>());
+        }
         let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(s, &now);
         let placed = solidcraft_cam_fixture::place(&now.workholding, &now.stock, stock_box).unwrap().findings;
         let line = |f: &SetupFinding| {
