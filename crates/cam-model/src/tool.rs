@@ -192,6 +192,14 @@ impl Tool {
         (c > 0.0 && c <= r && most > 0.0 && most.is_finite()).then_some(most)
     }
 
+    /// `stepdown` (mm) held to what the tool can cut level under level: its flutes, and with `foot` (a
+    /// roughing that goes down along walls it leaves standing) [`Tool::stepdown_over_foot`] too.
+    #[must_use]
+    pub fn hold_stepdown(&self, stepdown: f64, foot: bool) -> f64 {
+        let flutes = if self.flute_length > 0.0 { stepdown.min(self.flute_length) } else { stepdown };
+        self.stepdown_over_foot().filter(|_| foot).map_or(flutes, |most| flutes.min(most))
+    }
+
     /// The settings that differ from `other`, by field name in the record's order. The T number,
     /// offsets, id and link are where the tool sits in a job, never a setting. Every field is
     /// named here, so a new one is a compile error until it is sorted into one or the other.

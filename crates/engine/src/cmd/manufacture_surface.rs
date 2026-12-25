@@ -332,7 +332,7 @@ pub(crate) fn generate_3d_with(
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
-            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
+            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels_cut(&s)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, tool.round_end()));

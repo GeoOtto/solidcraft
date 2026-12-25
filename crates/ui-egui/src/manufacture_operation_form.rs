@@ -903,11 +903,6 @@ fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
     doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
 }
 
-/// `stepdown` (mm) held to the flutes of `tool`, where it has a flute length on record.
-fn within_flutes(tool: &Tool, stepdown: f64) -> f64 {
-    if tool.flute_length > 0.0 { stepdown.min(tool.flute_length) } else { stepdown }
-}
-
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
 fn stock_z(setup: &Setup) -> Option<(f64, f64)> {
     match setup.stock {
@@ -1656,9 +1651,9 @@ impl OperationForm {
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
-                (_, Some(s)) => len(within_flutes(tool, s)),
+                (_, Some(s)) => len(self.within_tool(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(within_flutes(tool, d * 0.5)),
+                (_, None) => len(self.within_tool(tool, d * 0.5)),
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
@@ -1968,6 +1963,21 @@ impl OperationForm {
         flute_passes(deep, flutes_of(doc, &self.tool)?).filter(|(n, _)| *n > 1)
     }
 
+    /// `stepdown` (mm) held to what `tool` can cut in this type of toolpath: its flutes, and in 3D
+    /// Adaptive less, so its shank stays over the stock its round end leaves along the walls.
+    pub(crate) fn within_tool(&self, tool: &Tool, stepdown: f64) -> f64 {
+        tool.hold_stepdown(stepdown, self.strategy == StrategyChoice::Adaptive3d)
+    }
+
+    /// The flute length (mm) where 3D Adaptive's stepdown, left alone, is held under it for the shank.
+    pub(crate) fn held_under_flutes(&self, doc: &Document) -> Option<f64> {
+        let tool = doc.manufacture.tool(&self.tool).filter(|_| self.strategy == StrategyChoice::Adaptive3d)?;
+        let most = tool.stepdown_over_foot().filter(|m| *m < tool.flute_length)?;
+        let at = ShopField::ALL.iter().position(|f| *f == ShopField::Stepdown)?;
+        let ours = self.shop_filled.get(at)?.as_ref() == Some(&self.stepdown);
+        (ours && self.stepdown == length_input::shown(doc, most)).then_some(tool.flute_length)
+    }
+
     /// Whether a contour's stepdown is the form's own, not one the person typed.
     fn stepdown_left_alone(&self) -> bool {
         self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
@@ -2066,12 +2076,18 @@ impl OperationForm {
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
-                (_, Some(s), Some(t)) => length_input::shown(doc, within_flutes(t, s)),
+                (_, Some(s), Some(t)) => length_input::shown(doc, self.within_tool(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, within_flutes(t, t.diameter * 0.5)),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, self.within_tool(t, t.diameter * 0.5)),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
+        } else if ours[3]
+            && (choice == StrategyChoice::Adaptive3d) != (was == StrategyChoice::Adaptive3d)
+            && let Some((t, s)) = tool.and_then(|t| Some((t, t.presets.first()?.stepdown?)))
+        {
+            // The tool's own depth, which the table's never replaces, held for the new type.
+            self.stepdown = length_input::shown(doc, self.within_tool(t, s));
         }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
@@ -5714,6 +5730,13 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         }
         _ => {
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), "");
+            if let Some(flutes) = form.held_under_flutes(doc) {
+                let said = tr!("ui.cam_op_stepdown_over_foot", flutes = &length_input::shown(doc, flutes));
+                ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+            } else if form.strategy == StrategyChoice::Adaptive3d {
+                // A typed stepdown brings the line up or takes it away.
+                note_room(ui);
+            }
         }
     }
     match form.strategy {
