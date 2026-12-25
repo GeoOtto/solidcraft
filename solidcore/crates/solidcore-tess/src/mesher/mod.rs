@@ -4487,6 +4487,7 @@ fn plan_face(
                 tol,
                 within: sag <= tol && unmeasured == 0,
                 caps: std::mem::take(&mut caps),
+                off: sag::off(s, tol, &poles, &fixed, &all, &triangles),
             });
         }
     }
