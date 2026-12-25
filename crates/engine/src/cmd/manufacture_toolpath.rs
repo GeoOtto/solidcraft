@@ -6617,8 +6617,9 @@ pub(crate) fn library_fixture_key(s: &Session, setup: &Setup, op: &Operation) ->
     Some(fixture_keepout_key(setup, folder, fixture_stock_box(s, setup), &to_frame))
 }
 
-/// The most fixture contacts [`library_fixture_hits`] names for one operation.
-const LIBRARY_HITS: usize = 200;
+/// The most fixture contacts [`library_fixture_hits`] names for one operation (each part of the
+/// tool by itself, so up to three a move).
+const LIBRARY_HITS: usize = 600;
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
