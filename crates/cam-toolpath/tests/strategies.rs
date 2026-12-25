@@ -6225,6 +6225,19 @@ fn a_contour_left_alone_goes_down_in_as_few_even_passes_as_the_flutes_reach() {
         assert_eq!(depths(&tp), want, "{deep} deep");
         assert!(!tp.findings.iter().any(|f| f.kind.holds_post()) && notes(&tp) == 0, "{deep}: {:?}", tp.findings);
     }
+    // With a corner radius the depth under each pass cuts away what the corner left of the wall above:
+    // at the full flutes it stayed there, a rib at every depth. One pass that does it all is one.
+    let bull = |t: &mut Tool| (t.kind, t.corner_radius, t.shaft_diameter) = (ToolKind::BullNoseEndMill, 1.0, 9.0);
+    let ball = |t: &mut Tool| (t.kind, t.shaft_diameter) = (ToolKind::BallEndMill, 9.0);
+    for (deep, want) in [(25.0, vec![-25.0]), (48.0, vec![-24.0, -48.0]), (50.0, vec![-50.0 / 3.0, -100.0 / 3.0, -50.0])] {
+        for tp in [deep_contour(deep, 0.0, 0, bull), deep_contour(deep, 0.0, 2, bull)] {
+            let z = depths(&tp);
+            let last = &z[z.len() - want.len()..];
+            assert!(last.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3), "{deep} deep: {z:?}");
+        }
+    }
+    assert_eq!(depths(&deep_contour(40.0, 0.0, 0, ball)), [-20.0, -40.0]);
+    assert_eq!(depths(&deep_contour(41.0, 0.0, 0, ball)).len(), 3);
     // Typed past the flutes: one pass as typed, in red with both numbers.
     let tp = deep_contour(30.0, 30.0, 0, thin);
     assert_eq!(depths(&tp), [-30.0]);

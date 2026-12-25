@@ -617,7 +617,7 @@ pub fn open_chain_passes<K: Regions>(
     let fence_at = |z: f64| stop.check().and_then(|()| keep.map(|k| k.at(kernel, z)).transpose());
     let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     // The finishing passes, at as few even depths as the flutes reach.
-    let finish_levels = if finish_paths.is_empty() { Vec::new() } else { crate::flute_levels(passes, flutes)? };
+    let finish_levels = if finish_paths.is_empty() { Vec::new() } else { crate::flute_levels(passes, flutes, cutter.corner)? };
     let finish_fences = finish_levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut path = Path::new(*feeds);
     let mut findings = notes;

@@ -799,27 +799,45 @@ struct Pushed {
     n: [f64; 2],
 }
 
+/// A side of an outline to look along for its wall: which side, whether its start and its end
+/// found one, and the shares of its length to look at, in order.
+type Side = (usize, [bool; 2], Vec<f64>);
+
 /// Where to look along the sides of the closed outline `lp` beside a point that found no wall (not
-/// `found`): each side with the wall found at one end only, and the shares of its length to look
-/// at, from the lost end on: a cell off it, then twice as far each time.
-fn beside_lost(lp: &[[f64; 2]], found: &[Option<Pushed>], cell: f64) -> Vec<(usize, Vec<f64>)> {
+/// `found`), from each lost end on: a cell off it, then twice as far each time. A side lost at
+/// both ends is looked along from each to the middle, where `wall` says that is on ground to cut:
+/// a wall between two corners the tool can't stand at can be all of a long pass.
+fn beside_lost(lp: &[[f64; 2]], found: &[Option<Pushed>], cell: f64, wall: &dyn Fn([f64; 2]) -> bool) -> Vec<Side> {
     let mut out = Vec::new();
     for (i, (&a, &b)) in lp.iter().zip(lp.iter().cycle().skip(1)).enumerate() {
         let at = |k: usize| found.get(k % lp.len()).is_some_and(Option::is_some);
         let l = (b[0] - a[0]).det_hypot(b[1] - a[1]);
-        if at(i) == at(i + 1) || !(l > 2.0 * cell && cell > 0.0) {
+        if !(l > 2.0 * cell && cell > 0.0) {
             continue;
         }
-        let off = std::iter::successors(Some(cell), |d| Some(2.0 * d)).take_while(|d| *d < l);
-        out.push((i, off.map(|d| if at(i) { 1.0 - d / l } else { d / l }).collect()));
+        let off = |to: f64| std::iter::successors(Some(cell), |d| Some(2.0 * d)).take_while(move |d| *d < to).map(move |d| d / l);
+        let ends = [at(i), at(i + 1)];
+        let mut shares: Vec<f64> = match ends {
+            [true, true] => continue,
+            [true, false] => off(l).map(|t| 1.0 - t).collect(),
+            [false, true] => off(l).collect(),
+            [false, false] if wall([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]) => {
+                off(0.5 * l).chain([0.5]).chain(off(0.5 * l).map(|t| 1.0 - t)).collect()
+            }
+            [false, false] => continue,
+        };
+        shares.sort_by(f64::total_cmp);
+        out.push((i, ends, shares));
     }
     out
 }
 
-/// What `look` finds along a side at `shares` of its length, from its lost end on, and between the
-/// first place found and the lost one before it, by halves down to `near` (a share too), so no
-/// more than that of the wall is left out. In the side's order.
+/// What `look` finds along a side at `shares` of its length (in order), and wherever the wall ends
+/// between two of them, or between one and an end of the side (`ends`: whether each found it), by
+/// halves down to `near` (a share too), so no more than that of the wall is left out. In the
+/// side's order.
 fn to_where_the_wall_ends(
+    ends: [bool; 2],
     shares: &[f64],
     near: f64,
     look: &dyn Fn(f64) -> Result<Option<Pushed>, SurfaceError>,
@@ -828,10 +846,10 @@ fn to_where_the_wall_ends(
     for &t in shares {
         seen.push((t, look(t)?));
     }
-    if let Some(k) = seen.iter().position(|(_, q)| q.is_some()) {
-        let end = if shares.first().is_some_and(|t| *t > 0.5) { 1.0 } else { 0.0 };
-        let mut found = seen.get(k).map_or(end, |q| q.0);
-        let mut lost = k.checked_sub(1).and_then(|k| seen.get(k)).map_or(end, |q| q.0);
+    let stops: Vec<(f64, bool)> =
+        std::iter::once((0.0, ends[0])).chain(seen.iter().map(|(t, q)| (*t, q.is_some()))).chain([(1.0, ends[1])]).collect();
+    for w in stops.windows(2).filter(|w| w[0].1 != w[1].1) {
+        let (mut found, mut lost) = if w[0].1 { (w[0].0, w[1].0) } else { (w[1].0, w[0].0) };
         while (found - lost).abs() > near.max(1e-6) {
             let t = 0.5 * (found + lost);
             let q = look(t)?;
@@ -879,6 +897,20 @@ impl<'a> ByLevel<'a> {
         })
     }
 }
+
+impl ByLevel<'_> {
+    /// How many levels in a row, `li` among them, have no pass at `q` between two that do: 1 or 2,
+    /// `None` where neither fits. A pass counts within `near` of `q`, two levels away too: twice as
+    /// far would take in another wall's beside a top rim.
+    fn missing(&self, li: usize, q: [f64; 3], near: f64) -> Option<usize> {
+        let cuts = |to: Option<usize>| to.is_some_and(|to| self.near(to, q, near));
+        (1..=MOST_IN_A_ROW).find(|gone| (1..=*gone).any(|up| cuts(li.checked_sub(up)) && cuts(li.checked_add(gone + 1 - up))))
+    }
+}
+
+/// The most levels in a row whose trimmed passes come back between two that cut: two went missing
+/// together for 3 in of a wall (SurfCAM row 39, 2026-12-25). More is an edge the tool rolls round.
+const MOST_IN_A_ROW: usize = 2;
 
 /// The pass `whole`, trimmed to `kept` (a run of its points, or nothing), with the trimmed
 /// stretches that lie `between` the passes above and below put back, found to `step`.
@@ -932,15 +964,17 @@ fn put_back(whole: &[[f64; 3]], kept: &[[f64; 3]], step: f64, between: &dyn Fn([
     runs
 }
 
-/// What is said where a pass is left out between two that cut (its lengths: how much of it, its
-/// height), and in how many `more` places one is.
-fn pass_left_out(more: usize) -> String {
+/// What is said where `gone` passes in a row are left out between two that cut (its lengths: how
+/// much of them, the height of one), and in how many `more` places one is.
+fn pass_left_out(gone: usize, more: usize) -> String {
     let more = match more {
         0 => String::new(),
         1 => ", and in 1 more place".to_string(),
         n => format!(", and in {n} more places"),
     };
-    format!("One pass is left out here for {{}}, at Z {{}}{more}, between two that cut, so the step there is twice as high. Look it over in Simulate")
+    let (passes, high) =
+        if gone > 1 { (format!("{gone} passes in a row are"), format!("{} times", gone + 1)) } else { ("One pass is".into(), "twice".into()) };
+    format!("{passes} left out here for {{}}, at Z {{}}{more}, between two that cut, so the step there is {high} as high. Look it over in Simulate")
 }
 
 /// The flattest wall (from flat, radians: 30 degrees) whose next pass is looked for beside a place.
@@ -953,7 +987,8 @@ const LEFT_OUT_NAMED: f64 = 1.27;
 type Outline = (f64, Option<Finding>, Vec<(Vec<[f64; 2]>, Vec<[f64; 2]>)>);
 
 /// The longest stretch of an outline to `cut` that has no pass at its own height (within `reach`)
-/// but one above and one below (within `next_level` more), whatever took it, and how many more
+/// but one above and one below (within `next_level` more, up to two levels missing in a
+/// row), whatever took it, and how many more
 /// there are: nothing is left out between two passes with nothing said (Verify Vera on SurfCAM row
 /// 39, 2026-12-25).
 fn left_out(
@@ -967,16 +1002,19 @@ fn left_out(
 ) -> Result<Option<Finding>, SurfaceError> {
     let by = ByLevel::of(outlines.len(), at.iter().map(|a| a.0).zip(passes));
     let lost = |li: usize, q: [f64; 3]| {
-        let around = next_level + reach;
-        Ok::<bool, SurfaceError>(li > 0 && !by.near(li, q, reach) && by.near(li - 1, q, around) && by.near(li + 1, q, around) && cut(q)?)
+        let gone = if by.near(li, q, reach) { None } else { by.missing(li, q, next_level + reach) };
+        Ok::<usize, SurfaceError>(match gone {
+            Some(gone) if cut(q)? => gone,
+            _ => 0,
+        })
     };
     let found = solidcraft_cam_par::try_map(outlines.len(), |li| {
-        let mut found: Vec<([f64; 3], f64)> = Vec::new();
+        let mut found: Vec<([f64; 3], f64, usize)> = Vec::new();
         let Some((z, _, loops)) = outlines.get(li) else { return Ok(found) };
         for (_, lp) in loops {
             Stop::quiet(flag).check()?;
-            // Round the loop: a place, how much of it stands for, and whether its pass is lost.
-            let mut round: Vec<([f64; 3], f64, bool)> = Vec::new();
+            // Round the loop: a place, how much of it stands for, and how many are lost in a row.
+            let mut round: Vec<([f64; 3], f64, usize)> = Vec::new();
             for (a, b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
                 let l = (b[0] - a[0]).det_hypot(b[1] - a[1]);
                 let n = ((l / reach).ceil().max(1.0) as usize).min(MAX_PUT_BACK);
@@ -987,19 +1025,20 @@ fn left_out(
                 }
             }
             // From a place that has its pass, so a stretch over the loop's own start is one.
-            let from = round.iter().position(|q| !q.2).unwrap_or(0);
+            let from = round.iter().position(|q| q.2 == 0).unwrap_or(0);
             round.rotate_left(from);
-            found.extend(round.chunk_by(|a, b| a.2 == b.2).filter_map(|run| {
-                let first = run.first().filter(|q| q.2)?;
+            found.extend(round.chunk_by(|a, b| (a.2 > 0) == (b.2 > 0)).filter_map(|run| {
+                let first = run.first().filter(|q| q.2 > 0)?;
                 let long = run.iter().map(|q| q.1).sum::<f64>();
-                (long > LEFT_OUT_NAMED).then_some((first.0, long))
+                let gone = run.iter().map(|q| q.2).max().unwrap_or(1);
+                (long > LEFT_OUT_NAMED).then_some((first.0, long, gone))
             }));
         }
         Ok(found)
     })?;
     let count = found.iter().map(Vec::len).sum::<usize>();
     let worst = found.into_iter().flatten().reduce(|a, b| if b.1 > a.1 { b } else { a });
-    Ok(worst.map(|(at, l)| Finding { at, kind: FindingKind::note(pass_left_out(count.saturating_sub(1)), &[l, at[2]]) }))
+    Ok(worst.map(|(at, l, gone)| Finding { at, kind: FindingKind::note(pass_left_out(gone, count.saturating_sub(1)), &[l, at[2]]) }))
 }
 
 /// Places looked at along one move by [`put_back`] at most.
@@ -1236,23 +1275,23 @@ fn steep_passes(
     // row 39, 2026-12-25): points along those moves, thicker towards it, find where the wall ends,
     // to a cell.
     let mut before = pushed.as_slice();
-    let mut added: Vec<(usize, usize, usize, Vec<f64>)> = Vec::new();
+    let mut added: Vec<(usize, usize, Side)> = Vec::new();
     for (li, (_, _, loops)) in outlines.iter().enumerate() {
         for (lj, (_, lp)) in loops.iter().enumerate() {
             let (these, rest) = before.split_at(lp.len().min(before.len()));
             before = rest;
-            added.extend(beside_lost(lp, these, sp.cell).into_iter().map(|(i, shares)| (li, lj, i, shares)));
+            added.extend(beside_lost(lp, these, sp.cell, &|p| sp.steep_at(p) && inside(p)).into_iter().map(|side| (li, lj, side)));
         }
     }
     let more: Vec<Vec<Option<Pushed>>> = solidcraft_cam_par::try_map(added.len(), |k| {
-        let Some((li, lj, i, shares)) = added.get(k) else { return Ok(Vec::new()) };
+        let Some((li, lj, (i, ends, shares))) = added.get(k) else { return Ok(Vec::new()) };
         let Some((z, _, loops)) = outlines.get(*li) else { return Ok(Vec::new()) };
         let Some((_, lp)) = loops.get(*lj) else { return Ok(Vec::new()) };
         let (Some(a), Some(b)) = (lp.get(*i), lp.get((i + 1) % lp.len().max(1))) else { return Ok(Vec::new()) };
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let l = dx.det_hypot(dy);
         let n = [dy / l, -dx / l];
-        to_where_the_wall_ends(shares, sp.cell / l, &|t| {
+        to_where_the_wall_ends(*ends, shares, sp.cell / l, &|t| {
             let at = [a[0] + t * dx, a[1] + t * dy];
             Ok(match push(part, &wide, at, n, *z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
                 Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n }),
@@ -1272,7 +1311,7 @@ fn steep_passes(
             let mut pts: Vec<Option<Pushed>> = Vec::with_capacity(lp.len());
             for (i, q) in next.by_ref().take(lp.len()).enumerate() {
                 pts.push(q);
-                if let Some((_, along)) = more.next_if(|(at, _)| (at.0, at.1, at.2) == (li, lj, i)) {
+                if let Some((_, along)) = more.next_if(|(at, _)| (at.0, at.1, at.2.0) == (li, lj, i)) {
                     pts.extend(along);
                 }
             }
@@ -1454,9 +1493,9 @@ fn steep_passes(
     } else {
         (0..all.len()).map(|k| piece_of(k).cloned().unwrap_or_default()).collect()
     };
-    // One level alone between two that cut is a step left twice as high, wall or edge (Verify Vera
-    // on SurfCAM row 39, 2026-12-25): what was trimmed comes back there. An edge the tool rolls
-    // over for several levels, or a top rim, has none above it and stays trimmed. With a small
+    // One level alone between two that cut, or two in a row, is a step left two or three times as high,
+    // wall or edge (Verify Vera on SurfCAM row 39, 2026-12-25): what was trimmed comes back there. An edge the tool rolls
+    // over for more levels, or a top rim, has none above it and stays trimmed. With a small
     // slope typed the next level could be anywhere: past what a wall of 30 degrees gives, it is as
     // likely another wall's beside the rim.
     let next_level = (dz / s.slope.max(LEAST_WALL).det_tan()) + 2.0 * s.tolerance;
@@ -1467,7 +1506,7 @@ fn steep_passes(
         if kept.len() == whole.len() {
             return Ok(vec![kept.clone()]);
         }
-        let between = |q: [f64; 3]| li > 0 && passes.near(li - 1, q, next_level) && passes.near(li + 1, q, next_level);
+        let between = |q: [f64; 3]| passes.missing(li, q, next_level).is_some();
         Ok(put_back(whole, kept, 0.25 * next_level, &between))
     })?;
     let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
@@ -2868,30 +2907,44 @@ fn without_micro_moves(
 mod tests {
     use super::*;
 
-    /// A side of a loop with the wall found at one end only is looked along, thicker towards the
-    /// lost end; short sides, and sides found or lost at both ends, are not.
+    /// A side of a loop with the wall lost at an end, or at both over ground to cut, is looked along,
+    /// thicker towards what is lost, and every end of its wall is found; short sides are not.
     #[test]
     fn a_long_side_beside_one_lost_point_is_looked_along() {
         let lp = [[0.0, 0.0], [76.0, 0.0], [152.0, 0.0], [152.0, 1.0], [0.0, 1.0]];
         let here = |p: [f64; 2]| Some(Pushed { p, n: [0.0, 1.0] });
         let found = [here(lp[0]), None, here(lp[2]), here(lp[3]), here(lp[4])];
-        let looked = beside_lost(&lp, &found, 1.0);
-        let off: Vec<(usize, Vec<f64>)> = looked.iter().map(|(i, t)| (*i, t.iter().map(|t| (t * 76.0).round()).collect())).collect();
-        let before = vec![75.0, 74.0, 72.0, 68.0, 60.0, 44.0, 12.0];
-        let after = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
-        assert_eq!(off, [(0, before), (1, after)]);
-        assert!(beside_lost(&lp, &found, 40.0).is_empty(), "the sides are short");
-        assert!(beside_lost(&lp, &[None; 5], 1.0).is_empty());
-        // The wall runs from 17 to 59 along the sides: found to a cell, from either end.
-        let ends = |shares: &[f64]| {
-            let look = |t: f64| Ok(Some(Pushed { p: [76.0 * t, 0.0], n: [0.0, 1.0] }).filter(|q| (17.0..=59.0).contains(&q.p[0])));
-            let all = to_where_the_wall_ends(shares, 1.0 / 76.0, &look).unwrap();
-            let on: Vec<f64> = all.iter().flatten().map(|q| q.p[0]).collect();
-            assert!(on.windows(2).all(|w| w[0] < w[1]), "{on:?}");
-            [on[0], on[on.len() - 1]]
+        let off = |looked: &[Side]| -> Vec<(usize, [bool; 2], Vec<f64>)> {
+            looked.iter().map(|(i, ends, t)| (*i, *ends, t.iter().map(|t| (t * 76.0).round()).collect())).collect()
         };
-        assert!(ends(&looked[1].1)[0] < 18.0 && ends(&looked[0].1)[1] > 58.0, "{looked:?}");
-        assert!(to_where_the_wall_ends(&looked[0].1, 0.01, &|_| Ok(None)).unwrap().iter().all(Option::is_none));
+        let looked = beside_lost(&lp, &found, 1.0, &|_| false);
+        let before = vec![12.0, 44.0, 60.0, 68.0, 72.0, 74.0, 75.0];
+        let after = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+        assert_eq!(off(&looked), [(0, [true, false], before), (1, [false, true], after)]);
+        assert!(beside_lost(&lp, &found, 40.0, &|_| true).is_empty(), "the sides are short");
+        assert!(beside_lost(&lp, &[None; 5], 1.0, &|_| false).is_empty());
+        // Both corners lost: from each to the middle, where that is on a wall.
+        let both = beside_lost(&lp, &[None; 5], 1.0, &|p| p[0] < 76.0 && p[1] == 0.0);
+        let to_the_middle = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 38.0, 44.0, 60.0, 68.0, 72.0, 74.0, 75.0];
+        assert_eq!(off(&both), [(0, [false; 2], to_the_middle)]);
+        // The wall runs along a side from one place to another: found to a cell at both, wherever
+        // the ends lie between the places looked at first.
+        let ends = |(_, ends, shares): &Side, wall: [f64; 2]| {
+            let look = |t: f64| Ok(Some(Pushed { p: [76.0 * t, 0.0], n: [0.0, 1.0] }).filter(|q| (wall[0]..=wall[1]).contains(&q.p[0])));
+            let all = to_where_the_wall_ends(*ends, shares, 1.0 / 76.0, &look).unwrap();
+            let found = all.iter().flatten().map(|q| q.p[0]);
+            let on: Vec<f64> = ends[0].then_some(0.0).into_iter().chain(found).chain(ends[1].then_some(76.0)).collect();
+            assert!(on.windows(2).all(|w| w[0] < w[1]), "{on:?}");
+            assert!(on[0] - wall[0] <= 1.0 && wall[1] - on[on.len() - 1] <= 1.0, "{wall:?}: {on:?}");
+        };
+        for wall in [[17.0, 45.0], [17.0, 41.0], [35.0, 59.0], [37.0, 39.0], [5.0, 30.0], [50.0, 73.0]] {
+            ends(&both[0], wall);
+        }
+        ends(&looked[1], [17.0, 76.0]);
+        ends(&looked[1], [70.0, 76.0]);
+        ends(&looked[0], [0.0, 59.0]);
+        ends(&looked[0], [0.0, 6.0]);
+        assert!(to_where_the_wall_ends([false; 2], &looked[0].2, 0.01, &|_| Ok(None)).unwrap().iter().all(Option::is_none));
     }
 
     /// Beside a wall 80 degrees steep a contour two tolerances off it lets the tool fall by a tenth:
@@ -2964,6 +3017,16 @@ mod tests {
         // nothing is to be cut.
         let two = named(&[along(0.0, 100.0, 15.0), along(20.0, 30.0, 10.0), along(60.0, 90.0, 10.0), along(0.0, 100.0, 5.0)], &at).unwrap();
         assert!((two[0] - 30.0).abs() < 0.5 && said.get(), "{two:?}");
+        // Two levels in a row.
+        let outlines: Vec<Outline> = [20.0, 15.0, 10.0, 5.0].map(|z| (z, None, loops())).into();
+        let four = |low: f64| {
+            let passes = [along(0.0, 100.0, 20.0), along(0.0, 40.0, 15.0), along(0.0, 40.0, 10.0), along(0.0, low, 5.0)];
+            left_out(&outlines, &[(0, 0), (1, 0), (2, 0), (3, 0)], &passes, 0.5, 0.1, &|q| Ok(q[0] < 90.0), None)
+                .unwrap()
+                .map(|f| format!("{:?}", f.kind))
+        };
+        assert!(four(100.0).is_some_and(|t| t.contains("2 passes in a row are left out here") && t.contains("3 times as high")), "{:?}", four(100.0));
+        assert_eq!(four(20.0), None);
         assert_eq!(named(&[along(0.0, 20.0, 15.0), along(0.0, 30.0, 10.0), along(70.0, 100.0, 10.0), along(0.0, 100.0, 5.0)], &at), None);
         assert_eq!(named(&[along(0.0, 100.0, 15.0), along(0.0, 50.0, 10.0), along(51.0, 100.0, 10.0), along(0.0, 100.0, 5.0)], &at), None);
     }
