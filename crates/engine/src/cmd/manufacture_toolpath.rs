@@ -2099,10 +2099,103 @@ pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference:
             let q = frame.point_in(arr(p));
             let n = frame.point_in(add(frame.origin, arr(normal)));
             let internal = (q[0] - c[0]) * n[0] + (q[1] - c[1]) * n[1] < 0.0;
-            Ok(ProbeFeature::Cylinder { center: Vec2::new(c[0], c[1]), diameter: 2.0 * radius, internal, bottom, top })
+            let center = Vec2::new(c[0], c[1]);
+            let (bottom, top) = if internal { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
+            Ok(ProbeFeature::Cylinder { center, diameter: 2.0 * radius, internal, bottom, top })
         }
         _ => Err(format!("`{reference}` is neither flat nor a cylinder: a probe measures those")),
     }
+}
+
+/// The part of a bore's wall a probe can touch on all four sides: the heights in `frame` where the
+/// wall stands at X+, X-, Y+ and Y- of `center` alike. Read on the exact faces, so a chamfer, a
+/// round or a cross hole on one side is not counted as wall. `face` (of the edges' heights
+/// `whole`) is taken with the bore's other half. Where the four sides leave it in pieces, the
+/// highest at least [`TOUCHED_LEAST`] tall, else the tallest; nothing left is a wall of no height
+/// at the top. The face's own heights come back unchanged when the four sides reach them.
+fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius: f64, whole: (f64, f64)) -> (f64, f64) {
+    /// How near (mm) a point counts as on the wall, and a height as the face's own.
+    const ON_WALL: f64 = 1e-5;
+    const TOUCHED_LEAST: f64 = 1.0;
+    // A free-form bore's faces are fitted: its own tolerance is as near as they are true.
+    let accept = ON_WALL.max(b.body.tolerance().min(resolve::TRUE_SHAPE));
+    // The bore's faces: the picked one, and those of the same cylinder that share its heights.
+    let mut walls = vec![(face, face_edge_points(b, face))];
+    for f in (0..b.body.face_count()).filter(|f| *f != face) {
+        let Some(FaceSurface::Cylinder { radius: r, .. }) = true_shape::face_surface(&b.body, f) else { continue };
+        if (r - radius).abs() > resolve::TRUE_SHAPE || round_about(frame, b, f, center) != Some(true) {
+            continue;
+        }
+        let points = face_edge_points(b, f);
+        if span(points.iter().map(|p| frame.height(*p))).is_some_and(|(lo, hi)| lo < whole.1 && hi > whole.0) {
+            walls.push((f, points));
+        }
+    }
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    let mut common = vec![whole];
+    for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+        let at = |z: f64| {
+            let [x, y, z] = frame.point_out([center.x + radius * x, center.y + radius * y, z]);
+            Vec3::new(x, y, z)
+        };
+        let on = |z: f64| walls.iter().any(|(f, _)| q.face_contains(*f, at(z), accept));
+        // The heights where an edge of the wall crosses this side, near enough to bisect from.
+        let mut marks = vec![whole.0, whole.1];
+        for (_, points) in &walls {
+            for pair in points.windows(2) {
+                let [p, n] = [pair[0], pair[1]].map(|p| frame.point_in(arr(p)));
+                let side = |p: [f64; 3]| (p[1] - center.y) * x - (p[0] - center.x) * y;
+                let ahead = |p: [f64; 3]| (p[0] - center.x) * x + (p[1] - center.y) * y > 0.0;
+                let (sp, sn) = (side(p), side(n));
+                if !(ahead(p) && ahead(n)) || (sp > accept && sn > accept) || (sp < -accept && sn < -accept) {
+                    continue;
+                }
+                let along = if (sp - sn).abs() > accept { (sp / (sp - sn)).clamp(0.0, 1.0) } else { 0.5 };
+                marks.extend([p[2], p[2] + (n[2] - p[2]) * along, n[2]]);
+            }
+        }
+        marks.retain(|z| z.is_finite() && (whole.0..=whole.1).contains(z));
+        marks.sort_by(f64::total_cmp);
+        marks.dedup_by(|a, b| (*a - *b).abs() < ON_WALL);
+        // Between two marks the wall stands all the way or not at all, but for the little an edge's
+        // points lie off its curve: the end of a stretch is found between its marks' middles.
+        let middles: Vec<(f64, bool)> = marks.windows(2).map(|w| (w[0] + w[1]) / 2.0).map(|z| (z, on(z))).collect();
+        let end = |mut stands: f64, mut open: f64| {
+            for _ in 0..40 {
+                let z = (stands + open) / 2.0;
+                if on(z) { stands = z } else { open = z }
+            }
+            stands
+        };
+        let mut stretches: Vec<(f64, f64)> = Vec::new();
+        let mut from: Option<f64> = None;
+        for (i, &(z, stands)) in middles.iter().enumerate() {
+            let before = i.checked_sub(1).and_then(|i| middles.get(i));
+            match (stands, from) {
+                (true, None) => from = Some(before.map_or(whole.0, |b| end(z, b.0))),
+                (false, Some(lo)) => {
+                    stretches.push((lo, before.map_or(z, |b| end(b.0, z))));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(lo) = from {
+            stretches.push((lo, whole.1));
+        }
+        common = common
+            .iter()
+            .flat_map(|(lo, hi)| stretches.iter().map(move |(a, z)| (lo.max(*a), hi.min(*z))))
+            .filter(|(lo, hi)| hi - lo > ON_WALL)
+            .collect();
+    }
+    let tall = |s: &(f64, f64)| s.1 - s.0;
+    let highest = common.iter().filter(|s| tall(s) >= TOUCHED_LEAST - ON_WALL).max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some(&(lo, hi)) = highest.or_else(|| common.iter().max_by(|a, b| tall(a).total_cmp(&tall(b)))) else {
+        return (whole.1, whole.1);
+    };
+    let same = |a: f64, own: f64| if (a - own).abs() <= 10.0 * accept { own } else { a };
+    (same(lo, whole.0), same(hi, whole.1))
 }
 
 /// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
@@ -3900,11 +3993,13 @@ fn exact_points(b: &ModelBody, index: usize, n: usize) -> Option<Vec<[f64; 3]>> 
 const FREE_FORM_POINTS: usize = 96;
 
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
-/// asks whether they opened its holes ([`opened_before`]), and an inside bore starts
+/// asks whether they opened its holes ([`opened_before`]), an inside bore starts
 /// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
-/// ([`bore_starts`]).
+/// ([`bore_starts`]), and a probed bore may put its ball past the wall's foot, where they may have
+/// left stock ([`under_short_walls`]).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
-    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. }))
+    setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
+            || matches!(s, Strategy::Probe(p) if p.probe == solidcraft_doc::manufacture::model::ProbeKind::Bore))
 }
 
 /// How far (mm) above a drill's or reamer's tip it first cuts its whole diameter (90° assumed when
@@ -6178,6 +6273,9 @@ fn strategy_toolpath(
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
                 raw.findings.extend(probed);
+                if let Strategy::Probe(p) = strategy {
+                    raw.findings.extend(under_short_walls(s, st, setup, oi, work_plane, p, tool, &geometry.probe_targets, &raw.moves, stop)?);
+                }
                 raw.findings.extend(not_kept);
                 raw.findings.extend(lift_notes);
                 // Before the ways down are fed: a lifted move down starts from the new height.
@@ -6443,6 +6541,65 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
         }
     }
     false
+}
+
+/// The orange line on each bore a probe measures with its tip past the wall's foot
+/// ([`solidcraft_cam_toolpath::probe::past_the_foot`]) while the stock before this toolpath may
+/// still stand there, or can't be read. The ball touches it before the wall. The stock is the
+/// conservative copy: its own skin round the wall and off the foot is not counted. A bore whose
+/// wall reaches the tip reads no stock at all. Errs only when `stop` stopped it.
+#[allow(clippy::too_many_arguments)]
+fn under_short_walls(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    probe: &solidcraft_doc::manufacture::model::Probe,
+    tool: &Tool,
+    targets: &[ProbeTarget],
+    moves: &[solidcraft_doc::manufacture::model::Move],
+    stop: Stop<'_>,
+) -> std::result::Result<Vec<Finding>, String> {
+    use solidcraft_cam_toolpath::probe::{WALL_MARGIN, past_the_foot, tool_bands};
+    /// The squares (mm) the stock's section is read in.
+    const SQUARE: f64 = 0.1;
+    let Ok(bands) = tool_bands(tool) else { return Ok(Vec::new()) };
+    let past = past_the_foot(&Solidcore, probe, targets, &bands, moves);
+    if past.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mfg = &s.doc.manufacture;
+    let ends = match mfg.setups.iter().position(|x| x.id == setup.id) {
+        Some(si) => stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop)),
+        None => Err("the setup is not in the program".into()),
+    };
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    let left = ends.as_ref().ok().and_then(|(ends, _)| ends.after_setup(&setup.id)).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
+    let stands = |p: &solidcraft_cam_toolpath::probe::PastFoot| -> Option<bool> {
+        let left = left.as_ref()?;
+        let (low, high) = (p.tip - WALL_MARGIN + left.floor_skin().min(WALL_MARGIN / 2.0), p.foot - left.floor_skin());
+        let radius = p.radius - left.wall_skin() - left.section_spread(SQUARE);
+        if !(high > low && radius > 0.0) {
+            return None;
+        }
+        let there = Remaining::section(left, low, high, SQUARE).ok()?;
+        let hole = Region2 { outer: Loop2::circle(p.center, radius), holes: Vec::new() };
+        // One the kernel can't tell apart counts as there.
+        Some(there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false)))
+    };
+    let mut said = Vec::new();
+    for p in &past {
+        let text = match stands(p) {
+            Some(false) => continue,
+            Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
+            None => "Couldn't check for stock still standing under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
+        };
+        said.push(Finding { at: [p.center.x, p.center.y, p.tip], kind: FindingKind::note(text, &[p.foot - p.tip]) });
+    }
+    if stopped(stop) { Err(STOPPED.into()) } else { Ok(said) }
 }
 
 /// What to say where an outside thread mill or bore comes down at a rapid `through` stock that may

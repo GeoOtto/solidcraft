@@ -115,6 +115,10 @@ pub enum FindingKind {
     /// turns end for end, and looks away from the stock now: another face holds it. The probing is
     /// made on the picked face where it stands. Decided 2026-12-24 (Verify Vera).
     ProbeTurnedJaw { jaw: String },
+    /// A probe's tip passes `gap` mm over a fixture (`fixture`, the body) while it measures: less
+    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
+    /// 2026-12-25 (George's trial part: .003 in over the jaws, with nothing said).
+    ProbeNearFixture { fixture: String, gap: f64 },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -363,6 +367,7 @@ impl FindingKind {
             | Self::ProbeCycleLeftOut { .. }
             | Self::ProbeEmptyFixture
             | Self::ProbeTurnedJaw { .. }
+            | Self::ProbeNearFixture { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
