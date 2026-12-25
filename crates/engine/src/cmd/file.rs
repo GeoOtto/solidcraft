@@ -2636,8 +2636,11 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         link_warning: super::design_link::component_link_open_warning(&doc, path),
     };
     super::component_link::resolve_design_links(&mut doc, Some(path));
+    // Library fixtures linked into the design find their models in this PC's fixture library.
+    let fixtures_lost = super::manufacture_fixture_design::find_library_links(&mut doc, s.cam_fixture_folder.as_deref());
     let which = super::component_link::LinkedRead::read(p, "doc.open")?;
     let mut linked = super::component_link::read_left_out_bodies(&mut doc, Some(path), s.validation(), which);
+    linked.extend(fixtures_lost);
     let kept_current = kept.as_ref().is_some_and(|k| k.model.is_some() && k.current);
     // The file's cache from another build is used below only when this build kept no model for
     // the design, or did not take it: it is read then (#29815).
@@ -5406,14 +5409,22 @@ fn named_bodies(s: &Session, cmd: &str, p: &Value) -> Result<Vec<String>> {
 /// visible body.
 fn export_bodies(s: &Session, cmd: &str, p: &Value) -> Result<Vec<String>> {
     let bodies = named_bodies(s, cmd, p)?;
+    // A library fixture shown in the design for a CAM setup is workholding, not the design: it is
+    // written only when named.
+    let fixtures = super::manufacture_fixture_design::fixture_body_names(s);
     if !visible_only(p, cmd)? {
+        if bodies.is_empty() && !fixtures.is_empty() {
+            let world = s.world_state()?;
+            return Ok(world.bodies.iter().filter(|b| !fixtures.contains(&b.name)).map(|b| b.name.clone()).collect());
+        }
         return Ok(bodies);
     }
     if !bodies.is_empty() {
         return Err(bad(cmd, crate::schema::file::VISIBLE_ONLY_WITH_BODIES));
     }
     let world = s.world_state()?;
-    let visible: Vec<String> = world.bodies.iter().filter(|b| s.body_visible(&b.name)).map(|b| b.name.clone()).collect();
+    let visible: Vec<String> =
+        world.bodies.iter().filter(|b| s.body_visible(&b.name) && !fixtures.contains(&b.name)).map(|b| b.name.clone()).collect();
     if visible.is_empty() {
         return Err(bad(cmd, "no body is visible: show a body, or leave out `visible_only` to export every body"));
     }

@@ -7,6 +7,7 @@ use super::*;
 #[test]
 fn a_cycle_time_reads_like_the_machines_clock() {
     assert_eq!(clock(0.0), "0:00");
+    assert_eq!((cut_clock(0.3).as_str(), cut_clock(0.0).as_str(), cut_clock(4.4).as_str()), ("<0:01", "0:00", "0:04"));
     assert_eq!(clock(4.4), "0:04");
     assert_eq!(clock(754.0), "12:34");
     assert_eq!(clock(3_725.0), "1:02:05");
@@ -20,6 +21,15 @@ fn a_checked_simulation_with_nothing_found_is_done() {
     let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": []}));
     assert_eq!(o.tone, Tone::Done);
     assert!(o.text.contains("12:34"), "{}", o.text);
+}
+
+#[test]
+fn a_simulated_time_says_what_it_does_not_count() {
+    crate::i18n::install();
+    let leaves_out = ["speeding up and slowing down", "table turns"];
+    let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": [], "cycle_time_leaves_out": leaves_out}));
+    assert_eq!(o.tone, Tone::Done);
+    assert_eq!(o.notes, ["The time does not count: speeding up and slowing down, table turns."]);
 }
 
 #[test]
@@ -480,6 +490,24 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
 
+/// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
+/// again, though the number of steps is what it was before the edit.
+#[test]
+fn undo_puts_the_design_out_of_date_for_a_finished_check() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
+    h.app.session.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(revision(&h.app), at);
+}
+
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is
 /// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
 #[test]
@@ -516,4 +544,14 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     h.app.manufacture_actions.check.asked = true;
     h.app.manufacture_actions.check.off = true;
     assert!(running(&mut h));
+}
+
+/// The Preferences switch for dimensions in both units reaches the setup sheet through Post, on
+/// from the start and off when it is turned off.
+#[test]
+fn post_is_told_the_both_units_switch() {
+    let mut h = crate::scenario::Harness::new();
+    assert_eq!(output_params(&h.app, "s"), json!({"setup": "s", "check_every_operation": false, "dual_units": true}));
+    h.app.preferences.dimension_dual_units = false;
+    assert_eq!(output_params(&h.app, "s")["dual_units"], json!(false));
 }

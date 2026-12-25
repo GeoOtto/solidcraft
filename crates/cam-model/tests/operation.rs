@@ -158,7 +158,15 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
     assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
     let text = serde_json::to_string(&s).unwrap();
     assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
-    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5, to_stock_bottom: true, feed_height: Some(7.62) };
+    let s = Strategy::Drill {
+        holes: vec!["h1".into()],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: true,
+        break_through: 0.5,
+        to_stock_bottom: true,
+        feed_height: Some(7.62),
+    };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -175,6 +183,27 @@ fn contour_tabs_read_none_from_older_files_and_round_trip() {
     let picked = Tabs { placement: TabPlacement::At { points: vec![[1.0, 2.0, 0.0]] }, width: 3.0, height: 0.5, ramp: false };
     let back: Tabs = serde_json::from_value(serde_json::to_value(&picked).unwrap()).unwrap();
     assert_eq!(back, picked);
+}
+
+#[test]
+fn a_contours_first_tabs_go_by_the_plate_and_its_outline() {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement, Tabs};
+    const IN: f64 = 25.4;
+    let of = |plate: f64, outline: f64| {
+        let t = Tabs::starting(plate * IN, outline * IN);
+        let TabPlacement::Even { count } = t.placement else { panic!("{t:?}") };
+        assert!(t.ramp && (t.width / IN - 0.25).abs() < 1e-12, "{t:?}");
+        (count, (t.height / IN * 1e6).round() / 1e6)
+    };
+    assert_eq!(of(1.0, 48.0), (8, 0.1));
+    // Never under the shop's 4 of .040.
+    assert_eq!(of(0.25, 10.0), (4, 0.04));
+    assert_eq!(of(0.0, 0.0), (4, 0.04));
+    assert_eq!(of(f64::NAN, f64::INFINITY), (4, 0.04));
+    // Never over .125, however thick the block: they are cleaned off by hand.
+    assert_eq!(of(1.25, 48.0), (8, 0.125));
+    assert_eq!(of(4.0, 48.0), (8, 0.125));
+    assert_eq!(of(2.0, 1e6), (MAX_TABS, 0.125));
 }
 
 #[test]
@@ -263,7 +292,15 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None };
+        let s = Strategy::Drill {
+            holes: vec!["h1".into()],
+            cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 },
+            chamfer: Some(c),
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -529,4 +566,63 @@ fn a_contour_saves_open_chain_only_when_set() {
     let text = serde_json::to_string(&open).unwrap();
     assert!(text.contains("\"open_chain\":true"), "{text}");
     assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
+}
+
+/// The one rule for how a post takes a toolpath (Verify Vera on #631): Simulate's check and
+/// playback ask it as the post does.
+#[test]
+fn a_toolpath_cuts_is_typed_or_is_left_out_by_one_rule() {
+    use solidcraft_cam_model::{Coolant, ManualAction, Move, MoveKind, MoveRole, PostLeftOut, Toolpath, post_slot};
+    let tools = [library_tool()];
+    let at = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0, role: MoveRole::Cut };
+    let path = |tool: &str, moves: Vec<Move>| Toolpath {
+        operation: "op".into(),
+        tool: tool.into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    };
+    let section = || at(MoveKind::Section { name: "finish".into(), finishing: true });
+    let cut = path("lib-em-500", vec![section(), at(MoveKind::Linear)]);
+    assert_eq!(post_slot(&cut, &tools).map(|t| t.map(|t| t.id.as_str())), Ok(Some("lib-em-500")));
+    assert_eq!(post_slot(&path("gone", vec![at(MoveKind::Linear)]), &tools).err(), Some(PostLeftOut::ToolMissing));
+    assert_eq!(post_slot(&path("lib-em-500", vec![section()]), &tools).err(), Some(PostLeftOut::NoMoves));
+    // A Manual NC entry has no tool: typed where it stands.
+    let stop = path("", vec![at(MoveKind::Manual { action: ManualAction::OptionalStop })]);
+    assert_eq!(post_slot(&stop, &tools), Ok(None));
+}
+
+/// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
+/// edge runs .2 in past the stock on a .2 in arc.
+#[test]
+fn a_faces_ends_are_shares_of_the_cutter() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075)] {
+        let ends = FaceEnds::for_tool(d * IN);
+        assert!((ends.extension - extension * IN).abs() < 1e-9 && (ends.arc_radius - arc * IN).abs() < 1e-9, "{ends:?}");
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: 0.0, arc_radius: 0.0 });
+    }
+}
+
+/// Another tool on a facing with ends of its own keeps their shares of the diameter (Verify Vera).
+#[test]
+fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    let saved = FaceEnds { extension: 2.1 * IN, arc_radius: 0.6 * IN };
+    let bigger = saved.for_another_tool(3.0 * IN, 4.0 * IN);
+    assert!((bigger.extension - 2.8 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
+    let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
+    assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
+    let (three, four) = (FaceEnds::for_tool(3.0 * IN).for_another_tool(3.0 * IN, 4.0 * IN), FaceEnds::for_tool(4.0 * IN));
+    assert!((three.extension - four.extension).abs() < 1e-9 && (three.arc_radius - four.arc_radius).abs() < 1e-9);
+    for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
+        assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
+    }
 }

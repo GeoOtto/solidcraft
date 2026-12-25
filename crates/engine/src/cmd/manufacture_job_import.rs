@@ -11,8 +11,12 @@
 //! (`checked: None`), so it carries a "not checked" warning until the part check has run here; it
 //! still posts, with that warning (George, 2026-12-08). The design changes only
 //! when the whole job has been read.
+//!
+//! `cam.job.open` is the whole hand-over in one step: a new, unsaved design from the bundle's own
+//! model, then the job brought into it. The design it is run on is never written over.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -29,17 +33,152 @@ use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
 const IMPORT: TypedContract<JobImportParams> = TypedContract::new();
+const OPEN: TypedContract<JobOpenParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.job.import", "Import CAM Job", crate::checked!("cam.job.import", job_import))
-    .icon("import")
-    .contract(&IMPORT)
-    .output(output_schema_for::<JobImported>)
-    .params("path: the folder of an exported job (job.json, moves/, model) → setups: [id], operations: [id], tools_added, model?, notes: [text]")];
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.job.import", "Import CAM Job", crate::checked!("cam.job.import", job_import))
+        .icon("import")
+        .contract(&IMPORT)
+        .output(output_schema_for::<JobImported>)
+        .params("path: the folder of an exported job (job.json, moves/, model) → setups: [id], operations: [id], tools_added, model?, editable: [name], locked: [name], left_out: [text], notes: [text]"),
+    CommandSpec::new("cam.job.open", "Open Fusion Export", crate::checked!("cam.job.open", job_open))
+        .any_part()
+        .icon("import")
+        .noundo()
+        .contract(&OPEN)
+        .output(output_schema_for::<JobOpened>)
+        .params("path: the folder of an exported job (job.json, moves/, model.step), or a folder holding such folders (the newest is opened) → a new, unsaved design from the job's own model with the job in it; path, name, bodies: [name], job (as cam.job.import answers), warnings: [text]"),
+];
 
 fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.job.import";
     let r: JobImportParams = crate::schema::read(CMD, p)?;
     let job = import::read(&import::FolderBundle::new(&r.path)).map_err(|e| bad(CMD, e.to_string()))?;
+    let made = bring_in(s, CMD, job)?;
+    serde_json::to_value(made).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The folder an exporter keeps a part's exports in, inside the part's `CAM_Data`.
+const EXPORTS: &str = "Fusion export";
+
+/// What an exporter calls a folder it is still writing.
+const UNFINISHED: &str = ".partial";
+
+/// How many folders are looked in for the newest export.
+const MAX_LOOKED_IN: usize = 2_000;
+
+/// The export folder `given` means: itself when it holds a job, else the newest export in it, in
+/// its `Fusion export` folder, or in a part folder's `CAM_Data/Fusion export`. A folder still being
+/// written is never taken.
+fn export_folder(given: &Path) -> std::result::Result<PathBuf, String> {
+    let unfinished = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(UNFINISHED));
+    if unfinished(given) {
+        return Err("this export isn't finished yet: wait for it, or export again".into());
+    }
+    if given.join(import::JOB_FILE).is_file() {
+        return Ok(given.to_path_buf());
+    }
+    std::fs::read_dir(given).map_err(|e| format!("the folder can't be opened ({e})"))?;
+    for holder in [given.join("CAM_Data").join(EXPORTS), given.join(EXPORTS), given.to_path_buf()] {
+        let Ok(entries) = std::fs::read_dir(&holder) else { continue };
+        let newest = entries
+            .take(MAX_LOOKED_IN)
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| !unfinished(p))
+            .filter_map(|p| Some((std::fs::metadata(p.join(import::JOB_FILE)).ok()?.modified().ok()?, p)))
+            .max();
+        if let Some((_, folder)) = newest {
+            return Ok(folder);
+        }
+    }
+    Err("there is no export in this folder: pick the folder that holds job.json".into())
+}
+
+fn job_open(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.job.open";
+    let r: JobOpenParams = crate::schema::read(CMD, p)?;
+    solidcraft_io::vfs::check(&r.path).map_err(|e| bad(CMD, e.to_string()))?;
+    let folder = export_folder(Path::new(&r.path)).map_err(|e| bad(CMD, e))?;
+    let job = import::read(&import::FolderBundle::new(&folder)).map_err(|e| bad(CMD, e.to_string()))?;
+    let Some(model) = &job.model else {
+        return Err(bad(CMD, "this export has no model, so there is nothing to open: export it again with its model"));
+    };
+    let model = import::file_in(&folder, model).map_err(|e| bad(CMD, e))?;
+    // The job names its bodies as the model file's solids are named, so they come in by those names.
+    let mut fresh = Session::default();
+    fresh.set_validation(s.validation());
+    let opened = fresh.execute("doc.open", &serde_json::json!({ "path": model.to_string_lossy(), "names": "solid" }))?;
+    let texts = |key: &str| -> Vec<String> { opened[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+    let (bodies, warnings) = (texts("bodies"), texts("warnings"));
+    let job = bring_in(&mut fresh, CMD, job)?;
+    // Named after the export, which says the design and its version; `model` says neither.
+    let name = folder.file_name().map_or_else(|| fresh.doc.name.clone(), |n| n.to_string_lossy().into_owned());
+    fresh.doc_mut().name.clone_from(&name);
+    fresh.undo.clear();
+    s.replace_design(fresh);
+    let (part, sheet_folder) = part_of(&folder).unzip();
+    serde_json::to_value(JobOpened {
+        path: folder.to_string_lossy().into_owned(),
+        name,
+        part,
+        sheet_folder: sheet_folder.flatten(),
+        bodies,
+        job,
+        warnings,
+    })
+    .map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The part an export is kept with, when it lies in a part folder's `CAM_Data/Fusion export`: the
+/// part folder's name, and its `G-Code` folder when it has one. Never guessed from any other place.
+fn part_of(export: &Path) -> Option<(String, Option<String>)> {
+    let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name));
+    let exports = export.parent().filter(|p| named(p, EXPORTS))?;
+    let cam_data = exports.parent().filter(|p| named(p, "CAM_Data"))?;
+    let part = cam_data.parent()?;
+    let programs = part.join("G-Code");
+    Some((part.file_name()?.to_string_lossy().into_owned(), programs.is_dir().then(|| programs.to_string_lossy().into_owned())))
+}
+
+/// The design's bodies by the name the job's model file gives their solid. The design tells a solid
+/// placed more than once apart by adding to its name: `Jaw`, `Jaw (Vise:2)`, `Jaw (2)`.
+struct Placements(BTreeMap<String, Vec<String>>);
+
+impl Placements {
+    fn of_design(s: &Session, listed: &[import::ImportedBody]) -> Result<Placements> {
+        let is_listed = |name: &str| listed.iter().any(|b| b.name == name);
+        let mut by_solid: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for body in &s.world_state()?.bodies {
+            // A body the job lists under its whole name is that one, never a numbered other.
+            let whole = [body.name.as_str(), body.definition_name()].into_iter().find(|n| is_listed(n));
+            let solid = whole.unwrap_or_else(|| without_number(body.definition_name()));
+            by_solid.entry(solid.to_string()).or_default().push(body.name.clone());
+        }
+        Ok(Placements(by_solid))
+    }
+
+    /// The design's names for the solid `name`, in the model's order.
+    fn of(&self, name: &str) -> &[String] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// `Jaw` for `Jaw (2)`; any other name as it is.
+fn without_number(name: &str) -> &str {
+    let numbered = name.strip_suffix(')').and_then(|n| n.rsplit_once(" ("));
+    match numbered {
+        Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok_and(|n| n >= 2) => base,
+        _ => name,
+    }
+}
+
+/// Brings a job read from its folder into the design's program. The design changes only when all of
+/// it has been taken in.
+fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Result<JobImported> {
+    let mut left_out: Vec<String> =
+        job.notes.iter().filter(|n| matches!(n, import::Note::OperationRefused { .. })).map(ToString::to_string).collect();
+    let (mut editable, mut held_as_is) = (Vec::new(), Vec::new());
     let mut notes: Vec<String> = job.notes.iter().map(ToString::to_string).collect();
 
     let mut program = (*s.doc.manufacture).clone();
@@ -70,15 +209,17 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         tool_ids.insert(theirs, tool.id);
     }
     if program.tools.len() > mfg::MAX_TOOLS {
-        return Err(bad(CMD, "too many tools in the program"));
+        return Err(bad(cmd, "too many tools in the program"));
     }
 
     let known = body_names(s)?;
-    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b)).cloned().collect();
+    let shown = super::manufacture_fixture_design::fixture_body_names(s);
+    let part_bodies: Vec<String> = known.iter().filter(|b| s.body_visible(b) && !shown.contains(*b)).cloned().collect();
+    let placements = Placements::of_design(s, &job.bodies)?;
     let mut setup_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut made_setups = Vec::new();
     for theirs in job.setups {
-        let name = check_name(CMD, &theirs.name)?;
+        let name = check_name(cmd, &theirs.name)?;
         // Bodies the job names are used only where this design has them; the rest are named.
         let found = |list: &[String], what: &str, notes: &mut Vec<String>| -> Vec<String> {
             let mut kept = Vec::new();
@@ -91,9 +232,46 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             kept
         };
-        let their_parts = found(&theirs.part_bodies, "part body", &mut notes);
+        let mut their_parts = found(&theirs.part_bodies, "part body", &mut notes);
+        // The job counts a solid's placements in the model file's order; the first when it says none,
+        // which is said, since it may be another one the setup cuts.
+        if theirs.part_placement.is_none() {
+            for part in &their_parts {
+                let times = placements.of(part).len();
+                if times > 1 {
+                    notes.push(format!("Setup {name:?}: part {part:?} is in the model {times} times, and only the first is the setup's part"));
+                }
+            }
+        }
+        if let Some(which) = theirs.part_placement
+            && let [part] = theirs.part_bodies.as_slice()
+        {
+            let placed = placements.of(part);
+            match usize::try_from(which).ok().and_then(|n| placed.get(n - 1)) {
+                Some(one) => their_parts = vec![one.clone()],
+                None => notes.push(format!(
+                    "Setup {name:?}: the job's part is placement {which} of {part:?}, which is in this design {} time(s), so the first is used",
+                    placed.len()
+                )),
+            }
+        }
         let setup_parts = if their_parts.is_empty() { part_bodies.clone() } else { their_parts };
-        let fixture_bodies = found(&theirs.fixture_bodies, "fixture body", &mut notes);
+        // A model file keeps a solid once however often it is placed, so the job has one name for
+        // all of them: every one is a fixture, or the part check would run through the others.
+        let mut fixture_bodies: Vec<String> = Vec::new();
+        for b in &theirs.fixture_bodies {
+            let placed = placements.of(b);
+            if placed.is_empty() {
+                notes.push(format!("Setup {name:?}: the job's fixture body {b:?} is not in this design"));
+            } else if placed.len() > 1 {
+                notes.push(format!("Setup {name:?}: fixture {b:?} is in the model {} times, and all of them are fixtures", placed.len()));
+            }
+            for one in placed {
+                if !fixture_bodies.contains(one) {
+                    fixture_bodies.push(one.clone());
+                }
+            }
+        }
         for f in &theirs.fixtures {
             // Placing a library fixture needs its seat and place, which the job doesn't give yet:
             // the model's own fixture body is checked instead.
@@ -112,7 +290,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             None => None,
         };
         let mut theirs_stock = theirs.stock;
-        if let Some(model::Stock::Body { body }) = &theirs_stock {
+        if let Some(model::Stock::Body { body, .. }) = &theirs_stock {
             if !known.contains(body) {
                 // Under go-through the setup still comes in, with stock sized from the part.
                 notes.push(format!("Setup {name:?}: its stock body {body:?} is not in this design, so its stock is a box around the part"));
@@ -127,26 +305,26 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let mut wcs = theirs.wcs;
-        mfg::check_wcs(&mut wcs).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
+        mfg::check_wcs(&mut wcs).map_err(|e| bad(cmd, format!("setup {name:?}: {e}")))?;
         let (stock, stock_rule) = match theirs_stock {
             Some(mut stock) => {
                 // Stock from an earlier setup names it by the job's id: point it at the setup made
                 // here (cam-import only lets a setup name one before it).
                 if let model::Stock::FromSetup { setup, .. } = &mut stock {
-                    let at = *setup_ids.get(setup.as_str()).ok_or_else(|| bad(CMD, format!("setup {name:?}: its stock's setup did not come in")))?;
+                    let at = *setup_ids.get(setup.as_str()).ok_or_else(|| bad(cmd, format!("setup {name:?}: its stock's setup did not come in")))?;
                     setup.clone_from(&program.setups[at].id);
                 }
-                mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("setup {name:?}: {e}")))?;
+                mfg::check_stock(&stock).map_err(|e| bad(cmd, format!("setup {name:?}: {e}")))?;
                 (stock, None)
             }
             // The export gave no stock: a box around the part, as a new setup starts with.
             None if !setup_parts.is_empty() => {
-                let (stock, rule) = stock_around(CMD, s, &wcs, &setup_parts, StockAround::default())?;
+                let (stock, rule) = stock_around(cmd, s, &wcs, &setup_parts, StockAround::default())?;
                 (stock, Some(rule))
             }
             None => {
                 return Err(bad(
-                    CMD,
+                    cmd,
                     format!("setup {name:?} has no stock and this design has no part to size one from: open the job's model first"),
                 ));
             }
@@ -164,9 +342,12 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             zero_from: None,
             made_by: None,
             offset_place: None,
+            run_on: Vec::new(),
+            run_order: Default::default(),
             stock,
             stock_rule,
             fixture_bodies,
+            fixture_links: vec![],
             workholding: Vec::new(),
             findings: Vec::new(),
             part_bodies: setup_parts,
@@ -176,7 +357,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         });
     }
     if program.setups.len() > mfg::MAX_SETUPS {
-        return Err(bad(CMD, "too many setups in the program"));
+        return Err(bad(cmd, "too many setups in the program"));
     }
 
     let st = s.world_state()?;
@@ -202,9 +383,10 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok((at, live)) => {
                     made_operations.push(live.id.clone());
                     rebuilt_operations.push(live.id.clone());
+                    editable.push(name);
                     program.setups[at].operations.push(live);
                 }
-                Err(why) => notes.push(format!("{name:?} was left out: {why}")),
+                Err(why) => leave_out(&mut notes, &mut left_out, &name, &why),
             }
             continue;
         }
@@ -250,6 +432,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     },
                 };
+                let mut rebuilt = false;
                 if let Some(live) = live {
                     if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
                         notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
@@ -261,12 +444,14 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                         made_operations.push(live.id.clone());
                         rebuilt_operations.push(live.id.clone());
                         program.setups[at].operations.push(live);
+                        rebuilt = true;
                     }
                 }
+                if rebuilt { &mut editable } else { &mut held_as_is }.push(name);
                 made_operations.push(op.id.clone());
                 program.setups[at].operations.push(op);
             }
-            Err(why) => notes.push(format!("{name:?} was left out: {why}")),
+            Err(why) => leave_out(&mut notes, &mut left_out, &name, &why),
         }
     }
     notes.extend(cleared.iter().map(|name| {
@@ -282,21 +467,30 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
         ));
     }
     if made_operations.is_empty() {
-        return Err(bad(CMD, format!("nothing could be imported from this job. {}", notes.join(" "))));
+        return Err(bad(cmd, format!("nothing could be imported from this job. {}", notes.join(" "))));
     }
 
     let doc = s.doc_mut();
     doc.manufacture = Arc::new(program);
     doc.plugin_data = stored;
-    serde_json::to_value(JobImported {
+    Ok(JobImported {
         setups: made_setups,
         operations: made_operations,
         rebuilt: rebuilt_operations,
         tools_added,
         model: job.model,
+        editable,
+        locked: held_as_is,
+        left_out,
         notes,
     })
-    .map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// Names an operation that did not come in, and why, in the notes and in the list of those left out.
+fn leave_out(notes: &mut Vec<String>, left_out: &mut Vec<String>, name: &str, why: &str) {
+    let line = format!("{name:?} was left out: {why}");
+    left_out.push(line.clone());
+    notes.push(line);
 }
 
 /// The live operation an out-of-date imported operation becomes from its rebuild block alone, and

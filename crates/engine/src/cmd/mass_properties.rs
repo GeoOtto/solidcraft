@@ -225,6 +225,25 @@ impl Session {
                 occurrence.transform = *transform;
             }
         }
+        // A library fixture shown in the design for a CAM setup is workholding: it weighs nothing
+        // here, and neither does what it holds.
+        let fixtures = super::manufacture_fixture_design::fixture_components(&self.doc);
+        if !fixtures.is_empty() {
+            let mut gone: HashSet<u64> = doc.occurrences.iter().filter(|o| fixtures.contains(&o.component)).map(|o| o.id).collect();
+            loop {
+                let more: Vec<u64> = doc
+                    .occurrences
+                    .iter()
+                    .filter(|o| !gone.contains(&o.id) && doc.occurrences.iter().any(|p| gone.contains(&p.id) && p.component == o.parent))
+                    .map(|o| o.id)
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                gone.extend(more);
+            }
+            doc.occurrences.retain(|o| !gone.contains(&o.id));
+        }
         let state = self.model.state();
         assembly(&doc, &state, every_placement)
     }

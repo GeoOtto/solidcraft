@@ -445,7 +445,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
         resp.flags.remove(egui::response::Flags::CLICKED);
         return resp;
     }
-    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::drawn(&resp.ctx) {
+    if !(primary || secondary) || app.tool.is_some() || app.dialog.is_some() || !crate::manufacture_toolpath_view::drawn(app, &resp.ctx) {
         return resp;
     }
     let ctx = resp.ctx.clone();
@@ -463,7 +463,7 @@ pub(crate) fn take_click(app: &mut SolveApp, proj: &Proj, p: Pos2, mut resp: egu
 
 /// The drawn toolpaths a click can pick to measure, as they are drawn: none while they are hidden.
 fn pickable(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
-    if !crate::manufacture_toolpath_view::drawn(ctx) {
+    if !crate::manufacture_toolpath_view::drawn(app, ctx) {
         return Vec::new();
     }
     let m = &app.session.doc.manufacture;

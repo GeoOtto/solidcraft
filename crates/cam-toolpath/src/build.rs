@@ -131,6 +131,16 @@ impl Path {
         }
     }
 
+    /// The quarter turn, standing upright along X, down onto a pass that starts at `at` or
+    /// (`down` false) up off one that ends there. `out` is which way is away from the pass along
+    /// X (1 or -1): the arc's other end is `radius` that way and `radius` up.
+    pub fn upright_arc(&mut self, at: Vec3, out: f64, radius: f64, down: bool, feed: f64) {
+        let (to, role) = if down { (at, MoveRole::LeadIn) } else { ([at[0] + out * radius, at[1], at[2] + radius], MoveRole::LeadOut) };
+        let kind = MoveKind::Arc { center: [at[0], at[1], at[2] + radius], normal: [0.0, 1.0, 0.0], ccw: (out > 0.0) == down };
+        self.moves.push(Move { role, kind, to, axis: AXIS, feed });
+        self.pos = Some(to);
+    }
+
     /// Cuts `segs` at `z`.
     pub fn segs_at(&mut self, segs: &[Seg2], z: f64) {
         let f = self.feeds.cutting;
@@ -189,6 +199,18 @@ impl Path {
                 self.rapid([p.x, p.y, up]);
                 self.rapid([p.x, p.y, retract]);
             }
+        }
+        self.down_from(p, retract, z);
+    }
+
+    /// Straight down over `p` from `from` to `z`: at rapid to the feed plane when it lies between
+    /// them, then at the plunge feed.
+    pub fn down_from(&mut self, p: Vec2, from: f64, z: f64) {
+        if let Some(fp) = self.feeds.feed_plane
+            && fp < from
+            && fp > z
+        {
+            self.rapid([p.x, p.y, fp]);
         }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);

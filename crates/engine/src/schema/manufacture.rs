@@ -171,7 +171,8 @@ pub struct SetupCreateParams {
     /// (WCS, mm; a dovetail blank adds `"tenon": {"width", "height", "angle" (radians), "along":
     /// "x"|"y"}`), `{"kind": "cylinder", "center", "radius", "z_min", "z_max"}`,
     /// `{"kind": "tube", "center", "outer_radius", "inner_radius", "z_min", "z_max"}`,
-    /// `{"kind": "body", "body"}` (a design body, such as a casting) or
+    /// `{"kind": "body", "body", "also": [...]}` (a design body, such as a casting, and any more
+    /// bodies that make up the stock with it) or
     /// `{"kind": "from_setup", "setup"}`. Give one of `stock`, `stock_around` and `stock_fixed`.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
@@ -510,12 +511,19 @@ pub struct ProgramParams {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SetupId {
     pub setup: String,
+    /// Said when the call changed the setup's work offset to follow the fixture holding the stock
+    /// ("work offset changed from G57 to G55: kurt-2 holds the stock"); left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_changed: Option<String>,
 }
 
 /// The result of `cam.setup.update`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SetupUpdated {
     pub setup: String,
+    /// As [`SetupId::offset_changed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_changed: Option<String>,
     /// The operations whose speeds and feeds were filled afresh for the changed material.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds_filled: Vec<String>,

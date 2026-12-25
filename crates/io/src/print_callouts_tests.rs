@@ -196,6 +196,16 @@ fn radius_chamfer_and_angle_callouts() {
     assert!(c[3].fraction && c[3].places.is_none());
 }
 
+/// A chamfer with its inch size in brackets and its count after TYP (George, 2026-12-24).
+#[test]
+fn a_typical_chamfer_keeps_its_count() {
+    for text in ["1.0 [.04] x 45\u{00B0} TYP (4)", "4X 1.0 [.04] X 45\u{00B0}"] {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        assert_eq!((c[0].kind, c[0].value, c[0].degrees, c[0].count), (CalloutKind::Chamfer, Some(1.0), Some(45.0), Some(4)), "{text}");
+    }
+}
+
 #[test]
 fn title_block_tolerances_are_read_as_defaults() {
     let c = read(vec![
@@ -315,6 +325,88 @@ fn counts_on_each_side_add_up() {
 fn a_sentence_is_a_note() {
     let c = read(vec![span("BREAK ALL SHARP EDGES .010 MAX", 100.0, 100.0, 3.0, 0.0)]);
     assert_eq!(c[0].kind, CalloutKind::Note, "{c:#?}");
+}
+
+/// A section's or a view's title with its scale is never a size (George, 2026-12-24: "SECTION B-B
+/// SCALE 1 : 1" was a 1 mm dimension), and takes no callout beside it with it.
+#[test]
+fn a_views_title_and_its_scale_are_not_a_size() {
+    for text in [
+        "SECTION B-B",
+        "SECTION B - B",
+        "SECTION B-B SCALE 1 : 1",
+        "SECT. B-B (1:2)",
+        "DETAIL C SCALE 4:1 (2 PLACES)",
+        "DETAIL C1 2 : 1",
+        "VIEW A-A SCALE: 1/2",
+        "VIEW A ROTATED 90\u{00B0} CCW",
+        "A-A SCALE 2:1",
+        "SCALE 1 : 1",
+        "SCALE:2:1",
+        "SCALE 4X",
+        "SCALE NTS",
+    ] {
+        assert!(is_view_title(text), "{text}");
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!((c.len(), c[0].kind, c[0].value, c[0].degrees), (1, CalloutKind::Note, None, None), "{text}: {c:#?}");
+    }
+    for text in [
+        "2.000",
+        "1/2",
+        "4X 1/8\" X 45\u{00B0}",
+        "C.13",
+        "R1/2",
+        "M6 X 1",
+        "A-B",
+        "1.0 X 45\u{00B0} TYP (4)",
+        "SEE DETAIL A",
+        "SCALE FREE SURFACE",
+        "VIEW .250",
+    ] {
+        assert!(!is_view_title(text), "{text}");
+    }
+    // Centered over its scale, and a hole note under both stays its own callout.
+    let c = read(vec![
+        span("SECTION B-B", 100.0, 100.0, 3.0, 0.0),
+        span("SCALE 1 : 1", 100.0, 95.5, 3.0, 0.0),
+        span("\u{00D8}.250 THRU", 100.0, 91.0, 3.0, 0.0),
+    ]);
+    let kinds: Vec<(CalloutKind, Option<f64>, usize)> = c.iter().map(|c| (c.kind, c.value, c.lines.len())).collect();
+    assert_eq!(kinds, [(CalloutKind::Note, None, 2), (CalloutKind::Hole, Some(0.25), 1)], "{c:#?}");
+}
+
+#[test]
+fn a_size_on_a_view_titles_line_is_kept() {
+    let sizes = |c: &[Callout]| c.iter().filter(|c| c.kind != CalloutKind::Note).map(|c| (c.kind, c.value, c.count)).collect::<Vec<_>>();
+    let hole = |count| (CalloutKind::Hole, Some(0.25), count);
+    for (title, size, want) in [
+        ("DETAIL C SCALE 2:1", ".250 THRU", hole(None)),
+        ("DETAIL C SCALE 2:1", "4X \u{00D8}.250 THRU", hole(Some(4))),
+        ("SECTION A-A (2 : 1)", "\u{00D8}.250 THRU", hole(None)),
+        ("SCALE 1 : 1", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+        ("VIEW A ROTATED 90\u{00B0} CCW", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+    ] {
+        let line = format!("{title} {size}");
+        assert!(is_view_title(title) && !is_view_title(&line), "{line}");
+        // As one piece, along the sheet and up it.
+        for angle in [0.0, 90.0] {
+            let c = read(vec![span(&line, 100.0, 100.0, 3.0, angle)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line}: {c:#?}");
+            let (title, size) = if c[0].kind == CalloutKind::Note { (&c[0], &c[1]) } else { (&c[1], &c[0]) };
+            let k = usize::from(angle > 0.0);
+            assert!(title.box_mm[1][k] <= size.box_mm[0][k] + 1e-9, "each where its words are: {c:#?}");
+        }
+        // As two pieces, the size either side of the title.
+        let long = 3.0 * title.chars().count() as f64;
+        for x in [100.0 + long, 100.0 - 0.7 * 3.0 * size.chars().count() as f64] {
+            let c = read(vec![span(title, 100.0, 100.0, 3.0, 0.0), span(size, x, 100.0, 3.0, 0.0)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line} at {x}: {c:#?}");
+        }
+    }
+    // A scale printed in pieces is still one title.
+    let pieces = [("DETAIL C", 100.0), ("SCALE", 114.0), (".5", 123.0), (":", 127.5), ("1", 130.5)];
+    let c = read(pieces.iter().map(|(t, x)| span(t, *x, 100.0, 3.0, 0.0)).collect());
+    assert_eq!((c.len(), c[0].kind), (1, CalloutKind::Note), "{c:#?}");
 }
 
 #[test]

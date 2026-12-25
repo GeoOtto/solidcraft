@@ -278,6 +278,12 @@ pub(crate) fn clock(seconds: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// [`clock`] for how long a toolpath cuts: one that takes less than half a second says so, never
+/// "0:00", which reads as cutting nothing.
+pub(crate) fn cut_clock(seconds: f64) -> String {
+    if seconds > 0.0 && seconds < 0.5 { "<0:01".into() } else { clock(seconds) }
+}
+
 fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -290,8 +296,8 @@ fn first_warning(v: &Value) -> Option<String> {
 pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     let issues = v.get("issues").and_then(Value::as_array).map_or(0, Vec::len);
     let time = match v.get("cycle_time").and_then(Value::as_f64) {
-        Some(t) => clock(t),
-        None => format!("{} {}", clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
+        Some(t) => cut_clock(t),
+        None => format!("{} {}", cut_clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
     };
     let checked = v.get("checked").and_then(Value::as_bool).unwrap_or(false);
     let mut words = if issues == 0 {
@@ -313,7 +319,13 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
         words = format!("{words} {w}.");
     }
     // The red lines say what was not checked; the notes keep only what they don't.
-    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    let mut notes: Vec<String> = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    // The time is never shown as the whole time.
+    let leaves_out = strings(v, "cycle_time_leaves_out");
+    if !leaves_out.is_empty() {
+        // First, so it is never among the notes folded away.
+        notes.insert(0, tr!("manufacture.output.time_leaves_out", list = &leaves_out.join(", ")));
+    }
     Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 
@@ -611,7 +623,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app);
     let (toolpaths, _) = toolpaths_of(app, setup);
     let every = app.preferences.cam_check_every_operation;
-    let params = json!({ "setup": setup, "check_every_operation": every });
+    let params = output_params(app, setup);
     app.manufacture_actions.check.running = None;
     app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params) {
@@ -758,10 +770,20 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// What Simulate and Post are both told: the setup, and what Preferences says of the check and of
+/// dimensions in both units (the switch the model's own dimensions use).
+fn output_params(app: &SolveApp, setup: &str) -> Value {
+    json!({
+        "setup": setup,
+        "check_every_operation": app.preferences.cam_check_every_operation,
+        "dual_units": app.preferences.dimension_dual_units
+    })
+}
+
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
+    let mut params = output_params(app, setup);
     if let Some(path) = &path {
         params["path"] = json!(path);
     } else {

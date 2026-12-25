@@ -181,8 +181,7 @@ fn a_lettered_op_is_its_own_op_and_only_machining_ops_name_setups() {
     let planned = |op, resource: &str| PlannedMachine { op: Some(op), resource: resource.into() };
     assert_eq!(job.machines, vec![planned(50, "VF-2SS"), planned(80, "VM-05")]);
     assert_eq!(job.op_names[0], PlannedOp { op: 50, name: "Side 1".into() });
-    let said: Vec<_> = job.notes.iter().filter(|n| n.contains("with a letter")).collect();
-    assert!(said.len() == 1 && said[0].contains("OP50.a") && !said[0].contains("60.a"), "{said:?}");
+    assert_eq!(job.ops.iter().filter(|o| o.is_lettered_setup_op()).map(|o| o.number()).collect::<Vec<_>>(), ["50.a"]);
     // A row's own `ops`: text reads as a number, and an op left out is said, never dropped quietly.
     let f = from_json(&head(r#", "stock": [{"ops": ["50", 60, "50.a", "x"]}], "fixtures": [{"id": "FX-1", "ops": ["50.b"]}]"#)).unwrap();
     assert_eq!((f.stock[0].ops.clone(), f.fixtures[0].ops.len()), (vec![50, 60], 0));

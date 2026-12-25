@@ -1631,6 +1631,8 @@ fn sketch_scene_keys(app: &SolveApp, proj: &Proj, model_key: u64) -> (u64, Optio
         edit.hash_preview(&mut h);
     }
     app.viewport.wireframe.generation().hash(&mut h);
+    crate::manufacture_fixture_view::scene_key(app).hash(&mut h);
+    crate::manufacture_fixture_library::scene_key(app).hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
     app.preferences.ground_shadow_style.hash(&mut h);
     // Crossing the ground plane toggles ground shadow visibility even when no grid is shown.
@@ -5143,6 +5145,10 @@ pub(crate) fn build_sketch_scene(app: &SolveApp, proj: &Proj) -> GpuScene {
             sc.line(a.to_f32(), b.to_f32(), warning, 1.5, true);
         }
     }
+    // A CAM setup's vises and plates, shaded behind the part.
+    crate::manufacture_fixture_view::add_to_scene(app, &mut sc);
+    // A library fixture being edited: its model alone, colored by what each body is.
+    crate::manufacture_fixture_library::add_to_scene(app, &mut sc);
     sc
 }
 
@@ -12840,6 +12846,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
                 // region, Ctrl+click one more (#20798).
             } else if app.tool.is_none() && crate::model_gdt::click(app, &proj, p) {
                 // The GD&T tool's place on its plane, or a placed frame or datum opened in it.
+            } else if app.tool.is_none() && app.dialog.is_none() && crate::manufacture_print_dims::click(app, p, mods) {
+                // A print's callout on the part: the list jumps to its line.
             } else if app.tool.is_none() && app.dialog.is_none() && crate::model_notes::click(app, p, resp.double_clicked()) {
                 // A note's callout: selected, or edited in place on a double-click.
             } else if crate::pencil::tap_ends_chain(app, &proj, p) {
@@ -13507,6 +13515,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::feature_dims::drag_start(app, &proj, a)
             && !crate::manufacture_engrave_view::start_drag(app, &proj, a)
             && !crate::manufacture_saw_cut_view::start_drag(app, &proj, a)
+            && !crate::manufacture_table_view::start_drag(app, &proj, a)
             && !crate::manufacture_height_view::start_drag(app, &proj, a)
             && !crate::plane_resize::drag_start(app, &proj, a)
             && !crate::occurrence_drag::start(app, &proj, a)
@@ -13684,20 +13693,23 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::manufacture_fixture_view::show(app, ui, &painter);
+    crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
     crate::manufacture_playback_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::manufacture_print_on_part::paint(app, &painter, &proj);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
+    crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
+    crate::manufacture_contour_tabs::paint(app, &painter, &proj);
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
     crate::model_annotations::draw(app, &painter, &proj);
+    crate::manufacture_print_dims::paint(app, &painter, &proj);
     crate::model_weld_symbols::draw(app, &painter, &proj);
     crate::model_gdt::show(app, &painter, &proj, hover.filter(|_| inside));
     crate::model_notes::show(app, ui, &painter, &proj, hover.filter(|_| inside));
@@ -15636,6 +15648,8 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
         .notes
         .iter()
         .filter(|n| !n.hidden && Some(n.id) != editing && crate::model_annotations::note_shown(app, n))
+        // A print's callout is drawn in the print's look instead.
+        .filter(|n| !crate::manufacture_print_dims::hides_note(app, n.id))
         .filter_map(|n| {
             let anchor = proj.to_screen(n.anchor)?;
             let galley = painter.layout(n.text.clone(), FontId::proportional(t.font_small), t.text, NOTE_WRAP_WIDTH);

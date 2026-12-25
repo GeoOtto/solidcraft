@@ -24,7 +24,19 @@ use crate::viewport::c4;
 pub(crate) struct Shown {
     pub tool: Option<Tool>,
     pub stock: Option<Arc<ShownStock>>,
+    pub tail: Vec<Line>,
 }
+
+/// A line of the toolpath just behind the tool.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Line {
+    pub points: Vec<Vec3>,
+    pub colour: Color32,
+    pub dashed: bool,
+}
+
+/// How wide the tail is drawn, egui points.
+pub(super) const TAIL_WIDTH: f32 = 2.0;
 
 /// The tool where it is now.
 #[derive(Clone, PartialEq)]
@@ -40,6 +52,9 @@ struct ToolOf {
     tool: Option<Tool>,
     /// Flutes, shank, holder.
     colours: [Color32; 3],
+    tail: Vec<Line>,
+    /// Physical pixels per egui point (the card's line widths are in pixels).
+    ppp: f32,
 }
 
 #[derive(Clone)]
@@ -102,7 +117,7 @@ impl PlayScenes {
     /// The layer that draws `shown`, its scenes made again only where they changed.
     pub(crate) fn layer(&mut self, shown: Shown, ppp: f32) -> PlayLayer {
         let t = Tokens::get();
-        let of = ToolOf { tool: shown.tool, colours: [t.warning, t.text, t.border] };
+        let of = ToolOf { tool: shown.tool, colours: [t.warning, t.text, t.border], tail: shown.tail, ppp };
         self.tool.show(of, tool_scene);
         self.stock.show(StockOf { stock: shown.stock, colour: t.accent, ppp }, |of| {
             let mut sc = GpuScene::default();
@@ -121,6 +136,17 @@ fn tool_scene(of: &ToolOf) -> GpuScene {
     if let Some(tool) = &of.tool {
         for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
             turned(&mut sc, tool, profile, colour);
+        }
+    }
+    for line in &of.tail {
+        let colour = sc.color(c4(line.colour));
+        for w in line.points.windows(2) {
+            let (a, b, width) = (w[0].to_f32(), w[1].to_f32(), TAIL_WIDTH * of.ppp);
+            if line.dashed {
+                sc.dashed_line(a, b, colour, width, crate::manufacture_toolpath_view::RAPID_DASH.map(|l| l * of.ppp));
+            } else {
+                sc.line(a, b, colour, width, true);
+            }
         }
     }
     sc
