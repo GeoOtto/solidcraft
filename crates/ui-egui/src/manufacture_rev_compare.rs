@@ -641,20 +641,40 @@ pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
     }
     ui_kit::comparison_badge(ui, bounds, &label, false);
     let t = solidcraft_theme::Tokens::get();
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(proj.rect));
     let mut taken: Vec<egui::Pos2> = Vec::new();
     let (.., toward) = proj.cam.basis();
-    for tag in &s.tags {
+    // The row pointed at or clicked has its number first where they crowd.
+    let picked =
+        CARD.with_borrow(|c| c.as_ref().and_then(|k| k.hovered.or(k.lit)).and_then(|l| if let Lit::Row(i) = l { Some(i + 1) } else { None }));
+    let (first, rest): (Vec<&Tag>, Vec<&Tag>) = s.tags.iter().partition(|t| Some(t.number) == picked);
+    for tag in first.into_iter().chain(rest) {
         let [a, b] = tag.at[n];
         let near = if (b - a).dot(toward) > 0.0 { b } else { a };
-        let Some(mut at) = proj.to_screen(near).filter(|p| proj.rect.contains(*p)) else { continue };
-        // Two tags on one spot stand side by side.
-        while taken.iter().any(|p| p.distance(at) < 2.0 * TAG) {
-            at.x += 2.0 * TAG;
-        }
+        let Some(at) = proj.to_screen(near).and_then(|p| tag_spot(p, &taken, proj.rect)) else { continue };
         taken.push(at);
         painter.circle(at, TAG, t.panel, egui::Stroke::new(1.5, tag.tone.color()));
         painter.text(at, egui::Align2::CENTER_CENTER, tag.number.to_string(), egui::FontId::proportional(t.font_small), t.text);
     }
+}
+
+/// Where a number for `at` goes in the view `rect`: there, else at the first free place beside it.
+/// `None` where neither is free: the face keeps its color, and zooming in makes room.
+fn tag_spot(at: egui::Pos2, taken: &[egui::Pos2], rect: Rect) -> Option<egui::Pos2> {
+    const BESIDE: [[f32; 2]; 9] = [[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]];
+    let inside = rect.shrink(TAG);
+    if !rect.contains(at) || !inside.is_positive() {
+        return None;
+    }
+    let step = 2.0 * TAG;
+    let at = inside.clamp(at);
+    let free = |p: &egui::Pos2| inside.contains(*p) && taken.iter().all(|q| q.distance(*p) >= step);
+    BESIDE.iter().map(|[x, y]| at + egui::vec2(x * step, y * step)).find(free)
+}
+
+/// Where the card stands while it is open, for what keeps clear of it.
+pub(crate) fn card_rect(app: &SolveApp, ctx: &egui::Context) -> Option<Rect> {
+    open(app).then(|| ctx.memory(|m| m.area_rect(window_id()))).flatten()
 }
 
 /// The faces lit on the model: the lit row's, else the hovered row's.

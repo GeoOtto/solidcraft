@@ -350,3 +350,36 @@ fn rows_read_in_shop_words() {
     assert_eq!(row(RevWhat::New, None, hole(12.7)), "Hole 0.5000 in is new");
     assert_eq!(row(RevWhat::Gone, part(RevKind::Slot { width: 6.35, length: 25.4 }), None), "Slot 0.2500 in x 1.0000 in is gone");
 }
+
+/// However many numbers crowd one place, they stay in their own view and never lie on each other.
+#[test]
+fn numbers_stay_in_their_view() {
+    let view = Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 200.0));
+    let mut taken = Vec::new();
+    for i in 0..400u16 {
+        let at = egui::pos2(290.0 - f32::from(i % 20), 150.0 + f32::from(i / 20));
+        taken.extend(tag_spot(at, &taken, view));
+    }
+    assert!(taken.len() >= 6, "{}", taken.len());
+    for (i, p) in taken.iter().enumerate() {
+        assert!(view.shrink(TAG).contains(*p), "{p}");
+        assert!(taken.iter().skip(i + 1).all(|q| q.distance(*p) >= 2.0 * TAG), "{p}");
+    }
+    assert_eq!(tag_spot(egui::pos2(301.0, 150.0), &[], view), None);
+}
+
+/// A message is shown clear of the card.
+#[test]
+fn a_message_stands_clear_of_the_card() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    settle(&mut h);
+    h.app.set_status("not a part".to_owned(), true);
+    h.frames(4);
+    let ctx = h.ctx.clone();
+    let card = card_rect(&h.app, &ctx).unwrap();
+    let note = crate::scenario::rect_of("toast").unwrap();
+    assert!(!card.intersects(note), "{note} behind {card}");
+}
