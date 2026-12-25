@@ -2098,8 +2098,8 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
 
 #[test]
 fn a_shank_beside_the_wall_a_level_above_cut_is_a_note_after_generate() {
-    // Verify Vera (2026-12-24, Bill's plate): 3D Adaptive in two levels round a plate in a stock
-    // body, the shank beside the top of the wall on the second. Generate keeps the stock, and the
+    // Verify Vera (2026-12-24, Bill's plate): two levels along a plate's side in a stock body, the
+    // shank beside the top of the wall on the second. Generate keeps the stock, and the
     // check that went on from it called the toolpath's own wall stock no cut had reached.
     let i = 25.4;
     let mut s = Session::default();
@@ -2121,7 +2121,8 @@ fn a_shank_beside_the_wall_a_level_above_cut_is_a_note_after_generate() {
     let setup =
         run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}))["setup"]
             .clone();
-    let kind = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": 0.09 * i, "tolerance": 0.1,
+    let edge = crate::cmd::manufacture_toolpath::tests::part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z + i).abs() < 1e-9);
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "side": "outside",
         "passes": {"top": 0.125 * i, "bottom": -0.98125 * i, "stepdown": 0.6 * i, "stepover": 0.09 * i, "radial_stock_to_leave": 0.01 * i,
             "axial_stock_to_leave": 0.0, "clearance_height": i, "retract_height": 0.5 * i, "ramp_angle": null, "lead_radius": 0.0}});
     let op = run(
