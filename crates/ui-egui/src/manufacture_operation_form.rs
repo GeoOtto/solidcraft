@@ -693,6 +693,8 @@ pub struct OperationForm {
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
+    /// How far past the end of a through hole a Bore goes; follows the tool until typed.
+    pub bore_through: String,
     pub bore_finish: String,
     /// A round hole's number of passes counted in from the wall, or the word All (or blank): as
     /// many as clear the hole.
@@ -952,6 +954,7 @@ pub struct Filled {
     /// The boxes [`OperationForm::drive_defaults`] keeps filled, as it last filled them.
     pub stepdown: Option<String>,
     pub bore_pitch: Option<String>,
+    pub bore_through: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
     /// Wall and floor stock, of a new operation only.
@@ -970,7 +973,7 @@ pub struct Filled {
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 21],
+    held: [Option<String>; 22],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1218,6 +1221,7 @@ impl OperationForm {
             wall_cusp: String::new(),
             wall_cusp_typed: false,
             bore_pitch: String::new(),
+            bore_through: String::new(),
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
@@ -1593,10 +1597,11 @@ impl OperationForm {
                 self.from_outside_set = true;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
             }
-            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, break_through: _ } => {
+            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, break_through } => {
                 self.geometry = holes.clone();
                 self.internal = *internal;
                 self.read_passes(doc, passes);
+                self.bore_through = break_through.map(len).unwrap_or_default();
                 self.bore_pitch = pitch.map(len).unwrap_or_default();
                 self.bore_passes = radial_passes.map_or_else(|| tr!("ui.cam_op_bore_passes_all").to_string(), |n| n.to_string());
                 self.bore_finish = finishing_passes.to_string();
@@ -2176,8 +2181,14 @@ impl OperationForm {
         self.follow_values(doc, false);
     }
 
+    /// Whether a Bore goes past the end of its through holes: a boss has no far side, and a bottom
+    /// somebody set is where it stops.
+    pub(crate) fn bores_past_the_end(&self) -> bool {
+        self.internal && self.filled.bottom.as_ref() == Some(&self.bottom)
+    }
+
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 21] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 22] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2193,6 +2204,7 @@ impl OperationForm {
             (&self.retract, &mut f.retract),
             (&self.stepdown, &mut f.stepdown),
             (&self.bore_pitch, &mut f.bore_pitch),
+            (&self.bore_through, &mut f.bore_through),
             (&self.hole_from, &mut f.hole_from),
             (&self.hole_to, &mut f.hole_to),
             (&self.radial_stock, &mut f.radial_stock),
@@ -2272,6 +2284,9 @@ impl OperationForm {
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
+            if let Some(tool) = doc.manufacture.tool(&self.tool) {
+                drive(&mut self.bore_through, &mut self.filled.bore_through, shown(tool.bore_break_through()), typing);
+            }
         }
         if self.strategy.geometry() == Geometry::Holes {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
@@ -2868,6 +2883,13 @@ impl OperationForm {
                 } else {
                     Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?)
                 };
+                // The driven one is saved as none, so it keeps following the tool.
+                let driven = self.filled.bore_through.as_deref() == Some(self.bore_through.as_str());
+                let break_through = if driven || !self.bores_past_the_end() || self.bore_through.trim().is_empty() {
+                    None
+                } else {
+                    Some(len(&self.bore_through, tr!("ui.cam_op_break_through").to_string())?)
+                };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -2877,7 +2899,7 @@ impl OperationForm {
                     finishing_passes,
                     spring_pass: self.spring_pass,
                     direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),
-                    break_through: None,
+                    break_through,
                 }
             }
             StrategyChoice::Trace => {
@@ -6951,6 +6973,20 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_bore_direction", &mut form.bore_direction, &directions)
                 })
             });
+            // A boss has no far side to go through. A bottom somebody set is where it stops: the box
+            // stays, so nothing moves while the bottom is typed, and says so.
+            if form.internal {
+                let (past, label) = (form.bores_past_the_end(), tr!("ui.cam_op_break_through"));
+                ui.add_enabled_ui(past, |ui| {
+                    tip(ui, tr!("ui.cam_op_tip_bore_through"), |ui| {
+                        if past {
+                            ui_kit::hint_row_positive(ui, label, &mut form.bore_through, tr!("ui.cam_op_from_automatic"))
+                        } else {
+                            ui_kit::hint_row_positive(ui, label, &mut String::new(), tr!("ui.cam_op_bore_through_bottom"))
+                        }
+                    })
+                });
+            }
         }
         StrategyChoice::Trace => {
             tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));

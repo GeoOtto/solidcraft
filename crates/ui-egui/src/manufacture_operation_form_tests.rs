@@ -888,6 +888,23 @@ fn boxes_that_were_blank_show_what_drives_them_until_typed_over() {
     bore.drive_defaults(doc);
     assert_eq!(bore.bore_pitch, "1.5 mm");
     assert_eq!(bore.command(doc).unwrap().1["kind"]["pitch"], 1.5);
+    // How far it goes past a through hole follows the tool until it is typed; 0 is a typed one.
+    let past = doc.manufacture.tool(&bore.tool).unwrap().bore_break_through();
+    assert_eq!(bore.bore_through, crate::length_input::shown(doc, past));
+    let saved = |form: &OperationForm| form.command(doc).unwrap().1["kind"].get("break_through").and_then(Value::as_f64);
+    bore.filled.bottom = Some(bore.bottom.clone());
+    assert!(bore.bores_past_the_end() && saved(&bore).is_none());
+    for (typed, mm) in [("9 mm", 9.0), ("0", 0.0)] {
+        bore.bore_through = typed.into();
+        bore.drive_defaults(doc);
+        assert_eq!(saved(&bore), Some(mm));
+    }
+    // A bottom somebody typed is where it stops, and a boss has no far side: no box, nothing saved.
+    bore.filled.bottom = None;
+    assert!(!bore.bores_past_the_end() && saved(&bore).is_none());
+    bore.filled.bottom = Some(bore.bottom.clone());
+    bore.internal = false;
+    assert!(!bore.bores_past_the_end() && saved(&bore).is_none());
 }
 
 /// A new drilling picks every hole its drill fits, in one operation (George, 2026-12-07); a

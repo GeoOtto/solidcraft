@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_bore_through_bottom": "Stops at the Bottom height",
+    "ui.cam_op_tip_bore_through": "How much farther the tool goes past the end of a through hole. It starts at the tool's corner radius and a little more, so the hole is full size all the way down. A blind hole keeps its own depth. Set the Bottom height yourself and it stops there."
+  },
+  "ar": {
+    "ui.cam_op_bore_through_bottom": "تتوقف عند الارتفاع السفلي",
+    "ui.cam_op_tip_bore_through": "المسافة الإضافية التي تقطعها الأداة بعد نهاية الثقب النافذ. تبدأ بنصف قطر زاوية الأداة وزيادة قليلة، ليكون الثقب بمقاسه الكامل حتى آخره. يحتفظ الثقب غير النافذ بعمقه. وإذا حددت القاع بنفسك فإنها تتوقف عنده."
+  },
+  "de": {
+    "ui.cam_op_bore_through_bottom": "Endet an der unteren Höhe",
+    "ui.cam_op_tip_bore_through": "Wie weit das Werkzeug über das Ende einer Durchgangsbohrung hinausgeht. Beginnt mit dem Eckenradius des Werkzeugs und etwas mehr, damit die Bohrung bis unten maßhaltig ist. Eine Sackbohrung behält ihre eigene Tiefe. Wenn Sie die Unterkante selbst festlegen, endet es dort."
+  },
+  "he": {
+    "ui.cam_op_bore_through_bottom": "נעצר בגובה התחתון",
+    "ui.cam_op_tip_bore_through": "כמה הכלי ממשיך מעבר לקצה של חור עובר. מתחיל ברדיוס הפינה של הכלי ועוד מעט, כך שהחור במידתו המלאה עד הסוף. חור עיוור שומר על העומק שלו. אם קובעים תחתית ידנית, הכלי עוצר שם."
+  },
+  "ja": {
+    "ui.cam_op_bore_through_bottom": "下端の高さで止まる",
+    "ui.cam_op_tip_bore_through": "貫通穴の端を越えて工具が進む距離。工具のコーナー半径に少し足した値から始まり、穴は端まで全径になります。止まり穴はその深さのままです。下端を自分で設定すると、そこで止まります。"
+  },
+  "ko": {
+    "ui.cam_op_bore_through_bottom": "아래 높이에서 멈춤",
+    "ui.cam_op_tip_bore_through": "관통 구멍의 끝을 지나 공구가 더 들어가는 거리입니다. 공구의 코너 반경에 조금 더한 값에서 시작하므로 구멍이 끝까지 제 크기가 됩니다. 막힌 구멍은 제 깊이를 유지합니다. 바닥을 직접 정하면 거기서 멈춥니다."
+  },
+  "vi": {
+    "ui.cam_op_bore_through_bottom": "Dừng ở chiều cao đáy",
+    "ui.cam_op_tip_bore_through": "Dao đi quá đầu cuối của lỗ thông thêm bao nhiêu. Bắt đầu bằng bán kính góc của dao cộng thêm một chút, để lỗ đủ kích thước đến hết chiều sâu. Lỗ kín giữ nguyên chiều sâu của nó. Nếu bạn tự đặt đáy thì dao dừng ở đó."
+  },
+  "zh": {
+    "ui.cam_op_bore_through_bottom": "停在底部高度",
+    "ui.cam_op_tip_bore_through": "刀具越过通孔末端多走的距离。初始值为刀具的刀尖圆角半径再加一点，使孔一直到底都是全尺寸。盲孔保持其自身深度。若您自行设定底部，则到此为止。"
+  }
+}
