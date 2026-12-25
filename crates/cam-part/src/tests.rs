@@ -783,6 +783,7 @@ fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -
         stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: Vec::new(),
         zero_from: None,
         made_by: None,
         offset_place: None,
