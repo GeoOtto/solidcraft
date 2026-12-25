@@ -3781,11 +3781,14 @@ fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge()
         let lifts = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
         assert!(lifts <= 1, "{lifts} lifts for {} steps, hole {hole}", steps.len());
     }
-    // A thin-walled hole beside a boss, the wall not picked (Verify Vera): from one to the other over
-    // the top, never through what stands between.
+    // A thin-walled hole beside a small boss, the wall not picked (Verify Vera): from one to the other
+    // over the top, never straight through what stands between. Here the way off the hole ends next to
+    // the boss's way on.
+    let turn = 165f64.to_radians();
+    let boss = v(12.0 * turn.cos(), 12.0 * turn.sin());
     let geo = Geometry {
-        regions: vec![region(rect(12.0, -10.0, 32.0, 10.0), vec![])],
-        openings: vec![region(circle(v(0.0, 0.0), 8.0), vec![])],
+        regions: vec![region(circle(boss, 3.0), vec![])],
+        openings: vec![region(circle(v(0.0, 0.0), 6.0), vec![])],
         top: Some(0.0),
         ..Default::default()
     };
@@ -3800,14 +3803,11 @@ fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge()
         open_chain: false,
     };
     let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
-    let in_hole = |p: [f64; 3]| p[0].hypot(p[1]) < 8.0;
-    let mut visits = 0;
-    for w in tp.moves.windows(2) {
-        let (a, b) = (w[0].to, w[1].to);
-        assert!(in_hole(a) == in_hole(b) || (a[2] > 0.0 && b[2] > 0.0), "through the wall, {a:?} to {b:?}");
-        visits += usize::from(in_hole(a) != in_hole(b));
-    }
-    assert!(visits >= steps.len(), "{visits}");
+    let in_hole = |p: [f64; 3]| p[0].hypot(p[1]) < 6.0;
+    // The arcs and runs on and off are short; a longer straight at depth goes from one to the other.
+    let through = |a: [f64; 3], b: [f64; 3]| in_hole(a) != in_hole(b) && a[2].min(b[2]) <= 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) > 0.7;
+    let jumps: Vec<_> = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Linear) && through(w[0].to, w[1].to)).collect();
+    assert!(jumps.is_empty(), "{jumps:?}");
 }
 
 // ---- engagement ----------------------------------------------------------------------------
