@@ -348,32 +348,32 @@ pub(crate) fn simulate_asked(
     let spans: Vec<Span> = spans.into_iter().map(|(s, _)| s).collect();
     let spans = &spans[..];
     // A retract straight up right after a cut climbs out of the column the tool stood in: what it
-    // passes through below its own top at the start is that pose's envelope, which the cut before
-    // it checked. Only the new part is checked, the column its top sweeps (Verify Vera,
+    // stands in at the start is that pose's envelope, which the cut before it checked. Only the
+    // new part is checked, the columns its shoulders and its top sweep from there up (Verify Vera,
     // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
     let climbs: Vec<Option<f64>> = (0..spans.len()).map(|k| retract_climb(spans, &toolpath.moves, k)).collect();
     // The same columns less the erosion, to tell the check's own skin from material, as the tool's
     // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
-    // the skin at both its ends, of which nothing would be left to meet material. A wider part's
-    // under it stands beside the topmost one's, which meets what is overhead: it is less all
-    // round only, so a short one is not asked whole for nothing.
+    // the skin at both its ends, of which nothing would be left to meet material. One over a
+    // shoulder further down is always less all round, so a short one is not asked whole, up the
+    // wall beside it, for nothing.
     let columns = climbs
         .iter()
         .map(|rise| {
             let Some(rise) = rise else { return Ok(None) };
-            let less = |(k, (part, c)): (usize, (ToolPart, Cutter))| {
+            let less = |(k, (part, stands, c)): (usize, (ToolPart, f64, Cutter))| {
                 let inner = match part {
                     _ if erode <= 0.0 => None,
                     ToolPart::Holder => None,
                     _ if k > 0 => c.narrowed(erode),
                     _ => Some(c.shrunk(erode, |_| true)?).filter(|c| c.length() > 0.0),
                 };
-                Ok((part, c, inner))
+                Ok((part, stands, c, inner))
             };
             cutter.columns_above(*rise).into_iter().enumerate().map(less).collect::<Result<Vec<_>, SimError>>().map(Some)
         })
-        .collect::<Result<Vec<Option<Vec<(ToolPart, Cutter, Option<Cutter>)>>>, SimError>>()?;
+        .collect::<Result<Vec<Option<Vec<(ToolPart, f64, Cutter, Option<Cutter>)>>>, SimError>>()?;
     // A span's reach in Y, so a strip of the stock passes over the spans that are nowhere near
     // it: the whole tool is within its largest radius of the tip across a vertical axis, and
     // within its length and that radius of the tip whichever way it leans.
@@ -447,14 +447,24 @@ pub(crate) fn simulate_asked(
                 continue;
             }
             if let Some(Some(columns)) = columns.get(k) {
-                let top = span.from + span.axis_from * cutter.length();
-                for (part, column, inner) in columns {
-                    let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner.as_ref(), first_stock) else {
+                for (i, (part, stands, column, inner)) in columns.iter().enumerate() {
+                    let foot = span.from + span.axis_from * *stands;
+                    let Some((depth, inner_clear)) = strip.overlap(column, foot, span.axis_from, |_| true, inner.as_ref(), first_stock) else {
                         continue;
                     };
-                    let within = inner.is_some() && inner_clear;
+                    // Over a shoulder further down the tool lie the levels it cut before this one:
+                    // the flutes less the erosion leave a layer of it at their top and one at
+                    // their bottom, together across the pocket where a level is as deep as they
+                    // are long. No more than those two is not told from them here (a lip that thin
+                    // is, by the second look, `process::sure_hits`).
+                    let layers = 2.0 * erode / span.axis_from.z.abs().max(0.1) + 1e-6;
+                    let mut thin = |c: &Cutter| {
+                        let met = strip.overlap(c, foot, span.axis_from, |_| true, Some(c), first_stock);
+                        met.is_none_or(|(d, clear)| clear || d <= layers)
+                    };
+                    let within = inner.as_ref().is_some_and(|c| inner_clear || (i > 0 && thin(c)));
                     let skin = match own_cuts.as_mut() {
-                        Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
+                        Some(o) if within => o.in_skin(strip, k, column, foot, span.axis_from, |_| true),
                         _ => Skin::default(),
                     };
                     let p = PARTS.iter().position(|q| q == part).unwrap_or(PARTS.len() - 1);
@@ -707,7 +717,7 @@ const RETRACT_TURN: f64 = 1e-9;
 /// How far span `k` climbs when it is a rapid straight up the tool's own axis (an axis that does not
 /// turn, no move across it, rising along it) that starts where the feed move just before it ended
 /// (not a rapid; only section names between, or the same move's own feed span, as an engraving's
-/// strokes are): only what passes above the tool's top as it stood is looked at then
+/// strokes are): only what its shoulders and its top pass above where they stood is looked at then
 /// ([`Cutter::columns_above`]). `None` for any other span, which is checked whole.
 fn retract_climb(spans: &[Span], moves: &[Move], k: usize) -> Option<f64> {
     let span = spans.get(k)?;
