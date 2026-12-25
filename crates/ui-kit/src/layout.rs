@@ -296,7 +296,8 @@ pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut U
             .and_then(|id| ui.ctx().read_response(id))
             .is_some_and(|field| pointer.is_some_and(|at| field.rect.contains(at)));
         if !typing {
-            over.backing_on_hover_text(tip);
+            // A long one opens clear of a dialog's Cancel and OK.
+            over.backing_on_hover_help(tip);
         }
     }
     drawn.inner
