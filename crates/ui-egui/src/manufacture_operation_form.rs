@@ -676,7 +676,7 @@ pub struct OperationForm {
     /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
     pub(crate) chamfer_width_saved_old: Option<f64>,
     /// The leads a 2D chamfer being edited was saved with (`Some(None)`: none, straight down beside
-    /// the edge); `None` for a new one, which leads on and off by its tool's size.
+    /// the edge), kept until its lead radius changes; `None` for a new one.
     pub(crate) chamfer_leads: Option<Option<Leads>>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
@@ -1615,6 +1615,7 @@ impl OperationForm {
             }
             Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, leads } => {
                 self.chamfer_leads = Some(*leads);
+                self.lead_radius = len(leads.map_or(0.0, |l| l.radius));
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -1865,7 +1866,10 @@ impl OperationForm {
                 (StrategyChoice::Contour, None) => String::new(),
                 (_, None) => len(self.within_tool(tool, d * 0.5)),
             };
-            self.lead_radius = len(d * self.lead_share());
+            // A chamfer saved to go straight down goes on doing so with another tool.
+            if self.chamfer_leads != Some(None) {
+                self.lead_radius = len(d * self.lead_share());
+            }
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
         // The tool's own values, until the shop's table answers for it.
@@ -2878,12 +2882,13 @@ impl OperationForm {
                     edges: geometry,
                     width,
                     tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                    // A new one leads on and off by the tool's size (George, 2026-12-07); an edited one
-                    // keeps what it was saved with.
-                    leads: match self.chamfer_leads {
-                        Some(saved) => saved,
-                        None => {
-                            doc.manufacture.tool(&self.tool).map(|t| Leads { radius: self.lead_share() * t.diameter, ..Leads::for_tool(t.diameter) })
+                    leads: {
+                        let radius = len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?;
+                        match self.chamfer_leads {
+                            // Saved, and its radius not changed: as it was.
+                            Some(saved) if (saved.map_or(0.0, |l| l.radius) - radius).abs() <= SAME_WIDTH_MM => saved,
+                            // By the tool's size (George, 2026-12-07), with the radius in the box.
+                            _ => doc.manufacture.tool(&self.tool).map(|t| Leads { radius, ..Leads::for_tool(t.diameter) }),
                         }
                     },
                     profile: self.chamfer_profile,
@@ -6407,6 +6412,8 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle))
                 });
             }
+        }
+        if form.strategy.has_passes() || form.strategy == StrategyChoice::Chamfer {
             my_defaults::row(doc, ui, form, Own::LeadRadius, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
             });
