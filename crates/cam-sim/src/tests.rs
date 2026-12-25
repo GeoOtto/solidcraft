@@ -5403,7 +5403,8 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     // A tool that stops there leaves its own round past the end, which is let through; the rest of
     // the edge is not.
     let half_angle = Some(std::f64::consts::FRAC_PI_4);
-    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let passes = vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, flat: 0.0, passes };
     let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
     let less = Less { solid: &block, cut: &half };
     let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
@@ -5412,6 +5413,22 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     assert!(gouges(&r).is_empty(), "{:?}", r.events);
     let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
+    // So is one with a flat at its tip, its axis half the flat farther off the edge: the round is let
+    // through, and a tool that runs on past the end, or along the edge half the flat nearer, is not.
+    let (flat, mut blunt) = (0.254, chamfer_mill());
+    blunt.tip_diameter = Some(2.0 * flat);
+    let passes = vec![(CHAMFER_TIP + flat, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: blunt.diameter / 2.0, corner: 0.0, half_angle, flat, passes };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    for (off, x, red) in [(flat, 25.0, false), (flat, 26.0, true), (0.0, 25.0, true)] {
+        let mut t = stops(x);
+        for m in &mut t.moves {
+            m.to[1] -= off;
+        }
+        let r = check_part(&t, &blunt, Some(&less), None, &opts).unwrap();
+        assert_eq!(!gouges(&r).is_empty(), red, "{off} farther off, to X {x}: {:?}", r.events);
+    }
     // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
     let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
     let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };

@@ -3360,14 +3360,73 @@ fn a_broken_slot_chain_is_refused() {
 #[test]
 fn chamfer_depth_and_offset_follow_the_tool_angle() {
     // 90 degree tool: a 1 mm chamfer, tip 0.5 below it: tip 1.5 down, centre 0.5 off the edge.
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.0).unwrap();
     assert!((h - 1.5).abs() < 1e-12 && (d - 0.5).abs() < 1e-12);
     // 60 degree tool (half angle 30): tip 1/tan30 + 0.2 down, centre 0.2 tan30 off.
     let t = (PI / 6.0).tan();
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0, 0.0).unwrap();
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
-    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0, 0.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    // A flat of radius 0.2 at the tip: as deep, and 0.2 farther off the edge. 1.7 at the top face,
+    // so a tool of 1.6 can't.
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.2).unwrap();
+    assert!((h - 1.5).abs() < 1e-12 && (d - 0.7).abs() < 1e-12);
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.6, 0.2).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    assert!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, -0.2).is_err());
+}
+
+/// A chamfer mill with a flat at its tip cuts the width asked for, not half the flat more: at the
+/// top face its cone reaches just the chamfer's width into the part, outside and in a hole.
+#[test]
+fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
+    let geo = Geometry {
+        regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
+        openings: vec![region(circle(v(-27.0, 0.0), 9.5), vec![])],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let make = |flat: Option<f64>, leads: Option<Leads>, geo: &Geometry| {
+        let mut t = tool();
+        t.kind = ToolKind::ChamferMill;
+        t.tip_angle = Some(PI / 2.0);
+        t.tip_diameter = flat;
+        t.diameter = 6.35;
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width: 0.5,
+            tip_offset: 0.3,
+            leads,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &t, geo).unwrap()
+    };
+    let led = Some(Leads::for_tool(6.35));
+    // No flat and a flat of 0 are the same tool.
+    assert_eq!(make(None, led, &geo).moves, make(Some(0.0), led, &geo).moves);
+    for (flat, leads) in [(None, None), (Some(0.8), None), (None, led), (Some(0.8), led)] {
+        let tp = make(flat, leads, &geo);
+        assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+        let at = cut_points_at(&tp.moves, -0.8, 0.05);
+        let reach = flat.unwrap_or(0.0) / 2.0 + 0.8;
+        let outside = at.iter().map(|q| v((q.x.abs() - 47.0).max(0.0), (q.y.abs() - 25.5).max(0.0)).length()).filter(|d| *d > 0.0);
+        let nearest = outside.fold(f64::INFINITY, f64::min);
+        assert!((reach - nearest - 0.5).abs() < 1e-6, "{flat:?}: {} wide outside", reach - nearest);
+        let hole = at.iter().map(|q| q.dist(v(-27.0, 0.0))).filter(|d| *d < 9.5).fold(0.0, f64::max);
+        assert!((hole + reach - 9.5 - 0.5).abs() < 1e-6, "{flat:?}: {} wide in the hole", hole + reach - 9.5);
+    }
+    // A hole of radius 0.6 takes the sharp tip (0.3 off its edge) and not the flat one (0.7): that
+    // hole is named, and the plate's own edge is still cut.
+    let small = Geometry { openings: vec![region(circle(v(-27.0, 0.0), 0.6), vec![])], ..geo };
+    assert!(make(None, led, &small).findings.is_empty());
+    let tp = make(Some(0.8), led, &small);
+    let narrow = |f: &&Finding| matches!(f.kind, FindingKind::TooNarrow { needs } if (needs - 1.4).abs() < 1e-9);
+    let named: Vec<&Finding> = tp.findings.iter().filter(narrow).collect();
+    assert!(named.len() == 1 && v(named[0].at[0], named[0].at[1]).dist(v(-27.0, 0.0)) < 1.0, "{:?}", tp.findings);
+    assert!(cut_points_at(&tp.moves, -0.8, 0.05).iter().all(|q| q.x.abs() > 47.0 || q.y.abs() > 25.5));
 }
 
 #[test]
@@ -3979,7 +4038,7 @@ fn hostile_params_never_panic() {
             let _ = adaptive::adaptive(&K, &r, c, &p, 0.3, &feeds(), Stop::NEVER);
         }
         let _ = pocket::pocket(&K, &r, Cutter { radius: x, centre_cutting: None, corner: 0.0 }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
-        let _ = chamfer::chamfer_geometry(x, x, x, x);
+        let _ = chamfer::chamfer_geometry(x, x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x, centre_cutting: None, corner: 0.0 }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
         let _ = drill::drill(

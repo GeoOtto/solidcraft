@@ -7323,12 +7323,14 @@ pub(crate) fn asked_chamfer(
             use solidcraft_cam_toolpath::chamfer;
             let radius = tool.diameter / 2.0;
             let half_angle = tool.tip_angle.filter(|_| profile.is_chamfer()).map(|a| a / 2.0);
+            let flat = chamfer::tip_flat(tool);
             let passes = match half_angle {
-                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius).map(|(depth, offset)| vec![(offset, depth)]),
+                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius, flat).map(|(depth, offset)| vec![(offset, depth)]),
                 None => chamfer::edge_steps(*profile, whole, *cusp, radius, tool.corner_radius)
                     .map(|(steps, _)| steps.iter().map(|s| (s.offset, s.depth)).collect()),
             };
-            let run_tool = passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, passes });
+            let run_tool =
+                passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, flat, passes });
             let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round, run_tool.as_ref()).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,
