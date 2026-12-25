@@ -568,6 +568,33 @@ fn a_contour_saves_open_chain_only_when_set() {
     assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
 }
 
+/// The one rule for how a post takes a toolpath (Verify Vera on #631): Simulate's check and
+/// playback ask it as the post does.
+#[test]
+fn a_toolpath_cuts_is_typed_or_is_left_out_by_one_rule() {
+    use solidcraft_cam_model::{Coolant, ManualAction, Move, MoveKind, MoveRole, PostLeftOut, Toolpath, post_slot};
+    let tools = [library_tool()];
+    let at = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0, role: MoveRole::Cut };
+    let path = |tool: &str, moves: Vec<Move>| Toolpath {
+        operation: "op".into(),
+        tool: tool.into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    };
+    let section = || at(MoveKind::Section { name: "finish".into(), finishing: true });
+    let cut = path("lib-em-500", vec![section(), at(MoveKind::Linear)]);
+    assert_eq!(post_slot(&cut, &tools).map(|t| t.map(|t| t.id.as_str())), Ok(Some("lib-em-500")));
+    assert_eq!(post_slot(&path("gone", vec![at(MoveKind::Linear)]), &tools).err(), Some(PostLeftOut::ToolMissing));
+    assert_eq!(post_slot(&path("lib-em-500", vec![section()]), &tools).err(), Some(PostLeftOut::NoMoves));
+    // A Manual NC entry has no tool: typed where it stands.
+    let stop = path("", vec![at(MoveKind::Manual { action: ManualAction::OptionalStop })]);
+    assert_eq!(post_slot(&stop, &tools), Ok(None));
+}
+
 /// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
 /// edge runs .2 in past the stock on a .2 in arc.
 #[test]
