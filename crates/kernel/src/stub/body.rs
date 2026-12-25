@@ -33,6 +33,9 @@ pub use solidcraft_kernel_api::look::{COLOUR_NAME_MAX, FacePaint, Paint, colour_
 /// How [`Body::export_mesh`] meshes and what it reports: kernel-api's values, as the solidcore
 /// build names them.
 pub use solidcraft_kernel_api::mesh_export::{CurvedFaces, FaceModes, MESH_MIN_ANGLE, MeshSpec, PlanStats, PlanarFaces, ShapeLimit, Unshaped};
+
+/// A triangle's place in a mesh and how far off its surface it lies ([`Body::triangles_and_strays`]).
+pub type Stray = (usize, Option<f64>);
 /// A corner's default setback, a short setback's words and the helix's turns: kernel-api's values.
 pub use solidcraft_kernel_api::op_values::{DEFAULT_SETBACK_FACTOR, MAX_HELIX_TURNS, SETBACK_AT_LEAST};
 /// The iso grid's and the boundary surface's limits: kernel-api's values.
@@ -510,6 +513,22 @@ impl Body {
     /// Always, in the stub build: it meshes no body.
     pub fn mesh_stopping(&self, tolerance: &MeshTolerance) -> Result<Mesh> {
         self.mesh(tolerance)
+    }
+
+    /// [`Body::mesh`]'s triangles at `t`, and those far off their surface.
+    ///
+    /// # Errors
+    /// Always, in the stub build: it meshes no body.
+    pub fn triangles_and_strays(&self, _t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
+        refused("a mesh of the body")
+    }
+
+    /// [`Body::triangles_and_strays`], ended by the stop this thread works within.
+    ///
+    /// # Errors
+    /// Always, in the stub build: it meshes no body.
+    pub fn triangles_and_strays_stopping(&self, t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
+        self.triangles_and_strays(t)
     }
 
     /// [`Body::mesh`] at `t`, given a plan made of this body at `t`.
