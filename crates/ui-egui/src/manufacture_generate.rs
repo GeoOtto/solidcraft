@@ -829,7 +829,8 @@ pub(crate) mod tests {
         let mut made = false;
         for _ in 0..3000 {
             h.frame();
-            made = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == op);
+            // Kept before the window hears that its worker is done.
+            made = has(&h, &op) && !making::busy(&h.app);
             if made {
                 break;
             }
