@@ -25,8 +25,6 @@ pub(crate) struct Generating {
     stop: Arc<AtomicBool>,
     /// The worker's work, followed to its end after the window has let it go.
     work: Arc<Work>,
-    /// The design it makes them in ([`solidcraft_engine::Session::uid`]).
-    session: u64,
     /// One stop for each operation (index as in `operations`): set for one deleted or changed
     /// while it is being made, so the work on it stops at once and the others go on.
     each: Arc<Vec<AtomicBool>>,
@@ -45,7 +43,7 @@ impl Drop for Generating {
         self.stop();
         // Not at its end yet: what it holds is free for the next Generate.
         if self.work.let_go() {
-            solidcraft_engine::cmd::manufacture_toolpath::let_go_of(self.session, &self.operations);
+            solidcraft_engine::cmd::manufacture_toolpath::let_go_of(&self.each);
         }
     }
 }
@@ -100,7 +98,7 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { operations, stop, work, session: app.session.uid, each, at, began, asked: web_time::Instant::now(), done: rx })
+    Some(Generating { operations, stop, work, each, at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// Workers making toolpaths, each by its operations' stops.
@@ -166,7 +164,6 @@ impl Generating {
             operations: operations.iter().map(|o| o.to_string()).collect(),
             stop: Arc::default(),
             work: Work::new("a pretended Generate".into()),
-            session: 0,
             each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
             at: Arc::new(Mutex::new(vec![Some(at); operations.len()])),
             began: Arc::default(),

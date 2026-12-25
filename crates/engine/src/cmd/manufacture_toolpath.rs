@@ -5730,6 +5730,11 @@ const MAKING_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 struct Making {
     session: u64,
     operation: String,
+    /// What it is made from ([`key_kept`]): one edited in an open form is another toolpath than the
+    /// one of its values before, and neither waits for the other.
+    key: Option<u64>,
+    /// The stop its thread listens to, by its address: whose work it is part of ([`let_go_of`]).
+    stop: Option<usize>,
     /// Which claim it is: one let go ([`let_go_of`]) may have been taken by another thread since.
     claim: u64,
 }
@@ -5738,18 +5743,19 @@ struct Making {
 struct Claim(u64);
 
 impl Making {
-    /// Marks `operation` of `session` as being made here, or (another thread making it) waits a
-    /// little and gives `None`: the caller looks at the kept toolpaths and its stop again.
-    fn start(session: u64, operation: &str) -> Option<Claim> {
+    /// Marks `operation` of `session`, made from `key`, as being made here for the work that `stop`
+    /// ends, or (another thread making it) waits a little and gives `None`: the caller looks at the
+    /// kept toolpaths and its stop again.
+    fn start(session: u64, operation: &str, key: Option<u64>, stop: Option<&AtomicBool>) -> Option<Claim> {
         static CLAIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        if making.iter().any(|m| m.session == session && m.operation == operation) {
+        if making.iter().any(|m| m.session == session && m.operation == operation && m.key == key) {
             let _ = woken.wait_timeout(making, MAKING_LOOK);
             return None;
         }
         let claim = CLAIMS.fetch_add(1, Ordering::Relaxed);
-        making.push(Making { session, operation: operation.to_string(), claim });
+        making.push(Making { session, operation: operation.to_string(), key, stop: stop.map(address), claim });
         Some(Claim(claim))
     }
 }
@@ -5763,13 +5769,19 @@ impl Drop for Claim {
     }
 }
 
-/// The toolpaths of `operations` that a stopped worker of session `uid` may still hold are free
-/// to be made again: the next Generate doesn't wait for a worker that is minutes from hearing its
-/// stop (George, 2026-12-24). Whatever that worker makes after its stop is never kept.
-pub fn let_go_of(uid: u64, operations: &[String]) {
+fn address(stop: &AtomicBool) -> usize {
+    std::ptr::from_ref(stop).addr()
+}
+
+/// The toolpaths that the worker told to stop by `stops` ([`GenerateJob::run_each`]) still holds
+/// are free to be made again, those it was making on the way to one it was asked for included: the
+/// next Generate doesn't wait for a worker that is minutes from hearing its stop (George,
+/// 2026-12-24). Whatever that worker makes after its stop is never kept.
+pub fn let_go_of(stops: &[AtomicBool]) {
+    let theirs: Vec<usize> = stops.iter().map(address).collect();
     let (list, woken) = &MAKING;
     let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-    making.retain(|m| !(m.session == uid && operations.contains(&m.operation)));
+    making.retain(|m| m.stop.is_none_or(|s| !theirs.contains(&s)));
     woken.notify_all();
 }
 
@@ -5794,7 +5806,8 @@ fn made_toolpath(
         if stopped(stop) {
             return Err(STOPPED.into());
         }
-        if let Some(making) = Making::start(s.uid, op_id) {
+        let key = key_kept(s, op_id, &Files::now(s)).map(|(key, _)| key);
+        if let Some(making) = Making::start(s.uid, op_id, key, stop) {
             break making;
         }
     };
@@ -7403,6 +7416,16 @@ pub(crate) fn let_go_of_kept(only: Option<u64>) {
     STORE_CHANGES.fetch_add(1, Ordering::Release);
     drop(kept);
     status::forget();
+}
+
+/// The design of session `uid` was closed: its toolpaths go, with all that is remembered of them.
+pub fn design_closed(uid: u64) {
+    let mut kept = store();
+    kept.retain(|e| e.session != uid);
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
+    drop(kept);
+    KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|k| k.session != uid);
+    status::design_closed(uid);
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

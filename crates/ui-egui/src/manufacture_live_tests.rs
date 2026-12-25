@@ -815,3 +815,24 @@ fn what_a_stop_left_unmade_is_counted_while_it_is_in_the_design() {
     h.app.run("cam.operation.delete", json!({"operation": other})).unwrap();
     assert_eq!(making::left_unmade(&h.app), [saved.id]);
 }
+
+/// With the panel hidden, what is being made still ends, and nothing is told for good that a
+/// toolpath is on its way.
+#[test]
+fn work_begun_before_the_panel_was_hidden_still_ends() {
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let mut h = Harness::new();
+    let saved = open_form_at_rest(&mut h);
+    let made = making::pretend(&mut h.app, &[&saved.id], 0.3);
+    let (_tx, form) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work: form });
+    h.frame();
+    assert!(making::making(&h.app, &saved.id) && making::making_any(&h.app));
+    crate::manufacture_window::set_panel_visible(&mut h.app, false);
+    h.frame();
+    assert!(making::making(&h.app, &saved.id), "it goes on");
+    made.send(mt::GenerateDone { answer: Ok(json!({})), stopped: Vec::new() }).unwrap();
+    h.frames(2);
+    assert!(h.app.manufacture.is_none() && !making::making(&h.app, &saved.id) && !making::making_any(&h.app));
+}

@@ -146,6 +146,13 @@ pub(super) fn forget() {
     kept().clear();
 }
 
+/// Lets go of the statuses of session `uid`, and of what is remembered of its toolpaths let go of,
+/// with the bodies they were made from.
+pub(super) fn design_closed(uid: u64) {
+    kept().retain(|k| k.session != uid);
+    let_go().retain(|w| w.session != uid);
+}
+
 /// Compares the design's bodies with those its kept toolpaths were made from, each pair once
 /// ([`same_part`] remembers it), with the store free meanwhile.
 fn compare_bodies(s: &Session, st: &ModelState) {

@@ -3922,18 +3922,57 @@ fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
 #[test]
 fn a_toolpath_let_go_of_can_be_made_by_the_next() {
     const UID: u64 = u64::MAX - 7;
-    let ops = ["one".to_string()];
-    let (deaf, other) = (Making::start(UID, "one").unwrap(), Making::start(UID, "two").unwrap());
-    assert!(Making::start(UID, "one").is_none(), "made once at a time");
-    let_go_of(UID - 1, &ops);
-    assert!(Making::start(UID, "one").is_none(), "another design's");
-    let_go_of(UID, &ops);
-    let next = Making::start(UID, "one").expect("free");
-    assert!(Making::start(UID, "two").is_none(), "not let go of");
+    let [deaf_ones, others, nexts] = [(); 3].map(|()| [AtomicBool::new(false), AtomicBool::new(false)]);
+    let start = |op: &str, stop: &AtomicBool| Making::start(UID, op, Some(1), Some(stop));
+    // Asked for "two", the worker is still at "one", which "two" reads.
+    let (deaf, other) = (start("one", &deaf_ones[1]).unwrap(), start("three", &others[0]).unwrap());
+    assert!(start("one", &nexts[0]).is_none(), "made once at a time");
+    let_go_of(&nexts);
+    assert!(start("one", &nexts[0]).is_none(), "another worker's");
+    let_go_of(&deaf_ones);
+    let next = start("one", &nexts[0]).expect("free");
+    assert!(start("three", &nexts[1]).is_none(), "not let go of");
     drop(deaf);
-    assert!(Making::start(UID, "one").is_none(), "the next one's own");
+    assert!(start("one", &nexts[1]).is_none(), "the next one's own");
     drop((next, other));
-    assert!(Making::start(UID, "one").is_some());
+    assert!(start("one", &nexts[0]).is_some());
+}
+
+/// A toolpath edited in an open form is another one than that of its values before: the form's is
+/// made while a Generate is still making the old one for a toolpath that rests on it.
+#[test]
+fn a_forms_edited_toolpath_does_not_wait_for_the_one_of_its_old_values() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = |bottom: f64| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)});
+    let a = add_op(&mut s, &setup, pocket(15.0));
+    let key = |s: &Session| key_kept(s, &a, &Files::now(s)).map(|(key, _)| key);
+    let old = Making::start(s.uid, &a, key(&s), None).unwrap();
+    assert!(Making::start(s.uid, &a, key(&s), None).is_none(), "the same one is made once");
+    let was = key(&s);
+    run(&mut s, "cam.operation.update", json!({"operation": a, "kind": pocket(14.0)}));
+    assert_ne!(key(&s), was);
+    // Would wait for ever, with the old one still held.
+    let stop = AtomicBool::new(false);
+    let made = begin_generate_operations(&s, std::slice::from_ref(&a)).unwrap().run(&stop, &|_, _| {});
+    assert!(made.answer.is_ok() && made.stopped.is_empty() && current_toolpath(&s, &a).is_some());
+    drop(old);
+}
+
+/// A closed design's toolpaths go, and those of the designs still open stay.
+#[test]
+fn a_design_closed_lets_go_of_its_own_toolpaths() {
+    let made = || {
+        let (mut s, setup) = plate();
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(shown_toolpaths(&s).len(), 1);
+        s
+    };
+    let (closed, open) = (made(), made());
+    design_closed(closed.uid);
+    assert!(store().iter().all(|e| e.session != closed.uid));
+    assert_eq!(shown_toolpaths(&open).len(), 1);
 }
 
 #[test]

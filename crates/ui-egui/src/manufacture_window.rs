@@ -863,7 +863,13 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if app.ui.tab == TAB && app.manufacture.as_ref().is_some_and(|w| w.document != app.session.document_id) {
         open(app);
     }
-    let Some(mut w) = crate::manufacture_making::take_window(app) else { return };
+    let Some(mut w) = crate::manufacture_making::take_window(app) else {
+        // What is being made goes on with the panel hidden, and ends.
+        if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
+            log::warn!("Generate refused with the Manufacture panel hidden: {refused}");
+        }
+        return;
+    };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;
@@ -1096,6 +1102,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
         open(app);
     } else {
         app.manufacture = None;
+        crate::manufacture_making::window_closed(app);
     }
 }
 

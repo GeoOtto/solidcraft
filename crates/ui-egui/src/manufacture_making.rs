@@ -20,6 +20,8 @@ pub(crate) struct Making {
     /// Whether the open form's toolpath was being made when the panel last took its window out
     /// ([`take_window`]).
     draft: bool,
+    /// The designs open at the last look.
+    open: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,11 @@ pub(crate) fn take_window(app: &mut SolveApp) -> Option<crate::manufacture_windo
     let w = app.manufacture.take()?;
     app.manufacture_actions.making.draft = w.live.generating();
     Some(w)
+}
+
+/// The Manufacture window was closed, its open form's work with it.
+pub(crate) fn window_closed(app: &mut SolveApp) {
+    app.manufacture_actions.making.draft = false;
 }
 
 /// For a toolpath's row: how far it has got while it is being made, `Some(None)` while it waits,
@@ -212,9 +219,13 @@ pub(crate) fn simulate_after(app: &mut SolveApp, setup: &str, from: Option<&str>
 /// Once a frame: takes up what the workers have done, and stops what an edit made of no use. What a
 /// person's Generate was refused with.
 pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) -> Option<String> {
-    let mut making = std::mem::take(&mut app.manufacture_actions.making.designs);
-    making.retain(|uid, _| crate::documents::render_owner(app, *uid).is_some());
-    app.manufacture_actions.making.designs = making;
+    let mut making = std::mem::take(&mut app.manufacture_actions.making);
+    making.designs.retain(|uid, _| crate::documents::render_owner(app, *uid).is_some());
+    for uid in making.open.iter().filter(|uid| crate::documents::render_owner(app, **uid).is_none()) {
+        solidcraft_engine::cmd::manufacture_toolpath::design_closed(*uid);
+    }
+    making.open = crate::documents::open_designs(app).collect();
+    app.manufacture_actions.making = making;
     look(app, ctx);
     let (events, refused) = news(app);
     for event in events {
