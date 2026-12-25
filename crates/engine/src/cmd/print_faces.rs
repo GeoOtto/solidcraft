@@ -198,6 +198,68 @@ fn spans_of(st: &ModelState, rims: &Rims, candidates: &[PrintCandidate], size: f
     spans
 }
 
+/// The way a row's linear size runs in the model, as the view its box `corners` is on shows it, when
+/// every place of that size runs the same way: the nearest alone could be another one's.
+pub(super) fn runs(st: &ModelState, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
+    let sheet = Sheet::of(corners)?;
+    let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
+    let cand = size.candidates.first().filter(|c| LINEAR.contains(&c.what.as_str()))?;
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let meant = if size.by_hand { 1 } else { size.candidates.len() };
+    let mut ways: Vec<Vec3> = Vec::new();
+    for c in size.candidates.iter().take(meant).filter(|c| (c.size - cand.size).abs() <= SAME_MM) {
+        // It could be a bore's diameter, which has no way of its own.
+        if !LINEAR.contains(&c.what.as_str()) {
+            return None;
+        }
+        ways_of(st, c, &sheet, &mut ways);
+    }
+    let first = *ways.first()?;
+    ways.iter().all(|w| parallel(first, *w)).then(|| first.into())
+}
+
+/// The ways a linear size could run across the view. Unlike its places ([`position_spans`]), a hole
+/// seen from the side counts: a section gives sizes to its center.
+fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec<Vec3>) {
+    let n = sheet.toward();
+    let flats: Vec<(Vec3, Vec3)> = cand
+        .faces
+        .iter()
+        .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
+            FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| normal.dot(n).abs() <= 1e-9),
+            _ => None,
+        })
+        .collect();
+    let at = |i: usize| cand.at.iter().skip(i).map(|p| Vec3::from(*p));
+    match cand.what.as_str() {
+        "distance" => {
+            for (i, (normal, point)) in flats.iter().enumerate() {
+                let others = flats.iter().skip(i + 1).filter(|(m, _)| parallel(*normal, *m));
+                ways.extend(others.filter_map(|(_, q)| to_face(*point, *normal, *q, cand.size)));
+            }
+        }
+        "hole_to_face" => {
+            ways.extend(flats.iter().flat_map(|(normal, point)| at(0).filter_map(|p| to_face(p, *normal, *point, cand.size))));
+        }
+        "hole_spacing" => {
+            for (i, a) in at(0).enumerate() {
+                ways.extend(at(i + 1).filter_map(|b| along_which(sheet, a, b, cand.size)));
+            }
+        }
+        _ => {
+            for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
+                ways.extend(at(0).filter_map(|p| along_which(sheet, at_depth(origin, p, axis), p, cand.size)));
+            }
+        }
+    }
+}
+
+/// The way from `at` square to a flat face through `point`, when they are `size` apart.
+fn to_face(at: Vec3, normal: Vec3, point: Vec3, size: f64) -> Option<Vec3> {
+    let apart = (point - at).dot(normal);
+    ((apart.abs() - size).abs() <= SAME_MM).then(|| normal * apart.signum())
+}
+
 /// The size and place a callout stands at.
 pub(super) struct Spot {
     /// Which of the row's sizes.

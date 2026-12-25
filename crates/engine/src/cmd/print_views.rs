@@ -291,7 +291,8 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
             _ => Vec::new(),
         };
         let far_ends = rims.as_ref().map(|(_, rims)| super::print_faces::far_ends(rims, row)).unwrap_or_default();
-        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, far_ends })
+        let runs = rims.as_ref().filter(|_| is_section(v)).and_then(|(st, _)| super::print_faces::runs(st, row, corners));
+        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, runs, far_ends })
     };
     record.rows.iter().filter_map(place).collect()
 }
@@ -689,9 +690,9 @@ mod desktop {
                 ];
                 let why = match left {
                     Left::Unlike { nearest: Some((side, fit)), .. } => {
-                        format!("matches no side of the part, nearest {} at {:.0}% of its lines", side.word(), fit * 100.0)
+                        format!("stays there: no side of the part looks like it (nearest {}, {:.0}% of its lines)", side.word(), fit * 100.0)
                     }
-                    Left::Unlike { .. } => "matches no side of the part".to_owned(),
+                    Left::Unlike { .. } => "stays there: no side of the part looks like it".to_owned(),
                     _ => "looks like a 3D picture and stays there".to_owned(),
                 };
                 let inches = |mm: f64| mm / 25.4;

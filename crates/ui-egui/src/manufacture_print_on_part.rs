@@ -16,6 +16,7 @@ use solidcraft_engine::cmd::print_progress::PrintStep;
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
 
+use crate::manufacture_print_dims::switched_off;
 use crate::{SolveApp, manufacture_print_rows, ui_kit};
 
 const LAY: &str = "print.lay_views";
@@ -48,11 +49,6 @@ thread_local! {
 
 fn record(app: &SolveApp, plane: u64) -> Option<&PrintRecord> {
     app.session.doc.manufacture.prints.iter().find(|p| p.plane == plane)
-}
-
-/// Whether the print is switched off in the Manufacture panel (its plane is hidden): nothing of it shows.
-pub(crate) fn switched_off(app: &SolveApp, print: &PrintRecord) -> bool {
-    app.session.doc.annotations.plane(print.plane).is_some_and(|p| p.hidden)
 }
 
 /// The steps that switch the print back on, for work that is to show some of it; none when it is on.
@@ -331,7 +327,8 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
             if !off.is_empty() {
                 text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
             }
-            app.set_localized_status(text, !left.is_empty());
+            // A drawing that stays on the sheet, a 3D picture say, is no fault.
+            app.set_localized_status(text, false);
             let steps = switch_on(app, was.plane);
             if let Err(e) = app.run_as_one(&steps) {
                 app.set_status(e, true);

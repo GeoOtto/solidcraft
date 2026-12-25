@@ -12,7 +12,7 @@
 //!   either side (George, 2026-12-24: "I would kind of like all the dimensions to like project onto
 //!   the face they're for, even if they're showing on the reverse side"), and only while what it
 //!   measures can be seen ("hiding and showing dimensions, based on what you can actually see"). The
-//!   view's picture then shows only its other texts ([`picture_texts`]); the panel's "Print lines"
+//!   view's picture then shows only its other texts ([`picture_shows`]); the panel's "Print lines"
 //!   brings the whole picture back.
 //! - Any other callout is drawn in the same ink ([`crate::print_look`]): one waiting for a person
 //!   beside its point on the part, an accepted one as its dimension.
@@ -37,7 +37,7 @@ use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 use solidcraft_engine::SectionPlane;
-use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord, PrintRow};
+use solidcraft_engine::doc::manufacture_print::{LaidText, PrintAnnotation, PrintRecord, PrintRow};
 use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
@@ -78,6 +78,8 @@ struct OnView {
     lines: f32,
     /// On a section of the print, which lies on the cut and is drawn whole.
     on_section: bool,
+    /// On a section, the way its distance runs, when that is told.
+    runs: Option<Vec3>,
 }
 
 struct Dim {
@@ -114,6 +116,7 @@ struct Laid {
     canvas: u64,
     corners: [[f64; 3]; 4],
     places: Vec<Place>,
+    runs: Option<[f64; 3]>,
     far_ends: Vec<FarEnd>,
 }
 
@@ -141,6 +144,11 @@ impl OnView {
     fn out(&self) -> Vec3 {
         let [bl, br, _, tl] = self.corners.map(Vec3::from);
         (br - bl).cross(tl - bl)
+    }
+
+    /// Whether it is a distance on a section that runs another way than a tool standing along `axis`.
+    fn across(&self, axis: Vec3) -> bool {
+        self.runs.is_some_and(|r| r.normalized().is_none_or(|d| d.dot(axis).abs() < ALONG))
     }
 
     /// Whether the section on show takes the middle of it away, and its picture with it.
@@ -171,8 +179,10 @@ struct Known {
     notes: HashSet<u64>,
     dimensions: HashSet<(u64, String)>,
     annotations: HashSet<u64>,
-    /// For each laid view not shown whole, the strips of its picture that are ([`picture_texts`]).
+    /// For each laid view not shown whole, the strips of its picture that are ([`picture_shows`]).
     texts: HashMap<u64, Arc<Vec<[f64; 5]>>>,
+    /// For each section laid, its texts by the callout they are.
+    section_texts: HashMap<u64, Vec<LaidText>>,
 }
 
 /// How nearly along the tool counts as along it: about 0.1 degree, as the cosine.
@@ -220,10 +230,15 @@ pub(crate) fn off_the_tool(app: &SolveApp, canvas: u64, out: Vec3) -> bool {
     view.is_some_and(|v| !solidcraft_engine::cmd::print_view_is_section(v)) && !down_the_tool(out, axis)
 }
 
+/// Whether the print is switched off in the Manufacture panel (its plane is hidden): nothing of it shows.
+pub(crate) fn switched_off(app: &SolveApp, print: &PrintRecord) -> bool {
+    app.session.doc.annotations.plane(print.plane).is_some_and(|p| p.hidden)
+}
+
 /// Whether canvas `canvas` is a view of a print that is switched off.
 pub(crate) fn of_print_off(app: &SolveApp, canvas: u64) -> bool {
     let of = |r: &&PrintRecord| r.laid.iter().any(|v| v.canvas == canvas);
-    app.session.doc.manufacture.prints.iter().find(of).is_some_and(|r| crate::manufacture_print_on_part::switched_off(app, r))
+    app.session.doc.manufacture.prints.iter().find(of).is_some_and(|r| switched_off(app, r))
 }
 
 /// Whether something that faces `out` is looked at straight down the tool.
@@ -287,10 +302,39 @@ pub(crate) fn hides_annotation(app: &SolveApp, id: u64) -> bool {
     with_known(app, |k| k.annotations.contains(&id)) == Some(true)
 }
 
-/// The strips of a laid view's picture to show, its other texts and their leaders, when the matched
-/// callouts are drawn on their faces; none when the whole picture shows.
-pub(crate) fn picture_texts(app: &SolveApp, canvas: u64) -> Option<Arc<Vec<[f64; 5]>>> {
-    with_known(app, |k| k.texts.get(&canvas).cloned()).flatten()
+/// Strips of a laid view's picture, as [`LaidText::strips`].
+pub(crate) type Strips = Vec<[f64; 5]>;
+
+/// What shows of the picture of a laid view that isn't shown whole.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shows {
+    /// These alone: its other texts and their leaders, when the matched callouts are drawn on their faces.
+    Only(Arc<Strips>),
+    /// All but the first, save where the second are: a section without the distances that don't run
+    /// along the tool.
+    Without(Arc<Strips>, Arc<Strips>),
+}
+
+/// What shows of a laid view's picture; none when all of it does.
+pub(crate) fn picture_shows(app: &SolveApp, canvas: u64) -> Option<Shows> {
+    let axis = only_along(app);
+    with_known(app, |k| k.texts.get(&canvas).cloned().map(Shows::Only).or_else(|| section_along(k, canvas, axis?))).flatten()
+}
+
+/// Whether only the words left over of a laid view show.
+pub(crate) fn words_only(app: &SolveApp, canvas: u64) -> bool {
+    with_known(app, |k| k.texts.contains_key(&canvas)).unwrap_or(false)
+}
+
+/// A section's picture with the distances that don't run along the tool taken out; none when there
+/// are no such.
+fn section_along(k: &Known, canvas: u64, axis: Vec3) -> Option<Shows> {
+    let across = |d: &&Dim| d.on_view.as_ref().is_some_and(|v| v.canvas == canvas && v.across(axis));
+    let gone: HashSet<u64> = k.dims.iter().filter(across).map(|d| d.key.1).collect();
+    let (out, kept): (Vec<&LaidText>, Vec<_>) =
+        k.section_texts.get(&canvas)?.iter().partition(|t| t.number.is_some_and(|n| gone.contains(&u64::from(n))));
+    let strips = |texts: Vec<&LaidText>| Arc::new(texts.iter().flat_map(|t| t.strips.iter().copied()).collect());
+    (!out.is_empty()).then(|| Shows::Without(strips(out), strips(kept)))
 }
 
 /// Whether the callout is drawn somewhere on the part; none before the design was looked at.
@@ -343,10 +387,11 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
         dimensions: HashSet::new(),
         annotations: HashSet::new(),
         texts: HashMap::new(),
+        section_texts: HashMap::new(),
     };
     for print in &prints {
         // Switched off, nothing of it shows: not its views either, nor the tags at its places.
-        let off = crate::manufacture_print_on_part::switched_off(app, print);
+        let off = switched_off(app, print);
         let mut views = if off || print.laid.is_empty() || canvases_hidden { HashMap::new() } else { on_views(app, print.plane) };
         for kept in &print.rows {
             let number = u64::from(kept.number);
@@ -357,11 +402,11 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             .filter(|id| app.session.doc.notes.iter().any(|n| n.id == *id));
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
             let (mut on_faces, mut far_ends) = (Vec::new(), Vec::new());
-            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, far_ends: ends }| {
+            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, runs, far_ends: ends }| {
                 (on_faces, far_ends) = (places, ends);
                 let (upright, lines) = set_of(&kept.text, corners);
                 let on_section = print.laid.iter().any(|l| l.canvas == canvas && solidcraft_engine::cmd::print_view_is_section(l));
-                OnView { canvas, corners, upright, lines, on_section }
+                OnView { canvas, corners, upright, lines, on_section, runs: runs.map(Vec3::from) }
             });
             known.notes.extend(note);
             if on_view.is_some() {
@@ -402,6 +447,9 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 annotation,
             });
         }
+        for view in print.laid.iter().filter(|v| solidcraft_engine::cmd::print_view_is_section(v)) {
+            known.section_texts.extend(view.texts.clone().map(|t| (view.canvas, t)));
+        }
         if !print.print_lines {
             let drawn: HashSet<u64> = known.dims.iter().filter(|d| d.key.0 == print.plane && !d.on_faces.is_empty()).map(|d| d.key.1).collect();
             for view in print.laid.iter().filter(|v| !solidcraft_engine::cmd::print_view_is_section(v)) {
@@ -422,7 +470,8 @@ fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, Laid> {
         let corners = serde_json::from_value(r["corners"].clone()).ok()?;
         let places = serde_json::from_value(r["on_faces"].clone()).unwrap_or_default();
         let far_ends = serde_json::from_value(r["far_ends"].clone()).unwrap_or_default();
-        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, far_ends }))
+        let runs = serde_json::from_value(r["runs"].clone()).unwrap_or_default();
+        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, runs, far_ends }))
     })
     .collect()
 }
@@ -501,7 +550,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
-                (Some(v), _) if off_the_tool(app, v.canvas, v.out()) => None,
+                (Some(v), _) if off_the_tool(app, v.canvas, v.out()) || axis.is_some_and(|a| v.across(a)) => None,
                 (Some(v), _) => on_view(app, painter, proj, dim, v, &cuts, ink),
                 (None, Some(PrintAnnotation::Dimension { plane, constraint })) => {
                     values.iter().find(|(_, p, id, _)| p == plane && id == constraint).map(|(.., q)| *q)
@@ -630,7 +679,8 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
 }
 
 /// A callout drawn on the face it is for: its text, lines and arrows, and its corners on screen as
-/// [`on_view`] gives them. None from behind, too small to read, or with what it measures out of sight.
+/// [`on_view`] gives them. None from behind, too small to read, or with what it measures out of
+/// sight; one for something inside the part, which its view shows by hidden lines, stays on that side.
 fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_place: usize, sight: &mut Sight, ink: Color32) -> Option<[Pos2; 4]> {
     let (view, p) = (dim.on_view.as_ref()?, dim.on_faces.get(at_place)?);
     let toward = Vec3::from(p.right).cross(Vec3::from(p.up));
@@ -659,7 +709,8 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
         return None;
     }
     let line_high = (below - start).length() / view.lines;
-    if line_high.min((end - start).length()) < LEAST_TEXT || !sight.shows(proj, dim.key, at_place, p) {
+    let readable = line_high.min((end - start).length()) >= LEAST_TEXT;
+    if !readable || !(sight.shows(proj, dim.key, at_place, p) || (toward.dot(view.out()) > 0.0 && sight.inside(dim))) {
         return None;
     }
     // Its words, filling the box they had on the print, its size in the other unit under them.
@@ -730,6 +781,8 @@ struct Sight {
     /// Whether an end of a callout's numbered place shows, by its sub-number and whether it is the
     /// far one.
     places: HashMap<(Key, u32, bool), bool>,
+    /// Whether what a callout is for is out of sight from its own sides too ([`Sight::inside`]).
+    inside: HashMap<Key, bool>,
     /// The point each thing was last seen by, asked first while the view turns.
     last: HashMap<(Key, usize, usize), usize>,
 }
@@ -746,6 +799,7 @@ impl Sight {
             bodies: crate::view_pick::in_the_way(app),
             answers: HashMap::new(),
             places: HashMap::new(),
+            inside: HashMap::new(),
             last: HashMap::new(),
         };
         let kept = SIGHT.with(|s| {
@@ -754,9 +808,10 @@ impl Sight {
             Some(s.swap_remove(at))
         });
         let Some(kept) = kept.filter(|k| k.document == now.document && k.revision == now.revision) else { return now };
-        let same = kept.vp == now.vp && kept.cuts == now.cuts && kept.bodies == now.bodies;
-        let (answers, places) = if same { (kept.answers, kept.places) } else { Default::default() };
-        Self { answers, places, last: kept.last, ..now }
+        let part = kept.cuts == now.cuts && kept.bodies == now.bodies;
+        let (answers, places) = if part && kept.vp == now.vp { (kept.answers, kept.places) } else { Default::default() };
+        let inside = if part { kept.inside } else { HashMap::new() };
+        Self { answers, places, inside, last: kept.last, ..now }
     }
 
     fn keep(self) {
@@ -777,6 +832,23 @@ impl Sight {
         *places.entry(end).or_insert_with(|| {
             let faces_us = proj.to_screen(at).is_some_and(|q| proj.ray(q).1.dot(way) < -1e-3);
             faces_us && cuts.iter().all(|s| s.keeps(at, 1e-6)) && crate::view_pick::in_sight(bodies, proj, at, cuts)
+        })
+    }
+
+    /// Whether no place of a callout shows all it is for when looked at straight on: a depth inside a
+    /// bore, a face behind a wall. Hidden with its feature it would never be seen from a square view.
+    /// Not so for one whose feature the section on show takes away.
+    fn inside(&mut self, dim: &Dim) -> bool {
+        let Self { cuts, bodies, inside, .. } = self;
+        *inside.entry(dim.key).or_insert_with(|| {
+            let kept = |c: &[f64; 3]| cuts.iter().all(|s| s.keeps(Vec3::from(*c), 1e-6));
+            let shows = |p: &Place| {
+                let toward = Vec3::from(p.right).cross(Vec3::from(p.up));
+                let seen = |c: &[f64; 3]| kept(c) && crate::view_pick::clear_toward(bodies, Vec3::from(*c), toward, cuts);
+                p.seen.iter().all(|points| points.iter().any(seen))
+            };
+            let there = |p: &Place| p.seen.iter().all(|points| points.iter().any(kept));
+            dim.on_faces.iter().any(there) && !dim.on_faces.iter().any(shows)
         })
     }
 

@@ -13,15 +13,13 @@ use solidcraft_engine::geom::Vec3Geom as _;
 
 use crate::SolveApp;
 use crate::gpu::GpuImage;
+use crate::manufacture_print_dims::Shows;
 use crate::viewport::Proj;
 
 /// Largest texture side; bigger images are scaled down for display.
 const MAX_SIDE: u32 = 2048;
 /// Grid cells per side, so perspective views bend the image only slightly (CPU path).
 const CELLS: usize = 8;
-
-/// The strips of a print's view that show ([`crate::manufacture_print_dims::picture_texts`]).
-type Texts = Option<Arc<Vec<[f64; 5]>>>;
 
 /// Decoded pixels: (version, size, RGBA).
 type Decoded = (u64, [u32; 2], Arc<Vec<u8>>);
@@ -32,8 +30,8 @@ struct Cached {
     /// The orientation the pixels were turned by (#19112): a canvas can share its data with one turned
     /// otherwise (another open document's, or one saved before orientations were).
     orientation: u8,
-    /// The strips of a print's view that show, the rest of it clear.
-    texts: Texts,
+    /// What shows of a print's view, the rest of it clear.
+    shows: Option<Shows>,
     decoded: Option<Decoded>,
 }
 
@@ -77,13 +75,13 @@ fn decode_reference(bytes: &[u8]) -> Option<image::DynamicImage> {
 
 /// `c`'s picture decoded and turned by its orientation (#19112), at most `MAX_SIDE` on a side.
 fn pixels(app: &SolveApp, c: &Canvas) -> Option<Decoded> {
-    let texts = c.id.number().and_then(|id| crate::manufacture_print_dims::picture_texts(app, id));
+    let shows = c.id.number().and_then(|id| crate::manufacture_print_dims::picture_shows(app, id));
     PIXELS.with(|m| {
         let mut m = m.borrow_mut();
         if let Some(cached) = m.get(&c.id)
             && std::ptr::eq(cached.data.as_bytes(), c.bytes())
             && cached.orientation == c.orientation
-            && cached.texts == texts
+            && cached.shows == shows
         {
             return cached.decoded.clone();
         }
@@ -91,8 +89,8 @@ fn pixels(app: &SolveApp, c: &Canvas) -> Option<Decoded> {
             solidcraft_engine::render::image_orientation::turn(&mut i, c.orientation);
             let i = if i.width() > MAX_SIDE || i.height() > MAX_SIDE { i.thumbnail(MAX_SIDE, MAX_SIDE) } else { i };
             let mut rgba = i.to_rgba8();
-            if let Some(texts) = &texts {
-                only_strips(&mut rgba, texts);
+            if let Some(shows) = &shows {
+                clear_rest(&mut rgba, shows);
             }
             let v = VERSION.with(|v| {
                 v.set(v.get() + 1);
@@ -100,15 +98,26 @@ fn pixels(app: &SolveApp, c: &Canvas) -> Option<Decoded> {
             });
             (v, [rgba.width(), rgba.height()], Arc::new(rgba.into_raw()))
         });
-        m.insert(c.id, Cached { data: c.data.clone(), orientation: c.orientation, texts, decoded: d.clone() });
+        m.insert(c.id, Cached { data: c.data.clone(), orientation: c.orientation, shows, decoded: d.clone() });
         d
     })
 }
 
-/// Clears `image` but for the strips: `[x0, y0, x1, y1, reach]`, ends as fractions of it from its top
-/// left and the reach to each side as one of its width.
-fn only_strips(image: &mut image::RgbaImage, strips: &[[f64; 5]]) {
+/// Clears what of `image` doesn't show.
+fn clear_rest(image: &mut image::RgbaImage, shows: &Shows) {
     let (w, h) = image.dimensions();
+    let stays: Vec<bool> = match shows {
+        Shows::Only(strips) => covered(w, h, strips),
+        Shows::Without(out, kept) => covered(w, h, out).into_iter().zip(covered(w, h, kept)).map(|(out, kept)| kept || !out).collect(),
+    };
+    for (p, _) in image.pixels_mut().zip(stays).filter(|(_, stays)| !stays) {
+        p.0 = [0; 4];
+    }
+}
+
+/// Which pixels of a picture `w` by `h` the strips cover: `[x0, y0, x1, y1, reach]`, ends as fractions
+/// of it from its top left and the reach to each side as one of its width.
+fn covered(w: u32, h: u32, strips: &[[f64; 5]]) -> Vec<bool> {
     let (wide, high) = (f64::from(w), f64::from(h));
     let mut kept = vec![false; w as usize * h as usize];
     // A print's texts look at each of its pixels a few times over; a made-up file could ask for far more.
@@ -135,9 +144,7 @@ fn only_strips(image: &mut image::RgbaImage, strips: &[[f64; 5]]) {
             }
         }
     }
-    for (p, _) in image.pixels_mut().zip(kept).filter(|(_, k)| !k) {
-        p.0 = [0; 4];
-    }
+    kept
 }
 
 fn forget_removed(app: &SolveApp) {
@@ -323,7 +330,7 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
                 return Vec::new();
             }
             let [bl, br, _, tl] = corners;
-            let words_only = c.id.number().is_some_and(|id| crate::manufacture_print_dims::picture_texts(app, id).is_some());
+            let words_only = c.id.number().is_some_and(|id| crate::manufacture_print_dims::words_only(app, id));
             if words_only && (br - bl).cross(tl - bl).dot(app.cam.back()) <= 0.0 {
                 return Vec::new();
             }
@@ -841,6 +848,21 @@ mod codec_tests {
         assert_eq!(drawn(&h.app), ["Offset", "Reference"], "Wireframe draws no faces, so no decal");
         h.app.ui.visual_style = VisualStyle::ShadedWithEdges.index();
         assert_eq!(drawn(&h.app), ["Decal", "Offset", "Reference"]);
+    }
+
+    #[test]
+    fn a_prints_picture_shows_without_the_words_taken_out() {
+        use super::{Shows, clear_rest};
+        // Ten pixels in a row: words over the first four, others over the fourth to the seventh.
+        let strip = |from: f64, to: f64| std::sync::Arc::new(vec![[from / 10.0, 0.5, to / 10.0, 0.5, 0.05]]);
+        let (gone, stay) = (strip(0.5, 3.5), strip(3.5, 6.5));
+        let left = |shows: Shows| {
+            let mut image = image::RgbaImage::from_pixel(10, 1, image::Rgba([9, 9, 9, 255]));
+            clear_rest(&mut image, &shows);
+            image.pixels().map(|p| if p.0[3] > 0 { '#' } else { '.' }).collect::<String>()
+        };
+        assert_eq!(left(Shows::Only(stay.clone())), "...####...");
+        assert_eq!(left(Shows::Without(gone, stay)), "...#######");
     }
 
     #[test]
