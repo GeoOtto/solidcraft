@@ -1375,7 +1375,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
     assert_eq!(before[0], None, "nothing found yet");
     let done = actions::Checked {
         setup: setup.id.clone(),
-        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        revision: (h.app.session.uid, h.app.session.work_revision()),
         toolpaths: h.app.manufacture_actions.check.now.clone(),
         outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true, "alerts": ["Face 1, move 3: the tool cuts into the part"]})),
         problems: vec![(first.clone(), 1)],

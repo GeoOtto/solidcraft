@@ -61,7 +61,7 @@ fn tick_until(h: &Harness, live: &mut Live, draft: &(String, Operation), now: &m
 fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     let mut h = Harness::new();
     let (setup, saved) = faced(&mut h);
-    let revision = h.app.session.doc_revision();
+    let revision = h.app.session.work_revision();
     let mut live = Live::default();
     let mut draft = saved.clone();
     draft.cutting_feed = 1500.0;
@@ -83,7 +83,7 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     let said = live.cut_time(None);
     assert!(said.time == crate::manufacture_actions::cut_clock(time.total()) && !said.old, "{said:?}");
     // Nothing was saved: the design is as it was and the saved operation has no toolpath.
-    assert_eq!(h.app.session.doc_revision(), revision);
+    assert_eq!(h.app.session.work_revision(), revision);
     assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty());
     // A change fades it until the new values are made; a second change before then drops the
     // work on the first.
@@ -533,6 +533,57 @@ fn stop_holds_on_a_toolpath_carried_on_from_its_form() {
     h2.app.run("cam.setup.update", json!({"setup": setup2, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
     h2.frame();
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "an edit starts it over");
+}
+
+/// Saves the design's file as the window's Save does.
+fn save_file(h: &mut Harness, name: &str) {
+    let path = h.dir.join(name);
+    crate::save_job::start(&mut h.app, "file.save_as", json!({"path": path.to_string_lossy()}));
+    crate::save_job::tick(&mut h.app, true);
+    assert!(h.app.saving.is_none() && h.app.session.path.as_deref() == path.to_str(), "saved: {:?}", h.app.status);
+}
+
+/// Saving the file starts nothing over (George, 2026-12-25: "saving resets the generation on
+/// toolpaths"): not a toolpath being made, not the open form's, not one made already. The first
+/// save gives the design the file's name, which is a change of the document and of no toolpath.
+#[test]
+fn saving_the_file_starts_no_toolpath_over() {
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let going = std::sync::atomic::Ordering::Relaxed;
+    let mut h = Harness::new();
+    let (setup, id, _work, _tx) = saved_while_made(&mut h);
+    let flag = making::stop_flags(&h.app).remove(0);
+    let shown = |h: &Harness| mt::shown_toolpaths(&h.app.session).into_iter().map(|t| (t.operation, t.paths)).collect::<Vec<_>>();
+    let before = shown(&h);
+    assert_eq!(before.len(), 1, "the first toolpath is made, the second is being made");
+    // Named after the file, the same file again, and Save As to another.
+    for (name, called) in [("Plate.solidcraft", "Plate"), ("Plate.solidcraft", "Plate"), ("Plate 2.solidcraft", "Plate 2")] {
+        let work = h.app.session.work_revision();
+        save_file(&mut h, name);
+        assert_eq!(h.app.session.doc.name, called);
+        assert_eq!(h.app.session.work_revision(), work, "{name}");
+        h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+        assert!(!flag.load(going) && making::row(&h.app, &id).is_some(), "{name}: still the same work");
+        let now = shown(&h);
+        assert!(now.len() == 1 && now[0].0 == before[0].0 && std::sync::Arc::ptr_eq(&now[0].1, &before[0].1), "{name}: kept");
+    }
+    // An edit still starts it over.
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
+    h.frame();
+    assert!(flag.load(going), "an edit starts it over");
+
+    // The open form's own, being made.
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let draft = Operation { id: mt::NEW_OPERATION.into(), name: String::new(), cutting_feed: 1200.0, ..saved };
+    let mut live = Live::default();
+    let look = |h: &Harness, live: &mut Live, at: f64| tick(&h.app, &h.ctx, live, Some((setup.clone(), draft.clone())), at);
+    look(&h, &mut live, 0.0);
+    let (_tx, pretend) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
+    live.job = Some(DraftJob { for_seen: live.seen.as_ref().unwrap().0.clone(), work: pretend });
+    save_file(&mut h, "Form.solidcraft");
+    look(&h, &mut live, 0.1);
+    assert!(live.job.is_some(), "goes on");
 }
 
 /// Generate pressed while a saved form's toolpath is still being made waits for it and takes it.

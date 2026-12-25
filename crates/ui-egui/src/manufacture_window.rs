@@ -927,7 +927,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // Nothing is made by itself while the fixture folder can't be reached: it would keep clear of
     // no vise and replace a toolpath that does (Verify Vera).
     use solidcraft_engine::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
-    let revision = app.session.doc_revision();
+    let revision = app.session.work_revision();
     if fixture_folder_away(&app.session) {
         crate::manufacture_making::live_off(app, ctx);
     }
@@ -1524,7 +1524,7 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
     use solidcraft_engine::cmd::manufacture_zero::ZeroCheck;
     use solidcraft_engine::doc::manufacture::model::SetupFinding;
     let id = egui::Id::unique("sc_cam_setup_warnings");
-    let now = (app.session.uid, app.session.doc_revision());
+    let now = (app.session.uid, app.session.work_revision());
     let last = ctx.data(|d| d.get_temp::<SetupWarnings>(id)).filter(|(was, _)| was.0 == now.0);
     if let Some((was, lines)) = &last
         && *was == now
@@ -2341,7 +2341,7 @@ fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
     use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
     f.place.zero_was.as_ref()?;
     let id = f.editing.clone()?;
-    let key = (app.session.uid, app.session.doc_revision(), id);
+    let key = (app.session.uid, app.session.work_revision(), id);
     if let Some((was, words)) = &f.zero_moved
         && *was == key
     {
@@ -2413,7 +2413,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     // So does ProShop's answer, whenever the drive gives it.
     let s = &f.stock;
     let sizes = json!([s.kind, s.diameter, s.size, s.tenon_height, s.tenon_angle, s.tenon_along]);
-    let from = json!([app.session.doc_revision(), sizes, s.proshop.key(), params]);
+    let from = json!([app.session.work_revision(), sizes, s.proshop.key(), params]);
     if f.stock.filled.from.as_ref() == Some(&from) {
         return;
     }
@@ -2427,7 +2427,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     }
     // Blank is no rounding; 0 is refused.
     probe.stock.round_to.clear();
-    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
+    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.work_revision(), p]));
     if part_from.is_none() || f.stock.filled.part_from != part_from {
         f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
         f.stock.filled.part_from = part_from;

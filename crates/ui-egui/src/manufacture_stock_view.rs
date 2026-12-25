@@ -138,7 +138,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, after: Option<String>, g
         }
         return;
     };
-    let (uid, revision) = (app.session.uid, app.session.doc_revision());
+    let (uid, revision) = (app.session.uid, app.session.work_revision());
     let asked = (uid, revision, op.clone(), toolpaths_made());
     let toolpaths = match &st.toolpaths {
         Some((a, t)) if *a == asked => t.clone(),

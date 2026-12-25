@@ -159,7 +159,7 @@ fn close(st: &mut State) {
 /// Simulate looked and found nothing; `None`, that it has not looked at the toolpaths as they are.
 /// The marks hold until the design changes or new ones come.
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Option<Vec<PlayMark>>) {
-    let revision = (app.session.uid, app.session.doc_revision());
+    let revision = (app.session.uid, app.session.work_revision());
     if let Ok(mut st) = state(ctx).lock() {
         st.marks = marks.map(|list| Marks { setup: setup.to_string(), revision, list });
     }
@@ -229,7 +229,7 @@ pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
 pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
     let shared = state(ctx);
     let mut st = shared.lock().ok()?;
-    marks_for(&mut st, setup, (app.session.uid, app.session.doc_revision())).map(<[PlayMark]>::len)
+    marks_for(&mut st, setup, (app.session.uid, app.session.work_revision())).map(<[PlayMark]>::len)
 }
 
 /// The speed picked, for tests.
@@ -243,7 +243,7 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on:
     close(st);
     st.go_on = go_on;
     st.on = true;
-    let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
+    let key = (app.session.uid, app.session.work_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
         Ok(job) => {
             // Unless picked: the G-code with a Haas, the toolpaths with no machine or one whose
@@ -407,7 +407,7 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
 /// changed since the setup was read closes the playback: what it shows is no longer the job.
 fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     poll(st);
-    let current = (app.session.uid, app.session.doc_revision());
+    let current = (app.session.uid, app.session.work_revision());
     let stale = |k: &Key| (k.0, k.1) != current;
     if st.building.as_ref().is_some_and(|b| stale(&b.key)) || st.player.as_ref().is_some_and(|(k, _)| stale(k)) {
         close(st);

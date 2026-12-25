@@ -473,7 +473,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let at = (h.app.session.uid, h.app.session.work_revision());
     // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
     // in the tree, and the outcome is still its words.
     let (run, tx) = waiting("cam.simulate");
@@ -669,7 +669,7 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     let mut h = crate::scenario::Harness::new();
     let (_, op) = crate::manufacture_generate::tests::faced(&mut h);
     let ctx = egui::Context::default();
-    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let at = (h.app.session.uid, h.app.session.work_revision());
     crate::manufacture_window::open(&mut h.app);
     let start = |h: &mut crate::scenario::Harness| {
         let (run, tx) = waiting("cam.simulate");

@@ -346,7 +346,7 @@ fn start(app: &mut SolveApp, ctx: &egui::Context, job: Number, who: Who, toolpat
     if who == Who::Live {
         log::info!(
             "Generate started by itself (live updates, design revision {}, not made yet or out of date): {}",
-            app.session.doc_revision(),
+            app.session.work_revision(),
             crate::manufacture_generate::names(app, toolpaths)
         );
     }
