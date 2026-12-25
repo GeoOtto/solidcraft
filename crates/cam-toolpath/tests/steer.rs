@@ -371,6 +371,9 @@ fn side_by_side() {
         match new {
             Ok((made, told)) => {
                 println!("new   {new_took:.2} s, {} findings: {:.3?}", made.findings.len(), judge(&case, &made.moves, z));
+                for f in made.findings.iter().filter(|_| std::env::var("TINY").is_ok()) {
+                    println!("FIND {:.4} {:.4} {:?}", f.at[0] / IN, f.at[1] / IN, f.kind);
+                }
                 println!("      {} passes, {} links, {} lifts, link bite {:.4}", told.passes, told.links, told.lifts, told.link_bite);
                 svg(&case, &made.moves, z, &format!("{} new", case.name));
             }

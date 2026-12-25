@@ -1535,15 +1535,20 @@ fn steps_on_walls<K: Regions>(
     let mut out = Vec::new();
     for l in area.iter().flat_map(|g| g.loops()) {
         // Pieces a little longer than a step is wide, and which of them have stock ahead.
+        // The last piece of a side is asked at its end too: what is left in a corner lies ahead of
+        // the side that runs into it, and behind the one that runs out.
         let mut parts: Vec<Seg2> = Vec::new();
+        let mut ends: Vec<bool> = Vec::new();
         for s in &l.segs {
             let n = (s.length() / (0.15 * r)).ceil().max(1.0) as usize;
             parts.extend((0..n).map(|i| s.part(i as f64 / n as f64, (i + 1) as f64 / n as f64)));
+            ends.extend((1..=n).map(|i| i == n));
         }
         let on = solidcraft_cam_par::try_map(parts.len(), |i| {
             stop.check()?;
             let Some(part) = parts.get(i) else { return Ok(false) };
-            for t in [0.0, 0.5] {
+            let end = ends.get(i).copied().unwrap_or(false).then_some(1.0);
+            for t in [0.0, 0.5].into_iter().chain(end) {
                 if exact.bite(r, part.point_at(t), part.derivative(t), usize::MAX, None)? > least {
                     return Ok(true);
                 }
