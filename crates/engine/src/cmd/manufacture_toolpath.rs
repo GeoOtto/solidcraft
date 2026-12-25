@@ -3391,7 +3391,10 @@ fn geometry(
                 g.lowest_pick = lowest_of_several(&tops);
                 findings.extend(not_kept);
             }
-            if let Strategy::Chamfer2d { leads: Some(_), width, past_model, tip_offset, profile, .. } = strategy {
+            // A pointed tool under wear comp goes on and off beside the edge with no leads saved too.
+            if let Strategy::Chamfer2d { leads, width, past_model, tip_offset, profile, .. } = strategy
+                && (leads.is_some() || tool.tip_angle.is_some())
+            {
                 let modelled = found.modelled.iter().copied().chain(std::iter::repeat(0.0));
                 let picks = found.loops.iter().map(|(_, _, z)| *z).zip(modelled).chain(g.chain_levels.iter().copied());
                 let deep = |across: f64| {

@@ -1277,7 +1277,6 @@ fn made<K: Regions>(
             // With no comp at the control the operation's own leads (George, 2026-12-07: arc on and
             // off); one saved without any goes straight down beside the edge as it did.
             let plain = leads.filter(|_| comp.is_none()).and_then(comp::plain_leads);
-            let plain = plain.as_ref().map(|comp| chamfer::WaysOn { comp, beside: &geometry.beside });
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
@@ -1302,6 +1301,7 @@ fn made<K: Regions>(
                         });
                     }
                 }
+                let ways = |comp| chamfer::WaysOn { comp, beside: &geometry.beside, modelled: *modelled };
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if one_pass {
@@ -1315,7 +1315,7 @@ fn made<K: Regions>(
                         *tip_offset,
                         heights,
                         keep.as_ref(),
-                        (comp.as_ref(), plain),
+                        (comp.as_ref().map(ways), plain.as_ref().map(ways)),
                         &feeds,
                         stop,
                     )
@@ -1331,7 +1331,7 @@ fn made<K: Regions>(
                         *cusp,
                         heights,
                         keep.as_ref(),
-                        plain,
+                        plain.as_ref().map(ways),
                         &feeds,
                         stop,
                     )
