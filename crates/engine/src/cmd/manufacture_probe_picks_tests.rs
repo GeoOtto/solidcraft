@@ -436,13 +436,13 @@ fn the_views_look_goes_to_another_thread_and_a_stopped_one_reads_no_fixture() {
     assert!(stopped[0].is_err());
 }
 
-/// A second vise like the first, `along` further in X, which the setup runs in too if `run`.
-fn second_vise(su: &mut Setup, along: f64, run: bool) {
+/// A second vise like the first, `along` further in X and `down` lower, which the setup runs in too if `run`.
+fn second_vise(su: &mut Setup, along: f64, down: f64, run: bool) {
     use solidcraft_doc::manufacture::model::{Frame as Place, RunOn, WorkOffset};
     let held = place(&su.workholding, &su.stock, None).unwrap().fixtures[0].frame;
     let mut second = su.workholding[0].clone();
     second.id = "vise-2".into();
-    second.at = Some(Place { origin: [held.origin[0] + along, held.origin[1], held.origin[2]], ..held });
+    second.at = Some(Place { origin: [held.origin[0] + along, held.origin[1], held.origin[2] - down], ..held });
     second.offset = Some(WorkOffset::Standard { number: 55 });
     su.workholding[0].offset = Some(WorkOffset::G54);
     su.workholding.push(second);
@@ -467,7 +467,7 @@ fn a_probe_is_kept_clear_in_every_vise_the_setup_runs_in() {
         }
         let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
         su.fixture_bodies = top.map(|_| "Clamp".to_string()).into_iter().collect();
-        second_vise(su, 300.0, both);
+        second_vise(su, 300.0, 0.0, both);
         let pick = clicked(&s, ProbeOn::Stock, [100.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
         probed(&mut s, "surface_x", &[pick])
     };
@@ -485,26 +485,30 @@ fn a_probe_is_kept_clear_in_every_vise_the_setup_runs_in() {
     assert!(faults(&t).iter().any(close), "{t:?}");
 }
 
-/// Two vises so close that the stock in one is in the probe's way in the other: on the +X side the
-/// second vise's stock while in the first, on the -X side the first's while in the second.
+/// Two vises so close that the stock in one is in the probe's way in the other. The second stands
+/// lower, so each side tells them apart: on the +X side the second's stock, a step down, is met
+/// from the first; on the -X side the first's, a step up, from the second.
 #[test]
 fn the_stock_in_the_next_vise_is_kept_clear_of_from_each() {
-    let side = |along: f64, x: f64| {
+    let side = |along: f64, down: f64, x: f64| {
         let dir = folder();
         let mut s = job(blank(), Some(on_parallels()), dir.path());
-        second_vise(&mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0], along, true);
+        second_vise(&mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0], along, down, true);
         let pick = clicked(&s, ProbeOn::Stock, [30.0 + 70.0 * x, 25.0, -5.0], [-x, 0.0, 0.0]);
         probed(&mut s, "surface_x", &[pick])
     };
     for x in [1.0, -1.0] {
-        let t = side(300.0, x);
+        let t = side(300.0, 7.5, x);
         assert!(cycles(&t).len() == 1 && faults(&t).is_empty(), "{x}: {t:?}");
     }
-    // The blank is 60 long, so 9 between the two.
-    for (x, stock, probing) in [(1.0, "vise-2 (G55)", "vise (G54)"), (-1.0, "vise (G54)", "vise-2 (G55)")] {
-        let t = side(69.0, x);
-        let said = format!("{:?}", faults(&t));
-        assert!(said.contains(&format!("the stock in {stock}, probing in {probing}")), "{x}: {said}");
-        assert!(!said.contains(&format!("the stock in {probing}")), "{x}: {said}");
-    }
+    // The blank is 60 long, so 9 between the two. Down 7.5, the tip is lifted to 1 over it.
+    let t = side(69.0, 7.5, 1.0);
+    assert!(cycles(&t).len() == 1 && near(cycles(&t)[0].to, [68.08, 25.0, -6.5]) && faults(&t).is_empty(), "{t:?}");
+    // Down 4.5, that is higher than the wall's top lets it go: said, with both vises.
+    let t = side(69.0, 4.5, 1.0);
+    let close = |k: &&FindingKind| matches!(k, FindingKind::ProbeNearFixture { fixture, .. } if fixture == "the stock in vise-2 (G55), probing in vise (G54)");
+    assert!(cycles(&t).len() == 1 && faults(&t).iter().any(close), "{t:?}");
+    // The other way it stands over the tip: nothing is probed.
+    let t = side(69.0, 4.5, -1.0);
+    assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
 }
