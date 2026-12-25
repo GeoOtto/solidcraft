@@ -30,8 +30,8 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
     DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
-    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection,
-    ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    Leads, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs,
+    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -655,6 +655,9 @@ pub struct OperationForm {
     /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
     /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
     pub(crate) chamfer_width_saved_old: Option<f64>,
+    /// The leads a 2D chamfer being edited was saved with (`Some(None)`: none, straight down beside
+    /// the edge); `None` for a new one, which leads on and off by its tool's size.
+    pub(crate) chamfer_leads: Option<Option<Leads>>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
     /// form shows them (Fern).
@@ -1183,6 +1186,7 @@ impl OperationForm {
             closed_side: None,
             chamfer_width: len(small_chamfer(doc)),
             chamfer_width_saved_old: None,
+            chamfer_leads: None,
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
@@ -1574,7 +1578,8 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, leads } => {
+                self.chamfer_leads = Some(*leads);
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -2726,7 +2731,14 @@ impl OperationForm {
                     edges: geometry,
                     width,
                     tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                    leads: None,
+                    // A new one leads on and off by the tool's size (George, 2026-12-07); an edited one
+                    // keeps what it was saved with.
+                    leads: match self.chamfer_leads {
+                        Some(saved) => saved,
+                        None => {
+                            doc.manufacture.tool(&self.tool).map(|t| Leads { radius: self.lead_share() * t.diameter, ..Leads::for_tool(t.diameter) })
+                        }
+                    },
                     profile: self.chamfer_profile,
                     cusp: self.chamfer_cusp,
                     open_chain: self.contour_open_chain,

@@ -1266,6 +1266,9 @@ fn made<K: Regions>(
                 ),
                 _ => None,
             };
+            // With no comp at the control the operation's own leads (George, 2026-12-07: arc on and
+            // off); one saved without any goes straight down beside the edge as it did.
+            let plain = leads.filter(|_| one_pass && comp.is_none()).and_then(comp::plain_leads);
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
@@ -1303,7 +1306,7 @@ fn made<K: Regions>(
                         *tip_offset,
                         heights,
                         keep.as_ref(),
-                        comp.as_ref(),
+                        (comp.as_ref(), plain.as_ref()),
                         &feeds,
                         stop,
                     )
@@ -1409,7 +1412,7 @@ fn made<K: Regions>(
                             .map_err(ToolpathError::kernel)?,
                     };
                     let rem = if *rest { remaining } else { None };
-                    let (moves, mut found) = match fixtures {
+                    let (moves, found) = match fixtures {
                         Some(fx) => {
                             let lifted = fixtures::KeepOut::lift(fx, passes);
                             let mut keep = fixtures::KeepOut::new(fx, tool, passes);
