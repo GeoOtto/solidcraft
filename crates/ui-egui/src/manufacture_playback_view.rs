@@ -459,7 +459,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
         let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
-        if controls(ui, &mut st, &player, marks.as_deref()) {
+        let left = crate::manufacture_actions::left_unchecked(app, &key.2);
+        if controls(ui, &mut st, &player, marks.as_deref(), left) {
             let program = !st.program;
             play_program(app, ui.ctx(), &mut st, program);
         }
@@ -473,8 +474,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
     }
 }
 
-/// The open playback's controls. True when the other of the toolpaths and the program was picked.
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) -> bool {
+/// The open playback's controls, `left` being how many things the check could not check. True when the other of the toolpaths and the program was picked.
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>, left: usize) -> bool {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -553,6 +554,9 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
                 ui_kit::text(ui, &tr!("ui.cam.playback_marks_more", count = &more), ui_kit::Text::Note("cam_playback_marks_more"));
             }
         }
+    }
+    if marks.is_some() && left > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.playback_left", count = &left.to_string()), ui_kit::Text::Report("cam_playback_left", false));
     }
     if !player.skipped().is_empty() {
         let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");

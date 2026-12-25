@@ -126,6 +126,8 @@ pub(crate) struct Checked {
     pub(crate) every: bool,
     /// Whether it ran to its end. One that was stopped or failed found nothing either way.
     pub(crate) finished: bool,
+    /// How many things it could not check, each said in `outcome`.
+    pub(crate) left: usize,
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -630,6 +632,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let (end, _) = toolpaths_of(app, setup);
     let toolpaths = checked_toolpaths(start, &end);
     let finished = answer.is_ok();
+    let left = answer.as_ref().map_or(0, |v| strings(v, "unchecked").len());
     let (marks, problems) = match &answer {
         Ok(v) => {
             let holds = |op: &str| path_of(&toolpaths, op).is_some();
@@ -640,7 +643,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     };
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, finished };
+    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, finished, left };
     let marks = marks_now(&done, &end);
     app.manufacture_actions.check.done = Some(done);
     crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
@@ -759,7 +762,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let marked_on = fingerprint(&toolpaths);
     let every = started.every;
     let id = setup.clone();
-    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, every, finished: false });
+    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, every, finished: false, left: 0 });
     crate::manufacture_playback_view::set_marks(app, ctx, &id, None);
 }
 
@@ -1021,6 +1024,13 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     if now {
         check_now(app, ui.ctx(), setup);
     }
+}
+
+/// How many things the last check of `setup` could not check, while it holds for the design and
+/// toolpaths as they are now: "no gouges" beside the bar is then only of what it could.
+pub(crate) fn left_unchecked(app: &SolveApp, setup: &str) -> usize {
+    let c = &app.manufacture_actions.check;
+    c.done.as_ref().filter(|d| d.finished && is_current(d, setup, revision(app), &c.now, c.every)).map_or(0, |d| d.left)
 }
 
 /// What the background check found in `setup`, while it holds for the design and toolpaths as

@@ -424,6 +424,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         marked_on: fingerprint(&now),
         every: false,
         finished: true,
+        left: 0,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
@@ -558,6 +559,27 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     clean(&mut h);
     made_again(&mut h);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+}
+
+/// "No gouges" beside the bar is only of what the check could look at: how much it couldn't is said
+/// with it, while the check holds.
+#[test]
+fn what_a_check_could_not_look_at_is_counted_while_it_holds() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let mut ends = |answer: Result<Value, String>| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx.send(answer).unwrap();
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        (left_unchecked(&h.app, "s"), left_unchecked(&h.app, "other"))
+    };
+    let some = json!({"issues": [], "checked": false, "unchecked": ["Face is not checked against the part: no part body", "the stock is not checked: no stock"]});
+    assert_eq!(ends(Ok(some)), (2, 0));
+    assert_eq!(ends(Ok(json!({"issues": [], "checked": true, "unchecked": []}))), (0, 0));
+    assert_eq!(ends(Err("the model could not be read".into())), (0, 0), "a check that failed is not checked at all");
 }
 
 /// A stopped check is not done: Simulate starts it again, and one that finished is left as it is.
