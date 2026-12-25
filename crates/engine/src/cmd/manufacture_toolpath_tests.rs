@@ -7148,9 +7148,18 @@ fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
     are(tabs(&[&opening], "inside"), 4);
     // Both picked: by the longest.
     are(tabs(&[&opening, &outside], "outside"), 22);
-    // A whole loop picked with Open chain on is cut round, with tabs, too.
-    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [opening], "passes": passes(IN, 0.0), "side": "outside", "open_chain": true});
-    are(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.tabs), 4);
+    // With Open chain on, the whole loop is cut round, with tabs, too; one edge of it is an open run.
+    let open = |edges: &[&String]| {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(IN, 0.0), "side": "outside", "open_chain": true});
+        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.tabs)
+    };
+    let side = |x: [f64; 2], y: [f64; 2]| {
+        let within = |v: f64, [lo, hi]: [f64; 2]| v > lo * IN - 1e-6 && v < hi * IN + 1e-6;
+        edge_where(&s, |p| p.z.abs() < 1e-6 && within(p.x, x) && within(p.y, y))
+    };
+    let round = [side([5.0, 7.0], [5.0, 5.0]), side([7.0, 7.0], [5.0, 7.0]), side([5.0, 7.0], [7.0, 7.0]), side([5.0, 5.0], [5.0, 7.0])];
+    are(open(&round.each_ref()), 4);
+    assert_eq!(open(&[&opening]), None);
     assert_eq!(tabs(&[], "outside"), None);
     let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [opening], "passes": passes(IN, 0.0)});
     assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));
