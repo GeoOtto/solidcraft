@@ -101,7 +101,7 @@ fn a_saved_template_makes_the_same_setup_on_another_part() {
     let mut a = with_part(40.0);
     let made = run(&mut a, "cam.setup.create", setup_params(&dir))["setup"].as_str().unwrap().to_string();
     let saved = run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "UMC-500 A: Vise, G55"}));
-    assert_eq!(saved, json!({"template": "umc-500-a-vise-g55", "replaced": false}));
+    assert_eq!(saved, json!({"template": "umc-500-a-vise-g55", "replaced": false, "left_out": ["zero"]}));
     assert!(dir.path().join("templates/umc-500-a-vise-g55.json").is_file());
     // Another part: the template and the same choices typed into the form make the same setup.
     let mut b = with_part(70.0);
