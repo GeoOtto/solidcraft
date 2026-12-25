@@ -134,34 +134,52 @@ fn judge(case: &Case, moves: &[Move], z: f64) -> Judged {
     // The bites over the last tenth of the tool's diameter, as (inches gone, bite).
     let mut last: Vec<(f64, f64)> = Vec::new();
     let mut gone = 0.0;
+    let mut hole: Option<Vec2> = None;
     for (i, m) in moves.iter().enumerate() {
         let flat = (m.to[2] - z).abs() < 1e-6 && (from[2] - z).abs() < 1e-6;
         let len3 = |l: f64| l.hypot(m.to[2] - from[2]);
         match m.kind {
             MoveKind::Rapid | MoveKind::Linear | MoveKind::Arc { .. } if i > 0 => {
-                let (len, points) = along(from, m, step);
+                // The stock is taken every eightieth of the radius, so none is left between two looks.
+                let steps = (along(from, m, step).1.len()) as f64;
+                let len = along(from, m, step).0;
+                let points = along(from, m, (len / (8.0 * steps)).max(1e-9) * (1.0 + 1e-9)).1;
                 let feed = if m.kind == MoveKind::Rapid { 1000.0 * IN } else { m.feed };
                 out.minutes += len3(len) / feed;
                 if !flat {
                     last.clear();
                 }
+                // The turn that finishes the hole of a way down is no bite of the passes.
+                let round = match m.kind {
+                    MoveKind::Arc { center, .. } => Some(v(center[0], center[1])),
+                    _ => None,
+                };
+                if !flat && let Some(c) = round {
+                    hole = Some(c);
+                }
+                let is_entry = flat && round.zip(hole).is_some_and(|(a, b)| a.dist(b) < 1e-6);
                 if flat {
                     out.moves += 1;
                     out.shortest = out.shortest.min(len / IN);
                     out.tiny += usize::from(len < 0.01 * IN);
-                    let each = len / points.len() as f64;
-                    for p in points {
+                    let each = len / steps;
+                    for points in points.chunks(8) {
                         let span = |c: f64, l: f64, n: usize| {
                             ((c - r - l) / px).floor().max(0.0) as usize..((c + r - l) / px).ceil().clamp(0.0, n as f64) as usize
                         };
                         let mut took = 0;
-                        for j in span(p.y, low.y, ny) {
-                            for i in span(p.x, low.x, nx) {
-                                if stands[j * nx + i] && mid(i, j).dist(p) <= r {
-                                    stands[j * nx + i] = false;
-                                    took += 1;
+                        for &p in points {
+                            for j in span(p.y, low.y, ny) {
+                                for i in span(p.x, low.x, nx) {
+                                    if stands[j * nx + i] && mid(i, j).dist(p) <= r {
+                                        stands[j * nx + i] = false;
+                                        took += 1;
+                                    }
                                 }
                             }
+                        }
+                        if is_entry {
+                            continue;
                         }
                         let wide = took as f64 * px * px / each.max(0.5 * step);
                         out.worst = out.worst.max(wide / load);

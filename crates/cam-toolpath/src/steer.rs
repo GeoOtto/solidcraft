@@ -51,8 +51,8 @@ const NO_BITE: f64 = 0.02;
 const BESIDE: f64 = 2e-6;
 /// How near under the load a step is steered, as a share of it.
 const AIM_WITHIN: f64 = 0.01;
-/// Stock this thick (mm, .001 in) left on a wall is cut along it at the end.
-const WALL_STEP: f64 = 0.0254;
+/// Stock this thick (mm, .0004 in) left on a wall is cut along it at the end.
+const WALL_STEP: f64 = 0.0102;
 /// Rays a bite is looked at by, over the front half of the tool.
 const RAYS: usize = 36;
 /// How much (radians) a pass may turn into the stock as it starts, from along the stock's edge.
