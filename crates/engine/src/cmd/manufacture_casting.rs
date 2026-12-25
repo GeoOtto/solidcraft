@@ -568,20 +568,16 @@ fn gone_along(st: &ModelState, b: &ModelBody, scratch: &Session, gone: &[Gone], 
     let Some(now) = after.body(&b.name) else { return Vec::new() };
     let same = |x: &(Vec3, Vec3, f64), y: &(Vec3, Vec3, f64)| along(x.1, y.1) && on_axis(x.0, y.0, y.1) && (x.2 - y.2).abs() <= SAME_SIZE;
     let left: Vec<(Vec3, Vec3, f64)> = (0..now.body.face_count()).filter_map(|f| hole_wall(&after, now, f)).collect();
-    // A hole clicked goes with its steps, on its own axis; anything else, with the faces picked.
-    let clicked = |f: usize, wall: &(Vec3, Vec3, f64)| {
-        gone.iter().any(|g| match g.axis {
-            Some((origin, axis)) => along(wall.1, axis) && on_axis(wall.0, origin, axis),
-            None => map.is_none() && g.faces.contains(&f),
-        })
-    };
+    // A hole clicked goes with its own steps, not with another in line with it (a clevis's far
+    // ear); of anything else clicked, only the faces picked one by one.
+    let clicked = |f: usize| gone.iter().any(|g| (g.axis.is_some() || map.is_none()) && g.faces.contains(&f));
     let mut out: Vec<(Vec3, Vec3, f64)> = Vec::new();
     for f in 0..b.body.face_count() {
         if map.is_some_and(|m| m.is_corner(f)) {
             continue;
         }
         let Some(wall) = hole_wall(st, b, f) else { continue };
-        if !clicked(f, &wall) && !left.iter().chain(&out).any(|w| same(w, &wall)) {
+        if !clicked(f) && !left.iter().chain(&out).any(|w| same(w, &wall)) {
             out.push(wall);
         }
     }
