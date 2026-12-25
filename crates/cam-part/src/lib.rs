@@ -617,7 +617,7 @@ impl PartSolid {
         // Each has more room than `cramped` asks for, so this goes no deeper.
         let told = self.sides_of(m, body, &at)?;
         let mut turned = 0_u64;
-        for (i, two) in which.into_iter().zip(told.chunks_exact(2)) {
+        for (i, two) in which.into_iter().zip(told.as_chunks::<2>().0) {
             let outside = two.iter().all(|(side, _)| *side == PointClass::Outside);
             if let Some(c) = classes.get_mut(i).filter(|_| outside) {
                 *c = PointClass::Outside;
