@@ -88,6 +88,28 @@ fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
     assert_eq!(mark_places(0.0, &[Some(3.0), None]), vec![Some(0.0), None]);
 }
 
+/// A stock that can't be made says why, once for each moment, and the next one made takes it back.
+#[test]
+fn a_stock_that_cannot_be_drawn_says_why_and_is_not_asked_for_again() {
+    let mut st = State { at: 3.0, ..State::default() };
+    stock_in(&mut st, 3.0, Err("too much detail".into()));
+    assert_eq!(st.stuck, Some((3.0, "too much detail".into())));
+    assert!(tried(&st), "the same moment is not cut over and over while it stands still");
+    st.at = 4.0;
+    assert!(!tried(&st), "the next moment is");
+    let stock = ShownStock {
+        operation: "op1".into(),
+        positions: Arc::from([]),
+        triangles: Arc::from([]),
+        normals: Arc::from([]),
+        edges: Arc::from([]),
+        cell: 0.5,
+        notes: Vec::new(),
+    };
+    stock_in(&mut st, 4.0, Ok(stock));
+    assert!(st.stuck.is_none() && tried(&st));
+}
+
 #[test]
 fn marks_hold_for_their_setup_until_the_design_changes() {
     let mark = PlayMark { operation: "op1".into(), move_index: 4, red: true, text: "Gouge".into() };

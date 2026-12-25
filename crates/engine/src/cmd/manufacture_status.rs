@@ -1,0 +1,295 @@
+//! What the design has for each toolpath, worked out in one walk of the store and read by all that
+//! ask: the view, live updates, the check. What is being done about one (waiting, being made,
+//! stopped) and what a check found in it are kept elsewhere; this is only what is there.
+//!
+//! There are two readings, apart by type. For drawing ([`statuses`]) the fixture files are taken
+//! as held, so a window never waits for a drive. For posting ([`statuses_to_post`]) they are read
+//! now, and nothing that writes a program can be handed the drawing one.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+
+/// What the design has for one toolpath.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Has {
+    /// Suppressed: it is not in the program.
+    Off,
+    /// Never made in this session.
+    None,
+    /// Made, and nothing it was made from has changed since. `made`: which toolpath it is
+    /// (another number each time it is made).
+    Current { made: u64 },
+    /// Made as the design is now, and nothing could be cut: why.
+    Nothing { made: u64, why: Arc<FindingKind> },
+    /// Something it was made from has changed. `last`: the one drawn faded meanwhile, while kept.
+    OutOfDate { last: Option<u64> },
+    /// Made, and let go of since to make room (only so many are kept), with nothing it was made
+    /// from changed: made again when it is asked for, and no reason to make it by itself. On a job
+    /// with more toolpaths than are kept each would push out the next for good.
+    LetGo,
+    /// A Manual NC entry: nothing is cut, so it is never what a setup waits for. `made`: once its
+    /// lines for the program are.
+    Entry { made: Option<u64> },
+    /// Imported with its moves, which are never worked out here. `made`: once they are read.
+    Locked { made: Option<u64> },
+}
+
+impl Has {
+    /// The number of the toolpath it has as the design is now, one that cuts nothing included.
+    pub fn made(&self) -> Option<u64> {
+        match self {
+            Has::Current { made } | Has::Nothing { made, .. } => Some(*made),
+            Has::Entry { made } | Has::Locked { made } => *made,
+            Has::Off | Has::None | Has::OutOfDate { .. } | Has::LetGo => None,
+        }
+    }
+
+    /// Whether live updates have to make it.
+    pub fn due(&self) -> bool {
+        match self {
+            Has::None | Has::OutOfDate { .. } => true,
+            Has::Entry { made } | Has::Locked { made } => made.is_none(),
+            Has::Off | Has::LetGo | Has::Current { .. } | Has::Nothing { .. } => false,
+        }
+    }
+}
+
+/// One toolpath of the program and what the design has for it.
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub operation: String,
+    pub setup: String,
+    pub has: Has,
+}
+
+/// Every toolpath of the program, in its order, as the design is now.
+#[derive(Default)]
+pub struct Statuses {
+    list: Vec<Status>,
+    current: Vec<ShownToolpath>,
+    faded: Vec<ShownToolpath>,
+}
+
+impl Statuses {
+    /// Each toolpath of the program, in its order.
+    pub fn iter(&self) -> impl Iterator<Item = &Status> {
+        self.list.iter()
+    }
+
+    /// What the design has for `operation`; `None` when it is not in the program.
+    pub fn of(&self, operation: &str) -> Option<&Has> {
+        self.list.iter().find(|o| o.operation == operation).map(|o| &o.has)
+    }
+
+    /// The current ones, to draw.
+    pub fn current(&self) -> &[ShownToolpath] {
+        &self.current
+    }
+
+    /// The last one made of each that is out of date, drawn faded while its new one is made
+    /// (George, 2026-12-08: the old path marked out of date). One made for an open form's unsaved
+    /// values is never among them: it was not the saved operation's.
+    pub fn faded(&self) -> &[ShownToolpath] {
+        &self.faded
+    }
+}
+
+/// [`Statuses`] with the fixture files read for the design as it is now, for what is posted or
+/// checked. There is no way from the drawing one to this.
+pub struct ToPost(Arc<Statuses>);
+
+impl ToPost {
+    /// The toolpaths, as read.
+    pub fn statuses(&self) -> &Statuses {
+        &self.0
+    }
+}
+
+/// The statuses for drawing: the fixture files as held. The same `Arc` is given until something it
+/// was worked out from changes, so it is cheap to ask each frame.
+pub fn statuses(s: &Session) -> Arc<Statuses> {
+    of(s, &Files::held(s))
+}
+
+/// The statuses for posting: the fixture files read for the design as it is now. A Post, a Generate
+/// and a Simulate read them again as they start (`manufacture_fixture_files::read_again`).
+pub fn statuses_to_post(s: &Session) -> ToPost {
+    ToPost(of(s, &Files::now(s)))
+}
+
+/// Statuses as last worked out for a design, with what they were worked out from.
+struct Kept {
+    session: u64,
+    from: Checked,
+    /// The store's count of changes then ([`STORE_CHANGES`]).
+    store: u64,
+    /// The fixture files had been read for the design as it was, not only held.
+    read: bool,
+    statuses: Arc<Statuses>,
+}
+
+/// The last ones worked out, the newest at the end.
+static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+/// How many are kept, for every open design together: two readings of the fixture files each.
+const MOST_KEPT: usize = 8;
+
+fn kept() -> std::sync::MutexGuard<'static, Vec<Kept>> {
+    KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Lets go of the statuses kept, with the paths they hold for drawing (a computer nearly out of
+/// memory).
+pub(super) fn forget() {
+    kept().clear();
+}
+
+fn of(s: &Session, files: &Files) -> Arc<Statuses> {
+    // The view asks in every frame, and a design without any must not have its bodies placed for
+    // that (a dragged joint moves them on the GPU).
+    if !has_toolpaths(s) {
+        return Arc::default();
+    }
+    let changes = STORE_CHANGES.load(Ordering::Acquire);
+    let same = |k: &&Kept| k.session == s.uid && k.store == changes && (k.read || !files.read) && k.from.holds(s, &files.stamps);
+    if let Some(k) = kept().iter().find(same) {
+        return k.statuses.clone();
+    }
+    let st = s.world_state().ok();
+    // The keys before the store is held: a Generate holds it to keep what it made, and the window
+    // waits for it.
+    let asked: Vec<(&Operation, &str)> = s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().map(|o| (o, su.id.as_str()))).collect();
+    for (op, _) in asked.iter().filter(|(o, _)| !o.suppressed) {
+        key_kept(s, &op.id, files);
+    }
+    let from = Checked::now(s, files.stamps.clone());
+    let (statuses, changes) = {
+        let mut store = store();
+        let changes = STORE_CHANGES.load(Ordering::Acquire);
+        (walk(s, st.as_deref(), &asked, files, &mut store), changes)
+    };
+    let statuses = Arc::new(statuses);
+    // One whose model isn't there yet, and a draft's own session, are asked afresh.
+    if st.is_some() && !is_draft(s) {
+        let mut kept = kept();
+        kept.retain(|k| !(k.session == s.uid && (k.store != changes || same_files(&k.from.stamps, &from.stamps))));
+        if kept.len() >= MOST_KEPT {
+            kept.remove(0);
+        }
+        kept.push(Kept { session: s.uid, from, store: changes, read: files.read, statuses: statuses.clone() });
+    }
+    statuses
+}
+
+/// The one walk of the store: what it has for each of the operations `asked` about.
+fn walk(s: &Session, st: Option<&ModelState>, asked: &[(&Operation, &str)], files: &Files, store: &mut [Entry]) -> Statuses {
+    let mut out = Statuses::default();
+    for (op, setup) in asked {
+        let has = if op.suppressed {
+            Has::Off
+        } else {
+            let mine = |e: &Entry| e.session == s.uid && e.operation == op.id;
+            let now = store.iter_mut().filter(|e| mine(e)).find_map(|e| current(s, st, e, files).then_some(&*e));
+            match now {
+                Some(e) => {
+                    out.current.push(shown_of(s, e));
+                    has_now(op, e)
+                }
+                None => {
+                    // A draft's is not the saved operation's.
+                    let last = store.iter().filter(|e| mine(e) && !e.draft).max_by_key(|e| e.made);
+                    out.faded.extend(last.map(|e| shown_of(s, e)));
+                    match last {
+                        _ if solidcraft_doc::manufacture::is_manual_nc(op) => Has::Entry { made: None },
+                        _ if solidcraft_doc::manufacture_locked::locked_of(&op.kind).is_some() => Has::Locked { made: None },
+                        Some(e) => Has::OutOfDate { last: Some(e.made) },
+                        None => was_let_go(s, st, op, files),
+                    }
+                }
+            }
+        };
+        out.list.push(Status { operation: op.id.clone(), setup: setup.to_string(), has });
+    }
+    out
+}
+
+/// What the design has in `e`, a toolpath of `op` made as the design is now.
+fn has_now(op: &Operation, e: &Entry) -> Has {
+    let made = e.made;
+    if let Some(f) = e.toolpath.findings.iter().find(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return Has::Nothing { made, why: Arc::new(f.kind.clone()) };
+    }
+    if solidcraft_doc::manufacture::is_manual_nc(op) {
+        Has::Entry { made: Some(made) }
+    } else if solidcraft_doc::manufacture_locked::locked_of(&op.kind).is_some() {
+        Has::Locked { made: Some(made) }
+    } else {
+        Has::Current { made }
+    }
+}
+
+/// What a toolpath let go of to make room for others was made from.
+struct LetGoOf {
+    session: u64,
+    operation: String,
+    setup: String,
+    key: u64,
+    edits: u64,
+    bodies: Vec<(String, Body)>,
+}
+
+/// The toolpaths let go of ([`make_room`]), the oldest first.
+static LET_GO: Mutex<Vec<LetGoOf>> = Mutex::new(Vec::new());
+
+/// How many of those are remembered; one forgotten reads as never made.
+const MOST_LET_GO: usize = 4096;
+
+fn let_go() -> std::sync::MutexGuard<'static, Vec<LetGoOf>> {
+    LET_GO.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// An operation with nothing kept: let go of, or never made.
+fn was_let_go(s: &Session, st: Option<&ModelState>, op: &Operation, files: &Files) -> Has {
+    let list = let_go();
+    let Some(was) = list.iter().find(|w| w.session == s.uid && w.operation == op.id) else { return Has::None };
+    let key = key_kept(s, &op.id, files).is_some_and(|(k, setup)| k == was.key && setup == was.setup);
+    if key && edits_of(s, &op.id) == Some(was.edits) && st.is_some_and(|st| bodies_unchanged(st, &was.bodies)) {
+        Has::LetGo
+    } else {
+        Has::OutOfDate { last: None }
+    }
+}
+
+/// Makes room in the store for `op_id`'s new toolpath (`draft`: an open form's), at most `most`
+/// kept: first the older ones of operations that have a newer one, then the oldest, which are
+/// remembered as let go of. A form's is no newer one of the saved one, which is what Cancel goes
+/// back to.
+pub(super) fn make_room(store: &mut Vec<Entry>, session: u64, op_id: &str, draft: bool, most: usize) {
+    let_go().retain(|w| !(w.session == session && w.operation == op_id));
+    while store.len() >= most.max(1) {
+        let newer = |i: usize, e: &Entry| {
+            let takes_over = |by_draft: bool| e.draft || !by_draft;
+            (e.session == session && e.operation == op_id && takes_over(draft))
+                || store.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation && takes_over(o.draft))
+        };
+        if let Some(i) = store.iter().enumerate().position(|(i, e)| newer(i, e)) {
+            store.remove(i);
+            continue;
+        }
+        let e = store.remove(0);
+        if e.draft {
+            continue;
+        }
+        let mut list = let_go();
+        if list.len() >= MOST_LET_GO {
+            list.remove(0);
+        }
+        list.push(LetGoOf { session: e.session, operation: e.operation, setup: e.setup, key: e.key, edits: e.edits, bodies: e.bodies });
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_status_tests.rs"]
+mod tests;

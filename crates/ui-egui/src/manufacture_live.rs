@@ -33,12 +33,16 @@ pub(crate) struct Live {
     /// until the form or the design changes.
     failed: Option<(String, String)>,
     /// The `seen` text a toolpath made already was last looked for, how many had been made then,
-    /// and how often the fixture files had changed: looked for again only when one of those does.
-    looked: Option<(String, u64, u64)>,
+    /// whether a Generate was running, and how often the fixture files had changed: looked for again
+    /// only when one of those does.
+    looked: Option<(String, u64, bool, u64)>,
     /// How often the fixture files had changed as last seen.
     files: u64,
     /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
     away: Option<String>,
+    /// The operation this form stopped a Generate's work on: closed without saving, or with live
+    /// updates switched off, that toolpath is due again.
+    pub(crate) took_over: Option<String>,
     /// How much longer the form waits for its heights: nothing is made before.
     pub(crate) wait: Option<std::time::Duration>,
     /// The type picked in the form.
@@ -100,9 +104,10 @@ impl Live {
 
     /// The line over the form's buttons: how far its toolpath has got while it is made, why it
     /// could not be, or what to check on it. `None` while there is nothing to say.
-    pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
+    pub(crate) fn checks(&self, ctx: &egui::Context, doc: &Document) -> Option<Checks> {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
+            let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
             let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, busy: true, ..Checks::default() });
         }
@@ -205,7 +210,14 @@ thread_local! {
 /// One frame of the open form's toolpath: `draft` is the form's unsaved operation and its setup
 /// (`None` while a value doesn't read), `now` egui's clock. Starts, stops and takes up the work,
 /// and asks for a repaint when the pause ends.
-pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: Option<(String, Operation)>, now: f64, generating: bool) {
+pub(crate) fn tick(
+    app: &SolveApp,
+    ctx: &egui::Context,
+    live: &mut Live,
+    draft: Option<(String, Operation)>,
+    now: f64,
+    generating: Option<&Generating>,
+) {
     // Take up finished work first: a finished draft is shown at once if the form still matches.
     if let Some(job) = &live.job
         && let Some(done) = job.work.finished()
@@ -267,7 +279,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
     // again when another toolpath has been made: a form open on the operation a Generate is at
     // waits here for minutes, on every repaint.
-    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), files);
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), generating.is_some(), files);
     if live.looked.as_ref() != Some(&look) {
         #[cfg(test)]
         LOOKS.with(|n| n.set(n.get() + 1));
@@ -288,26 +300,36 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
         return;
     }
-    // A Generate in hand goes first.
-    if generating {
-        return;
+    // The toolpath being edited never waits for the others a Generate is making (George,
+    // 2026-12-23): it is made beside them, and the Generate's own work on it, from its values
+    // before this edit, stops. Opened and not changed, the one being made is the one wanted.
+    if let Some(job) = generating
+        && job.row(&op.id).is_some()
+    {
+        let mfg = &app.session.doc.manufacture;
+        let saved = mfg.find_operation(&op.id).and_then(|(si, oi)| mfg.setups.get(si)?.operations.get(oi));
+        if saved == Some(&op) {
+            return;
+        }
+        job.drop_operation(&op.id);
+        live.took_over = Some(op.id.clone());
     }
     live.failed = None;
-    live.job = start(app, ctx, &setup, &op, seen);
+    live.job = start(app, ctx, &setup, &op, seen, generating.is_some());
 }
 
 /// Makes `op` (in `setup`) on a worker thread. `None` in the browser, or when no thread starts:
 /// the form then waits for OK and Generate, as before.
-fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String) -> Option<DraftJob> {
+fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String, beside: bool) -> Option<DraftJob> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?;
+        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?.beside(beside);
         let work = crate::manufacture_generate::spawn(app, job, serde_json::json!({"operation": op.id}), ctx)?;
         Some(DraftJob { for_seen, work })
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (app, ctx, setup, op, for_seen);
+        let _ = (app, ctx, setup, op, for_seen, beside);
         None
     }
 }

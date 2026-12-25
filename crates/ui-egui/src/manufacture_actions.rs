@@ -39,6 +39,8 @@ pub(crate) struct State {
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
+    /// What was being made when the panel last took its window out to draw it.
+    pub(crate) making: crate::manufacture_generate::MakingNow,
     /// Simulate pressed while its setup's toolpaths were being generated: the setup and the
     /// operation to start at, played once they are made.
     pub(crate) simulate_after: Option<(String, Option<String>)>,

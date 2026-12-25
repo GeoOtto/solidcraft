@@ -66,7 +66,15 @@ pub struct PartCheck {
     pub link_height: Option<f64>,
     /// The work offset `link_height` is measured in: the holding vise's ("G54").
     pub link_offset: Option<String>,
+    /// Bodies whose model could not be made into facets, checked on their exact faces: slower, and
+    /// beside a faulty face the kernel's one answer about a point's side is not held against
+    /// another. Each named once, whatever the number of operations.
+    pub on_exact_faces: Vec<String>,
 }
+
+/// The bodies to check against as one solid, and whether it is asked on its exact faces for want of
+/// facets (a mesh body has no other faces than its own: nothing is wrong with it).
+type Solid = (Box<dyn Obstacle + Sync>, bool);
 
 /// Whether `op`'s toolpath comes from a strategy that drops the tool on the part itself (the 3D
 /// roughing and finishing strategies), untouched by toolpath edits: its flutes cannot go into the
@@ -425,14 +433,15 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |bodies: Vec<solidcraft_kernel::Body>| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
+    let solid = |bodies: Vec<solidcraft_kernel::Body>| -> std::result::Result<Option<Solid>, String> {
         if bodies.is_empty() {
             return Ok(None);
         }
+        let a_mesh = bodies.iter().any(solidcraft_kernel::Body::is_mesh);
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
-            Ok(f) => Box::new(f),
-            Err((exact, _why)) => exact,
+            Ok(f) => (Box::new(f), false),
+            Err((exact, _why)) => (exact, !a_mesh),
         }))
     };
     let named = |names: &[String]| -> Vec<solidcraft_kernel::Body> { names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect() };
@@ -448,10 +457,21 @@ fn check_inner(
             return Ok(out);
         }
     };
-    let Some(part) = part else {
+    let Some((part, slow)) = part else {
         out.unchecked = toolpaths.iter().map(|(op, _)| (op.clone(), "no part body to check against".to_string())).collect();
         return Ok(out);
     };
+    let in_design = |names: &[String]| names.iter().filter(|n| st.body(n).is_some()).cloned().collect::<Vec<_>>();
+    if slow {
+        out.on_exact_faces = in_design(&su.part_bodies);
+    }
+    let fixtures = fixtures.map(|(fixtures, slow)| {
+        if slow {
+            out.on_exact_faces.extend(in_design(&su.fixture_bodies));
+            out.on_exact_faces.extend(su.workholding.iter().map(|u| format!("fixture {}", u.use_id())));
+        }
+        fixtures
+    });
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {

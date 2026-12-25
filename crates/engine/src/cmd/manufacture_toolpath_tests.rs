@@ -3802,6 +3802,10 @@ fn one_operations_stop_stops_it_alone() {
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
 }
 
+fn out_of_date(s: &Session) -> Vec<String> {
+    statuses(s).iter().filter(|o| matches!(o.has, Has::OutOfDate { .. })).map(|o| o.operation.clone()).collect()
+}
+
 #[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
@@ -3809,14 +3813,14 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": made}));
-    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    assert!(out_of_date(&s).is_empty(), "made is current; never was never generated");
     // Live updates also make what was never generated: a design opened from a file has none.
     assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
     run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
-    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    assert_eq!(out_of_date(&s), vec![made.clone()]);
     let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
     assert!(done.answer.is_ok() && done.stopped.is_empty());
-    assert!(out_of_date_operations(&s).is_empty());
+    assert!(out_of_date(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
@@ -3913,6 +3917,140 @@ fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
     (a, b)
 }
 
+/// A stopped worker minutes from hearing its stop doesn't hold up the next Generate of the same
+/// toolpath (George, 2026-12-24), and its end frees only what it still holds itself.
+#[test]
+fn a_toolpath_let_go_of_can_be_made_by_the_next() {
+    const UID: u64 = u64::MAX - 7;
+    let ops = ["one".to_string()];
+    let (deaf, other) = (Making::start(UID, "one").unwrap(), Making::start(UID, "two").unwrap());
+    assert!(Making::start(UID, "one").is_none(), "made once at a time");
+    let_go_of(UID - 1, &ops);
+    assert!(Making::start(UID, "one").is_none(), "another design's");
+    let_go_of(UID, &ops);
+    let next = Making::start(UID, "one").expect("free");
+    assert!(Making::start(UID, "two").is_none(), "not let go of");
+    drop(deaf);
+    assert!(Making::start(UID, "one").is_none(), "the next one's own");
+    drop((next, other));
+    assert!(Making::start(UID, "one").is_some());
+}
+
+#[test]
+fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
+    // Opening a file starts Generate and the in-process stock view together, and both asked
+    // for every toolpath (Bill, 2026-12-19: a whole big setup made twice at once). The
+    // second waits for the first and takes the toolpath it keeps.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let jobs = [begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap(), begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap()];
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let running: Vec<_> = jobs.into_iter().map(|job| scope.spawn(move || job.run(&AtomicBool::new(false), &|_, _| {}).answer.unwrap())).collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let reused: Vec<bool> = answers.iter().map(|a| a["generated"][0]["reused"].as_bool().unwrap()).collect();
+    assert_eq!(reused.iter().filter(|r| !**r).count(), 1, "made once, taken once: {answers:?}");
+    assert_eq!(answers[0]["generated"][0]["stats"], answers[1]["generated"][0]["stats"]);
+}
+
+#[test]
+fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_after_its_sources() {
+    use crate::cmd::manufacture_generate_order::{Standing, waits_for};
+    let (mut s, setup) = bored_from(None);
+    let first = add_op(&mut s, &setup, bored_rough(false));
+    let other = add_op(&mut s, &setup, bored_rough(false));
+    let rest = add_op(&mut s, &setup, bored_rough(true));
+    // A second setup that starts from what the first leaves, resting on it, and a third that
+    // starts from its own stock.
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}));
+    let later = add_op(&mut s, second["setup"].as_str().unwrap(), bored_rough(true));
+    let third =
+        run(&mut s, "cam.setup.create", json!({"op_number": 30, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let alone = add_op(&mut s, third["setup"].as_str().unwrap(), bored_rough(false));
+    let ops = [first.clone(), other.clone(), rest.clone(), later.clone(), alone.clone()];
+    let mfg = &s.doc.manufacture;
+    // Each starts once those it reads are made: the third setup's never waits, and the rest starts
+    // while it still runs (George, 2026-12-24: a Drill waited for a toolpath it doesn't read).
+    let ready = |order: &Order, done: &[usize], running: &[usize]| {
+        let mut now = Standing::new(5);
+        for &i in done.iter().chain(running) {
+            now.started[i] = true;
+        }
+        for &i in done {
+            now.done[i] = true;
+        }
+        order.ready(&now)
+    };
+    let order = Order::of(mfg, &ops, None);
+    assert_eq!(ready(&order, &[], &[]), [0, 1, 4]);
+    assert!(ready(&order, &[0], &[1, 4]).is_empty(), "the rest reads both before it");
+    assert_eq!(ready(&order, &[0, 1], &[4]), [2]);
+    assert_eq!(ready(&order, &[0, 1, 2], &[4]), [3]);
+    // What a row says it waits for: what it reads and is not made yet, else nothing.
+    assert_eq!(waits_for(&s, &rest, &ops[1..]), Some(other.clone()));
+    assert_eq!(waits_for(&s, &later, &ops[4..]), None);
+    assert_eq!(waits_for(&s, &alone, &ops), None);
+    // Asked in another order, still after what each reads; and alone, nothing to wait for.
+    let backwards: Vec<String> = ops.iter().rev().cloned().collect();
+    assert_eq!(ready(&Order::of(mfg, &backwards, None), &[], &[]), [0, 3, 4]);
+    // One asked for first is made before the others start, after what it reads; one that isn't
+    // asked for changes nothing.
+    let first = Order::of(mfg, &ops, Some(&ops[4]));
+    assert_eq!((ready(&first, &[], &[]), ready(&first, &[], &[4])), (vec![4], vec![]));
+    assert_eq!(ready(&first, &[4], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some(&ops[3])), &[], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some("gone")), &[], &[]), [0, 1, 4]);
+    // Run on any number of cores: each made once, after what it reads, never more cores in use than
+    // there are, and one that panics keeps none of the others waiting.
+    for (cores, panics) in [(1, None), (2, None), (7, None), (1, Some(1)), (4, Some(0))] {
+        let made = std::sync::Mutex::new(Vec::new());
+        let used = std::sync::atomic::AtomicUsize::new(0);
+        order.run(cores, &|i, share| {
+            assert!(used.fetch_add(share, Ordering::SeqCst) + share <= cores, "{cores} cores");
+            std::thread::sleep(std::time::Duration::from_millis(if i == 4 { 20 } else { 2 }));
+            made.lock().unwrap().push(i);
+            used.fetch_sub(share, Ordering::SeqCst);
+            assert!(panics != Some(i), "one that fails badly");
+        });
+        let made = made.into_inner().unwrap();
+        let at = |i: usize| made.iter().position(|m| *m == i).unwrap();
+        assert_eq!(made.len(), 5, "{made:?}");
+        assert!(at(2) > at(0).max(at(1)) && at(3) > at(2), "{cores} cores: {made:?}");
+        if cores == 7 {
+            assert!(at(3) < at(4), "the long one kept nobody waiting: {made:?}");
+        }
+    }
+    Order::of(mfg, &[], None).run(4, &|_, _| panic!("nothing to make"));
+    // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
+    // from the stock they leave over it.
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
+    let hole = hole_face(&s);
+    let drill = add_op_with(
+        &mut s,
+        &setup,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    let bore = |s: &mut Session, internal: bool| {
+        add_op_with(
+            s,
+            &setup,
+            "T2",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": internal, "passes": passes(20.0, 10.0)}),
+        )
+    };
+    let inside = bore(&mut s, true);
+    let outside = bore(&mut s, false);
+    let order = Order::of(&s.doc.manufacture, &[drill, inside, outside], None);
+    let mut now = Standing::new(3);
+    for i in 0..3 {
+        assert_eq!(order.ready(&now), [i]);
+        (now.started[i], now.done[i]) = (true, true);
+    }
+}
+
 #[test]
 fn a_setup_made_side_by_side_is_the_same_as_its_operations_made_one_at_a_time() {
     let (mut s, setup) = plate();
@@ -3942,9 +4080,10 @@ fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_wh
     assert!(done.stopped.is_empty());
     let answer = done.answer.unwrap();
     assert_eq!(answer["generated"].as_array().unwrap().len(), 2, "{answer}");
+    // Each says it is begun, and then that it is done; which of the two goes first is not told.
     let mut seen = seen.into_inner().unwrap();
     seen.sort_by_key(|(i, _)| *i);
-    assert_eq!(seen, [(0, 1.0), (1, 1.0)]);
+    assert_eq!(seen, [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)]);
     // What the worker made is the session's own: the command now takes it unchanged.
     let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert!(again["generated"].as_array().unwrap().iter().all(|g| g["reused"] == true), "{again}");

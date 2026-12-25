@@ -336,6 +336,7 @@ pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
 mod manufacture_heights;
 mod manufacture_import_compare;
+pub mod manufacture_generate_order;
 pub mod manufacture_inspect;
 pub mod manufacture_jaw_versions;
 mod manufacture_job;
