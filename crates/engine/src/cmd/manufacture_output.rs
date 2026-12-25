@@ -750,7 +750,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<solidcraft_cam_fixture::StockBox>, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
+    let placed = solidcraft_cam_fixture::place_setup(setup, stock_box).map(|p| p.findings).unwrap_or_default();
     for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
         let line = sheet::setup_finding(f, units).text;
         if !line.is_empty() && !out.contains(&line) {
