@@ -750,3 +750,32 @@ fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
     assert!(low.iter().any(|p| p[2] < 11.1 && p[0] > 68.0 && p[1] > 48.0), "the corner is not cut: {:?}", path.findings);
     assert!(low.iter().all(|p| p[0] > 40.0 && p[1] > 20.0), "the tool goes round where nothing is left: {low:?}");
 }
+
+/// Flats (George, 2026-12-10: "I also want it to detect where flats are"): the boss's top at 20
+/// lies between the stock's top (21) and the first level (18.5). With flats on, a level just
+/// above it clears over the boss; the plate's top (10) is below the bottom and adds nothing.
+#[test]
+fn adaptive_with_flats_clears_just_above_the_boss_top() {
+    let (mut s, setup) = boss();
+    let over_boss = |t: &Toolpath| {
+        t.moves
+            .iter()
+            .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && off_boss(m.to) == 0.0)
+            .map(|m| m.to[2])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let plain = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &plain).unwrap().expect("a 3D strategy");
+    assert!(over_boss(&t) > 21.0 - 1e-9, "without flats nothing is cut over the boss: {}", over_boss(&t));
+    let mut op = adaptive(json!([]));
+    op["flats"] = json!(true);
+    op["fine_stepdown"] = json!(0.5);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let z = over_boss(&t);
+    assert!((20.0..=20.0 + 2.0 * 0.1 + 1e-6).contains(&z), "a level just above the boss top: {z}");
+    assert!(
+        !t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9),
+        "nothing below the bottom"
+    );
+}

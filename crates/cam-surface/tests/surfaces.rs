@@ -186,6 +186,26 @@ fn a_ball_in_a_spherical_cavity_reaches_its_bottom() {
 }
 
 #[test]
+fn only_faces_looking_up_are_flats() {
+    // A T: a wide head on a narrow stem. Up: the head's top (30). Down: the head's underside (20)
+    // and the stem's foot (0). Turned over, the underside and the foot are the ones looking up.
+    let stem = ok(solidcraft_kernel::box_solid(Vec3::new(-5.0, -5.0, 0.0), Vec3::new(5.0, 5.0, 25.0)));
+    let head = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -15.0, 20.0), Vec3::new(15.0, 15.0, 30.0)));
+    let tee = ok(solidcraft_kernel::boolean(&stem, &head, BoolOp::Union)).unwrap();
+    let near = |got: Vec<(usize, f64)>, want: &[f64]| {
+        assert!(got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a.1 - b).abs() < 1e-6), "{got:?}, not {want:?}");
+    };
+    let mut part = Part3d::read(&[tee.record()], &Frame::IDENTITY).unwrap();
+    near(part.flat_heights(), &[30.0]);
+    // Picked to machine (a group of their own), they are flats still, said with their group.
+    part.patches.iter_mut().for_each(|p| p.group = 2);
+    near(part.flat_heights(), &[30.0]);
+    assert!(part.flat_heights().iter().all(|(g, _)| *g == 2));
+    let over = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]).unwrap();
+    near(Part3d::read(&[tee.record()], &over).unwrap().flat_heights(), &[-20.0, 0.0]);
+}
+
+#[test]
 fn a_tilted_frame_reads_the_part_turned() {
     // The sphere seen from a frame whose Z is the body's X: the same heights, about the frame's Z.
     let b = ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0));

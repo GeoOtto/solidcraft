@@ -203,8 +203,24 @@ pub(crate) fn generate_3d_with(
     };
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, rest, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
+            // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
+            // Picked faces and those of a surface group too, each with its own group's stock.
+            let floors: Vec<[f64; 2]> = exact
+                .flat_heights()
+                .into_iter()
+                .filter_map(|(g, h)| {
+                    let left = match g.checked_sub(1).map(|g| surfaces.get(g).map(|g| &g.role)) {
+                        None => passes.axial_stock_to_leave,
+                        Some(Some(SurfaceRole::Cut { axial_stock_to_leave, .. })) => *axial_stock_to_leave,
+                        // Kept off or ridden on, never cut down to.
+                        Some(_) => return None,
+                    };
+                    Some([h, h + left.max(0.0)])
+                })
+                .collect();
+            let flats = if *flats { floors.iter().map(|f| f[1]).collect() } else { Vec::new() };
             // The setup's own stock seen from above, up to its top.
             let prism = StockPrism::of(&setup.stock, work_plane.as_ref());
             // Within the stock, the tool's edge reaches the stock's edge from outside: its
@@ -229,6 +245,9 @@ pub(crate) fn generate_3d_with(
                 retract_height: link_z,
                 clearance_height: passes.clearance_height.max(link_z),
                 style: solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp,
+                fine_stepdown: *fine_stepdown,
+                flats,
+                floors,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the

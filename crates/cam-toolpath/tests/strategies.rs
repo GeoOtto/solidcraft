@@ -2087,7 +2087,7 @@ fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
         let alone = cut(w, from, z, &adaptive::Kept::default());
         let shared = cut(w, from, z, &kept);
         assert_eq!(shared, alone, "{w} wide at {z}");
-        assert!(shared.0.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.0.iter().any(|m| m.to[2] < z));
+        assert!(shared.moves.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.moves.iter().any(|m| m.to[2] < z));
     }
 }
 
