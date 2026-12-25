@@ -312,9 +312,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let mut notes_at = eye.right_bottom() + egui::vec2(8.0, 0.0);
     if !hidden {
         let mut opacity = opacity(app);
-        let slider = egui::Rect::from_min_size(eye.right_top() + egui::vec2(8.0, 2.0), egui::vec2(140.0, 20.0));
+        // As high as the kit draws a control, on one middle line with the eye.
+        let up = egui::vec2(8.0, (eye.height() - tokens.control_height) / 2.0);
+        let slider = egui::Rect::from_min_size(eye.right_top() + up, egui::vec2(160.0, tokens.control_height));
+        let place = egui::UiBuilder::new().id_salt("cam_fix_opacity").max_rect(slider).layout(egui::Layout::left_to_right(egui::Align::Center));
+        let look = crate::ui_kit::Slider { step: Some(1.0), format: |v| format!("{v:.0}%"), integer: true, ..Default::default() };
         let moved = ui
-            .put(slider, egui::Slider::new(&mut opacity, LEAST_OPACITY..=100).suffix("%").show_value(true))
+            .scope_builder(place, |ui| crate::ui_kit::slider(ui, &mut opacity, LEAST_OPACITY..=100, look))
+            .inner
             .on_hover_text(tr!("ui.cam.fix_view_opacity"));
         if moved.changed() {
             app.preferences.cam_fixture_opacity = opacity;
@@ -325,9 +330,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         }
         // One press between solid and see-through (George 2026-12-09: "see the vise as a solid model").
         let solid = opacity >= 100;
-        let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, 20.0));
+        let button = egui::Rect::from_min_size(slider.right_top() + egui::vec2(8.0, 0.0), egui::vec2(96.0, tokens.control_height));
         let label = if solid { tr!("ui.cam.fix_view_see_through") } else { tr!("ui.cam.fix_view_solid") };
-        if ui.put(button, egui::Button::new(label)).on_hover_text(tr!("ui.cam.fix_view_solid_tip")).clicked() {
+        if crate::ui_kit::button_at(ui, "cam_fix_solid", button, label, crate::ui_kit::Button::Normal)
+            .on_hover_text(tr!("ui.cam.fix_view_solid_tip"))
+            .clicked()
+        {
             let back = app.preferences.cam_fixture_see_through.clamp(LEAST_OPACITY, 99);
             app.preferences.cam_fixture_opacity = if solid { back } else { 100 };
             ui.ctx().request_repaint();

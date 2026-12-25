@@ -483,6 +483,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             draw_finding(painter, proj, f, Stroke::new(2.0, mark));
         }
     }
+    // The place picked in the warnings list: a second, wider ring round it.
+    if let Some([x, y, z]) = crate::manufacture_warnings::spot(painter.ctx())
+        && let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(x, y, z))
+    {
+        painter.circle_stroke(at, FINDING_MARK * 2.0, Stroke::new(3.0, t.error));
+    }
     crate::manufacture_toolpath_pick::paint(painter, proj, &toolpaths);
 }
 
@@ -500,11 +506,6 @@ fn draw_finding(painter: &egui::Painter, proj: &Proj, f: &ShownFinding, stroke: 
 /// The findings of `operation`'s current toolpath (none when it has none, or none is made).
 fn findings_of(app: &SolveApp, operation: &str) -> Vec<ShownFinding> {
     shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.findings.to_vec()).unwrap_or_default()
-}
-
-/// How many findings `operation`'s current toolpath has: the count shown beside it in the tree.
-pub(crate) fn findings_count(app: &SolveApp, operation: &str) -> usize {
-    findings_of(app, operation).len()
 }
 
 /// Degrees, rounded, from radians, for the words of a finding.
@@ -638,48 +639,23 @@ fn skip_reason_text(why: SkipReason) -> String {
 /// pass its answer to [`note_generate`] so failures show on the operations' rows.
 pub(crate) const GENERATE_COMMAND: &str = "cam.operation.generate";
 
-/// Whether [`operation_badge`] has anything to draw for `operation` (so a tree can leave the
-/// line out rather than draw an empty one).
-pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) -> bool {
-    failure(ctx, operation).is_some() || findings_count(app, operation) > 0
+/// Draws why the last Generate could not make `operation`, under its row in a tree; nothing when it
+/// could. True when it was clicked (pick the operation then).
+pub(crate) fn failure_line(ui: &mut egui::Ui, operation: &str, indent: f32) -> bool {
+    let Some(error) = failure(ui.ctx(), operation) else { return false };
+    let words = tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error));
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        let r = crate::ui_kit::text(ui, &words, crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+        r.interact(egui::Sense::click()).clicked()
+    })
+    .inner
 }
 
-/// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
-/// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
-/// the line was clicked (pick the operation then: its warnings are listed under the tree).
-pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
-    if let Some(error) = failure(ui.ctx(), operation) {
-        let r = crate::ui_kit::text(
-            ui,
-            &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)),
-            crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")),
-        );
-        return r.interact(egui::Sense::click()).clicked();
-    }
-    let found = findings_count(app, operation);
-    if found == 0 {
-        return false;
-    }
-    let r = crate::ui_kit::text(
-        ui,
-        &tr!("ui.cam.findings_count", count = &found.to_string()),
-        crate::ui_kit::Text::Report(&format!("cam_findings_{operation}"), true),
-    );
-    r.interact(egui::Sense::click()).clicked()
-}
-
-/// The picked operation's findings, one line each, under the tree. Nothing when it has none.
-pub(crate) fn findings_list(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
-    let findings = findings_of(app, operation);
-    if findings.is_empty() {
-        return;
-    }
-    crate::ui_kit::text(ui, &tr!("ui.cam.findings_heading", count = &findings.len().to_string()), crate::ui_kit::Text::Heading("cam_findings"));
-    let units = crate::length_input::unit(&app.session.doc);
-    let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, units, 3);
-    for (i, f) in findings.iter().enumerate() {
-        crate::ui_kit::text(ui, &finding_text_with(&f.kind, &length), crate::ui_kit::Text::Report(&format!("cam_finding_{i}"), false));
-    }
+/// The findings of `operation`'s current toolpath as the lines of their list, in the design's
+/// units.
+pub(crate) fn warning_lines(app: &SolveApp, operation: &str) -> Vec<crate::manufacture_warnings::Line> {
+    crate::manufacture_warnings::finding_lines(&findings_of(app, operation), crate::length_input::unit(&app.session.doc))
 }
 
 /// Length of the tool axis arrow on screen, points.
@@ -728,9 +704,9 @@ fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke
 #[path = "manufacture_toolpath_view_tests.rs"]
 pub(crate) mod tests;
 
-/// How long the current toolpaths cut for, read once for all the rows of the tree. `None` for one
-/// that cuts nothing.
-pub(crate) struct CutTimes(HashMap<String, Option<CutTime>>);
+/// What the rows of the tree say of the current toolpaths, read once for all of them: how long each
+/// cuts for (`None` for one that cuts nothing), and how many warnings its making gave.
+pub(crate) struct Made(HashMap<String, (Option<CutTime>, crate::manufacture_warnings::Counts)>);
 
 /// What a row says of how long the current toolpaths of its operations cut for.
 #[derive(Clone, Debug, PartialEq)]
@@ -746,15 +722,16 @@ pub(crate) fn cut_time_words(time: &CutTime) -> (String, String) {
     let clock = crate::manufacture_actions::cut_clock(time.total());
     let words =
         if time.rapid_s.is_some() { tr!("ui.cam.cut_time_hint", time = &clock) } else { tr!("ui.cam.cut_time_hint_no_machine", time = &clock) };
+    let vises = if time.vises > 1 { format!("\n{}", tr!("ui.cam.cut_time_vises", count = &time.vises.to_string())) } else { String::new() };
     // Short 3D moves never get up to their feed: the real time can be well over this one.
-    (clock, format!("{words}\n{}", tr!("ui.cam.cut_time_longer")))
+    (clock, format!("{words}{vises}\n{}", tr!("ui.cam.cut_time_longer")))
 }
 
-impl CutTimes {
+impl Made {
     pub(crate) fn of(app: &SolveApp) -> Self {
         let made = shown_toolpaths(&app.session).into_iter().map(|tp| {
             let empty = tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
-            (tp.operation, (!empty).then_some(tp.cut_time))
+            (tp.operation, ((!empty).then_some(tp.cut_time), crate::manufacture_warnings::finding_counts(&tp.findings)))
         });
         Self(made.collect())
     }
@@ -762,9 +739,10 @@ impl CutTimes {
     /// How long the current toolpaths of `ops` cut for: one operation's time, or a setup's total.
     /// `None` while none of them has moves that take time.
     pub(crate) fn cut_time(&self, ops: &[&str]) -> Option<CutTimeLine> {
-        let mut total = CutTime { feed_s: 0.0, rapid_s: Some(0.0) };
-        for time in ops.iter().filter_map(|o| self.0.get(*o).copied().flatten()) {
+        let mut total = CutTime { feed_s: 0.0, rapid_s: Some(0.0), vises: 1 };
+        for time in ops.iter().filter_map(|o| self.0.get(*o).and_then(|(time, _)| *time)) {
             total.feed_s += time.feed_s;
+            total.vises = total.vises.max(time.vises);
             total.rapid_s = total.rapid_s.zip(time.rapid_s).map(|(a, b)| a + b);
         }
         if !(total.total() > 0.0) {
@@ -777,5 +755,10 @@ impl CutTimes {
             words = format!("{words}\n{}", tr!("ui.cam.cut_time_missing", count = &missing.to_string()));
         }
         Some(CutTimeLine { short, words })
+    }
+
+    /// How many problems and warnings the making of `operation`'s current toolpath gave.
+    pub(crate) fn warnings(&self, operation: &str) -> crate::manufacture_warnings::Counts {
+        self.0.get(operation).map(|(_, counts)| *counts).unwrap_or_default()
     }
 }

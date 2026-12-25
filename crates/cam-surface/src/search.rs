@@ -513,3 +513,68 @@ pub fn check_move(part: &Part3d, stack: &Stack, a: [f64; 3], b: [f64; 3], resolv
     }
     Ok(MoveCheck::Clear)
 }
+
+/// What a 3D strategy asks of the part: the three questions above, answered by the exact search
+/// on a [`Part3d`], or in closed form on its [`crate::facets::Facets`] (the tool grown by the
+/// facets' bound, so every answer is as safe; the tolerances are then not needed and not read).
+pub trait Surface: Sync + std::fmt::Debug {
+    /// See [`drop`].
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError>;
+    /// See [`fits`].
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError>;
+    /// See [`check_move`].
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError>;
+    /// A box the whole part lies in.
+    fn bounds(&self) -> Option<Box3>;
+    /// See [`drop_touching`].
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError>;
+    /// The cells of a level's grid where `stack` may stand at `z` anywhere in the cell, all at
+    /// once, for a surface that can say so without being asked place by place
+    /// ([`crate::facets::Facets::level_cells`]). `None`: ask place by place.
+    fn level_cells(&self, _stack: &Stack, _z: f64, _origin: [f64; 2], _cell: f64, _n: usize, _m: usize) -> Option<Vec<bool>> {
+        None
+    }
+}
+
+impl Surface for Part3d {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        drop(self, stack, x, y, tolerance, stop)
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+        fits(self, stack, x, y, z, tolerance, stop)
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+        check_move(self, stack, a, b, resolve, stop)
+    }
+    fn bounds(&self) -> Option<Box3> {
+        Part3d::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        drop_touching(self, stack, x, y, tolerance, stop)
+    }
+}
+
+impl Surface for crate::facets::Facets {
+    fn level_cells(&self, stack: &Stack, z: f64, origin: [f64; 2], cell: f64, n: usize, m: usize) -> Option<Vec<bool>> {
+        crate::facets::Facets::level_cells(self, stack, z, origin, cell, n, m)
+    }
+    fn drop(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Drop, SurfaceError> {
+        stop.check()?;
+        self.drop_at(stack, x, y)
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, _tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+        stop.check()?;
+        self.fits_at(stack, x, y, z)
+    }
+    fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], _resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+        stop.check()?;
+        self.move_clear(stack, a, b)
+    }
+    fn bounds(&self) -> Option<Box3> {
+        crate::facets::Facets::bounds(self)
+    }
+    fn drop_touching(&self, stack: &Stack, x: f64, y: f64, _tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+        stop.check()?;
+        self.touching(stack, x, y)
+    }
+}

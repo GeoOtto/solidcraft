@@ -635,3 +635,74 @@ fn finishing_rapids_stop_over_the_stock_left_and_say_when_nothing_was_roughed() 
         at = Some(m.to);
     }
 }
+
+/// An edge's vertices may be listed against its interval's direction: each is measured from the
+/// end of the face's boundary it is nearer, so a sound edge reads no gap (it read its whole
+/// length, and the toolpath stood that far off the part), and a vertex off its end reads that much.
+#[test]
+fn an_edge_listed_backwards_measures_no_gap() {
+    use solidcraft_kernel_api::record::brep::Loop;
+    let plate = solidcraft_kernel::box_solid(solidcraft_kernel_api::Vec3::ZERO, solidcraft_kernel_api::Vec3::new(152.4, 101.6, 19.05)).unwrap();
+    let rec = plate.record();
+    let mut uses = 0;
+    for face in &rec.faces {
+        let surface = solidcraft_kernel::probe::surface_eval(face.parameters()).unwrap();
+        for lp in &face.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let edge = &rec.edges[oe.edge as usize];
+                let [a, b] = [edge.vertices[0], edge.vertices[1]].map(|v| rec.vertices[v as usize].point);
+                let gap = |ends| use_off_face(&surface, edge, &oe.pcurve, ends).unwrap();
+                assert!(gap([Some(a), Some(b)]) < 1e-9);
+                assert!(gap([Some(b), Some(a)]) < 1e-9, "backwards: {}", gap([Some(b), Some(a)]));
+                let moved = [a[0], a[1], a[2] + 0.004];
+                assert!((gap([Some(b), Some(moved)]) - 0.004).abs() < 1e-9);
+                uses += 1;
+            }
+        }
+    }
+    assert_eq!(uses, 24, "a box's 12 edges, each used by two faces");
+}
+
+/// How far a toolpath feeds (mm), cuts and plunges alike.
+fn fed_length(t: &Toolpath) -> f64 {
+    let mut at: Option<[f64; 3]> = None;
+    let mut sum = 0.0;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind != MoveKind::Rapid
+        {
+            sum += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2) + (m.to[2] - p[2]).det_powi(2)).sqrt();
+        }
+        at = Some(m.to);
+    }
+    sum
+}
+
+#[test]
+fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let rest = |on: bool| {
+        let mut a = adaptive(json!([]));
+        a["rest"] = json!(on);
+        a
+    };
+    // First in a setup on its own stock, rest on is ordinary roughing.
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, rest(true));
+    let again = add_op(&mut s, &setup, rest(false));
+    let after = add_op(&mut s, &setup, rest(true));
+    let st = s.world_state().unwrap();
+    let (first, _, _) = toolpath_of(&s, &st, &first).unwrap();
+    let (again, _, _) = toolpath_of(&s, &st, &again).unwrap();
+    let (after, _, _) = toolpath_of(&s, &st, &after).unwrap();
+    assert_eq!(first.moves, again.moves, "rest on, first on the setup's own stock, clears it all as rest off does");
+    let (whole, left) = (fed_length(&again), fed_length(&after));
+    assert!(whole > 0.0);
+    assert!(left < 0.5 * whole, "after the same roughing, rest roughing still feeds {left} of {whole} mm");
+    assert!(
+        !after.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not read"))),
+        "{:?}",
+        after.findings
+    );
+}

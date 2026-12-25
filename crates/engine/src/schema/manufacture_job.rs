@@ -1,9 +1,13 @@
 //! Typed contracts for the shop-job commands of the Manufacture workspace: Open Work Order
-//! (`cam.job.work_order`), opening a job's part by its number (`cam.job.find_part`) and naming the
-//! setups from the job's ops (`cam.setups.name.preview`, `cam.setups.name`).
+//! (`cam.job.work_order`), opening a job's part by its number (`cam.job.find_part`), naming the
+//! setups from the job's ops (`cam.setups.name.preview`, `cam.setups.name`) and making the setups
+//! its ops need (`cam.setups.from_job.preview`, `cam.setups.from_job`).
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Takes nothing: anything given is refused, so no caller can hand over an address to open.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -102,4 +106,92 @@ pub struct SetupNamesParams {
     /// The renames shown, each `{setup, to, op}`. Refused unless every one is still what the
     /// preview would show now.
     pub renames: Vec<SetupRename>,
+}
+
+/// Show the setups the job's ops need.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JobSetupsPreviewParams {
+    /// The names the shop's own system has for its machines: a machine's id, and the work cells
+    /// that are that machine (`machine_resources` in the shop defaults file).
+    #[serde(default)]
+    pub machine_resources: BTreeMap<String, Vec<String>>,
+}
+
+/// An op of the job that has no setup yet.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct JobSetupRow {
+    /// The op as the shop writes it: `50`, or `50.a`.
+    pub number: String,
+    pub op: u32,
+    /// The op's letter in lower case, when it has one: it cuts a separate piece of the job.
+    pub piece: Option<String>,
+    pub description: Option<String>,
+    /// The machine or group of machines the Work Order plans, as written.
+    pub resource: Option<String>,
+    /// The name its setup gets, `<part>_OP<op>-1A`, an op's letter on the part. None for an op
+    /// with a letter on a part number that already ends in one.
+    pub name: Option<String>,
+    /// The machine that is exactly the planned one; none when no machine is, or several are.
+    pub machine: Option<String>,
+    /// The names of the machines that are all the planned one, when several are.
+    pub same_machines: Vec<String>,
+    /// Why no setup can be made for it here: `lettered` (no name can be made, as `name` says),
+    /// `before` (it comes before the setup `hold_setup` of its piece) or `unnamed` (the setup
+    /// `hold_setup` has no op number, and by the job's order it is this op's).
+    pub hold: Option<String>,
+    pub hold_setup: Option<String>,
+    /// The setup there now, by id, that leaves its stock: the last one of its piece, fixture
+    /// setups (soft jaws) left out. None: this would be its piece's first.
+    pub before: Option<String>,
+}
+
+/// The result of `cam.setups.from_job.preview`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct JobSetupsPreview {
+    /// The ops with no setup yet, in op order.
+    pub rows: Vec<JobSetupRow>,
+    /// The setups there now of the part itself, by id: no fixture setups (soft jaws), and none of
+    /// a separate piece.
+    pub setups: Vec<String>,
+}
+
+/// One setup to make, as `cam.setups.from_job.preview` showed it.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JobSetupPick {
+    pub op: u32,
+    /// The name shown for it.
+    pub name: String,
+    /// The id of a machine of the program or of the shop. Left out or empty: no machine.
+    #[serde(default)]
+    pub machine: String,
+}
+
+/// Make the setups the job's ops need, all in one step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct JobSetupsParams {
+    /// The setups to make. They are made in op order.
+    pub setups: Vec<JobSetupPick>,
+    /// What the part's first setup starts with, as `cam.setup.create` takes it; its name, op
+    /// number and machine come from `setups`. Not used when the part has setups already.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub first: Option<Value>,
+    /// The same for the first setup of a separate piece (an op with a letter).
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub piece_first: Option<Value>,
+    /// What every later setup starts with, the same way. Its stock is always what the setup
+    /// before it leaves, of the same piece.
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub next: Option<Value>,
+}
+
+/// The setups made, by id, in op order.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct JobSetupsMade {
+    pub setups: Vec<String>,
 }

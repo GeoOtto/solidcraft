@@ -8,6 +8,8 @@ use super::*;
 use crate::scenario::Harness;
 
 fn inch_doc() -> Document {
+    // The names are read from the app's words, whichever test runs first.
+    crate::i18n::install();
     Document { units: "in".into(), ..Default::default() }
 }
 

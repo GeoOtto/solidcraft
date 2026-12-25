@@ -407,6 +407,11 @@ pub struct SheetOperation {
     /// Each place the toolpath could not hold a limit or left uncut, in the strategy's order.
     #[serde(default)]
     pub findings: Vec<SheetFinding>,
+    /// A 2D contour's holding tabs in plain shop words, in the sheet's display units, ready to
+    /// print (Vera, #213: the operator must know the part stays held): `4 tabs on each loop,
+    /// 0.2500" wide, 0.0400" tall, ramped over at 45°`. Left out with no tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<String>,
 }
 
 /// One problem spot a strategy reported about its toolpath, for the person at the machine.
@@ -508,6 +513,22 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
+        // The tools its typed lines call go in the list the machinist loads from.
+        let typed = typed_tools(op);
+        for n in &typed {
+            match input.tools.iter().find(|t| t.number == *n) {
+                Some(t) => {
+                    if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
+                        entry.operations.push(op.name.clone());
+                    }
+                    if last_tool.as_deref().is_some_and(|l| l != t.id) {
+                        tool_changes += 1;
+                    }
+                    last_tool = Some(t.id.clone());
+                }
+                None => warnings.push(format!("{}: {} calls T{n}, which is not in the tool list", setup.name, op.name)),
+            }
+        }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
         total.add(&m);
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
@@ -519,31 +540,22 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             }
             last_tool = Some(tool_id.to_string());
         }
-        if let Some(t) = tool {
-            let entry = match tools.iter().position(|x| x.id == t.id) {
-                Some(i) => tools.get_mut(i),
-                None => {
-                    let mut entry = sheet_tool(t);
-                    entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(&setup.name, n, warnings));
-                    tools.push(entry);
-                    tools.last_mut()
-                }
-            };
-            if let Some(entry) = entry {
-                entry.operations.push(op.name.clone());
-                entry.cutting_distance += m.cutting_distance;
-                entry.rapid_distance += m.rapid_distance;
-                entry.min_z = min_opt(entry.min_z, m.z_range.map(|r| r.0));
-                entry.max_spindle_rpm = max_opt(entry.max_spindle_rpm, spindle);
-                entry.max_feed = max_opt(entry.max_feed, feed);
-            }
+        if let Some(t) = tool
+            && let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings)
+        {
+            entry.operations.push(op.name.clone());
+            entry.cutting_distance += m.cutting_distance;
+            entry.rapid_distance += m.rapid_distance;
+            entry.min_z = min_opt(entry.min_z, m.z_range.map(|r| r.0));
+            entry.max_spindle_rpm = max_opt(entry.max_spindle_rpm, spindle);
+            entry.max_feed = max_opt(entry.max_feed, feed);
         }
         operations.push(SheetOperation {
             id: op.id.clone(),
             name: op.name.clone(),
             strategy: strategy_words(op),
             orientation: orientation_words(op).to_string(),
-            tool_number: tool.map(|t| t.number),
+            tool_number: tool.map(|t| t.number).or(typed.first().copied()),
             tool_id: tool_id.to_string(),
             compensation: op.compensation,
             spindle_rpm: spindle,
@@ -558,9 +570,11 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             generated: path.is_some(),
             finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
             findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
+            tabs: tabs_words(op, input.units()),
         });
     }
     let rapid_time = total.rapid_time(rapid);
+    let vises = setup.runs().len();
     if machine.is_some() && rapid_time.is_none() {
         warnings.push(format!("{}: the machine has no rapid rate, so there is no cycle time", setup.name));
     }
@@ -587,11 +601,12 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         rapid_time,
         cycle_time: match &extras.program_time {
             Some(t) => Some(t.total.total_s()),
-            None => rapid_time.map(|r| r + total.feed_time),
+            // Every vise the setup runs in is cut in turn (its rows are for one).
+            None => rapid_time.map(|r| (r + total.feed_time) * vises as f64),
         },
         cycle_time_leaves_out: match &extras.program_time {
             Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
-            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().copied().chain((vises > 1).then_some("moves between vises")).map(str::to_string).collect(),
         },
         program_time: extras.program_time,
         tool_changes,
@@ -751,6 +766,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::StockCaughtUp { from, to } => {
             ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
         }
+        SetupFinding::RunLeftOut { fixture: _, why } => ("run_left_out", format!("Not cut in another vise: {why}")),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -1067,6 +1083,33 @@ fn size(mm: &[f64], units: SheetUnits) -> String {
     mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
+/// `t`'s row in a setup's tool list, added when it is not there yet.
+fn tool_entry<'a>(
+    tools: &'a mut Vec<SheetTool>,
+    t: &Tool,
+    input: &SheetInput<'_>,
+    setup: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a mut SheetTool> {
+    match tools.iter().position(|x| x.id == t.id) {
+        Some(i) => tools.get_mut(i),
+        None => {
+            let mut entry = sheet_tool(t);
+            entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(setup, n, warnings));
+            tools.push(entry);
+            tools.last_mut()
+        }
+    }
+}
+
+/// The numbers of the tools a Manual NC entry's typed lines call; none for any other operation.
+fn typed_tools(op: &Operation) -> Vec<u32> {
+    match &op.kind {
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. } => m.tools_called(),
+        _ => Vec::new(),
+    }
+}
+
 fn sheet_tool(t: &Tool) -> SheetTool {
     SheetTool {
         id: t.id.clone(),
@@ -1142,6 +1185,24 @@ fn orientation_words(op: &Operation) -> &'static str {
     }
 }
 
+/// A contour's tabs in shop words, `None` without tabs.
+fn tabs_words(op: &Operation, units: SheetUnits) -> Option<String> {
+    use solidcraft_cam_model::TabPlacement;
+    let (OperationKind::ThreeAxis(Strategy::Contour2d { tabs: Some(t), .. })
+    | OperationKind::Positional { strategy: Strategy::Contour2d { tabs: Some(t), .. }, .. }) = &op.kind
+    else {
+        return None;
+    };
+    let where_ = match &t.placement {
+        TabPlacement::Even { count: 1 } => "1 tab on each loop".to_string(),
+        TabPlacement::Even { count } => format!("{count} tabs on each loop"),
+        TabPlacement::At { points } if points.len() == 1 => "1 tab at a picked spot".to_string(),
+        TabPlacement::At { points } => format!("{} tabs at picked spots", points.len()),
+    };
+    let over = if t.ramp { "ramped over at 45°" } else { "square (straight up and down)" };
+    Some(format!("{where_}, {} wide, {} tall, {over}", length(t.width, units, true), length(t.height, units, true)))
+}
+
 fn strategy_words(op: &Operation) -> String {
     use solidcraft_cam_model::{DrillCycle, MultiAxisStrategy};
     let s = match &op.kind {
@@ -1212,7 +1273,7 @@ fn trim_number(v: f64) -> String {
 }
 
 /// A probe type in the words the shop's probing forms use.
-fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
+pub fn probe_name(k: solidcraft_cam_model::ProbeKind) -> &'static str {
     use solidcraft_cam_model::ProbeKind as K;
     match k {
         K::SurfaceZ => "single surface Z",

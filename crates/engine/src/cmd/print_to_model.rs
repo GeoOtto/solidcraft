@@ -317,6 +317,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
     // The same print's views laid over the part stay where they are.
     let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
+    let print_lines = found.is_some_and(|i| s.doc.manufacture.prints[i].print_lines);
     let record = PrintRecord {
         part: key.part,
         revision: key.revision,
@@ -328,6 +329,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         units: Some(list.units),
         units_from,
         ordinates,
+        print_lines,
         laid,
     };
     let prints = &mut super::manufacture::manufacture(s).prints;
@@ -342,6 +344,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.push(format!("F{}: the size measured on it by hand was dropped, {why}: measure it again", old.number));
         }
     }
+    super::print_views::tell_doubts(s, index);
     let read_now = |id: u64| s.doc.notes.iter().find(|n| n.id == id).map(|n| n.text.clone());
     for note in &mut notes {
         note.text = read_now(note.note).unwrap_or_else(|| std::mem::take(&mut note.text));

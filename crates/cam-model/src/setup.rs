@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Vec3;
+use crate::{SetupFinding, Vec3};
 
 /// A library fixture of a setup shown in the design: its use (by [`crate::FixtureUse::use_id`])
 /// and the design component, linked to one of its model files, that holds its bodies. A fitted
@@ -56,6 +56,17 @@ pub struct Setup {
     /// [`OffsetPlace::at`]; nothing asks a person for it, and nothing guesses one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_place: Option<OffsetPlace>,
+    /// More vises this setup runs in, each cutting its own copy of the setup's stock and part
+    /// with the same operations (several parts per run; plan "Several parts per run",
+    /// 2026-12-21). The vise holding the stock ([`crate::holding_use`]) always runs first, in
+    /// `wcs.offset`, and is never listed; each entry names another vise of `workholding` by use
+    /// id and runs in that vise's own [`crate::FixtureUse::offset`]. Empty (the default): the
+    /// setup runs once, as it always did. Readers read [`Setup::runs`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_on: Vec<RunOn>,
+    /// The order a setup with more than one run is cut in. Unused when `run_on` is empty.
+    #[serde(default, skip_serializing_if = "RunOrder::is_by_tool")]
+    pub run_order: RunOrder,
     pub stock: Stock,
     /// How `stock` was sized, so it can be sized again when the part changes and the setup form
     /// reopens as it was made. `None`: the stock is fixed as stored. Readers of the stock read
@@ -131,6 +142,75 @@ impl Setup {
         }
     }
 
+    /// The runs this setup cuts: its own first, always (the holding vise, in `wcs.offset`), then
+    /// each listed vise in its own offset, in the order [`Setup::run_on`] gives them. Readers cut
+    /// these and never read `run_on` itself. A listed vise that can't run (see
+    /// [`Setup::run_findings`]) or that a stored [`SetupFinding::RunLeftOut`] names is left out,
+    /// never refused (George's go-through rule; Verify Vera, plan #608). The holding vise listed
+    /// again changes nothing: it is run 1 either way.
+    #[must_use]
+    pub fn runs(&self) -> Vec<Run> {
+        let own = crate::holding_use(&self.workholding).map_or(String::new(), |u| u.use_id().to_string());
+        let mut runs = vec![Run { use_id: own, offset: self.wcs.offset }];
+        for (i, r) in self.run_on.iter().enumerate() {
+            let stored = self.findings.iter().any(|f| matches!(f, SetupFinding::RunLeftOut { fixture, .. } if *fixture == r.use_id));
+            if stored || self.run_problem(i).is_some() || runs.iter().any(|x| x.use_id == r.use_id) {
+                continue;
+            }
+            if let Some(offset) = self.workholding.iter().find(|u| u.use_id() == r.use_id).and_then(|u| u.offset) {
+                runs.push(Run { use_id: r.use_id.clone(), offset });
+            }
+        }
+        runs
+    }
+
+    /// One red [`SetupFinding::RunLeftOut`] for each listed vise that can't run, in shop words.
+    /// Worked out each time, never stored; a vise turned from the holding one needs the fixtures
+    /// placed, so the document stores that one (`solidcraft_doc::manufacture::refresh_run_findings`).
+    #[must_use]
+    pub fn run_findings(&self) -> Vec<SetupFinding> {
+        (0..self.run_on.len())
+            .filter_map(|i| Some(SetupFinding::RunLeftOut { fixture: self.run_on.get(i)?.use_id.clone(), why: self.run_problem(i)? }))
+            .collect()
+    }
+
+    /// Why `run_on[i]` can't run, if it can't: the vise is gone, listed before, has no work offset
+    /// or one another run uses, isn't standing on the table by itself, or isn't the same vise set
+    /// up the same way as the one holding the stock. The holding vise listed again is no problem.
+    #[must_use]
+    pub fn run_problem(&self, i: usize) -> Option<String> {
+        let r = self.run_on.get(i)?;
+        let name = &r.use_id;
+        let Some(holder) = crate::holding_use(&self.workholding) else {
+            return Some(format!("{name} is left out: no vise holds the stock, so there is no part to copy"));
+        };
+        if holder.use_id() == name {
+            return None;
+        }
+        let Some(u) = self.workholding.iter().find(|u| u.use_id() == name) else {
+            return Some(format!("{name} is left out: the setup has no such vise"));
+        };
+        if self.run_on.get(..i).is_some_and(|before| before.iter().any(|o| &o.use_id == name)) {
+            return Some(format!("{name} is listed twice; it runs once"));
+        }
+        let Some(offset) = u.offset else {
+            return Some(format!("{name} is left out: it has no work offset"));
+        };
+        let earlier = self.run_on.get(..i).unwrap_or_default().iter().filter(|o| o.use_id != holder.use_id());
+        let taken = offset == self.wcs.offset
+            || earlier.filter_map(|o| self.workholding.iter().find(|w| w.use_id() == o.use_id)).any(|w| w.offset == Some(offset));
+        if taken {
+            return Some(format!("{name} is left out: another vise already runs in {}", offset.name()));
+        }
+        if u.def.seat.is_none() || u.config.on.is_some() || u.at.is_none() {
+            return Some(format!("{name} is left out: it must stand on the table by itself, with a place"));
+        }
+        if u.def.id != holder.def.id || u.config != holder.config {
+            return Some(format!("{name} is left out: it must be the same vise, set up the same way, as {}", holder.use_id()));
+        }
+        None
+    }
+
     /// Keeps the operations where they were on the part after zero moved from `old` to this
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
@@ -145,7 +225,7 @@ impl Setup {
     /// stock are measured again by the engine either way. The work offset's place on the machine
     /// ([`Setup::offset_place`]) moves with zero, and a turn clears it. The only errors are a
     /// zero that is not a usable point and a moved offset place past its limit, and nothing
-    /// changes then.
+    /// changes then. The other vises' offset places ([`Setup::run_on`]) move and clear the same way.
     pub fn follow_moved_zero(&mut self, old: &Wcs) -> Result<(), String> {
         if !same_axes(old, &self.wcs) {
             let ids: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
@@ -153,6 +233,9 @@ impl Setup {
             // The part sits another way on the table: the old register values no longer place
             // this zero.
             self.offset_place = None;
+            for r in &mut self.run_on {
+                r.offset_place = None;
+            }
             return Ok(());
         }
         let d = zero_move(old, &self.wcs)?;
@@ -164,7 +247,19 @@ impl Setup {
             Some(p) => Some(p.moved(d)?),
             None => None,
         };
+        // Each other vise's register moves the same way: its copy of zero sits as far from its
+        // vise as this one does from the holding vise.
+        let mut runs = Vec::with_capacity(self.run_on.len());
+        for r in &self.run_on {
+            runs.push(match &r.offset_place {
+                Some(p) => Some(p.moved(d)?),
+                None => None,
+            });
+        }
         self.offset_place = place;
+        for (r, p) in self.run_on.iter_mut().zip(runs) {
+            r.offset_place = p;
+        }
         let mut left = Vec::new();
         let mut why = None;
         for op in &mut self.operations {
@@ -477,6 +572,134 @@ impl OffsetPlace {
     }
 }
 
+/// One more vise a setup runs in ([`Setup::run_on`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOn {
+    /// The vise: a [`crate::FixtureUse::use_id`] of the setup's workholding. It holds its own copy
+    /// of the stock, placed in it as the holding vise holds the setup's, and runs in its own
+    /// [`crate::FixtureUse::offset`].
+    pub use_id: String,
+    /// Where that vise's work offset sits on the machine, as [`Setup::offset_place`] is for the
+    /// holding vise's. `None`: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_place: Option<OffsetPlace>,
+}
+
+/// The order a setup with several runs is cut in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOrder {
+    /// Each operation cuts every run before the next operation (one tool change per operation),
+    /// the runs in snake order: the order reverses from one operation to the next, so a tool
+    /// starts where the last one ended. The shop's habit in every multi-vise program it has
+    /// (four read 2026-12-21).
+    #[default]
+    ByTool,
+    /// The whole setup is cut in one run, then the next.
+    ByPart,
+}
+
+impl RunOrder {
+    #[must_use]
+    pub fn is_by_tool(&self) -> bool {
+        *self == RunOrder::ByTool
+    }
+}
+
+/// What one slot of a setup's posted order does over its runs (for [`run_visits`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    /// An operation that cuts with a tool: once in every run.
+    Cuts,
+    /// A typed (Manual NC) entry: once by tool, in every run by part (Verify Vera's ruling 4 on
+    /// plan #608).
+    Typed,
+    /// An operation left out of the program: said once, at its place.
+    LeftOut,
+}
+
+/// The order a setup's slots (its operations, in order) are cut over `runs` runs, as
+/// `(slot, run)` pairs with run 0 the holding vise. The one order the post writes and the
+/// simulation plays (plan #608; the INTERFACES run order rule).
+///
+/// - [`RunOrder::ByTool`]: each cutting slot in every run before the next slot, in snake order:
+///   runs 0..n for the first cutting slot, then n..0, reversing after each cutting slot, as the
+///   shop's own several-vise programs do (a probe op first probes every vise; the next tool
+///   starts in the vise the last one ended in). A typed or left-out slot is visited once, as
+///   run 0, and does not turn the snake.
+/// - [`RunOrder::ByPart`]: every slot in run 0, then every cutting and typed slot in run 1, and
+///   so on; a left-out slot only in run 0.
+///
+/// With one run (or none) each slot is visited once, as run 0.
+#[must_use]
+pub fn run_visits(slots: &[Visit], runs: usize, by: RunOrder) -> Vec<(usize, usize)> {
+    let runs = runs.max(1);
+    let mut out = Vec::new();
+    match by {
+        RunOrder::ByPart => {
+            for run in 0..runs {
+                for (j, slot) in slots.iter().enumerate() {
+                    if run == 0 || *slot != Visit::LeftOut {
+                        out.push((j, run));
+                    }
+                }
+            }
+        }
+        RunOrder::ByTool => {
+            let mut forward = true;
+            for (j, slot) in slots.iter().enumerate() {
+                if *slot == Visit::Cuts {
+                    if forward {
+                        out.extend((0..runs).map(|r| (j, r)));
+                    } else {
+                        out.extend((0..runs).rev().map(|r| (j, r)));
+                    }
+                    forward = !forward;
+                } else {
+                    out.push((j, 0));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Why a post leaves a toolpath out of the program (see [`post_slot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostLeftOut {
+    /// Nothing but section marks: Generate made nothing for it.
+    NoMoves,
+    /// Its tool is not in the job's tools.
+    ToolMissing,
+}
+
+/// How a post takes one toolpath of a setup (one rule for the post, Simulate's check and its
+/// playback, so they never drift; Verify Vera on #631): `Ok(Some(tool))` cuts with that tool,
+/// `Ok(None)` is a Manual NC entry typed where it stands, `Err` is left out. A post may leave out
+/// more than this (a work offset its control lacks, a Manual NC entry its control can't write,
+/// cutter compensation it doesn't write), never less.
+///
+/// # Errors
+/// Why the toolpath is left out.
+pub fn post_slot<'t>(toolpath: &crate::Toolpath, tools: &'t [crate::Tool]) -> Result<Option<&'t crate::Tool>, PostLeftOut> {
+    use crate::MoveKind;
+    if toolpath.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. })) {
+        return Err(PostLeftOut::NoMoves);
+    }
+    if toolpath.moves.iter().any(|m| matches!(m.kind, MoveKind::Manual { .. })) {
+        return Ok(None);
+    }
+    tools.iter().find(|t| t.id == toolpath.tool).map(Some).ok_or(PostLeftOut::ToolMissing)
+}
+
+/// One run of a setup: the vise it cuts in and the work offset it posts in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// The vise's use id; empty for the setup's own run when no vise holds its stock.
+    pub use_id: String,
+    pub offset: WorkOffset,
+}
+
 /// A work offset register. Decided 2026-12-05 (integrator): an enum, not an encoded number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -496,6 +719,14 @@ impl WorkOffset {
         match self {
             WorkOffset::Standard { number } => (54..=59).contains(&number),
             WorkOffset::Extended { p } => (1..=99).contains(&p),
+        }
+    }
+
+    /// The register as the shop says it: `G55`, `G154 P3`.
+    pub fn name(self) -> String {
+        match self {
+            WorkOffset::Standard { number } => format!("G{number}"),
+            WorkOffset::Extended { p } => format!("G154 P{p}"),
         }
     }
 }

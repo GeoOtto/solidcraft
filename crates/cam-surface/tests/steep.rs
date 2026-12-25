@@ -647,7 +647,25 @@ fn george_plate() -> solidcraft_kernel::Body {
 #[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
 fn george_plate_timing() {
     let part = Part3d::read(&[george_plate().record()], &Frame::IDENTITY).unwrap();
-    let stack = ball(3.175);
+    let stack = if std::env::var("GP_HOLDER").is_ok() {
+        // A real tool: a 6 mm shank above the flutes and a 40 / 63 mm holder above that.
+        let mut t = tool(ToolKind::BallEndMill, 3.175, 3.175 / 2.0);
+        t.flute_length = 9.0;
+        t.shoulder_length = 12.0;
+        t.shaft_diameter = 6.0;
+        t.body_length = 25.0;
+        t.holder = Some(solidcraft_cam_model::Holder {
+            description: String::new(),
+            product_id: None,
+            segments: vec![
+                solidcraft_cam_model::HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 40.0 },
+                solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 63.0, upper_diameter: 63.0 },
+            ],
+        });
+        Stack::of(&t, 0.0).unwrap()
+    } else {
+        ball(3.175)
+    };
     let tol = 0.01016;
     let s = SteepShallow {
         slope: 30f64.to_radians(),
@@ -664,12 +682,676 @@ fn george_plate_timing() {
     };
     let region = vec![vec![[-2.0, -2.0], [102.0, -2.0], [102.0, 77.0], [-2.0, 77.0]]];
     let t0 = std::time::Instant::now();
-    let got = steep_shallow(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+    let facets;
+    let surface: &dyn solidcraft_cam_surface::search::Surface = match std::env::var("GP_FACETS").ok().and_then(|v| v.parse::<f64>().ok()) {
+        Some(chord) => {
+            facets = facets_of(&george_plate(), chord);
+            eprintln!("facets: {} at chord {chord}, made in {:.3} s", facets.len(), t0.elapsed().as_secs_f64());
+            &facets
+        }
+        None => &part,
+    };
+    let counted = Counted { inner: surface, n: Default::default(), ns: Default::default() };
+    let got = steep_shallow(&counted, &stack, &region, &s, Stop::NEVER).unwrap();
+    eprintln!("questions asked: {}", counted.report());
+    // The last word stays with the exact faces: every move checked on them.
+    let t1 = std::time::Instant::now();
+    if std::env::var("GP_VERIFY").is_ok() {
+        let bad = verify(&part, &stack, None, &got.moves, None, 0.5 * tol, Stop::NEVER);
+        eprintln!("exact verify of the result: {:.1} s, {:?}", t1.elapsed().as_secs_f64(), bad);
+    }
     let mut kinds = std::collections::BTreeMap::new();
     for f in &got.findings {
         *kinds.entry(format!("{:?}", f.kind).chars().take(20).collect::<String>()).or_insert(0) += 1;
     }
     eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
+    // What was cut: passes (stretches of feed moves between rapids), feed length, arcs, and how
+    // much of the plate's top and steep sides the cutting moves visit (a 1 mm grid of XY, and Z).
+    let (mut passes, mut len, mut arcs, mut lines, mut cutting) = (0, 0.0, 0, 0, false);
+    let mut at: Option<[f64; 3]> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut by_z = std::collections::BTreeMap::new();
+    for m in &got.moves {
+        let feed = !matches!(m.kind, MoveKind::Rapid);
+        if feed && !cutting {
+            passes += 1;
+        }
+        cutting = feed;
+        if feed && let Some(a) = at {
+            let d = ((m.to[0] - a[0]).det_powi(2) + (m.to[1] - a[1]).det_powi(2) + (m.to[2] - a[2]).det_powi(2)).sqrt();
+            len += d;
+            if matches!(m.kind, MoveKind::Arc { .. }) {
+                arcs += 1
+            } else {
+                lines += 1
+            }
+            let n = (d / 0.5).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let u = k as f64 / n as f64;
+                let p = [a[0] + u * (m.to[0] - a[0]), a[1] + u * (m.to[1] - a[1]), a[2] + u * (m.to[2] - a[2])];
+                seen.insert(((p[0]).floor() as i64, (p[1]).floor() as i64));
+                *by_z.entry((p[2] * 2.0).round() as i64).or_insert(0usize) += 1;
+            }
+        }
+        at = Some(m.to);
+    }
+    eprintln!("passes {passes}, feed length {len:.0} mm, lines {lines}, arcs {arcs}, 1 mm squares visited {}", seen.len());
+    eprintln!("samples by height (0.5 mm): {by_z:?}");
+}
+
+#[test]
+#[ignore = "speed bench (scratch)"]
+fn speed_bench() {
+    use solidcraft_cam_surface::search::{check_move, drop, fits};
+    let body = george_plate();
+    let rec = body.record();
+    let mut kinds = std::collections::BTreeMap::new();
+    for f in &rec.faces {
+        let k = format!("{:?}", f.surface).chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
+        *kinds.entry(k).or_insert(0) += 1;
+    }
+    let t = std::time::Instant::now();
+    let part = Part3d::read(&[rec], &Frame::IDENTITY).unwrap();
+    eprintln!("faces {} kinds {kinds:?} patches {} read {:.3} s", rec.faces.len(), part.patches.len(), t.elapsed().as_secs_f64());
+    let stack = ball(3.175);
+    let tol = 0.005;
+    let mut n = 0;
+    let t = std::time::Instant::now();
+    let mut zs = Vec::new();
+    for i in 0..100 {
+        for j in 0..75 {
+            let (x, y) = (i as f64 + 0.3, j as f64 + 0.3);
+            let d = drop(&part, &stack, x, y, tol, Stop::NEVER).unwrap();
+            zs.push(d.z.unwrap_or(-19.0));
+            n += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("drop: {n} in {dt:.2} s = {:.1} us each", dt / n as f64 * 1e6);
+    let t = std::time::Instant::now();
+    let mut k = 0;
+    for i in 0..100 {
+        for j in 0..75 {
+            let (x, y) = (i as f64 + 0.3, j as f64 + 0.3);
+            let z = zs[i * 75 + j];
+            let _ = fits(&part, &stack, x, y, z + 0.0003, 0.0003, Stop::NEVER).unwrap();
+            k += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("fits near contact tol .0003: {k} in {dt:.2} s = {:.1} us each", dt / k as f64 * 1e6);
+    let t = std::time::Instant::now();
+    let mut m = 0;
+    for i in 0..99 {
+        for j in (0..75).step_by(5) {
+            let a = [i as f64 + 0.3, j as f64 + 0.3, zs[i * 75 + j] + 0.01];
+            let b = [i as f64 + 1.3, j as f64 + 0.3, zs[(i + 1) * 75 + j] + 0.01];
+            let _ = check_move(&part, &stack, a, b, 0.003, Stop::NEVER).unwrap();
+            m += 1;
+        }
+    }
+    let dt = t.elapsed().as_secs_f64();
+    eprintln!("check_move 1mm: {m} in {dt:.2} s = {:.1} us each", dt / m as f64 * 1e6);
+}
+
+fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surface::facets::Facets {
+    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+    solidcraft_cam_surface::facets::Facets::new(
+        m.triangles.iter().map(|t| {
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0,
+            )
+        }),
+        chord,
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "speed bench (scratch)"]
+fn facets_bench() {
+    use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
+    let body = george_plate();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    for (name, stack) in [
+        ("ball 3.175", ball(3.175)),
+        ("flat 6.35", Stack::of(&tool(ToolKind::FlatEndMill, 6.35, 0.0), 0.0).unwrap()),
+        ("bull 6.35 r0.8", Stack::of(&tool(ToolKind::BullNoseEndMill, 6.35, 0.8), 0.0).unwrap()),
+    ] {
+        let chord = 0.0025;
+        let t = std::time::Instant::now();
+        let f = facets_of(&body, chord);
+        eprintln!("{name}: {} facets in {:.3} s", f.len(), t.elapsed().as_secs_f64());
+        let pts: Vec<(f64, f64)> = (0..100).flat_map(|i| (0..75).map(move |j| (i as f64 + 0.31, j as f64 + 0.37))).collect();
+        let t = std::time::Instant::now();
+        let zs: Vec<Option<f64>> = pts.iter().map(|&(x, y)| f.drop_at(&stack, x, y).unwrap().z).collect();
+        let dt = t.elapsed().as_secs_f64();
+        eprintln!("  drop {:.2} us", dt / pts.len() as f64 * 1e6);
+        let t = std::time::Instant::now();
+        let ex: Vec<Option<f64>> = pts.iter().map(|&(x, y)| drop(&part, &stack, x, y, 0.001, Stop::NEVER).unwrap().z).collect();
+        eprintln!("  exact drop (tol .001) {:.2} us", t.elapsed().as_secs_f64() / pts.len() as f64 * 1e6);
+        let (mut lo, mut hi, mut miss) = (f64::MAX, f64::MIN, 0);
+        for (k, (a, b)) in zs.iter().zip(&ex).enumerate() {
+            match (a, b) {
+                (Some(a), Some(b)) => {
+                    if a - b < lo {
+                        lo = a - b;
+                    }
+                    if a - b > 0.05 {
+                        eprintln!("    far above at {:?}: facets {a:.4} exact {b:.4}", pts[k]);
+                    }
+                    hi = hi.max(a - b);
+                }
+                (None, None) => {}
+                _ => miss += 1,
+            }
+        }
+        eprintln!("  facets - exact: {lo:.5} .. {hi:.5} mm, one-sided {miss}");
+        // The two-sided claim: the facets' height is no higher than the exact height of the tool
+        // grown by twice the bound (the tool stands within 2 bounds of touching).
+        let kind = if name.starts_with("ball") {
+            (ToolKind::BallEndMill, 3.175, 3.175 / 2.0)
+        } else if name.starts_with("flat") {
+            (ToolKind::FlatEndMill, 6.35, 0.0)
+        } else {
+            (ToolKind::BullNoseEndMill, 6.35, 0.8)
+        };
+        let fat = Stack::of(&tool(kind.0, kind.1, kind.2), 2.0 * chord + 1e-6).unwrap();
+        let mut over = f64::MIN;
+        for (&(x, y), a) in pts.iter().zip(&zs).step_by(3) {
+            if let (Some(a), Some(b)) = (a, drop(&part, &fat, x, y, 0.0005, Stop::NEVER).unwrap().z) {
+                over = over.max(a - b);
+            }
+        }
+        eprintln!("  facets - exact(tool grown by 2 bounds): at most {over:.5} mm (<= 0 wanted)");
+        // fits just above / just below
+        let t = std::time::Instant::now();
+        let mut bad = 0;
+        for (&(x, y), z) in pts.iter().zip(&zs) {
+            let Some(z) = z else { continue };
+            if f.fits_at(&stack, x, y, z + 1e-6).unwrap() != solidcraft_cam_surface::search::Fit::Proved {
+                bad += 1;
+            }
+            if f.fits_at(&stack, x, y, z - 1e-6).unwrap() == solidcraft_cam_surface::search::Fit::Proved {
+                bad += 1;
+            }
+        }
+        eprintln!("  fits {:.2} us (pair), wrong {bad}", t.elapsed().as_secs_f64() / pts.len() as f64 * 1e6);
+        let _ = fits;
+        // moves along rows at the drop height + 0.02: compare with exact
+        let mut pairs = Vec::new();
+        for i in 0..99 {
+            for j in 0..75 {
+                if let (Some(za), Some(zb)) = (zs[i * 75 + j], zs[(i + 1) * 75 + j]) {
+                    let (a, b) = (pts[i * 75 + j], pts[(i + 1) * 75 + j]);
+                    pairs.push(([a.0, a.1, za + 0.02], [b.0, b.1, zb + 0.02]));
+                }
+            }
+        }
+        let t = std::time::Instant::now();
+        let got: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| f.move_clear(&stack, a, b).unwrap()).collect();
+        eprintln!("  check_move {:.2} us", t.elapsed().as_secs_f64() / pairs.len() as f64 * 1e6);
+        let t = std::time::Instant::now();
+        let want: Vec<MoveCheck> = pairs.iter().map(|&(a, b)| check_move(&part, &stack, a, b, 0.002, Stop::NEVER).unwrap()).collect();
+        eprintln!("  exact check_move {:.2} us", t.elapsed().as_secs_f64() / pairs.len() as f64 * 1e6);
+        let mut tally = std::collections::BTreeMap::new();
+        for (g, w) in got.iter().zip(&want) {
+            *tally.entry(format!("facets {g:?} / exact {w:?}")).or_insert(0) += 1;
+        }
+        eprintln!("  {tally:?}");
+        // a move called clear by facets, sampled finely against facet drops (self-consistency)
+        let mut worst = 0.0f64;
+        for (k, &(a, b)) in pairs.iter().enumerate().step_by(7) {
+            if got[k] != MoveCheck::Clear {
+                continue;
+            }
+            for s in 0..=20 {
+                let u = s as f64 / 20.0;
+                let p = [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]), a[2] + u * (b[2] - a[2])];
+                if let Some(z) = f.drop_at(&stack, p[0], p[1]).unwrap().z {
+                    worst = worst.max(z - p[2]);
+                }
+            }
+        }
+        eprintln!("  clear moves: deepest sample below the facet drop {worst:.2e}");
+    }
+}
+
+/// The fast part's promise (`facets.rs`): its tip height is never below the exact one, and no
+/// higher than the exact height of the tool grown by twice the facets' bound.
+#[test]
+fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
+    use solidcraft_cam_surface::search::drop;
+    let body = george_plate();
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let bound = 0.0025;
+    let facets = facets_of(&body, bound);
+    let exact_tol = 0.0005;
+    for (kind, d, corner) in [(ToolKind::BallEndMill, 3.175, 3.175 / 2.0), (ToolKind::FlatEndMill, 6.35, 0.0), (ToolKind::BullNoseEndMill, 6.35, 0.8)]
+    {
+        let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
+        let fat = Stack::of(&tool(kind, d, corner), 2.0 * bound + 1e-6).unwrap();
+        for i in 0..20 {
+            for j in 0..15 {
+                // Spread over the plate, off any tidy spacing.
+                let (x, y) = (-1.0 + i as f64 * 5.137, -1.0 + j as f64 * 5.219);
+                let got = facets.drop_at(&stack, x, y).unwrap().z;
+                let low = drop(&part, &stack, x, y, exact_tol, Stop::NEVER).unwrap();
+                let high = drop(&part, &fat, x, y, exact_tol, Stop::NEVER).unwrap();
+                match (got, low.z) {
+                    // The exact answer may itself stand its tolerance above the true height.
+                    (Some(g), Some(l)) => assert!(g >= l - exact_tol, "{kind:?} at ({x}, {y}): facets {g} below exact {l}"),
+                    (None, Some(l)) => panic!("{kind:?} at ({x}, {y}): facets found nothing, exact {l}"),
+                    _ => {}
+                }
+                if let (Some(g), Some(h), true) = (got, high.z, high.settled) {
+                    assert!(g <= h + 1e-9, "{kind:?} at ({x}, {y}): facets {g} above the grown tool's {h}");
+                }
+            }
+        }
+    }
+}
+
+/// A surface that counts its questions and the time they take (summed over threads).
+#[derive(Debug)]
+struct Counted<'a> {
+    inner: &'a dyn solidcraft_cam_surface::search::Surface,
+    n: [std::sync::atomic::AtomicU64; 3],
+    ns: [std::sync::atomic::AtomicU64; 3],
+}
+
+impl Counted<'_> {
+    fn tick<T>(&self, k: usize, f: impl FnOnce() -> T) -> T {
+        let t = std::time::Instant::now();
+        let v = f();
+        self.n[k].fetch_add(1, Ordering::Relaxed);
+        self.ns[k].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        v
+    }
+    fn report(&self) -> String {
+        ["drop", "fits", "check_move"]
+            .iter()
+            .enumerate()
+            .map(|(k, name)| {
+                let (n, ns) = (self.n[k].load(Ordering::Relaxed), self.ns[k].load(Ordering::Relaxed));
+                format!("{name} {n} x {:.1} us = {:.2} s", ns as f64 / n.max(1) as f64 / 1e3, ns as f64 / 1e9)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl solidcraft_cam_surface::search::Surface for Counted<'_> {
+    fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Drop, SurfaceError> {
+        self.tick(0, || self.inner.drop(stack, x, y, tolerance, stop))
+    }
+    fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<solidcraft_cam_surface::search::Fit, SurfaceError> {
+        self.tick(1, || self.inner.fits(stack, x, y, z, tolerance, stop))
+    }
+    fn check_move(
+        &self,
+        stack: &Stack,
+        a: [f64; 3],
+        b: [f64; 3],
+        resolve: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::MoveCheck, SurfaceError> {
+        self.tick(2, || self.inner.check_move(stack, a, b, resolve, stop))
+    }
+    fn bounds(&self) -> Option<solidcraft_cam_surface::Box3> {
+        self.inner.bounds()
+    }
+    fn drop_touching(
+        &self,
+        stack: &Stack,
+        x: f64,
+        y: f64,
+        tolerance: f64,
+        stop: Stop,
+    ) -> Result<solidcraft_cam_surface::search::Touching, SurfaceError> {
+        self.tick(0, || self.inner.drop_touching(stack, x, y, tolerance, stop))
+    }
+}
+
+/// The facets' safety stands on every point of a true face lying within the bound of some facet
+/// (`facets.rs`). Asked of the mesher's own output, not assumed from the chord: points sampled
+/// densely over each face (inside as well as on its edges, inside its trim) of every kind of face
+/// a part brings (Verify Vera on #582).
+#[allow(clippy::print_stderr)]
+fn true_points_within_the_bound(body: &solidcraft_kernel::Body, asked: f64, what: &str) -> Vec<(String, usize, f64)> {
+    use solidcraft_cam_surface::facets::meshed_bound;
+    use solidcraft_cam_surface::trim::winding;
+    let bound = meshed_bound(asked, body.size());
+    let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(asked)));
+    let tris: Vec<[[f64; 3]; 3]> = m
+        .triangles
+        .iter()
+        .map(|t| {
+            t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            })
+        })
+        .collect();
+    // Triangles binned by the cells their boxes (grown by the bound) touch.
+    let cell = 0.5;
+    let key = |v: f64| (v / cell).floor() as i64;
+    let mut bins: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    for (k, t) in tris.iter().enumerate() {
+        let lo: [i64; 3] = std::array::from_fn(|a| key(t.iter().map(|p| p[a]).fold(f64::INFINITY, f64::min) - 2.0 * bound));
+        let hi: [i64; 3] = std::array::from_fn(|a| key(t.iter().map(|p| p[a]).fold(f64::NEG_INFINITY, f64::max) + 2.0 * bound));
+        for i in lo[0]..=hi[0] {
+            for j in lo[1]..=hi[1] {
+                for l in lo[2]..=hi[2] {
+                    bins.entry([i, j, l]).or_default().push(k);
+                }
+            }
+        }
+    }
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    assert!(part.unread.is_empty(), "{what}: every face read");
+    let n = 24;
+    let mut by_kind: Vec<(String, usize, f64)> = Vec::new();
+    for fp in &part.patches {
+        let kind = match solidcraft_kernel::face_surface_kind(body, fp.face) {
+            solidcraft_kernel::FaceSurfaceKind::Analytic(s) => format!("{s:?}").split([' ', '{', '(']).next().unwrap_or("?").to_string(),
+            other => format!("{other:?}"),
+        };
+        let trim = part.trims.get(fp.face).and_then(|t| t.as_ref());
+        let [u0, v0, u1, v1] = fp.rect;
+        for i in 0..=n {
+            for j in 0..=n {
+                let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+                // Only points of the face itself: inside its trim (a patch past the trim is not
+                // the face, and an unsure winding is left out).
+                match trim {
+                    Some(t) if winding(t, u, v).is_some_and(|w| w != 0) => {}
+                    _ => continue,
+                }
+                let Some(p) = fp.patch.point(s, t) else { continue };
+                let near = bins.get(&[key(p[0]), key(p[1]), key(p[2])]).map_or(&[][..], Vec::as_slice);
+                let d = near.iter().map(|&k| to_triangle(p, tris[k])).fold(f64::INFINITY, f64::min);
+                assert!(
+                    d <= bound * (1.0 + 1e-9),
+                    "{what}: a point of face {} ({kind}) at {p:?} is {d:e} from the facets, past the bound {bound:e}",
+                    fp.face
+                );
+                match by_kind.iter_mut().find(|(k, _, _)| *k == kind) {
+                    Some(e) => {
+                        e.1 += 1;
+                        e.2 = e.2.max(d);
+                    }
+                    None => by_kind.push((kind.clone(), 1, d)),
+                }
+            }
+        }
+    }
+    // On the trim lines too: the true edge's point nearest the middle of each piece of the
+    // mesh's edge polylines (where a chord sags furthest from the curve it stands for).
+    let all_edges: Vec<usize> = (0..body.record().edges.len()).collect();
+    let mut on_edges = (0, 0.0_f64);
+    for line in &m.edges {
+        for w in line.windows(2) {
+            let mid = Vec3::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y), 0.5 * (w[0].z + w[1].z));
+            let Some(c) = ok(solidcraft_kernel::point_closest(mid, body, solidcraft_kernel::Members::Edges(&all_edges))) else { continue };
+            let p = [c.to.x, c.to.y, c.to.z];
+            let near = bins.get(&[key(p[0]), key(p[1]), key(p[2])]).map_or(&[][..], Vec::as_slice);
+            let d = near.iter().map(|&k| to_triangle(p, tris[k])).fold(f64::INFINITY, f64::min);
+            assert!(d <= bound * (1.0 + 1e-9), "{what}: a point of an edge at {p:?} is {d:e} from the facets, past the bound {bound:e}");
+            on_edges = (on_edges.0 + 1, on_edges.1.max(d));
+        }
+    }
+    assert!(on_edges.0 > 0, "{what}: points on the edges sampled");
+    by_kind.push(("Edge".into(), on_edges.0, on_edges.1));
+    for (k, count, worst) in &by_kind {
+        eprintln!("  {what}: {k}: {count} points, farthest {:.3} of the bound", worst / bound);
+    }
+    by_kind
+}
+
+/// The distance from `p` to the triangle `t` (Ericson, Real-Time Collision Detection, 5.1.5).
+fn to_triangle(p: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let at = |a: [f64; 3], d: [f64; 3], k: f64| [a[0] + k * d[0], a[1] + k * d[1], a[2] + k * d[2]];
+    let [a, b, c] = t;
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let q = if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else {
+        let bp = sub(p, b);
+        let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+        let cp = sub(p, c);
+        let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+        let vc = d1 * d4 - d3 * d2;
+        let vb = d5 * d2 - d1 * d6;
+        let va = d3 * d6 - d5 * d4;
+        if d3 >= 0.0 && d4 <= d3 {
+            b
+        } else if d6 >= 0.0 && d5 <= d6 {
+            c
+        } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            at(a, ab, d1 / (d1 - d3))
+        } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            at(a, ac, d2 / (d2 - d6))
+        } else if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            at(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)))
+        } else {
+            let den = 1.0 / (va + vb + vc);
+            let (v, w) = (vb * den, vc * den);
+            at(at(a, ab, v), ac, w)
+        }
+    };
+    let d = sub(p, q);
+    dot(d, d).sqrt()
+}
+
+#[test]
+fn every_point_of_a_true_face_is_within_the_bound_of_a_facet() {
+    use solidcraft_kernel_api::record::{Loop2, Plane, Vec2};
+    let asked = 0.00127;
+    let mut kinds: Vec<String> = Vec::new();
+    let mut seen = |found: Vec<(String, usize, f64)>| kinds.extend(found.into_iter().map(|(k, _, _)| k));
+    // Planes, a cylinder (the boss and the block's wall fillet) and tori (the boss's base fillet).
+    seen(true_points_within_the_bound(&boss_and_block_body(), asked, "boss and block"));
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::sphere(Vec3::ZERO, 6.0)), asked, "sphere"));
+    // A frustum: two circles lofted (a cone), and three circles of unequal steps (a B-spline).
+    let at = |z: f64| Plane { origin: Vec3::new(0.0, 0.0, z), ..Plane::XY };
+    let circle = |r: f64| Loop2::circle(Vec2::new(0.0, 0.0), r);
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::loft(&[(at(0.0), circle(8.0)), (at(6.0), circle(5.0))])), asked, "frustum"));
+    seen(true_points_within_the_bound(
+        &ok(solidcraft_kernel::loft(&[(at(0.0), circle(8.0)), (at(4.0), circle(10.0)), (at(11.0), circle(5.0))])),
+        asked,
+        "three-circle loft",
+    ));
+    // A cone: the top rim of a round boss chamfered.
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 8.0, 10.0));
+    seen(true_points_within_the_bound(&ok(solidcraft_kernel::chamfer(&boss, &[Vec3::new(8.0, 0.0, 10.0)], 2.0)), asked, "chamfered boss"));
+    for want in ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "Spline"] {
+        assert!(kinds.iter().any(|k| k == want), "no {want} face was sampled: {kinds:?}");
+    }
+}
+
+/// On a long body with a fine finish the mesher's floor (a millionth of the body) is coarser than
+/// the chord asked: the facets' bound is the floor, and every true point is within it.
+#[test]
+fn on_a_long_body_the_facets_bound_is_the_meshers_floor() {
+    use solidcraft_cam_surface::facets::{MESHER_FLOOR, meshed_bound};
+    let asked = 0.00127;
+    let rod = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 5.0, 1500.0));
+    let bound = meshed_bound(asked, rod.size());
+    assert!(rod.size() * MESHER_FLOOR > asked, "the rod is long enough for the floor to take over");
+    assert!(bound >= rod.size() * MESHER_FLOOR && bound <= rod.size() * MESHER_FLOOR * (1.0 + 1e-5), "{bound}");
+    // A small part keeps the chord asked.
+    assert_eq!(meshed_bound(asked, 100.0), asked);
+    true_points_within_the_bound(&rod, asked, "1.5 m rod");
+}
+
+/// How far the body's edges stand off the faces they bound (the engine's `edges_off_faces`, as
+/// the test sees it): over every use of an edge by a face, the farthest the edge's curve (where
+/// the mesher puts its nodes) is from the face's surface at the use's pcurve, at the same
+/// parameter, and each vertex from that surface point at its end; and how many uses were measured.
+fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
+    use solidcraft_kernel_api::record::brep::Loop;
+    let rec = body.record();
+    let mut worst: f64 = 0.0;
+    let mut n = 0;
+    for face in &rec.faces {
+        let s = solidcraft_kernel::probe::surface_eval(face.parameters()).unwrap();
+        for lp in &face.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let edge = &rec.edges[oe.edge as usize];
+                let [t0, t1] = edge.interval;
+                n += 1;
+                let at = |t: f64| {
+                    let c = solidcraft_kernel::curves::curve_point(edge.parameters(), t).unwrap();
+                    let [u, v] = solidcraft_kernel::curves::pcurve_eval(&oe.pcurve, t).unwrap();
+                    ([c.x, c.y, c.z], solidcraft_kernel::probe::surface_derivs(&s, u, v).unwrap().0)
+                };
+                let dist =
+                    |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt();
+                // 4096 points along each use (finer than the engine's one per 0.5 mm on these
+                // parts).
+                let steps = 4096;
+                for k in 0..=steps {
+                    let (c, q) = at(t0 + (t1 - t0) * f64::from(k) / f64::from(steps));
+                    worst = worst.max(dist(c, q));
+                }
+                // Each vertex against the nearer end: vertices need not run the interval's way.
+                let (q0, q1) = (at(t0).1, at(t1).1);
+                for &v in &edge.vertices {
+                    let p = rec.vertices[v as usize].point;
+                    worst = worst.max(dist(p, q0).min(dist(p, q1)));
+                }
+            }
+        }
+    }
+    (worst, n)
+}
+
+/// `body` written to STEP with a stated uncertainty and read back (an imported part).
+fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str, edit: impl Fn(String) -> String) -> solidcraft_kernel::Body {
+    let text = ok(solidcraft_kernel::step_export(&[body], "test"));
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let i = text.find(key).unwrap() + key.len();
+    let j = i + text[i..].find(')').unwrap();
+    let loose = edit(format!("{}{uncertainty}{}", &text[..i], &text[j..]));
+    let mut read = ok(solidcraft_kernel::step_import(&loose));
+    assert_eq!(read.bodies.len(), 1);
+    read.bodies.remove(0).body
+}
+
+#[test]
+#[ignore = "timing (scratch)"]
+fn edge_node_timing() {
+    let body = through_step(&george_plate(), "0.01", |t| t);
+    let t = std::time::Instant::now();
+    let (worst, n) = edges_off_faces(&body);
+    let took = t.elapsed().as_secs_f64();
+    // The points the engine measures: one per 0.5 mm of each use, 32 at least.
+    let rec = body.record();
+    let mut points = 0;
+    for face in &rec.faces {
+        for lp in &face.loops {
+            let solidcraft_kernel_api::record::brep::Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let e = &rec.edges[oe.edge as usize];
+                let length = solidcraft_kernel::curves::arc_length(e.parameters(), Some(e.interval)).unwrap();
+                points += ((length / 0.5).ceil() as usize).clamp(32, 4096) + 33;
+            }
+        }
+    }
+    #[allow(clippy::print_stderr)]
+    {
+        eprintln!(
+            "plate via STEP 0.01: {n} edge uses, farthest {worst:e} mm, {:.3} s for {} points; the engine's {points} points about {:.4} s",
+            took,
+            n * 4097,
+            took * points as f64 / (n * 4097) as f64
+        );
+    }
+}
+
+/// A round boss (radius 8, 10 high) read from STEP with a stated uncertainty of 0.01 mm, the
+/// circle of its top rim moved `off` into the material across both faces it bounds (down from the
+/// top and in from the side), with the vertex on it: an imported part whose edge does not lie on
+/// its faces, inside what the file allows.
+fn boss_with_its_rim_off(off: f64) -> solidcraft_kernel::Body {
+    let c = ok(solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 8.0, 10.0));
+    through_step(&c, "0.01", |t| {
+        let rim = "#56=CIRCLE('',#55,8.0);";
+        assert!(t.contains(rim), "the top rim is #56 on #55");
+        let moved = t.replacen(rim, &format!("#56=CIRCLE('',#9998,{});", 8.0 - off), 1);
+        // The rim's vertex (where the seam meets it) moves with it, so the face's loop closes.
+        let vertex = "#26=CARTESIAN_POINT('',(6.5429455452638186,4.603244898081391,10.0));";
+        assert!(moved.contains(vertex), "the rim's vertex is #26");
+        let (dx, dy) = (0.817_868_193_157_977_3, 0.575_405_612_260_173_8);
+        let moved = moved.replacen(vertex, &format!("#26=CARTESIAN_POINT('',({},{},{}));", dx * (8.0 - off), dy * (8.0 - off), 10.0 - off), 1);
+        let end = moved.rfind("ENDSEC;").unwrap();
+        format!(
+            "{}#9998=AXIS2_PLACEMENT_3D('',#9999,#21,#20);\n#9999=CARTESIAN_POINT('',(0.0,0.0,{}));\n{}",
+            &moved[..end],
+            10.0 - off,
+            &moved[end..]
+        )
+    })
+}
+
+/// The mesher puts an edge's nodes on the edge's own curve: on an imported part whose edge stands
+/// off its faces, the facets beside it stand that far inside. Measured, the gap is added to the
+/// facets' bound, and drops over the edge stay above the exact ones (Verify Vera on #582).
+#[test]
+fn an_edge_off_its_faces_is_measured_and_the_facets_keep_that_much_further_off() {
+    use solidcraft_cam_surface::facets::{Facets, meshed_bound};
+    use solidcraft_cam_surface::search::drop;
+    let off = 0.004;
+    let body = boss_with_its_rim_off(off);
+    let asked = 0.00127;
+    let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(asked)));
+    let (gap, uses) = edges_off_faces(&body);
+    assert!(uses > 0, "edge uses found");
+    assert!(gap >= 0.9 * off, "the edge's nodes stand {gap:e} off its faces, the rim was moved {off} each way");
+    let bound = meshed_bound(asked, body.size()) + gap;
+    let tris = m.triangles.iter().map(|t| {
+        (
+            t.map(|i| {
+                let p = m.positions[i as usize];
+                [p.x, p.y, p.z]
+            }),
+            0,
+        )
+    });
+    let tris: Vec<([[f64; 3]; 3], usize)> = tris.collect();
+    let facets = Facets::new(tris.clone(), bound).unwrap();
+    // The same facets grown by the mesher's bound alone: these must dip below somewhere, or the
+    // test would not be looking at the moved edge.
+    let bare = Facets::new(tris, meshed_bound(asked, body.size())).unwrap();
+    let mut dipped = 0;
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let stop = Stop::NEVER;
+    for s in [ball(6.0), ball(1.0)] {
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let (x, y) = (-10.0 + f64::from(i), -10.0 + f64::from(j));
+                let exact = drop(&part, &s, x, y, 1e-6, stop).unwrap().z;
+                let fast = facets.drop_at(&s, x, y).unwrap().z;
+                if let (Some(e), Some(f)) = (exact, fast) {
+                    assert!(f >= e - 1e-9, "at ({x}, {y}) the facets drop to {f}, below the exact {e}");
+                }
+                if let (Some(e), Some(f)) = (exact, bare.drop_at(&s, x, y).unwrap().z) {
+                    dipped += usize::from(f < e - 1e-9);
+                }
+            }
+        }
+    }
+    assert!(dipped > 0, "without the measured gap some drop over the moved edge comes out low");
 }
 
 /// An open pass along a wall is cut to its ends where the tool, let down there, would come to rest

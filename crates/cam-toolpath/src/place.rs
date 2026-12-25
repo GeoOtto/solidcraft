@@ -132,6 +132,22 @@ impl<'a> Places<'a> {
         }
     }
 
+    /// How many times the region's loops wind round `p`: as [`crate::grow::winding`] says, its
+    /// loops together (each hole the other way round from the outer loop).
+    pub(crate) fn around(&self, p: Vec2) -> i64 {
+        match self.surely(p) {
+            Some(RegionPlace::Inside) => {
+                if self.region.outer.signed_area() < 0.0 {
+                    -1
+                } else {
+                    1
+                }
+            }
+            Some(_) => 0,
+            None => self.region.loops().map(|l| crate::grow::winding(l, p)).sum(),
+        }
+    }
+
     /// By the sides a line to the right of `p` crosses: an odd count of a loop's is inside it.
     /// `None` near a side, or where that line runs through a side's end or touches an arc.
     fn surely(&self, p: Vec2) -> Option<RegionPlace> {
@@ -192,6 +208,9 @@ mod tests {
                     let want = Solidcore.region_place(&region, p).expect("place");
                     assert_eq!(places.place(&Solidcore, p).expect("place"), want, "{p:?}");
                     assert_eq!(place_of(&Solidcore, &region, p).expect("place"), want, "{p:?}");
+                    if want != RegionPlace::Boundary {
+                        assert_eq!(places.around(p), i64::from(want == RegionPlace::Inside), "{p:?}");
+                    }
                     told += usize::from(places.surely(p).is_some());
                     *seen.entry(format!("{want:?}")).or_insert(0) += 1;
                 }

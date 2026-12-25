@@ -231,6 +231,7 @@ mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
+mod manufacture_job_setups;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
@@ -240,6 +241,7 @@ mod manufacture_page;
 mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+mod manufacture_print_dims;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
@@ -257,6 +259,7 @@ mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_warnings;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;
@@ -451,6 +454,7 @@ mod primitive_placement;
 #[cfg(test)]
 mod primitive_units_tests;
 mod print_face_ui;
+mod print_look;
 pub(crate) mod quick_measure;
 #[cfg(test)]
 mod quick_measure_tests;
@@ -6721,6 +6725,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_warnings::show(self, ui.ctx());
         manufacture_job::show(self, ui.ctx());
         manufacture_export::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
@@ -6728,6 +6733,7 @@ impl SolveApp {
         #[cfg(not(target_arch = "wasm32"))]
         manufacture_print_on_part::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
+        manufacture_print_dims::show(self);
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

@@ -527,6 +527,64 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
 }
 
+/// The window works a compare out on a copy beside it, then runs it for real: that run takes the
+/// copy's answer, or its refusal, and cuts nothing again; a design changed since is compared anew.
+#[test]
+fn a_compare_worked_out_ahead_is_taken_by_the_run_that_follows() {
+    use crate::cmd::manufacture_import_compare::COMPARED;
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    const CMD: &str = "cam.operation.compare_import";
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![(
+        "face",
+        "em",
+        json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
+        json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
+    )]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    let original = {
+        let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().original.clone().unwrap()
+    };
+    let compared = |s: &Session| {
+        let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+        s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().compared.clone()
+    };
+    let ahead = |s: &mut Session, id: &str| {
+        let ahead = s.ahead();
+        let kept = ahead.kept();
+        let _ = ahead.evaluate(&[(CMD.to_string(), json!({"operation": id}))]);
+        s.model.keep(Some(kept));
+        COMPARED.with(|n| n.set(0));
+    };
+    ahead(&mut s, &op);
+    assert!(compared(&s).is_none(), "only the copy has it so far");
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(COMPARED.with(|n| n.get()), 0, "taken from the copy");
+    let here = compared(&s).unwrap();
+    s.model.keep(None);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(compared(&s).is_none(), "one undo takes it back");
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(compared(&s).unwrap(), here, "the same as worked out here");
+    // A refusal is taken too, in the same words.
+    let plain = s.execute(CMD, &json!({"operation": original})).unwrap_err().to_string();
+    ahead(&mut s, &original);
+    assert_eq!(s.execute(CMD, &json!({"operation": original})).unwrap_err().to_string(), plain);
+    assert_eq!(COMPARED.with(|n| n.get()), 0);
+    // The design changed since the copy was made: worked out here.
+    ahead(&mut s, &op);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Face again"}));
+    run(&mut s, CMD, json!({"operation": op}));
+    assert_eq!(COMPARED.with(|n| n.get()), 1);
+    s.model.keep(None);
+    // Deleted while its compare waited its turn: said plainly, with no id.
+    run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    let gone = s.execute(CMD, &json!({"operation": op})).unwrap_err().to_string();
+    assert!(gone.contains("no longer in the program") && !gone.contains(&op), "{gone}");
+}
+
 #[test]
 fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_again_unkeeps_it() {
     use crate::cmd::manufacture_toolpath::tests::plate;
@@ -549,6 +607,12 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     ]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    // Stopped before anything is made: it says so, and makes neither toolpath first.
+    let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
+    progress.cancel();
+    let why = solidcraft_doc::progress::watch(progress, || s.execute("cam.operation.compare_import", &json!({"operation": op}))).unwrap_err();
+    assert!(why.to_string().contains("was cancelled"), "{why}");
+    assert!(s.execute("cam.toolpath", &json!({"operation": op})).is_err());
     let kinds = |s: &mut Session| -> Vec<String> {
         run(s, "cam.operation.generate", json!({"operation": op}));
         let t = run(s, "cam.toolpath", json!({"operation": op}));

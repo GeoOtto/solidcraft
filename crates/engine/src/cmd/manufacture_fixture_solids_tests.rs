@@ -652,3 +652,31 @@ fn a_jaw_version_body_named_as_a_vise_body_is_taken_from_the_jaws_file_at_the_se
     let b = fixed[0].solid.exact_bounds().unwrap();
     assert!(near(b.min, [-30.0, -20.0, -30.0]) && near(b.max, [90.0, 0.0, 0.0]), "{b:?}");
 }
+
+#[test]
+fn a_vise_running_a_copy_is_closed_on_it_like_the_holder() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    // 60 x 60 stock: the holder opens to 60, its moving jaw 10 mm past where it is drawn, its
+    // frame at (30, 0, -80). The second stands 240 mm along X.
+    let mut st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 60.0, 0.0], tenon: None }, vise(&hash), plain());
+    let at = Some(Frame { origin: [270.0, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    let g55 = Some(solidcraft_doc::manufacture::model::WorkOffset::Standard { number: 55 });
+    st.workholding.push(FixtureUse { id: "vise-2".into(), def: vise(&hash), config: plain(), at, offset: g55 });
+    let moving = |st: &Setup| {
+        let solids = fixture_solids(st, Some(dir.path()), None, &|| false).unwrap();
+        assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+        solids.solids.iter().find(|s| s.fixture == "vise-2" && s.body == "Moving").unwrap().solid.exact_bounds().unwrap()
+    };
+    // Idle, it stands as drawn: 50 mm open.
+    let idle = moving(&st);
+    assert!(near(idle.min, [210.0, 50.0, -30.0]) && near(idle.max, [330.0, 70.0, 10.0]), "{idle:?}");
+    // Running a copy, it is closed on that copy as the holder is on the stock: 60 mm open.
+    st.run_on.push(solidcraft_doc::manufacture::model::RunOn { use_id: "vise-2".into(), offset_place: None });
+    let run = moving(&st);
+    assert!(near(run.min, [210.0, 60.0, -30.0]) && near(run.max, [330.0, 80.0, 10.0]), "{run:?}");
+    // And the setup's placement says how its copy is moved from the stock.
+    let placed = solidcraft_cam_fixture::place_setup(&st, None).unwrap();
+    assert_eq!(placed.runs.len(), 1);
+    assert_eq!(placed.runs[0].motion.origin, [240.0, 0.0, 0.0]);
+}

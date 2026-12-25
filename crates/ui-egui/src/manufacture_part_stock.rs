@@ -22,6 +22,8 @@ type Read = Result<Option<PartStock>, String>;
 pub struct PartStockFields {
     /// The file as read; empty until the drive answers. `None`: not asked for.
     slot: Option<Arc<OnceLock<Read>>>,
+    /// The drive was asked, so an empty slot means it hasn't answered yet.
+    asked: bool,
     /// The job the design was opened for: the Work Order's own rows come before the part's.
     job: JobContext,
     /// The row picked when several fit the stock's shape: 0 none yet, else its place plus one.
@@ -64,6 +66,7 @@ impl PartStockFields {
         // No threads and no drive in the browser.
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.asked = true;
             let ctx = ctx.clone();
             let spawned = std::thread::Builder::new().name("part stock file".into()).spawn(move || {
                 let mut read = part_stock::read(&path);
@@ -88,6 +91,12 @@ impl PartStockFields {
         let _ = (ctx, path);
     }
 
+    /// The form as if the file was asked for and the drive hasn't answered.
+    #[cfg(test)]
+    pub fn still_reading() -> Self {
+        Self { slot: Some(Arc::new(OnceLock::new())), asked: true, ..Self::default() }
+    }
+
     /// The form as if the file had been read already.
     #[cfg(test)]
     pub fn as_read(read: Read) -> Self {
@@ -103,6 +112,31 @@ impl PartStockFields {
     /// Why a file that is there could not be used.
     pub fn error(&self) -> Option<&str> {
         self.read().and_then(|r| r.as_ref().err()).map(String::as_str)
+    }
+
+    /// Whether the drive still has to answer.
+    pub fn reading(&self) -> bool {
+        self.asked && self.read().is_none()
+    }
+
+    /// Whether ProShop has any stock row for the job.
+    pub fn has_rows(&self) -> bool {
+        matches!(self.read(), Some(Ok(Some(stock))) if !stock.rows_for(&self.job).1.is_empty())
+    }
+
+    /// The type of a stock of ProShop's size, when it has one row and is sure of it. `None` leaves
+    /// the choice to the person.
+    pub fn only_type(&self) -> Option<StockType> {
+        let Some(Ok(Some(stock))) = self.read() else { return None };
+        match stock.rows_for(&self.job).1 {
+            [only] if only.sure => match only.shape {
+                StockShape::Box { .. } => Some(StockType::FixedBox),
+                StockShape::Round { .. } => Some(StockType::FixedCylinder),
+                StockShape::Tube { .. } => Some(StockType::FixedTube),
+                StockShape::Other => None,
+            },
+            _ => None,
+        }
     }
 
     /// ProShop's rows of the shape `t` is.

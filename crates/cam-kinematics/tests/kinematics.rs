@@ -461,7 +461,7 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
         assert_eq!(m.table_axes.iter().map(|a| a.address).collect::<String>(), "YX");
         assert!(m.head_axes.iter().chain(&m.table_axes).all(|a| a.kind == AxisKind::Linear));
         assert!(m.max_feed <= m.rapid_feed && m.max_spindle_rpm > 0.0);
-        assert_eq!(m.proshop_resources.len(), 1);
+        assert!(m.proshop_resources.is_empty(), "the shop's own file names its work cells");
     }
     // Only these have a tool setter on the table (George, 2026-12-22); both UMCs do too.
     let with: Vec<&str> = all.iter().filter(|m| m.tool_setter == Some(true)).map(|m| m.id.as_str()).collect();
@@ -473,7 +473,6 @@ fn the_verticals_carry_their_published_travel_and_feeds() {
     assert!((travel(&vf2, 'Y') + 406.4).abs() < 1e-9);
     assert!((travel(&vf2, 'Z') + 508.0).abs() < 1e-9);
     assert!((vf2.rapid_feed - 1400.0 * 25.4).abs() < 1e-9);
-    assert_eq!(vf2.proshop_resources, ["VM-05"]);
     assert!((travel(&vf_9(), 'X') + 84.0 * 25.4).abs() < 1e-9);
 }
 

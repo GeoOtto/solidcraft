@@ -38,8 +38,7 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
 mod list;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use list::tag_colour;
+pub(crate) use list::{state_colour, tag_colour};
 
 /// The ribbon command this file answers.
 pub const PRINT_ROWS: &str = "print.rows";
@@ -370,9 +369,24 @@ pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
 }
 
 /// The (plane, balloon) under the pointer in the list or on the print beside it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
+/// Whether the list waits for a face of the model: a note to move, or a size to measure.
+pub(crate) fn pointing(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && (k.pointing.is_some() || k.measuring.is_some())))
+}
+
+/// The (plane, balloon) whose line is open in the list.
+pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
+    CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
+}
+
+/// The place picked of a callout with several: its callout and sub-number.
+pub(crate) fn place_open(app: &SolveApp) -> Option<((u64, u64), u32)> {
+    let place = CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.place));
+    place.and_then(|(row, sub)| Some((row, u32::try_from(sub).ok()?)))
 }
 
 /// Reads a print in the unit a person picked.
@@ -752,7 +766,15 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.measuring = None;
         card.row = None;
     }
-    // The print beside the list, its tags linked both ways with the rows.
+    // The callouts on the part, linked both ways with the rows, then the print beside the list.
+    let mut linked = crate::manufacture_print_dims::hovered().map(|(row, _)| row);
+    if let Some((row, sub)) = crate::manufacture_print_dims::clicked() {
+        card.print = Some(row.0);
+        card.scroll_to = Some(row);
+        // One place's tag lights that place; the callout itself, all of them.
+        card.place = sub.map(|sub| (row, u64::from(sub)));
+        ctx.request_repaint();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
@@ -764,20 +786,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             card.print = Some(plane);
             card.scroll_to = from_print.clicked;
         }
-        let mut linked = from_print.hovered.or(from_print.clicked);
-        // The print laid over the part, linked the same way.
-        if let Some((row, clicked)) = crate::manufacture_print_on_part::hovered() {
-            linked = linked.or(Some(row));
-            if clicked {
-                card.print = Some(row.0);
-                card.scroll_to = Some(row);
-            }
-        }
-        if linked != card.linked {
-            ctx.request_repaint();
-        }
-        card.linked = linked;
+        linked = from_print.hovered.or(from_print.clicked).or(linked);
     }
+    if linked != card.linked {
+        ctx.request_repaint();
+    }
+    card.linked = linked;
     if !card.hovered.is_empty() {
         ctx.request_repaint();
     }
@@ -981,13 +995,23 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ok(v) => {
             // A row that stayed as it was says why, in the status line; else a row kept as an
             // OK'd note says so (it is a note, not a dimension).
-            if let Some(left) = v["left"].as_array().and_then(|l| l.first()) {
-                let text = tr!("ui.print_rows.not_done", number = &left["number"].to_string(), why = left["why"].as_str().unwrap_or_default());
+            if let Some((left, others)) = v["left"].as_array().and_then(|l| l.split_first()) {
+                let mut text = tr!("ui.print_rows.not_done", number = &left["number"].to_string(), why = left["why"].as_str().unwrap_or_default());
+                if !others.is_empty() {
+                    let numbers: Vec<String> = others.iter().map(|r| format!("F{}", r["number"])).collect();
+                    text = format!("{text} {}", tr!("ui.print_rows.also_left", numbers = &numbers.join(", ")));
+                }
                 app.set_status(text, true);
             } else if let Some(kept) = v["accepted"].as_array().into_iter().flatten().find(|r| r["kept_as_note"].is_string()) {
                 let text =
                     tr!("ui.print_rows.kept_as_note", number = &kept["number"].to_string(), why = kept["kept_as_note"].as_str().unwrap_or_default());
                 app.set_status(text, true);
+            } else {
+                let unsure = v["accepted"].as_array().into_iter().flatten().filter(|r| r["one_of"].is_u64());
+                let numbers: Vec<String> = unsure.map(|r| r["number"].to_string()).collect();
+                if !numbers.is_empty() {
+                    app.set_status(tr!("ui.print_rows.one_of_said", numbers = &numbers.join(", ")), true);
+                }
             }
         }
     }

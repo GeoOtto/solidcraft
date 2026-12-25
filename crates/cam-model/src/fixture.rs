@@ -535,6 +535,11 @@ pub enum SetupFinding {
     /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
     /// red; saving the setup again takes it off.
     StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
+    /// A vise the setup also runs on ([`crate::Setup::run_on`], by use id) is left out of its runs,
+    /// `why` in shop words. Red: the part the programmer meant to cut there is not cut. Worked out
+    /// each time ([`crate::Setup::run_findings`]), except a vise turned from the holding one,
+    /// which the document stores, since it takes the fixtures placed.
+    RunLeftOut { fixture: String, why: String },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -568,6 +573,7 @@ impl SetupFinding {
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::PartPastStock { .. }
             | SetupFinding::StockBehind { .. }
+            | SetupFinding::RunLeftOut { .. }
             | SetupFinding::Other => true,
         }
     }

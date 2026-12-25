@@ -40,9 +40,9 @@ use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
 
 use crate::path::{follow, widened};
-use crate::search::{self, Fit, MoveCheck};
+use crate::search::{Fit, MoveCheck};
 use crate::stack::{Part, Stack};
-use crate::{Part3d, Stop, SurfaceError};
+use crate::{Stop, SurfaceError, search::Surface};
 
 /// Most cells the split may read (memory and time bound); a coarser cell is taken to fit.
 pub const MAX_SPLIT_CELLS: usize = 250_000;
@@ -160,7 +160,7 @@ fn grow(marked: &[bool], n: usize, m: usize, cell: f64, reach: f64) -> Vec<bool>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepShallow, stop: Stop) -> Result<Split, SurfaceError> {
+fn split(part: &dyn Surface, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepShallow, stop: Stop) -> Result<Split, SurfaceError> {
     let (w, h) = (max[0] - min[0], max[1] - min[1]);
     let mut cell = (0.5 * s.stepover).clamp(MIN_CELL, MAX_CELL);
     while (w / cell).ceil() * (h / cell).ceil() > MAX_SPLIT_CELLS as f64 {
@@ -182,7 +182,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
             stop.check()?;
             (0..=m)
                 .map(|j| {
-                    let d = search::drop(part, stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
+                    let d = part.drop(stack, min[0] + i as f64 * cell, min[1] + j as f64 * cell, dtol, stop)?;
                     Ok(d.z.map_or(s.floor, |z| z.max(s.floor)))
                 })
                 .collect::<Result<Vec<f64>, SurfaceError>>()
@@ -217,7 +217,7 @@ fn split(part: &Part3d, stack: &Stack, min: [f64; 2], max: [f64; 2], s: &SteepSh
 
 /// Steep and shallow passes over `part` with `stack`, inside `region` (closed loops the tool's
 /// centre may be in, in the toolpath frame's XY: outer loops counter-clockwise, holes clockwise).
-pub fn steep_shallow(part: &Part3d, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
+pub fn steep_shallow(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepShallow, stop: Stop) -> Result<Planned, SurfaceError> {
     for (name, v) in [
         ("slope", s.slope),
         ("stepdown", s.stepdown),
@@ -293,7 +293,7 @@ enum Kept {
 /// is before it.
 #[allow(clippy::too_many_arguments)]
 fn prove(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -330,7 +330,7 @@ fn prove(
 /// One pass and its link, proved and kept (or left out and named) in turn.
 #[allow(clippy::too_many_arguments)]
 fn keep(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -384,7 +384,7 @@ fn section_of(at: Option<[f64; 3]>, pts: &[[f64; 3]], link_z: f64, s: &SteepShal
 const KEEP_WINDOW_PER_THREAD: usize = 4;
 
 fn keep_all(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -517,7 +517,7 @@ struct Pushed {
 /// point within `reach` back.
 #[allow(clippy::too_many_arguments)]
 fn push(
-    part: &Part3d,
+    part: &dyn Surface,
     wide: &Stack,
     p: [f64; 2],
     n: [f64; 2],
@@ -579,8 +579,8 @@ fn push(
 
 /// Whether the tool fits with its tip at `q`, height `z`, proved at `tol`. (A coarser first
 /// question was tried: nearly every point asked is near the wall, so it only added work.)
-fn clear_at(part: &Part3d, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
-    Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
+fn clear_at(part: &dyn Surface, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: Stop) -> Result<bool, SurfaceError> {
+    Ok(part.fits(wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
 /// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
@@ -635,7 +635,7 @@ fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 #[allow(clippy::too_many_arguments)]
 fn steep_passes(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     sp: &Split,
@@ -772,8 +772,8 @@ fn steep_passes(
             // Proved at the coarser resolution where the contact is upright, else at the
             // finer one a sloped contact needs.
             let ok = crate::region::holds(region, a.p, b.p, 1e-9)
-                && (search::check_move(part, stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
-                    || search::check_move(part, stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
+                && (part.check_move(stack, pa, pb, 0.5 * room, stop)? == MoveCheck::Clear
+                    || part.check_move(stack, pa, pb, resolve, stop)? == MoveCheck::Clear);
             let mid = || -> Result<Option<Pushed>, SurfaceError> {
                 let m = [0.5 * (a.p[0] + b.p[0]), 0.5 * (a.p[1] + b.p[1])];
                 let (dx, dy) = (b.p[0] - a.p[0], b.p[1] - a.p[1]);
@@ -901,7 +901,7 @@ fn steep_passes(
 
 /// Where the flutes alone (widened as the pushed points were) could stand further towards the
 /// part than a piece does: the holder or shank held it off. The first such point, with how far.
-fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
+fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow, stop: Stop) -> Result<Option<Finding>, SurfaceError> {
     for w in piece.windows(2) {
         let (a, b) = (w[0], w[1]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -914,7 +914,7 @@ fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow,
         let mut held = 0.0;
         while d < 64.0 {
             let q = [a[0] + d * n[0], a[1] + d * n[1]];
-            if search::fits(part, flutes, q[0], q[1], a[2], s.tolerance, stop)? != Fit::Proved {
+            if part.fits(flutes, q[0], q[1], a[2], s.tolerance, stop)? != Fit::Proved {
                 break;
             }
             held = d;
@@ -929,7 +929,7 @@ fn held_off(part: &Part3d, flutes: &Stack, piece: &[[f64; 3]], s: &SteepShallow,
 
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     sp: &Split,
@@ -968,8 +968,7 @@ fn shallow_passes(
     let steepness = |p: [f64; 2], stop: Stop| -> Result<f64, SurfaceError> {
         let h = EDGE_STEP;
         let dtol = 0.05 * s.tolerance;
-        let z =
-            |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(search::drop(part, stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
+        let z = |x: f64, y: f64| -> Result<f64, SurfaceError> { Ok(part.drop(stack, x, y, dtol, stop)?.z.map_or(s.floor, |z| z.max(s.floor))) };
         let gx = (z(p[0] + h, p[1])? - z(p[0] - h, p[1])?) / (2.0 * h);
         let gy = (z(p[0], p[1] + h)? - z(p[0], p[1] - h)?) / (2.0 * h);
         Ok(gx.det_hypot(gy) / tan)
@@ -1152,7 +1151,7 @@ fn shallow_passes(
                 continue;
             }
             if missed.len() < MAX_GAP_FINDINGS && missed.iter().all(|m| (m[0] - c[0]).det_hypot(m[1] - c[1]) > 2.0 * s.stepover) {
-                let d = search::drop(part, stack, c[0], c[1], s.tolerance, stop)?;
+                let d = part.drop(stack, c[0], c[1], s.tolerance, stop)?;
                 let tip = [c[0], c[1], d.z.map_or(s.floor, |z| z.max(s.floor))];
                 // Where the tool only rolls over a sharp outside edge it cuts nothing, so the
                 // passes leave it on purpose: not a gap.
@@ -1229,10 +1228,10 @@ impl Roll {
     /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
     /// face's normal where it touches is not the tool's own there. Unsure answers say no (the
     /// point is kept).
-    fn rolls(&self, part: &Part3d, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
+    fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
         // The tool lowered at the point: where it comes to rest, and on what. A tip below where
         // the tool rests touches with the tool's side (a contour on a wall): not a roll.
-        let t = search::drop_touching(part, stack, tip[0], tip[1], self.touch_tol, stop)?;
+        let t = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
         let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return Ok(false) };
         // A tip above where the tool comes to rest is a bridge over a stretch `follow` could not
         // prove: it is judged where the tool would rest.
@@ -1257,7 +1256,7 @@ impl Roll {
     /// and its contour was left out with nothing said (SurfCAM row 39, 2026-12-24). So where the
     /// tool, moved up against either stretch beside the point, meets a wall standing higher than its
     /// corner reaches, it cuts that with its side.
-    fn rolls_on(&self, part: &Part3d, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
+    fn rolls_on(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
         let Some(&tip) = points.get(i) else { return Ok(false) };
         if !self.rolls(part, stack, tip, stop)? {
             return Ok(false);
@@ -1271,7 +1270,7 @@ impl Roll {
                 continue;
             }
             let d = 2.0 * self.tolerance / l;
-            let up = search::drop_touching(part, stack, tip[0] + d * dy, tip[1] - d * dx, self.touch_tol, stop)?;
+            let up = part.drop_touching(stack, tip[0] + d * dy, tip[1] - d * dx, self.touch_tol, stop)?;
             if up.drop.by == Part::Flutes && up.at.is_some_and(|q| q[2] > tip[2] + self.corner + self.tolerance) {
                 return Ok(false);
             }
@@ -1282,7 +1281,7 @@ impl Roll {
     /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
     /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
     /// Empty when every point rolls.
-    fn without_rolling_ends(&self, part: &Part3d, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
+    fn without_rolling_ends(&self, part: &dyn Surface, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
         let mut last = points.len();
         while last > 0 && self.rolls_on(part, stack, points, last - 1, stop)? {
             last -= 1;
@@ -1357,7 +1356,7 @@ fn steep_marks(points: &[[f64; 3]], cut_tan: f64, span: f64) -> Vec<bool> {
 /// proved; they are linked like any two passes.
 #[allow(clippy::too_many_arguments)]
 fn touching_pieces(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     f: crate::path::Followed,
     roll: Option<Roll>,
@@ -1424,7 +1423,7 @@ fn touching_pieces(
 }
 
 fn cut_followed(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     region: &[Vec<[f64; 2]>],
     s: &SteepShallow,
@@ -1534,7 +1533,7 @@ mod tests {
     fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
         #![allow(clippy::unwrap_used, clippy::expect_used)]
         let body = solidcraft_kernel::sphere(solidcraft_kernel_api::record::Vec3::ZERO, 10.0).expect("sphere");
-        let part = Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
+        let part = crate::Part3d::read(&[body.record()], &crate::Frame::IDENTITY).unwrap();
         let tool = solidcraft_cam_model::Tool {
             id: "t".into(),
             number: 1,

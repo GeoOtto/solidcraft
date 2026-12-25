@@ -2643,6 +2643,119 @@ fn a_walls_foot_on_its_base_with_a_rib_against_part_of_it_is_cut_beside_the_rib(
     assert!(low.iter().all(|p| (p[0] - 103.0).abs() < 0.02), "{low:?}");
 }
 
+/// An open slot 14 wide to Z 5 across a 60 x 40 x 15 block, a hole 4 across 2 off its side and a
+/// countersink under it that comes up to `depth`: 41 degrees, as wide at the bottom as that makes it.
+fn slot_beside_a_countersink(depth: f64) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 15, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 14, "height": 10, "corner": [0, 12, 5], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.cylinder", json!({"diameter": 4, "height": 15, "base": [30, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    let wide = 2.0 + depth * 41f64.to_radians().det_tan();
+    let sink = json!({"radius": wide, "top_radius": 2.0, "height": depth, "base": [30, 8, 0], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cone", sink);
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    (s, setup)
+}
+
+/// A look-alike of a real job (2026-12-25): the countersink's box over the slot's floor stood
+/// in the slot, so its pocket and its open contour stopped short of the ends, with nothing said.
+#[test]
+fn a_countersink_from_below_beside_an_open_slot_does_not_close_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.1, y), Vec2::new(x + 0.1, y + 0.1), Vec2::new(x, y + 0.1)]),
+        holes: vec![],
+    };
+    // The deeper one comes up past the slot's floor.
+    for depth in [3.0, 5.8] {
+        let (s, _) = slot_beside_a_countersink(depth);
+        let st = s.world_state().unwrap();
+        let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
+        for o in p.iter().filter(|o| o.top > 5.0 + 1e-6) {
+            let holds = |x: f64, y: f64| o.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false));
+            assert!(!holds(30.0, 12.2) && !holds(28.0, 14.0), "{depth} deep, in the slot from Z {}", o.bottom);
+            assert!(holds(30.0, 11.8) && holds(30.0, 26.1) && holds(33.0, 8.0), "{depth} deep, the part from Z {}", o.bottom);
+        }
+        // Under the floor the countersink's wall is part wherever it is at some height.
+        let low = p.iter().find(|o| o.bottom.abs() < 1e-6).unwrap();
+        assert!(low.regions.iter().any(|r| Solidcore.regions_overlap(&dot(33.5, 8.0), r, 1e-9) != Some(false)));
+    }
+}
+
+/// The toolpaths on it: both walls and the floor out past both ends of the part, and no word that
+/// something stands there.
+#[test]
+fn a_slot_beside_a_countersink_from_below_is_cut_out_both_ends() {
+    for depth in [3.0, 5.8] {
+        let (mut s, setup) = slot_beside_a_countersink(depth);
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 5.0).abs() < 1e-9));
+        let foot = |y: f64| move |p: &Vec3| (p.y - y).abs() < 1e-6 && (p.z - 5.0).abs() < 1e-6;
+        let feet = [edge_where(&s, foot(12.0)), edge_where(&s, foot(26.0))];
+        let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(15.0, 5.0)}));
+        let contour = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": feet, "passes": passes(15.0, 5.0), "side": "outside", "open_chain": true}),
+        );
+        for op in [pocket, contour] {
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+            assert!(!g.contains("stands past this end"), "{depth}: {g}");
+            let frame = Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+            let xs: Vec<f64> = moves_of(&mut s, &op)
+                .iter()
+                .filter(|m| matches!(m.kind, MoveKind::Linear))
+                .map(|m| frame.point_out(m.to))
+                .filter(|p| (p[2] - 5.0).abs() < 1e-6)
+                .map(|p| p[0])
+                .collect();
+            let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            assert!(lo < 0.0 && hi > 60.0, "{depth} deep, {op}: cut from x {lo} to {hi}");
+        }
+    }
+}
+
+/// Metal inside a slab that neither of its ends shows, between a face that looks down and one that
+/// looks up, still stands: a funnel's leaning wall (a cone each way) and a cup cut off on a slant (a
+/// cone below, a slanted plane above). Halfway up it is where no end has any.
+#[test]
+fn metal_between_a_face_looking_down_and_one_looking_up_in_one_slab_still_stands() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let cone = |s: &mut Session, r: f64, op: &str| {
+        let mut args = json!({"radius": r, "top_radius": r + 10.0, "height": 10, "base": [0, 0, 0], "operation": op});
+        args[if op == "new" { "body_name" } else { "targets" }] = if op == "new" { json!("Part") } else { json!(["Part"]) };
+        run(s, "solid.cone", args);
+    };
+    let mut funnel = Session::default();
+    cone(&mut funnel, 10.0, "new");
+    cone(&mut funnel, 9.0, "cut");
+    // The slant runs from Z1 at X-11 up to Z9 at X19: at X14.5 the cone is at Z4.5, the slant at Z7.8.
+    let mut cup = Session::default();
+    cone(&mut cup, 10.0, "new");
+    run(&mut cup, "solid.box", json!({"length": 120, "width": 120, "height": 40, "corner": [-60, -60, 1], "operation": "new", "body_name": "Off"}));
+    let turn = format!("{} deg", -(8.0f64 / 30.0).det_atan().to_degrees());
+    run(&mut cup, "solid.move", json!({"bodies": ["Off"], "axis": [0, 1, 0], "angle": turn, "origin": [-11, 0, 1]}));
+    run(&mut cup, "solid.combine", json!({"target": "Part", "tools": ["Off"], "operation": "cut"}));
+    for (what, s) in [("funnel", funnel), ("cup", cup)] {
+        let st = s.world_state().unwrap();
+        let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
+        let at = p.iter().find(|o| o.bottom < 5.0 && o.top > 5.0).expect("a slab through Z5");
+        assert!(at.bottom < 1.1 && at.top > 8.9, "{what}: one slab from Z {} to {}", at.bottom, at.top);
+        let dot = Region2 {
+            outer: Loop2::polygon(&[Vec2::new(14.5, 0.0), Vec2::new(14.6, 0.0), Vec2::new(14.6, 0.1), Vec2::new(14.5, 0.1)]),
+            holes: vec![],
+        };
+        assert!(at.regions.iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true)), "{what}");
+    }
+}
+
 #[test]
 fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;
@@ -4332,6 +4445,35 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
         }
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
     }
+}
+
+/// The stock over a hole is read without the operations before it that could not be made, and they
+/// are named. A probe among them takes nothing off, so it isn't.
+#[test]
+fn a_probe_that_cannot_be_made_is_not_named_in_the_stock_over_a_hole() {
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
+    let probe = add_op_with(&mut s, &setup, "P", probe);
+    let cycle = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let before = add_op_with(&mut s, &setup, "drill", cycle.clone());
+    let drill = add_op_with(&mut s, &setup, "drill", cycle);
+    let named = |s: &Session| -> Vec<String> {
+        let (si, oi) = s.doc.manufacture.find_operation(&drill).unwrap();
+        let op = &s.doc.manufacture.setups[si].operations[oi];
+        holes_over_stock(s, &s.world_state().unwrap(), op, None).unwrap().skipped.into_iter().map(|(name, _)| name).collect()
+    };
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let made = g["generated"].as_array().unwrap().iter().any(|t| t["stats"]["moves"].as_u64() != Some(0));
+    assert!(!made, "the probe could be made after all: {g}");
+    assert!(named(&s).is_empty(), "{:?}", named(&s));
+    for id in [&probe, &before] {
+        let (si, oi) = s.doc.manufacture.find_operation(id).unwrap();
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    }
+    let (si, oi) = s.doc.manufacture.find_operation(&before).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    assert_eq!(named(&s), [name]);
 }
 
 /// A counterbore only a little wider than the drill, in a plate long enough that the stock is

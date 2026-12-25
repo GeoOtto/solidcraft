@@ -188,9 +188,13 @@ pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
     // Red is for a size that was looked for and isn't there. A note, a frame or a row that has to
     // be read again was never looked for: it only waits.
     let never = matches!(row["looked"].as_str(), Some("not_looked_for" | "read_again"));
-    let status = row["status"].as_str().or(never.then_some("note"));
+    state_colour(row["state"].as_str(), row["status"].as_str().or(never.then_some("note")))
+}
+
+/// The colour of a row's state, and of what the match said while it waits.
+pub(crate) fn state_colour(state: Option<&str>, status: Option<&str>) -> egui::Color32 {
     let t = solidcraft_theme::Tokens::get();
-    match row["state"].as_str() {
+    match state {
         Some("accepted") => t.agent_ok,
         Some("left_off") => t.text_dim,
         Some("waiting") if status.is_some_and(|s| s != "unmatched") => t.warning,
@@ -608,13 +612,15 @@ fn list(
             let linked = card.linked == Some(key);
             let typed = typed_mm(&card.typed, key, unit);
             let check = check_of(row, typed.is_some(), len);
+            // Said on its line: nothing on the part shows it (one left off is a person's choice).
+            let nowhere = row["state"] != "left_off" && crate::manufacture_print_dims::on_part(app, key) == Some(false);
+            // The text takes its own clicks, so they are passed on to the line.
+            let mut on_text = false;
             let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
                 cells.cell(|ui| tag(ui, number, row));
+                cells.cell(|ui| on_text = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell).clicked());
                 cells.cell(|ui| {
-                    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                });
-                cells.cell(|ui| {
-                    let (text, bad) = model_text(row, len);
+                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_found").to_string(), true) } else { model_text(row, len) };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
@@ -633,12 +639,15 @@ fn list(
                 out.hovered = sizes_faces(row);
                 out.row = Some(key);
             } else if linked && out.row.is_none() {
-                out.hovered = sizes_faces(row);
+                // Under the pointer on the part: one place's tag, or the callout with all of them.
+                let sub = crate::manufacture_print_dims::hovered().and_then(|(of, sub)| sub.filter(|_| of == key));
+                let place = sub.and_then(|n| row["places_listed"].as_array()?.iter().find(|p| p["sub"] == n));
+                out.hovered = place.map_or_else(|| sizes_faces(row), faces);
             }
             if is_open {
                 out.selected = sizes_faces(row);
             }
-            if line.clicked() {
+            if line.clicked() || on_text {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {
@@ -741,6 +750,12 @@ fn more(
     if row["scan"].as_bool() == Some(true) && state != "accepted" {
         ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Note("print_rows_scan"));
         scan_picture(app, ui, card, print, row, plane, out);
+    }
+    if let Some(places) = row["one_of"].as_u64() {
+        let places = places.to_string();
+        let said =
+            if state == "accepted" { tr!("ui.print_rows.one_of", places = &places) } else { tr!("ui.print_rows.one_of_left", places = &places) };
+        ui_kit::text(ui, &said, ui_kit::Text::Note("print_rows_one_of"));
     }
     let typed = typed_mm(&card.typed, key, unit);
     let asks = row["asks_count"] == true;
