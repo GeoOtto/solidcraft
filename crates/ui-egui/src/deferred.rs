@@ -413,8 +413,12 @@ impl SolveApp {
         if let Some(evaluated) = evaluated {
             self.session.prime(evaluated);
         }
+        let compare = (id == crate::manufacture_window::COMPARE_COMMAND).then(|| params.clone());
         let r = self.run_with_kept(kept, |app| app.run(id, params));
         self.session.unprime();
+        if let Some(params) = compare {
+            crate::manufacture_window::compared(self, &params, &r);
+        }
         r
     }
 
