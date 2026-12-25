@@ -11,14 +11,18 @@
 //! strategy needs to skip air and machine only what is left. Its sections are a superset of the
 //! model's material, so a strategy that trusts them never misses stock the model holds.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
+use crate::cutter::Cutter;
+use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
-use crate::sim::{Erosion, SimOptions, SimReport, simulate_eroded};
-use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
+use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
+use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
 ///
@@ -382,6 +386,67 @@ pub(crate) fn start_stock<'a>(
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<InProcessStock>, SimError> {
+    start_stock_in(setup, earlier_end, bodies, options, None, cancel)
+}
+
+/// A piece of a stock across its X and Y, in its own frame: the lowest corner and the highest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Window {
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Window {
+    fn area(&self) -> f64 {
+        (self.hi[0] - self.lo[0]).max(0.0) * (self.hi[1] - self.lo[1]).max(0.0)
+    }
+
+    /// The smallest window over both.
+    fn with(&self, o: &Window) -> Window {
+        Window { lo: [self.lo[0].min(o.lo[0]), self.lo[1].min(o.lo[1])], hi: [self.hi[0].max(o.hi[0]), self.hi[1].max(o.hi[1])] }
+    }
+
+    /// What is in both, or `None` for nothing.
+    fn within(&self, o: &Window) -> Option<Window> {
+        let w = Window { lo: [self.lo[0].max(o.lo[0]), self.lo[1].max(o.lo[1])], hi: [self.hi[0].min(o.hi[0]), self.hi[1].min(o.hi[1])] };
+        (w.lo[0] < w.hi[0] && w.lo[1] < w.hi[1]).then_some(w)
+    }
+}
+
+/// `min..max` cut down across X and Y to a window: empty where the window misses it, which
+/// [`DexelStock`] refuses.
+fn cut_down(min: &mut [f64; 3], max: &mut [f64; 3], window: Option<&Window>) {
+    let Some(w) = window else { return };
+    for ((lo, hi), (a, b)) in min.iter_mut().zip(max.iter_mut()).zip(w.lo.iter().zip(&w.hi)) {
+        *lo = lo.max(*a);
+        *hi = hi.min(*b);
+    }
+}
+
+/// A solid's box in a stock's frame: its design box's corners brought in.
+pub(crate) fn box_in(frame: &Rigid3, solid: &(dyn Obstacle + Sync)) -> (Vec3, Vec3) {
+    let (lo, hi) = solid.bounds();
+    let back = frame.inverse();
+    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = -min;
+    for k in 0..8 {
+        let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+        let p = back.point(c);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    (min, max)
+}
+
+/// [`start_stock`], of a [`Window`] of the stock alone (a stock from another setup is whole).
+fn start_stock_in<'a>(
+    setup: &Setup,
+    earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    options: &ProcessOptions,
+    window: Option<&Window>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<InProcessStock>, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
     let named_err = |e: SimError| match e {
@@ -398,20 +463,23 @@ pub(crate) fn start_stock<'a>(
         // A dovetail tenon is left as material (the conservative side, `cam_model::Tenon`).
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
-            let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
+            let (mut min, mut max) = (min.map(|v| v - g), max.map(|v| v + g));
+            cut_down(&mut min, &mut max, window);
             Ok(Some(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame }))
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
-            let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
+            let dexels =
+                DexelStock::round_in(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad, window.map(|w| (w.lo, w.hi))).map_err(named_err)?;
             Ok(Some(InProcessStock { dexels, frame }))
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
-            let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
+            let dexels = DexelStock::round_in(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad, window.map(|w| (w.lo, w.hi)))
+                .map_err(named_err)?;
             Ok(Some(InProcessStock { dexels, frame }))
         }
         stock @ Stock::Body { .. } => {
@@ -422,23 +490,16 @@ pub(crate) fn start_stock<'a>(
                 .map(|(_, s)| *s)
                 .ok_or_else(|| named(format!("no solid was given for body {}", stock.bodies().join(", "))))?;
             // The body's box in the WCS: its design box's corners brought in, plus a margin.
-            let (lo, hi) = solid.bounds();
-            let back = frame.inverse();
-            let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-            let mut max = -min;
-            for k in 0..8 {
-                let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
-                let p = back.point(c);
-                min = min.min(p);
-                max = max.max(p);
-            }
+            let (min, max) = box_in(&frame, solid);
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
-            let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
+            let pad = padding(stock, options.model, cell);
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
-            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell, cancel).map_err(named_err)?;
+            let (mut min, mut max) = ([min.x, min.y, min.z], [max.x, max.y, max.z]);
+            cut_down(&mut min, &mut max, window);
+            let dexels = DexelStock::from_solid(&grown, &frame, min, max, cell, cancel).map_err(named_err)?;
             Ok(dexels.map(|dexels| InProcessStock { dexels, frame }))
         }
         Stock::FromSetup { setup: earlier, cuts } => {
@@ -462,6 +523,81 @@ pub(crate) fn start_stock<'a>(
     }
 }
 
+/// The setup whose own stock `setup`'s comes from, itself for one with its own, and every saw cut
+/// on the way; `None` where a setup between is not among `setups`.
+fn first_setup<'a>(setups: &[SetupRun<'a>], setup: &'a Setup) -> Option<(&'a Setup, Vec<&'a solidcraft_cam_model::SawCut>)> {
+    let mut at = setup;
+    let mut sawn = Vec::new();
+    // No more steps than there are setups: a chain that comes round on itself has no first one.
+    for _ in 0..setups.len() {
+        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
+        sawn.extend(cuts);
+        at = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier)?;
+    }
+    Some((at, sawn))
+}
+
+/// [`first_certain`] was asked to stop.
+struct Stopped;
+
+/// What was certainly material of the stock that `setup`'s own comes from, through every setup
+/// between, before any toolpath cut it, on the grid of `current`: a box above its dovetail tenon,
+/// round stock and bodies without their padding, and past every saw cut on the way nothing a
+/// blade's width and two cells from it. `None` for a setup with its own stock, for a stock made
+/// bigger ([`ProcessOptions::grow`]) and where it can't be made.
+fn first_certain(
+    setups: &[SetupRun<'_>],
+    setup: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    options: &ProcessOptions,
+    current: &InProcessStock,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<DexelStock>, Stopped> {
+    let Some((at, sawn)) = first_setup(setups, setup) else { return Ok(None) };
+    if std::ptr::eq(at, setup) || options.grow > 0.0 {
+        return Ok(None);
+    }
+    let cell = current.dexels.cell();
+    let Some(from) = certain_stock(at) else { return Ok(None) };
+    let made = match &from.stock {
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(None) };
+            current.dexels.regrown(*solid, &current.frame, cancel)
+        }
+        _ => {
+            let centre = ProcessOptions { cell: Some(cell), model: StockModel::Centre, ..options.clone() };
+            start_stock(&from, &|_| None, bodies, &centre, cancel).map(|s| s.map(|s| s.dexels))
+        }
+    };
+    let mut stock = match made {
+        Ok(Some(stock)) if stock.same_grid(&current.dexels) => stock,
+        Ok(None) => return Err(Stopped),
+        _ => return Ok(None),
+    };
+    let back = current.frame.inverse();
+    for c in sawn {
+        let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+        let Some(u) = n.normalized() else { return Ok(None) };
+        let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * cell);
+        if stock.saw_cut(p, u).is_err() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(stock))
+}
+
+/// How much a body taken as the stock is padded all round over the body itself, mm: a Conservative
+/// stock's columns hold all the material of their cells, and a body is sampled at their centres.
+/// None for the other stocks, whose tops are exact, nor said of one from another setup: some of
+/// its tops are cut.
+fn padding(stock: &Stock, model: StockModel, cell: f64) -> f64 {
+    match (stock, model) {
+        (Stock::Body { .. }, StockModel::Conservative) => conservative_erosion(cell) + cell / 100.0,
+        _ => 0.0,
+    }
+}
+
 /// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign
 /// for the grown solid and changes no faster than the solid's own.
 struct Grown<'a>(&'a (dyn Obstacle + Sync), f64);
@@ -481,6 +617,10 @@ impl Obstacle for Grown<'_> {
         (lo - g, hi + g)
     }
 
+    fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
+        Some(self.0.closed_facets()?.into_iter().map(|b| b.grown(self.1)).collect())
+    }
+
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, crate::ObstacleError>> {
         self.0.min_over_disc(center, normal, radius).map(|r| r.map(|d| d - self.1))
     }
@@ -496,6 +636,371 @@ impl Obstacle for Grown<'_> {
         let g = self.1.max(0.0);
         self.0.misses_cylinder(base, axis, h0 - g, h1 + g, radius + g)
     }
+}
+
+/// The hits in one setup that are certain, whatever the grid: a [`StockModel::Conservative`] run
+/// can only say "may touch" of an overlap no deeper than the skin it keeps, and a cutter a whole
+/// skin into a corner of the raw stock reads the same as one brushing its own cut. Here the setup
+/// is run on its [`StockModel::Centre`] stock, whose columns hold only material that is really
+/// there on their centre lines, and the moves in `asked` (each operation's move indices) are
+/// checked with the tool drawn in by `inside` mm all round. A hit is therefore a point of real
+/// material at least that far inside the real tool, as long as the stock and the cuts are drawn
+/// within `inside` of true: the caller adds how far a body stock's solid stands outside the body.
+/// Its depth is how much material the tool meets along the stock's Z on the deepest column.
+///
+/// Only what can be certain is answered, by operation in program order; the rest is left as the
+/// Conservative run has it. A setup that starts from an earlier setup's stock is given the setups
+/// it comes from in `earlier` ([`Earlier`]): they are taken out of the first one's own stock, in
+/// its own frame, so nothing is read off a grid twice. Nothing is answered without them, nor below
+/// the top of a dovetail tenon, and the run ends at the first operation that turns the tool while
+/// it cuts (that cut is sampled, which can leave material the tool really took; one that only
+/// stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not
+/// be followed. `None` when `cancel` answered.
+///
+/// # Errors
+/// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
+pub fn sure_hits(
+    earlier: &mut Earlier<'_>,
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<SureHits>, SimError> {
+    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
+    sure_hits_in(earlier, setup, &from, bodies, cell, inside, asked, None, cancel)
+}
+
+/// Each operation's hits that are certain, by operation in program order.
+pub type SureHits = Vec<(String, Vec<SimEvent>)>;
+
+/// The cell [`sure_hits_closer`] looks with where it can, mm: its diagonal is .010 in (Verify
+/// Vera, 2026-12-24).
+const CLOSER_CELL: f64 = 0.254 * std::f64::consts::FRAC_1_SQRT_2;
+/// The most columns [`sure_hits_closer`] looks at in one window, and in all of them.
+const CLOSER_WINDOW: f64 = 1_000_000.0;
+const CLOSER_COLUMNS: f64 = 2_000_000.0;
+/// However many columns that takes (up to a grid's own cap), its cells are no wider than this,
+/// mm (.020 in): a tool .030 in into a wall always reaches a row of them.
+const CLOSER_WIDEST: f64 = 0.5;
+/// The most windows it looks at, each a run of the setup's operations.
+const CLOSER_WINDOWS: usize = 8;
+
+/// [`sure_hits`] again with smaller cells, over only the pieces of the stock where the `asked`
+/// moves pass: on a 30 in plate the stock's cells are .039 in, and a cutter .030 into a straight
+/// side can stand between two rows of them. Each window's cells are [`CLOSER_CELL`], or as near
+/// it as [`CLOSER_COLUMNS`] allow but at most [`CLOSER_WIDEST`], and a window that could have no smaller cells than `cell` is
+/// left as it is. What is certain is certain on any grid, so its hits stand beside [`sure_hits`]'s.
+/// A window that cannot be looked at is passed over: its moves stay as the run has them.
+///
+/// # Errors
+/// [`SimError`] for an `inside` that is not a length or a setup that is no frame.
+pub fn sure_hits_closer(
+    earlier: &mut Earlier<'_>,
+    setup: &SetupRun<'_>,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<SureHits>, SimError> {
+    crate::finite("inside", inside)?;
+    let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
+    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
+    for (window, closer) in closer_windows(setup, &from, bodies, cell, asked)? {
+        let hits = match sure_hits_in(earlier, setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
+            Ok(Some(hits)) => hits,
+            Ok(None) => return Ok(None),
+            Err(_) => continue,
+        };
+        for (op, events) in hits {
+            let Some(op) = setup.operations.iter().map(|o| o.toolpath.operation.as_str()).find(|o| *o == op) else { continue };
+            let all = found.entry(op).or_default();
+            for e in events {
+                // One move seen in two windows is one hit, as deep as the deeper.
+                match all.iter_mut().find(|a| a.move_index == e.move_index && a.kind == e.kind) {
+                    Some(a) if a.depth >= e.depth => {}
+                    Some(a) => *a = e,
+                    None => all.push(e),
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for o in &setup.operations {
+        if let Some(mut events) = found.remove(o.toolpath.operation.as_str()) {
+            events.sort_by_key(|e| e.move_index);
+            out.push((o.toolpath.operation.clone(), events));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The windows of the stock [`sure_hits_closer`] looks at, each with its cell.
+fn closer_windows(
+    setup: &SetupRun<'_>,
+    from: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+) -> Result<Vec<(Window, f64)>, SimError> {
+    let frame = wcs_frame(&from.wcs)?;
+    let around = |c: &[f64; 3], r: f64| Window { lo: [c[0] - r, c[1] - r], hi: [c[0] + r, c[1] + r] };
+    let whole = match &from.stock {
+        Stock::Box { min, max, .. } => Window { lo: [min[0], min[1]], hi: [max[0], max[1]] },
+        Stock::Cylinder { center, radius, .. } => around(center, *radius),
+        Stock::Tube { center, outer_radius, .. } => around(center, *outer_radius),
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(Vec::new()) };
+            let (min, max) = box_in(&frame, *solid);
+            Window { lo: [min.x, min.y], hi: [max.x, max.y] }
+        }
+        Stock::FromSetup { .. } => return Ok(Vec::new()),
+    };
+    let chord = SimOptions::default().chord_tol;
+    let mut windows: Vec<Window> = Vec::new();
+    for op in &setup.operations {
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else { break };
+        if turns_while_cutting(&tp) {
+            break;
+        }
+        let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
+        let Ok(cutter) = Cutter::from_tool(op.tool) else { break };
+        let (wide, long) = (cutter.max_radius(|_| true) + cell, cutter.length());
+        let Ok((spans, _)) = spans_through(&tp, None, chord) else { break };
+        let mut last: Option<(usize, Window)> = None;
+        for s in spans.iter().filter(|s| moves.contains(&s.move_index)) {
+            // The tip's way and the tool's top's: a tool that turns can lean anywhere between.
+            let r = if s.fixed_axis() { wide } else { wide + long };
+            let ends = [s.from, s.to, s.from + s.axis_from * long, s.to + s.axis_to * long];
+            let (lo, hi) = ends.iter().skip(1).fold((s.from, s.from), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let w = Window { lo: [lo.x - r, lo.y - r], hi: [hi.x + r, hi.y + r] };
+            last = Some(match last {
+                Some((m, l)) if m == s.move_index => (m, l.with(&w)),
+                Some((_, l)) => {
+                    add_window(&mut windows, l.within(&whole));
+                    (s.move_index, w)
+                }
+                None => (s.move_index, w),
+            });
+        }
+        add_window(&mut windows, last.and_then(|(_, l)| l.within(&whole)));
+    }
+    // The columns shared out: a small window has all it wants, the big ones what is left.
+    windows.sort_by(|a, b| a.area().total_cmp(&b.area()));
+    let mut left = CLOSER_COLUMNS;
+    let count = windows.len();
+    let mut out = Vec::with_capacity(count);
+    for (k, w) in windows.into_iter().enumerate() {
+        let share = (left / (count - k) as f64).min(CLOSER_WINDOW);
+        // A few rows short of the cap, for the part cells at a window's edges.
+        let most = (w.area() / (0.98 * MAX_COLUMNS as f64)).sqrt();
+        let closer = (w.area() / share).sqrt().clamp(CLOSER_CELL, CLOSER_WIDEST).max(most);
+        if closer < 0.9 * cell {
+            left = (left - w.area() / (closer * closer)).max(0.0);
+            out.push((w, closer));
+        }
+    }
+    Ok(out)
+}
+
+/// `window` put among `windows`: into the one it adds the least to where the two together are no
+/// bigger than apart, and past [`CLOSER_WINDOWS`] the two that go together best are made one.
+fn add_window(windows: &mut Vec<Window>, window: Option<Window>) {
+    let Some(mut new) = window else { return };
+    let added = |a: &Window, b: &Window| a.with(b).area() - a.area() - b.area();
+    // A window that grew may now go together with another.
+    while let Some(k) = windows.iter().position(|w| added(w, &new) <= 0.0) {
+        new = windows.swap_remove(k).with(&new);
+    }
+    windows.push(new);
+    while windows.len() > CLOSER_WINDOWS {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for (i, a) in windows.iter().enumerate() {
+            for (j, b) in windows.iter().enumerate().skip(i + 1) {
+                let cost = added(a, b);
+                if best.is_none_or(|(c, _, _)| cost < c) {
+                    best = Some((cost, i, j));
+                }
+            }
+        }
+        let Some((_, i, j)) = best else { break };
+        let b = windows.swap_remove(j);
+        if let Some(a) = windows.get_mut(i) {
+            *a = a.with(&b);
+        }
+    }
+}
+
+/// `setup` with the part of its stock that is certainly material, or `None` when none is known:
+/// its stock comes from another setup's.
+fn certain_stock(setup: &Setup) -> Option<Setup> {
+    let mut from = setup.clone();
+    match &mut from.stock {
+        Stock::FromSetup { .. } => return None,
+        // [`start_stock`] keeps the wedges beside a dovetail tenon as material, and they are air:
+        // only the block above the tenon is certain, so only that is looked at.
+        Stock::Box { min, max, tenon } => {
+            if let Some(t) = tenon.take() {
+                min[2] += t.height;
+                // Also for a height that is no number.
+                if !(min[2] < max[2]) {
+                    return None;
+                }
+            }
+        }
+        _ => {}
+    }
+    Some(from)
+}
+
+/// The stock the chain `earlier` then `setup` starts from ([`certain_stock`]); `None` too where
+/// the setups are not each made from the one before.
+fn first_stock(earlier: &[SetupRun<'_>], setup: &SetupRun<'_>) -> Option<Setup> {
+    let after = earlier.iter().skip(1).chain([setup]);
+    let linked = earlier.iter().zip(after).all(|(a, b)| matches!(&b.setup.stock, Stock::FromSetup { setup, .. } if *setup == a.setup.id));
+    let first = earlier.first().unwrap_or(setup);
+    if linked { certain_stock(first.setup) } else { None }
+}
+
+/// The most work the moves of the earlier setups may be ([`DexelStock::work_of`]) in one second
+/// look, [`sure_hits`] and every window of [`sure_hits_closer`] together: at most about 10 s on 4
+/// cores. A longer job's "may touch" lines stay as they are. Counted, never timed, so the answer
+/// is the same on every computer.
+const MOST_EARLIER_WORK: f64 = 1e9;
+
+/// The setups a setup's stock comes from, for one second look at it ([`sure_hits`], then
+/// [`sure_hits_closer`]): first to run first, with every operation of theirs that cuts. None for a
+/// setup with its own stock.
+#[derive(Debug)]
+pub struct Earlier<'a> {
+    runs: &'a [SetupRun<'a>],
+    /// The work their moves may still be; below 0, nothing more is looked at.
+    left: f64,
+}
+
+impl<'a> Earlier<'a> {
+    /// For one look at the setup after the last of `runs`.
+    #[must_use]
+    pub fn new(runs: &'a [SetupRun<'a>]) -> Earlier<'a> {
+        Earlier::within(runs, MOST_EARLIER_WORK)
+    }
+
+    /// With at most `work` ([`DexelStock::work_of`]) for their moves.
+    pub(crate) fn within(runs: &'a [SetupRun<'a>], work: f64) -> Earlier<'a> {
+        Earlier { runs, left: work }
+    }
+
+    /// What is left of the work.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> f64 {
+        self.left
+    }
+}
+
+/// How many of their moves are taken out between asking to stop.
+const EARLIER_BATCH: usize = 4096;
+
+/// The width of a saw blade, mm (1/8 in), taken off what is kept beside a saw cut: the side of its
+/// line the blade ran on is not known.
+const SAW_KERF: f64 = 3.175;
+
+/// Takes out of `stock` (of a [`Window`] or whole) all that the setups `earlier` may have, and the
+/// saw cuts on the way to `setup` (Verify Vera, 2026-12-24: every doubt counts as cut away): the
+/// whole tool on every move, rapids too. `false` where that is not known (a toolpath that turns
+/// the tool or can't be followed whole), is too much work ([`Earlier`]) or was stopped:
+/// then nothing is certain.
+fn take_earlier(earlier: &mut Earlier<'_>, setup: &SetupRun<'_>, stock: &mut InProcessStock, cancel: &dyn Fn() -> bool) -> bool {
+    let after = earlier.runs.iter().skip(1).chain([setup]);
+    for (run, next) in earlier.runs.iter().zip(after) {
+        for op in &run.operations {
+            if cancel() {
+                return false;
+            }
+            let Ok(tp) = into_stock(op.toolpath, &run.setup.wcs, &stock.frame) else { return false };
+            let Ok(cutter) = Cutter::from_tool(op.tool) else { return false };
+            let Ok((spans, left_out)) = spans_through(&tp, None, SimOptions::default().chord_tol) else { return false };
+            earlier.left -= stock.dexels.work_of(&cutter, &spans);
+            if !left_out.is_empty() || !(earlier.left >= 0.0) {
+                return false;
+            }
+            for some in spans.chunks(EARLIER_BATCH) {
+                if cancel() || !stock.dexels.take_all(&cutter, some) {
+                    return false;
+                }
+            }
+        }
+        let Stock::FromSetup { cuts, .. } = &next.setup.stock else { return false };
+        let back = stock.frame.inverse();
+        for c in cuts {
+            let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+            let Some(u) = n.normalized() else { return false };
+            // The cells it leaves whole for the sides it only touches are taken too.
+            let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * stock.dexels.cell());
+            if stock.dexels.saw_cut(p, u).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// [`sure_hits`] on the stock `from` ([`certain_stock`]), of a [`Window`] of it alone.
+#[allow(clippy::too_many_arguments)]
+fn sure_hits_in(
+    earlier: &mut Earlier<'_>,
+    setup: &SetupRun<'_>,
+    from: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+    inside: f64,
+    asked: &BTreeMap<String, BTreeSet<usize>>,
+    window: Option<&Window>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<SureHits>, SimError> {
+    let mut out = Vec::new();
+    // The last operation asked about: the ones after it need not be run.
+    let Some(last) = setup.operations.iter().rposition(|o| asked.get(&o.toolpath.operation).is_some_and(|m| !m.is_empty())) else {
+        return Ok(Some(out));
+    };
+    let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+    let Some(mut stock) = start_stock_in(from, &|_| None, bodies, &options, window, cancel)? else { return Ok(None) };
+    if !take_earlier(earlier, setup, &mut stock, cancel) {
+        return Ok(if cancel() { None } else { Some(out) });
+    }
+    let none = BTreeSet::new();
+    for op in setup.operations.iter().take(last + 1) {
+        if cancel() {
+            return Ok(None);
+        }
+        let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &stock.frame) else { break };
+        // At any one tilt the cuts are exact at each column.
+        if turns_while_cutting(&tp) {
+            break;
+        }
+        let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let Ok(report) = run else { break };
+        // A move that could not be followed cut nothing here: what comes after it may meet
+        // material that move takes away.
+        let lost = report.left_out.iter().map(|l| l.move_index).min();
+        let events: Vec<SimEvent> = report.events.into_iter().filter(|e| lost.is_none_or(|m| e.move_index < m)).collect();
+        if !events.is_empty() {
+            out.push((op.toolpath.operation.clone(), events));
+        }
+        if lost.is_some() {
+            break;
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Whether the tool turns on any feed move of a toolpath brought into the stock's frame
+/// ([`into_stock`]): such a move is cut pose by pose. One that cannot be followed counts.
+fn turns_while_cutting(tp: &Toolpath) -> bool {
+    spans_through(tp, None, SimOptions::default().chord_tol).map_or(true, |(spans, _)| spans.iter().any(|s| !s.rapid && !s.fixed_axis()))
 }
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
@@ -690,6 +1195,40 @@ fn run_core(
                 (start, 0)
             }
         };
+        // Going on from an earlier run's end, the setup's first stock is made again: without it
+        // a wall this setup cut could not be told from stock no cut has reached, and every "may
+        // touch" along it was red (Verify Vera, 2026-12-24). One that can't be made leaves them so.
+        let again = if within.is_some() && i == first && options.model == StockModel::Conservative {
+            if skip == 0 {
+                Some(current.clone())
+            } else {
+                let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
+                match start_stock(s.setup, &earlier_end, bodies, options, cancel) {
+                    Ok(Some(start)) => Some(start),
+                    Ok(None) => {
+                        ends.complete = false;
+                        return Ok(ends);
+                    }
+                    Err(_) => None,
+                }
+            }
+        } else {
+            None
+        };
+        // What was certainly there before any setup it comes from cut it: a wall one of them cut is
+        // no stock that no cut has reached (Verify Vera, 2026-12-24).
+        let certain = if options.model == StockModel::Conservative && s.operations.len() > skip {
+            match first_certain(setups, s.setup, bodies, options, &current, cancel) {
+                Ok(certain) => certain,
+                Err(Stopped) => {
+                    ends.complete = false;
+                    return Ok(ends);
+                }
+            }
+        } else {
+            None
+        };
+        let shaped = first_setup(setups, s.setup).is_none_or(|(at, _)| matches!(at.stock, Stock::Body { .. }));
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -709,7 +1248,13 @@ fn run_core(
                     // a column's cell is square to the tool and its Z is exact.
                     let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
                     let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
-                    simulate_eroded(&tp, op.tool, &mut current.dexels, &options.sim, erode)
+                    // The setup's first stock: `end` holds it until the setup is done, but for one
+                    // gone on with.
+                    let origin =
+                        if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
+                    let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref(), shaped });
+                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {

@@ -258,6 +258,7 @@ mod manufacture_tool_picker;
 mod manufacture_toolpath_pick;
 mod manufacture_toolpath_view;
 pub mod manufacture_tools;
+mod manufacture_warnings;
 pub mod manufacture_window;
 pub mod manufacture_workholding;
 mod material_card_review;
@@ -6723,6 +6724,7 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_warnings::show(self, ui.ctx());
         manufacture_job::show(self, ui.ctx());
         manufacture_export::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());

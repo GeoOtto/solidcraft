@@ -138,6 +138,65 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .collect()
 }
 
+/// The way a row's linear size runs in the model, as the view its box `corners` is on shows it, when
+/// every place of that size runs the same way: the nearest alone could be another one's.
+pub(super) fn runs(st: &ModelState, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
+    let sheet = Sheet::of(corners.map(Vec3::from))?;
+    let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
+    let cand = size.candidates.first().filter(|c| LINEAR.contains(&c.what.as_str()))?;
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let meant = if size.by_hand { 1 } else { size.candidates.len() };
+    let mut ways: Vec<Vec3> = Vec::new();
+    for c in size.candidates.iter().take(meant).filter(|c| (c.size - cand.size).abs() <= SAME_MM) {
+        // It could be a bore's diameter, which has no way of its own.
+        if !LINEAR.contains(&c.what.as_str()) {
+            return None;
+        }
+        ways_of(st, c, &sheet, &mut ways);
+    }
+    let first = *ways.first()?;
+    ways.iter().all(|w| parallel(first, *w)).then(|| first.into())
+}
+
+/// The ways a linear size could run across the view. Unlike its places ([`position_spans`]), a hole
+/// seen from the side counts: a section gives sizes to its center.
+fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec<Vec3>) {
+    let n = sheet.toward();
+    let flats: Vec<(Vec3, Vec3)> = cand
+        .faces
+        .iter()
+        .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
+            FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| place::edge_on(*normal, n)),
+            _ => None,
+        })
+        .collect();
+    // Two holes as far apart across the view as up it could be meant either way.
+    let turned = Sheet { right: sheet.up, up: sheet.right, ..*sheet };
+    let either = |a: Vec3, b: Vec3| [sheet, &turned].into_iter().filter_map(move |s| place::along_which(s, a, b, cand.size));
+    let at = |i: usize| cand.at.iter().skip(i).map(|p| Vec3::from(*p));
+    match cand.what.as_str() {
+        "distance" => {
+            for (i, (normal, point)) in flats.iter().enumerate() {
+                let others = flats.iter().skip(i + 1).filter(|(m, _)| parallel(*normal, *m));
+                ways.extend(others.filter_map(|(_, q)| place::to_face(*point, *normal, *q, cand.size)));
+            }
+        }
+        "hole_to_face" => {
+            ways.extend(flats.iter().flat_map(|(normal, point)| at(0).filter_map(|p| place::to_face(p, *normal, *point, cand.size))));
+        }
+        "hole_spacing" => {
+            for (i, a) in at(0).enumerate() {
+                ways.extend(at(i + 1).flat_map(|b| either(a, b)));
+            }
+        }
+        _ => {
+            for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
+                ways.extend(at(0).flat_map(|p| either(place::at_depth(origin, p, axis), p)));
+            }
+        }
+    }
+}
+
 /// A place as the command gives it.
 fn given(place: Place) -> PrintFacePlace {
     let points = |lines: Vec<Vec<Vec3>>| lines.into_iter().map(|l| l.into_iter().map(Into::into).collect()).collect();

@@ -196,14 +196,14 @@ pub(crate) struct Outcome {
     pub(crate) hits: Vec<Hit>,
     /// Post was stopped before it wrote anything.
     pub(crate) held: bool,
-    /// The answer's red lines (hits, what was not checked, operations left out), shown above it.
+    /// The answer's red lines: hits, what was not checked, operations left out.
     pub(crate) alerts: Vec<String>,
-    /// The answer's other warnings, listed under it.
+    /// The answer's other warnings.
     pub(crate) notes: Vec<String>,
 }
 
 /// One place a tool meets the part or a fixture (`gouge`, `part_collision`, `fixture`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
     /// What happened, without the depth (the operation, the move and the words).
     pub(crate) what: String,
@@ -213,16 +213,14 @@ pub(crate) struct Hit {
     pub(crate) at: Option<[f64; 3]>,
     /// The tool tip in the design, mm, to show it in the viewport.
     pub(crate) design_at: Option<[f64; 3]>,
+    /// It may be no hit at all: listed after every plain one.
+    pub(crate) may_touch: bool,
+    /// It is on a rapid: listed before every hit at feed.
+    pub(crate) rapid: bool,
+    /// Which toolpath and kind of hit, as the check's red lines count them: a red line stands for
+    /// every hit of its own. Blank when the answer names no toolpath.
+    pub(crate) sort: String,
 }
-
-/// The hits listed under the buttons; the rest are counted.
-pub(crate) const SHOWN_HITS: usize = 5;
-
-/// The warnings listed under the buttons; the rest are counted.
-pub(crate) const SHOWN_NOTES: usize = 3;
-
-/// The red lines listed above the answer; the rest are counted.
-pub(crate) const SHOWN_ALERTS: usize = 8;
 
 /// Half the size of the box the view frames around a hit, mm.
 const HIT_VIEW_HALF: f64 = 15.0;
@@ -239,7 +237,7 @@ fn point(v: Option<&Value>) -> Option<[f64; 3]> {
     Some(p)
 }
 
-/// The part and fixture hits in a list of issues, in the order given.
+/// The part, fixture and stock hits in a list of issues, in the order given.
 pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
     let Some(list) = issues.and_then(Value::as_array) else {
         return Vec::new();
@@ -251,12 +249,22 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
         .map(|i| {
             let message = text(i, "message");
             let depth = i.get("depth").and_then(Value::as_f64).filter(|d| d.is_finite());
-            // The engine's message ends with the depth in mm; the line here shows it in the design's unit.
+            // The engine's message ends with the depth, which the line here writes itself.
             let what = match message.rsplit_once(", ") {
-                Some((head, tail)) if depth.is_some() && tail.ends_with(" mm deep") => head.to_string(),
+                Some((head, tail)) if depth.is_some() && tail.ends_with(" deep") => head.to_string(),
                 _ => message,
             };
-            Hit { what, depth, at: point(i.get("at")), design_at: point(i.get("design_at")) }
+            let rapid = i.get("rapid").and_then(Value::as_bool).unwrap_or(false);
+            let operation = text(i, "operation");
+            Hit {
+                what,
+                depth,
+                at: point(i.get("at")),
+                design_at: point(i.get("design_at")),
+                may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
+                rapid,
+                sort: if operation.is_empty() { String::new() } else { format!("{operation} {} {rapid}", text(i, "kind")) },
+            }
         })
         .collect()
 }
@@ -323,7 +331,6 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     // The time is never shown as the whole time.
     let leaves_out = strings(v, "cycle_time_leaves_out");
     if !leaves_out.is_empty() {
-        // First, so it is never among the notes folded away.
         notes.insert(0, tr!("manufacture.output.time_leaves_out", list = &leaves_out.join(", ")));
     }
     Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
@@ -338,6 +345,9 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
     let sheet = text(v, "sheet");
     let mut hits = hits_of(v.get("part_hits"));
     hits.extend(hits_of(v.get("stock_hits")));
+    // Only the first few are shown: the worst of both, and what may touch after every plain hit.
+    let depth = |h: &Hit| h.depth.unwrap_or(f64::INFINITY);
+    hits.sort_by(|a, b| a.may_touch.cmp(&b.may_touch).then(b.rapid.cmp(&a.rapid)).then(depth(b).total_cmp(&depth(a))));
     let warnings = strings(v, "warnings");
     let alerts = strings(v, "alerts");
     if v.get("held").and_then(Value::as_bool).unwrap_or(false) {
@@ -373,15 +383,19 @@ pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
     if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
-/// One hit as a line: what, how deep and where, in the design's unit.
+/// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
+/// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
+/// words) is said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
-    let depth = hit.depth.map_or_else(|| "–".to_string(), |d| format_length(d, unit, 4));
     let at = hit.at.map_or_else(
         || "–".to_string(),
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
-    tr!("manufacture.output.hit", what = &hit.what, depth = &depth, at = &at).to_string()
+    match hit.depth {
+        Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
+        None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
+    }
 }
 
 /// The box the view frames to show a hit.
@@ -474,11 +488,18 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     let Some(list) = v.get("issues").and_then(Value::as_array) else {
         return Vec::new();
     };
+    // A folded line (the stock check's "may touch" lines, one per operation) marks every move
+    // it stands for: its own and `also_at`'s.
     list.iter()
-        .filter_map(|i| {
-            let move_index = usize::try_from(i.get("move_index")?.as_u64()?).ok()?;
+        .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
-            Some(PlayMark { operation: text(i, "operation"), move_index, red, text: text(i, "message") })
+            let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
+            i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
+                operation: text(i, "operation"),
+                move_index,
+                red,
+                text: text(i, "message"),
+            })
         })
         .collect()
 }
@@ -817,10 +838,9 @@ fn since_id() -> egui::Id {
     egui::Id::unique("sc_cam_output_since")
 }
 
-/// Draws the two buttons for `setup`, what the background check found, and the last post's
-/// answer under them. With no setup picked (several setups, none chosen) the buttons are greyed
-/// and say to pick one, and a Post already running still shows its line and Stop.
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+/// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
+/// picked (several setups, none chosen) the buttons are greyed and say to pick one.
+pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
     let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
     let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
@@ -854,6 +874,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
             post(app, id, &setup_name);
         }
     });
+}
+
+/// Draws what goes under [`buttons`]: a running Simulate or Post with its Stop (also with no
+/// setup picked), what the background check found on `setup`, and the last post's answer.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
+    let has_operations = setup.and_then(|id| app.session.doc.manufacture.setup(id)).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
     if let Some(r) = app.manufacture_actions.running.as_ref() {
         // Asked again while it runs, so the answer shows as soon as it comes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -894,10 +920,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
+    // One line for each answer and one for all the problems: the list itself is in a pop-up. A
+    // long one here ran off the panel and hid everything under it (George, 2026-12-22 and 23).
     check_lines(app, ui, setup);
-    if let Some(last) = app.manufacture_actions.last.clone().filter(|o| o.setup == setup) {
-        outcome_lines(app, ui, &last);
+    if let Some(last) = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup) {
+        answer_line(ui, last);
     }
+    let found = found_counts(app, setup);
+    crate::manufacture_warnings::summary_line(app, ui, crate::manufacture_warnings::Of::Output(setup.to_string()), found);
 }
 
 /// Simulate pressed on `setup`: the playback opens, and the check starts now when this design
@@ -937,7 +967,6 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     {
         app.manufacture_actions.check.off = !on;
     }
-    let at = revision(app);
     let c = &app.manufacture_actions.check;
     if let Some(r) = c.running.as_ref().map(|r| &r.run).filter(|r| r.setup == setup) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -955,8 +984,8 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         }
         return;
     }
-    if let Some(done) = c.done.clone().filter(|d| is_current(d, setup, at, &c.now, c.every)) {
-        outcome_lines(app, ui, &done.outcome);
+    if let Some(done) = checked_now(app, setup) {
+        answer_line(ui, done);
         return;
     }
     let (off, all_made, waits) = (c.off, c.all_made, c.waits.is_some());
@@ -979,46 +1008,97 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     }
 }
 
-/// An answer's lines: its red lines at the top, its words, its warnings and where a tool meets
-/// the part or a fixture.
-fn outcome_lines(app: &mut SolveApp, ui: &mut egui::Ui, last: &Outcome) {
-    let tone = match last.tone {
-        Tone::Done => ui_kit::StatusTone::Dim,
-        Tone::Warning => ui_kit::StatusTone::Warning,
-        Tone::Error => ui_kit::StatusTone::Error,
-    };
-    let more = last.hits.len().saturating_sub(SHOWN_HITS);
-    let more_alerts = last.alerts.len().saturating_sub(SHOWN_ALERTS);
-    let more_notes = last.notes.len().saturating_sub(SHOWN_NOTES);
-    let note_tone = ui_kit::StatusTone::Warning;
-    // What once held a post, in red at the top (George, 2026-12-08).
-    for alert in last.alerts.iter().take(SHOWN_ALERTS) {
-        ui_kit::status_line(ui, alert, ui_kit::StatusTone::Error);
+/// What the background check found in `setup`, while it holds for the design and toolpaths as
+/// they are now.
+fn checked_now<'a>(app: &'a SolveApp, setup: &str) -> Option<&'a Outcome> {
+    let c = &app.manufacture_actions.check;
+    if c.running.as_ref().is_some_and(|r| r.run.setup == setup) {
+        return None;
     }
-    if more_alerts > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_alerts.to_string()), ui_kit::StatusTone::Error);
+    c.done.as_ref().filter(|d| is_current(d, setup, revision(app), &c.now, c.every)).map(|d| &d.outcome)
+}
+
+/// An answer in one line: the cycle time, the program written, or why it failed.
+fn answer_line(ui: &mut egui::Ui, answer: &Outcome) {
+    ui_kit::status_line(ui, &answer.text, answer_tone(answer));
+}
+
+/// The color of an answer's line: dim when it went well or the list under it says what is wrong.
+fn answer_tone(answer: &Outcome) -> ui_kit::StatusTone {
+    let red = !answer.alerts.is_empty() || !answer.hits.is_empty();
+    match answer.tone {
+        Tone::Error if !red => ui_kit::StatusTone::Error,
+        Tone::Warning if !red && answer.notes.is_empty() => ui_kit::StatusTone::Warning,
+        _ => ui_kit::StatusTone::Dim,
     }
-    ui_kit::status_line(ui, &last.text, tone);
-    for note in last.notes.iter().take(SHOWN_NOTES) {
-        ui_kit::status_line(ui, note, note_tone);
+}
+
+/// What an answer found, for the list: borrowed, as the panel counts it on every frame.
+#[derive(Default)]
+struct Found<'a> {
+    /// Each red line with the hit it stands in for: an operation's red line is its worst hit
+    /// with the count of the others.
+    alerts: Vec<(&'a str, Option<&'a Hit>)>,
+    /// The other hits.
+    hits: Vec<&'a Hit>,
+    notes: &'a [String],
+}
+
+impl<'a> Found<'a> {
+    /// What `o` found, less the red lines and hits `shown` already says.
+    fn new(o: &'a Outcome, shown: Option<&Outcome>) -> Self {
+        // Looked up by its words: a thousand hits each against a thousand took over 1 ms a frame.
+        let mut said: std::collections::HashMap<&str, Vec<&Hit>> = std::collections::HashMap::new();
+        for h in shown.iter().flat_map(|s| &s.hits) {
+            said.entry(h.what.as_str()).or_default().push(h);
+        }
+        let mut hits: Vec<&Hit> = o.hits.iter().filter(|h| said.get(h.what.as_str()).is_none_or(|same| !same.contains(h))).collect();
+        let alerts = o
+            .alerts
+            .iter()
+            .filter(|a| shown.is_none_or(|s| !s.alerts.contains(a)))
+            .map(|alert| {
+                let worst = hits.iter().position(|h| !h.what.is_empty() && alert.starts_with(h.what.as_str())).map(|i| hits.remove(i));
+                (alert.as_str(), worst)
+            })
+            .collect();
+        Self { alerts, hits, notes: &o.notes }
     }
-    if more_notes > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_notes", count = &more_notes.to_string()), note_tone);
+
+    fn counts(&self) -> crate::manufacture_warnings::Counts {
+        crate::manufacture_warnings::Counts { red: self.alerts.len() + self.hits.len(), other: self.notes.len() }
     }
-    let unit = crate::length_input::unit(&app.session.doc).to_string();
-    for hit in last.hits.iter().take(SHOWN_HITS) {
-        ui.horizontal(|ui| {
-            if let Some(at) = hit.design_at
-                && ui_kit::button(ui, tr!("manufacture.output.show_hit"), ui_kit::Button::Small).clicked()
-            {
-                app.frame_bounds(hit_view(at));
-            }
-            ui_kit::status_line(ui, &hit_line(hit, &unit), ui_kit::StatusTone::Error);
+
+    fn lines(&self, unit: &str) -> Vec<crate::manufacture_warnings::Line> {
+        use crate::manufacture_warnings::Line;
+        // The other hits a red line counts go under it, not on a second line that says the same.
+        let sort = |h: &Hit| h.sort.clone();
+        let alerts = self.alerts.iter().map(|(a, h)| {
+            Line::of_toolpath((*a).to_string(), h.and_then(|h| h.depth), h.and_then(|h| h.design_at)).leading(h.map(sort).unwrap_or_default())
         });
+        let hits = self.hits.iter().map(|h| Line::of_toolpath(hit_line(h, unit), h.depth, h.design_at).under(sort(h)));
+        alerts.chain(hits).chain(self.notes.iter().map(|n| Line::words(n, false))).collect()
     }
-    if more > 0 {
-        ui_kit::status_line(ui, &tr!("manufacture.output.more_hits", count = &more.to_string()), ui_kit::StatusTone::Error);
-    }
+}
+
+/// Everything the background check and the last Post found in `setup`, each thing once: a post
+/// that carried the check's lines says them once.
+fn found<'a>(app: &'a SolveApp, setup: &str) -> [Found<'a>; 2] {
+    let checked = checked_now(app, setup);
+    let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
+    [checked.map(|o| Found::new(o, None)), last.map(|o| Found::new(o, checked))].map(Option::unwrap_or_default)
+}
+
+/// The lines of the list of `setup`.
+pub(crate) fn found_lines(app: &SolveApp, setup: &str) -> Vec<crate::manufacture_warnings::Line> {
+    let unit = crate::length_input::unit(&app.session.doc);
+    found(app, setup).iter().flat_map(|f| f.lines(unit)).collect()
+}
+
+/// How many lines [`found_lines`] gives.
+fn found_counts(app: &SolveApp, setup: &str) -> crate::manufacture_warnings::Counts {
+    let [a, b] = found(app, setup).map(|f| f.counts());
+    crate::manufacture_warnings::Counts { red: a.red + b.red, other: a.other + b.other }
 }
 
 #[cfg(test)]
