@@ -265,11 +265,41 @@ impl Query {
     #[must_use]
     pub fn edge_closest_point(&self, e: usize, p: Vec3, sag: f64) -> Option<(f64, Vec3)> {
         let points = self.edge_points(e, sag)?;
-        let [t0, t1] = self.edge_interval(e)?;
-        let (mut t, mut best, mut best_q) = points
+        let ends = self.edge_interval(e)?;
+        let near = points
             .iter()
             .map(|(t, q)| (*t, q.dist(p), *q))
             .min_by(|x, y| x.1.total_cmp(&y.1))?;
+        let found = self.edge_closest_from(e, p, ends, near);
+        // Where an edge closes on itself both its ends are the nearest point, and only the walk
+        // from the end on `p`'s side can reach it: the other is held at the join.
+        let first = points.first().is_some_and(|(t, _)| *t == near.0);
+        let last = points.last().is_some_and(|(t, _)| *t == near.0);
+        let other = if first {
+            points.last()
+        } else if last {
+            points.first()
+        } else {
+            None
+        };
+        let over = other
+            .map(|(t, q)| (*t, q.dist(p), *q))
+            .filter(|o| o.1 - near.1 <= sag)
+            .map(|o| self.edge_closest_from(e, p, ends, o));
+        Some(match over {
+            Some(o) if o.0 < found.0 => o,
+            _ => found,
+        })
+    }
+
+    /// The walk of [`Query::edge_closest_point`] from the point `q` at `t`, `best` from `p`.
+    fn edge_closest_from(
+        &self,
+        e: usize,
+        p: Vec3,
+        [t0, t1]: [f64; 2],
+        (mut t, mut best, mut best_q): (f64, f64, Vec3),
+    ) -> (f64, Vec3) {
         for _ in 0..MAX_NEWTON {
             let Some((q, d)) = self.edge_at(e, t) else {
                 break;
@@ -297,7 +327,7 @@ impl Query {
             }
             t = next;
         }
-        Some((best, best_q))
+        (best, best_q)
     }
 
     /// The exact point on face `f`'s parameter surface at `uv`.
@@ -2712,6 +2742,32 @@ mod tests {
             pt_end.dist(Vec3::new(2.0, 0.0, 0.0)) < 1e-12,
             "pt = {pt_end:?}"
         );
+    }
+
+    #[test]
+    fn a_closed_edge_is_near_from_either_side_of_its_join() {
+        // A whole circle of radius 2 in XY, joined at (2, 0, 0): a point of it a little before
+        // the join and one a little after are both on it, though the join is the nearest of the
+        // points the walk starts from.
+        let frame = Frame {
+            origin: [0., 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        };
+        let q = Query::new(Record {
+            edges: vec![super::Edge {
+                curve: Some(crate::eval::Curve::Circle { frame, radius: 2.0 }),
+                interval: [0.0, std::f64::consts::TAU],
+                faces: vec![0],
+            }],
+            faces: Vec::new(),
+        });
+        // cos 0.02 and sin 0.02, by their series to the last digit.
+        let (c, s) = (0.999_800_006_666_577_8, 0.019_998_666_693_333_08);
+        for y in [2.0 * s, -2.0 * s] {
+            let d = q.edge_distance(0, Vec3::new(2.0 * c, y, 0.0), 0.05).unwrap();
+            assert!(d < 1e-12, "y = {y}: {d}");
+        }
     }
 
     #[test]
