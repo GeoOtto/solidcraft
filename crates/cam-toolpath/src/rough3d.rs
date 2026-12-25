@@ -30,6 +30,11 @@ use crate::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, ToolpathError};
 /// and straightened inside them ([`waterline::level`]), so it steps in and out by up to a cell's
 /// diagonal. The fit may leave out that much more.
 const STEPS: f64 = 1.5;
+/// Cells more than this many tolerances wide are said.
+const COARSE_CELL: f64 = 1.5;
+/// Said where a very big area is read in cells that coarse.
+pub const COARSE_NOTE: &str =
+    "This area is very big, so its walls may keep up to {} more stock than asked, and slots less than {} wider than the tool are left";
 
 /// Most levels one operation may make.
 pub const MAX_LEVELS: usize = 2000;
@@ -871,6 +876,12 @@ impl<K: Regions + Sync> Job<'_, K> {
         let bounds = rest.as_deref().unwrap_or(boundary);
         // From outside, the room beside them too.
         let (at_lo, at_hi) = self.looked_at(bounds);
+        let cell = waterline::cell_for(at_lo, at_hi, cell);
+        if cell > COARSE_CELL * s.tolerance {
+            // The outline stands in from the exact one by up to a cell and its diagonal.
+            let more = cell * (1.0 + std::f64::consts::SQRT_2);
+            out.findings.push(Finding { at: [at_lo[0], at_lo[1], z], kind: FindingKind::note(COARSE_NOTE, &[more, 2.0 * more]) });
+        }
         let entry = Entry {
             from,
             ramp_angle: s.ramp_angle,

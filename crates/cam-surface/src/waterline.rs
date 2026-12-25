@@ -27,12 +27,18 @@ use crate::{Stack, Stop, SurfaceError, search::Surface};
 
 /// Shortest line the straightening makes when it can (mm).
 pub const MIN_SEGMENT: f64 = 0.05;
-/// Most cells along one side of the area (memory bound for the cell grid).
-pub const MAX_CELLS_ACROSS: usize = 8192;
+/// Most cells of one level's grid (memory bound).
+pub const MAX_CELLS: usize = 1 << 26;
+/// Most cells [`cell_for`] splits an area into: about 24 x 16 in at 0.004 in. Each level's time and
+/// memory go with its cells.
+const PICKED_CELLS: f64 = 24_000_000.0;
 /// Furthest an outline point a straightened line skips may lie from it, in cells.
 const MAX_CUT_OFF: f64 = 1.0;
 /// Furthest a straightened line reaches along the outline, in outline points.
 const MAX_SHORTCUT: usize = 256;
+
+/// How many cells of a column [`trace`] looks at together.
+const ALIKE: usize = 64;
 
 /// The loops of the allowed region at one height.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,6 +66,25 @@ impl Grid {
     }
     fn point(&self, i: i64, j: i64) -> [f64; 2] {
         [self.origin[0] + i as f64 * self.cell, self.origin[1] + j as f64 * self.cell]
+    }
+}
+
+/// The cell to read the area `min..max` in: `cell`, or a coarser one where the area is too big for
+/// it (George, 2026-12-23: a 2 in face mill on a part some 30 in long made no toolpath). A level
+/// read in coarser cells only ever leaves more material.
+#[must_use]
+pub fn cell_for(min: [f64; 2], max: [f64; 2], cell: f64) -> f64 {
+    let (w, h) = (max[0] - min[0], max[1] - min[1]);
+    if !(w.is_finite() && h.is_finite() && cell.is_finite() && w > 0.0 && h > 0.0 && cell > 0.0) {
+        return cell;
+    }
+    let mut cell = cell;
+    loop {
+        let over = (w / cell).ceil() * (h / cell).ceil() / PICKED_CELLS;
+        if over <= 1.0 || !over.is_finite() {
+            return cell;
+        }
+        cell *= over.sqrt().max(1.001);
     }
 }
 
@@ -125,8 +150,8 @@ fn level_with(
     }
     let n = (w / cell).ceil() as usize;
     let m = (h / cell).ceil() as usize;
-    if n > MAX_CELLS_ACROSS || m > MAX_CELLS_ACROSS {
-        return Err(SurfaceError::Parameter { name: "cell size (too fine for the area)", value: cell });
+    if n.checked_mul(m).is_none_or(|cells| cells > MAX_CELLS) {
+        return Err(SurfaceError::Parameter { name: "grid for this area (too fine for its size)", value: cell });
     }
     let mut grid = Grid { origin: min, cell, n, m, allowed: vec![false; n * m] };
     let mut out = Level::default();
@@ -256,30 +281,54 @@ fn walk(
 
 /// The outline of the allowed cells: closed loops of grid corners, allowed cells on the left.
 fn trace(g: &Grid) -> Vec<Vec<[i64; 2]>> {
-    // Directed boundary edges, allowed on the left: from each corner, where it goes.
-    let mut next: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
-    for i in 0..g.n as i64 {
-        for j in 0..g.m as i64 {
-            if !g.at(i, j) {
+    // Directed boundary edges, allowed on the left: from each corner, where it goes. Most cells
+    // have cells like themselves all round: those are passed over many at a time.
+    let edges = solidcraft_cam_par::map(g.n, |i| {
+        let line = |i: usize| g.allowed.get(i * g.m..(i + 1) * g.m);
+        let (own, before, after) = (line(i).unwrap_or_default(), i.checked_sub(1).and_then(line), line(i + 1));
+        let mut edges: Vec<([i64; 2], [i64; 2])> = Vec::new();
+        for lo in (0..g.m).step_by(ALIKE) {
+            let hi = (lo + ALIKE).min(g.m);
+            let all = |l: Option<&[bool]>| l.and_then(|l| l.get(lo..hi)).is_some_and(|c| c.iter().fold(true, |a, &b| a & b));
+            let none = own.get(lo..hi).is_none_or(|c| c.iter().fold(true, |a, &b| a & !b));
+            let ends = |j: usize| own.get(j).copied().unwrap_or(false);
+            if none || all(Some(own)) && all(before) && all(after) && lo > 0 && ends(lo - 1) && ends(hi) {
                 continue;
             }
-            // Bottom edge (outside below): left to right.
-            if !g.at(i, j - 1) {
-                next.entry([i, j]).or_default().push([i + 1, j]);
-            }
-            // Right edge: bottom to top.
-            if !g.at(i + 1, j) {
-                next.entry([i + 1, j]).or_default().push([i + 1, j + 1]);
-            }
-            // Top edge: right to left.
-            if !g.at(i, j + 1) {
-                next.entry([i + 1, j + 1]).or_default().push([i, j + 1]);
-            }
-            // Left edge: top to bottom.
-            if !g.at(i - 1, j) {
-                next.entry([i, j + 1]).or_default().push([i, j]);
+            let i = i as i64;
+            for j in lo as i64..hi as i64 {
+                if !g.at(i, j) {
+                    continue;
+                }
+                // Bottom edge (outside below): left to right.
+                if !g.at(i, j - 1) {
+                    edges.push(([i, j], [i + 1, j]));
+                }
+                // Right edge: bottom to top.
+                if !g.at(i + 1, j) {
+                    edges.push(([i + 1, j], [i + 1, j + 1]));
+                }
+                // Top edge: right to left.
+                if !g.at(i, j + 1) {
+                    edges.push(([i + 1, j + 1], [i, j + 1]));
+                }
+                // Left edge: top to bottom.
+                if !g.at(i - 1, j) {
+                    edges.push(([i, j + 1], [i, j]));
+                }
             }
         }
+        edges
+    });
+    joined(edges.into_iter().flatten())
+}
+
+/// The closed loops the directed edges (from, to) make, without the corners where one runs
+/// straight on.
+fn joined(edges: impl Iterator<Item = ([i64; 2], [i64; 2])>) -> Vec<Vec<[i64; 2]>> {
+    let mut next: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
+    for (from, to) in edges {
+        next.entry(from).or_default().push(to);
     }
     let mut loops = Vec::new();
     let mut starts: Vec<[i64; 2]> = next.keys().copied().collect();
@@ -394,4 +443,46 @@ fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
         k = best;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The outline is the one looking at every cell by itself gives, on a grid longer than 8192
+    /// cells, in the same order, with cells alike for long stretches and single odd ones between.
+    #[test]
+    fn the_outline_is_the_same_as_cell_by_cell() {
+        let mut seed = 0x5eed_2026_1223_u64;
+        let mut next = move |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        for (n, m) in [(8300, 70), (70, 8300), (200, 64), (130, 129), (1, 300), (300, 1)] {
+            let mut g = Grid { origin: [0.0; 2], cell: 0.1, n, m, allowed: vec![true; n * m] };
+            for _ in 0..40 {
+                let (i0, j0) = (next(n as u64) as usize, next(m as u64) as usize);
+                let (i1, j1) = (i0 + next(1 + n as u64 / 9) as usize, j0 + next(1 + m as u64 / 3) as usize);
+                let free = next(3) == 0;
+                for i in i0..=i1.min(n - 1) {
+                    g.allowed[i * m + j0..=i * m + j1.min(m - 1)].fill(free);
+                }
+            }
+            let mut edges = Vec::new();
+            for i in 0..n as i64 {
+                for j in (0..m as i64).filter(|&j| g.at(i, j)) {
+                    let sides = [
+                        ([i, j - 1], [i, j], [i + 1, j]),
+                        ([i + 1, j], [i + 1, j], [i + 1, j + 1]),
+                        ([i, j + 1], [i + 1, j + 1], [i, j + 1]),
+                        ([i - 1, j], [i, j + 1], [i, j]),
+                    ];
+                    edges.extend(sides.iter().filter(|(beside, ..)| !g.at(beside[0], beside[1])).map(|&(_, from, to)| (from, to)));
+                }
+            }
+            let plain = joined(edges.into_iter());
+            assert!(!plain.is_empty());
+            assert!(trace(&g) == plain, "{n} x {m}");
+        }
+    }
 }

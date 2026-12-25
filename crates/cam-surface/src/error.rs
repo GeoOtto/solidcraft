@@ -4,7 +4,7 @@
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum SurfaceError {
     /// A value that is not finite or is out of its range.
-    #[error("the {name} {value} is not usable")]
+    #[error("{}", unusable(name, *value))]
     Parameter { name: &'static str, value: f64 },
     /// A tool this crate cannot model for 3D milling, with the reason.
     #[error("tool {number} ({tool}) can't be used for 3D milling: {why}")]
@@ -21,4 +21,14 @@ pub enum SurfaceError {
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
     Cancelled,
+}
+
+/// A value that can't be used, in words: a length in inches (George reads these in the panel).
+fn unusable(name: &str, value: f64) -> String {
+    let length = !["slope", "frame axes", "facet count", "region"].iter().any(|n| name.starts_with(n));
+    if length && value.is_finite() {
+        format!("the {name} of {:.4} in can't be used", value / 25.4)
+    } else {
+        format!("the {name} can't be used ({value})")
+    }
 }
