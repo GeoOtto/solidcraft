@@ -1090,7 +1090,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
     // A check that found one problem in the first toolpath as it is now.
     let done = actions::Checked {
         setup: setup.id.clone(),
-        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        revision: (h.app.session.uid, h.app.session.work_revision()),
         toolpaths: h.app.manufacture_actions.check.now.clone(),
         outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true})),
         problems: vec![(first.clone(), 1)],

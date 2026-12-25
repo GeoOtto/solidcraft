@@ -771,7 +771,7 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
 
 /// The design as the window sees it now.
 fn revision(app: &SolveApp) -> Revision {
-    (app.session.uid, app.session.doc_revision())
+    (app.session.uid, app.session.work_revision())
 }
 
 /// The current toolpaths of `setup`'s operations, and whether every operation that is not

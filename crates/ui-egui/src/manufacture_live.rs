@@ -251,7 +251,7 @@ pub(crate) fn tick(
         }
         return;
     };
-    let text = serde_json::to_string(&(&setup, &op, app.session.doc_revision())).unwrap_or_default();
+    let text = serde_json::to_string(&(&setup, &op, app.session.work_revision())).unwrap_or_default();
     if live.seen.as_ref().map(|s| &s.0) != Some(&text) {
         live.seen = Some((text.clone(), setup, op, now));
         if let Some((_, current)) = &mut live.shown {

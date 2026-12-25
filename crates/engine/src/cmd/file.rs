@@ -3375,7 +3375,7 @@ fn write(
     // (not an undoable edit); a name the user chose is kept (#4907).
     let renamed = saved_name(&s.doc.name, s.path.as_deref(), path, s.user_named).map(|stem| (s.doc.name.clone(), stem));
     if let Some((from, to)) = &renamed {
-        rename_design(s, from, to);
+        s.as_part_of_a_save(|s| rename_design(s, from, to));
     }
     // The design keeps the choice for its later saves; a save that fails leaves it as it was.
     let kept = s.linked_bodies;
@@ -3400,7 +3400,7 @@ fn write(
     if r.is_err()
         && let Some((from, to)) = &renamed
     {
-        rename_design(s, to, from);
+        s.as_part_of_a_save(|s| rename_design(s, to, from));
     }
     r
 }
@@ -3613,8 +3613,10 @@ fn write_bytes(
     // before serializing bytes and calling `mark_saved`, so the written file matches the final
     // document and post-command execution cannot dirty the session after a successful save.
     if !s.model.is_stale() {
-        s.pin_body_names();
-        s.pin_dropped_link_names();
+        s.as_part_of_a_save(|s| {
+            s.pin_body_names();
+            s.pin_dropped_link_names();
+        });
     }
     // A rebuild still pending (a live link edit holds it): the model shown is another build's,
     // which a save never keeps as this build's. The design is saved without it, and opening it
@@ -4266,7 +4268,7 @@ impl Session {
         let base_unmodified = done.scratch_doc.as_ref().is_some_and(|base| std::sync::Arc::ptr_eq(base, &self.doc));
         if adopt_name && done.doc.name != self.doc.name {
             let (from, to) = (self.doc.name.clone(), done.doc.name.clone());
-            rename_design(self, &from, &to);
+            self.as_part_of_a_save(|s| rename_design(s, &from, &to));
         }
         // The save's copy may differ only by what the save normalized (pinned body and link
         // names): take that up so the design is not left unsaved (#29330). A rebuild still pending
@@ -4278,8 +4280,10 @@ impl Session {
             // document without evaluating it: a refresh could change it again (prune the browser,
             // solve the joints), and the file would not hold that. Otherwise the copy's document
             // is taken and evaluated.
-            self.pin_body_names();
-            self.pin_dropped_link_names();
+            self.as_part_of_a_save(|s| {
+                s.pin_body_names();
+                s.pin_dropped_link_names();
+            });
             if *self.doc != *done.doc {
                 self.doc = done.doc.clone();
                 self.refresh();

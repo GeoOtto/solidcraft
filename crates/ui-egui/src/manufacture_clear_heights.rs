@@ -80,7 +80,7 @@ impl Held {
     /// and wakes the form; without it (and in the browser) the answer is there at once. Returns
     /// whether a new answer came in. The last answer of the same setup stays until then.
     pub(crate) fn read_once(&mut self, app: &SolveApp, ctx: Option<&egui::Context>, ask: ClearAsk) -> bool {
-        let asked = Asked { ask, design: app.session.doc_revision(), folder: app.session.cam_fixture_folder.clone() };
+        let asked = Asked { ask, design: app.session.work_revision(), folder: app.session.cam_fixture_folder.clone() };
         let mut came = false;
         if let Some(w) = self.waiting.take() {
             if let Some(answer) = w.slot.get().filter(|_| w.asked == asked) {

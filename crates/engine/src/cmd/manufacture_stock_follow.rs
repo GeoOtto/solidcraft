@@ -10,6 +10,7 @@ use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Vec3};
 use solidcraft_doc::{Document, ModelState};
 
 use super::manufacture::{manufacture, part_bounds, part_bounds_in};
+use super::manufacture_same_part::same_part;
 use super::manufacture_zero::{ZeroCheck, check_setup};
 use crate::params::bad;
 use crate::{Result, Session};
@@ -93,7 +94,7 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
     let untouched = |x: &Setup| {
         before.is_some_and(|was| {
             x.part_bodies.iter().all(|name| match (was.body(name), now.body(name)) {
-                (Some(a), Some(b)) => a.body.same_shape(&b.body),
+                (Some(a), Some(b)) => same_part(&a.body, &b.body),
                 _ => false,
             })
         })

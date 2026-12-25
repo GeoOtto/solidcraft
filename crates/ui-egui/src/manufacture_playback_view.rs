@@ -229,7 +229,7 @@ fn close(st: &mut State) {
 /// replacing what it had. With nothing left, an empty list says Simulate looked and found nothing.
 /// The marks hold until the design changes or new ones come.
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>, left: Vec<String>) {
-    let revision = (app.session.uid, app.session.doc_revision());
+    let revision = (app.session.uid, app.session.work_revision());
     if let Ok(mut st) = state(ctx).lock() {
         st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks, left });
     }
@@ -263,7 +263,7 @@ fn found_lines(marks: &[PlayMark], left: &[String], on_bar: bool) -> Vec<(String
 fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     close(st);
     st.on = true;
-    let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
+    let key = (app.session.uid, app.session.work_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
         Ok(job) => job,
         Err(e) => {
@@ -437,7 +437,7 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
 /// changed since the setup was read closes the playback: what it shows is no longer the job.
 fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     poll(st);
-    let current = (app.session.uid, app.session.doc_revision());
+    let current = (app.session.uid, app.session.work_revision());
     let stale = |k: &Key| (k.0, k.1) != current;
     if st.building.as_ref().is_some_and(|b| stale(&b.key)) || st.player.as_ref().is_some_and(|(k, _)| stale(k)) {
         close(st);
