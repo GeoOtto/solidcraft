@@ -261,7 +261,7 @@ struct PartIssues {
 
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
 /// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
-const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
+const PROBE_CHECKED: &str = "checked against the part and the fixtures when generated, not against the stock left";
 
 /// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
 /// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
@@ -867,6 +867,12 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 }
                 FindingKind::ProbeTurnedJaw { jaw } => {
                     format!("{op} probes the back of {jaw}: that jaw is reversed, so pick the face that holds the stock")
+                }
+                FindingKind::ProbeNearFixture { fixture, gap } => {
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
                 }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {

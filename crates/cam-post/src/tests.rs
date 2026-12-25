@@ -1595,6 +1595,7 @@ fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
             update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
             angle: Default::default(),
             print,
+            depth: None,
         }));
         s.operations.push(op);
         run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)

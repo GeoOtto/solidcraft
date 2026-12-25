@@ -4520,6 +4520,138 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     assert!(base.regions.iter().all(|r| Solidcore.regions_overlap(&past, r, 1e-9) == Some(false)));
 }
 
+/// A 60 x 60 x 20 plate with a 20 mm hole through its middle, its top at Z20, `cuts` made in it.
+fn holed_plate(cuts: &[(&str, Value)]) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 10, "height": 40, "base": [30, 30, -10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    for (command, cut) in cuts {
+        let mut cut = cut.clone();
+        cut["operation"] = json!("cut");
+        cut["targets"] = json!(["Part"]);
+        run(&mut s, command, cut);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+fn wall_of_radius(s: &Session, r: f64) -> String {
+    face_named(s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-9))
+}
+
+/// The wall a bore's probe goes by is what stands at all four of its touches: an edge's highest
+/// and lowest say nothing of a side cut away (Verify Vera, 2026-12-25).
+#[test]
+fn a_bores_wall_is_measured_where_the_probe_touches_it() {
+    use solidcraft_cam_toolpath::probe::ProbeFeature;
+    let heights = |cuts: &[(&str, Value)]| {
+        let (s, _) = holed_plate(cuts);
+        let st = s.world_state().unwrap();
+        let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        let name = wall_of_radius(&s, 10.0);
+        let (b, i) = locate(&st, &["Part".to_string()], &name, RefKind::Face).unwrap();
+        let ProbeFeature::Cylinder { bottom, top, internal: true, .. } = probe_target(&frame, b, i, &name).unwrap() else { panic!("not a bore") };
+        (bottom, top)
+    };
+    let is = |got: (f64, f64), want: (f64, f64)| assert!((got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4, "{got:?}, not {want:?}");
+    let boxed = |l: f64, w: f64, h: f64, corner: [f64; 3]| ("solid.box", json!({"length": l, "width": w, "height": h, "corner": corner}));
+    is(heights(&[]), (0.0, 20.0));
+    // A step across the +X side of the top, 6 deep: the wall there ends at 14.
+    is(heights(&[boxed(30.0, 60.0, 6.0, [35.0, 0.0, 14.0])]), (0.0, 14.0));
+    // The same step beside the touch, past 45 degrees: nothing changes.
+    is(heights(&[boxed(5.0, 5.0, 6.0, [36.0, 36.0, 14.0])]), (0.0, 20.0));
+    // Steps under it too, at -Y.
+    is(heights(&[boxed(30.0, 60.0, 6.0, [35.0, 0.0, 14.0]), boxed(60.0, 25.0, 5.0, [0.0, 0.0, 0.0])]), (5.0, 14.0));
+    // A 4 mm cross hole along X at Z15: the wall over it (17 to 20) is where it is touched; at
+    // Z19 less than a millimetre is left over it, so it is under it.
+    let cross = |z: f64| ("solid.cylinder", json!({"radius": 2, "height": 80, "base": [-10, 30, z], "axis": [1, 0, 0]}));
+    is(heights(&[cross(15.0)]), (17.0, 20.0));
+    is(heights(&[cross(17.5)]), (0.0, 15.5));
+    // One whole side open: no wall to touch there.
+    let (bottom, top) = heights(&[boxed(30.0, 10.0, 30.0, [35.0, 25.0, -5.0])]);
+    assert!(top - bottom < 1e-9, "{bottom} to {top}");
+}
+
+/// A short bore's ball goes past its wall into the opening under it. While the stock before the
+/// toolpath still stands there it says so; once that is cut it says nothing, and a bore whose wall
+/// reaches the tip never does (Verify Vera, 2026-12-25).
+#[test]
+fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
+    let said = |g: &Value| -> Vec<String> {
+        let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        findings
+            .iter()
+            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter(|t| t.contains("under this hole's wall"))
+            .collect()
+    };
+    // Turned over: the 30 wide slot is under the top 2 mm, its floor at Z8, open at both ends.
+    let slot = ("solid.box", json!({"length": 80, "width": 30, "height": 10, "corner": [-10, 15, 8]}));
+    let (mut s, setup) = holed_plate(&[slot]);
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let moves = moves_of(&mut s, probe.as_str().unwrap());
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).unwrap_or_else(|| panic!("no cycle: {g}"));
+    // Halfway down the 2 mm of wall, the tip 3 lower.
+    assert!((cycle.to[2] - 16.0).abs() < 1e-6, "{cycle:?}");
+    assert!(said(&g).len() == 1 && said(&g)[0].starts_with("Stock may still stand"), "{g}");
+    // A smaller hole drilled first: what is left round it still meets the ball.
+    let mut drill = end_mill("D");
+    drill["number"] = json!(4);
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "D", "kind": {"kind": "three_axis", "strategy": "drill", "holes": [bore], "cycle": {"cycle": "drill", "dwell_s": 0.0}},
+               "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0, "before": probe}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    assert_eq!(said(&g).len(), 1, "{g}");
+    // The hole bored right through first: nothing under the wall, nothing said. The probe is made
+    // again for it, since what it reads changed.
+    let heights = json!({"top": 20.0, "bottom": 5.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "M", "kind": {"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights},
+               "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0, "before": probe}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    assert!(said(&g).is_empty(), "{g}");
+    // A deep hole in raw stock: the ball stays on the wall, and no stock is read.
+    let (mut s, setup) = holed_plate(&[]);
+    let bore = wall_of_radius(&s, 10.0);
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let moves = moves_of(&mut s, probe.as_str().unwrap());
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. }) && (m.to[2] - 13.0).abs() < 1e-9), "{moves:?}");
+    assert!(said(&g).is_empty(), "{g}");
+}
+
 #[test]
 fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();

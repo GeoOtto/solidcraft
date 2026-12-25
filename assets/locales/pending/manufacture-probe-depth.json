@@ -1,0 +1,74 @@
+{
+  "en": {
+    "ui.cam.finding.probe_near_fixture": "The probe's tip passes only {gap} over {fixture}. Type a smaller depth, or hold the part higher.",
+    "ui.cam_op_probe_depth": "Depth",
+    "ui.cam_op_probe_depth_auto": "Automatic",
+    "ui.cam_op_probe_depth_typed": "Typed",
+    "ui.cam_op_probe_depth_value": "Tip below the top",
+    "ui.cam_op_tip_probe_depth": "How deep the probe goes beside the wall. Automatic picks a depth on the wall and keeps the tip clear of the vise jaws.",
+    "ui.cam_op_tip_probe_depth_value": "How far the ball's tip goes below the top of the wall. The toolpath warns when that is close to the vise."
+  },
+  "de": {
+    "ui.cam.finding.probe_near_fixture": "Die Tasterspitze geht nur {gap} über {fixture} hinweg. Eine kleinere Tiefe eingeben oder das Teil höher spannen.",
+    "ui.cam_op_probe_depth": "Tiefe",
+    "ui.cam_op_probe_depth_auto": "Automatisch",
+    "ui.cam_op_probe_depth_typed": "Eingegeben",
+    "ui.cam_op_probe_depth_value": "Spitze unter der Oberkante",
+    "ui.cam_op_tip_probe_depth": "Wie tief der Taster neben der Wand geht. Automatisch wählt eine Tiefe an der Wand und hält die Spitze frei von den Schraubstockbacken.",
+    "ui.cam_op_tip_probe_depth_value": "Wie weit die Kugelspitze unter die Oberkante der Wand geht. Der Werkzeugweg warnt, wenn das nah am Schraubstock ist."
+  },
+  "ja": {
+    "ui.cam.finding.probe_near_fixture": "プローブの先端が {fixture} の上をわずか {gap} で通ります。深さを小さく入力するか、部品を高く固定してください。",
+    "ui.cam_op_probe_depth": "深さ",
+    "ui.cam_op_probe_depth_auto": "自動",
+    "ui.cam_op_probe_depth_typed": "入力",
+    "ui.cam_op_probe_depth_value": "上端から先端まで",
+    "ui.cam_op_tip_probe_depth": "壁の横でプローブが下りる深さ。自動では壁に合う深さを選び、先端をバイスの口金から離します。",
+    "ui.cam_op_tip_probe_depth_value": "球の先端が壁の上端から下がる距離。バイスに近いときはツールパスが警告します。"
+  },
+  "ko": {
+    "ui.cam.finding.probe_near_fixture": "프로브 끝이 {fixture} 위로 {gap}만 두고 지나갑니다. 더 작은 깊이를 입력하거나 부품을 더 높게 고정하세요.",
+    "ui.cam_op_probe_depth": "깊이",
+    "ui.cam_op_probe_depth_auto": "자동",
+    "ui.cam_op_probe_depth_typed": "입력",
+    "ui.cam_op_probe_depth_value": "윗면에서 끝까지",
+    "ui.cam_op_tip_probe_depth": "벽 옆에서 프로브가 내려가는 깊이입니다. 자동은 벽에 맞는 깊이를 고르고 끝이 바이스 조에 닿지 않게 합니다.",
+    "ui.cam_op_tip_probe_depth_value": "볼 끝이 벽 윗면 아래로 내려가는 거리입니다. 바이스에 가까우면 툴패스가 경고합니다."
+  },
+  "zh": {
+    "ui.cam.finding.probe_near_fixture": "测头尖端仅以 {gap} 的间隙越过 {fixture}。请输入较小的深度，或将零件装夹得更高。",
+    "ui.cam_op_probe_depth": "深度",
+    "ui.cam_op_probe_depth_auto": "自动",
+    "ui.cam_op_probe_depth_typed": "输入",
+    "ui.cam_op_probe_depth_value": "尖端低于顶面",
+    "ui.cam_op_tip_probe_depth": "测头在壁旁下探的深度。自动会在壁上选择深度，并使尖端避开虎钳钳口。",
+    "ui.cam_op_tip_probe_depth_value": "测球尖端低于壁顶的距离。靠近虎钳时刀路会发出警告。"
+  },
+  "vi": {
+    "ui.cam.finding.probe_near_fixture": "Đầu dò chỉ đi qua phía trên {fixture} {gap}. Nhập độ sâu nhỏ hơn hoặc kẹp chi tiết cao hơn.",
+    "ui.cam_op_probe_depth": "Độ sâu",
+    "ui.cam_op_probe_depth_auto": "Tự động",
+    "ui.cam_op_probe_depth_typed": "Nhập",
+    "ui.cam_op_probe_depth_value": "Đầu bi dưới mép trên",
+    "ui.cam_op_tip_probe_depth": "Độ sâu đầu dò đi xuống cạnh thành. Tự động chọn độ sâu trên thành và giữ đầu bi cách xa má ê tô.",
+    "ui.cam_op_tip_probe_depth_value": "Khoảng đầu bi đi xuống dưới mép trên của thành. Đường chạy dao cảnh báo khi gần ê tô."
+  },
+  "ar": {
+    "ui.cam.finding.probe_near_fixture": "يمر طرف المجس فوق {fixture} بمسافة {gap} فقط. أدخل عمقًا أصغر أو ثبّت القطعة أعلى.",
+    "ui.cam_op_probe_depth": "العمق",
+    "ui.cam_op_probe_depth_auto": "تلقائي",
+    "ui.cam_op_probe_depth_typed": "مُدخل",
+    "ui.cam_op_probe_depth_value": "الطرف تحت الحافة العليا",
+    "ui.cam_op_tip_probe_depth": "عمق نزول المجس بجانب الجدار. يختار التلقائي عمقًا على الجدار ويُبقي الطرف بعيدًا عن فكي الملزمة.",
+    "ui.cam_op_tip_probe_depth_value": "مسافة نزول طرف الكرة تحت أعلى الجدار. يحذّر مسار الأداة عندما يقترب ذلك من الملزمة."
+  },
+  "he": {
+    "ui.cam.finding.probe_near_fixture": "קצה הגשש עובר רק {gap} מעל {fixture}. הקלידו עומק קטן יותר או הדקו את החלק גבוה יותר.",
+    "ui.cam_op_probe_depth": "עומק",
+    "ui.cam_op_probe_depth_auto": "אוטומטי",
+    "ui.cam_op_probe_depth_typed": "מוקלד",
+    "ui.cam_op_probe_depth_value": "הקצה מתחת לשפה העליונה",
+    "ui.cam_op_tip_probe_depth": "כמה עמוק הגשש יורד לצד הדופן. אוטומטי בוחר עומק על הדופן ושומר את הקצה הרחק מלסתות המלחציים.",
+    "ui.cam_op_tip_probe_depth_value": "כמה קצה הכדור יורד מתחת לראש הדופן. מסלול הכלי מזהיר כשזה קרוב למלחציים."
+  }
+}
