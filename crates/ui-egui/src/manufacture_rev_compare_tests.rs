@@ -388,3 +388,10 @@ fn a_message_stands_clear_of_the_card() {
     let note = crate::scenario::rect_of("toast").unwrap();
     assert!(!card.intersects(note), "{note} behind {card}");
 }
+
+/// With no face the same all over, the line says so and gives no count of 0.
+#[test]
+fn no_face_the_same_is_said_in_words() {
+    assert_eq!(super::lined_up_words(3), "Lined up on 3 faces that are the same. Point here to see them.");
+    assert_eq!(super::lined_up_words(0), "No face is the same all over. Lined up on the ones still in the same place.");
+}
