@@ -3531,6 +3531,7 @@ fn setup() -> Setup {
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,

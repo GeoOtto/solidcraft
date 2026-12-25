@@ -34,8 +34,8 @@ pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
-    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount,
-    Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
+    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef,
+    Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon, holding_use,
 };
 pub use machine::{
     Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop,
@@ -57,7 +57,7 @@ pub use probe::{
     AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind,
     ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
-pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
+pub use setup::{FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
