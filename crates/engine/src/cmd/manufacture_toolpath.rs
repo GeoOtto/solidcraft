@@ -4517,8 +4517,8 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
         serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
     }
-    // 3D finishing and hole work also depend on every operation before them in the setups their
-    // stock comes from (those toolpaths make the stock their rapids keep out of), and on those setups.
+    // 3D finishing, rest roughing and hole work also depend on every operation before them in the setups their
+    // stock comes from (those toolpaths make the stock they read or keep out of), and on those setups.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
@@ -4939,20 +4939,26 @@ fn starts_over_stock(strategy: &Strategy) -> bool {
     matches!(strategy, Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Bore { .. })
 }
 
-/// For a 3D finishing operation (`oi` of setup `si`: Parallel, Steep and shallow; their rapids
-/// keep out of the stock left, see [`super::manufacture_surface::FinishFrom`]) or one that comes
-/// down over holes ([`starts_over_stock`]), the setups whose
-/// operations make the stock it starts from, first to run first: its own, and before it each
-/// setup whose leftover stock that one starts from. `None` for any other operation.
+/// For an operation that reads the stock the operations before it leave (`oi` of setup `si`):
+/// 3D finishing (Parallel, Steep and shallow; their rapids keep out of it, see
+/// [`super::manufacture_surface::FinishFrom`]), 3D Adaptive with rest on (it cuts only where that
+/// stock is) and one that comes down over holes ([`starts_over_stock`]), the setups whose
+/// operations make that stock, first to run first: its own, and before it each setup whose
+/// leftover stock that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
     let op = mfg.setups.get(si)?.operations.get(oi)?;
-    let finish = match &op.kind {
-        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => {
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. }) || starts_over_stock(st)
-        }
+    let reads = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } => true,
+            // Rest roughing first in a setup that starts from its own stock clears that stock
+            // as ordinary roughing: the raw stock read as a rest area only adds little circles
+            // round its edge skin.
+            Strategy::Adaptive3d { rest, .. } => *rest && (oi > 0 || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. }))),
+            _ => starts_over_stock(st),
+        },
         OperationKind::MultiAxis(_) => false,
     };
-    if !finish {
+    if !reads {
         return None;
     }
     Some(stock_chain(mfg, si))
@@ -6041,8 +6047,7 @@ fn fed_through_stock(strategy: &Strategy, over: &Over<'_>, moves: &[solidcraft_d
 /// bottom typed as a reference is the one cut). `None` for every other strategy. A finishing
 /// operation's rapids keep out of the conservative in-process stock the operations before it
 /// leave ([`stock_before`]); one whose stock can't be made still goes ahead from the raw stock's
-/// top, said in a note. Rest roughing (3D adaptive reading that stock) comes with the 3D
-/// adaptive's rest switch (#100); until then 3D adaptive clears everything inside its boundary.
+/// top, said in a note. 3D Adaptive with its rest switch on cuts only what that stock still has.
 #[allow(clippy::type_complexity)]
 fn surface_toolpath(
     s: &Session,
@@ -6067,7 +6072,7 @@ fn surface_toolpath(
         _ => None,
     };
     let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));
-    // The stock the operations before leave, for a finishing operation's rapids.
+    // The stock the operations before leave, for rest roughing and a finishing operation's rapids.
     let mfg = &s.doc.manufacture;
     // Hole work reads it for itself ([`holes_over_stock`]).
     let chain =
@@ -6088,13 +6093,30 @@ fn surface_toolpath(
         let stock = ends.after_setup(&setup.id).ok_or_else(|| "the simulation did not reach this setup".to_string())?;
         super::manufacture_surface::StockLeft::new(stock, setup, work_plane).map(|l| (l, *leftover))
     });
+    // 3D Adaptive with rest on cuts only where that stock is; the finishing strategies keep
+    // their rapids out of it.
+    let rough = matches!(strategy, Some(Strategy::Adaptive3d { .. }));
+    let mut unread = None;
+    let rest: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining> = match (&chain, &left) {
+        (Some(_), Ok(Ok((stock, _)))) if rough => Some(stock),
+        (Some(_), Ok(Err(why))) if rough => {
+            unread = Some(why.clone());
+            None
+        }
+        (Some(_), Err(why)) if rough => {
+            unread = Some((*why).clone());
+            None
+        }
+        _ => None,
+    };
     let finish = match (&chain, &left) {
         (None, _) => None,
+        _ if rough => None,
         (Some(_), Ok(Ok((stock, leftover)))) => Some(super::manufacture_surface::FinishFrom::Left { stock, leftover: *leftover }),
         (Some(_), Ok(Err(why))) => Some(super::manufacture_surface::FinishFrom::Unread(why.clone())),
         (Some(_), Err(why)) => Some(super::manufacture_surface::FinishFrom::Unread((*why).clone())),
     };
-    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, setup, op, tool, None, keep, finish, surface_stop)?;
+    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, setup, op, tool, rest, keep, finish, surface_stop)?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -6106,6 +6128,15 @@ fn surface_toolpath(
         }
         // An operation before that could not be made counts as cutting nothing: said.
         let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+        if let Some(why) = unread {
+            toolpath.findings.push(Finding {
+                at,
+                kind: FindingKind::note(
+                    format!("Rest roughing could not read the stock left before it, so it clears everything inside the boundary ({why})"),
+                    &[],
+                ),
+            });
+        }
         toolpath.findings.extend(cut_nothing(skipped, at));
         used.extend(chain.iter().flat_map(|(_, _, c)| chain_bodies(mfg, c)));
         used.sort();
