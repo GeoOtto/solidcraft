@@ -1792,6 +1792,17 @@ fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
 /// A stock body's facets hear the kernel's stop, in the mesher and in putting them together: they
 /// are refused, never fewer facets than the body has.
 #[test]
+fn a_stop_ends_the_reading_of_a_parts_edges() {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let read = || PartSolid::new(vec![block.clone()]).map(|p| p.members[0].seams.is_some());
+    let stop = solidcraft_kernel::Stop::new();
+    assert_eq!(stop.within(read), Ok(true));
+    stop.stop();
+    assert!(stop.within(read).is_err());
+    assert_eq!(read(), Ok(true));
+}
+
+#[test]
 fn a_stop_ends_the_reading_of_a_stock_body() {
     let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
     let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());

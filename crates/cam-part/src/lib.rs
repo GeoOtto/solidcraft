@@ -134,6 +134,8 @@ fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<V
         return None;
     }
     let record = body.record();
+    // A big casting's thousands of edges take a good part of a second.
+    let stop = facets::Stopping::here();
     let vertices = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v)).fold(tolerance, f64::max);
     let off = lines
         .iter()
@@ -141,7 +143,7 @@ fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<V
         .enumerate()
         .map(|(e, (points, (on, _)))| {
             let stated = (body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices)), false);
-            let Some(first) = points.first() else { return stated };
+            let Some(first) = points.first().filter(|_| stop.look(0).is_ok()) else { return stated };
             let point = points.iter().all(|p| (*p - *first).len() <= 1e-12);
             let surfaces: Vec<&SurfaceBound> = match on.as_slice() {
                 [f, g] if f != g => match (bounds.get(*f as usize), bounds.get(*g as usize)) {
@@ -218,6 +220,7 @@ impl PartSolid {
         let mut members = Vec::with_capacity(bodies.len());
         let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = -lo;
+        let stop = facets::Stopping::here();
         for body in bodies {
             let b = body.exact_bounds().map_err(|e| failed("the body's box", e))?;
             let (blo, bhi) = (Vec3::new(b.min.x, b.min.y, b.min.z), Vec3::new(b.max.x, b.max.y, b.max.z));
@@ -250,7 +253,14 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             // A stock's body is asked for its distance only, never whether it misses a cylinder.
-            let seams = if meshes { None } else { seams_of(&body, &bounds, tolerance) };
+            let seams = if meshes {
+                None
+            } else {
+                let seams = seams_of(&body, &bounds, tolerance);
+                // Stopped, its edges were passed over.
+                stop.look(0).map_err(ObstacleError::Failed)?;
+                seams
+            };
             members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());

@@ -279,18 +279,18 @@ impl FacetSolid {
 /// The kernel's stop over the work of this thread, asked while a part's facets are put together:
 /// a casting has hundreds of thousands, a second or more of work after the mesher has ended
 /// (George, 2026-12-24: "Stop still doesn't work").
-struct Stopping(Option<Box<dyn Fn() -> bool>>);
+pub(crate) struct Stopping(Option<Box<dyn Fn() -> bool>>);
 
 /// Facets, corners or edges between two looks for a stop.
 const LOOK_EVERY: usize = 4096;
 
 impl Stopping {
-    fn here() -> Stopping {
+    pub(crate) fn here() -> Stopping {
         Stopping(solidcraft_kernel::stop_token().map(|t| -> Box<dyn Fn() -> bool> { Box::new(move || t.is_cancelled()) }))
     }
 
     /// An error once stopped; asked at every [`LOOK_EVERY`]th `n`.
-    fn look(&self, n: usize) -> Result<(), String> {
+    pub(crate) fn look(&self, n: usize) -> Result<(), String> {
         if n.is_multiple_of(LOOK_EVERY) && self.0.as_ref().is_some_and(|stopped| stopped()) { Err("stopped".into()) } else { Ok(()) }
     }
 }
