@@ -1271,10 +1271,11 @@ fn a_setup_has_one_clearance_to_fixtures_for_all_its_toolpaths() {
     assert_eq!(sent(&h, &f), Ok(None), "opened and saved as it is");
     f.workholding.clearance = "0".into();
     assert_eq!(sent(&h, &f).unwrap().unwrap()["set"]["axial"], 0.0, "none at all is fine");
-    for back in [".1", " "] {
-        f.workholding.clearance = back.into();
-        assert_eq!(sent(&h, &f), Ok(Some(json!({"set": null}))), "{back:?} is the shop's own again");
-    }
+    f.workholding.clearance = " ".into();
+    assert_eq!(sent(&h, &f), Ok(Some(json!({"set": null}))), "emptied, it is the shop's own again");
+    f.workholding.clearance = ".1".into();
+    let set = sent(&h, &f).unwrap().unwrap();
+    assert!((set["set"]["radial"].as_f64().unwrap() - 2.54).abs() < 1e-9, "typed, the shop's distance is the setup's own: {set}");
     f.workholding.clearance = "-.01".into();
     assert!(sent(&h, &f).unwrap_err().contains("Clearance to fixtures"));
 }

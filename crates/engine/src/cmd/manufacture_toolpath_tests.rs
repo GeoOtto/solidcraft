@@ -1130,13 +1130,21 @@ fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() 
     let floor = floor_face(&s);
     let mut pocket = |bottom: f64| add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}));
     let (follows, own) = (pocket(15.0), pocket(16.0));
+    // One with its own that starts from the holes drills before it left, which follow the setup's.
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+    let hole = hole_face(&s);
+    let bore = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": true, "passes": passes(20.0, 12.0)});
+    let bore = add_op_with(&mut s, &setup, "T2", bore);
     let avoid = |mm: f64| json!({"set": {"radial": mm, "axial": mm}});
-    run(&mut s, "cam.operation.update", json!({"operation": own, "fixture_avoid": avoid(1.0)}));
-    run(&mut s, "cam.operation.generate", json!({"operation": follows}));
-    run(&mut s, "cam.operation.generate", json!({"operation": own}));
+    for op in [&own, &bore] {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "fixture_avoid": avoid(1.0)}));
+    }
+    for op in [&follows, &own, &bore] {
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    }
     assert!(out_of_date_operations(&s).is_empty());
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_avoid": avoid(0.5)}));
-    assert_eq!(out_of_date_operations(&s), vec![follows]);
+    assert_eq!(out_of_date_operations(&s), vec![follows, bore]);
 }
 
 #[test]

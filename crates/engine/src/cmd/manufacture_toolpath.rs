@@ -5066,8 +5066,9 @@ fn key_with(
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
-    // One with its own clearance to fixtures doesn't follow the setup's.
-    if op.fixture_avoid.is_some() {
+    // One with its own clearance to fixtures doesn't follow the setup's, unless it reads what
+    // earlier ones left: those may follow it. (Rest roughing's setups are hashed whole below.)
+    if op.fixture_avoid.is_some() && !reads_earlier(setup, oi) {
         bare.fixture_avoid = None;
     }
     let op = what_it_cuts(op);

@@ -624,8 +624,9 @@ pub fn show_clearance(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFiel
     });
 }
 
-/// The `fixture_avoid` parameter the box makes: `None` while it is as it opened. The shop's own
-/// distance, or nothing, clears the setup's.
+/// The `fixture_avoid` parameter the box makes: `None` while it is as it opened. Emptied, it
+/// clears the setup's. The shop's own distance typed is the setup's own like any other, so it
+/// stands over a person's default too.
 pub fn clearance_param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
     let typed = f.clearance.trim();
     if typed == f.clearance_was.trim() {
@@ -640,8 +641,7 @@ pub fn clearance_param(doc: &Document, f: &WorkholdingFields) -> Result<Option<V
     if !avoid.is_valid() {
         return Err(bad(typed));
     }
-    let set = ((off - FixtureAvoid::DEFAULT.radial).abs() > 1e-6).then(|| json!({"radial": off, "axial": off}));
-    Ok(Some(json!({ "set": set })))
+    Ok(Some(json!({"set": {"radial": off, "axial": off}})))
 }
 
 /// Fields for a NEW setup holding `uses` (a setup template's fixtures). The library is read on the
