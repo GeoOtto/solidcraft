@@ -5469,6 +5469,37 @@ fn a_rapid_into_a_plates_edge_less_than_the_skin_deep_is_a_sure_hit() {
 }
 
 #[test]
+fn a_t_slot_cutter_pulled_up_into_a_thin_lip_is_a_hit_by_one_look_or_the_other() {
+    // Vera, 2026-12-25: over a lower shoulder of the tool no more than two skins of stock counts as
+    // the skin of the levels cut before, so a real lip that thin is told by the second look alone.
+    let cell = 1.0;
+    let mut slot = tool(ToolKind::SlotMill, 20.0, 0.0, 4.0, 40.0, 8.0);
+    slot.shoulder_length = 40.0;
+    let segments = vec![HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 30.0 }];
+    slot.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let opening = flat(10.0);
+    for (lip, seen_at_once) in [(0.9, false), (3.0, true)] {
+        // The slot opened for the shank, then the cutter in along it from the end, its flutes' top
+        // `lip` under the plate's.
+        let z = -lip - 4.0;
+        let open = named("open", vec![rapid([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, z]), line([50.0, 20.0, z]), line([-20.0, 20.0, z])]);
+        let under = named("under", vec![rapid([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, z]), line([50.0, 20.0, z]), rapid([50.0, 20.0, 30.0])]);
+        let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+        let operations = vec![OperationRun { toolpath: &open, tool: &opening }, OperationRun { toolpath: &under, tool: &slot }];
+        let run = SetupRun { setup: &s, operations };
+        let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+        let p = process::run(&[run], &[], &options, &|| false).unwrap();
+        let seen = &p.operation("op1", "under").unwrap().report.as_ref().unwrap().events;
+        let is_up = |e: &&SimEvent| e.move_index == 3 && e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes };
+        let up: Vec<_> = seen.iter().filter(is_up).collect();
+        assert!(matches!(up[..], [e] if e.within_erosion != seen_at_once), "{lip}: {seen:?}");
+        let sure = sure_in_a_plate(plate(), cell, &[(open, opening.clone()), (under, slot.clone())]);
+        let up: Vec<_> = sure.iter().filter(|(op, _)| op == "under").flat_map(|(_, events)| events).filter(is_up).collect();
+        assert!(matches!(up[..], [e] if near(e.depth, lip, 0.06)), "{lip}: {sure:?}");
+    }
+}
+
+#[test]
 fn a_tool_back_in_its_own_cut_or_just_touching_is_no_sure_hit() {
     let tool = flat(10.0);
     for cell in [0.3, 0.7, 1.5] {
