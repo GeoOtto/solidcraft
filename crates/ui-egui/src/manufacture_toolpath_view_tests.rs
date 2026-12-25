@@ -222,7 +222,7 @@ fn the_panel_and_the_open_form_show_the_cut_time_in_a_narrow_panel() {
     let mut h = Harness::new();
     h.app.preferences.default_units = "in".into();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
-    h.app.run("solid.box", json!({"length": 6.0 * IN, "width": 4.0 * IN, "height": IN, "body_name": "Part"})).unwrap();
+    h.app.run("solid.box", json!({"length": 6, "width": 4, "height": 1, "body_name": "Part"})).unwrap();
     let mut half = tool();
     for (key, inches) in [
         ("diameter", 0.5),
@@ -249,7 +249,9 @@ fn the_panel_and_the_open_form_show_the_cut_time_in_a_narrow_panel() {
     let op = face(0.35);
     face(0.25);
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
-    assert!(shown_toolpaths(&h.app.session)[0].cut_time.rapid_s.is_some_and(|r| r > 0.0));
+    // 13 passes .35 apart, each about 7 in long at 60 in/min: a minute and a half, with the rapids.
+    let time = shown_toolpaths(&h.app.session)[0].cut_time;
+    assert!((70.0..150.0).contains(&time.feed_s) && time.rapid_s.is_some_and(|r| r > 0.0), "{time:?}");
     crate::manufacture_window::open(&mut h.app);
     // Only the one made is wanted here: with live updates on the other would be made too.
     if let Some(w) = h.app.manufacture.as_mut() {
