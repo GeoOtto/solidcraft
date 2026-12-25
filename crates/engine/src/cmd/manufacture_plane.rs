@@ -560,16 +560,33 @@ pub fn walls_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     let su = s.doc.manufacture.setup(setup)?;
     let f = frame_of(su, plane)?;
     let mut foot = None;
+    // Each body's queries, and its edges by the faces they bound, made once: an outline can have
+    // hundreds of edges.
+    type Round = std::collections::HashMap<usize, Vec<usize>>;
+    let mut asked: std::collections::HashMap<&str, (solidcraft_kernel::query::Query, Round)> = std::collections::HashMap::new();
     for reference in edges {
         let (b, e) = locate(st, &su.part_bodies, reference, RefKind::Edge).ok()?;
+        let all = b.edge_points();
+        let (q, round) = asked.entry(b.name.as_str()).or_insert_with(|| {
+            let mut round = Round::new();
+            for (i, (faces, _)) in all.iter().enumerate() {
+                for face in faces {
+                    round.entry(*face as usize).or_default().push(i);
+                }
+            }
+            (solidcraft_kernel::query::Query::of(&b.body), round)
+        });
         let [low, high] = edge_height_range(&b.body, e, &f)?;
         if high - low > LEVEL_MM {
             return None;
         }
-        let q = solidcraft_kernel::query::Query::of(&b.body);
         let [t0, t1] = q.edge_interval(e)?;
         let (p, _) = q.edge_at(e, 0.5 * (t0 + t1))?;
         let upright = |face: usize| {
+            // A flat face says it itself, without looking for the point on it.
+            if let Some(FaceSurface::Plane { normal, .. }) = true_shape::face_surface(&b.body, face) {
+                return f.dir_in(arr(normal.vec()))[2].abs() < WALL_LEAN;
+            }
             let n = q.face_uv(face, p, 1e-3).and_then(|uv| q.face_normal(face, uv));
             n.is_some_and(|n| f.dir_in(arr(n))[2].abs() < WALL_LEAN)
         };
@@ -577,7 +594,7 @@ pub fn walls_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
         let mut own: Option<f64> = None;
         for face in q.edge_faces(e).into_iter().filter(|face| upright(*face)) {
             let (mut lo, mut hi, mut step) = (f64::MAX, f64::MIN, f64::MIN);
-            for (_, pts) in b.edge_points().iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == face)) {
+            for (_, pts) in round.get(&face).into_iter().flatten().filter_map(|i| all.get(*i)) {
                 let pts: Vec<[f64; 3]> = pts.iter().map(|p| f.point_in(arr(*p))).collect();
                 let (l, h) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[2]), h.max(p[2])));
                 (lo, hi) = (lo.min(l), hi.max(h));
