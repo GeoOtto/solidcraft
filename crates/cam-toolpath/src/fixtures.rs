@@ -360,6 +360,58 @@ pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &T
     }
 }
 
+/// Steps a smaller clearance is offered in, mm: .001".
+const LESS_STEP: f64 = 0.0254;
+
+/// For each fixture in the way only because the tool runs close over it, down to `lowest`: the
+/// place of its finding in `findings`, the clearance now and the one that lets it by, whole thousandths, so nobody has to guess it (George's part in low
+/// jaws, 2026-12-24: the shop runs .0036" over them and the .100" default left the sides uncut).
+/// A fixture that stands higher than the cut anywhere is left out: how close it may come depends
+/// on the path beside it. Called before [`call_by_piece`], with the fixtures' own names.
+pub(crate) fn cut_with_less(findings: &[Finding], fixtures: &dyn Fixtures, lowest: f64) -> Vec<(usize, [f64; 2])> {
+    let off = avoid_of(fixtures);
+    // The one box sets both ways: with two values saved there is no one number to name.
+    let (Some(top), true) = (fixtures.top(), (off.radial - off.axial).abs() < 1e-9) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut said: BTreeSet<&str> = BTreeSet::new();
+    for (i, f) in findings.iter().enumerate() {
+        let FindingKind::FixtureBlocked { fixture, .. } = &f.kind else { continue };
+        if !said.insert(fixture) {
+            continue;
+        }
+        let low = lowest.min(f.at[2]);
+        let clears = |by: f64| {
+            let found = fixtures.section(low - by, top.max(low) + 1.0, FIXTURE_SECTION_TOL);
+            found.is_ok_and(|s| !s.iter().any(|(n, _)| n == fixture))
+        };
+        if clears(off.axial) {
+            continue;
+        }
+        // The most whole steps that clear, by halves: `under` clears, `over` does not.
+        let (mut under, mut over) = (0_i32, (off.axial / LESS_STEP).min(1e6).ceil() as i32);
+        while over - under > 1 {
+            let mid = under + (over - under) / 2;
+            if clears(f64::from(mid) * LESS_STEP) { under = mid } else { over = mid }
+        }
+        if under > 0 {
+            out.push((i, [off.axial, f64::from(under) * LESS_STEP]));
+        }
+    }
+    out
+}
+
+/// A note for each of `less` ([`cut_with_less`]), by the name its fixture is called now.
+pub(crate) fn say_less(findings: &mut Vec<Finding>, less: &[(usize, [f64; 2])]) {
+    for (i, lengths) in less {
+        let Some(Finding { at, kind: FindingKind::FixtureBlocked { fixture, .. } }) = findings.get(*i) else { continue };
+        // A Note's braces stand for its lengths; a name keeps none.
+        let name = fixture.replace(['{', '}'], "");
+        let text = format!("Clearance to fixtures is {{}}: at {{}} the tool runs over {name} and this is cut");
+        let note = Finding { at: *at, kind: FindingKind::note(text, lengths) };
+        findings.push(note);
+    }
+}
+
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
 /// shop's default, never as no clearance).
 pub(crate) fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {

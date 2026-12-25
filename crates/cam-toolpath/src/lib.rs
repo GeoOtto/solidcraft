@@ -374,11 +374,22 @@ pub fn generate_with<K: Regions>(
         }
         Ok(mut t) => {
             if let Some(fx) = fixtures {
+                let less = cuts_down_to(op).map(|low| fixtures::cut_with_less(&t.findings, fx, low)).unwrap_or_default();
                 fixtures::call_by_piece(&mut t.findings, fx, tool);
+                fixtures::say_less(&mut t.findings, &less);
             }
             say_nothing_cut(&mut t);
             Ok(t)
         }
+    }
+}
+
+/// The lowest height `op` cuts to, for a strategy that clears or goes round down to its bottom.
+fn cuts_down_to(op: &Operation) -> Option<f64> {
+    match op.kind.strategy()? {
+        Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } => Some(passes.bottom + passes.axial_stock_to_leave),
+        Strategy::Contour2d { passes, .. } | Strategy::Face { passes, .. } => Some(passes.bottom),
+        _ => None,
     }
 }
 

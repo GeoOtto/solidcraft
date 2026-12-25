@@ -5661,6 +5661,46 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
 }
 
 #[test]
+fn a_cut_kept_off_low_jaws_names_the_clearance_that_cuts_it() {
+    // A look-alike of George's trial part (2026-12-24): cut from outside down to .0036" over the vise's
+    // jaws, which reach under both long sides; the .100" default left those sides uncut.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let (gap, inch) = (0.0036 * 25.4, 25.4);
+    let jaws = |top: f64| Boxes(vec![("vise", [-20.0, -40.0, -60.0], [80.0, 1.0, top]), ("vise", [-20.0, 39.0, -60.0], [80.0, 80.0, top])], vec![]);
+    let run = |strategy: &Strategy, top: f64, off: f64| {
+        let fx = Avoiding(jaws(top), solidcraft_cam_model::FixtureAvoid { radial: off, axial: off });
+        generate_with(&K, &setup(), &op(strategy.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let said = |t: &Toolpath| -> Vec<Vec<f64>> {
+        let less = t.findings.iter().filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("Clearance to fixtures is {}: at {} the tool runs over vise") => Some(lengths.clone()),
+            _ => None,
+        });
+        less.collect()
+    };
+    let blocked = |t: &Toolpath| t.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. })).count();
+    let mut p = passes(0.0, -10.0, 5.0, 4.0);
+    p.axial_stock_to_leave = 0.0;
+    let pocket = Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false };
+    let outside =
+        Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    for s in [pocket, outside] {
+        let kept = run(&s, -10.0 - gap, 0.1 * inch);
+        assert_eq!(blocked(&kept), 1, "{:?}", kept.findings);
+        let less = said(&kept);
+        assert!(less.len() == 1 && (less[0][0] - 0.1 * inch).abs() < 1e-9 && (less[0][1] - 0.003 * inch).abs() < 1e-9, "{less:?}");
+        // And so it is: at that clearance nothing is left out and nothing more is said.
+        let cut = run(&s, -10.0 - gap, less[0][1]);
+        assert!(blocked(&cut) == 0 && said(&cut).is_empty(), "{:?}", cut.findings);
+        // Jaws above the cut, or less than .001" under it: no clearance is named.
+        for top in [-6.0, -10.0, -10.0 - 0.0005 * inch] {
+            let t = run(&s, top, 0.1 * inch);
+            assert!(blocked(&t) > 0 && said(&t).is_empty(), "{top}: {:?}", t.findings);
+        }
+    }
+}
+
+#[test]
 fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
     // A clamp beside the pocket standing 30 high (the retract height is 5, the clearance 15):
     // nothing is taken from the floor, the moves come down and go up as before, and every move
