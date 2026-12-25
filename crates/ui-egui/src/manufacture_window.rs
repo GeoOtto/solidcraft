@@ -2445,7 +2445,6 @@ pub(crate) struct CutTimeNow {
     pub old: bool,
 }
 
-
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
 /// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
 /// window").
