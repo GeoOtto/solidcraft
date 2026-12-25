@@ -3407,6 +3407,9 @@ fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
     let led = Some(Leads::for_tool(6.35));
     // No flat and a flat of 0 are the same tool.
     assert_eq!(make(None, led, &geo).moves, make(Some(0.0), led, &geo).moves);
+    // A center drill's tip diameter is its pilot, which goes ahead of the cone.
+    let flat_of = |kind: ToolKind| solidcraft_cam_toolpath::chamfer::tip_flat(&Tool { kind, tip_diameter: Some(0.8), ..tool() });
+    assert_eq!((flat_of(ToolKind::ChamferMill), flat_of(ToolKind::CenterDrill)), (0.4, 0.0));
     for (flat, leads) in [(None, None), (Some(0.8), None), (None, led), (Some(0.8), led)] {
         let tp = make(flat, leads, &geo);
         assert!(tp.findings.is_empty(), "{:?}", tp.findings);
@@ -5999,6 +6002,43 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     }
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" && *length > 40.0)));
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
+/// With a flat at the tip the tool runs half of it farther out, so a clamp beside the edge must stand
+/// that much farther off for the edge to be cut, and the cuts keep as clear of it.
+#[test]
+fn a_chamfer_with_a_flat_tip_keeps_clear_of_a_clamp_from_where_it_really_runs() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
+    let made = |flat: Option<f64>, from: f64| {
+        let t = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(PI / 2.0), tip_diameter: flat, ..tool() };
+        let s = Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 0.5,
+            tip_offset: 1.0,
+            leads: None,
+            profile: EdgeProfile::Chamfer,
+            cusp: DEFAULT_CHAMFER_CUSP,
+            open_chain: false,
+        };
+        let fx = Boxes(vec![("clamp", [-20.0, from, -50.0], [60.0, 70.0, 0.5])], vec![]);
+        generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let far_side = |tp: &Toolpath| {
+        let cuts = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0);
+        cuts.map(|m| m.to[1]).fold(f64::NEG_INFINITY, f64::max)
+    };
+    // The nearest a clamp may stand with the edge at Y 40 still cut, and how far out that cut runs.
+    let nearest = |flat: Option<f64>| {
+        (0..400).map(|i| 41.0 + 0.05 * f64::from(i)).find_map(|from| {
+            let tp = made(flat, from);
+            let whole = !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }));
+            whole.then(|| (from, far_side(&tp)))
+        })
+    };
+    let (sharp, flat) = (nearest(None).unwrap(), nearest(Some(1.0)).unwrap());
+    assert!((flat.1 - sharp.1 - 0.5).abs() < 0.01, "the cut runs {sharp:?} sharp, {flat:?} flat");
+    assert!((flat.0 - sharp.0 - 0.5).abs() < 0.11, "the clamp may stand {sharp:?} sharp, {flat:?} flat");
 }
 
 /// A 40 mm square held in a vise whose jaws (top -3) stand 2 mm off its -Y and +Y sides.
