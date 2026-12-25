@@ -1104,13 +1104,14 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
 }
 
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
-/// tolerance (the print's or the title block's). One that would only stay a note is accepted by
+/// tolerance (the print's or the title block's), with none printed that its limits don't hold. One that would only stay a note is accepted by
 /// itself, so it is not counted either.
 pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     let fits = |z: &solidcraft_doc::manufacture_print::PrintSize| {
         z.status == "matched" && z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))
     };
-    !row.accepted && row.one_of.is_none() && !row.scan && !row.asks_count() && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+    let waits = row.one_of.is_some() || row.scan || row.asks_count() || row.tolerance_left().is_some();
+    !row.accepted && !waits && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
 }
 
 /// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.

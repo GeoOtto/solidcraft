@@ -134,6 +134,10 @@ pub struct Feature {
     /// The tolerance as printed, verbatim, when it has its own.
     #[serde(default)]
     pub tolerance_text: Option<String>,
+    /// Another tolerance the print gives it, which the limits here don't hold (a frame, a second
+    /// ±), as printed: a person checks it. Added within version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_left: Option<String>,
     #[serde(default)]
     pub nominal: Option<f64>,
     /// Decimal places as printed (.500 is 3), so a reader writes the number as the print does.
