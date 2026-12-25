@@ -1019,3 +1019,13 @@ fn a_boss_or_a_pad_is_told_in_one_row() {
     one(&f, &foot(1.0, 0.09375), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: reshaped");
     one(&f, &foot(1.05, 0.09375), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000, shape");
 }
+
+/// A hollow that got longer keeps its word on both sides.
+#[test]
+fn a_hollow_that_grew_keeps_its_word() {
+    let cut = |l: f64, deep: f64| with_cuts(&[cut_box([l * IN, 0.5 * IN, 3.0 * IN], [IN, IN, (1.0 - deep) * IN])]);
+    let l = lines(&cut(1.0, 0.25), &cut(1.25, 0.375));
+    assert_eq!(l, ["slot 0.5000 x 1.0000 > slot 0.5000 x 1.2500: reshaped, deeper 0.1250"]);
+    let l = lines(&cut(0.75, 0.25), &cut(1.25, 0.25));
+    assert_eq!(l, ["pocket 0.5000 x 0.7500 > pocket 0.5000 x 1.2500: reshaped"]);
+}

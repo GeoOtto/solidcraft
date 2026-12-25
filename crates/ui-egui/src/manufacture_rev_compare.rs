@@ -81,6 +81,8 @@ enum Answer {
     None,
     Found(Box<RevCompared>),
     Failed(String),
+    /// Stopped by the person.
+    Stopped,
 }
 
 /// What a comparison was made of: the bodies' names, and their shapes.
@@ -129,6 +131,8 @@ struct Card {
     /// The two last compared, by name.
     pair: [String; 2],
     job: Option<Job>,
+    /// The bodies there were when a file was picked to come in: the one that then is new is the new rev.
+    coming: Option<Vec<String>>,
     answer: Answer,
     /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
     moved: bool,
@@ -217,6 +221,7 @@ pub fn start(app: &mut SolveApp) {
         read: None,
         pair: Default::default(),
         job: None,
+        coming: None,
         answer: Answer::None,
         moved: false,
         used: false,
@@ -276,6 +281,31 @@ fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
         (_, [a]) => [Some((*a).clone()), None],
         _ => [names.first().cloned(), None],
     }
+}
+
+/// Pick the new rev's file and bring it in beside the old one; the ribbon stays where it is.
+fn bring_in(app: &mut SolveApp) {
+    app.pick_open_for(&["step", "stp"], |app, path| {
+        let Some(path) = path else { return };
+        let there = bodies(app);
+        CARD.with_borrow_mut(|c| {
+            if let Some(card) = c.as_mut().filter(|k| k.document == app.session.document_id) {
+                card.coming = Some(there);
+            }
+        });
+        app.insert_path_async(&path);
+    });
+}
+
+/// The body that came in with the picked file is the new rev. Of several, the person says which.
+fn came_in(app: &SolveApp, card: &mut Card) {
+    let Some(there) = &card.coming else { return };
+    let mut new: Vec<String> = bodies(app).into_iter().filter(|n| !there.contains(n)).collect();
+    if new.is_empty() {
+        return;
+    }
+    card.picks[1] = new.pop().filter(|_| new.is_empty());
+    card.coming = None;
 }
 
 /// Start a comparison when the two bodies, or their shapes, are others than the last one's.
@@ -670,6 +700,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     poll(app, &mut card, false);
+    came_in(app, &mut card);
     refresh(app, &mut card);
     let keep = crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, &mut card));
     if keep {
@@ -719,6 +750,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                         for (name, label) in names.iter().zip(&labels) {
                             if ui.selectable_label(pick.as_ref() == Some(name), label).clicked() {
                                 *pick = Some(name.clone());
+                                card.coming = None;
                             }
                         }
                     });
@@ -731,7 +763,12 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 }
             });
             if card.job.is_some() {
-                ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                ui.horizontal(|ui| {
+                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                    if ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked() {
+                        (card.job, card.answer) = (None, Answer::Stopped);
+                    }
+                });
                 return;
             }
             match &card.answer {
@@ -741,12 +778,20 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 Answer::Failed(e) => {
                     ui_kit::text(ui, e, ui_kit::Text::Error("rev_compare_error"));
                 }
+                Answer::Stopped => {
+                    ui.horizontal(|ui| {
+                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Note("rev_compare_stopped"));
+                        if ui_kit::button(ui, tr!("ui.rev_compare.again"), ui_kit::Button::Small).clicked() {
+                            card.read = None;
+                        }
+                    });
+                }
                 Answer::Found(found) => answer(ui, found, card.used, &mut card.lit, &mut hovered, &mut ask, &len),
             }
         });
     card.hovered = hovered;
     match ask {
-        Some(Ask::BringIn) => app.start("file.insert_step"),
+        Some(Ask::BringIn) => bring_in(app),
         Some(Ask::Fit(n)) => {
             bring(app, card, n);
         }

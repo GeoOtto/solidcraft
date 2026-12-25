@@ -182,6 +182,60 @@ fn a_design_opened_in_its_place_has_one_view() {
     assert!(CARD.with_borrow(Option::is_none) && side(&h.app).is_none());
 }
 
+/// The body a picked file brings in is the new rev, whatever else is in the design, and is compared
+/// at once. The ribbon stays on its tab.
+#[test]
+fn a_new_rev_that_is_brought_in_is_compared() {
+    let mut h = harness();
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, true);
+    let file = std::env::temp_dir().join(format!("rev_b_{}.step", std::process::id()));
+    let path = file.to_string_lossy().to_string();
+    h.app.run("file.export_step", json!({"path": path})).unwrap();
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [300, 0, 0], "body_name": "Pin"})).unwrap();
+    h.app.ui.tab = "INSPECT".into();
+    let picked = path.clone();
+    h.app.services.pick_open = Some(Box::new(move |_| Box::pin(std::future::ready(Some(picked.clone())))));
+    start(&mut h.app);
+    h.frames(2);
+    assert_eq!(CARD.with_borrow(|c| c.as_ref().unwrap().picks.clone()), [Some("Rev A".to_owned()), None]);
+    bring_in(&mut h.app);
+    for _ in 0..400 {
+        h.frames(1);
+        if CARD.with_borrow(|c| c.as_ref().is_some_and(|k| k.picks[1].is_some())) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    settle(&mut h);
+    let _ = std::fs::remove_file(&file);
+    let mut rows = listed();
+    rows.sort();
+    assert_eq!(rows, ["Hole 10.00 is now 12.00", "Hole 8.00 is new"]);
+    assert_eq!(h.app.ui.tab, "INSPECT");
+}
+
+/// A comparison that is stopped says so and can be run again.
+#[test]
+fn a_stopped_comparison_runs_again_on_a_press() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    let mut card = CARD.take().unwrap();
+    refresh(&h.app, &mut card);
+    let told = card.job.as_ref().unwrap().stop.clone();
+    (card.job, card.answer) = (None, Answer::Stopped);
+    assert!(told.load(Ordering::Relaxed), "the work is told to stop");
+    CARD.set(Some(card));
+    settle(&mut h);
+    assert!(listed().is_empty() && CARD.with_borrow(|c| matches!(c.as_ref().unwrap().answer, Answer::Stopped)));
+    CARD.with_borrow_mut(|c| c.as_mut().unwrap().read = None);
+    settle(&mut h);
+    assert_eq!(listed(), ["Hole 10.00 is now 12.00"]);
+}
+
 #[test]
 fn a_rev_in_a_component_goes_by_the_name_of_its_file() {
     let mut h = harness();

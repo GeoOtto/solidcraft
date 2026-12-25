@@ -348,7 +348,8 @@ impl Side<'_> {
             (size(n), size(d.cross(n)))
         });
         match along {
-            Some((w, l)) if l >= SLOT * w => Kind::Slot(w, l),
+            // Sizes read off a model are not exactly what was typed.
+            Some((w, l)) if l >= SLOT * w * (1.0 - 1e-6) => Kind::Slot(w, l),
             Some((w, l)) => Kind::Pocket(w, l),
             None => Kind::Surface,
         }
@@ -1055,6 +1056,11 @@ pub fn changes(
         [old_feature, new_feature],
         &mut out,
     );
+    for c in &mut out {
+        if let (Some(old), Some(new)) = (&c.old, &mut c.new) {
+            new.kind = named_as(old.kind, new.kind);
+        }
+    }
     out
 }
 
@@ -1169,6 +1175,15 @@ fn with_their_tops(a: &Side<'_>, b: &Side<'_>, same: f64, out: &mut Vec<Change>)
         }
     }
     *out = rest;
+}
+
+/// A hollow keeps the word it had when it only got longer or shorter.
+fn named_as(old: Kind, new: Kind) -> Kind {
+    match (old, new) {
+        (Kind::Slot(..), Kind::Pocket(w, l)) => Kind::Slot(w, l),
+        (Kind::Pocket(..), Kind::Slot(w, l)) => Kind::Pocket(w, l),
+        _ => new,
+    }
 }
 
 /// Of one sort: two holes, two pockets.
