@@ -817,3 +817,183 @@ fn a_parts_edges_are_read_once_and_again_once_it_changes() {
     run(&mut s, "occurrence.move", json!({"occurrence": "Plate:1", "translate": [0, 0, 100]}));
     assert!((top(&read(&s)) - 129.0).abs() < 1e-9);
 }
+
+/// How far a hole is open below it, told quickly from the faces' boxes where nothing can be in the
+/// way (a plate of 200 holes held the drill's form for seconds) and by asking the faces with lines
+/// where something can: both ways of telling give the same answer, whatever is in or under the hole.
+#[test]
+fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
+    use crate::cmd::manufacture_toolpath::open_under_by;
+    use cad_geom::det::DetMath;
+    // On a 40 x 40 plate from Z10 to Z20 with a 10 hole at 20, 20.
+    let block = |name: &str, at: [f64; 3], size: [f64; 3], operation: &str| {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": operation});
+        if operation == "new" {
+            p["body_name"] = json!(name);
+        } else {
+            p["targets"] = json!([name]);
+        }
+        ("solid.box", p)
+    };
+    let round = |d: f64, h: f64, base: [f64; 3], axis: [f64; 3]| {
+        ("solid.cylinder", json!({"diameter": d, "height": h, "base": base, "axis": axis, "operation": "cut", "targets": ["Part"]}))
+    };
+    let pin = ("solid.cylinder", json!({"diameter": 10, "height": 10, "base": [20, 20, 10], "operation": "new", "body_name": "Pin"}));
+    let chamfer = ("solid.chamfer", json!({"edges": [[25, 20, 10]], "distance": 1, "body": "Part"}));
+    let up = [0.0, 0.0, 1.0];
+    let all = || vec![1e6];
+    // What is done to the plate, the other body, and the answers where they are plain by hand: one
+    // for every wall of the hole, or each wall's own from the lowest up.
+    type Case = (&'static str, Vec<(&'static str, Value)>, Option<&'static str>, Vec<f64>);
+    let cases: Vec<Case> = vec![
+        ("nothing", vec![], None, all()),
+        ("a flange under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 4.0], "new")], Some("Under"), vec![6.0]),
+        ("a second plate flush under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 10.0], "new")], Some("Under"), vec![0.0]),
+        ("a block under the plate, clear of it", vec![block("Beside", [30.0, 0.0, 0.0], [10.0, 10.0, 10.0], "new")], Some("Beside"), all()),
+        ("a block standing in it, flush both ways", vec![block("In", [18.0, 18.0, 10.0], [4.0, 4.0, 10.0], "new")], Some("In"), vec![0.0]),
+        ("a pin that fills it", vec![pin], Some("Pin"), vec![0.0]),
+        // It closes the hole: the short wall under it is open below, the one over it is blind.
+        ("a web right across it", vec![block("Part", [14.0, 14.0, 11.0], [12.0, 12.0, 2.0], "join")], None, vec![1e6, 0.0]),
+        ("a web in its lower half", vec![block("Part", [14.0, 17.0, 11.0], [12.0, 6.0, 2.0], "join")], None, vec![0.0]),
+        ("a cross bar", vec![block("Part", [0.0, 19.0, 12.0], [40.0, 2.0, 2.0], "join")], None, vec![0.0]),
+        ("a cross hole low in it", vec![round(4.0, 40.0, [0.0, 20.0, 13.0], [1.0, 0.0, 0.0])], None, all()),
+        ("a cross hole breaking the bottom", vec![round(4.0, 40.0, [0.0, 20.0, 11.0], [1.0, 0.0, 0.0])], None, vec![]),
+        ("a chamfer at its bottom", vec![chamfer], None, vec![]),
+        ("a bigger hole up from the bottom", vec![round(16.0, 4.0, [20.0, 20.0, 10.0], up)], None, vec![]),
+        ("a foot of the plate, clear of it", vec![block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")], None, all()),
+        (
+            "a foot of the plate under it",
+            vec![block("Part", [0.0, 0.0, 0.0], [40.0, 40.0, 3.0], "join"), block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")],
+            None,
+            vec![7.0],
+        ),
+    ];
+    let tilt = 0.35_f64;
+    let lean = [tilt.det_sin(), 0.0, tilt.det_cos()];
+    let turned = ([5.0, 3.0, 2.0], [0.8, 0.6, 0.0], up);
+    let mut wrong = Vec::new();
+    // Drilled square to the plate, square with the setup turned, and leaning over in a tilted plane.
+    for (way, axis, plane) in
+        [("square", up, None), ("turned", up, Some(turned)), ("leaning", lean, Some(([0.0; 3], [tilt.det_cos(), 0.0, -tilt.det_sin()], lean)))]
+    {
+        for (what, more, other, open) in &cases {
+            let mut s = Session::default();
+            let (id, plate) = block("Part", [0.0, 0.0, 10.0], [40.0, 40.0, 10.0], "new");
+            run(&mut s, id, plate);
+            let long = if way == "leaning" { 40.0 } else { 10.0 };
+            let base = if way == "leaning" { [20.0 - 15.0 * lean[0], 20.0, 15.0 - 15.0 * lean[2]] } else { [20.0, 20.0, 10.0] };
+            let (id, hole) = round(10.0, long, base, axis);
+            run(&mut s, id, hole);
+            let mut made = true;
+            for (id, p) in more {
+                // Leaning, a chamfer's edge is elsewhere: that one is only drilled square.
+                made &= *id != "solid.chamfer" || way != "leaning";
+                if made {
+                    run(&mut s, id, p.clone());
+                }
+            }
+            if !made {
+                continue;
+            }
+            let bodies: Vec<&str> = std::iter::once("Part").chain(*other).collect();
+            let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": bodies}))["setup"].as_str().unwrap().to_string();
+            let st = s.world_state().unwrap();
+            let b = st.body("Part").unwrap();
+            let names = solidcraft_doc::naming::face_names(b);
+            let setup = s.doc.manufacture.setup(&setup).unwrap();
+            // The hole's walls from the lowest up, each with how high it reaches.
+            let mut walls: Vec<(usize, [f64; 2])> = (0..names.len())
+                .filter(|f| {
+                    matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { axis: a, radius, .. })
+                        if (radius - 5.0).abs() < 1e-6 && (a.x * axis[0] + a.y * axis[1] + a.z * axis[2]).abs() > 0.999)
+                })
+                .map(|f| {
+                    let edges = b.edge_points();
+                    let of = edges.iter().filter(|(faces, _)| faces.iter().any(|x| *x as usize == f));
+                    let z = of.flat_map(|(_, points)| points.iter().map(|p| p.z));
+                    (f, z.fold([f64::MAX, f64::MIN], |[l, h], z| [l.min(z), h.max(z)]))
+                })
+                .collect();
+            walls.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            let mut read = 0;
+            for (nth, (f, [low, high])) in walls.iter().enumerate() {
+                let hole = [format_geometry_ref("Part", &names[*f])];
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let told = |by_boxes: bool| open_under_by(&st, setup, plane.as_ref(), &hole, &stop, by_boxes).map(|open| open[0]);
+                let (boxes, lines) = (told(true), told(false));
+                let wall = format!("{way}, {what}, wall Z{low:.3} to Z{high:.3}");
+                if boxes != lines {
+                    wrong.push(format!("{wall}: {boxes:?} by boxes, {lines:?} by lines"));
+                }
+                read += usize::from(lines.is_some());
+                if let (Some(open), Some(got), true) = (open.get(nth).or(open.last()), lines, way != "leaning")
+                    && (got - open).abs() > 1e-6
+                {
+                    wrong.push(format!("{wall}: {got}, not {open}"));
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(open_under_by(&st, setup, plane.as_ref(), &hole, &stop, true), None);
+            }
+            if read == 0 {
+                wrong.push(format!("{way}, {what}: no wall read"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Which holes a tool can only reach through the part (Bill, 2026-12-25: a new drilling took the
+/// hole under a web by itself and went through the web): on a 40 x 40 plate from Z10 to Z20.
+#[test]
+fn a_hole_with_part_over_it_is_told_from_one_a_tool_gets_to() {
+    use crate::cmd::manufacture_toolpath::holes_under_metal;
+    let mut s = Session::default();
+    let block = |at: [f64; 3], size: [f64; 3], operation: &str| {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": operation});
+        p[if operation == "new" { "body_name" } else { "targets" }] = if operation == "new" { json!("Part") } else { json!(["Part"]) };
+        p
+    };
+    run(&mut s, "solid.box", block([0.0, 0.0, 10.0], [40.0, 40.0, 10.0], "new"));
+    let mut round = |d: f64, h: f64, at: [f64; 3]| {
+        run(&mut s, "solid.cylinder", json!({"diameter": d, "height": h, "base": at, "operation": "cut", "targets": ["Part"]}));
+    };
+    round(5.0, 10.0, [6.0, 6.0, 10.0]); // through
+    round(5.0, 6.0, [16.0, 6.0, 14.0]); // blind, from above
+    round(5.0, 6.0, [26.0, 6.0, 10.0]); // blind, from below
+    round(5.0, 6.0, [6.0, 20.0, 10.0]); // through, under a bigger bore
+    round(9.0, 4.0, [6.0, 20.0, 16.0]);
+    round(5.0, 6.0, [20.0, 20.0, 10.0]); // through, under a smaller bore
+    round(3.0, 4.0, [20.0, 20.0, 16.0]);
+    round(5.0, 10.0, [33.0, 33.0, 10.0]); // closed by a web from Z13 to Z15
+    round(5.0, 10.0, [34.0, 14.0, 10.0]); // through, countersunk from above
+    run(&mut s, "solid.box", block([29.0, 29.0, 13.0], [8.0, 8.0, 2.0], "join"));
+    run(&mut s, "solid.chamfer", json!({"edges": [[36.5, 14, 20]], "distance": 2, "body": "Part"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let setup = s.doc.manufacture.setup(&setup).unwrap();
+    // Every 5 mm wall by where it stands and its lowest point, from above and with the part turned over.
+    let mut walls = Vec::new();
+    for (f, name) in names.iter().enumerate() {
+        let Some(FaceSurface::Cylinder { origin, radius, .. }) = solidcraft_kernel::face_surface(&b.body, f) else { continue };
+        if (radius - 2.5).abs() < 1e-6 {
+            let edges = b.edge_points();
+            let of = edges.iter().filter(|(faces, _)| faces.iter().any(|x| *x as usize == f));
+            let low = of.flat_map(|(_, points)| points.iter().map(|p| p.z)).fold(f64::MAX, f64::min);
+            walls.push(([origin.x, origin.y, low].map(|v| (v * 1000.0).round() / 1000.0), format_geometry_ref("Part", name)));
+        }
+    }
+    let refs: Vec<String> = walls.iter().map(|(_, r)| r.clone()).collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let covered = |plane| -> Vec<[f64; 3]> {
+        let mut out: Vec<[f64; 3]> =
+            holes_under_metal(&st, setup, plane, &refs, &stop).unwrap().into_iter().zip(&walls).filter(|(c, _)| *c).map(|(_, (at, _))| *at).collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out.dedup();
+        out
+    };
+    assert_eq!(covered(None), [[20.0, 20.0, 10.0], [26.0, 6.0, 10.0], [33.0, 33.0, 10.0]]);
+    let over = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    assert_eq!(covered(Some(&over)), [[16.0, 6.0, 14.0], [33.0, 33.0, 15.0]]);
+}

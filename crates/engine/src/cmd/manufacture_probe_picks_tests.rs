@@ -74,17 +74,24 @@ fn clicked(s: &Session, on: ProbeOn, from: Point, along: Point) -> ZeroPick {
     probe_pick(s, setup(s), on, from, along).unwrap().expect("the click meets something")
 }
 
-fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
+/// The probe operation made on `picks`, its tip `depth` under the top when typed, and its toolpath.
+fn made(s: &mut Session, probe: &str, picks: &[ZeroPick], depth: Option<f64>) -> (Value, Toolpath) {
     let id = setup(s).id.clone();
     let op = run(
         s,
         "cam.operation.create",
-        json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [], "picks": picks},
+        json!({"setup": id, "tool": "P",
+               "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [], "picks": picks, "depth": depth},
                "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
     )["operation"]
         .clone();
     run(s, "cam.operation.generate", json!({"operation": op}));
     let t = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    (op, t)
+}
+
+fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
+    let (op, t) = made(s, probe, picks, None);
     // The part check agrees: no move of it meets the vise.
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
@@ -178,6 +185,50 @@ fn a_side_of_the_stock_is_measured_clear_of_the_jaws() {
     assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
 }
 
+/// A clamp modeled in the design is kept clear of like a library vise, with no word that it is
+/// not: beside the stock in a vise, and beside the part in a setup the clamp alone holds.
+#[test]
+fn a_fixture_body_of_the_design_is_checked_and_not_said_as_unchecked() {
+    let clamped = |held: Option<FixtureConfig>, x: f64, top: f64, dir: &Path| {
+        let mut s = job(blank(), held, dir);
+        let clamp = json!({"length": 18, "width": 20, "height": 20, "corner": [x, 15, top - 20.0], "operation": "new_body", "body_name": "Clamp"});
+        run(&mut s, "solid.box", clamp);
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies = vec!["Clamp".into()];
+        s
+    };
+    // The stock's side at x 60, its top at 0.
+    let stock = |top: f64| {
+        let dir = folder();
+        let mut s = clamped(Some(on_parallels()), 62.0, top, dir.path());
+        let pick = clicked(&s, ProbeOn::Stock, [100.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
+        probed(&mut s, "surface_x", &[pick])
+    };
+    // The part's side at x 50, its top at -5, with nothing picked on the stock or a fixture.
+    let part = |top: f64| {
+        let dir = folder();
+        let mut s = clamped(None, 52.0, top, dir.path());
+        let id = setup(&s).id.clone();
+        let east = super::super::manufacture_toolpath::tests::face_named(
+            &s,
+            |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 50.0).abs() < 1e-9),
+        );
+        let made = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        );
+        run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
+        serde_json::from_value::<Toolpath>(run(&mut s, "cam.toolpath", json!({"operation": made["operation"]}))["toolpath"].clone()).unwrap()
+    };
+    let near = |k: &&FindingKind| matches!(k, FindingKind::ProbeNearFixture { fixture, .. } if fixture.contains("Clamp"));
+    for (far, close) in [(stock(-20.0), stock(-4.5)), (part(-25.0), part(-9.5))] {
+        assert!(cycles(&far).len() == 1 && faults(&far).is_empty(), "{far:?}");
+        // Higher than the wall's top lets it go: that is said, and only that.
+        assert!(faults(&close).len() == 1 && faults(&close).iter().all(near), "{close:?}");
+    }
+}
+
 #[test]
 fn a_vise_is_measured_where_its_jaws_are() {
     let dir = folder();
@@ -207,6 +258,45 @@ fn a_vise_is_measured_where_its_jaws_are() {
     let gone = ZeroPick::Fixture { fixture: "vise".into(), body: "Riser".into(), geometry: face("Riser:face:0") };
     let t = probed(&mut s, "surface_y", &[gone, fixed]);
     assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
+}
+
+/// A web across the vise's own jaws keeps the ball's tip a millimetre over them, and one that
+/// can't is made and named in red (the shop's bar, .003 in over the jaws, 2026-12-25).
+#[test]
+fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
+    let web = |parallels: f64| {
+        let dir = folder();
+        let config =
+            FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
+        let mut s = job(blank(), Some(config), dir.path());
+        let id = setup(&s).id.clone();
+        let made = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_y", "target": [], "from_stock": true},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        );
+        run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
+        let t: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": made["operation"]}))["toolpath"].clone()).unwrap();
+        let tip = t.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { z, .. }, .. } => Some(*z),
+            _ => None,
+        });
+        let close = t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeNearFixture { gap, .. } if f.kind.holds_post() => Some(*gap),
+            _ => None,
+        });
+        (tip, close, t)
+    };
+    // Jaws 40 tall, the blank's bottom at -30 on the parallels: their tops are at 10 - parallels.
+    // On 25 (-15) the tip is 7 under the top. On 16.5 (-6.5) that is .5 over them: lifted to 1.
+    let (tip, close, t) = web(25.0);
+    assert!((tip.unwrap() + 7.0).abs() < NEAR && close.is_none(), "{t:?}");
+    let (tip, close, t) = web(16.5);
+    assert!((tip.unwrap() + 5.5).abs() < NEAR && close.is_none(), "{t:?}");
+    // On 14.5 (-4.5) the wall's top lets the tip go no higher than -4: .5 over them, in red.
+    let (tip, close, t) = web(14.5);
+    assert!((tip.unwrap() + 4.0).abs() < NEAR && (close.unwrap() - 0.5).abs() < NEAR, "{t:?}");
 }
 
 /// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
@@ -260,12 +350,73 @@ fn a_fixture_the_kernel_cannot_section_is_named_and_takes_no_cycle_away() {
     let mesh = st.bodies.iter().find(|b| b.body.is_mesh()).expect("the mesh");
     solids.solids[0].solid = mesh.body.clone();
     let frame = Frame::of_wcs(&su.wcs).unwrap();
-    let mut around = Around { frame: &frame, reach: None, floor: -40.0, obstacles: Vec::new() };
+    let mut around = Around { frame: &frame, reach: None, floor: -40.0, idle: false, stop: None, obstacles: Vec::new() };
     let standing = Standing::new(&st, su, Some(dir.path()), None, &|| false);
     let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, Stop::NEVER).unwrap();
     assert!(matches!(&said[..], [FindingKind::FixtureUnchecked { fixture, .. }] if fixture == "vise"), "{said:?}");
     // The box round it all would stand over the blank; the two bodies that read are still there.
     assert!(around.obstacles.len() == 2 && around.obstacles.iter().all(|o| o.top < 0.0), "{:?}", around.obstacles);
+}
+
+#[test]
+fn a_probing_with_no_cycle_to_make_reads_no_vise_in_slices() {
+    // A wall too short for the probe was said after 127.6 s: with no cycle nothing told where the
+    // probe goes, so every body of the vise was cut at every height first (2026-12-24).
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let side = clicked(&s, ProbeOn::Stock, [-100.0, 25.0, -5.0], [1.0, 0.0, 0.0]);
+    assert_eq!(cycles(&made(&mut s, "surface_x", std::slice::from_ref(&side), None).1).len(), 1);
+    // Typed under the wall's foot: no wall there to touch.
+    let (_, t) = made(&mut s, "surface_x", &[side], Some(33.5));
+    let short = |k: &&FindingKind| matches!(k, FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. });
+    assert!(t.moves.is_empty() && faults(&t).iter().any(short), "{t:?}");
+    assert!(!faults(&t).iter().any(|k| matches!(k, FindingKind::FixtureUnchecked { .. })), "{t:?}");
+    // What is kept of the vise is a box for each body, for its height; with a cycle, its slices.
+    let st = s.world_state().unwrap();
+    let su = setup(&s);
+    let solids = fixture_solids(su, Some(dir.path()), None, &|| false).unwrap();
+    let standing = Standing::new(&st, su, Some(dir.path()), None, &|| false);
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let read = |idle: bool| {
+        let mut around = Around { frame: &frame, reach: None, floor: f64::NEG_INFINITY, idle, stop: None, obstacles: Vec::new() };
+        let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, Stop::NEVER).unwrap();
+        assert!(said.is_empty(), "{said:?}");
+        around.obstacles
+    };
+    let (boxes, slices) = (read(true), read(false));
+    assert_eq!(boxes.len(), solids.solids.len());
+    let top = |o: &[Obstacle]| o.iter().map(|o| o.top).fold(f64::NEG_INFINITY, f64::max);
+    // The kernel's box is a hair (2e-5) over the body.
+    assert!((0.0..1e-3).contains(&(top(&boxes) - top(&slices))), "{} {}", top(&boxes), top(&slices));
+}
+
+#[test]
+fn a_probe_lifted_over_a_jaw_still_sees_the_step_beside_it() {
+    // A web across a blank 60 x 50, its tip 7 under the top. The jaw on the -Y side is at -6.5
+    // where the ball passes, so the tip is lifted to -5.5. Its back stands to -2, over where the
+    // tip was going and beside the ball, whose far side comes down at Y -11.08.
+    let web = |step: f64| {
+        let dir = folder();
+        let mut s = job(blank(), None, dir.path());
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20, "corner": [-10, -41, -26.5], "operation": "new", "body_name": "Jaw"}));
+        run(&mut s, "solid.box", json!({"length": 80, "width": 41.0 + step, "height": 10, "corner": [-10, -41, -12], "operation": "join", "targets": ["Jaw"]}));
+        // Steps out of the probe's reach, at heights of their own.
+        run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 3.3, "corner": [-10, -41, -2], "operation": "join", "targets": ["Jaw"]}));
+        let mut su = setup(&s).clone();
+        su.fixture_bodies = vec!["Jaw".into()];
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
+        let picks = [200.0, -200.0].map(|y| clicked(&s, ProbeOn::Stock, [30.0, y, -5.0], [0.0, -f64::signum(y), 0.0]));
+        made(&mut s, "web_y", &picks, None).1
+    };
+    let tip = |t: &Toolpath| match cycles(t).first()?.kind {
+        MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { z, .. }, .. } => Some(z),
+        _ => None,
+    };
+    let left_out = |t: &Toolpath| faults(t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. }));
+    let clear = web(-11.3);
+    assert!((tip(&clear).expect("a cycle") + 5.5).abs() < 1e-3 && !left_out(&clear), "{clear:?}");
+    let hit = web(-10.8);
+    assert!(tip(&hit).is_none() && left_out(&hit), "{hit:?}");
 }
 
 #[test]

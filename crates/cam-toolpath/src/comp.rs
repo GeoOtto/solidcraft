@@ -87,6 +87,15 @@ impl Comp {
     }
 }
 
+/// `leads` as typed, for a loop cut with no compensation: the arc may be smaller than the tool and
+/// the straight as short as asked. `None` when they come to nothing.
+pub(crate) fn plain_leads(leads: LeadsSetting) -> Option<Comp> {
+    let finite = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    let (radius, straight) = (finite(leads.radius), finite(leads.straight));
+    let asked = Comp::with_leads(Compensation::Wear, Some(leads), 0.0, 0.0)?;
+    (radius.max(straight) > TOL).then_some(Comp { straight, radius, ..asked })
+}
+
 /// A loop's compensation leads at its start `p`: in from `start` along a straight to the arc
 /// (or to `p` with no arc), out along the arc off (if any) and a straight to `end`.
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +107,18 @@ pub struct Leads {
 }
 
 impl Leads {
+    /// The way on to the loop's start `p`: the straight, if any, then the arc.
+    pub(crate) fn on(&self, p: Vec2) -> Vec<Seg2> {
+        let straight = Seg2::Line { a: self.start, b: self.lead_in_end(p) };
+        std::iter::once(straight).filter(|s| s.length() > TOL).chain(self.arc_in).collect()
+    }
+
+    /// The way off from `p`: the arc, then the straight, if any.
+    pub(crate) fn off(&self, p: Vec2) -> Vec<Seg2> {
+        let straight = Seg2::Line { a: self.arc_out.map_or(p, |a| a.end()), b: self.end };
+        self.arc_out.into_iter().chain(Some(straight).filter(|s| s.length() > TOL)).collect()
+    }
+
     /// Where the straight lead-in ends.
     fn lead_in_end(&self, p: Vec2) -> Vec2 {
         self.arc_in.map_or(p, |a| a.start())
@@ -114,14 +135,7 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
     let p = first.start();
     let Some(d) = first.start_tangent().normalized() else { return Ok(None) };
     let free = d.perp();
-    let mut radii = Vec::new();
-    let mut rho = comp.radius;
-    while rho >= comp.tool_radius + ARC_MARGIN && radii.len() < 4 {
-        radii.push(rho);
-        rho /= 2.0;
-    }
-    radii.push(0.0);
-    for rho in radii {
+    for rho in radii(comp) {
         let leads = shape(p, free, rho, comp);
         if fits(kernel, p, &leads, keep, place)? {
             return Ok(Some(leads));
@@ -130,11 +144,42 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
     Ok(None)
 }
 
+/// The arc radii to try, largest first: the asked one, halved while it's still above the tool radius by
+/// [`ARC_MARGIN`], then 0 (the straight alone).
+fn radii(comp: &Comp) -> Vec<f64> {
+    let mut radii = Vec::new();
+    let mut rho = comp.radius;
+    while rho >= comp.tool_radius + ARC_MARGIN && radii.len() < 4 {
+        radii.push(rho);
+        rho /= 2.0;
+    }
+    radii.push(0.0);
+    radii
+}
+
+/// The pieces onto the start of `segs` and off its end, on the free side (the left of travel), for a path
+/// that doesn't close: each end's own, the largest arc `clear` lets by (else the straight alone), and
+/// none where not even that is. `clear` is given the pieces and the end of the path they touch.
+pub(crate) fn open_leads(segs: &[Seg2], comp: &Comp, clear: impl Fn(&[Seg2], Vec2) -> bool) -> (Vec<Seg2>, Vec<Seg2>) {
+    let (Some(first), Some(last)) = (segs.first(), segs.last()) else { return Default::default() };
+    let at = |p: Vec2, along: Vec2, on: bool| {
+        let Some(d) = along.normalized() else { return Vec::new() };
+        let tried = radii(comp).into_iter().map(|rho| {
+            let leads = shape(p, d.perp(), rho, comp);
+            if on { leads.on(p) } else { leads.off(p) }
+        });
+        tried.into_iter().find(|pieces| clear(pieces, p)).unwrap_or_default()
+    };
+    (at(first.start(), first.start_tangent(), true), at(last.end(), last.end_tangent(), false))
+}
+
 /// The leads at `p` (free side `free`, left of the loop's direction) with an arc of radius `rho`
 /// (0: none).
 fn shape(p: Vec2, free: Vec2, rho: f64, comp: &Comp) -> Leads {
     let len = comp.straight;
     if rho <= 0.0 {
+        // Too tight for the arc and no straight asked: one as long as the arc's radius.
+        let len = if len > TOL { len } else { comp.radius };
         let out = p + free * len;
         return Leads { start: out, arc_in: None, arc_out: None, end: out };
     }
@@ -246,6 +291,14 @@ pub(crate) fn cut(
         path.line([leads.end.x, leads.end.y, z], cutting);
     });
     Ok(())
+}
+
+/// One pass along `segs` at `z` with no compensation, the tool already at the start of `on`: in on those
+/// pieces, the pass, and off on `off`.
+pub(crate) fn cut_plain(path: &mut Path, on: &[Seg2], segs: &[Seg2], off: &[Seg2], z: f64) {
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| path.segs_at(on, z));
+    path.segs_at(segs, z);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| path.segs_at(off, z));
 }
 
 /// Down from `z_from` to `z_to` back and forth along the straight `q`-`p`, starting and ending at

@@ -537,3 +537,31 @@ fn a_setup_saved_from_the_last_reading_does_not_look_in_the_folder() {
     assert!(from_reading);
     assert!(!crate::cmd::keep_shop_feeds(&folder), "the folder is gone");
 }
+
+/// 3D Adaptive goes down along walls it leaves standing: with a rounded end mill the stepdown nobody typed
+/// is held under the flutes by the foot of stock the corner leaves there, as offered and as filled in,
+/// so its shank clears it. A typed one stays, and the other types keep the flutes (Vera, 2026-12-25).
+#[test]
+fn a_3d_adaptives_stepdown_is_held_under_the_flutes_by_its_corner_radius() {
+    let mut s = session();
+    let mut bull = end_mill("bull", 4, 1.0, json!([]));
+    for (field, value) in
+        [("kind", json!("bull_nose_end_mill")), ("corner_radius", json!(2.0)), ("flute_length", json!(8.0)), ("shoulder_length", json!(8.0))]
+    {
+        bull[field] = value;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [bull]}));
+    let (setup, dir) = (setup_id(&s), folder("foot", Some(MADE_UP)));
+    let mut offered = |strategy: &str| {
+        let got = run(&mut s, "cam.feeds.suggest", json!({"setup": setup, "tool": "bull", "strategy": strategy, "folder": dir}));
+        got["values"].as_array().unwrap().iter().find(|v| v["field"] == "stepdown").unwrap()["value"].as_f64().unwrap()
+    };
+    assert_eq!((offered("adaptive2d"), offered("adaptive3d")), (8.0, 6.0));
+    let mut kind = adaptive(3.0);
+    (kind["strategy"], kind["tolerance"], kind["passes"]["stepdown"]) = (json!("adaptive3d"), json!(0.1), json!(7.5));
+    let mut made = |fill: Value| {
+        let id = create(&mut s, json!({"tool": "bull", "kind": kind, "fill": fill, "feeds_folder": dir}));
+        op(&mut s, &id)["kind"]["passes"]["stepdown"].as_f64().unwrap()
+    };
+    assert_eq!((made(json!(["stepdown"])), made(json!([]))), (6.0, 7.5));
+}

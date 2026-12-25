@@ -1273,3 +1273,39 @@ fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
     let back: solidcraft_cam_sheet::SetupSheet = serde_json::from_str(&to_json(&sheet).unwrap()).unwrap();
     assert_eq!(back.setups[0].program_time.as_ref(), Some(&program_time));
 }
+
+/// Typed lines that call a tool: it is in the setup's tool list with their name, counts as a tool
+/// change, and one the design doesn't have is said.
+#[test]
+fn a_tool_typed_lines_call_is_on_the_sheet() {
+    let (mut setups, mut tools, mut paths, _) = sample();
+    tools.push(tool("probe", 24, 6.0));
+    let typed = |t: u32| Strategy::ManualNc(ManualNc { action: ManualAction::PassThrough { lines: vec![format!("T{t} M06"), "G65 P9832".into()] } });
+    setups[0].operations.insert(0, op("typed", "Probe bore", "", typed(24)));
+    paths.push(path("typed", "", Vec::new()));
+    let sheet = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let s = sheet(&setups);
+    let row = s.setups[0].tools.iter().find(|t| t.number == 24).expect("T24 is on the sheet");
+    assert_eq!((row.operations.as_slice(), row.min_z), (&["Probe bore".to_string()][..], None));
+    assert_eq!((s.setups[0].tool_changes, s.setups[0].operations[0].tool_number), (2, Some(24)));
+    setups[0].operations[0].kind = OperationKind::ThreeAxis(typed(25));
+    let s = sheet(&setups);
+    assert!(s.warnings.iter().any(|w| w.ends_with("Probe bore calls T25, which is not in the tool list")), "{:?}", s.warnings);
+}

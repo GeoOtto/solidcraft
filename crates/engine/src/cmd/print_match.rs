@@ -63,7 +63,7 @@ pub(crate) const TOLERANCE_LEFT: &str = "the print also gives";
 
 /// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
 /// reads a few millionths of a millimetre either side once converted.
-const LIMIT_SLACK_MM: f64 = 1e-5;
+pub(super) const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.

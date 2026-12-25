@@ -40,7 +40,7 @@ use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
 
 use crate::path::{follow, widened};
-use crate::search::{Fit, MoveCheck};
+use crate::search::{Fit, MoveCheck, Touching};
 use crate::stack::{Part, Stack};
 use crate::{Stop, SurfaceError, search::Surface};
 use solidcraft_math::prelude::*;
@@ -799,6 +799,246 @@ struct Pushed {
     n: [f64; 2],
 }
 
+/// A side of an outline to look along for its wall: which side, whether its start and its end
+/// found one, and the shares of its length to look at, in order.
+type Side = (usize, [bool; 2], Vec<f64>);
+
+/// Where to look along the sides of the closed outline `lp` beside a point that found no wall (not
+/// `found`), from each lost end on: a cell off it, then twice as far each time. A side lost at
+/// both ends is looked along from each to the middle, where `wall` says that is on ground to cut:
+/// a wall between two corners the tool can't stand at can be all of a long pass.
+fn beside_lost(lp: &[[f64; 2]], found: &[Option<Pushed>], cell: f64, wall: &dyn Fn([f64; 2]) -> bool) -> Vec<Side> {
+    let mut out = Vec::new();
+    for (i, (&a, &b)) in lp.iter().zip(lp.iter().cycle().skip(1)).enumerate() {
+        let at = |k: usize| found.get(k % lp.len()).is_some_and(Option::is_some);
+        let l = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+        if !(l > 2.0 * cell && cell > 0.0) {
+            continue;
+        }
+        let off = |to: f64| std::iter::successors(Some(cell), |d| Some(2.0 * d)).take_while(move |d| *d < to).map(move |d| d / l);
+        let ends = [at(i), at(i + 1)];
+        let mut shares: Vec<f64> = match ends {
+            [true, true] => continue,
+            [true, false] => off(l).map(|t| 1.0 - t).collect(),
+            [false, true] => off(l).collect(),
+            [false, false] if wall([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]) => {
+                off(0.5 * l).chain([0.5]).chain(off(0.5 * l).map(|t| 1.0 - t)).collect()
+            }
+            [false, false] => continue,
+        };
+        shares.sort_by(f64::total_cmp);
+        out.push((i, ends, shares));
+    }
+    out
+}
+
+/// What `look` finds along a side at `shares` of its length (in order), and wherever the wall ends
+/// between two of them, or between one and an end of the side (`ends`: whether each found it), by
+/// halves down to `near` (a share too), so no more than that of the wall is left out. In the
+/// side's order.
+fn to_where_the_wall_ends(
+    ends: [bool; 2],
+    shares: &[f64],
+    near: f64,
+    look: &dyn Fn(f64) -> Result<Option<Pushed>, SurfaceError>,
+) -> Result<Vec<Option<Pushed>>, SurfaceError> {
+    let mut seen = Vec::with_capacity(shares.len());
+    for &t in shares {
+        seen.push((t, look(t)?));
+    }
+    let stops: Vec<(f64, bool)> =
+        std::iter::once((0.0, ends[0])).chain(seen.iter().map(|(t, q)| (*t, q.is_some()))).chain([(1.0, ends[1])]).collect();
+    for w in stops.windows(2).filter(|w| w[0].1 != w[1].1) {
+        let (mut found, mut lost) = if w[0].1 { (w[0].0, w[1].0) } else { (w[1].0, w[0].0) };
+        while (found - lost).abs() > near.max(1e-6) {
+            let t = 0.5 * (found + lost);
+            let q = look(t)?;
+            *(if q.is_some() { &mut found } else { &mut lost }) = t;
+            seen.push((t, q));
+        }
+    }
+    seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(seen.into_iter().map(|(_, q)| q).collect())
+}
+
+/// The passes of each level, for asking whether one runs near a place.
+struct ByLevel<'a> {
+    levels: Vec<Vec<([[f64; 2]; 2], &'a [[f64; 3]])>>,
+}
+
+impl<'a> ByLevel<'a> {
+    fn of(levels: usize, passes: impl Iterator<Item = (usize, &'a Vec<[f64; 3]>)>) -> Self {
+        let mut by = vec![Vec::new(); levels];
+        // A long pass in stretches, each with its own box: most are passed over by that alone.
+        let stretches =
+            passes.flat_map(|(li, p)| (0..p.len().saturating_sub(1)).step_by(32).filter_map(move |i| Some((li, p.get(i..p.len().min(i + 33))?))));
+        for (li, p) in stretches {
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for q in p {
+                (lo, hi) = ([lo[0].min(q[0]), lo[1].min(q[1])], [hi[0].max(q[0]), hi[1].max(q[1])]);
+            }
+            if let Some(level) = by.get_mut(li) {
+                level.push(([lo, hi], p));
+            }
+        }
+        ByLevel { levels: by }
+    }
+
+    /// Whether a pass of level `li` runs within `near` of `q`, seen from above.
+    fn near(&self, li: usize, q: [f64; 3], near: f64) -> bool {
+        self.levels.get(li).into_iter().flatten().any(|([lo, hi], p)| {
+            (0..2).all(|k| q[k] >= lo[k] - near && q[k] <= hi[k] + near)
+                && p.windows(2).any(|w| {
+                    let (a, d) = (w[0], [w[1][0] - w[0][0], w[1][1] - w[0][1]]);
+                    let l2 = d[0] * d[0] + d[1] * d[1];
+                    let t = if l2 > 0.0 { (((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                    (q[0] - a[0] - t * d[0]).det_hypot(q[1] - a[1] - t * d[1]) <= near
+                })
+        })
+    }
+}
+
+impl ByLevel<'_> {
+    /// How many levels in a row, `li` among them, have no pass at `q` between two that do: 1 or 2,
+    /// `None` where neither fits. A pass counts within `near` of `q`, two levels away too: twice as
+    /// far would take in another wall's beside a top rim.
+    fn missing(&self, li: usize, q: [f64; 3], near: f64) -> Option<usize> {
+        let cuts = |to: Option<usize>| to.is_some_and(|to| self.near(to, q, near));
+        (1..=MOST_IN_A_ROW).find(|gone| (1..=*gone).any(|up| cuts(li.checked_sub(up)) && cuts(li.checked_add(gone + 1 - up))))
+    }
+}
+
+/// The most levels in a row missing between two that cut that are named so: two went missing
+/// together for 3 in of a wall (SurfCAM row 39, 2026-12-25).
+const MOST_IN_A_ROW: usize = 2;
+
+/// What is said where `gone` passes in a row are left out between two that cut (its lengths: how
+/// much of them, the height of one). One for each place, with the same words: the list of warnings
+/// folds them into one line with their count, and shows each on the part.
+fn pass_left_out(gone: usize) -> String {
+    let (passes, high) =
+        if gone > 1 { (format!("{gone} passes in a row are"), format!("{} times", gone + 1)) } else { ("One pass is".into(), "twice".into()) };
+    format!("{passes} left out here for {{}}, at Z {{}}, between two that cut, so the step there is {high} as high. Look it over in Simulate")
+}
+
+/// What is said where a wall to cut has no pass and it isn't known that the tool only rolls over an
+/// edge there (its lengths: how much of it, the height).
+const NOT_MADE: &str = "No pass was made here for {}, at Z {}, where the wall should have one. Look it over in Simulate";
+
+/// The flattest wall (from flat, radians: 30 degrees) whose next pass is looked for beside a place.
+const LEAST_WALL: f64 = std::f64::consts::FRAC_PI_6;
+
+/// Shorter than this (mm) a missing stretch is not named: .05 in.
+const LEFT_OUT_NAMED: f64 = 1.27;
+
+/// A level's height, what it could not settle, and its loops: outward normals and points.
+type Outline = (f64, Option<Finding>, Vec<(Vec<[f64; 2]>, Vec<[f64; 2]>)>);
+
+/// Every stretch of an outline to `cut` that has no pass at its own height (within `reach`),
+/// longest first: with one above and one below (within `next_level` more, up to two levels missing
+/// in a row), or with neither or one alone. Nothing is left out with nothing said (Verify Vera on
+/// SurfCAM row 39, 2026-12-25), but where the contour `made` was trimmed: that is only done where
+/// the tool was seen to roll over an edge all along.
+#[allow(clippy::too_many_arguments)]
+fn left_out(
+    outlines: &[Outline],
+    at: &[(usize, usize)],
+    passes: &[Vec<[f64; 3]>],
+    made: &ByLevel,
+    next_level: f64,
+    reach: f64,
+    cut: &(dyn Fn([f64; 3]) -> Result<bool, SurfaceError> + Sync),
+    flag: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<Finding>, SurfaceError> {
+    let by = ByLevel::of(outlines.len(), at.iter().map(|a| a.0).zip(passes));
+    let drawn: Vec<(usize, Vec<[f64; 3]>)> = outlines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, (z, _, loops))| loops.iter().map(move |(_, lp)| (li, lp.iter().chain(lp.first()).map(|q| [q[0], q[1], *z]).collect())))
+        .collect();
+    let drawn = ByLevel::of(outlines.len(), drawn.iter().map(|(li, p)| (*li, p)));
+    let lost = |li: usize, q: [f64; 3]| {
+        if by.near(li, q, reach) {
+            return Ok::<usize, SurfaceError>(0);
+        }
+        if made.near(li, q, reach) || !cut(q)? {
+            return Ok(0);
+        }
+        Ok(by.missing(li, q, next_level + reach).unwrap_or(NOT_BETWEEN))
+    };
+    let found = solidcraft_cam_par::try_map(outlines.len(), |li| {
+        let mut found: Vec<([f64; 3], f64, usize)> = Vec::new();
+        let Some((z, _, loops)) = outlines.get(li) else { return Ok(found) };
+        for (_, lp) in loops {
+            Stop::quiet(flag).check()?;
+            // Round the loop: a place, how much of it stands for, and how many are lost in a row.
+            let mut round: Vec<([f64; 3], f64, usize)> = Vec::new();
+            for (a, b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+                let l = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+                let n = ((l / reach).ceil().max(1.0) as usize).min(MAX_LOOKS);
+                for k in 0..n {
+                    let t = (k as f64 + 0.5) / n as f64;
+                    let q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), *z];
+                    round.push((q, l / n as f64, lost(li, q)?));
+                }
+            }
+            // From a place that has its pass, so a stretch over the loop's own start is one.
+            let from = round.iter().position(|q| q.2 == 0).unwrap_or(0);
+            round.rotate_left(from);
+            found.extend(stretches(&round));
+        }
+        // Where this height has no outline at all, the passes above tell of a wall that goes on below it.
+        let above = li.checked_sub(1).and_then(|up| by.levels.get(up)).into_iter().flatten();
+        for (_, p) in above {
+            Stop::quiet(flag).check()?;
+            let mut along: Vec<([f64; 3], f64, usize)> = Vec::new();
+            for w in p.windows(2) {
+                let l = (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]);
+                let n = ((l / reach).ceil().max(1.0) as usize).min(MAX_LOOKS);
+                for k in 0..n {
+                    let t = (k as f64 + 0.5) / n as f64;
+                    let q = [w[0][0] + t * (w[1][0] - w[0][0]), w[0][1] + t * (w[1][1] - w[0][1]), *z];
+                    let far = next_level + reach;
+                    let gone = if by.near(li, q, far) || drawn.near(li, q, far) { None } else { by.missing(li, q, far) };
+                    along.push((q, l / n as f64, if gone.is_some() && cut(q)? { gone.unwrap_or(0) } else { 0 }));
+                }
+            }
+            found.extend(stretches(&along));
+        }
+        Ok(found)
+    })?;
+    let mut found: Vec<([f64; 3], f64, usize)> = found.into_iter().flatten().collect();
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(found
+        .into_iter()
+        .map(|(at, l, gone)| {
+            let text = if gone == NOT_BETWEEN { NOT_MADE.to_string() } else { pass_left_out(gone) };
+            Finding { at, kind: FindingKind::note(text, &[l, at[2]]) }
+        })
+        .collect())
+}
+
+/// In [`left_out`]: lost, but not between two passes.
+const NOT_BETWEEN: usize = usize::MAX;
+
+/// The lost stretches of `places` in order (a place, how much it stands for, and how many levels
+/// are lost there, 0 for none) longer than [`LEFT_OUT_NAMED`]: where, how long, how many levels.
+fn stretches(places: &[([f64; 3], f64, usize)]) -> Vec<([f64; 3], f64, usize)> {
+    let kind = |gone: usize| if gone == NOT_BETWEEN { 2 } else { gone.min(1) };
+    places
+        .chunk_by(|a, b| kind(a.2) == kind(b.2))
+        .filter_map(|run| {
+            let first = run.first().filter(|q| q.2 > 0)?;
+            let long = run.iter().map(|q| q.1).sum::<f64>();
+            let gone = run.iter().map(|q| q.2).max().unwrap_or(1);
+            (long > LEFT_OUT_NAMED).then_some((first.0, long, gone))
+        })
+        .collect()
+}
+
+/// Places looked at along one move by [`left_out`] at most.
+const MAX_LOOKS: usize = 10_000;
+
 /// Pushes `p` along `n` (unit) to the edge of where `wide` may stand at `z`: a clear point with a
 /// point `step` further out not clear. The edge is looked for from `guess` out (or back), doubling,
 /// then halved down to `step`. `None` when nothing is touched within `reach` out, or no clear
@@ -992,7 +1232,7 @@ fn steep_passes(
     // in one spread over the cores (one spread per loop started the cores' threads afresh for
     // every hole at every height, which cost more than the pushes on a part with many small
     // loops). The same points are pushed the same way, so the answer is the same.
-    let mut outlines: Vec<(f64, Option<Finding>, Vec<(Vec<[f64; 2]>, Vec<[f64; 2]>)>)> = Vec::new();
+    let mut outlines: Vec<Outline> = Vec::new();
     for k in 1..=count {
         stop.check()?;
         stop.report(0.1 + 0.5 * k as f64 / count as f64);
@@ -1026,14 +1266,50 @@ fn steep_passes(
             _ => None,
         })
     })?;
+    // A point lost beside a long move took all of that move with it (3.1 in on one pass, SurfCAM
+    // row 39, 2026-12-25): points along those moves, thicker towards it, find where the wall ends,
+    // to a cell.
+    let mut before = pushed.as_slice();
+    let mut added: Vec<(usize, usize, Side)> = Vec::new();
+    for (li, (_, _, loops)) in outlines.iter().enumerate() {
+        for (lj, (_, lp)) in loops.iter().enumerate() {
+            let (these, rest) = before.split_at(lp.len().min(before.len()));
+            before = rest;
+            added.extend(beside_lost(lp, these, sp.cell, &|p| sp.steep_at(p) && inside(p)).into_iter().map(|side| (li, lj, side)));
+        }
+    }
+    let more: Vec<Vec<Option<Pushed>>> = solidcraft_cam_par::try_map(added.len(), |k| {
+        let Some((li, lj, (i, ends, shares))) = added.get(k) else { return Ok(Vec::new()) };
+        let Some((z, _, loops)) = outlines.get(*li) else { return Ok(Vec::new()) };
+        let Some((_, lp)) = loops.get(*lj) else { return Ok(Vec::new()) };
+        let (Some(a), Some(b)) = (lp.get(*i), lp.get((i + 1) % lp.len().max(1))) else { return Ok(Vec::new()) };
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.det_hypot(dy);
+        let n = [dy / l, -dx / l];
+        to_where_the_wall_ends(*ends, shares, sp.cell / l, &|t| {
+            let at = [a[0] + t * dx, a[1] + t * dy];
+            Ok(match push(part, &wide, at, n, *z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
+                Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n }),
+                _ => None,
+            })
+        })
+    })?;
+    let mut more = added.iter().zip(more).peekable();
     clock.lap("push points onto the walls");
     stop.check()?;
     let mut levels: Vec<(f64, Option<Finding>, Vec<Vec<Pushed>>)> = Vec::new();
     let mut next = pushed.into_iter();
-    for (z, unsettled, loops) in outlines {
+    for (li, (z, unsettled, loops)) in outlines.iter().enumerate() {
+        let (z, unsettled) = (*z, unsettled.clone());
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
-        for (_, lp) in &loops {
-            let pts: Vec<Option<Pushed>> = next.by_ref().take(lp.len()).collect();
+        for (lj, (_, lp)) in loops.iter().enumerate() {
+            let mut pts: Vec<Option<Pushed>> = Vec::with_capacity(lp.len());
+            for (i, q) in next.by_ref().take(lp.len()).enumerate() {
+                pts.push(q);
+                if let Some((_, along)) = more.next_if(|(at, _)| (at.0, at.1, at.2.0) == (li, lj, i)) {
+                    pts.extend(along);
+                }
+            }
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -1192,26 +1468,23 @@ fn steep_passes(
     let piece_of = |k: usize| all.get(k).and_then(|&(li, pi)| proved_levels.get(li).and_then(|(_, proved)| proved.get(pi)));
     // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
     // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
-    let trimmed: Vec<Vec<[f64; 3]>> = if let Some(r) = Roll::of(stack, s.tolerance) {
-        solidcraft_cam_par::try_map(all.len(), |k| {
-            let stop = Stop::quiet(flag);
-            let Some(piece) = piece_of(k) else { return Ok(Vec::new()) };
-            let mut piece = piece.clone();
-            let closed = piece.len() > 2 && piece.first() == piece.last();
-            if closed {
-                // A closed contour keeps its rolls (they link its faces) unless it only rolls.
-                let mut all = true;
-                for i in 0..piece.len() {
-                    all = all && r.rolls_on(part, stack, &piece, i, stop)?;
-                }
-                return Ok(if all { Vec::new() } else { piece });
-            }
-            r.without_rolling_ends(part, stack, &mut piece, stop)?;
-            Ok(piece)
+    // What goes was seen to roll all along, so none of it comes back, between two passes or not;
+    // where that can't be told it stays.
+    let runs: Vec<Vec<Vec<[f64; 3]>>> = if let Some(r) = Roll::of(stack, s.tolerance) {
+        solidcraft_cam_par::try_map(all.len(), |k| match piece_of(k) {
+            Some(piece) => r.without_rolls(part, stack, piece, Stop::quiet(flag)),
+            None => Ok(Vec::new()),
         })?
     } else {
-        (0..all.len()).map(|k| piece_of(k).cloned().unwrap_or_default()).collect()
+        (0..all.len()).map(|k| piece_of(k).cloned().into_iter().collect()).collect()
     };
+    // With a small slope typed the next level could be anywhere: past what a wall of 30 degrees
+    // gives, it is as likely another wall's.
+    let next_level = (dz / s.slope.max(LEAST_WALL).det_tan()) + 2.0 * s.tolerance;
+    let made: Vec<(usize, Vec<[f64; 3]>)> = all.iter().enumerate().filter_map(|(k, a)| Some((a.0, piece_of(k)?.clone()))).collect();
+    let made = ByLevel::of(proved_levels.len(), made.iter().map(|(li, p)| (*li, p)));
+    let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
+        all.into_iter().zip(runs).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
     // Holder or shank held a piece off the wall: named once per piece, read before the pieces are
     // turned for the cut direction (while the part is on their right) and before those off the
     // picked faces go, as one held off a picked wall the whole way does.
@@ -1228,6 +1501,12 @@ fn steep_passes(
     let trimmed = crate::picked::only_picked(part, stack, trimmed, s.tolerance, stop)?;
     let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
         all.into_iter().zip(trimmed).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
+    // Of what is left to cut: a place on a face not picked is not theirs to name either.
+    let cut = |q: [f64; 3]| {
+        let at = [q[0], q[1]];
+        Ok(sp.steep_at(at) && inside(at) && crate::picked::on_picked(part, stack, q, s.tolerance, Stop::quiet(flag))?)
+    };
+    out.findings.extend(left_out(&outlines, &all, &trimmed, &made, next_level, reach + s.tolerance, &cut, flag)?);
     let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
     let mut kept = trimmed.into_iter().zip(all.iter().map(|&(li, _)| li)).peekable();
     for (li, (found, _)) in proved_levels.into_iter().enumerate() {
@@ -2232,6 +2511,14 @@ pub(crate) struct Roll {
     cos: f64,
 }
 
+/// What a tool let down comes to rest on: an edge it rolls over or a face, how far over the tip
+/// asked for, and how far under it a contour two tolerances off that wall would be let down.
+struct Meets {
+    edge: bool,
+    over: f64,
+    explained: f64,
+}
+
 impl Roll {
     pub(crate) fn of(stack: &Stack, tolerance: f64) -> Option<Roll> {
         let p = stack.pieces.iter().find(|p| p.part == Part::Flutes)?;
@@ -2254,11 +2541,16 @@ impl Roll {
         // The tool lowered at the point: where it comes to rest, and on what. A tip below where
         // the tool rests touches with the tool's side (a contour on a wall): not a roll.
         let t = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
-        let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return Ok(false) };
+        Ok(self.meets(tip, &t).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance))
+    }
+
+    /// What the tool, let down over `tip` to the touch `t`, rests on. `None`: it can't be told.
+    fn meets(&self, tip: [f64; 3], t: &Touching) -> Option<Meets> {
+        let (Some(z), Some(q), Some(nf)) = (t.drop.z, t.at, t.normal) else { return None };
         // A tip above where the tool comes to rest is a bridge over a stretch `follow` could not
         // prove: it is judged where the tool would rest.
-        if !t.drop.settled || t.drop.by != Part::Flutes || z - tip[2] > 2.0 * self.tolerance {
-            return Ok(false);
+        if !t.drop.settled || t.drop.by != Part::Flutes {
+            return None;
         }
         let (dx, dy) = (q[0] - tip[0], q[1] - tip[1]);
         let h = dx.hypot(dy);
@@ -2266,10 +2558,12 @@ impl Roll {
         let v = [q[0] - c[0], q[1] - c[1], q[2] - (z + self.corner)];
         let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         if !(len > 0.0) {
-            return Ok(false);
+            return None;
         }
         let dot = (v[0] * nf[0] + v[1] * nf[1] + v[2] * nf[2]).abs() / len;
-        Ok(dot < self.cos)
+        // Two tolerances off the wall let the tool down by this much where it is touched.
+        let explained = 2.0 * self.tolerance * (1.0 + v[0].det_hypot(v[1]) / v[2].abs().max(1e-9));
+        Some(Meets { edge: dot < self.cos, over: z - tip[2], explained })
     }
 
     /// [`Self::rolls`] at the point `i` of a level contour `points`, the part on their right. A
@@ -2280,11 +2574,14 @@ impl Roll {
     /// corner reaches, it cuts that with its side.
     fn rolls_on(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
         let Some(&tip) = points.get(i) else { return Ok(false) };
-        if !self.rolls(part, stack, tip, stop)? {
-            return Ok(false);
-        }
+        let down = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
+        let Some(under) = self.meets(tip, &down).filter(|m| m.edge && m.over <= 2.0 * self.tolerance) else { return Ok(false) };
+        // Lower than the wall's slope explains, it says nothing about this contour: the touch of
+        // the tool moved up against the wall tells (Verify Vera, 2026-12-25), and unsure keeps it.
+        let says_nothing = -under.over > under.explained;
         let to = |k: usize| points.get(k).copied();
         let beside = [i.checked_sub(1).and_then(to).map(|a| (a, tip)), to(i + 1).map(|b| (tip, b))];
+        let mut told = false;
         for (a, b) in beside.into_iter().flatten() {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let l = dx.det_hypot(dy);
@@ -2296,34 +2593,141 @@ impl Roll {
             if up.drop.by == Part::Flutes && up.at.is_some_and(|q| q[2] > tip[2] + self.corner + self.tolerance) {
                 return Ok(false);
             }
+            // Held up by a flute, but by which point can't be told, as beside a steep wall: kept.
+            if up.drop.settled && up.drop.by == Part::Flutes && up.drop.z.is_some() && up.at.is_none() {
+                return Ok(false);
+            }
+            let pushed = [tip[0] + d * dy, tip[1] - d * dx, tip[2]];
+            match self.meets(pushed, &up).filter(|m| -m.over <= m.explained) {
+                Some(m) if m.edge => told = true,
+                None if !says_nothing => {}
+                _ => return Ok(false),
+            }
         }
-        Ok(true)
+        Ok(told || !says_nothing)
     }
 
-    /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
-    /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
-    /// Empty when every point rolls.
-    fn without_rolling_ends(&self, part: &dyn Surface, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
-        let mut last = points.len();
-        while last > 0 && self.rolls_on(part, stack, points, last - 1, stop)? {
-            last -= 1;
+    /// A level contour `points` without the stretches where the tool only rolls over an edge
+    /// (George, 2026-12-06: a contact-point boundary; and stacked passes on an outside edge, SurfCAM
+    /// row 39, 2026-12-25): its ends, a stretch inside it longer than the way round an upright
+    /// corner (which links the faces either side), or all of it. It is looked along at steps set
+    /// by the tool, not at its points alone: a long side has points at its two corners, and they
+    /// say nothing of the wall between them. One rolling place is kept each side of a cut: there
+    /// the tool still touches its own face's edge.
+    fn without_rolls(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], stop: Stop) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
+        let closed = points.len() > 2 && points.first() == points.last();
+        let radius = self.corner + self.flat;
+        let long: f64 = points.windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])).sum();
+        let step = (0.5 * radius).max(long / MAX_ROLL_LOOKS);
+        // The places: how far along (point and share of the move after it), where, how far to it.
+        let mut places: Vec<(f64, [f64; 3], f64)> = Vec::new();
+        let mut far = 0.0;
+        for (i, w) in points.windows(2).enumerate() {
+            let l = (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]);
+            if places.last().is_none_or(|p| far - p.2 >= step) {
+                places.push((i as f64, w[0], far));
+            }
+            let n = (l / step).ceil() as usize;
+            for m in 1..n {
+                let t = m as f64 / n as f64;
+                places.push((i as f64 + t, [0, 1, 2].map(|c| w[0][c] + (w[1][c] - w[0][c]) * t), far + l * t));
+            }
+            far += l;
         }
-        if last == 0 {
-            points.clear();
-            return Ok(());
+        let Some(&end) = points.last() else { return Ok(Vec::new()) };
+        places.push((points.len() as f64 - 1.0, end, far));
+        let n = places.len();
+        // Whether the tool rolls at place `k`, asked with the points before and after it.
+        let look = |k: usize| -> Result<bool, SurfaceError> {
+            let Some(&(at, q, _)) = places.get(k) else { return Ok(false) };
+            let i = at as usize;
+            let wrap = closed.then(|| points.len() - 2);
+            let (before, after) = if at > i as f64 {
+                (Some(i), Some(i + 1))
+            } else {
+                (i.checked_sub(1).or(wrap), if i + 1 < points.len() { Some(i + 1) } else { closed.then_some(1) })
+            };
+            let get = |i: Option<usize>| i.and_then(|i| points.get(i).copied());
+            let three: Vec<[f64; 3]> = get(before).into_iter().chain([q]).chain(get(after)).collect();
+            self.rolls_on(part, stack, &three, usize::from(get(before).is_some()), stop)
+        };
+        // Each third place is asked, and from those that roll on to where that ends either way.
+        // The end of an open contour is asked too; a stretch long enough to cut holds three.
+        let mut rolls = vec![None; n];
+        for from in (0..n).step_by(3).chain([n - 1]) {
+            let mut work = vec![from];
+            while let Some(k) = work.pop() {
+                if rolls.get(k).copied().flatten().is_some() {
+                    continue;
+                }
+                let yes = look(k)?;
+                if let Some(r) = rolls.get_mut(k) {
+                    *r = Some(yes);
+                }
+                if yes {
+                    work.extend([k.checked_sub(1), (k + 1 < n).then_some(k + 1)].into_iter().flatten());
+                }
+            }
         }
-        let mut first = 0;
-        while first + 1 < last && self.rolls_on(part, stack, points, first, stop)? {
-            first += 1;
+        let rolls: Vec<bool> = rolls.into_iter().map(|r| r == Some(true)).collect();
+        if rolls.iter().all(|r| *r) {
+            return Ok(Vec::new());
         }
-        // Keep one rolling point each side: there the tool still touches its own face's edge.
-        let last = (last + 1).min(points.len());
-        let first = first.saturating_sub(1);
-        points.truncate(last);
-        points.drain(..first);
-        Ok(())
+        // How far it rolls from the first place and up to the last: on a loop that is one stretch.
+        let far_at = |k: usize| places.get(k).map_or(0.0, |p| p.2);
+        let head = far_at(rolls.iter().take_while(|r| **r).count().saturating_sub(1));
+        let tail = far - far_at(n - rolls.iter().rev().take_while(|r| **r).count().max(1));
+        // What stays, from place to place.
+        let mut kept: Vec<(usize, usize)> = Vec::new();
+        let (mut start, mut k) = (0, 0);
+        while k < n {
+            let last = k + rolls.iter().skip(k).take_while(|r| **r).count();
+            if last == k {
+                k += 1;
+                continue;
+            }
+            // Rolls from place `k` to `last - 1`.
+            let (first_place, last_place) = (k, last - 1);
+            let at_end = first_place == 0 || last == n;
+            let length = if at_end { head + tail } else { far_at(last_place) - far_at(first_place) };
+            if (at_end && !closed) || length > std::f64::consts::PI * radius {
+                if first_place > 0 {
+                    kept.push((start, first_place));
+                }
+                start = last_place;
+            }
+            k = last;
+        }
+        if rolls.last() != Some(&true) || start + 1 < n {
+            kept.push((start, n - 1));
+        }
+        if kept == [(0, n - 1)] {
+            return Ok(vec![points.to_vec()]);
+        }
+        let run = |(a, b): (usize, usize)| -> Vec<[f64; 3]> {
+            let (Some(a), Some(b)) = (places.get(a), places.get(b)) else { return Vec::new() };
+            let between = points.iter().enumerate().filter(|(i, _)| *i as f64 > a.0 && (*i as f64) < b.0).map(|(_, q)| *q);
+            std::iter::once(a.1).chain(between).chain([b.1]).collect()
+        };
+        let mut runs: Vec<Vec<[f64; 3]>> = kept.into_iter().map(run).collect();
+        // A loop cut open somewhere: what runs over its own start is one.
+        if closed
+            && runs.len() > 1
+            && runs.first().and_then(|r| r.first()) == Some(&end)
+            && runs.last().and_then(|r| r.last()) == Some(&end)
+            && let Some(over) = runs.pop()
+            && let Some(first) = runs.first_mut()
+        {
+            let rest = std::mem::take(first);
+            *first = over.into_iter().chain(rest.into_iter().skip(1)).collect();
+        }
+        runs.retain(|r| r.len() >= 2);
+        Ok(runs)
     }
 }
+
+/// Places looked at along one contour at most for where the tool rolls.
+const MAX_ROLL_LOOKS: f64 = 20_000.0;
 
 /// How far a face's normal may stand from the tool's own where it touches before the touch is
 /// called a roll over an edge (plus what the touch's reach allows).
@@ -2577,6 +2981,221 @@ fn without_micro_moves(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side of a loop with the wall lost at an end, or at both over ground to cut, is looked along,
+    /// thicker towards what is lost, and every end of its wall is found; short sides are not.
+    #[test]
+    fn a_long_side_beside_one_lost_point_is_looked_along() {
+        let lp = [[0.0, 0.0], [76.0, 0.0], [152.0, 0.0], [152.0, 1.0], [0.0, 1.0]];
+        let here = |p: [f64; 2]| Some(Pushed { p, n: [0.0, 1.0] });
+        let found = [here(lp[0]), None, here(lp[2]), here(lp[3]), here(lp[4])];
+        let off = |looked: &[Side]| -> Vec<(usize, [bool; 2], Vec<f64>)> {
+            looked.iter().map(|(i, ends, t)| (*i, *ends, t.iter().map(|t| (t * 76.0).round()).collect())).collect()
+        };
+        let looked = beside_lost(&lp, &found, 1.0, &|_| false);
+        let before = vec![12.0, 44.0, 60.0, 68.0, 72.0, 74.0, 75.0];
+        let after = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+        assert_eq!(off(&looked), [(0, [true, false], before), (1, [false, true], after)]);
+        assert!(beside_lost(&lp, &found, 40.0, &|_| true).is_empty(), "the sides are short");
+        assert!(beside_lost(&lp, &[None; 5], 1.0, &|_| false).is_empty());
+        // Both corners lost: from each to the middle, where that is on a wall.
+        let both = beside_lost(&lp, &[None; 5], 1.0, &|p| p[0] < 76.0 && p[1] == 0.0);
+        let to_the_middle = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 38.0, 44.0, 60.0, 68.0, 72.0, 74.0, 75.0];
+        assert_eq!(off(&both), [(0, [false; 2], to_the_middle)]);
+        // The wall runs along a side from one place to another: found to a cell at both, wherever
+        // the ends lie between the places looked at first.
+        let ends = |(_, ends, shares): &Side, wall: [f64; 2]| {
+            let look = |t: f64| Ok(Some(Pushed { p: [76.0 * t, 0.0], n: [0.0, 1.0] }).filter(|q| (wall[0]..=wall[1]).contains(&q.p[0])));
+            let all = to_where_the_wall_ends(*ends, shares, 1.0 / 76.0, &look).unwrap();
+            let found = all.iter().flatten().map(|q| q.p[0]);
+            let on: Vec<f64> = ends[0].then_some(0.0).into_iter().chain(found).chain(ends[1].then_some(76.0)).collect();
+            assert!(on.windows(2).all(|w| w[0] < w[1]), "{on:?}");
+            assert!(on[0] - wall[0] <= 1.0 && wall[1] - on[on.len() - 1] <= 1.0, "{wall:?}: {on:?}");
+        };
+        for wall in [[17.0, 45.0], [17.0, 41.0], [35.0, 59.0], [37.0, 39.0], [5.0, 30.0], [50.0, 73.0]] {
+            ends(&both[0], wall);
+        }
+        ends(&looked[1], [17.0, 76.0]);
+        ends(&looked[1], [70.0, 76.0]);
+        ends(&looked[0], [0.0, 59.0]);
+        ends(&looked[0], [0.0, 6.0]);
+        assert!(to_where_the_wall_ends([false; 2], &looked[0].2, 0.01, &|_| Ok(None)).unwrap().iter().all(Option::is_none));
+    }
+
+    /// Beside a wall 80 degrees steep a contour two tolerances off it lets the tool fall by a tenth:
+    /// on the edge of a narrow step under it the wall read as a roll. The wall tells; its own top
+    /// rim, met by the corner, is still a roll.
+    #[test]
+    fn a_wall_beside_the_tool_tells_more_than_a_step_it_falls_on() {
+        let side = [[-40.0, 14.0], [0.0, 14.0], [1.058, 8.0], [1.65, 8.0], [1.65, 0.0]];
+        let faces = side.windows(2).flat_map(|w| {
+            let at = |p: [f64; 2], y: f64| [p[0], y, p[1]];
+            let (p, q, r, s) = (at(w[0], -60.0), at(w[0], 60.0), at(w[1], -60.0), at(w[1], 60.0));
+            [([p, r, q], 0usize), ([q, r, s], 0)]
+        });
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let (tolerance, corner) = (0.01, 2.0);
+        let roll = Roll { corner, flat: 3.0, tolerance, touch_tol: tolerance / 16.0, cos: (4f64.to_radians()).det_cos() };
+        let stack =
+            Stack { pieces: vec![crate::stack::Piece { lift: 0.0, flat: 3.0, corner, slope: 0.0, radius: 5.0, part: Part::Flutes }], groups: vec![] };
+        // The tip's X, two tolerances off, where the corner touches the wall with the tip at `z`.
+        let (sin, cos) = (80f64.to_radians().det_sin(), 80f64.to_radians().det_cos());
+        let rolls = |z: f64| {
+            let touch = z + corner * (1.0 - cos);
+            let x = (14.0 - touch) * 1.058 / 6.0 + corner * sin + 3.0 + 2.0 * tolerance;
+            let points = [[x, 10.0, z], [x, 0.0, z], [x, -10.0, z]];
+            (0..3).map(|i| roll.rolls_on(&part, &stack, &points, i, Stop::NEVER).unwrap()).collect::<Vec<_>>()
+        };
+        // Under Z 7.65 the step is what holds the tool off.
+        for k in 0..150 {
+            let z = 7.65 + 0.01 * f64::from(k);
+            assert_eq!(rolls(z), [false; 3], "at Z {z}");
+        }
+        let rim = [[4.343, 10.0, 13.5], [4.343, 0.0, 13.5]];
+        assert!(roll.rolls_on(&part, &stack, &rim, 1, Stop::NEVER).unwrap(), "the top rim");
+    }
+
+    /// A side of a tapered block with its contour's points at the two corners alone, a little round
+    /// each: the tool rolls over the corner's edge at both, and cuts the side between them.
+    #[test]
+    fn a_side_whose_points_all_roll_is_cut_where_it_is_touched_between_them() {
+        // Sides 60 degrees steep; the +Y one runs from X -40 to 40 at the bottom.
+        let (top, foot, h) = (30.0, 40.0, 10.0 * 60f64.to_radians().det_tan());
+        let ring = |r: f64, z: f64| [[r, r, z], [-r, r, z], [-r, -r, z], [r, -r, z]];
+        let (up, low) = (ring(top, h), ring(foot, 0.0));
+        let mut faces = vec![([up[0], up[1], up[2]], 0usize), ([up[0], up[2], up[3]], 0)];
+        for k in 0..4 {
+            let m = (k + 1) % 4;
+            faces.extend([([low[k], low[m], up[m]], k + 1), ([low[k], up[m], up[k]], k + 1)]);
+        }
+        let part = crate::facets::Facets::new(faces, 1e-3).unwrap();
+        let tolerance = 0.01;
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, tolerance).unwrap();
+        let z = 6.0;
+        // How far out in Y the tool rests at `z`, at `x`; negative Y keeps the part on the right going +X.
+        let y = |x: f64| {
+            let (mut inner, mut outer) = (0.0, 60.0);
+            for _ in 0..50 {
+                let mid = 0.5 * (inner + outer);
+                let rest = part.drop_touching(&stack, x, -mid, 1e-4, Stop::NEVER).unwrap().drop.z.unwrap_or(-1e9);
+                *(if rest > z { &mut inner } else { &mut outer }) = mid;
+            }
+            -outer
+        };
+        let side = y(0.0);
+        let round = (1..2000).map(|i| 30.0 + 0.01 * f64::from(i)).find(|x| y(*x) > side + 0.1).unwrap();
+        let points = [[-round, y(-round), z], [round, y(round), z]];
+        for i in 0..2 {
+            assert!(roll.rolls_on(&part, &stack, &points, i, Stop::NEVER).unwrap(), "point {i} is on the corner's edge: {points:?}");
+        }
+        let kept = roll.without_rolls(&part, &stack, &points, Stop::NEVER).unwrap();
+        let long = |run: &[[f64; 3]]| run.last().map_or(0.0, |b| b[0]) - run.first().map_or(0.0, |a| a[0]);
+        assert!(kept.len() == 1 && long(&kept[0]) > 2.0 * round - 12.0, "of {}: {kept:?}", 2.0 * round);
+        // Along the top rim it rolls all the way, whatever is looked at between.
+        let rim = part.drop_touching(&stack, 0.0, -31.0, 1e-4, Stop::NEVER).unwrap().drop.z.unwrap();
+        let along = |a: f64, b: f64| vec![[a, -31.0, rim], [b, -31.0, rim]];
+        assert!(roll.without_rolls(&part, &stack, &along(-20.0, 20.0), Stop::NEVER).unwrap().is_empty());
+        // A loop whose start lies in the middle of a long roll loses it on both sides of its start.
+        let (a, b, back) = (-20.0, 20.0, y(0.0) - 20.0);
+        let ring = [[0.0, -31.0, rim], [b, -31.0, rim], [b, back, rim], [a, back, rim], [a, -31.0, rim], [0.0, -31.0, rim]];
+        let kept = roll.without_rolls(&part, &stack, &ring, Stop::NEVER).unwrap();
+        assert!(!kept.is_empty() && !kept.iter().flatten().any(|q| q[1] == -31.0 && q[0].abs() < 14.0), "{kept:?}");
+        // Down off the wall onto the rim's line and back: the long roll inside goes, one as short as
+        // the way round a corner stays.
+        for (half, runs) in [(15.0, 2), (4.0, 1)] {
+            let mut pass = vec![[-half - 9.0, y(-half - 9.0), z], [-half - 1.0, side, z]];
+            pass.extend(along(-half, half));
+            pass.extend([[half + 1.0, side, z], [half + 9.0, y(half + 9.0), z]]);
+            let kept = roll.without_rolls(&part, &stack, &pass, Stop::NEVER).unwrap();
+            assert_eq!(kept.len(), runs, "{half}: {kept:?}");
+            assert!(kept[0].first() == pass.first() && kept[runs - 1].last() == pass.last(), "{kept:?}");
+            let on_rim: f64 =
+                kept.iter().flat_map(|r| r.windows(2)).filter(|w| w[0][1] == -31.0 && w[1][1] == -31.0).map(|w| w[1][0] - w[0][0]).sum();
+            assert!(on_rim < if runs == 2 { 6.0 } else { 8.1 }, "{on_rim} of the rim kept: {kept:?}");
+        }
+    }
+
+    /// Every stretch with no pass between two that cut is named with its length, the longest first;
+    /// not one too short to matter, nor one whose contour was trimmed as a roll.
+    #[test]
+    fn a_pass_left_out_between_two_is_named() {
+        let loops = || vec![(Vec::new(), vec![[0.0, 0.0], [100.0, 0.0], [100.0, 40.0], [0.0, 40.0]])];
+        let along = |a: f64, b: f64, z: f64| vec![[a, 0.0, z], [b, 0.0, z]];
+        let whole = vec![along(0.0, 100.0, 0.0); 4];
+        // The lengths named at `zs`, one pass list a level; `rolls`: every contour was made.
+        let named = |zs: &[f64], passes: &[(usize, Vec<[f64; 3]>)], rolls: bool| -> Vec<(String, f64, f64)> {
+            let outlines: Vec<Outline> = zs.iter().map(|z| (*z, None, loops())).collect();
+            let made = ByLevel::of(4, whole.iter().enumerate().take(if rolls { 4 } else { 0 }));
+            let (at, passes): (Vec<_>, Vec<_>) = passes.iter().cloned().map(|(li, p)| ((li, 0), p)).unzip();
+            // The front side alone, and past X 90 nothing, is to be cut.
+            left_out(&outlines, &at, &passes, &made, 0.5, 0.1, &|q| Ok(q[0] < 90.0 && q[1] < 0.01), None)
+                .unwrap()
+                .into_iter()
+                .map(|f| match f.kind {
+                    FindingKind::Note { lengths, text } => (text, lengths[0], lengths[1]),
+                    k => panic!("{k:?}"),
+                })
+                .collect()
+        };
+        let zs = [15.0, 10.0, 5.0];
+        let (top, low) = ((0, along(0.0, 100.0, 15.0)), (2, along(0.0, 100.0, 5.0)));
+        let gap = [top.clone(), (1, along(0.0, 30.0, 10.0)), (1, along(70.0, 100.0, 10.0)), low.clone()];
+        let said = named(&zs, &gap, false);
+        assert!(said.len() == 1 && (said[0].1 - 40.0).abs() < 0.5 && said[0].2 == 10.0, "{said:?}");
+        assert!(said[0].0.starts_with("One pass is left out here") && said[0].0.contains("twice as high"), "{said:?}");
+        assert_eq!(named(&zs, &gap, true), vec![], "a roll, seen all along");
+        // Two places: each its own, in the same words, so the list counts them.
+        let two = named(&zs, &[top.clone(), (1, along(20.0, 30.0, 10.0)), (1, along(60.0, 90.0, 10.0)), low.clone()], false);
+        assert!(two.len() == 2 && (two[0].1 - 30.0).abs() < 0.5 && (two[1].1 - 20.0).abs() < 0.5 && two[0].0 == two[1].0, "{two:?}");
+        // Under .05 in is not named.
+        assert_eq!(named(&zs, &[top, (1, along(0.0, 50.0, 10.0)), (1, along(51.0, 100.0, 10.0)), low], false), vec![]);
+        // Two levels in a row, and with none below.
+        let row = |low: f64| {
+            let passes = [(0, along(0.0, 100.0, 20.0)), (1, along(0.0, 40.0, 15.0)), (2, along(0.0, 40.0, 10.0)), (3, along(0.0, low, 5.0))];
+            named(&[20.0, 15.0, 10.0, 5.0], &passes, false)
+        };
+        let said = row(100.0);
+        assert!(said.len() == 2 && said.iter().all(|s| s.0.starts_with("2 passes in a row") && s.0.contains("3 times as high")), "{said:?}");
+        let said = row(20.0);
+        assert!(said.len() == 3 && said.iter().all(|s| s.0 == NOT_MADE), "{said:?}");
+    }
+
+    /// A stretch with a pass above alone is quiet where its contour was made and trimmed as a roll,
+    /// and named where none was made. One whose height has no outline is named between two passes.
+    #[test]
+    fn a_wall_with_no_pass_is_named_unless_it_rolls() {
+        let ring = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 40.0], [0.0, 40.0]];
+        let level = |z: f64, drawn: bool| -> Outline { (z, None, if drawn { vec![(Vec::new(), ring.clone())] } else { Vec::new() }) };
+        let along = |z: f64| vec![[0.0, 0.0, z], [80.0, 0.0, z]];
+        let named = |outlines: &[Outline], at: &[(usize, usize)], passes: &[Vec<[f64; 3]>], made: &[Vec<[f64; 3]>]| {
+            let made = ByLevel::of(3, at.iter().map(|a| a.0).chain(1..2).zip(made));
+            let found = left_out(outlines, at, passes, &made, 0.5, 0.1, &|q| Ok(q[1] < 1.0 && q[0] < 80.0), None).unwrap();
+            found
+                .into_iter()
+                .map(|f| match f.kind {
+                    FindingKind::Note { lengths, text } => (text, lengths),
+                    k => panic!("{k:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let two = [level(15.0, true), level(10.0, true)];
+        let (top, low) = (along(15.0), along(10.0));
+        assert_eq!(named(&two, &[(0, 0)], std::slice::from_ref(&top), &[top.clone(), low.clone()]), vec![]);
+        let said = named(&two, &[(0, 0)], std::slice::from_ref(&top), std::slice::from_ref(&top));
+        assert!(
+            said.len() == 1 && said[0].0.starts_with("No pass was made here") && (said[0].1[0] - 80.0).abs() < 1.5 && said[0].1[1] == 10.0,
+            "{said:?}"
+        );
+        let three = [level(15.0, true), level(10.0, false), level(5.0, true)];
+        let passes = [top, along(5.0)];
+        let said = named(&three, &[(0, 0), (2, 0)], &passes, &passes);
+        assert!(
+            said.len() == 1 && said[0].0.starts_with("One pass is left out here") && (said[0].1[0] - 80.0).abs() < 1.5 && said[0].1[1] == 10.0,
+            "{said:?}"
+        );
+    }
 
     /// A dip between two outside bends goes when the ball rolls in it, and stays when it does not;
     /// an inside corner and a plain outside corner are no dips.

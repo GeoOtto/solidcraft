@@ -2569,3 +2569,74 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
     assert!(text.contains("G43 H9 ") && !text.contains("OWN OFFSET"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A second side (George's trial, 2026-12-25): its sheet had no stock size and said the typed lines before
+/// it used a tool "" that is not in the program. The size is what the first side left, once that is
+/// simulated; before, it is the bar's, and the sheet says so.
+#[test]
+fn a_second_sides_sheet_gives_what_is_left_of_the_stock_and_typed_lines_are_no_missing_tool() {
+    let (mut s, first, op) = session_with_setup("OP50");
+    with_machine(&mut s, &first);
+    // The bar stands on zero, 20 high: 1 off its top.
+    let mut kind = face();
+    for (at, z) in [("top", 20.0), ("bottom", 19.0), ("clearance_height", 35.0), ("retract_height", 25.0)] {
+        kind["passes"][at] = json!(z);
+    }
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let bar = crate::cmd::manufacture::stock_box("t", &s, &s.doc.manufacture.setups[0].wcs, &s.doc.manufacture.setups[0].stock, 0).unwrap();
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "machine": "vf2ss", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
+    let second = second.as_str().unwrap().to_string();
+    let lines = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "pass_through", "lines": ["T24 M06", "G65 P9832"]});
+    run(&mut s, "cam.operation.create", json!({"setup": second, "kind": lines}));
+    let size = |s: &Session| {
+        let setup = s.doc.manufacture.setup(&second).unwrap().clone();
+        let sheet = build_sheet(s, &setup, &[], None, DisplayUnits::Inches.into());
+        let told = sheet.warnings.iter().any(|w| w.contains("from before the last setup cut it"));
+        (sheet.setups[0].stock_size.expect("a stock size"), told)
+    };
+    let (whole, told) = size(&s);
+    assert!(told && (0..3).all(|i| (whole[i] - (bar.1[i] - bar.0[i])).abs() < 1e-6), "{whole:?} of {bar:?}");
+    run(&mut s, "cam.simulate", json!({"setup": first}));
+    let simulated = run(&mut s, "cam.simulate", json!({"setup": second}));
+    assert!(!simulated.to_string().contains("not in the program"), "{simulated}");
+    // The first side's face took the top off, and nothing across.
+    let (left, told) = size(&s);
+    assert!(!told && left[2] < whole[2] - 0.1 && (left[0] - whole[0]).abs() < 1e-6 && (left[1] - whole[1]).abs() < 1e-6, "{left:?} of {whole:?}");
+}
+
+/// A first side that faces .020 in off and leaves .030 in on the walls for the second: the second
+/// side's sheet gives neither the bar's size nor the finished one, and says how close it is (Vera,
+/// 2026-12-25).
+#[test]
+fn a_second_sides_stock_size_shows_a_thin_face_and_what_is_left_on_the_walls() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, front_bottom_edge, passes, plate};
+    // The part is 60 x 40 x 20 mm; its bar 2 mm bigger on every side and 1 mm over the top.
+    let (mut s, first) = plate();
+    let (thin, on_wall) = (0.020 * 25.4, 0.030 * 25.4);
+    let mut skim = passes(21.0, 21.0 - thin);
+    skim["stepover"] = json!(7.0);
+    add_op(&mut s, &first, json!({"kind": "three_axis", "strategy": "face", "passes": skim}));
+    let mut rough = passes(21.0, 0.0);
+    rough["radial_stock_to_leave"] = json!(on_wall);
+    let front = front_bottom_edge(&s);
+    add_op(&mut s, &first, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [front], "passes": rough, "side": "outside"}));
+    with_machine(&mut s, &first);
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP60", "machine": "vf2ss", "stock": {"kind": "from_setup", "setup": first}}))["setup"].clone();
+    let second = second.as_str().unwrap().to_string();
+    run(&mut s, "cam.simulate", json!({"setup": first}));
+    let setup = s.doc.manufacture.setup(&second).unwrap().clone();
+    let left = crate::cmd::manufacture_toolpath::stock_left(&s, &setup).unwrap();
+    let within = left.within.unwrap();
+    assert!(left.cut && within > 0.0 && within < 1.0, "{left:?}");
+    let sheet = build_sheet(&s, &setup, &[], None, DisplayUnits::Inches.into());
+    let size = sheet.setups[0].stock_size.unwrap();
+    // The walls: .030 over the part all round, not the part's 60 x 40, nor the bar's 64 x 44.
+    for (i, part) in [60.0, 40.0].into_iter().enumerate() {
+        let real = part + 2.0 * on_wall;
+        assert!(size[i] >= real - 1e-6 && size[i] <= real + within && size[i] < part + 3.5, "{size:?}, {within}");
+    }
+    // The face, exact along the tool: .020 under the bar's 21, not the part's 20.
+    assert!((size[2] - (21.0 - thin)).abs() < 1e-3, "{size:?}");
+    let line = format!("the stock size is from the simulation and can be up to {} too big: measure it", length_words(within, DisplayUnits::Inches));
+    assert!(sheet.warnings.iter().any(|w| w.contains(&line)), "{:?}", sheet.warnings);
+}

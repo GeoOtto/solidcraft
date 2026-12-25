@@ -2361,6 +2361,22 @@ fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
     assert_eq!(skipped[0].0, name);
 }
 
+#[test]
+fn a_probe_before_a_rest_that_cannot_be_made_is_not_named_since_it_cuts_nothing() {
+    let (mut s, setup) = boss();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
+    let probe = add_op_with(&mut s, &setup, "P", probe);
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let made = g["generated"].as_array().unwrap().iter().any(|t| t["stats"]["moves"].as_u64() != Some(0));
+    assert!(!made, "the probe could be made after all: {g}");
+    assert_eq!(rest_skipped(&mut s, &rest), []);
+    let (si, oi) = s.doc.manufacture.find_operation(&probe).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    assert_eq!(rest_skipped(&mut s, &rest), []);
+}
+
 /// A size in why the one before cuts nothing is written out here too, for the setup sheet's line.
 #[test]
 fn a_rest_toolpath_names_the_size_in_why_the_one_before_it_is_empty() {
@@ -4183,7 +4199,7 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
             true => Err("refused".to_string()),
             false => section_clear(&frame, &part, heights),
         };
-        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, section).unwrap();
+        let p = prisms_read(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY, None, section).unwrap();
         let ends: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
         assert_eq!(p.len(), if boss { 3 } else { 2 }, "{ends:?}");
         let step = &p[1];
@@ -4192,6 +4208,146 @@ fn a_slab_no_height_of_which_can_be_read_is_taken_as_what_stands_over_it() {
         // All of the step, under the boss and beside it, and none of the block's lower top.
         assert!(holds(5.0) && holds(15.0) && holds(19.5), "{:?}", step.regions);
         assert!(!holds(21.0) && !holds(30.0), "{:?}", step.regions);
+    }
+}
+
+/// A 200 x 100 x 60 block with blind pockets 6 x 6 sunk from its top on a 10 grid, each to its own
+/// depth, as a vise with its many screws and steps has a face at hundreds of heights: `of` counts
+/// the pockets, the first of them at X 5, Y 5.
+fn block_of_many_depths(of: usize) -> ModelBody {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut body = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(200.0, 100.0, 60.0)).unwrap();
+    for i in 0..of {
+        let (x, y) = (2.0 + 10.0 * (i / 10) as f64, 2.0 + 10.0 * (i % 10) as f64);
+        let floor = 55.0 - 0.37 * i as f64 % 50.0;
+        let hole = solidcraft_kernel::box_solid(Vec3::new(x, y, floor), Vec3::new(x + 6.0, y + 6.0, 70.0)).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, BoolOp::Cut).unwrap().unwrap();
+    }
+    through_step(&body, 1e-6)
+}
+
+#[test]
+fn a_body_seen_through_a_window_costs_few_sections_and_is_the_same_in_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // The first bore probe on a part in a vise stood at 0% for 127.6 s (2026-12-24). A probe comes
+    // near a few of a vise's faces and was made to wait for sections at the heights of all of them.
+    let part = block_of_many_depths(30);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let read = |floor, seen| {
+        let cuts = AtomicUsize::new(0);
+        let p = prisms_read(&frame, &part, ObstacleKind::Fixture, floor, seen, |heights| {
+            cuts.fetch_add(1, Ordering::Relaxed);
+            section_clear(&frame, &part, heights)
+        });
+        (p.unwrap(), cuts.into_inner())
+    };
+    // Over the pockets at X 5, Y 5 and Y 15 alone: their two floors, the bottom and the top.
+    let window = ([1.0, 1.0], [9.0, 19.0]);
+    let (whole, slow) = read(f64::NEG_INFINITY, None);
+    let (seen, quick) = read(f64::NEG_INFINITY, Some(window));
+    assert!(slow >= 60, "{slow}");
+    assert_eq!(quick, 6);
+    assert_eq!(seen.len(), 3);
+    assert!((seen[0].bottom - whole[0].bottom).abs() < 1e-9);
+    assert!((seen[2].top - whole.last().unwrap().top).abs() < 1e-9);
+    // Every place in the window is metal at just the same heights either way.
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.1, y), Vec2::new(x + 0.1, y + 0.1), Vec2::new(x, y + 0.1)]),
+        holes: vec![],
+    };
+    let holds = |p: &[solidcraft_cam_toolpath::probe::Obstacle], x: f64, y: f64, z: f64| {
+        p.iter()
+            .filter(|o| o.bottom < z && z < o.top)
+            .any(|o| o.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false)))
+    };
+    let mut air = 0;
+    for (x, y) in [(1.2, 1.2), (5.0, 5.0), (5.0, 10.0), (5.0, 15.0), (8.6, 18.6)] {
+        for z in (1..60).map(|z| f64::from(z) + 0.013) {
+            let metal = holds(&seen, x, y, z);
+            assert_eq!(metal, holds(&whole, x, y, z), "at {x} {y} {z}");
+            air += usize::from(!metal);
+        }
+    }
+    assert!(air > 5, "{air}");
+    // A floor still leaves out what is all below it.
+    let (above, fewer) = read(55.1, Some(window));
+    assert_eq!((above.len(), fewer), (1, 2));
+    // Told to stop, it reads no slab more and says so, never a body half read.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, None, Some(&stop)).unwrap_err(), STOPPED);
+}
+
+#[test]
+fn a_window_holds_all_of_a_body_whose_outline_changes_with_height() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    // Between two flat faces a drafted wall, a fillet and a face running through the whole window
+    // move with height, so one height doesn't tell what stands there: their boxes do. Each on a
+    // block with steps outside the window, whose heights end no slab.
+    let block = |a: [f64; 3], b: [f64; 3]| solidcraft_kernel::box_solid(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])).unwrap();
+    let with = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body, how| solidcraft_kernel::boolean(a, b, how).unwrap().unwrap();
+    let mut base = block([0.0, 0.0, 0.0], [100.0, 60.0, 20.0]);
+    for i in 0..6 {
+        let at = 3.0 + 9.0 * f64::from(i);
+        base = with(&base, &block([85.0, at, 7.3 + 1.9 * f64::from(i)], [95.0, at + 5.0, 60.0]), BoolOp::Cut);
+    }
+    let turned = |b: &solidcraft_kernel::Body, about: [f64; 3], degrees: f64| {
+        let at = Vec3::new(about[0], about[1], about[2]);
+        solidcraft_kernel::transform(b, Vec3::new(0.0, 0.0, 0.0), at, Vec3::new(0.0, 1.0, 0.0), f64::to_radians(degrees)).unwrap()
+    };
+    let drafted = with(&base, &turned(&block([20.0, 15.0, 10.0], [40.0, 45.0, 40.0]), [30.0, 30.0, 20.0], 8.0), BoolOp::Union);
+    let pad = with(&base, &block([20.0, 15.0, 10.0], [40.0, 45.0, 40.0]), BoolOp::Union);
+    let filleted = solidcraft_kernel::fillet(&pad, &[Vec3::new(40.0, 30.0, 40.0)], 6.0).unwrap();
+    // A slope from end to end: its face's box is far bigger than the window on every side.
+    let sloped = with(&base, &turned(&block([-50.0, -50.0, 14.0], [150.0, 150.0, 80.0]), [50.0, 30.0, 14.0], 4.0), BoolOp::Cut);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.02, y), Vec2::new(x + 0.02, y + 0.02), Vec2::new(x, y + 0.02)]),
+        holes: vec![],
+    };
+    let meets = |r: &[Region2], x: f64, y: f64| r.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false));
+    let holds = |p: &[Obstacle], x: f64, y: f64, z: f64| p.iter().any(|o| o.bottom < z && z < o.top && meets(&o.regions, x, y));
+    // The last is a vise's jaw step: its edge at X 40 is only just inside the window.
+    for (what, body, window) in [
+        ("a drafted wall", drafted, ([36.0, 25.0], [46.0, 35.0])),
+        ("a fillet", filleted, ([32.0, 25.0], [42.0, 35.0])),
+        ("a slope through the window", sloped, ([45.0, 25.0], [55.0, 35.0])),
+        ("a step just inside", pad, ([39.95, 25.0], [50.0, 35.0])),
+    ] {
+        let part = through_step(&body, 1e-6);
+        let whole = prisms(&frame, &part, ObstacleKind::Fixture).unwrap();
+        let seen = prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, Some(window), None).unwrap();
+        assert!(seen.len() < whole.len(), "{what}: {} of {}", seen.len(), whole.len());
+        let (low, high) = window;
+        let (mut metal, mut air) = (0, 0);
+        for z in (0..40).map(|z| f64::from(z) + 0.413) {
+            let real = section_clear(&frame, &part, &[z]).unwrap_or_default();
+            for i in 0..=10 {
+                let x = low[0] + 0.001 + (high[0] - low[0] - 0.03) * f64::from(i) / 10.0;
+                let held = holds(&seen, x, 30.0, z);
+                assert!(held || !meets(&real, x, 30.0), "{what}: metal left out at {x} {z}");
+                assert_eq!(held, holds(&whole, x, 30.0, z), "{what}: at {x} {z}");
+                metal += usize::from(held);
+                air += usize::from(!held);
+            }
+        }
+        assert!(metal > 20 && air > 20, "{what}: {metal} {air}");
+    }
+}
+
+#[test]
+#[ignore = "timing"]
+fn timing_of_a_body_seen_through_a_window() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    for of in [50, 200] {
+        let part = block_of_many_depths(of);
+        for seen in [None, Some(([1.0, 1.0], [9.0, 19.0]))] {
+            let t = std::time::Instant::now();
+            let p = prisms_above(&frame, &part, ObstacleKind::Fixture, f64::NEG_INFINITY, seen, None).unwrap();
+            println!("{of} pockets, {} faces, window {}: {:.2} s, {} slabs", part.body.face_count(), seen.is_some(), t.elapsed().as_secs_f64(), p.len());
+        }
     }
 }
 
@@ -4413,6 +4569,83 @@ fn a_walls_foot_on_its_base_with_a_rib_against_part_of_it_is_cut_beside_the_rib(
     assert!(low.iter().all(|p| (p[0] - 103.0).abs() < 0.02), "{low:?}");
 }
 
+/// An open slot 14 wide to Z 5 across a 60 x 40 x 15 block, a hole 4 across 2 off its side and a
+/// countersink under it that comes up to `depth`: 41 degrees, as wide at the bottom as that makes it.
+fn slot_beside_a_countersink(depth: f64) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 15, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 14, "height": 10, "corner": [0, 12, 5], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.cylinder", json!({"diameter": 4, "height": 15, "base": [30, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    let wide = 2.0 + depth * 41f64.to_radians().det_tan();
+    let sink = json!({"radius": wide, "top_radius": 2.0, "height": depth, "base": [30, 8, 0], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cone", sink);
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (s, setup)
+}
+
+/// George's trial part, a look-alike (2026-12-25): the countersink's box over the slot's floor stood
+/// in the slot, so its pocket and its open contour stopped short of the ends, with nothing said.
+#[test]
+fn a_countersink_from_below_beside_an_open_slot_does_not_close_it() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let dot = |x: f64, y: f64| Region2 {
+        outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.1, y), Vec2::new(x + 0.1, y + 0.1), Vec2::new(x, y + 0.1)]),
+        holes: vec![],
+    };
+    // The deeper one comes up past the slot's floor.
+    for depth in [3.0, 5.8] {
+        let (s, _) = slot_beside_a_countersink(depth);
+        let st = s.world_state().unwrap();
+        let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+        for o in p.iter().filter(|o| o.top > 5.0 + 1e-6) {
+            let holds = |x: f64, y: f64| o.regions.iter().any(|r| Solidcore.regions_overlap(&dot(x, y), r, 1e-9) != Some(false));
+            assert!(!holds(30.0, 12.2) && !holds(28.0, 14.0), "{depth} deep, in the slot from Z {}", o.bottom);
+            assert!(holds(30.0, 11.8) && holds(30.0, 26.1) && holds(33.0, 8.0), "{depth} deep, the part from Z {}", o.bottom);
+        }
+        // Under the floor the countersink's wall is part wherever it is at some height.
+        let low = p.iter().find(|o| o.bottom.abs() < 1e-6).unwrap();
+        assert!(low.regions.iter().any(|r| Solidcore.regions_overlap(&dot(33.5, 8.0), r, 1e-9) != Some(false)));
+    }
+}
+
+/// The toolpaths on it: both walls and the floor out past both ends of the part, and no word that
+/// something stands there.
+#[test]
+fn a_slot_beside_a_countersink_from_below_is_cut_out_both_ends() {
+    for depth in [3.0, 5.8] {
+        let (mut s, setup) = slot_beside_a_countersink(depth);
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 5.0).abs() < 1e-9));
+        let foot = |y: f64| move |p: &Vec3| (p.y - y).abs() < 1e-6 && (p.z - 5.0).abs() < 1e-6;
+        let feet = [edge_where(&s, foot(12.0)), edge_where(&s, foot(26.0))];
+        let pocket = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(15.0, 5.0)}));
+        let contour = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": feet, "passes": passes(15.0, 5.0), "side": "outside", "open_chain": true}),
+        );
+        for op in [pocket, contour] {
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+            assert!(!g.contains("stands past this end"), "{depth}: {g}");
+            let frame = Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+            let xs: Vec<f64> = moves_of(&mut s, &op)
+                .iter()
+                .filter(|m| matches!(m.kind, MoveKind::Linear))
+                .map(|m| frame.point_out(m.to))
+                .filter(|p| (p[2] - 5.0).abs() < 1e-6)
+                .map(|p| p[0])
+                .collect();
+            let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            assert!(lo < 0.0 && hi > 60.0, "{depth} deep, {op}: cut from x {lo} to {hi}");
+        }
+    }
+}
+
 #[test]
 fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     use solidcraft_cam_toolpath::probe::ObstacleKind;
@@ -4441,6 +4674,163 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
         holes: vec![],
     };
     assert!(base.regions.iter().all(|r| Solidcore.regions_overlap(&past, r, 1e-9) == Some(false)));
+}
+
+/// A 60 x 60 x 20 plate with a 20 mm hole through its middle, its top at Z20, `cuts` made in it.
+fn holed_plate(cuts: &[(&str, Value)]) -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 20, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 10, "height": 40, "base": [30, 30, -10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    for (command, cut) in cuts {
+        let mut cut = cut.clone();
+        cut["operation"] = json!("cut");
+        cut["targets"] = json!(["Part"]);
+        run(&mut s, command, cut);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+fn wall_of_radius(s: &Session, r: f64) -> String {
+    face_named(s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-9))
+}
+
+/// The wall a bore's probe goes by is what stands at all four of its touches: an edge's highest
+/// and lowest say nothing of a side cut away (Verify Vera, 2026-12-25).
+#[test]
+fn a_bores_wall_is_measured_where_the_probe_touches_it() {
+    use solidcraft_cam_toolpath::probe::ProbeFeature;
+    let heights = |cuts: &[(&str, Value)]| {
+        let (s, _) = holed_plate(cuts);
+        let st = s.world_state().unwrap();
+        let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        let name = wall_of_radius(&s, 10.0);
+        let (b, i) = locate(&st, &["Part".to_string()], &name, RefKind::Face).unwrap();
+        let ProbeFeature::Cylinder { bottom, top, internal: true, .. } = probe_target(&frame, b, i, &name).unwrap() else { panic!("not a bore") };
+        (bottom, top)
+    };
+    let is = |got: (f64, f64), want: (f64, f64)| assert!((got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4, "{got:?}, not {want:?}");
+    let boxed = |l: f64, w: f64, h: f64, corner: [f64; 3]| ("solid.box", json!({"length": l, "width": w, "height": h, "corner": corner}));
+    is(heights(&[]), (0.0, 20.0));
+    // A step across the +X side of the top, 6 deep: the wall there ends at 14.
+    is(heights(&[boxed(30.0, 60.0, 6.0, [35.0, 0.0, 14.0])]), (0.0, 14.0));
+    // The same step beside the touch, past 45 degrees: nothing changes.
+    is(heights(&[boxed(5.0, 5.0, 6.0, [36.0, 36.0, 14.0])]), (0.0, 20.0));
+    // Steps under it too, at -Y.
+    is(heights(&[boxed(30.0, 60.0, 6.0, [35.0, 0.0, 14.0]), boxed(60.0, 25.0, 5.0, [0.0, 0.0, 0.0])]), (5.0, 14.0));
+    // A 4 mm cross hole along X at Z15: the wall over it (17 to 20) is where it is touched; at
+    // Z19 less than a millimetre is left over it, so it is under it.
+    let cross = |z: f64| ("solid.cylinder", json!({"radius": 2, "height": 80, "base": [-10, 30, z], "axis": [1, 0, 0]}));
+    is(heights(&[cross(15.0)]), (17.0, 20.0));
+    is(heights(&[cross(17.5)]), (0.0, 15.5));
+    // One whole side open: no wall to touch there.
+    let (bottom, top) = heights(&[boxed(30.0, 10.0, 30.0, [35.0, 25.0, -5.0])]);
+    assert!(top - bottom < 1e-9, "{bottom} to {top}");
+}
+
+/// A bore drawn free-form is a little out of round: its wall is still found where the probe
+/// touches it (2026-12-25, it read as no wall at all).
+#[test]
+fn a_free_form_bores_wall_is_found_too() {
+    use solidcraft_cam_toolpath::probe::ProbeFeature;
+    let (s, _) = plate_with_free_form_holes();
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let b = st.body("Part").unwrap();
+    // The through hole in two halves, the counterbore in four quarters that meet where it is
+    // touched, and the hole under it.
+    for (radius, low, high) in [(0.125, -1.0, 0.0), (0.3125, -0.375, 0.0), (0.203125, -1.0, -0.375)] {
+        let faces: Vec<usize> = (0..b.body.face_count())
+            .filter(|i| matches!(super::true_shape::face_surface(&b.body, *i), Some(FaceSurface::Cylinder { radius: r, .. }) if (r - radius * 25.4).abs() < 0.003))
+            .collect();
+        assert!(faces.len() >= 2, "{radius}: {faces:?}");
+        for f in faces {
+            let ProbeFeature::Cylinder { bottom, top, internal: true, .. } = probe_target(&frame, b, f, "hole").unwrap() else {
+                panic!("not a bore")
+            };
+            assert!((bottom - low * 25.4).abs() < 0.001 && (top - high * 25.4).abs() < 0.001, "{radius}: {bottom} to {top}");
+        }
+    }
+}
+
+/// A short bore's ball goes past its wall into the opening under it. While the stock before the
+/// toolpath still stands there it says so; once that is cut it says nothing, and a bore whose wall
+/// reaches the tip never does (Verify Vera, 2026-12-25).
+#[test]
+fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
+    let said = |g: &Value| -> Vec<String> {
+        let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        findings
+            .iter()
+            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter(|t| t.contains("under this hole's wall"))
+            .collect()
+    };
+    // Turned over: the 30 wide slot is under the top 2 mm, its floor at Z8, open at both ends.
+    let slot = ("solid.box", json!({"length": 80, "width": 30, "height": 10, "corner": [-10, 15, 8]}));
+    let (mut s, setup) = holed_plate(&[slot]);
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let moves = moves_of(&mut s, probe.as_str().unwrap());
+    let cycle = moves.iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).unwrap_or_else(|| panic!("no cycle: {g}"));
+    // Halfway down the 2 mm of wall, the tip 3 lower.
+    assert!((cycle.to[2] - 16.0).abs() < 1e-6, "{cycle:?}");
+    assert!(said(&g).len() == 1 && said(&g)[0].starts_with("Stock may still stand"), "{g}");
+    // A smaller hole drilled first: what is left round it still meets the ball.
+    let mut drill = end_mill("D");
+    drill["number"] = json!(4);
+    drill["kind"] = json!("drill");
+    drill["tip_angle"] = json!(118.0_f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "D", "kind": {"kind": "three_axis", "strategy": "drill", "holes": [bore], "cycle": {"cycle": "drill", "dwell_s": 0.0}},
+               "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0, "before": probe}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    assert_eq!(said(&g).len(), 1, "{g}");
+    // The hole bored right through first: nothing under the wall, nothing said. The probe is made
+    // again for it, since what it reads changed.
+    let heights = json!({"top": 20.0, "bottom": 5.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "M", "kind": {"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights},
+               "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0, "before": probe}),
+    );
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    assert!(said(&g).is_empty(), "{g}");
+    // A deep hole in raw stock: the ball stays on the wall, and no stock is read.
+    let (mut s, setup) = holed_plate(&[]);
+    let bore = wall_of_radius(&s, 10.0);
+    let probe = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    )["operation"]
+        .clone();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let moves = moves_of(&mut s, probe.as_str().unwrap());
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. }) && (m.to[2] - 13.0).abs() < 1e-9), "{moves:?}");
+    assert!(said(&g).is_empty(), "{g}");
 }
 
 #[test]

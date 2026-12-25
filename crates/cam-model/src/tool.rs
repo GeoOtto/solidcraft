@@ -144,6 +144,62 @@ impl ToolDrift {
 }
 
 impl Tool {
+    /// The radius of the tool's end where it meets its side, mm: all of it on a ball end mill, whose
+    /// record may leave the corner radius at 0.
+    #[must_use]
+    pub fn round_end(&self) -> f64 {
+        if self.kind == ToolKind::BallEndMill { self.diameter / 2.0 } else { self.corner_radius }
+    }
+
+    /// The deepest stepdown, mm, whose next level cuts away the foot of stock the round end leaves
+    /// along each wall over a floor: the flutes less the round end. Past it the foot stands for good,
+    /// and the tool meets it wherever it goes down or up beside that wall. `None` for a sharp end.
+    #[must_use]
+    pub fn stepdown_cutting_foot(&self) -> Option<f64> {
+        let (r, c) = (self.diameter / 2.0, self.round_end());
+        (c > 0.0 && c <= r && self.flute_length > 0.0).then(|| (self.flute_length - c).max(0.0))
+    }
+
+    /// [`Tool::stepdown_cutting_foot`] where the tool's body over the flutes is wide enough to meet a
+    /// foot left standing. (A shank a little slimmer than the cutter clears it on paper from a deeper
+    /// stepdown on, by nothing: .272 for a paper .274 still rubbed .020 in 27 places, Bill, 2026-12-25.)
+    /// `None` where the tool leaves no foot, its body is slim enough to miss it, or the flutes are no
+    /// longer than the foot is high. Over a slim neck it counts from the neck's top.
+    #[must_use]
+    pub fn stepdown_over_foot(&self) -> Option<f64> {
+        let (r, c) = (self.diameter / 2.0, self.round_end());
+        let mut from = self.flute_length;
+        // Where the lowest of the body that meets a foot starts.
+        let mut most = f64::INFINITY;
+        let mut body = |to: f64, across: f64| {
+            if to > from {
+                if across / 2.0 > r - c {
+                    most = most.min(from);
+                }
+                from = to;
+            }
+        };
+        if let Some(neck) = self.neck_diameter {
+            body(self.shoulder_length, neck);
+        }
+        let mut top = self.shoulder_length.max(self.flute_length);
+        for s in &self.shaft {
+            top += s.height;
+            body(top, s.lower_diameter.max(s.upper_diameter));
+        }
+        body(f64::INFINITY, self.shaft_diameter);
+        let most = most - c;
+        (c > 0.0 && c <= r && most > 0.0 && most.is_finite()).then_some(most)
+    }
+
+    /// `stepdown` (mm) held to what the tool can cut level under level: its flutes, and with `foot` (a
+    /// roughing that goes down along walls it leaves standing) [`Tool::stepdown_over_foot`] too.
+    #[must_use]
+    pub fn hold_stepdown(&self, stepdown: f64, foot: bool) -> f64 {
+        let flutes = if self.flute_length > 0.0 { stepdown.min(self.flute_length) } else { stepdown };
+        self.stepdown_over_foot().filter(|_| foot).map_or(flutes, |most| flutes.min(most))
+    }
+
     /// The settings that differ from `other`, by field name in the record's order. The T number,
     /// offsets, id and link are where the tool sits in a job, never a setting. Every field is
     /// named here, so a new one is a compile error until it is sorted into one or the other.

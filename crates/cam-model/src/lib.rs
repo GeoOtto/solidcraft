@@ -65,7 +65,7 @@ pub use toolpath::{
 };
 pub use zero::{
     BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,
-    ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, on_axes,
+    ZERO_SQUARE_ENOUGH, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve, moved_along, on_axes,
 };
 
 /// The model's version, written into every saved CAM document. Bump it on any breaking change.

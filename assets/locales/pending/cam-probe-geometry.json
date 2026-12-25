@@ -2,6 +2,7 @@
   "en": {
     "cmd.cam.operation.probe_geometry": "Probe Geometry",
     "help.cam.operation.probe_geometry": "Measures a hole, boss, slot or web the program has cut: checks the size, or corrects the end mill before the finish pass. Its form opens with Probe Geometry picked; the type can still be changed there.",
+    "ui.cam.ribbon_probe_geometry": "Probe Geom.",
     "ui.cam_op_about_probe_geometry": "Checks the size of a hole, boss, slot or web with the probe, or corrects the end mill that cut it before the finish.",
     "ui.cam_op_probe_after": "Then",
     "ui.cam_op_probe_after_check": "Check size only",
@@ -20,6 +21,7 @@
   "de": {
     "cmd.cam.operation.probe_geometry": "Geometrie antasten",
     "help.cam.operation.probe_geometry": "Misst eine gefräste Bohrung, einen Zapfen, eine Nut oder einen Steg: prüft das Maß oder korrigiert den Fräser vor dem Schlichten. Das Formular öffnet sich mit dieser Art; dort lässt sie sich noch ändern.",
+    "ui.cam.ribbon_probe_geometry": "Geom. antasten",
     "ui.cam_op_about_probe_geometry": "Prüft mit dem Taster das Maß einer Bohrung, eines Zapfens, einer Nut oder eines Stegs, oder korrigiert vor dem Schlichten den Fräser, der es geschnitten hat.",
     "ui.cam_op_probe_after": "Danach",
     "ui.cam_op_probe_after_check": "Nur Maß prüfen",
@@ -38,6 +40,7 @@
   "ja": {
     "cmd.cam.operation.probe_geometry": "形状プロービング",
     "help.cam.operation.probe_geometry": "プログラムで削った穴、ボス、溝、ウェブを測ります。寸法を確認するか、仕上げの前にエンドミルを補正します。この種類でフォームが開き、そこで変更もできます。",
+    "ui.cam.ribbon_probe_geometry": "形状プロービング",
     "ui.cam_op_about_probe_geometry": "穴、ボス、溝、ウェブの寸法をプローブで確認するか、仕上げの前に削ったエンドミルを補正します。",
     "ui.cam_op_probe_after": "測定後",
     "ui.cam_op_probe_after_check": "寸法の確認のみ",
@@ -56,6 +59,7 @@
   "ko": {
     "cmd.cam.operation.probe_geometry": "형상 프로빙",
     "help.cam.operation.probe_geometry": "프로그램이 가공한 구멍, 보스, 홈, 웨브를 측정합니다. 치수를 확인하거나 정삭 전에 엔드밀을 보정합니다. 이 종류로 양식이 열리며, 그곳에서 바꿀 수도 있습니다.",
+    "ui.cam.ribbon_probe_geometry": "형상 프로빙",
     "ui.cam_op_about_probe_geometry": "구멍, 보스, 홈, 웹의 치수를 프로브로 확인하거나, 정삭 전에 이를 가공한 엔드밀을 보정합니다.",
     "ui.cam_op_probe_after": "측정 후",
     "ui.cam_op_probe_after_check": "치수만 확인",
@@ -74,6 +78,7 @@
   "zh": {
     "cmd.cam.operation.probe_geometry": "探测几何",
     "help.cam.operation.probe_geometry": "测量程序已加工的孔、凸台、槽或筋：检查尺寸，或在精加工前修正立铣刀。表单以此类型打开，仍可在其中更改。",
+    "ui.cam.ribbon_probe_geometry": "探测几何",
     "ui.cam_op_about_probe_geometry": "用测头检查孔、凸台、槽或筋的尺寸，或在精加工前修正加工它的立铣刀。",
     "ui.cam_op_probe_after": "测量后",
     "ui.cam_op_probe_after_check": "仅检查尺寸",
@@ -92,6 +97,7 @@
   "vi": {
     "cmd.cam.operation.probe_geometry": "Dò hình học",
     "help.cam.operation.probe_geometry": "Đo lỗ, trụ, rãnh hoặc gân mà chương trình đã cắt: kiểm tra kích thước, hoặc hiệu chỉnh dao phay ngón trước khi chạy tinh. Biểu mẫu mở với kiểu này và vẫn có thể đổi tại đó.",
+    "ui.cam.ribbon_probe_geometry": "Dò hình học",
     "ui.cam_op_about_probe_geometry": "Kiểm tra kích thước lỗ, vấu, rãnh hoặc gân bằng đầu dò, hoặc hiệu chỉnh dao phay đã cắt nó trước khi chạy tinh.",
     "ui.cam_op_probe_after": "Sau khi đo",
     "ui.cam_op_probe_after_check": "Chỉ đo kích thước",
@@ -110,6 +116,7 @@
   "ar": {
     "cmd.cam.operation.probe_geometry": "فحص الأبعاد بالمجسّ",
     "help.cam.operation.probe_geometry": "يقيس ثقبًا أو بروزًا أو مجرى أو ضلعًا قطعه البرنامج: يفحص المقاس، أو يصحّح أداة التفريز قبل التشطيب. يُفتح النموذج بهذا النوع، ويمكن تغييره هناك.",
+    "ui.cam.ribbon_probe_geometry": "فحص الأبعاد بالمجسّ",
     "ui.cam_op_about_probe_geometry": "يفحص بالمجس مقاس ثقب أو بروز أو مجرى أو ضلع، أو يصحّح أداة التفريز التي قطعته قبل التشطيب.",
     "ui.cam_op_probe_after": "بعد القياس",
     "ui.cam_op_probe_after_check": "فحص المقاس فقط",
@@ -128,6 +135,7 @@
   "he": {
     "cmd.cam.operation.probe_geometry": "מישוש גאומטריה",
     "help.cam.operation.probe_geometry": "מודד קדח, בליטה, חריץ או צלע שהתוכנית חתכה: בודק את המידה, או מתקן את הכרסום לפני הגימור. הטופס נפתח עם סוג זה, ואפשר לשנות אותו שם.",
+    "ui.cam.ribbon_probe_geometry": "מישוש גאומטריה",
     "ui.cam_op_about_probe_geometry": "בודק עם הגשש את המידה של קדח, בליטה, חריץ או צלע, או מתקן לפני הגימור את הכרסום שחתך אותם.",
     "ui.cam_op_probe_after": "אחרי המדידה",
     "ui.cam_op_probe_after_check": "בדיקת המידה בלבד",

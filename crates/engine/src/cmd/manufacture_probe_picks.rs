@@ -12,6 +12,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::place::{place, rigid};
@@ -30,7 +31,7 @@ use super::manufacture::{from_wcs, stock_as_box};
 use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
 use super::manufacture_soft_jaws as soft_jaws;
-use super::manufacture_toolpath::{Frame, STOPPED, fixture_stock_box, prisms_above, probe_target, same_bore, stopped};
+use super::manufacture_toolpath::{Frame, STOPPED, Window, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stopped};
 use crate::Session;
 
 /// The round side of a cylinder or tube stock, as a pick's axis name.
@@ -438,6 +439,9 @@ impl<'a> Standing<'a> {
                 unread.push((&x.fixture, why));
             }
         }
+        if stopped(stop) {
+            return Err(STOPPED.into());
+        }
         Ok(unread.into_iter().map(|(id, reason)| FindingKind::FixtureUnchecked { fixture: id.clone(), reason }).collect())
     }
 
@@ -545,9 +549,13 @@ fn corners(low: Point, high: Point) -> impl Iterator<Item = Point> {
 struct Around<'a> {
     frame: &'a Frame,
     /// Seen from above, where the probe can be: the tip's box and the probe's widest part.
-    reach: Option<([f64; 2], [f64; 2])>,
+    reach: Option<Window>,
     /// The lowest the tip goes: nothing below it is met.
     floor: f64,
+    /// Whether no cycle can be made, so nothing moves and boxes, for their heights, are enough.
+    idle: bool,
+    /// Asked while a body is read, which can take long where the kernel refuses its sections.
+    stop: Option<&'a AtomicBool>,
     obstacles: Vec<Obstacle>,
 }
 
@@ -591,11 +599,11 @@ impl Around<'_> {
             let xs = || whole.regions.iter().flat_map(|r| r.outer.segs.iter().map(|s| s.start()));
             xs().any(|q| q.x >= low[0]) && xs().any(|q| q.x <= high[0]) && xs().any(|q| q.y >= low[1]) && xs().any(|q| q.y <= high[1])
         });
-        if !near {
+        if self.idle || !near {
             self.obstacles.push(whole);
             return Ok(());
         }
-        match prisms_above(self.frame, b, kind, self.floor) {
+        match prisms_above(self.frame, b, kind, self.floor, self.reach, self.stop) {
             Ok(exact) => self.obstacles.extend(exact),
             Err(why) => refused(self, whole, why)?,
         }
@@ -608,9 +616,10 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read is named in `g.probe_checked`, one whose
-///   solid the kernel can't section near the probe also in a finding as not checked, with why. The
-///   others are named as unchecked by the strategy, as before.
+///   [`ObstacleKind::Picked`]. Each library fixture read, and each fixture body of the design, is
+///   named in `g.probe_checked`. A library fixture whose solid the kernel can't section near the
+///   probe is in a finding as not checked, with why; the others are named as unchecked by the
+///   strategy, as before.
 ///
 /// A probing with no such pick only gets the library fixtures. A pick whose face is not there
 /// any more is a red finding.
@@ -629,6 +638,9 @@ pub(super) fn read(
     used: &mut Vec<String>,
     stop: Stop<'_>,
 ) -> Result<Vec<Finding>, String> {
+    // The design's fixture bodies are always among the obstacles, or nothing was made.
+    let own = setup.fixture_bodies.iter().filter(|n| st.body(n).is_some() && setup.workholding.iter().all(|u| u.use_id() != n.as_str()));
+    g.probe_checked.extend(own.cloned());
     if settings.picks.is_empty() && setup.workholding.is_empty() {
         return Ok(Vec::new());
     }
@@ -670,11 +682,17 @@ pub(super) fn read(
         g.probe_targets.clone()
     };
     let tip = probe::tip_box(&Solidcore, settings, &touched, &bands);
-    let wide = bands.iter().map(|b| b.radius).fold(0.0, f64::max);
+    // Asked again with what stands round it, the plan is the same one: a cycle is only ever left
+    // out for that. A blank asked for as a whole may still be found further on, where it is known.
+    // Without this, a wall too short for the probe had the whole vise read at every height before
+    // it was said: 127.6 s (2026-12-24).
+    let idle = tip.is_none() && !whole_stock;
     let mut around = Around {
         frame,
-        reach: tip.map(|(low, high)| ([low[0] - wide, low[1] - wide], [high[0] + wide, high[1] + wide])),
+        reach: tip.map(|(low, high)| probe_window(low, high, &bands)),
         floor: tip.map_or(f64::NEG_INFINITY, |(low, _)| low[2]),
+        idle,
+        stop: stop.flag(),
         obstacles: Vec::new(),
     };
     let at = tip.map_or([0.0; 3], |(low, _)| low);
@@ -717,10 +735,8 @@ pub(super) fn read(
             around.obstacles.extend(boxed(frame, corners(x.min, x.max).map(out), ObstacleKind::Fixture, "parallel"));
         }
         let ids = setup.workholding.iter().map(|u| u.use_id());
-        g.probe_checked = ids
-            .filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id))
-            .map(str::to_owned)
-            .collect();
+        let read = ids.filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id));
+        g.probe_checked.extend(read.map(str::to_owned));
     }
     g.obstacles.extend(around.obstacles);
     said.extend(left.into_iter().map(|why| FindingKind::PickLeftOut { pick: String::new(), why }));

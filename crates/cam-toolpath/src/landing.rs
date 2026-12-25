@@ -5,12 +5,12 @@
 //! level above at the plunge feed; here, with every move in its order, the way down goes fast
 //! where the moves before it cut the whole column.
 
-use solidcraft_cam_model::{Move, MoveKind};
+use solidcraft_cam_model::{Move, MoveKind, MoveRole};
 use solidcraft_math::prelude::*;
 
-use crate::Stop;
 use crate::build::LANDING;
 use crate::error::ToolpathError;
+use crate::{Region2, Stop, Vec2};
 
 /// Squares across the tool the column is read in: each counts as cut only where one move's floor
 /// covers all of it.
@@ -63,6 +63,123 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
     *moves = out;
     Ok(())
 }
+
+/// The feet of stock standing along the walls over the level at `z`, that nothing cuts any more: the
+/// tool's rounded corner leaves one at every depth whose next is deeper than its flutes less that corner.
+pub(crate) struct Feet<'a> {
+    pub z: f64,
+    /// The height of the highest one's top.
+    pub top: f64,
+    /// The tool's radius and its corner's: a foot is as wide as the corner.
+    pub radius: f64,
+    pub corner: f64,
+    /// How far the levels' outlines may stand off each other, mm.
+    pub slack: f64,
+    /// Where the part lets the tool's center go at `z`: its edges are the walls.
+    pub here: &'a [Region2],
+    /// Where this level's cuts may put it.
+    pub area: &'a [Region2],
+    /// The stock at this level before it is cut; not known, all of it.
+    pub stock: Option<&'a [Region2]>,
+    pub cutting: f64,
+    pub plunge: f64,
+}
+
+/// How far off a wall the tool goes before a lift, in shares of the least that clears its feet.
+const OFF_WALL: [f64; 4] = [1.0, 1.5, 2.0, 3.0];
+
+/// The `moves` of one level with every fast lift that starts by a wall with [`Feet`] on it stepped off
+/// that wall first, over floor this level has cut: straight up, the flutes went through seven feet
+/// .075 wide at a fast move (Bill on George's casting, 2026-12-25). With no such floor near, it goes
+/// up past the feet at the cutting feed. A way down by such a wall goes at the plunge feed.
+pub(crate) fn lifts_off_the_walls(moves: Vec<Move>, f: &Feet<'_>) -> Vec<Move> {
+    let near = f.corner + f.slack;
+    let holds = |of: &[Region2], p: Vec2| of.iter().any(|g| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p)));
+    let edges_of =
+        |of: &'_ [Region2]| -> Vec<solidcraft_math::Seg2> { of.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect() };
+    let mut edges = edges_of(f.here);
+    // Stock left standing beside this level's area has the same feet on it.
+    edges.extend(edges_of(f.area).into_iter().filter(|e| {
+        [0.1, 0.5, 0.9].into_iter().any(|t| {
+            let Some(along) = (e.point_at(t + 0.05) - e.point_at(t - 0.05)).normalized() else { return false };
+            let across = along.perp() * (f.radius + f.slack);
+            [across, across * -1.0].into_iter().any(|by| {
+                let q = e.point_at(t) + by;
+                !holds(f.area, e.point_at(t) + by * 0.01) && f.stock.is_none_or(|s| holds(s, q))
+            })
+        })
+    }));
+    let off = |p: Vec2| edges.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    let mut cut: Vec<Fed> = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    // Where a lift moved off a wall would have gone up.
+    let mut from: Option<[f64; 2]> = None;
+    for mut m in moves {
+        if m.kind.is_marker() {
+            out.push(m);
+            continue;
+        }
+        let to = m.to;
+        let Some(mut p) = at.replace(to) else {
+            out.push(m);
+            continue;
+        };
+        // Down again in the same place: over it first, among the feet at the cutting feed.
+        if let Some([x, y]) = from.take()
+            && [to[0], to[1]] == [x, y]
+        {
+            p = [x, y, p[2]];
+            out.push(if p[2] < f.top {
+                Move { kind: MoveKind::Linear, to: p, feed: f.cutting, role: MoveRole::Link, ..m.clone() }
+            } else {
+                Move { kind: MoveKind::Rapid, to: p, ..m.clone() }
+            });
+        }
+        let upright = p[0] == to[0] && p[1] == to[1];
+        let here = Vec2::new(p[0], p[1]);
+        let up = upright && (p[2] - f.z).abs() < LEVEL && to[2] > f.z + f.corner;
+        if matches!(m.kind, MoveKind::Rapid) && up && off(here) < near {
+            let by: Vec<&Fed> = cut.iter().filter(|(a, b, high)| *high <= f.z + LEVEL && apart([p[0], p[1]], *a, *b) <= 4.0 * f.radius).collect();
+            // The whole end of the tool over floor cut here, or where no stock was.
+            let open = |c: Vec2| {
+                RIM.iter().all(|&(share, n)| {
+                    (0..n).all(|k| {
+                        let q = c + Vec2::from_angle(std::f64::consts::TAU * k as f64 / n as f64) * (share * f.radius);
+                        by.iter().any(|(a, b, _)| apart([q.x, q.y], *a, *b) <= f.radius - f.corner + LEVEL) || f.stock.is_some_and(|s| !holds(s, q))
+                    })
+                })
+            };
+            let clear = OFF_WALL.iter().flat_map(|t| (0..WAYS_OFF).map(move |k| (*t, k))).find_map(|(t, k)| {
+                let to = here + Vec2::from_angle(std::f64::consts::TAU * k as f64 / WAYS_OFF as f64) * (t * near);
+                let mid = here.lerp(to, 0.5);
+                (off(to) >= near && [mid, to].iter().all(|&q| holds(f.area, q) && holds(f.here, q)) && [mid, to].iter().all(|&q| open(q)))
+                    .then_some(to)
+            });
+            let step = |to: [f64; 3], role| Move { kind: MoveKind::Linear, to, feed: f.cutting, role, ..m.clone() };
+            match clear {
+                Some(q) => {
+                    out.push(step([q.x, q.y, p[2]], MoveRole::LeadOut));
+                    m.to = [q.x, q.y, to[2]];
+                    at = Some(m.to);
+                    from = Some([p[0], p[1]]);
+                }
+                None if f.top < to[2] => out.push(step([p[0], p[1], f.top], MoveRole::Retract)),
+                None => m = step(to, MoveRole::Retract),
+            }
+        } else if upright && matches!(m.kind, MoveKind::Linear) && to[2] < p[2] && m.feed > f.plunge && off(here) < near {
+            m.feed = f.plunge;
+        }
+        feed_along(&m.kind, p, m.to, f.radius, &mut cut);
+        out.push(m);
+    }
+    out
+}
+
+/// The ways off a wall tried for a lift, and the rings of points (shares of the tool's radius, how many)
+/// that must lie over cut floor there.
+const WAYS_OFF: usize = 24;
+const RIM: [(f64, usize); 4] = [(0.0, 1), (0.5, 12), (0.8, 24), (0.97, 36)];
 
 /// A straight stretch fed along: from, to, and the higher end's height.
 pub(crate) type Fed = ([f64; 2], [f64; 2], f64);
@@ -222,7 +339,7 @@ fn covered(cut: &[Fed], at: [f64; 3], radius: f64, side: f64, reach: f64) -> boo
 }
 
 /// How far `p` is from the straight way from `a` to `b`.
-fn apart(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn apart(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l = dx * dx + dy * dy;
     let t = if l > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0) } else { 0.0 };
@@ -271,6 +388,30 @@ mod tests {
         }
         // A ball leaves ridges between its passes, not a floor.
         assert_eq!(landed(20.0, 4.0, 5.0).len(), 1);
+    }
+
+    /// Stepped off the wall for a lift and down again where it was: back over that place at the
+    /// cutting feed while the tool is still among the feet, fast only over them (asked by Vera).
+    #[test]
+    fn back_to_a_wall_among_its_feet_is_fed() {
+        use solidcraft_math::{Loop2, Seg2};
+        let c = [[0.0, -50.0], [60.0, -50.0], [60.0, 50.0], [0.0, 50.0]].map(|p| Vec2::new(p[0], p[1]));
+        let room = [Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }];
+        let feet =
+            Feet { z: -5.0, top: -2.0, radius: 5.0, corner: 1.0, slack: 0.1, here: &room, area: &room, stock: None, cutting: 500.0, plunge: 100.0 };
+        for (up, fed) in [(-3.5, true), (10.0, false)] {
+            let mut moves = vec![mv(MoveKind::Rapid, [8.0, -20.0, 10.0], 0.0), mv(MoveKind::Linear, [8.0, -20.0, -5.0], 100.0)];
+            for (x, y) in [(8.0, 20.0), (4.0, 20.0), (4.0, -20.0), (0.0, -20.0), (0.0, 20.0), (0.0, 0.0)] {
+                moves.push(mv(MoveKind::Linear, [x, y, -5.0], 500.0));
+            }
+            moves.push(mv(MoveKind::Rapid, [0.0, 0.0, up], 0.0));
+            moves.push(mv(MoveKind::Linear, [0.0, 0.0, -5.0], 100.0));
+            let made = lifts_off_the_walls(moves, &feet);
+            let [.., off, lift, back, down] = made.as_slice() else { panic!("{made:?}") };
+            assert!(off.role == MoveRole::LeadOut && off.to[0] >= 1.1 && lift.to == [off.to[0], off.to[1], up], "{made:?}");
+            assert!(back.to == [0.0, 0.0, up] && down.to == [0.0, 0.0, -5.0], "{made:?}");
+            assert_eq!(matches!(back.kind, MoveKind::Linear) && back.feed == 500.0, fed, "{back:?}");
+        }
     }
 
     /// Floor cut higher than the way down ends is stock below: fed all the way.

@@ -304,7 +304,7 @@ fn copy_part(s: &mut Session, p: &Value) -> Result<Value> {
 // Holes
 
 /// A hole wall's axis and radius, when `face` is one.
-fn hole_wall(st: &ModelState, b: &ModelBody, face: usize) -> Option<(Vec3, Vec3, f64)> {
+pub(super) fn hole_wall(st: &ModelState, b: &ModelBody, face: usize) -> Option<(Vec3, Vec3, f64)> {
     let Some(FaceSurface::Cylinder { origin, axis, radius }) = face_surface(&b.body, face) else { return None };
     let on = face_of(st, b, face)?.point;
     is_hole(b, face, on, origin, axis.vec())?.then_some((origin, axis.vec(), radius))

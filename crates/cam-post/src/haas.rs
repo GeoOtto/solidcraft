@@ -49,7 +49,7 @@
 use cad_values::Vec3;
 use solidcraft_cam_model::{
     AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, FindingKind, Machine, ManualAction, Move, MoveKind,
-    OperationKind, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    OperationKind, Passes, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -449,6 +449,18 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
+/// The numbers of the tools a Manual NC entry's typed lines call; none for any other toolpath.
+pub(crate) fn typed_tools(tp: &Toolpath) -> Vec<u32> {
+    tp.moves
+        .iter()
+        .filter_map(|m| match &m.kind {
+            MoveKind::Manual { action: ManualAction::PassThrough { lines } } => Some(solidcraft_cam_model::manual::tools_called(lines)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 /// The first tool a run uses (Manual NC entries, which have none, are passed over).
 fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
     run.ranges.iter().find_map(|(si, from, to)| {
@@ -572,6 +584,11 @@ struct Haas<'a> {
     motion: Option<&'static str>,
     plane_code: &'static str,
     lin: [Option<String>; 3],
+    /// A rapid held back while a drilling cycle is on, at the cycle's return level: if the next
+    /// hole of the same cycle starts right under it, the cycle's own `X Y` block makes the move
+    /// (the shop's programs: `G98 G81 X-.75 ...`, then `X.75`); anything else writes `G80` and
+    /// then the rapid.
+    held_rapid: Option<Vec3>,
     rot: Vec<Option<String>>,
     feed: Option<String>,
     cycle: Option<String>,
@@ -584,6 +601,10 @@ struct Haas<'a> {
     /// The toolpath being written is a facing operation's: with `ControlSmoothing::face` set,
     /// its whole smoothing is that level.
     facing: bool,
+    /// The whole operation's smoothing, from its strategy ([`smoothing_class`]): `Some(true)`
+    /// finishing, `Some(false)` roughing, held for every section of the toolpath. `None`: each
+    /// section's own mark decides.
+    op_finishing: Option<bool>,
     angles: Option<Vec<f64>>,
     /// The tool tip, in the current toolpath's own frame, when known.
     pos: Option<Vec3>,
@@ -663,6 +684,7 @@ impl<'a> Haas<'a> {
             motion: None,
             plane_code: "G17",
             lin: [None, None, None],
+            held_rapid: None,
             rot: vec![None; n],
             feed: None,
             cycle: None,
@@ -672,6 +694,7 @@ impl<'a> Haas<'a> {
             smoothing: None,
             finishing: false,
             facing: false,
+            op_finishing: None,
             angles: None,
             pos: None,
             axis: None,
@@ -1032,9 +1055,21 @@ impl<'a> Haas<'a> {
         }
         let mut listed: Vec<u32> = Vec::new();
         // By tool number, as the shop's programs list them.
-        let mut used: Vec<&Tool> = order.iter().flatten().flatten().copied().collect();
-        used.sort_by_key(|t| t.number);
-        for t in used {
+        let used = order.iter().flatten().flatten().copied();
+        // And the tools typed lines call, so the operator loads them too.
+        let paths = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter());
+        let typed: Vec<u32> = paths.filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| typed_tools(tp)).collect();
+        let mut used: Vec<(u32, Option<&Tool>)> =
+            used.map(|t| (t.number, Some(t))).chain(typed.iter().map(|n| (*n, job.tools.iter().find(|t| t.number == *n)))).collect();
+        used.sort_by_key(|(n, _)| *n);
+        for (n, t) in used {
+            let Some(t) = t else {
+                if !listed.contains(&n) {
+                    listed.push(n);
+                    self.w.comment(&format!("T{n} - CALLED BY TYPED LINES, NOT IN THE TOOL LIST"));
+                }
+                continue;
+            };
             if !listed.contains(&t.number) {
                 listed.push(t.number);
                 let mut line = format!("T{} D={} CR={}", t.number, self.len(t.diameter), self.len(t.corner_radius));
@@ -1042,10 +1077,10 @@ impl<'a> Haas<'a> {
                     line.push_str(&format!(" TIP={}DEG", num(a.to_degrees(), 1).trim_end_matches('.')));
                 }
                 // Left out when any of the tool's offsets has no plain work Z: a part list would
-                // read as the whole.
+                // read as the whole. So is that of a tool typed lines call: how low they go isn't read.
                 let per: Option<Vec<(&str, f64)>> = lowest
                     .iter()
-                    .find(|(n, _)| *n == t.number)
+                    .find(|(n, _)| *n == t.number && !typed.contains(n))
                     .and_then(|(_, offsets)| offsets.iter().map(|(o, z)| z.map(|z| (o.as_str(), z))).collect());
                 match per.as_deref() {
                     Some([(_, z)]) => line.push_str(&format!(" - ZMIN={}", self.len(*z))),
@@ -1318,6 +1353,7 @@ impl<'a> Haas<'a> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
         self.facing = self.is_facing(tp);
+        self.op_finishing = self.op_strategy(tp).and_then(smoothing_class);
         let probes = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::ProbeMove | MoveKind::Probe { .. }));
         if tool.kind == ToolKind::Probe || probes {
             return self.probe_toolpath(tp, tool, next, offset);
@@ -1390,7 +1426,8 @@ impl<'a> Haas<'a> {
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.flat_plane();
         self.rotation_on(offset);
-        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, lead_finishing.unwrap_or(false))?;
+        let finishing = self.op_finishing.or(lead_finishing).unwrap_or(false);
+        self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
 
         // Control posts its profile (checked against `moves` in `comp_plan`); the moves before
         // the first lead-in are the same in both.
@@ -1641,6 +1678,8 @@ impl<'a> Haas<'a> {
                 }
                 self.tool = None;
                 self.stopped = false;
+                // A tool they called has run: the next tool change gets its optional stop.
+                self.tools_seen |= !solidcraft_cam_model::manual::tools_called(lines).is_empty();
                 // Typed lines may start the spindle: the next tool change writes M05.
                 self.spindle_off = false;
             }
@@ -1684,8 +1723,14 @@ impl<'a> Haas<'a> {
     /// Whether `tp` is a facing operation's (`Strategy::Face`, plain or on a 3+2 plane): its
     /// operation is found by id in the job's setups.
     fn is_facing(&self, tp: &Toolpath) -> bool {
-        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).is_some_and(|o| {
-            matches!(&o.kind, OperationKind::ThreeAxis(Strategy::Face { .. }) | OperationKind::Positional { strategy: Strategy::Face { .. }, .. })
+        matches!(self.op_strategy(tp), Some(Strategy::Face { .. }))
+    }
+
+    /// The strategy of `tp`'s operation, plain or on a 3+2 plane, found by id in the job's setups.
+    fn op_strategy(&self, tp: &Toolpath) -> Option<&'a Strategy> {
+        self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).and_then(|o| match &o.kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => Some(s),
+            _ => None,
         })
     }
 
@@ -1857,6 +1902,9 @@ impl<'a> Haas<'a> {
         if self.cycle.take().is_some() {
             self.w.block(&["G80"]);
             self.motion = None;
+        }
+        if let Some(p) = self.held_rapid.take() {
+            self.rapid(p);
         }
     }
 
@@ -2249,6 +2297,11 @@ impl<'a> Haas<'a> {
 
     /// `G65 P9810 X Y Z F`: a protected move (manual p. 5-2) to `p`, all three axes written.
     fn protected(&mut self, p: Vec3, feed: f64) {
+        // A move to where the probe already is moves nothing (2-10865: the toolpath rose to the
+        // same clearance twice between the two webs).
+        if self.pos.is_some_and(|q| (q - p).len() <= 1.0e-6) {
+            return;
+        }
         self.note_clamp(feed);
         let words = [
             "G65".to_string(),
@@ -2434,7 +2487,7 @@ impl<'a> Haas<'a> {
 
     fn section(&mut self, name: &str, finishing: bool) {
         self.w.comment(name);
-        self.smoothing_block(finishing);
+        self.smoothing_block(self.op_finishing.unwrap_or(finishing));
     }
 
     fn move_3x(&mut self, tp: &Toolpath, tool: &Tool, m: &Move, frame: &Frame) -> Result<(), PostError> {
@@ -2466,9 +2519,14 @@ impl<'a> Haas<'a> {
                 self.engrave(&tp.operation, &e, to, frame).map_err(err)?;
             }
             MoveKind::Rapid => {
-                self.cancel_cycle();
                 let p = self.map_point(frame, to);
-                self.rapid(p);
+                // With G98 the cycle left the tool at its starting level, which `lin[2]` holds.
+                if self.cycle.is_some() && self.held_rapid.is_none() && self.lin[2].as_deref() == Some(self.len(p.z).as_str()) {
+                    self.held_rapid = Some(p);
+                } else {
+                    self.cancel_cycle();
+                    self.rapid(p);
+                }
                 self.pos = Some(to);
             }
             MoveKind::Linear => {
@@ -2594,6 +2652,14 @@ impl<'a> Haas<'a> {
                 };
                 let f = if code == "G84" { f } else { self.feed_value(feed) };
                 let signature = format!("{code} Z{} R{} {extra} F{f}", self.len(bottom.z), self.len(r.z));
+                if let Some(p) = self.held_rapid {
+                    let under = self.len(p.x) == self.len(top.x) && self.len(p.y) == self.len(top.y);
+                    if under && self.cycle.as_deref() == Some(signature.as_str()) {
+                        self.held_rapid = None;
+                    } else {
+                        self.cancel_cycle();
+                    }
+                }
                 let mut b = Vec::new();
                 if self.cycle.as_deref() == Some(signature.as_str()) {
                     b.extend(self.xy_words(top));
@@ -2960,6 +3026,31 @@ pub(crate) const ROTATE_FIRST_RUN: &str = "turns the toolpaths after it by the p
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
     "the part's angle is probed after its X, Y or Z: probe the angle first, so the other probes measure the part as it sits";
+
+/// Whether a strategy's whole toolpath is smoothed as finishing (`Some(true)`) or roughing
+/// (`Some(false)`), the way the shop's programs set G187 once per operation (trial part
+/// 2-10865: P2 on the adaptive, P3 on the contours, the bore and the chamfer, a 3D pass that
+/// leaves stock P2 and the one after it P3). Clearing strategies rough; contours, bores,
+/// chamfers, engraving and 3D finishing finish unless they leave stock. `None` (facing, drilling,
+/// probing, threads and the rest): each section's own mark decides, as before.
+fn smoothing_class(s: &Strategy) -> Option<bool> {
+    let leaves_stock = |p: &Passes| p.radial_stock_to_leave > 0.0 || p.axial_stock_to_leave > 0.0;
+    match s {
+        Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. } | Strategy::Slot { .. } | Strategy::Adaptive3d { .. } => Some(false),
+        Strategy::Contour2d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. }
+        | Strategy::Parallel3d { passes, .. }
+        | Strategy::Flow3d { passes, .. }
+        | Strategy::Blend3d { passes, .. }
+        | Strategy::Scallop3d { passes, .. }
+        | Strategy::Pencil3d { passes, .. }
+        | Strategy::Contour3d { passes, .. }
+        | Strategy::SteepShallow3d { passes, .. } => Some(!leaves_stock(passes)),
+        Strategy::Chamfer2d { .. } | Strategy::Engrave(_) | Strategy::Scribe { .. } => Some(true),
+        _ => None,
+    }
+}
 
 /// An angle probe whose face is at X0 or Y0.
 pub(crate) const ANGLE_AT_ZERO: &str =

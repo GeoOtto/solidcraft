@@ -111,6 +111,14 @@ fn an_edit_keeps_what_the_form_does_not_show() {
     let mut f = ToolForm::edit(&doc, &tool);
     assert_eq!((f.number.as_str(), f.feeds.rpm.as_str()), ("7", "4000"));
     assert_eq!(f.diameter, length_input::shown(&doc, 9.525));
+    // A speed worked out from a surface speed shows whole, and is saved as it was unless typed over.
+    let mut worked_out = tool.clone();
+    worked_out["presets"][0]["spindle_rpm"] = json!(4201.690498);
+    let mut g = ToolForm::edit(&doc, &worked_out);
+    assert_eq!(g.feeds.rpm, "4202");
+    assert_eq!(params(&g, &program)["presets"][0]["spindle_rpm"], json!(4201.690498));
+    g.feeds.rpm = "4200".into();
+    assert!(close(&params(&g, &program)["presets"][0]["spindle_rpm"], 4200.0));
     f.number = "8".into();
     f.feeds.rpm = "4500".into();
     // A new cutting feed changes only the cutting feed; a blank plunge box keeps the stored one.
@@ -571,6 +579,28 @@ fn the_tools_button_opens_on_the_library_with_the_jobs_tools_above() {
     h.frames(3);
     assert!(h.app.manufacture_tools.as_ref().is_some_and(|w| w.form.is_some() && w.picker.is_none() && w.error.is_some()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pilot part's tool list, 2026-12-25: the shop's long tool names were cut to a few letters
+/// beside columns that could wait. The other columns give way to the names; short ones keep them.
+#[test]
+fn long_tool_names_take_the_room_of_the_columns_after_the_diameter() {
+    for (name, uses) in [("EM 1/2", true), ("EM 1/2 3FL 1.25 LOC STUB R.030 ALUMINUM", false)] {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        let tool = json!({
+            "id": "em", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill",
+            "description": name, "diameter": 12.7, "corner_radius": 0.0, "flute_length": 25.4,
+            "shoulder_length": 25.4, "body_length": 38.1, "overall_length": 0.0, "shaft_diameter": 12.7,
+            "flutes": 3, "coolant": "flood"
+        });
+        h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+        open(&mut h.app);
+        h.frames(30);
+        let shown = |column: &str| solidcraft_ui_registry::handle_at(&format!("cam:tools:sort:{column}")).is_some();
+        assert!(shown("Description") && shown("Diameter"), "{name}");
+        assert_eq!(shown("Uses"), uses, "{name}");
+    }
 }
 
 /// The list, an open line, the form and the picker all draw at every width without a panic, and a

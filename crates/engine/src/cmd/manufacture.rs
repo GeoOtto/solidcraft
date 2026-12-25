@@ -25,6 +25,7 @@ const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
 const OP_DELETE: TypedContract<OperationDeleteParams> = TypedContract::new();
+const OP_DUPLICATE: TypedContract<OperationDuplicateParams> = TypedContract::new();
 const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
 const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
 const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
@@ -67,6 +68,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("operation: id; also?: [operation id] (deleted with it, one undo) → deleted: id"),
+    CommandSpec::new("cam.operation.duplicate", "Duplicate Toolpath", crate::checked!("cam.operation.duplicate", operation_duplicate))
+        .icon("copy")
+        .contract(&OP_DUPLICATE)
+        .output(output_schema_for::<OperationId>)
+        .params("operation: id (copied to right after it, everything on it the same) → operation: the copy's id"),
     CommandSpec::new("cam.operation.move", "Move Toolpath", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
@@ -593,6 +599,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
         design: &super::manufacture_zero::design_rules(s, picks),
+        placed: std::cell::OnceCell::new(),
     };
     super::manufacture_zero::solve(&st, &context, picks)
 }
@@ -957,8 +964,13 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
         if setup == s.doc.manufacture.setups[i] && before.occurrences == s.doc.occurrences {
             return Err(bad(CMD, "nothing to change: give at least one field that differs"));
         }
-        let saved =
-            SetupUpdated { setup: setup.id, offset_changed: said, followed: Vec::new(), feeds_filled: Default::default(), feeds_kept: Default::default() };
+        let saved = SetupUpdated {
+            setup: setup.id,
+            offset_changed: said,
+            followed: Vec::new(),
+            feeds_filled: Default::default(),
+            feeds_kept: Default::default(),
+        };
         return serde_json::to_value(saved).map_err(|e| bad(CMD, e.to_string()));
     }
     if let Some(m) = &setup.machine {
@@ -1658,6 +1670,48 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
         setup.operation_checked(&gone.id);
     }
     Ok(json!({ "deleted": r.operation }))
+}
+
+fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.duplicate";
+    let r: OperationDuplicateParams = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let setup = &s.doc.manufacture.setups[si];
+    if setup.operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "too many toolpaths in this setup"));
+    }
+    let mut copy = setup.operations[oi].clone();
+    copy.name = copy_name(&copy.name, |name| setup.operations.iter().any(|o| o.name == name));
+    copy.id = new_id(s, "op")?;
+    correct_no_tool_twice(&mut copy.kind);
+    let id = copy.id.clone();
+    manufacture(s).setups[si].operations.insert(oi + 1, copy);
+    Ok(json!({ "operation": id }))
+}
+
+/// A copied probe that corrects a tool only checks the size: measuring the same cut again would move
+/// the tool's offset a second time by the same error (Verify Vera, 2026-12-25).
+fn correct_no_tool_twice(kind: &mut OperationKind) {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return };
+    if let model::Strategy::Probe(probe) = strategy
+        && matches!(probe.update, ProbeUpdate::ToolOffset { .. })
+    {
+        probe.update = ProbeUpdate::CheckSize { tolerance: DEFAULT_SIZE_TOLERANCE };
+    }
+}
+
+/// A copy's name: the first one's with the next number no other has, as a form numbers its own
+/// (`EM .5 Face`, then `EM .5 Face 1`). A name too long to take one keeps as it is.
+fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = match name.rsplit_once(' ') {
+        Some((base, n)) if n.len() < 4 && n.parse::<u32>().is_ok() && taken(base) => base,
+        _ => name,
+    };
+    (1..=mfg::MAX_OPERATIONS + 1)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .filter(|name| check_name("cam.operation.duplicate", name).is_ok())
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {

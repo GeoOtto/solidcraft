@@ -1,0 +1,98 @@
+{
+  "en": {
+    "ui.cam.zero_away_tip": "How far zero sits from there. Z plus is up, minus is down.",
+    "ui.cam.zero_away_unread": "Enter a distance zero moves along {axis}, like .5.",
+    "ui.cam.zero_away_x": "Move X",
+    "ui.cam.zero_away_y": "Move Y",
+    "ui.cam.zero_away_z": "Move Z",
+    "ui.cam.zero_fixture_no_places": "{fixture} has no place zero can go on. Click the part instead.",
+    "ui.cam.zero_fixture_not_square": "That face of {fixture} is not square to X, Y or Z, so zero can't go on it.",
+    "ui.cam.zero_fixture_not_there": "Zero can't go on that face of {fixture}. Click one of these: {places}.",
+    "ui.cam.zero_z_on_bed": "Z on the vise bed",
+    "ui.cam.zero_z_on_bed_tip": "Puts Z zero on the floor of the vise the part is in. X and Y stay where they are."
+  },
+  "de": {
+    "ui.cam.zero_away_tip": "Wie weit der Nullpunkt von dort entfernt liegt. Z plus ist nach oben, minus nach unten.",
+    "ui.cam.zero_away_unread": "Geben Sie einen Abstand ein, um den der Nullpunkt entlang {axis} verschoben wird, z. B. .5.",
+    "ui.cam.zero_away_x": "X verschieben",
+    "ui.cam.zero_away_y": "Y verschieben",
+    "ui.cam.zero_away_z": "Z verschieben",
+    "ui.cam.zero_fixture_no_places": "{fixture} hat keine Stelle, auf die der Nullpunkt gelegt werden kann. Klicken Sie auf das Teil.",
+    "ui.cam.zero_fixture_not_square": "Diese Fläche von {fixture} steht nicht rechtwinklig zu X, Y oder Z, daher kann der Nullpunkt nicht darauf liegen.",
+    "ui.cam.zero_fixture_not_there": "Der Nullpunkt kann nicht auf diese Fläche von {fixture} gelegt werden. Klicken Sie eine davon an: {places}.",
+    "ui.cam.zero_z_on_bed": "Z auf dem Schraubstockbett",
+    "ui.cam.zero_z_on_bed_tip": "Setzt den Z-Nullpunkt auf den Boden des Schraubstocks, in dem das Teil sitzt. X und Y bleiben, wo sie sind."
+  },
+  "ja": {
+    "ui.cam.zero_away_tip": "そこから原点までの距離です。Z はプラスが上、マイナスが下です。",
+    "ui.cam.zero_away_unread": "{axis} 方向に原点を動かす距離を入力してください（例: .5）。",
+    "ui.cam.zero_away_x": "X を移動",
+    "ui.cam.zero_away_y": "Y を移動",
+    "ui.cam.zero_away_z": "Z を移動",
+    "ui.cam.zero_fixture_no_places": "{fixture} には原点を置ける場所がありません。部品をクリックしてください。",
+    "ui.cam.zero_fixture_not_square": "{fixture} のその面は X、Y、Z に直角でないため、原点を置けません。",
+    "ui.cam.zero_fixture_not_there": "{fixture} のその面には原点を置けません。次のいずれかをクリックしてください: {places}。",
+    "ui.cam.zero_z_on_bed": "Z をバイスの底面に",
+    "ui.cam.zero_z_on_bed_tip": "部品をつかんでいるバイスの底面に Z 原点を置きます。X と Y はそのままです。"
+  },
+  "zh": {
+    "ui.cam.zero_away_tip": "零点离该处的距离。Z 正值向上，负值向下。",
+    "ui.cam.zero_away_unread": "请输入零点沿 {axis} 移动的距离，例如 .5。",
+    "ui.cam.zero_away_x": "移动 X",
+    "ui.cam.zero_away_y": "移动 Y",
+    "ui.cam.zero_away_z": "移动 Z",
+    "ui.cam.zero_fixture_no_places": "{fixture} 没有可以放零点的位置。请点击零件。",
+    "ui.cam.zero_fixture_not_square": "{fixture} 的那个面与 X、Y、Z 都不垂直，零点不能放在上面。",
+    "ui.cam.zero_fixture_not_there": "零点不能放在 {fixture} 的那个面上。请点击以下之一：{places}。",
+    "ui.cam.zero_z_on_bed": "Z 在虎钳底面",
+    "ui.cam.zero_z_on_bed_tip": "把 Z 零点放在夹持零件的虎钳底面上。X 和 Y 保持不变。"
+  },
+  "ko": {
+    "ui.cam.zero_away_tip": "거기서 원점까지의 거리입니다. Z는 플러스가 위, 마이너스가 아래입니다.",
+    "ui.cam.zero_away_unread": "{axis} 방향으로 원점을 옮길 거리를 입력하세요(예: .5).",
+    "ui.cam.zero_away_x": "X 이동",
+    "ui.cam.zero_away_y": "Y 이동",
+    "ui.cam.zero_away_z": "Z 이동",
+    "ui.cam.zero_fixture_no_places": "{fixture}에는 원점을 놓을 곳이 없습니다. 부품을 클릭하세요.",
+    "ui.cam.zero_fixture_not_square": "{fixture}의 그 면은 X, Y, Z에 직각이 아니어서 원점을 놓을 수 없습니다.",
+    "ui.cam.zero_fixture_not_there": "{fixture}의 그 면에는 원점을 놓을 수 없습니다. 다음 중 하나를 클릭하세요: {places}.",
+    "ui.cam.zero_z_on_bed": "Z를 바이스 바닥에",
+    "ui.cam.zero_z_on_bed_tip": "부품을 잡은 바이스의 바닥에 Z 원점을 놓습니다. X와 Y는 그대로입니다."
+  },
+  "vi": {
+    "ui.cam.zero_away_tip": "Gốc 0 cách chỗ đó bao xa. Z dương là lên, âm là xuống.",
+    "ui.cam.zero_away_unread": "Nhập khoảng cách gốc 0 dời theo {axis}, ví dụ .5.",
+    "ui.cam.zero_away_x": "Dời X",
+    "ui.cam.zero_away_y": "Dời Y",
+    "ui.cam.zero_away_z": "Dời Z",
+    "ui.cam.zero_fixture_no_places": "{fixture} không có chỗ nào đặt được gốc 0. Hãy bấm vào chi tiết.",
+    "ui.cam.zero_fixture_not_square": "Mặt đó của {fixture} không vuông góc với X, Y hay Z nên không đặt được gốc 0.",
+    "ui.cam.zero_fixture_not_there": "Không thể đặt gốc 0 lên mặt đó của {fixture}. Hãy bấm một trong các chỗ này: {places}.",
+    "ui.cam.zero_z_on_bed": "Z trên đáy ê tô",
+    "ui.cam.zero_z_on_bed_tip": "Đặt gốc 0 của Z lên đáy ê tô đang kẹp chi tiết. X và Y giữ nguyên."
+  },
+  "ar": {
+    "ui.cam.zero_away_tip": "مقدار بُعد الصفر عن ذلك الموضع. Z الموجب للأعلى والسالب للأسفل.",
+    "ui.cam.zero_away_unread": "أدخل مسافة يتحرك بها الصفر على {axis}، مثل .5.",
+    "ui.cam.zero_away_x": "تحريك X",
+    "ui.cam.zero_away_y": "تحريك Y",
+    "ui.cam.zero_away_z": "تحريك Z",
+    "ui.cam.zero_fixture_no_places": "لا يوجد في {fixture} موضع يمكن وضع الصفر عليه. انقر على القطعة.",
+    "ui.cam.zero_fixture_not_square": "هذا الوجه من {fixture} غير متعامد مع X أو Y أو Z، لذا لا يمكن وضع الصفر عليه.",
+    "ui.cam.zero_fixture_not_there": "لا يمكن وضع الصفر على هذا الوجه من {fixture}. انقر على أحد هذه المواضع: {places}.",
+    "ui.cam.zero_z_on_bed": "Z على قاعدة الملزمة",
+    "ui.cam.zero_z_on_bed_tip": "يضع صفر Z على أرضية الملزمة التي تمسك القطعة. يبقى X وY في مكانهما."
+  },
+  "he": {
+    "ui.cam.zero_away_tip": "כמה רחוק האפס משם. Z חיובי הוא למעלה, שלילי למטה.",
+    "ui.cam.zero_away_unread": "הזינו מרחק שהאפס זז לאורך {axis}, למשל .5.",
+    "ui.cam.zero_away_x": "הזזת X",
+    "ui.cam.zero_away_y": "הזזת Y",
+    "ui.cam.zero_away_z": "הזזת Z",
+    "ui.cam.zero_fixture_no_places": "אין ב-{fixture} מקום שאפשר להניח עליו אפס. לחצו על החלק.",
+    "ui.cam.zero_fixture_not_square": "הפאה הזאת של {fixture} אינה ניצבת ל-X, ל-Y או ל-Z, ולכן אי אפשר להניח עליה אפס.",
+    "ui.cam.zero_fixture_not_there": "אי אפשר להניח אפס על הפאה הזאת של {fixture}. לחצו על אחד מאלה: {places}.",
+    "ui.cam.zero_z_on_bed": "Z על מיטת המלחציים",
+    "ui.cam.zero_z_on_bed_tip": "מניח את אפס Z על רצפת המלחציים שמחזיקים את החלק. X ו-Y נשארים במקומם."
+  }
+}

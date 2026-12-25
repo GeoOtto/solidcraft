@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use solidcraft_cam_fixture::edit::{joint_at_hole, joint_on_face, moved_on_face};
-use solidcraft_cam_fixture::place::{frame_of, rigid};
+use solidcraft_cam_fixture::place::{Placement, frame_of, rigid};
 use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::manufacture::model::{Frame, ModelRef, Setup, Vec3 as Point, Wcs};
 use solidcraft_kernel::api::record::Vec3;
@@ -77,28 +77,10 @@ pub fn joint_from_click(
     direction: Point,
 ) -> Result<Option<NewJoint>, String> {
     let placed = place(&setup.workholding, &setup.stock, stock_box).map_err(|e| e.to_string())?;
-    let m = design_to_wcs(&setup.wcs);
-    let turned = |d: Point| Vec3::new(sum(&m, d, 0), sum(&m, d, 1), sum(&m, d, 2));
-    let (from, along) = (turned(origin) + Vec3::new(m[3][0], m[3][1], m[3][2]), turned(direction));
-    // Every body asked alone, and the nearest hit kept: distances are along the same ray.
-    let mut best: Option<(f64, usize, Picked, bool)> = None;
-    for b in &placed.bodies {
-        let Some(at) = setup.workholding.iter().position(|u| u.use_id() == b.fixture) else { continue };
-        let (Some(u), Some(f)) = (setup.workholding.get(at), placed.fixtures.iter().find(|f| f.id == b.fixture)) else { continue };
-        let Some(import) = read_model_for_picture(folder, b.model.as_ref().unwrap_or(&u.def.model)) else { continue };
-        let Some(body) = import.bodies.iter().find(|i| i.name == b.body) else { continue };
-        let back = rigid(&b.frame, "body").map_err(|e| e.to_string())?.inverse();
-        let (o, d) = (back.point(from), back.vector(along));
-        let Some((far, hit)) = pick_on(&b.body, &body.body, [o.x, o.y, o.z], [d.x, d.y, d.z]) else { continue };
-        if best.as_ref().is_none_or(|(t, ..)| far < *t) {
-            // Jaws come and go, and move with the opening: what stands on one would not stay.
-            let jaw = b.model.is_some() || b.frame != f.frame;
-            best = Some((far, at, hit, jaw));
-        }
-    }
-    let Some((_, at, hit, jaw)) = best else { return Ok(None) };
+    let Some(first) = first_on_fixture(setup, &placed, folder, origin, direction)? else { return Ok(None) };
+    let (at, hit, along) = (first.at, first.hit, first.along);
     let Some(u) = setup.workholding.get(at) else { return Ok(None) };
-    if jaw {
+    if first.jaw {
         return Err("that is a jaw, which moves: pick a face of the fixture that stays put".into());
     }
     let Some(f) = placed.fixtures.iter().find(|f| f.id == u.use_id()) else { return Ok(None) };
@@ -137,6 +119,66 @@ pub fn joint_from_click(
         place: f.frame,
         wcs: setup.wcs.clone(),
     }))
+}
+
+/// What a ray from the view meets first on the fixtures of a setup.
+pub(super) struct FirstHit {
+    /// The fixture's place in the setup's workholding.
+    pub at: usize,
+    pub hit: Picked,
+    /// A body that comes and goes with the jaws or moves with the opening.
+    pub jaw: bool,
+    /// How far along the ray it is, in lengths of the ray's direction squared.
+    pub far: f64,
+    /// The ray's direction in the setup's WCS.
+    along: Vec3,
+    /// The body's place in the WCS, and the model it is read from.
+    pub frame: Frame,
+    pub model: ModelRef,
+}
+
+/// The first face of a fixture of `setup`, placed as `placed`, on a ray in the design.
+///
+/// # Errors
+/// A body's place can't be read, or a body's model can't be, so it may stand in front of the one met.
+pub(super) fn first_on_fixture(
+    setup: &Setup,
+    placed: &Placement,
+    folder: &Path,
+    origin: Point,
+    direction: Point,
+) -> Result<Option<FirstHit>, String> {
+    let m = design_to_wcs(&setup.wcs);
+    let turned = |d: Point| Vec3::new(sum(&m, d, 0), sum(&m, d, 1), sum(&m, d, 2));
+    let (from, along) = (turned(origin) + Vec3::new(m[3][0], m[3][1], m[3][2]), turned(direction));
+    // Every body asked alone, and the nearest hit kept: distances are along the same ray.
+    let mut best: Option<FirstHit> = None;
+    let mut unread: Option<&str> = None;
+    for b in &placed.bodies {
+        let Some(at) = setup.workholding.iter().position(|u| u.use_id() == b.fixture) else { continue };
+        let (Some(u), Some(f)) = (setup.workholding.get(at), placed.fixtures.iter().find(|f| f.id == b.fixture)) else { continue };
+        let model = b.model.as_ref().unwrap_or(&u.def.model);
+        let import = read_model_for_picture(folder, model);
+        let Some(body) = import.as_ref().and_then(|m| m.bodies.iter().find(|i| i.name == b.body)) else {
+            unread = Some(&u.def.name);
+            continue;
+        };
+        let back = rigid(&b.frame, "body").map_err(|e| e.to_string())?.inverse();
+        let (o, d) = (back.point(from), back.vector(along));
+        let Some((far, hit)) = pick_on(&b.body, &body.body, [o.x, o.y, o.z], [d.x, d.y, d.z]) else { continue };
+        if best.as_ref().is_none_or(|h| far < h.far) {
+            // Jaws come and go, and move with the opening: what stands on one would not stay.
+            let jaw = b.model.is_some() || b.frame != f.frame;
+            best = Some(FirstHit { at, hit, jaw, far, along, frame: b.frame, model: model.clone() });
+        }
+    }
+    match unread {
+        // A jaw that can't be read is not drawn: the click would go through it to the bed.
+        Some(name) if best.is_some() => {
+            Err(format!("a piece of {name:?} can't be read, so what you clicked isn't sure: pick from the list, or type the place"))
+        }
+        _ => Ok(best),
+    }
 }
 
 /// Row `i` of the matrix's turn (by columns) times `d`.

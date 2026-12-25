@@ -124,6 +124,7 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
     ("crates/kernel-solidcore/src/body.rs:Body::mesh_stopping", "makes the mesh as Body::mesh does, only ended early by a stop; it decides nothing"),
     ("crates/kernel-solidcore/src/body.rs:Body::mesh_with_plan", "the display mesh of a display plan made already"),
     ("crates/kernel-solidcore/src/body.rs:Body::retained_bytes", "the evaluation cache's memory estimate"),
+    ("crates/kernel-solidcore/src/body.rs:strays", "the mesh's own report: which of its triangles its planner could not keep to the chord"),
     ("crates/kernel-solidcore/src/loopback.rs:Loopback::tessellate", "the loopback kernel's display tessellation of a body it holds"),
     ("crates/kernel-solidcore/src/step_in/records.rs:mesh_part", "mesh bodies: an imported part given as triangles, checked and made a mesh body"),
 ];

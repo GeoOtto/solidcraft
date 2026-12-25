@@ -20,12 +20,18 @@
 //!   the tolerance above the picked face, it is said once.
 //!
 //! Which way a pass cuts: lines step one after another across the face; with the spindle turning
-//! clockwise seen down the tool axis, the cutter climbs when the material still to cut (the next
-//! line's side) is on its right, seen from outside the face. `Climb` and `Conventional` run every
+//! clockwise seen down the tool axis, the cutter climbs when the metal it cuts is on its right: on a
+//! slope the wall it runs along (the round end meets it there, whichever side the next line is
+//! on), on a face near flat the next line's side. `Climb` and `Conventional` run every
 //! line that way; `Both` runs back and forth, the first face's first line climbing and each
-//! later face's from its nearer end. A face's lines are taken in order from one side; the first
-//! face picked goes first, then each time the one with a side nearest where the last pass ended. Nothing
-//! depends on the number of cores.
+//! later face's from its nearer end, except that lines closing on themselves (the rings of a
+//! countersink) all climb: a ring ends beside the start of the next whichever way it runs. A
+//! face's lines are taken in order from one side, the higher one where the sides differ in height
+//! and the face doesn't carry on from the last; the first face picked goes first, then each time
+//! the one with a side nearest where the last pass ended. Nothing depends on the number of cores.
+//!
+//! A round end touches a slope above its tip, so the tip goes under a sloped face's bottom edge to
+//! finish it ([`lowest_tip`]); a bottom height that stops it sooner is said, with what is left.
 
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
 
@@ -56,6 +62,13 @@ const WALL_CLEAR: f64 = 0.75;
 
 /// The note said once where another face held the tool above a picked face.
 pub const HELD_NOTE: &str = "Another face kept the tool off part of the faces picked to follow (up to {} above them): it was left out";
+/// Said in red where the bottom height stops the tool before it touches the foot of the picked faces ({the bottom}, {the
+/// most left on them}, {the bottom that finishes them}).
+pub const SHORT: &str =
+    "The bottom height ({}) stops the tool short, so up to {} is left at the bottom edge of the picked faces. A bottom height of {} finishes them";
+/// The bottom height lies between the picked faces' top and bottom ({the bottom}, {the bottom that finishes them}).
+pub const STOPS_NOTE: &str =
+    "The bottom height ({}) is above the bottom of the picked faces, so the cut stops there. A bottom height of {} finishes them";
 /// Said once when a face had more lines than [`MAX_LINES_PER_FACE`].
 pub const TOO_MANY_NOTE: &str = "the stepover is too small for a picked face: the rest of it was left after the most passes one face may have";
 /// Said once where a face turned away from the tool axis (an undercut) was left out.
@@ -326,6 +339,39 @@ fn tip_of(on: OnFace, cutter: &Piece) -> Option<f64> {
     Some(on.p[2] + cutter.corner * n[2] - cutter.corner - cutter.lift)
 }
 
+/// How low the tip of a tool with a round end of radius `corner` (0: none) has to go to touch the whole of `face` that faces
+/// up: under the face's own lowest place wherever that is sloped, as a round end touches a slope above its tip. `None`
+/// when none of the face can be read or reached from above.
+pub fn lowest_tip(guide: &Part3d, face: FlowFace, corner: f64) -> Option<f64> {
+    let view = FaceView::of(guide, face)?;
+    let corner = corner.max(0.0);
+    // A form asks this of every picked face on the window's own thread, so the way a place faces (four more
+    // places read) is worked out only where the tip could go lower than it does already: never more than
+    // the round end's radius under the place.
+    let mut lowest: Option<f64> = None;
+    for along_u in [true, false] {
+        let (_, x) = view.ranges(along_u);
+        for i in 0..=GAP_SAMPLES {
+            let c = x[0] + (x[1] - x[0]) * (i as f64 / GAP_SAMPLES as f64).clamp(EDGE_NUDGE, 1.0 - EDGE_NUDGE);
+            for [t0, t1] in view.inside_stretches(along_u, c) {
+                for k in 0..=GAP_SAMPLES {
+                    let (u, v) = view.uv(along_u, t0 + (t1 - t0) * k as f64 / GAP_SAMPLES as f64, c);
+                    let Some(p) = view.point(u, v) else { continue };
+                    if lowest.is_some_and(|low| p[2] - corner >= low) {
+                        continue;
+                    }
+                    let Some(OnFace { n: Some(n), .. }) = view.at(u, v) else { continue };
+                    if n[2] >= -crate::blend::UPRIGHT {
+                        let tip = p[2] - corner * (1.0 - n[2].clamp(0.0, 1.0));
+                        lowest = Some(lowest.map_or(tip, |low| low.min(tip)));
+                    }
+                }
+            }
+        }
+    }
+    lowest
+}
+
 /// One line across the face: its stretches inside the trim, in order along it, and the way the
 /// next line lies from it.
 struct Row {
@@ -533,6 +579,39 @@ struct Spot {
     tip: f64,
     /// Laid past the faces: the tip keeps this height over open air instead of dropping.
     hold: bool,
+    /// The height of the place on the face it touches there.
+    on: f64,
+    /// How far up the face faces there (its normal's rise).
+    up: f64,
+}
+
+/// Where the bottom height kept the tip off a picked face.
+#[derive(Clone, Copy, Debug)]
+struct Short {
+    at: [f64; 3],
+    /// The most metal left, square to the face.
+    left: f64,
+    /// The bottom height that touches every place met.
+    finishes: f64,
+    /// The faces go on under the bottom height.
+    through: bool,
+}
+
+impl Short {
+    /// Both together: the worse place, and the bottom that finishes them all.
+    fn and(self, o: Short) -> Short {
+        let worse = if o.left > self.left { o } else { self };
+        Short { finishes: self.finishes.min(o.finishes), through: self.through || o.through, ..worse }
+    }
+}
+
+/// How much a round end of radius `corner` leaves on a face, square to it, at a place whose touching tip would stand
+/// `short` under the bottom height; `up` is the normal's rise there.
+fn left_by(short: f64, up: f64, corner: f64) -> f64 {
+    let along = (1.0 - up * up).max(0.0).sqrt();
+    let arc = |off: f64| if off < corner { corner - (corner * corner - off * off).sqrt() } else { f64::INFINITY };
+    // The pass over the place itself, held up; or the lowest one that still touches, further up the face.
+    (short * up + arc(short * along)).min(if along > 0.0 { arc(short / along) } else { f64::INFINITY })
 }
 
 /// A pass to cut: its places on the faces, in order.
@@ -560,7 +639,7 @@ impl Pass {
             } else if let (Some(c), Some(tip), Some(run)) =
                 (centre_of(*on, cutters.of(on.face), clear), tip_of(*on, cutters.of(on.face)), out.last_mut())
             {
-                run.push(Spot { c, tip, hold: self.guide_only || (self.guide_ends && (i == 0 || i + 1 == self.line.len())) });
+                run.push(Spot { c, tip, on: on.p[2], up: n[2], hold: self.guide_only || (self.guide_ends && (i == 0 || i + 1 == self.line.len())) });
             }
         }
         out.retain(|l| l.len() >= 2);
@@ -600,12 +679,12 @@ fn thinned(line: Vec<Spot>, sag: f64) -> Vec<Spot> {
 }
 
 /// The passes over the faces in cutting order (the module's rules).
-fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutters: &Cutters, clear: f64) -> Vec<Vec<Spot>> {
+fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, stepover: f64, cutters: &Cutters, clear: f64) -> Vec<Vec<Spot>> {
     let spots = |st: &[OnFace]| -> Vec<Spot> {
         st.iter()
             .filter_map(|&on| {
                 let cutter = cutters.of(on.face);
-                Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)?, hold: false })
+                Some(Spot { c: centre_of(on, cutter, clear)?, tip: tip_of(on, cutter)?, hold: false, on: on.p[2], up: on.n?[2] })
             })
             .collect()
     };
@@ -616,13 +695,24 @@ fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutters:
         let b = r.stretches.last().and_then(|s| s.last()).map_or(f64::INFINITY, |p| off(p, e));
         if b < a { (b, true) } else { (a, false) }
     };
+    // How high a row lies, over its places.
+    let height = |r: &Row| {
+        let all = || r.stretches.iter().flatten().map(|o| o.p[2]);
+        all().sum::<f64>() / all().count().max(1) as f64
+    };
+    // A row that ends where it starts.
+    let ring = |r: &Row| match &r.stretches[..] {
+        [one] => one.first().zip(one.last()).is_some_and(|(a, b)| len(sub(a.p, b.p)) <= 1e-3),
+        _ => false,
+    };
+    let reach = 2.0 * (cutters.widest().flat + cutters.widest().corner);
     let mut out: Vec<Vec<Spot>> = Vec::new();
     let mut at: Option<[f64; 2]> = None;
     while !patches.is_empty() {
         // The face, and the side of it, that starts nearest.
         let (mut pick, mut from_last) = (0, false);
+        let mut best = f64::INFINITY;
         if let Some(e) = at {
-            let mut best = f64::INFINITY;
             for (i, rows) in patches.iter().enumerate() {
                 for (r, last) in [(rows.first(), false), (rows.last(), true)] {
                     if let Some(d) = r.map(|r| near(r, e).0)
@@ -634,23 +724,34 @@ fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, cutters:
             }
         }
         let mut rows = patches.remove(pick);
+        // From the top down (the shop's way), unless it goes on from where the last face ended.
+        let ends = [rows.first(), rows.last()].map(|r| r.map_or(0.0, height));
+        if at.is_none_or(|_| best > reach) && (ends[0] - ends[1]).abs() > 1e-6 {
+            from_last = ends[1] > ends[0];
+        }
         if from_last {
             rows.reverse();
         }
         let mut back = false;
         for (k, row) in rows.iter_mut().enumerate() {
-            // Whether running the line as laid climbs: the next line's side on the right of
-            // travel, seen from outside the face.
+            // Whether running the line as laid climbs: the metal it cuts on the right of travel. That
+            // lies where the round end meets the face (up a slope's wall), and on the next line's side.
             let st = row.stretches.iter().max_by_key(|s| s.len());
             let climbs = st.is_none_or(|st| {
                 let m = st.len() / 2;
                 let t = sub(st[m].p, st[m.saturating_sub(1)].p);
                 let side = if from_last { -1.0 } else { 1.0 };
-                side * dot(cross(t, st[m].n.unwrap_or(AXIS)), row.across) > 0.0
+                let n = st[m].n.unwrap_or(AXIS);
+                let next = 0.5 * side * stepover / len(row.across).max(f64::MIN_POSITIVE);
+                let corner = cutters.of(st[m].face).corner;
+                let metal = [row.across[0] * next - n[0] * corner, row.across[1] * next - n[1] * corner];
+                metal[0] * t[1] - metal[1] * t[0] > 0.0
             });
             back = match direction {
                 CutDirection::Climb => !climbs,
                 CutDirection::Conventional => climbs,
+                // A ring ends where the next one starts either way: every ring climbs.
+                CutDirection::Both if ring(row) => !climbs,
                 CutDirection::Both if k > 0 => !back,
                 CutDirection::Both => at.map_or(!climbs, |e| near(row, e).1),
             };
@@ -695,7 +796,7 @@ pub fn flow(
         }
     }
     let several = patches.len() > 1;
-    let passes = passes_in_order(patches, s.direction, cutters, WALL_CLEAR * s.tolerance);
+    let passes = passes_in_order(patches, s.direction, s.stepover, cutters, WALL_CLEAR * s.tolerance);
 
     let mut out = follow_passes(part, stack, cutters.widest(), &passes, s, s.direction == CutDirection::Both, stop)?;
     let first_cut = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
@@ -763,6 +864,7 @@ fn follow_passes(
             let mut unsettled = None;
             let mut held: f64 = 0.0;
             let mut held_at = None;
+            let mut short: Option<Short> = None;
             // How far another face holds the tip above where the picked face alone would, if by
             // more than the tolerance: there the tool can't touch the picked face, so there is
             // nothing to cut (it would only climb the other face).
@@ -773,6 +875,13 @@ fn follow_passes(
                 if lift > s.tolerance && lift > held && !p.hold {
                     held = lift;
                     held_at = Some([p.c[0], p.c[1], z]);
+                }
+                // The bottom height, and nothing else, holds the tip off the face.
+                let touch = d.z.map_or(p.tip, |z| z.max(p.tip));
+                if !p.hold && s.floor - touch > s.tolerance {
+                    let through = p.on < s.floor - s.tolerance;
+                    let here = Short { at: [p.c[0], p.c[1], z], left: left_by(s.floor - touch, p.up, cutter.corner), finishes: touch, through };
+                    short = Some(short.map_or(here, |w| w.and(here)));
                 }
                 Ok((lift > s.tolerance, d))
             };
@@ -789,7 +898,7 @@ fn follow_passes(
                     let (mut good, mut bad) = if was_off { ((p, d), q) } else { ((q, dq), p) };
                     while (good.0.c[0] - bad.c[0]).hypot(good.0.c[1] - bad.c[1]) > s.tolerance {
                         let g = good.0;
-                        let m = Spot { c: [0.5 * (g.c[0] + bad.c[0]), 0.5 * (g.c[1] + bad.c[1])], tip: 0.5 * (g.tip + bad.tip), hold: g.hold };
+                        let m = Spot { c: [0.5 * (g.c[0] + bad.c[0]), 0.5 * (g.c[1] + bad.c[1])], tip: 0.5 * (g.tip + bad.tip), ..g };
                         if m.c == g.c || m.c == bad.c {
                             break;
                         }
@@ -831,7 +940,7 @@ fn follow_passes(
                     runs.push(points);
                 }
             }
-            Ok(Some((runs, unsettled, held_at.map(|q| (q, held)))))
+            Ok(Some((runs, unsettled, held_at.map(|q| (q, held)), short)))
         },
         &mut |started| stop.report(0.9 * started as f64 / total),
     )?;
@@ -839,8 +948,9 @@ fn follow_passes(
     let mut pass_starts = Vec::new();
     let mut last: Option<[f64; 3]> = None;
     let mut most_held: Option<([f64; 3], f64)> = None;
+    let mut most_short: Option<Short> = None;
     let lift = s.smoothing.map_or(0.0, |t| (2.0 * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
-    for (runs, unsettled, held) in followed.into_iter().flatten() {
+    for (runs, unsettled, held, short) in followed.into_iter().flatten() {
         stop.check()?;
         if let Some(p) = unsettled {
             out.findings.push(Finding { at: p, kind: FindingKind::Unreached });
@@ -850,6 +960,10 @@ fn follow_passes(
         {
             most_held = Some((q, h));
         }
+        most_short = match (most_short, short) {
+            (Some(a), Some(b)) => Some(a.and(b)),
+            (a, b) => a.or(b),
+        };
         for mut points in runs {
             if lift > 0.0 {
                 for p in &mut points {
@@ -884,6 +998,14 @@ fn follow_passes(
     crate::verify::verify_rest(part, stack, None, &out.moves, None, s.tolerance, &proved, stop)?;
     if let Some((q, h)) = most_held {
         out.findings.push(Finding { at: q, kind: FindingKind::note(HELD_NOTE, &[h]) });
+    }
+    match most_short {
+        Some(w) if w.through => out.findings.push(Finding { at: w.at, kind: FindingKind::note(STOPS_NOTE, &[s.floor, w.finishes]) }),
+        Some(w) if w.left > s.tolerance => {
+            let lengths = vec![s.floor, w.left, w.finishes];
+            out.findings.push(Finding { at: w.at, kind: FindingKind::LeftUncut { why: SHORT.to_string(), lengths } });
+        }
+        _ => {}
     }
     out.findings = crate::steep::held_once(std::mem::take(&mut out.findings));
     stop.report(1.0);

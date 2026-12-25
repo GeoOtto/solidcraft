@@ -344,6 +344,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.push(format!("F{}: the size measured on it by hand was dropped, {why}: measure it again", old.number));
         }
     }
+    super::print_views::tell_doubts(s, index);
     let read_now = |id: u64| s.doc.notes.iter().find(|n| n.id == id).map(|n| n.text.clone());
     for note in &mut notes {
         note.text = read_now(note.note).unwrap_or_else(|| std::mem::take(&mut note.text));
@@ -373,7 +374,7 @@ fn print_size(s: &Session, f: &Feature, m: &Matched) -> PrintSize {
         })
         .map(|c| PrintCandidate { note_only: makes_dimension(&kind, &c.what) && only_a_note(s, &kind, &c), ..c })
         .collect();
-    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), by_hand: false, candidates }
+    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates, ..PrintSize::default() }
 }
 
 /// Why a size that was looked for is not on the model. A chamfer says so in its own words: builds

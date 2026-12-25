@@ -61,6 +61,12 @@ pub trait Fixtures {
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String>;
     /// A height at or above the highest fixture point, if there is any fixture.
     fn top(&self) -> Option<f64>;
+    /// A height at or above every point of fixture `name` within `reach` of `at`, seen from above;
+    /// `None` where that is not told (`top` is then all that is known). A riser's corner is not as
+    /// tall as the vise standing on another.
+    fn top_near(&self, _name: &str, _at: Vec2, _reach: f64) -> Option<f64> {
+        None
+    }
     /// The fixtures the engine could not check (a model missing, changed or not read), each with
     /// the reason. They count as unknown, never as clear.
     fn unchecked(&self) -> Vec<(String, String)>;
@@ -253,6 +259,9 @@ impl Fixtures for Surroundings<'_> {
     fn top(&self) -> Option<f64> {
         self.fixtures.and_then(|f| f.top())
     }
+    fn top_near(&self, name: &str, at: Vec2, reach: f64) -> Option<f64> {
+        self.fixtures.and_then(|f| f.top_near(name, at, reach))
+    }
     fn unchecked(&self) -> Vec<(String, String)> {
         self.fixtures.map_or_else(Vec::new, |f| f.unchecked())
     }
@@ -360,6 +369,58 @@ pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &T
     }
 }
 
+/// Steps a smaller clearance is offered in, mm: .001".
+const LESS_STEP: f64 = 0.0254;
+
+/// For each fixture in the way only because the tool runs close over it, down to `lowest`: the
+/// place of its finding in `findings`, the clearance now and the one that lets it by, whole thousandths, so nobody has to guess it (George's part in low
+/// jaws, 2026-12-24: the shop runs .0036" over them and the .100" default left the sides uncut).
+/// A fixture that stands higher than the cut anywhere is left out: how close it may come depends
+/// on the path beside it. Called before [`call_by_piece`], with the fixtures' own names.
+pub(crate) fn cut_with_less(findings: &[Finding], fixtures: &dyn Fixtures, lowest: f64) -> Vec<(usize, [f64; 2])> {
+    let off = avoid_of(fixtures);
+    // The one box sets both ways: with two values saved there is no one number to name.
+    let (Some(top), true) = (fixtures.top(), (off.radial - off.axial).abs() < 1e-9) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut said: BTreeSet<&str> = BTreeSet::new();
+    for (i, f) in findings.iter().enumerate() {
+        let FindingKind::FixtureBlocked { fixture, .. } = &f.kind else { continue };
+        if !said.insert(fixture) {
+            continue;
+        }
+        let low = lowest.min(f.at[2]);
+        let clears = |by: f64| {
+            let found = fixtures.section(low - by, top.max(low) + 1.0, FIXTURE_SECTION_TOL);
+            found.is_ok_and(|s| !s.iter().any(|(n, _)| n == fixture))
+        };
+        if clears(off.axial) {
+            continue;
+        }
+        // The most whole steps that clear, by halves: `under` clears, `over` does not.
+        let (mut under, mut over) = (0_i32, (off.axial / LESS_STEP).min(1e6).ceil() as i32);
+        while over - under > 1 {
+            let mid = under + (over - under) / 2;
+            if clears(f64::from(mid) * LESS_STEP) { under = mid } else { over = mid }
+        }
+        if under > 0 {
+            out.push((i, [off.axial, f64::from(under) * LESS_STEP]));
+        }
+    }
+    out
+}
+
+/// A note for each of `less` ([`cut_with_less`]), by the name its fixture is called now.
+pub(crate) fn say_less(findings: &mut Vec<Finding>, less: &[(usize, [f64; 2])]) {
+    for (i, lengths) in less {
+        let Some(Finding { at, kind: FindingKind::FixtureBlocked { fixture, .. } }) = findings.get(*i) else { continue };
+        // A Note's braces stand for its lengths; a name keeps none.
+        let name = fixture.replace(['{', '}'], "");
+        let text = format!("Clearance to fixtures is {{}}: at {{}} the tool runs over {name} and this is cut");
+        let note = Finding { at: *at, kind: FindingKind::note(text, lengths) };
+        findings.push(note);
+    }
+}
+
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
 /// shop's default, never as no clearance).
 pub(crate) fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
@@ -378,10 +439,20 @@ pub struct Band {
     pub radius: f64,
 }
 
+/// What part of the tool a [`Band`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolBody {
+    Flutes,
+    Shank,
+    Holder,
+}
+
 /// The tool as bands over its tip, each a cylinder holding that part (a superset of the tool).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub bands: Vec<Band>,
+    /// How high over the tip the tool's own bands end and the holder's begin.
+    pub shank_to: f64,
     /// Whether the tool has a holder; without one only the flutes and shank are kept out.
     pub holder: bool,
 }
@@ -411,7 +482,7 @@ impl Column {
                 h += s.height;
             }
         }
-        Column { bands, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
+        Column { bands, shank_to: stick, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
     }
 
     /// The column other part bodies are kept out of: as [`Column::of`], with a chamfer mill's
@@ -441,10 +512,6 @@ impl Column {
         column
     }
 }
-
-/// The fixture a red [`FindingKind::FixtureUnchecked`] names when there was none to check an
-/// entry from outside the stock against (George's card, 2026-12-09: "Yes, with a red warning").
-pub const NO_WORKHOLDING: &str = "workholding";
 
 /// The keep-out of one operation: its fixtures, its tool column and its retract height.
 pub struct KeepOut<'a> {
@@ -517,6 +584,24 @@ impl<'a> KeepOut<'a> {
     #[must_use]
     pub fn kept_off(&self) -> f64 {
         self.margin
+    }
+
+    /// This keep-out for each band of the tool by itself, with what part of the tool the band is.
+    pub(crate) fn band_by_band(&self) -> Vec<(ToolBody, Band, KeepOut<'a>)> {
+        let shank_to = self.column.shank_to;
+        let mut out = Vec::new();
+        for (i, band) in self.column.bands.iter().enumerate() {
+            let body = match i {
+                0 => ToolBody::Flutes,
+                _ if band.low < shank_to => ToolBody::Shank,
+                _ => ToolBody::Holder,
+            };
+            let mut alone = self.touching();
+            (alone.margin, alone.axial) = (self.margin, self.axial);
+            alone.column.bands = vec![*band];
+            out.push((body, *band, alone));
+        }
+        out
     }
 
     /// What to call the piece of fixture `name` the tool meets with its tip at `z` within `reach` of

@@ -807,13 +807,13 @@ fn follows_cusp(form: &OperationForm, field: Field) -> bool {
 
 /// `amount` as the box holds it for the form's tool; `None` for a share with no tool to go by.
 /// Never past what the tool can do: a stepover as wide as the tool, a stepdown as deep as its
-/// flutes.
+/// flutes, less in 3D Adaptive ([`Tool::hold_stepdown`]).
 fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> Option<Held> {
     let tool = doc.manufacture.tool(&form.tool);
     let diameter = tool.map(|t| t.diameter).filter(|d| *d > 0.0);
     let most = match field {
         F::Stepover | F::OptimalLoad => diameter,
-        F::Stepdown => tool.map(|t| t.flute_length).filter(|l| *l > 0.0),
+        F::Stepdown => tool.map(|t| form.within_tool(t, f64::INFINITY)),
         _ => None,
     };
     let length = |mm: f64| Held::Text(length_input::shown(doc, most.map_or(mm, |most| mm.min(most))));
@@ -828,6 +828,20 @@ fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> 
             _ => return None,
         },
     })
+}
+
+/// Ticks Tip through the bottom on a new drilling whose picked holes are all open below
+/// ([`OperationForm::point_clears`]), and takes it off again when they are not, until a person
+/// ticks the box or has a default of their own for it.
+pub(crate) fn tip_by_holes(doc: &Document, form: &mut OperationForm) {
+    if form.strategy == S::Drill && form.editing.is_none() && form.kept_kind.is_none() && !tip_owned(form) {
+        form.tip_through = form.point_clears(doc);
+    }
+}
+
+/// Whether a person ticked Tip through the bottom, or has a default of their own for it.
+pub(crate) fn tip_owned(form: &OperationForm) -> bool {
+    form.mine.typed.contains(&F::TipThrough) || form.mine.filled.contains_key(&F::TipThrough)
 }
 
 /// The table's slot a box has.
@@ -917,6 +931,10 @@ fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
     plain.bottom = form.bottom_text().to_string();
     if let Some(tool) = doc.manufacture.tool(&form.tool) {
         plain.take_tool(doc, tool);
+    }
+    if field == F::TipThrough {
+        // The box's own start goes by the holes (`tip_by_holes`).
+        return Held::On(form.point_clears(doc));
     }
     if table_slot(field).is_some() {
         plain.shop_feeds = form.shop_feeds.clone();

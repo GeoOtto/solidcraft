@@ -16,6 +16,7 @@ use solidcraft_engine::doc::manufacture::model::{Coolant, ToolKind};
 
 use crate::length_input;
 use crate::manufacture_feeds::{FeedTexts, Seen};
+use crate::manufacture_operation_form::shown_rpm;
 use crate::manufacture_tool_figure::ToolDim;
 use crate::ui_kit;
 
@@ -48,7 +49,7 @@ const KINDS: &[ToolKind] = &[
 ];
 
 /// Coolants in the Coolant list's order.
-const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
+const COOLANTS: &[Coolant] = &[Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air, Coolant::AirThroughTool];
 
 pub fn kind_label(kind: ToolKind) -> &'static str {
     match kind {
@@ -264,7 +265,7 @@ impl ToolForm {
             coolant: coolant.and_then(|c| COOLANTS.iter().position(|x| *x == c)).unwrap_or(0),
             manual_tool_change: tool["manual_tool_change"] == true,
             feeds: FeedTexts {
-                rpm: opt(&preset["spindle_rpm"], &trim_number),
+                rpm: opt(&preset["spindle_rpm"], &shown_rpm),
                 feed: opt(&preset["cutting_feed"], &|f| per_min(doc, f)),
                 ..FeedTexts::default()
             },
@@ -399,7 +400,12 @@ impl ToolForm {
         // The first preset holds the form's speed and feeds; the others are kept as they were.
         // On a preset that exists, a blank box keeps the stored value and the entry, exit and
         // ramp feeds are filled only where missing. A new preset needs a speed and a cutting feed.
-        let rpm = optional(&self.feeds.rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?;
+        // A stored speed the box still shows rounded is saved as it was, not as shown.
+        let stored = self.base.as_ref().and_then(|b| b["presets"][0]["spindle_rpm"].as_f64());
+        let rpm = match stored.filter(|v| shown_rpm(*v) == self.feeds.rpm.trim()) {
+            Some(v) => Some(v),
+            None => optional(&self.feeds.rpm, tr!("ui.cam_op_spindle"), ValueKind::Unitless)?,
+        };
         let cutting = optional(&self.feeds.feed, tr!("ui.cam_op_cutting_feed"), ValueKind::Length)?;
         let plunge = optional(&self.plunge_feed, tr!("ui.cam_op_plunge_feed"), ValueKind::Length)?;
         let mut presets = t.get("presets").and_then(Value::as_array).cloned().unwrap_or_default();

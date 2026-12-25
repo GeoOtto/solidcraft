@@ -8,14 +8,15 @@
 //!
 //! The views are pictures for a person: nothing here changes the model, a row or a tolerance. The
 //! PDF is only read. A section is laid on a cut through the part where the print's cutting line is,
-//! and showing it cuts the part there (a saved section of the same name). A detail at its own scale, a 3D picture and a scanned page have no
-//! side of the part to lie on; they stay on the sheet and the reply says so.
+//! and showing it cuts the part there (a saved section of the same name). A detail at its own scale,
+//! a 3D picture and a scanned page have no side of the part to lie on; they stay on the sheet and
+//! the reply says so.
 
 use serde_json::Value;
 use solidcraft_doc::PlaneRef;
 #[cfg(not(target_arch = "wasm32"))]
 use solidcraft_doc::manufacture_print::{LaidText, MAX_LAID_TEXTS, MAX_TEXT_STRIPS};
-use solidcraft_doc::manufacture_print::{LaidView, MAX_LAID, PrintRecord};
+use solidcraft_doc::manufacture_print::{LaidView, MAX_LAID, PrintAnnotation, PrintRecord, PrintRow};
 use solidcraft_geom::prelude::*;
 
 use super::CommandSpec;
@@ -225,7 +226,7 @@ fn views_on<'a>(s: &Session, record: &'a PrintRecord) -> Vec<ViewOn<'a>> {
 }
 
 /// The view a callout is on, and its box over the model, cornered as the view is.
-fn box_on<'v, 'a>(views: &'v [ViewOn<'a>], row: &solidcraft_doc::manufacture_print::PrintRow) -> Option<(&'v ViewOn<'a>, [[f64; 3]; 4])> {
+fn box_on<'v, 'a>(views: &'v [ViewOn<'a>], row: &PrintRow) -> Option<(&'v ViewOn<'a>, [[f64; 3]; 4])> {
     let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
@@ -248,12 +249,33 @@ fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> 
     texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
 }
 
+/// The print's zero along each model axis, and the rows counted from it.
+type Zero = ([Option<f64>; 3], Vec<u32>);
+
+fn zero_told(s: &Session, record: &PrintRecord) -> Zero {
+    if record.ordinates.is_empty() {
+        return Default::default();
+    }
+    let counted = record.ordinates.iter().flat_map(|o| o.before.iter().chain(&o.after)).copied().collect();
+    (super::print_zero::zero_of(s, record).map_or([None; 3], |z| z.zero_mm), counted)
+}
+
+/// What a laid view says of where a row's callout is.
+fn told(view: &ViewOn, number: u32, (zero, counted): &Zero) -> super::print_faces::Told {
+    let zero = if counted.contains(&number) { *zero } else { [None; 3] };
+    super::print_faces::Told { lines: leader_on(view, number), zero }
+}
+
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
 /// views laid over the part, when that tells, and how many places on the part have its size.
 #[derive(Default)]
 pub(super) struct Standing {
     pub spot: Option<super::print_faces::Spot>,
     pub places: usize,
+    /// A laid view shows its callout.
+    pub laid: bool,
+    /// Its own dimension line runs another way than every place found.
+    pub elsewhere: bool,
 }
 
 /// [`Standing`] of each asked row by balloon number. `asked` is each row's number and the size
@@ -262,36 +284,89 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
     let views = views_on(s, record);
     let Ok(st) = s.world_state() else { return Default::default() };
     let rims = super::print_faces::Rims::of(&st);
+    let zero = zero_told(s, record);
     let stands = |(number, pick): &(u32, Option<usize>)| {
         let row = record.rows.iter().find(|r| r.number == *number)?;
-        let told = || {
-            let (view, corners) = box_on(&views, row)?;
-            let sheet = super::print_faces::Sheet::of(corners)?;
-            super::print_faces::stands_at(&st, &rims, row, *pick, sheet, &leader_on(view, *number))
-        };
-        Some((*number, Standing { spot: told(), places: super::print_faces::places_with(&st, &rims, row, *pick) }))
+        let on = box_on(&views, row);
+        let laid = on.is_some();
+        let on = on.map(|(view, corners)| (corners, told(view, *number, &zero)));
+        let spot = on.as_ref().and_then(|(corners, told)| super::print_faces::stands_at(&st, &rims, row, *pick, *corners, told));
+        let elsewhere =
+            spot.is_none() && on.as_ref().is_some_and(|(corners, told)| super::print_faces::drawn_elsewhere(&st, &rims, row, *pick, *corners, told));
+        Some((*number, Standing { spot, places: super::print_faces::places_with(&st, &rims, row, *pick), laid, elsewhere }))
     };
     asked.iter().filter_map(stands).collect()
+}
+
+/// Rows accepted before that may be on another place than the print means say so, and stay as they
+/// are.
+pub(super) fn tell_doubts(s: &mut Session, index: usize) {
+    let doubts = {
+        let Some(record) = s.doc.manufacture.prints.get(index) else { return };
+        let dimension = |r: &&PrintRow| r.accepted && r.one_of.is_none() && !matches!(r.annotation, None | Some(PrintAnnotation::Note { .. }));
+        let asked: Vec<&PrintRow> = record.rows.iter().filter(dimension).collect();
+        let Ok(st) = s.world_state() else { return };
+        if asked.is_empty() {
+            return;
+        }
+        let rims = super::print_faces::Rims::of(&st);
+        let numbers: Vec<(u32, Option<usize>)> = asked.iter().map(|r| (r.number, None)).collect();
+        let standing = standing_at(s, record, &numbers);
+        let sized = |r: &PrintRow, k: usize| r.size.as_ref().and_then(|z| z.candidates.get(k)).map(|c| c.size);
+        // The print's lines tell the size it was accepted with (that one is first).
+        let its_size = |r: &PrintRow| {
+            let told = standing.get(&r.number).and_then(|t| t.spot.as_ref()).and_then(|spot| sized(r, spot.index));
+            told.zip(sized(r, 0)).is_some_and(|(told, own)| (told - own).abs() <= cad_geom::callout_place::SAME_MM)
+        };
+        // A round's leader tells the same as when it was accepted.
+        let led = |r: &PrintRow| its_size(r) && standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
+        // Another size of the part reads the same on the print, and neither its lines nor a person
+        // said this one.
+        let picked = |r: &PrintRow| r.size.as_ref().is_some_and(|z| z.picked);
+        let reads_same = |r: &PrintRow| {
+            let t = standing.get(&r.number).filter(|t| t.laid && !picked(r) && !its_size(r) && super::print_faces::another_reads_same(r))?;
+            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first())))
+        };
+        let elsewhere = |r: &PrintRow| {
+            let places = r.size.as_ref().map_or(1, |z| super::print_faces::called_out(z, z.candidates.first()));
+            standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
+        };
+        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r)).or_else(|| reads_same(r))?));
+        asked.into_iter().filter(|r| !led(r)).filter_map(doubt).collect::<Vec<(u32, u32)>>()
+    };
+    if doubts.is_empty() {
+        return;
+    }
+    if let Some(print) = super::manufacture::manufacture(s).prints.get_mut(index) {
+        for row in &mut print.rows {
+            row.one_of = doubts.iter().find(|(n, _)| *n == row.number).map(|(_, places)| *places).or(row.one_of);
+        }
+    }
 }
 
 /// Where a print's callouts landed over the model.
 fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
     let views = views_on(s, record);
+    let zero = zero_told(s, record);
     let rims = (!record.print_lines && !views.is_empty())
         .then(|| s.world_state().ok())
         .flatten()
         .map(|st| (super::print_faces::Rims::of(&st), st))
         .map(|(rims, st)| (st, rims));
-    let place = |row: &solidcraft_doc::manufacture_print::PrintRow| {
+    let place = |row: &PrintRow| {
         let (view, corners) = box_on(&views, row)?;
         let (v, shown, _) = view;
         // A section's callouts lie on its cut, with its picture.
         let on_faces = match &rims {
-            Some((st, rims)) if v.texts.is_some() && !is_section(v) => on_faces(s, st, rims, view, row, corners),
+            Some((st, rims)) if v.texts.is_some() && !is_section(v) => on_faces(s, st, rims, view, row, corners, &told(view, row.number, &zero)),
             _ => Vec::new(),
         };
         let far_ends = rims.as_ref().map(|(_, rims)| super::print_faces::far_ends(rims, row)).unwrap_or_default();
-        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, far_ends })
+        let runs = rims
+            .as_ref()
+            .filter(|_| is_section(v))
+            .and_then(|(st, rims)| super::print_faces::runs(st, rims, row, corners, &told(view, row.number, &zero)));
+        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, runs, far_ends })
     };
     record.rows.iter().filter_map(place).collect()
 }
@@ -303,22 +378,12 @@ fn on_faces(
     st: &solidcraft_doc::ModelState,
     rims: &super::print_faces::Rims,
     view: &ViewOn,
-    row: &solidcraft_doc::manufacture_print::PrintRow,
+    row: &PrintRow,
     corners: [[f64; 3]; 4],
+    told: &super::print_faces::Told,
 ) -> Vec<PrintFacePlace> {
-    let Some(sheet) = super::print_faces::Sheet::of(corners) else { return Vec::new() };
-    let mut places = super::print_faces::places(st, rims, row, sheet, &leader_on(view, row.number));
     let off = s.doc.canvases.iter().find(|c| c.id.number() == Some(view.0.canvas)).and_then(|c| stands_off(&c.plane)).unwrap_or(0.0);
-    if off > 0.0 {
-        for p in &mut places {
-            let by = cad_values::Vec3::from(p.right).cross(cad_values::Vec3::from(p.up)) * off;
-            let moved = |at: &mut [f64; 3]| *at = (cad_values::Vec3::from(*at) + by).into();
-            moved(&mut p.middle);
-            p.lines.iter_mut().flatten().for_each(moved);
-            p.arrows.iter_mut().flatten().for_each(moved);
-        }
-    }
-    places
+    super::print_faces::places(st, rims, row, corners, told, off.max(0.0))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -589,8 +654,8 @@ mod desktop {
     }
 
     /// `views` with the print's sections after them: the part cut at each cutting line the sheet
-    /// draws, looking both ways, and the cut the print's section shows taken. The titles not tried to the end
-    /// within [`SECTION_TIME`] go in `cut_short`.
+    /// draws, looking both ways, and the cut the print's section shows taken. The titles not tried to
+    /// the end within [`SECTION_TIME`] go in `cut_short`.
     fn with_sections(
         bodies: &[&solidcraft_kernel::Body],
         lines: &PageLines,
@@ -689,9 +754,9 @@ mod desktop {
                 ];
                 let why = match left {
                     Left::Unlike { nearest: Some((side, fit)), .. } => {
-                        format!("matches no side of the part, nearest {} at {:.0}% of its lines", side.word(), fit * 100.0)
+                        format!("stays there: no side of the part looks like it (nearest {}, {:.0}% of its lines)", side.word(), fit * 100.0)
                     }
-                    Left::Unlike { .. } => "matches no side of the part".to_owned(),
+                    Left::Unlike { .. } => "stays there: no side of the part looks like it".to_owned(),
                     _ => "looks like a 3D picture and stays there".to_owned(),
                 };
                 let inches = |mm: f64| mm / 25.4;
@@ -908,7 +973,11 @@ mod desktop {
             }
             views.push(PrintLaidView { canvas, name, side, page: r.page, scale: v.scale, fit: v.fit, shown });
         }
-        super::super::manufacture::manufacture(s).prints[index].laid = laid;
+        let print = &mut super::super::manufacture::manufacture(s).prints[index];
+        print.laid = laid;
+        // Laid, it may tell the sizes it couldn't before.
+        print.rows.iter_mut().filter(|r| !r.accepted).for_each(|r| r.one_of = None);
+        super::tell_doubts(s, index);
         let switched_off = switch_off_others(s, index, &views);
         Ok(PrintViewsLaid { views, left: made.left.clone(), replaced, switched_off })
     }

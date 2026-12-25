@@ -588,7 +588,8 @@ fn make_3d(
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
-                body_over: rough3d::body_over_foot(tool),
+                body_over: tool.stepdown_over_foot(),
+                foot_cut: tool.stepdown_cutting_foot(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -639,7 +640,7 @@ fn make_3d(
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
-            let corner = if tool.kind == ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            let corner = tool.round_end();
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
             (got.moves, found)
         }
@@ -1002,6 +1003,28 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
         }
     }
     Ok(out)
+}
+
+/// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of each
+/// face of `references`, in `frame`; `None` for an edge, or a face that can't be read or reached.
+/// The faces are worked out at the same time, each on its own.
+pub(super) fn tips_low(st: &ModelState, setup: &Setup, frame: &Frame, references: &[String], radius: f64) -> Vec<Option<f64>> {
+    let Ok(frame) = SurfaceFrame::new(frame.origin, frame.x, frame.z) else { return vec![None; references.len()] };
+    // Which way a body's faces look is asked of the whole body: once a body, not once a face.
+    let mut outward: std::collections::HashMap<&str, Vec<bool>> = std::collections::HashMap::new();
+    let faces: Vec<_> = references
+        .iter()
+        .map(|reference| {
+            let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+            let record = b.body.record();
+            let sides = outward.entry(b.name.as_str()).or_insert_with(|| flow::outward_faces(&[record]));
+            Some((record.faces.get(face)?, sides.get(face).copied().unwrap_or(true)))
+        })
+        .collect();
+    solidcraft_cam_par::map(faces.len(), |i| {
+        let (face, outward) = (*faces.get(i)?)?;
+        flow::lowest_tip(&Part3d::read_face(face, &frame)?, FlowFace { face: 0, outward }, radius)
+    })
 }
 
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own

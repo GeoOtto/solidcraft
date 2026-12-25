@@ -999,7 +999,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             let mut angles = Vec::new();
             for w in plan.moves.windows(2) {
                 let (a, b) = (w[0].to, w[1].to);
-                if w[1].kind == MoveKind::Rapid || matches!(w[1].kind, MoveKind::Section { .. }) || w[1].role == MoveRole::Link || (a[1] - y) * (b[1] - y) > 0.0 {
+                if w[1].kind == MoveKind::Rapid
+                    || matches!(w[1].kind, MoveKind::Section { .. })
+                    || w[1].role == MoveRole::Link
+                    || (a[1] - y) * (b[1] - y) > 0.0
+                {
                     continue;
                 }
                 let t = if a[1] == b[1] { 0.0 } else { (y - a[1]) / (b[1] - a[1]) };
@@ -1011,7 +1015,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             angles.sort_by(f64::total_cmp);
             let from = angles.partition_point(|a| *a < 10f64.to_radians());
             let widest = angles[from..].windows(2).map(|w| (w[1] - w[0]) * (fillet - r)).fold(0.0, f64::max);
-            assert!(widest < 1.5 * stepover, "{widest} apart at y {y}, step {step}: {:?}", angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>());
+            assert!(
+                widest < 1.5 * stepover,
+                "{widest} apart at y {y}, step {step}: {:?}",
+                angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -1520,6 +1528,139 @@ fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
                 let left: Vec<_> = uncut(&made.moves, r, z as f64 * 1e-6).into_iter().filter(|c| c[0] > -19.0).collect();
                 assert!(left.is_empty(), "corner {corner}, height {z}: {} places uncut, {:?}", left.len(), left.first());
             }
+        }
+    }
+}
+
+/// A wall along Y whose outline seen along it goes down through `side` (x out, z), top first, the
+/// part on its -X side.
+fn long_wall(side: &[[f64; 2]]) -> solidcraft_cam_surface::facets::Facets {
+    let (y0, y1) = (-60.0, 60.0);
+    let back = [side.first().map_or(-40.0, |p| p[0]) - 40.0, side[0][1]];
+    let line: Vec<[f64; 2]> = std::iter::once(back).chain(side.iter().copied()).collect();
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = ([a[0], y0, a[1]], [a[0], y1, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]]);
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap()
+}
+
+/// How far down each contour's pass runs along [`long_wall`] within Y -30..30, by its height.
+fn passes_along(made: &[Move]) -> std::collections::BTreeMap<i64, f64> {
+    let mut by = std::collections::BTreeMap::new();
+    for (a, b) in level_moves(made) {
+        *by.entry((a[2] * 1e3).round() as i64).or_insert(0.0) += (b[1] - a[1]).abs();
+    }
+    by
+}
+
+/// The passes along [`long_wall`] of the wall `side`, by their height, the same on any core count.
+fn passes_of(side: &[[f64; 2]], kind: ToolKind, corner: f64, [down, floor, tolerance]: [f64; 3]) -> std::collections::BTreeMap<i64, f64> {
+    let part = long_wall(side);
+    let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+    let stack = Stack::of(&tool(kind, 10.0, corner), 0.0).unwrap();
+    let s = SteepShallow { top: side[0][1], floor, stepdown: down, slope: 30f64.to_radians(), tolerance, ..settings() };
+    let run = |cores| solidcraft_cam_par::with_threads(cores, || steep_shallow(&part, &stack, &half, &s, Stop::NEVER)).unwrap();
+    let made = run(1);
+    for cores in [2, 3, 8] {
+        assert_eq!(run(cores).moves, made.moves, "{cores} cores");
+    }
+    println!("{kind:?} corner {corner} down {down} on {side:?}: {:?} {:?}", passes_along(&made.moves), made.findings);
+    passes_along(&made.moves)
+}
+
+/// SurfCAM row 39 (2026-12-25): a contour is judged by what the tool meets beside it, not by a
+/// step far under it, on walls that lean, stand lower than the corner or have open air below.
+#[test]
+fn contours_on_leaning_and_low_walls_over_a_step_or_open_air_are_kept() {
+    let walls: [(&str, Vec<[f64; 2]>); 5] = [
+        ("45 degrees over a step", vec![[0.0, 20.0], [8.0, 12.0], [8.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over a step", vec![[0.0, 20.0], [5.0, 11.34], [5.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over open air", vec![[0.0, 20.0], [5.0, 11.34]]),
+        ("low, 60 degrees, over a step", vec![[0.0, 13.0], [2.0, 9.536], [2.0, 6.0], [30.0, 6.0]]),
+        ("upright over open air", vec![[0.0, 20.0], [0.0, 8.0]]),
+    ];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        for (name, side) in &walls {
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.01;
+            let by = passes_of(side, kind, corner, [0.7, floor, TOL]);
+            // Where the tool's corner meets the wall's own face, over the tip.
+            let (dx, dz) = (side[1][0] - side[0][0], side[0][1] - side[1][1]);
+            let up = corner * (1.0 - dx / dx.hypot(dz));
+            for k in 1..=((side[0][1] - floor) / 0.7) as i32 {
+                let z = side[0][1] - 0.7 * f64::from(k);
+                if z + up < side[0][1] - 0.1 && z + up > side[1][1] + 0.1 {
+                    let l = by.iter().filter(|(q, _)| (**q as f64 * 1e-3 - z).abs() < 0.36).map(|(_, l)| *l).fold(0.0, f64::max);
+                    assert!(l > 58.0, "{name}, corner {corner}: {l} at Z {z}, of 60: {by:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The tool falls a good way beside a wall that is nearly upright, here onto the edge of a narrow
+/// step under it: the wall it cuts still tells (Verify Vera on SurfCAM row 39, 2026-12-25).
+#[test]
+fn contours_on_a_nearly_upright_wall_over_a_narrow_step_are_kept() {
+    let side = [[0.0, 14.0], [1.058, 8.0], [1.65, 8.0], [1.65, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        let by = passes_of(&side, kind, corner, [0.1, 6.0, 0.05]);
+        // Where the corner meets the wall 80 degrees steep, over the tip.
+        let up = corner * (1.0 - 80f64.to_radians().det_cos());
+        let on: Vec<i64> = by.iter().filter(|(_, l)| **l > 58.0).map(|(z, _)| *z).filter(|z| *z > 8_050 && (*z as f64) < 1e3 * (13.9 - up)).collect();
+        assert!(on.len() >= 15 && on.windows(2).all(|w| w[1] - w[0] < 110), "corner {corner}: {on:?} of {by:?}");
+    }
+}
+
+/// A contour that only rolls over the edge between two steep faces cuts nothing and is left out, one
+/// level alone as well as several (SurfCAM row 39, 2026-12-25), as a top rim's is (George,
+/// 2026-12-06). Every level that touches a face stays, and nothing is said of the rest.
+#[test]
+fn a_contour_that_only_rolls_over_an_edge_goes_and_the_faces_keep_every_level() {
+    let side = [[0.0, 20.0], [5.774, 10.0], [6.649, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        // The tips with which the tool only rolls: over the top rim, and over the edge.
+        let rim = 20.0 - 0.5 * corner;
+        let edge = [10.0 - corner * (1.0 - 85f64.to_radians().det_cos()), 10.0 - 0.5 * corner];
+        for down in [2.4, 1.7, 0.8, 0.2] {
+            let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
+            let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
+            assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
+            assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "a pass on the edge, corner {corner}, down {down}: {at:?}");
+            // Two neighbors a step apart, but for the pair either side of the edge.
+            for w in at.windows(2).filter(|w| w[1] - w[0] > down + 0.01) {
+                assert!(
+                    w[0] < edge[0] + 0.3 && w[1] > edge[1] - 0.3 && w[1] - w[0] < (edge[1] - edge[0]).max(down) + down + 0.3,
+                    "corner {corner}, down {down}: {w:?} of {at:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A top rim beside another wall: with a small slope typed, that wall's passes above and below
+/// read as the rim's own, and the pass that only rolls over it came back (Verify Vera, 2026-12-25).
+#[test]
+fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
+    // The other wall set back behind the rim, and across a way as wide as two tools.
+    let behind = [[0.0, 30.0], [0.0, 20.0], [8.0, 20.0], [8.0, 0.0]];
+    let across = [[0.0, 20.0], [0.0, 5.0], [20.0, 5.0], [20.0, 30.0]];
+    for (name, side, top) in [("behind", &behind, 30.0), ("across", &across, 30.0)] {
+        for down in [1.7, 2.4] {
+            let part = long_wall(side);
+            let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+            let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0), 0.0).unwrap();
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.5;
+            let s = SteepShallow { top, floor, stepdown: down, slope: 5f64.to_radians(), tolerance: TOL, ..settings() };
+            let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+            // Rolling over the rim the tip runs 2 to 0 under it, up to a radius out from it.
+            let rim = if name == "behind" { 8.0 } else { 0.0 };
+            let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
+            let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
+            assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
+            let said = made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
+            assert!(!said, "{name}, down {down}: {:?}", made.findings);
         }
     }
 }

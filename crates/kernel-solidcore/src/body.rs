@@ -6,6 +6,8 @@ use solidcraft_geom::{Aabb3, Mesh};
 
 use crate::form_cell::FormCell;
 use crate::history::BodyHistory;
+use solidcraft_kernel_api::mesh_export::OverTolerance;
+
 use crate::{Contact, EdgeCurveKind, EdgeLines, EdgeOnFace, KernelError, OpenStretch, Result, SeamExtreme, SeamExtremes, SideEdges, guard};
 
 /// What [`Body::nearest_in_section`] finds: the faces' points and their distance, or why there
@@ -588,12 +590,14 @@ pub(crate) struct MeshMemo {
 #[derive(Debug)]
 pub(crate) struct MadePlan {
     plan: solidcore_tess::TessPlan,
+    /// The faces whose triangles were limited or measured off their surface when it was made.
+    over: Vec<OverTolerance>,
     data: std::sync::OnceLock<std::sync::Arc<solidcraft_kernel_api::TessPlan>>,
 }
 
 impl MadePlan {
-    fn new(plan: solidcore_tess::TessPlan) -> Self {
-        MadePlan { plan, data: std::sync::OnceLock::new() }
+    fn new((plan, over): (solidcore_tess::TessPlan, Vec<OverTolerance>)) -> Self {
+        MadePlan { plan, over, data: std::sync::OnceLock::new() }
     }
 
     /// The plan as plain data, the same allocation every time.
@@ -610,7 +614,7 @@ impl MadePlan {
     /// not copied.
     fn into_data(made: std::sync::Arc<Self>) -> std::sync::Arc<solidcraft_kernel_api::TessPlan> {
         match std::sync::Arc::try_unwrap(made) {
-            Ok(MadePlan { plan, data }) => data.into_inner().unwrap_or_else(|| std::sync::Arc::new(plan.into_data())),
+            Ok(MadePlan { plan, data, .. }) => data.into_inner().unwrap_or_else(|| std::sync::Arc::new(plan.into_data())),
             Err(kept) => kept.data(),
         }
     }
@@ -622,6 +626,33 @@ impl MadePlan {
 /// out; the caller checks).
 pub fn transformed_plan(plan: &solidcraft_kernel_api::TessPlan, m: &[[f64; 4]; 4]) -> solidcraft_kernel_api::TessPlan {
     solidcore_tess::TessPlan::transformed_data(plan, m)
+}
+
+/// A triangle's place in a mesh and how far off its surface it lies ([`Body::triangles_and_strays`]).
+pub type Stray = (usize, Option<f64>);
+
+/// The triangles of `mesh`, made of the plan with `faces`, that `over` names. A face the mesh has
+/// another number of triangles of than its plan is given whole, each as far off as the worst.
+fn strays(over: &[OverTolerance], faces: &[solidcore_tess::FacePlan], mesh: &Mesh) -> Vec<Stray> {
+    if over.iter().all(|o| o.off.is_empty()) {
+        return Vec::new();
+    }
+    let mut of_face: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for (i, f) in mesh.tri_face.iter().enumerate() {
+        of_face.entry(*f).or_default().push(i);
+    }
+    let mut out = Vec::new();
+    for o in over.iter().filter(|o| !o.off.is_empty()) {
+        let Some((face, made)) = u32::try_from(o.face).ok().and_then(|f| Some((f, of_face.get(&f)?))) else { continue };
+        let planned = faces.iter().find(|f| f.face == face).map(|f| f.triangles.len());
+        if planned == Some(made.len()) {
+            out.extend(o.off.iter().filter_map(|(i, far)| Some((*made.get(*i as usize)?, *far))));
+        } else {
+            let far = (o.unmeasured == 0).then_some(o.sag);
+            out.extend(made.iter().map(|i| (*i, far)));
+        }
+    }
+    out
 }
 
 /// Meshes a [`MeshMemo`] keeps at most (the finest other than the newest goes first): a display plan and the four
@@ -3763,7 +3794,7 @@ impl Body {
         Ok(result)
     }
 
-    fn mesh_plan_untimed(&self, t: &MeshTolerance) -> Result<solidcore_tess::TessPlan> {
+    fn mesh_plan_untimed(&self, t: &MeshTolerance) -> Result<(solidcore_tess::TessPlan, Vec<OverTolerance>)> {
         if self.is_mesh() {
             return Err(KernelError::Invalid("a mesh body has no surfaces to mesh".into()));
         }
@@ -3777,7 +3808,8 @@ impl Body {
         if let Some((shared, m)) = self.display_of.as_deref()
             && crate::placement::Rigid::of_matrix(m).is_some()
         {
-            return Ok(remembered(&shared.plans, t, || shared.original.mesh_plan_untimed(t).map(MadePlan::new))?.plan.transformed(m));
+            let made = remembered(&shared.plans, t, || shared.original.mesh_plan_untimed(t).map(MadePlan::new))?;
+            return Ok((made.plan.transformed(m), made.over.clone()));
         }
         let size = self.size();
         let (plan, stats) = guard("mesh", || solidcore_tess::plan(&self.record, t, size).map_err(crate::tess_error))?;
@@ -3790,7 +3822,7 @@ impl Body {
         for f in &stats.unmeshed {
             log::warn!("display plan: face {} left out of the mesh: {}", f.face, f.reason);
         }
-        Ok(plan)
+        Ok((plan, crate::mesh_export::plan_stats(stats).over_tolerance))
     }
 
     /// The display plan a GPU viewport evaluates at `t` ([`solidcraft_kernel_api::DisplayPlan`]): solidcore's
@@ -3851,6 +3883,37 @@ impl Body {
         crate::profile::timed(crate::profile::Kind::Tessellate, "mesh", || {
             crate::mesh_cache::triangles(self, t, || Ok(self.made_plan(t)?.plan.evaluate().0))
         })
+    }
+
+    /// [`Body::mesh`]'s triangles at `t`, without the display edges' flags, and those of them
+    /// that lie farther off their surface than the chord they were made to, by their place in the
+    /// mesh: how far (mm), or `None` where that could not be measured. For a caller that measures
+    /// on the triangles. Only the faces [`PlanStats::over_tolerance`] names have any. A mesh body
+    /// is its own triangles, and a body another kernel holds gives that kernel's, which reports
+    /// none.
+    pub fn triangles_and_strays(&self, t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
+        crate::profile::timed(crate::profile::Kind::Tessellate, "mesh", || {
+            if let Some(m) = &self.mesh {
+                return Ok((m.to_mesh(), Vec::new()));
+            }
+            if let Some(made) = self.held_mesh(t) {
+                return made.map(|m| (m, Vec::new()));
+            }
+            crate::mesh_cache::triangles_and_strays(self, t, || {
+                let made = self.made_plan(t)?;
+                let mesh = made.plan.evaluate().0;
+                let strays = strays(&made.over, &made.plan.faces, &mesh);
+                Ok((mesh, strays))
+            })
+        })
+    }
+
+    /// [`Body::triangles_and_strays`], ended as [`Body::mesh_stopping`] is.
+    pub fn triangles_and_strays_stopping(&self, t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
+        let Some(token) = solidcraft_smlib::stop::token() else { return self.triangles_and_strays(t) };
+        let asked = token.clone();
+        let made = solidcore_tess::stopping(std::sync::Arc::new(move || asked.is_cancelled()), || self.triangles_and_strays(t));
+        if made.is_err() && token.is_cancelled() { Err(KernelError::Stopped("mesh cancelled".into())) } else { made }
     }
 
     /// The mesh of a plan this body made.

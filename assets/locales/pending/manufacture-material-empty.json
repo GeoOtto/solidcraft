@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam.material_cut_as": "Speeds and feeds go by: {group}",
+    "ui.cam.material_empty_file": "The list is empty: materials.json in {folder} has no materials in it. Type the material.",
+    "ui.cam.material_empty_no_file": "The list is empty: {folder} has no materials.json. Type the material, or choose the folder that has it.",
+    "ui.cam.material_empty_no_folder": "The list is empty: the tool library folder isn't set. Choose it below, or type the material."
+  },
+  "de": {
+    "ui.cam.material_cut_as": "Schnittwerte nach: {group}",
+    "ui.cam.material_empty_file": "Die Liste ist leer: materials.json in {folder} enthält keine Materialien. Tippen Sie das Material ein.",
+    "ui.cam.material_empty_no_file": "Die Liste ist leer: In {folder} gibt es keine materials.json. Tippen Sie das Material ein oder wählen Sie den Ordner, in dem sie liegt.",
+    "ui.cam.material_empty_no_folder": "Die Liste ist leer: Der Werkzeugbibliotheksordner ist nicht eingestellt. Wählen Sie ihn unten oder tippen Sie das Material ein."
+  },
+  "ja": {
+    "ui.cam.material_cut_as": "切削条件の基準: {group}",
+    "ui.cam.material_empty_file": "リストは空です。{folder} の materials.json に材料がありません。材料を入力してください。",
+    "ui.cam.material_empty_no_file": "リストは空です。{folder} に materials.json がありません。材料を入力するか、それがあるフォルダーを選んでください。",
+    "ui.cam.material_empty_no_folder": "リストは空です。工具ライブラリのフォルダーが設定されていません。下で選ぶか、材料を入力してください。"
+  },
+  "zh": {
+    "ui.cam.material_cut_as": "切削参数依据：{group}",
+    "ui.cam.material_empty_file": "列表为空：{folder} 中的 materials.json 没有材料。请输入材料。",
+    "ui.cam.material_empty_no_file": "列表为空：{folder} 中没有 materials.json。请输入材料，或选择包含该文件的文件夹。",
+    "ui.cam.material_empty_no_folder": "列表为空：未设置刀具库文件夹。请在下方选择，或直接输入材料。"
+  },
+  "ko": {
+    "ui.cam.material_cut_as": "절삭 조건 기준: {group}",
+    "ui.cam.material_empty_file": "목록이 비어 있습니다. {folder}의 materials.json에 재질이 없습니다. 재질을 입력하세요.",
+    "ui.cam.material_empty_no_file": "목록이 비어 있습니다. {folder}에 materials.json이 없습니다. 재질을 입력하거나 파일이 있는 폴더를 선택하세요.",
+    "ui.cam.material_empty_no_folder": "목록이 비어 있습니다. 공구 라이브러리 폴더가 설정되지 않았습니다. 아래에서 선택하거나 재질을 입력하세요."
+  },
+  "vi": {
+    "ui.cam.material_cut_as": "Chế độ cắt theo: {group}",
+    "ui.cam.material_empty_file": "Danh sách trống: materials.json trong {folder} không có vật liệu nào. Hãy nhập vật liệu.",
+    "ui.cam.material_empty_no_file": "Danh sách trống: {folder} không có materials.json. Hãy nhập vật liệu hoặc chọn thư mục có tệp đó.",
+    "ui.cam.material_empty_no_folder": "Danh sách trống: chưa đặt thư mục thư viện dao. Hãy chọn bên dưới hoặc nhập vật liệu."
+  },
+  "ar": {
+    "ui.cam.material_cut_as": "السرعات والتغذية حسب: {group}",
+    "ui.cam.material_empty_file": "القائمة فارغة: لا توجد مواد في materials.json داخل {folder}. اكتب المادة.",
+    "ui.cam.material_empty_no_file": "القائمة فارغة: لا يوجد materials.json في {folder}. اكتب المادة أو اختر المجلد الذي يحتويه.",
+    "ui.cam.material_empty_no_folder": "القائمة فارغة: لم يُحدَّد مجلد مكتبة الأدوات. اختره أدناه أو اكتب المادة."
+  },
+  "he": {
+    "ui.cam.material_cut_as": "מהירויות והזנות לפי: {group}",
+    "ui.cam.material_empty_file": "הרשימה ריקה: אין חומרים ב-materials.json שב-{folder}. הקלידו את החומר.",
+    "ui.cam.material_empty_no_file": "הרשימה ריקה: אין materials.json ב-{folder}. הקלידו את החומר או בחרו את התיקייה שבה הוא נמצא.",
+    "ui.cam.material_empty_no_folder": "הרשימה ריקה: תיקיית ספריית הכלים לא הוגדרה. בחרו אותה למטה או הקלידו את החומר."
+  }
+}
