@@ -46,7 +46,16 @@ fn area(regions: &[Region2]) -> f64 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0, link_gap: FREE_GAP }
+    Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    }
 }
 
 fn passes(top: f64, bottom: f64, stepdown: f64, stepover: f64) -> Passes {
@@ -1991,8 +2000,16 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     let r = 0.1875 * inch;
     let ae = 0.015 * inch;
     let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
-    let feeds =
-        Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, link: 1901.6, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 2546.0,
+        cutting: 1901.6,
+        plunge: 1901.6,
+        ramp: 1901.6,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1901.6,
+        link_gap: FREE_GAP,
+    };
     let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
     let tc = offset_regions(&K, &floor, -r).unwrap();
     let air = vec![region(rect(-gap, -gap, w + gap, h + gap), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
@@ -2037,7 +2054,16 @@ fn adaptive_links_run_only_over_floor_already_cut() {
     let r = 3.0;
     let ae = 1.2;
     let z = -2.0;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: FREE_GAP,
+    };
     let stock = rect(0.0, 0.0, 100.0, 60.0);
     let boss = rect(15.0, 20.0, 30.0, 40.0);
     let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
@@ -2168,7 +2194,16 @@ fn a_stalled_rounder_front_drops_to_its_fallback_round_in_a_few_tries() {
 fn a_blended_level_round_a_square_boss_holds_the_load_at_every_corner() {
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let stock = rect(0.0, 0.0, 100.0, 60.0);
     let boss = rect(40.0, 20.0, 60.0, 40.0);
     let floor = vec![region(rect(-r - 4.0, -r - 4.0, 100.0 + r + 4.0, 60.0 + r + 4.0), vec![boss.clone()])];
@@ -2222,7 +2257,16 @@ fn blended_passes_with_no_island_come_in_from_outside_and_open_from_the_helix_in
     // climbs (M03: material on the tool's right), and the whole floor is cut.
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     // How far the floor cuts turn round the middle (50, 30): + counter-clockwise.
     let turn = |moves: &[Move]| {
@@ -2328,7 +2372,16 @@ fn round_an_island_one_side_runs_ahead_and_links_run_on_from_the_lead_arcs() {
     use solidcraft_cam_model::ShownMove;
     let r = 3.0;
     let ae = 1.2;
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let pocket = vec![region(rect(20.0, 4.0, 80.0, 56.0), vec![Loop2::circle(v(50.0, 30.0), 13.0)])];
     let tc = offset_regions(&K, &pocket, -r).unwrap();
@@ -2503,6 +2556,33 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
     assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+}
+
+/// Many notches along an edge, each .02 mm wider than the tool center needs: all are chamfered, and
+/// the one that is .02 narrower is the one named.
+#[test]
+fn a_chamfer_names_the_one_notch_too_narrow_among_many() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let rack = |narrow: Option<usize>| {
+        let mut pts = vec![v(0.0, -10.0), v(90.0, -10.0), v(90.0, 0.0)];
+        for i in (0..20).rev() {
+            let (c, half) = (4.0 * i as f64 + 5.0, if narrow == Some(i) { 0.49 } else { 0.51 });
+            pts.extend([v(c + half, 0.0), v(c + half, -4.0), v(c - half, -4.0), v(c - half, 0.0)]);
+        }
+        pts.push(v(0.0, 0.0));
+        [region(Loop2::polygon(&pts), vec![])]
+    };
+    let made = |narrow| chamfer::chamfer(&K, &rack(narrow), &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap().1;
+    assert!(made(None).is_empty(), "{:?}", made(None));
+    for i in [0, 7, 19] {
+        let found = made(Some(i));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(matches!(found[0].kind, FindingKind::TooNarrow { needs } if (needs - 1.0).abs() < 1e-12), "{found:?}");
+        assert!((found[0].at[0] - (4.0 * i as f64 + 5.0)).abs() < 0.5, "{i}: {found:?}");
+    }
 }
 
 #[test]
@@ -3670,7 +3750,16 @@ fn adaptive_from_outside_the_stock_rounds_the_corners_it_follows() {
     let air = vec![region(rect(-4.0, -4.0, 104.0, 64.0), vec![rect(-r - 0.01, -r - 0.01, 100.0 + r + 0.01, 60.0 + r + 0.01)])];
     let air = offset_regions(&K, &air, -0.001).unwrap();
     let material = vec![region(stock, vec![boss])];
-    let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 1000.0, link_gap: FREE_GAP };
+    let feeds = Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 1000.0,
+        link_gap: FREE_GAP,
+    };
     let entry = adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
     let (moves, _) = adaptive::clear_level_air(
         &K,
@@ -4998,7 +5087,16 @@ fn a_clamp_taller_than_the_retract_height_lifts_every_link_over_it() {
     let with = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let without = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let high = 30.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
-    assert!(with.moves.iter().all(|m| m.to[2] <= 1e-9 || m.to[2] >= high - 1e-9), "a move between the stock and the clamp top");
+    // A descent stops at the feed height on its way down (straight down, where it would have
+    // passed anyway): every other move above the stock top runs at the clamp top plus the
+    // clearance or higher, so nothing goes sideways below it.
+    let mut at = [f64::NAN; 3];
+    for m in &with.moves {
+        let between = m.to[2] > 1e-9 && m.to[2] < high - 1e-9;
+        let straight_down = (m.to[0] - at[0]).abs() < 1e-9 && (m.to[1] - at[1]).abs() < 1e-9 && m.to[2] < at[2];
+        assert!(!between || straight_down, "a move between the stock and the clamp top: {at:?} -> {:?}", m.to);
+        at = m.to;
+    }
     // The only finding: this tool has no holder, so only its flutes and shank were kept out.
     assert!(
         with.findings.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("The tool has no holder"))),
@@ -6133,13 +6231,117 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 
+/// A bore rapids down to the feed height over the material and feeds only from there (SurfCAM row
+/// 196, 2026-12-22: retract 5.9 in up, fed all the way, 5.8 minutes over 10 holes), whether it
+/// goes round a hole or a slot's walls.
 #[test]
-fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_for_it() {
+fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
+    let hole = solidcraft_cam_toolpath::bore::BoreHole {
+        at: Vec2::new(20.0, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
+    let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
+    let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
+    // The stock's top is 1 over the bore's top; the heights the feed down must start at.
+    let cases = [
+        (&round, None, None, 1.0 + 5.08),
+        (&round, Some(2.0), None, 3.0),
+        (&slot, None, None, 1.0 + 5.08),
+        // Down in a counterbore already cut: over what stands there, never under the bore's top.
+        (&round, Some(2.0), Some(f64::NEG_INFINITY), 2.0),
+        (&round, Some(2.0), Some(-4.0), 2.0),
+        (&round, Some(2.0), Some(7.0), 9.0),
+        // Over the retract height: fed from there, as before.
+        (&round, Some(200.0), None, 150.0),
+    ];
+    for (geo, feed_height, over, from) in cases {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 150.0;
+        p.clearance_height = 160.0;
+        p.feed_height = feed_height;
+        let bore = Strategy::Bore {
+            holes: vec![],
+            internal: true,
+            passes: p,
+            pitch: Some(1.0),
+            radial_passes: None,
+            finishing_passes: 1,
+            spring_pass: false,
+            direction: solidcraft_cam_model::CutDirection::Climb,
+        };
+        let geo = Geometry { bore_material_top: over, ..geo.clone() };
+        let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
+        let mut at = [f64::NAN; 3];
+        let mut downs = 0;
+        for m in tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+            if matches!(m.kind, MoveKind::Linear) && m.to[2] < at[2] - 1e-9 && m.to[0] == at[0] && m.to[1] == at[1] {
+                assert!((at[2] - from).abs() < 1e-9, "fed down from {} not {from} ({feed_height:?} {over:?})", at[2]);
+                downs += 1;
+            }
+            at = m.to;
+        }
+        assert!(downs >= 1, "{feed_height:?} {over:?}: {:?}", tp.findings);
+    }
+}
+
+#[test]
+fn descents_rapid_to_the_feed_height_then_feed() {
+    // A pocket with its retract 25 above the top; the stock's top is 1 above the top. With no
+    // feed height set, each descent rapids down to 1 + 5.08 and feeds from there; with 2 set,
+    // to 1 + 2. No rapid goes below the stock's top, and the feed down is shorter than from
+    // the retract height. A negative feed height is refused by name.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
-    let mut p = passes(0.0, -5.0, 5.0, 4.0);
-    p.feed_height = Some(2.54);
-    let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("Nothing cut: this can't be made yet: a set feed height"));
+    let run = |feed_height: Option<f64>| {
+        let mut p = passes(0.0, -5.0, 5.0, 4.0);
+        p.retract_height = 25.0;
+        p.clearance_height = 30.0;
+        p.feed_height = feed_height;
+        generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: p, rest: false }), &tool(), &geo)
+    };
+    // (lowest rapid end, longest run of straight-down feed moves).
+    let measure = |moves: &[Move]| {
+        let mut at = [f64::NAN; 3];
+        let (mut low, mut plunge, mut run) = (f64::INFINITY, 0.0f64, 0.0f64);
+        for m in moves {
+            match m.kind {
+                MoveKind::Rapid => {
+                    low = low.min(m.to[2]);
+                    run = 0.0;
+                }
+                MoveKind::Linear if m.to[0] == at[0] && m.to[1] == at[1] && m.to[2] < at[2] => {
+                    run += at[2] - m.to[2];
+                    plunge = plunge.max(run);
+                }
+                MoveKind::Section { .. } => {}
+                _ => run = 0.0,
+            }
+            if !matches!(m.kind, MoveKind::Section { .. }) {
+                at = m.to;
+            }
+        }
+        (low, plunge)
+    };
+    let (low, plunge) = measure(&run(None).unwrap().moves);
+    assert!((low - (1.0 + 5.08)).abs() < 1e-9, "lowest rapid {low}");
+    assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
+    let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
+    assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
+    // Refused by name, through as an empty toolpath with a red finding under George's go-through
+    // rule (#324), never an error.
+    let refused = run(Some(-1.0)).unwrap();
+    assert!(
+        refused.moves.is_empty()
+            && matches!(refused.findings.first().map(|f| &f.kind), Some(FindingKind::NotMade { why, .. }) if why.contains("feed height")),
+        "{:?}",
+        refused.findings
+    );
 }
 
 #[test]
