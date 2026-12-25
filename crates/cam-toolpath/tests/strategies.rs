@@ -6434,6 +6434,13 @@ fn descents_rapid_to_the_feed_height_then_feed() {
     assert!((plunge - (1.0 + 5.08 + 5.0)).abs() < 1e-9, "plunge {plunge}");
     let (low, plunge) = measure(&run(Some(2.0)).unwrap().moves);
     assert!((low - 3.0).abs() < 1e-9 && (plunge - 8.0).abs() < 1e-9, "{low} {plunge}");
+    // A Face at its cutter's ends: rapid to the feed height, feed down to the start of the arc, 2
+    // over the depth.
+    let mut p = passes(1.0, 0.0, 1.0, 8.0);
+    (p.retract_height, p.clearance_height, p.feed_height) = (25.0, 30.0, Some(2.0));
+    let face = generate(&K, &setup(), &op(Strategy::Face { passes: p, ends: None }), &tool(), &Geometry::default()).unwrap();
+    let (low, plunge) = measure(&face.moves);
+    assert!((low - 3.0).abs() < 1e-9 && (plunge - 1.0).abs() < 1e-9, "face {low} {plunge}");
     // Refused by name, through as an empty toolpath with a red finding under George's go-through
     // rule (#324), never an error.
     let refused = run(Some(-1.0)).unwrap();
