@@ -662,6 +662,8 @@ pub fn chamfer_stepped<K: Regions>(
     path.section("chamfer", true);
     // The last step's loop ends, to follow down without lifting.
     let mut ends: Vec<Vec2> = Vec::new();
+    // Where the tool stood after each: past its way off, where it had one.
+    let mut stood: Vec<Option<[f64; 3]>> = Vec::new();
     // How far a loop may start from the last one's end and still be followed down: a little more
     // than the step itself (the steps are centres `step` apart at most).
     let reach = steps.windows(2).map(|w| (w[1].offset - w[0].offset).hypot(w[1].depth - w[0].depth)).fold(0.0, f64::max) + 1e-6;
@@ -678,16 +680,22 @@ pub fn chamfer_stepped<K: Regions>(
         let follow = fence.is_empty() && paths.len() == ends.len();
         let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top));
         let mut next_ends = Vec::new();
+        let mut next_stood = Vec::new();
         for (i, cp) in paths.iter().enumerate() {
             if let Some(room) = &room
                 && let Some(Led { on, segs, off }) = room.led(cp, stop)?
                 && let Some(p) = on.first().or(segs.first()).map(|s| s.start())
             {
-                // From the last step's way off to this one's way on, beside the edge.
+                // From this path's own last way off to its next way on, beside the edge. From another
+                // path's there may be metal between.
                 let near = reach + 2.0 * (room.leads.radius + room.leads.straight.max(room.leads.radius));
                 match path.pos() {
                     Some([x, y, was])
-                        if follow && (was - z).abs() <= reach && p.dist(Vec2::new(x, y)) <= near && room.between(cp, Vec2::new(x, y), p) =>
+                        if follow
+                            && stood.get(i) == Some(&path.pos())
+                            && (was - z).abs() <= reach
+                            && p.dist(Vec2::new(x, y)) <= near
+                            && room.between(cp, Vec2::new(x, y), p) =>
                     {
                         path.line([p.x, p.y, z], path.plunge_feed());
                     }
@@ -695,6 +703,7 @@ pub fn chamfer_stepped<K: Regions>(
                 }
                 crate::comp::cut_plain(&mut path, &on, &segs, &off, z);
                 next_ends.push(segs.last().map_or(p, |s| s.end()));
+                next_stood.push(path.pos());
                 continue;
             }
             let segs = cp.segs(follow.then(|| ends[i]));
@@ -711,8 +720,9 @@ pub fn chamfer_stepped<K: Regions>(
             }
             path.segs_at(&segs, z);
             next_ends.push(segs.last().map_or(p, |s| s.end()));
+            next_stood.push(path.pos());
         }
-        ends = next_ends;
+        (ends, stood) = (next_ends, next_stood);
     }
     let past = steps.iter().map(|s| past_end(radius_at(radius, tool.corner_radius, s.depth), s.offset)).fold(0.0, f64::max);
     end_round_notes(chains, past, top, &mut findings);
