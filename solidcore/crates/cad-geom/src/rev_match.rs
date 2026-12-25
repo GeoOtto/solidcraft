@@ -270,6 +270,27 @@ impl FaceMatch {
     }
 }
 
+/// [`Matches::share`] from the part of each face that is found again, the old solid's first.
+fn share_of(parts: impl Iterator<Item = f64>, old: &Shape, new: &Shape) -> f64 {
+    let (mut found, mut area, mut faces, mut count) = (0.0, 0.0, 0.0, 0.0);
+    for (part, f) in parts.zip(old.faces.iter().chain(&new.faces)) {
+        let own = if f.area.is_finite() {
+            f.area.max(0.0)
+        } else {
+            0.0
+        };
+        area += own;
+        count += 1.0;
+        found += own * part;
+        faces += part;
+    }
+    if area > 0.0 && count > 0.0 {
+        0.5 * (found / area + faces / count)
+    } else {
+        0.0
+    }
+}
+
 /// Both solids, face by face.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Matches {
@@ -285,34 +306,24 @@ impl Matches {
     /// another outline counts half.
     #[must_use]
     pub fn share(&self, old: &Shape, new: &Shape) -> f64 {
-        let (mut found, mut area, mut faces, mut count) = (0.0, 0.0, 0.0, 0.0);
-        for (m, f) in self
-            .old
-            .iter()
-            .zip(&old.faces)
-            .chain(self.new.iter().zip(&new.faces))
-        {
-            let own = if f.area.is_finite() {
-                f.area.max(0.0)
-            } else {
-                0.0
-            };
-            let part = match m.state {
-                State::Same | State::Slight | State::AtPoints => 1.0,
-                State::Outline => 0.5,
-                State::Changed | State::Unsure => 0.0,
-            };
-            area += own;
-            count += 1.0;
-            found += own * part;
-            faces += part;
-        }
-        if area > 0.0 && count > 0.0 {
-            0.5 * (found / area + faces / count)
-        } else {
-            0.0
-        }
+        let part = |m: &FaceMatch| match m.state {
+            State::Same | State::Slight | State::AtPoints => 1.0,
+            State::Outline => 0.5,
+            State::Changed | State::Unsure => 0.0,
+        };
+        let parts = self.old.iter().chain(&self.new).map(part);
+        share_of(parts, old, new)
     }
+}
+
+/// [`apart`] when it is no more than `near`.
+fn gap_within(fa: &Form, a: &[Vec3], fb: &Form, b: &[Vec3], near: f64) -> Option<f64> {
+    // Fewer points never say more, and one of each tells most faces apart.
+    let first = |x: &[Vec3]| x.first().copied();
+    let quick = apart(fa, first(a).as_slice(), fb, first(b).as_slice());
+    (quick <= near)
+        .then(|| apart(fa, a, fb, b))
+        .filter(|d| *d <= near)
 }
 
 /// How far a point lies from the line through `origin` along the unit `axis`, and its station.
@@ -706,6 +717,48 @@ pub fn compare<A: Measured, B: Measured>(
     Some(out)
 }
 
+/// The most [`Matches::share`] can be with `old` moved by `to`, from the surfaces and the boxes
+/// round the flats alone: far quicker than [`compare`].
+#[must_use]
+pub fn share_at_most<A: Measured, B: Measured>(
+    old: &A,
+    new: &B,
+    to: &Rigid3,
+    limits: Limits,
+) -> f64 {
+    let near = limits.near.max(limits.same);
+    let (a, b) = (Side::new(old, to), Side::new(new, &Rigid3::IDENTITY));
+    let parts: Vec<f64> = most(&a, &b, near).chain(most(&b, &a, near)).collect();
+    share_of(parts.into_iter(), old.shape(), new.shape())
+}
+
+/// The most of each face of `x` that can be found on `y`: nothing where no surface there is its
+/// own, and half for a flat that reaches past all those there.
+fn most<'s, X: Measured, Y: Measured>(
+    x: &'s Side<'_, X>,
+    y: &'s Side<'_, Y>,
+    near: f64,
+) -> impl Iterator<Item = f64> + 's {
+    x.forms.iter().zip(&x.points).map(move |(form, points)| {
+        let theirs: Vec<&Vec<Vec3>> = y
+            .forms
+            .iter()
+            .zip(&y.points)
+            .filter(|(f, p)| gap_within(form, points, f, p, near).is_some())
+            .map(|(_, p)| p)
+            .collect();
+        if theirs.is_empty() {
+            return 0.0;
+        }
+        let round = Span::of(theirs.into_iter().flatten().copied());
+        let past = |s: Span| points.iter().any(|p| !s.holds(*p, near));
+        match form {
+            Form::Plane { .. } if round.is_none_or(past) => 0.5,
+            _ => 1.0,
+        }
+    })
+}
+
 /// One pass of [`compare`] over the faces not yet found the same, with those within `limits.near`
 /// of each other taken together.
 fn pass<A: Measured, B: Measured>(
@@ -755,10 +808,9 @@ fn pass<A: Measured, B: Measured>(
             {
                 continue;
             }
-            let gap = apart(form, points, other, theirs);
-            if gap > near {
+            let Some(gap) = gap_within(form, points, other, theirs, near) else {
                 continue;
-            }
+            };
             let mut over = false;
             for answer in inside
                 .iter()

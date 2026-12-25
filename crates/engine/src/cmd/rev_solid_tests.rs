@@ -12,7 +12,7 @@ use solidcraft_kernel::{Body, FaceSurface, face_surface};
 use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_casting_feature::FeatureMap;
-use super::rev_solid::RevSolid;
+use super::rev_solid::{RevSolid, face_reads};
 use crate::Session;
 
 const IN: f64 = 25.4;
@@ -29,6 +29,10 @@ fn made(steps: &[(&str, Value)]) -> Body {
     let st = s.model.state();
     assert_eq!(st.bodies.len(), 1, "{:?}", st.bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
     st.bodies[0].body.clone()
+}
+
+fn solid(b: &Body) -> Option<RevSolid<'_>> {
+    RevSolid::of(b, face_reads(b))
 }
 
 fn boxed(l: f64, w: f64, h: f64) -> (&'static str, Value) {
@@ -69,7 +73,7 @@ fn plate() -> Vec<(&'static str, Value)> {
 }
 
 fn at_home(a: &Body, b: &Body) -> Matches {
-    let (a, b) = (RevSolid::of(a).unwrap(), RevSolid::of(b).unwrap());
+    let (a, b) = (solid(a).unwrap(), solid(b).unwrap());
     compare(&a, &b, &Rigid3::IDENTITY, LIMITS, &|| false).unwrap()
 }
 
@@ -140,7 +144,7 @@ fn a_part_turned_and_carried_off_is_found_and_is_all_the_same() {
         let mut steps = plate();
         steps.push(moved(axis, angle, by));
         let b = made(&steps);
-        let (x, y) = (RevSolid::of(&a).unwrap(), RevSolid::of(&b).unwrap());
+        let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
         let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
         let m = &all[0].matches;
         assert!(m.old.iter().chain(&m.new).all(|m| m.state.unchanged()), "{axis:?}: {:?}", all[0]);
@@ -162,7 +166,7 @@ fn a_long_part_turned_by_a_hair_is_lined_up() {
         ])
     };
     let (a, b) = (long(0.0), long(0.0115));
-    let (x, y) = (RevSolid::of(&a).unwrap(), RevSolid::of(&b).unwrap());
+    let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
     let as_they_lie = compare(&x, &y, &Rigid3::IDENTITY, LIMITS, &|| false).unwrap();
     assert!(changed(&as_they_lie.old) > 4);
     let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
@@ -244,7 +248,7 @@ fn a_longer_end_is_the_only_change() {
     steps[1] = cut_box([50.0, 100.0, 12.0], [110.0, 0.0, 18.0]);
     steps.push(moved([0.0, 0.0, 1.0], 31.0, [7.0, 0.0, 0.0]));
     let b = made(&steps);
-    let (x, y) = (RevSolid::of(&a).unwrap(), RevSolid::of(&b).unwrap());
+    let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
     let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
     let m = &all[0].matches;
     // The end itself, and the step, the bottom and two sides that run to it.
@@ -297,7 +301,7 @@ fn a_wrong_answer_is_caught() {
 }
 
 fn told(a: &Body, b: &Body) -> Vec<Change> {
-    let (x, y) = (RevSolid::of(a).unwrap(), RevSolid::of(b).unwrap());
+    let (x, y) = (solid(a).unwrap(), solid(b).unwrap());
     let (f, g) = (FeatureMap::of(a), FeatureMap::of(b));
     let p = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap().remove(0);
     let list = changes(x.shape(), y.shape(), &p.matches, &p.motion, LIMITS, &|i| f.feature(i), &|i| g.feature(i));

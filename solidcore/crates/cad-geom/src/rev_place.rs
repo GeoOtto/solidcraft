@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::det;
-use crate::rev_match::{Form, Limits, Matches, Measured, Shape, State, compare};
+use crate::rev_match::{Form, Limits, Matches, Measured, Shape, State, compare, share_at_most};
 use crate::rigid::Rigid3;
 use crate::vec_geom::Vec3Geom;
 use cad_values::Vec3;
@@ -126,8 +126,21 @@ pub fn placings<A: Measured, B: Measured>(
             tried.push(m);
         }
     }
-    let mut out = Vec::new();
-    for motion in tried {
+    // The way they lie first, then the most promising: one that can't come near the best so far
+    // is not compared in full.
+    let mut tried: Vec<(f64, Rigid3)> = tried
+        .into_iter()
+        .map(|m| (share_at_most(old, new, &m, limits), m))
+        .collect();
+    if let Some((_, rest)) = tried.split_first_mut() {
+        rest.sort_by(|a, b| b.0.total_cmp(&a.0));
+    }
+    let mut out: Vec<Placing> = Vec::new();
+    for (most, motion) in tried {
+        let best = out.iter().map(|p| p.share).fold(0.0, f64::max);
+        if !out.is_empty() && most < best - within.max(TIE) {
+            continue;
+        }
         let matches = compare(old, new, &motion, limits, stop)?;
         out.push(Placing {
             motion,

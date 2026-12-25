@@ -2,6 +2,7 @@
 //! surfaces, points along its edges and inside its faces, and the kernel's answers to how far a
 //! point is from either. Nothing is read from the display mesh.
 
+use cad_geom::rev_edge::Track;
 use cad_geom::rev_match::{Answer, EdgeShape, FaceShape, Foot, Form, Inside, Measured, Net, Shape};
 use cad_geom::vec_geom::Vec3Geom;
 use solidcraft_kernel::query::{Query, face_surface_points};
@@ -44,6 +45,10 @@ pub struct RevSolid<'a> {
     query: Query<'a>,
     shape: Shape,
     known: Vec<Known>,
+    /// A box that surely holds each edge, `None` for one that could not be read.
+    around: Vec<Option<(Vec3, Vec3)>>,
+    /// The straight and round edges.
+    tracks: Vec<Option<Track>>,
     sag: f64,
     /// How far off its own surface the body lets its edges lie.
     slack: f64,
@@ -122,10 +127,43 @@ fn outline(query: &Query<'_>, e: usize, sag: f64) -> Vec<Vec3> {
     out
 }
 
+/// The box round `points`, larger by `by` on every side.
+fn hull(points: impl Iterator<Item = Vec3>, by: f64) -> Option<(Vec3, Vec3)> {
+    let by = Vec3::new(by, by, by);
+    let (l, h) = points.fold(None, |b: Option<(Vec3, Vec3)>, p| Some(b.map_or((p, p), |(l, h)| (l.min(p), h.max(p)))))?;
+    Some((l - by, h + by))
+}
+
+/// Whether `p` is farther than `reach` from the box.
+fn beyond((l, h): (Vec3, Vec3), p: Vec3, reach: f64) -> bool {
+    let by = Vec3::new(reach, reach, reach);
+    p.min(l - by) != l - by || p.max(h + by) != h + by
+}
+
+/// What only the kernel can say of a face: its surface when that is a plain one, points inside it
+/// and its area.
+type FaceRead = (Option<FaceSurface>, Option<(Vec<Inside>, f64)>);
+
+/// Every face of `body`: most of the time a comparison takes. The kernel answers for one face of a
+/// body at a time, so two bodies can be read side by side, not two faces.
+#[must_use]
+pub fn face_reads(body: &Body) -> Vec<FaceRead> {
+    let read = |f: usize| {
+        let surface = face_surface(body, f);
+        let read = body.with_trimmed_face(f, |t| inside(t, surface.is_none())).ok().flatten();
+        let on = |s: &FaceSurface, i: &Inside| s.nearest(i.at).is_some_and(|q| (q - i.at).len() <= ON_FORM);
+        if surface.as_ref().zip(read.as_ref()).is_some_and(|(s, (i, _))| !i.iter().all(|i| on(s, i))) {
+            return (None, body.with_trimmed_face(f, |t| inside(t, true)).ok().flatten());
+        }
+        (surface, read)
+    };
+    (0..body.face_count()).map(read).collect()
+}
+
 impl<'a> RevSolid<'a> {
-    /// `None` for a mesh body: it has no faces to compare.
+    /// `None` for a mesh body: it has no faces to compare. `reads` are its [`face_reads`].
     #[must_use]
-    pub fn of(body: &'a Body) -> Option<Self> {
+    pub fn of(body: &'a Body, reads: Vec<FaceRead>) -> Option<Self> {
         if body.is_mesh() {
             return None;
         }
@@ -147,14 +185,7 @@ impl<'a> RevSolid<'a> {
             shape.edges.push(EdgeShape { points, faces });
         }
         let mut known = Vec::new();
-        for (f, edges) in of_face.into_iter().enumerate() {
-            let mut surface = face_surface(body, f);
-            let mut read = body.with_trimmed_face(f, |t| inside(t, surface.is_none())).ok().flatten();
-            let on = |s: &FaceSurface, i: &Inside| s.nearest(i.at).is_some_and(|q| (q - i.at).len() <= ON_FORM);
-            if surface.as_ref().zip(read.as_ref()).is_some_and(|(s, (i, _))| !i.iter().all(|i| on(s, i))) {
-                surface = None;
-                read = body.with_trimmed_face(f, |t| inside(t, true)).ok().flatten();
-            }
+        for (f, (edges, (surface, read))) in of_face.into_iter().zip(reads).enumerate() {
             let net = if surface.is_none() {
                 query.record().faces.get(f).and_then(|f| net_of(&f.surface).or_else(|| f.nurbs.as_ref().and_then(net_of)))
             } else {
@@ -165,7 +196,7 @@ impl<'a> RevSolid<'a> {
             let side = surface.as_ref().zip(inside.first()).map_or(0.0, |(s, i)| form_of(s).side(i));
             let hull = net.as_ref().and_then(|n| {
                 n.points.iter().all(|p| p.1 > 0.0).then_some(())?;
-                n.points.iter().fold(None, |b: Option<(Vec3, Vec3)>, (p, _)| Some(b.map_or((*p, *p), |(l, h)| (l.min(*p), h.max(*p)))))
+                hull(n.points.iter().map(|p| p.0), 0.0)
             });
             let form = match &surface {
                 // An edge that could not be read leaves the face's outline open.
@@ -176,7 +207,17 @@ impl<'a> RevSolid<'a> {
             shape.faces.push(FaceShape { form, edges, inside, area });
             known.push(Known { surface: surface.map(|s| (s, form_of(&s))), side, hull });
         }
-        Some(Self { body, query, shape, known, sag, slack })
+        let track = |(e, s): (usize, &EdgeShape)| {
+            if query.edge_is_line(e) {
+                return Track::line(&s.points);
+            }
+            let (center, axis, radius) = solidcraft_kernel::datum::edge_circle(body, e).ok()?;
+            Track::round(center, axis, radius, &s.points)
+        };
+        let tracks = shape.edges.iter().enumerate().map(track).collect();
+        // Between its points an edge bows by no more than `sag`.
+        let around = shape.edges.iter().map(|e| hull(e.points.iter().copied(), sag)).collect();
+        Some(Self { body, query, shape, known, around, tracks, sag, slack })
     }
 }
 
@@ -186,7 +227,11 @@ impl Measured for RevSolid<'_> {
     }
 
     fn to_edge(&self, edge: usize, p: Vec3, reach: f64) -> Answer<f64> {
-        match self.query.edge_distance(edge, p, self.sag) {
+        if self.around.get(edge).copied().flatten().is_some_and(|b| beyond(b, p, reach)) {
+            return Answer::Beyond;
+        }
+        let track = self.tracks.get(edge).and_then(Option::as_ref);
+        match track.map(|t| t.distance(p)).or_else(|| self.query.edge_distance(edge, p, self.sag)) {
             Some(d) if d <= reach => Answer::Is(d),
             Some(_) => Answer::Beyond,
             None => Answer::Unknown,
@@ -195,10 +240,7 @@ impl Measured for RevSolid<'_> {
 
     fn to_face(&self, face: usize, p: Vec3, reach: f64) -> Answer<Foot> {
         let Some(known) = self.known.get(face) else { return Answer::Unknown };
-        if known.hull.is_some_and(|(l, h)| {
-            let by = Vec3::new(reach, reach, reach);
-            p.min(l - by) != l - by || p.max(h + by) != h + by
-        }) {
+        if known.hull.is_some_and(|b| beyond(b, p, reach)) {
             return Answer::Beyond;
         }
         let at = match &known.surface {

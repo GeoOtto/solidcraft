@@ -11,7 +11,7 @@ use solidcraft_kernel::Body;
 
 use super::CommandSpec;
 use super::manufacture_casting_feature::FeatureMap;
-use super::rev_solid::RevSolid;
+use super::rev_solid::{RevSolid, face_reads};
 use crate::params::bad;
 use crate::schema::rev_compare::{CompareRevsParams, RevChange, RevComparison, RevCounts, RevKind, RevPart, RevPlacing, RevWhat};
 use crate::schema::{TypedContract, output_schema_for};
@@ -54,10 +54,23 @@ pub struct RevCompared {
 /// # Errors
 /// For a body without exact faces: which of the two.
 pub fn compare_rev_bodies(old: &Body, new: &Body, stop: &dyn Fn() -> bool) -> std::result::Result<Option<RevCompared>, RevSide> {
-    let a = RevSolid::of(old).ok_or(RevSide::Old)?;
-    let b = RevSolid::of(new).ok_or(RevSide::New)?;
+    if old.is_mesh() {
+        return Err(RevSide::Old);
+    }
+    if new.is_mesh() {
+        return Err(RevSide::New);
+    }
+    let mut read = solidcraft_cam_par::map(4, |i| {
+        let body = if i % 2 == 0 { old } else { new };
+        if i < 2 { (face_reads(body), None) } else { (Vec::new(), Some(FeatureMap::of(body))) }
+    })
+    .into_iter();
+    let mut next = || read.next().unwrap_or_default();
+    let (x, y) = (next().0, next().0);
+    let (Some(f), Some(g)) = (next().1, next().1) else { return Ok(None) };
+    let a = RevSolid::of(old, x).ok_or(RevSide::Old)?;
+    let b = RevSolid::of(new, y).ok_or(RevSide::New)?;
     let Some(placings) = placings(&a, &b, REV_LIMITS, NEAR_FIT, stop) else { return Ok(None) };
-    let (f, g) = (FeatureMap::of(old), FeatureMap::of(new));
     let mut rows = Vec::new();
     for p in &placings {
         if stop() {

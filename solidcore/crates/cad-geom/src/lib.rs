@@ -57,6 +57,7 @@ pub mod random_shapes;
 pub mod ray_frame;
 pub mod retained_triangle;
 pub mod rev_changes;
+pub mod rev_edge;
 pub mod rev_match;
 pub mod rev_place;
 pub mod rigid;
