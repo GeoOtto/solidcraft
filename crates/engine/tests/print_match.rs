@@ -3208,7 +3208,7 @@ fn a_view_with_no_zero_has_the_prints_unless_its_own_sizes_say_another() {
     const IN: f64 = 25.4;
     let pt = |v: f64| v * 36.0;
     // The view from the back has the middle hole's size and that of the hole .5 from the bottom.
-    for (low, counted) in [(".500", [0.0, 1.2]), ("1.900", [1.2, 2.4])] {
+    for (low, counted) in [(".500", Some([0.0, 1.3])), ("1.900", None)] {
         let holes = [(1.0, 0.5, 0.1), (3.0, 1.2, 0.1), (5.0, 1.8, 0.1), (6.5, 2.1, 0.1)];
         let mut s = Session::default();
         run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 2.4 * IN, "height": 0.5 * IN}));
@@ -3253,7 +3253,8 @@ fn a_view_with_no_zero_has_the_prints_unless_its_own_sizes_say_another() {
         let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
         let new = reach(&s).into_iter().filter(|c| !before.contains(c));
         let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
-        if counted == [0.0, 1.2] {
+        // From the bottom edge to the far side of the hole.
+        if let Some(counted) = counted {
             assert_eq!(done["accepted"].as_array().map(Vec::len), Some(1), "{low}: {done} {laid}");
             assert!((got[0] - counted[0]).abs() < 1e-6 && (got[1] - counted[1]).abs() < 1e-6, "{low}: {got:?}");
         } else {
@@ -3476,11 +3477,18 @@ fn two_bores_called_out_with_a_frame_are_numbered_and_wait() {
     let labels =
         |r: &Value| -> Vec<String> { r["places_listed"].as_array().into_iter().flatten().map(|p| p["label"].as_str().unwrap().to_owned()).collect() };
     let waits = row(&mut s);
-    assert!(waits["looked"] == "found" && waits["state"] != "accepted" && waits.to_string().contains("the print also gives"), "{waits}");
+    assert!(waits["looked"] == "found" && waits["state"] == "waiting" && waits["confirmed"] == false, "{waits}");
+    assert_eq!(waits["tolerance_left"], "\u{27C2} 0.03 -A-", "{waits}");
+    // ProShop's list keeps it apart from the tolerance the limits are.
+    let listed = serde_json::to_value(&s.doc.manufacture.prints[0].rows[0].listed).unwrap();
+    assert_eq!((&listed["tolerance_text"], &listed["tolerance_left"]), (&Value::Null, &waits["tolerance_left"]), "{listed}");
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    assert_eq!(all["accepted"], json!([]), "Accept all leaves it: {all}");
     assert_eq!(labels(&waits), ["1.1", "1.2"], "{waits}");
     run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
     let done = row(&mut s);
     assert_eq!((&done["state"], labels(&done)), (&json!("accepted"), vec!["1.1".to_owned(), "1.2".to_owned()]), "{done}");
+    assert_eq!(done["tolerance_left"], waits["tolerance_left"], "still there for whoever inspects it: {done}");
 }
 
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says

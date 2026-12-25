@@ -774,6 +774,17 @@ fn more(
         ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Note("print_rows_scan"));
         scan_picture(app, ui, card, print, row, plane, out);
     }
+    if let Some(left) = row["tolerance_left"].as_str() {
+        let said = match state {
+            "waiting" => Some(tr!("ui.print_rows.tolerance_left", what = left)),
+            // Still for whoever inspects it.
+            "accepted" => Some(tr!("ui.print_rows.tolerance_left_accepted", what = left)),
+            _ => None,
+        };
+        if let Some(said) = said {
+            ui_kit::text(ui, &said, ui_kit::Text::Note("print_rows_tolerance_left"));
+        }
+    }
     if let Some(places) = row["one_of"].as_u64() {
         let places = places.to_string();
         let said = match (state, row["on_view"].as_bool()) {

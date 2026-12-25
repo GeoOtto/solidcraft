@@ -3049,6 +3049,44 @@ fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
 }
 
+/// Theo's walk of a real plate, 2026-12-25: from above, a countersunk hole's wide rim and its
+/// countersink are what there is to click, and neither took the hole.
+#[test]
+fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 20]], "distance": 1.27, "body": "Part"}));
+    // A boss with its top edge chamfered stands for no hole by its rim.
+    run(&mut app, "solid.cylinder", json!({"radius": 3, "height": 4, "base": [8, 8, 20], "axis": [0, 0, 1], "operation": "join"}));
+    run(&mut app, "solid.chamfer", json!({"edges": [[11, 8, 24]], "distance": 0.5, "body": "Part"}));
+    let p = program(&mut app);
+    let round = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let cone = faces(&app)
+        .iter()
+        .position(|(_, s)| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - 20.0).abs() < 1e-6 && (apex.y - 15.0).abs() < 1e-6))
+        .expect("the countersink");
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore, StrategyChoice::ThreadMill] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.hole_chamfer = true;
+        click_edge(&mut app, round(20.0, 15.0, 4.0, 18.73));
+        live_pick(&mut app, &mut form, false);
+        let narrow = std::mem::take(&mut form.geometry);
+        assert_eq!(narrow.len(), 1, "{choice:?}: {:?}", form.note);
+        click_edge(&mut app, round(20.0, 15.0, 5.27, 20.0));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry, narrow, "{choice:?}: {:?}", form.note);
+        if choice == StrategyChoice::Drill {
+            assert_eq!(form.hole_chamfer_size, "1.27 mm");
+        }
+        // Clicked again, by its cone, it is taken out.
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": cone, "point": [25.0, 15.0, 19.5]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}: {:?}", form.geometry);
+        click_edge(&mut app, round(8.0, 8.0, 2.5, 24.0));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}, a boss's top: {:?}", form.geometry);
+    }
+}
+
 #[test]
 fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     let (mut app, setup) = job();

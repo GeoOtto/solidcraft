@@ -148,6 +148,7 @@ fn listed(s: &Session, laid: &[LaidView], row: &PrintRow) -> PrintRowListed {
             })
             .collect(),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
+        tolerance_left: row.tolerance_left().map(str::to_owned),
         sizes: size
             .map(|z| {
                 z.candidates

@@ -335,6 +335,10 @@ pub struct PrintRowListed {
     /// `print`, `title_block` or `typed`, when it has a tolerance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance_from: Option<String>,
+    /// A tolerance the print gives it that its limits don't hold, as printed: "Accept all" leaves it
+    /// for a person to check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_left: Option<String>,
     /// The sizes of the model it could be, best first: `{what, model_mm, faces: [{body, index}]}`.
     pub sizes: Vec<PrintSizeListed>,
     /// Whether "Accept all" takes it.

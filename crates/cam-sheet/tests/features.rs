@@ -17,6 +17,7 @@ fn feature(number: u32) -> Feature {
             .collect(),
         nominal_text: "4X Ø.250".into(),
         tolerance_text: Some("+.002/-.000".into()),
+        tolerance_left: None,
         nominal: Some(0.25),
         places: Some(3),
         upper: Some(0.002),
@@ -61,8 +62,10 @@ fn a_list_reads_back_as_written() {
     gdt.kind = FeatureKind::Gdt;
     gdt.gdt =
         Some(Gdt { characteristic: "position".into(), tolerance: Some(0.005), modifier: Some("MMC".into()), datums: vec!["A".into(), "B".into()] });
+    gdt.tolerance_left = Some("⟂ .003 A".into());
     let l = list(vec![feature(1), gdt]);
     let text = to_json(l.clone()).expect("written");
+    assert_eq!(text.matches("tolerance_left").count(), 1, "left out of a row that has none");
     assert!(text.contains("\"format\": \"solidcraft-feature-list\""));
     assert!(text.contains("\"units\": \"in\""));
     assert!(text.contains("\"box\": ["), "the place on the print is written as box");
