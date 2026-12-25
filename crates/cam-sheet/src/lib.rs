@@ -540,15 +540,15 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             }
             last_tool = Some(tool_id.to_string());
         }
-        if let Some(t) = tool {
-            if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
-                entry.operations.push(op.name.clone());
-                entry.cutting_distance += m.cutting_distance;
-                entry.rapid_distance += m.rapid_distance;
-                entry.min_z = min_opt(entry.min_z, m.z_range.map(|r| r.0));
-                entry.max_spindle_rpm = max_opt(entry.max_spindle_rpm, spindle);
-                entry.max_feed = max_opt(entry.max_feed, feed);
-            }
+        if let Some(t) = tool
+            && let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings)
+        {
+            entry.operations.push(op.name.clone());
+            entry.cutting_distance += m.cutting_distance;
+            entry.rapid_distance += m.rapid_distance;
+            entry.min_z = min_opt(entry.min_z, m.z_range.map(|r| r.0));
+            entry.max_spindle_rpm = max_opt(entry.max_spindle_rpm, spindle);
+            entry.max_feed = max_opt(entry.max_feed, feed);
         }
         operations.push(SheetOperation {
             id: op.id.clone(),
