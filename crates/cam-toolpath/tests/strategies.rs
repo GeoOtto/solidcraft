@@ -3407,6 +3407,9 @@ fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
     let led = Some(Leads::for_tool(6.35));
     // No flat and a flat of 0 are the same tool.
     assert_eq!(make(None, led, &geo).moves, make(Some(0.0), led, &geo).moves);
+    // A center drill's tip diameter is its pilot, which goes ahead of the cone.
+    let flat_of = |kind: ToolKind| solidcraft_cam_toolpath::chamfer::tip_flat(&Tool { kind, tip_diameter: Some(0.8), ..tool() });
+    assert_eq!((flat_of(ToolKind::ChamferMill), flat_of(ToolKind::CenterDrill)), (0.4, 0.0));
     for (flat, leads) in [(None, None), (Some(0.8), None), (None, led), (Some(0.8), led)] {
         let tp = make(flat, leads, &geo);
         assert!(tp.findings.is_empty(), "{:?}", tp.findings);

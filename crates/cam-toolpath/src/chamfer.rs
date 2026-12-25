@@ -28,7 +28,7 @@
 //! ([`crate::comp::leads_at`]), else straight down beside the edge.
 
 use cad_values::{Region2, Seg2, Vec2};
-use solidcraft_cam_model::{EdgeProfile, Finding, FindingKind, Move, Tool};
+use solidcraft_cam_model::{EdgeProfile, Finding, FindingKind, Move, Tool, ToolKind};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -82,8 +82,12 @@ pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f6
     Ok((depth, offset))
 }
 
-/// The radius of the flat at `tool`'s tip, 0 for a sharp one.
+/// The radius of the flat at `tool`'s tip, 0 for a sharp one. A center drill's tip diameter is its
+/// pilot's, no flat, as Simulate draws it.
 pub fn tip_flat(tool: &Tool) -> f64 {
+    if tool.kind == ToolKind::CenterDrill {
+        return 0.0;
+    }
     tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0) / 2.0
 }
 
