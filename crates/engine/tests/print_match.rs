@@ -3269,6 +3269,70 @@ fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
     }
 }
 
+/// A size on two places of the part, accepted where its line puts it, is still there with the print's
+/// views off the part, when nothing else tells which of the two it is for.
+#[test]
+fn an_accepted_dimension_stays_at_its_place_whatever_the_print_shows_later() {
+    const IN: f64 = 25.4;
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 3.0 * IN, "height": 0.5 * IN}));
+    let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 3.0 * 72.0);
+    let mut words = vec![((x(0.0) - 60.0) as f32, (y(0.0) - 3.5) as f32, ".000")];
+    drawn += &format!("0.5 w {} {1} m {2} {1} l S ", x(0.0) - 34.0, y(0.0), x(0.0));
+    let mut middle = s.doc.features.last().unwrap().id;
+    // The hole at 1.150 from the 0 is 1.850 from the other edge, and the one at 1.850 is 1.150 from it.
+    for (up, text) in [(0.6, ".600"), (1.15, "1.150"), (1.85, "1.850"), (2.5, "2.500")] {
+        let at = up * 2.5;
+        let hole = json!({"radius": 0.1 * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"});
+        run(&mut s, "solid.cylinder", hole);
+        if text == "1.150" {
+            middle = s.doc.features.last().unwrap().id;
+        }
+        drawn += &circle([x(at), y(up)], 7.2);
+        drawn += &format!("0.5 w {} {1} m {2} {1} l S ", x(0.0) - 34.0, y(up), x(at));
+        words.push(((x(0.0) - 60.0) as f32, (y(up) - 3.5) as f32, text));
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99993_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    // Its place in words, for the places are numbered anew each time.
+    let of = |s: &mut Session, text: &str| {
+        let settled = run(s, "print.compare_places", json!({"plane": plane}));
+        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"] == text).unwrap_or_else(|| panic!("no {text}: {settled}")).clone();
+        let id = row["together"].as_array().filter(|t| t.len() == 1).map(|t| t[0].clone());
+        let place = id.map(|id| settled["places"].as_array().unwrap().iter().find(|p| p["number"] == id).unwrap()["to"].as_f64().unwrap() / IN);
+        (row, place)
+    };
+    let near = |place: Option<f64>, want: f64| place.is_some_and(|p| (p - want).abs() < 1e-6);
+    let (row, place) = of(&mut s, "1.150");
+    assert!(near(place, 1.15), "{row}");
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": row["number"], "plus_mm": 0.127, "minus_mm": 0.127}]}));
+    run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    let (row, place) = of(&mut s, "1.150");
+    assert!(near(place, 1.15) && row["why"] == "accepted there", "{row}");
+    let (row, place) = of(&mut s, "1.850");
+    assert!(place.is_none(), "not accepted, and nothing tells any more: {row}");
+    // A design saved before faces were kept by name opens with it where it was.
+    let named = s.doc.manufacture.prints.clone();
+    use std::sync::Arc;
+    for row in Arc::make_mut(&mut Arc::make_mut(&mut s.doc).manufacture).prints.iter_mut().flat_map(|r| &mut r.rows) {
+        for face in row.size.iter_mut().flat_map(|z| &mut z.candidates).flat_map(|c| &mut c.faces) {
+            face.name = None;
+        }
+    }
+    let (row, place) = of(&mut s, "1.150");
+    assert!(near(place, 1.15) && row["why"] == "accepted there", "{row}");
+    Arc::make_mut(&mut Arc::make_mut(&mut s.doc).manufacture).prints = named;
+    // Its hole taken off the part: it waits, and does not go to the other hole of its size.
+    run(&mut s, "timeline.delete", json!({"feature": middle}));
+    let (row, place) = of(&mut s, "1.150");
+    assert!(place.is_none() && row["why"] == "what it was accepted on is gone", "{row}");
+}
+
 /// A view with no 0 of its own (tags 30 and 31 of the same print) has the print's, where nothing on
 /// the view speaks against it: a middle hole is as far from both edges, and the size beside it tells
 /// which edge the draftsman counted from.
