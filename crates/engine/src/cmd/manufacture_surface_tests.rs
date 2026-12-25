@@ -554,6 +554,65 @@ fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
     }
 }
 
+/// Flow's extension (George, 2026-12-25: "can we get tangential exetention in flow?"):
+/// past the boss's top the passes go on level over the plate, keep off a clamp in their way by the
+/// setup's clearance, and what they run into of a blank no roughing has been over is named.
+fn passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into(strategy: &str) {
+    let (mut s, setup) = boss();
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - 20.0).abs() < 1e-9);
+        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
+    };
+    let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 60.0, "retract_height": 50.0, "ramp_angle": null, "lead_radius": 0.0});
+    let [far_out, near] = [20.0, 8.0].map(|extension| {
+        let kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [top], "extension": extension, "tolerance": 0.01, "direction": "both", "passes": passes});
+        add_op(&mut s, &setup, kind)
+    });
+    let make = |s: &mut Session, op: &str| -> Toolpath {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap()
+    };
+    let cuts =
+        |t: &Toolpath| t.moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.0).abs() < 0.03).map(|m| m.to).collect::<Vec<_>>();
+    // The flat tool 10 across, 20 past every edge or the two ends, never down onto the plate.
+    let t = make(&mut s, &far_out);
+    let far = |t: &Toolpath, k: usize| cuts(t).iter().map(|p| (p[k] - 20.0).abs()).fold(0.0, f64::max);
+    assert!(far(&t, 0).max(far(&t, 1)) > 24.9, "{strategy}: {} by {}", far(&t, 0), far(&t, 1));
+    assert!(t.moves.iter().all(|m| m.to[2] > 19.97), "{strategy} went down past the edge");
+
+    // Clamps 40 high on every side, 24 from the middle.
+    for (i, (corner, size)) in
+        [([44, -10, 0], [6, 60]), ([-10, -10, 0], [6, 60]), ([-4, 44, 0], [48, 6]), ([-4, -10, 0], [48, 6])].into_iter().enumerate()
+    {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": 40, "corner": corner, "operation": "new", "body_name": format!("Clamp {i}")}),
+        );
+    }
+    let clamps: Vec<String> = (0..4).map(|i| format!("Clamp {i}")).collect();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": clamps}));
+    let t = make(&mut s, &far_out);
+    let reach = cuts(&t).iter().map(|p| (p[0] - 20.0).abs().max((p[1] - 20.0).abs())).fold(0.0, f64::max);
+    assert!(reach <= 24.0 - 5.0 && reach > 5.5, "{strategy}: {reach} from the middle; {:?}", t.findings);
+
+    // The blank 12 over the part, and no roughing before: the first pass begins buried in it, and that is
+    // said. (From past the blank's side it only takes the stepover off it at a time.)
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": [], "stock_around": {"side": 2.0, "top": 12.0, "bottom": 0.0}}));
+    run(&mut s, "cam.operation.delete", json!({"operation": far_out}));
+    let t = make(&mut s, &near);
+    assert!(t.findings.iter().any(|f| format!("{:?}", f.kind).to_lowercase().contains("rough")), "{strategy}: {:?}", t.findings);
+}
+
+#[test]
+fn flow_carried_on_past_a_face_keeps_off_a_clamp_and_names_uncut_stock() {
+    passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into("flow3d");
+}
+
 /// Blend between two curves reads the picked edges: from the boss top's low-X edge to its high-X
 /// one, every pass runs straight along Y, the first on the start edge, the last on the end edge
 /// and none more than the stepover (1 mm) from the next.

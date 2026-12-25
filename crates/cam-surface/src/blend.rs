@@ -938,13 +938,13 @@ fn wanting(f: &Field, share: &[f64], scale: f64, half: &[Vec<u32>]) -> Result<Ve
 }
 
 /// Straight bits of passes, found by place.
-struct Near {
+pub(crate) struct Near {
     cell: f64,
     bits: HashMap<[i64; 3], Vec<(P3, P3)>>,
 }
 
 impl Near {
-    fn new<'a>(lines: impl Iterator<Item = &'a [OnFace]>, cell: f64) -> Near {
+    pub(crate) fn new<'a>(lines: impl Iterator<Item = &'a [OnFace]>, cell: f64) -> Near {
         let mut bits: HashMap<[i64; 3], Vec<(P3, P3)>> = HashMap::new();
         for l in lines {
             for w in l.windows(2) {
@@ -965,7 +965,7 @@ impl Near {
     }
 
     /// How far `p` is from the nearest, if that is within a cell.
-    fn to(&self, p: P3) -> Option<f64> {
+    pub(crate) fn to(&self, p: P3) -> Option<f64> {
         let c = p.map(|v| (v / self.cell).floor() as i64);
         let mut best: Option<f64> = None;
         for i in -1..=1 {
@@ -1044,17 +1044,25 @@ fn extended(outline: &[(Vec<OnFace>, bool)], near: &Near, out: f64, sag: f64) ->
     made
 }
 
-/// The pass `line` with each end run `out` straight on.
-fn run_on(line: &mut Vec<OnFace>, out: f64) {
-    for _ in 0..2 {
-        // The last bit long enough to tell its way by.
+/// The pass `line` with each end `free` takes run `out` straight on, in line with the face there.
+/// Which of its ends, first and last, were.
+pub(crate) fn run_on(line: &mut Vec<OnFace>, out: f64, free: &dyn Fn(P3) -> bool) -> [bool; 2] {
+    let mut ran = [false; 2];
+    for end in [1, 0] {
+        // The last bit long enough to tell its way by. On a round face it cuts the corner: laid in
+        // the face's own plane at the end.
         if let Some(e) = line.last().copied()
-            && let Some(w) = line.iter().rev().map(|o| sub(e.p, o.p)).find(|w| len(*w) > 1e-3).and_then(unit)
+            && let Some(n) = e.n
+            && let Some(w) = line.iter().rev().map(|o| sub(e.p, o.p)).find(|w| len(*w) > 1e-3)
+            && let Some(w) = unit(add(w, n, -dot(w, n)))
+            && free(e.p)
         {
             line.push(OnFace { p: add(e.p, w, out), ..e });
+            ran[end] = true;
         }
         line.reverse();
     }
+    ran
 }
 
 /// A pass as laid: its places, whether it closes on itself, how far in it is (in passes, less than
@@ -1157,7 +1165,7 @@ fn laid(facets: &[GuideFacet], s: &Blend, cutters: &Cutters, notes: &mut Notes, 
     }
     if s.between.is_some() {
         for l in out.iter_mut().filter(|l| !l.closed && s.extension > 0.0) {
-            run_on(&mut l.line, s.extension);
+            run_on(&mut l.line, s.extension, &|_| true);
         }
     } else if s.extension > 0.0 {
         let outline: Vec<(Vec<OnFace>, bool)> = lines(&f.m, &f.d, FIRST, &(0..f.m.t.len() as u32).collect::<Vec<_>>());
@@ -1266,6 +1274,7 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
     }
     let cut = Flow {
         along: FlowAlong::Longer,
+        extension: 0.0,
         stepover: s.stepover,
         cusp: s.cusp,
         floor: s.floor,
@@ -1285,7 +1294,7 @@ pub fn blend(part: &dyn Surface, facets: &[GuideFacet], stack: &Stack, cutters: 
     let step = step_of(s, cutters);
     let passes: Vec<Pass> = in_order(passes, s, step)
         .into_iter()
-        .map(|l| Pass { guide_ends: s.between.is_some() && s.extension > 0.0 && !l.closed, line: l.line, guide_only: l.at < 0.0 })
+        .map(|l| Pass { guide_ends: [s.between.is_some() && s.extension > 0.0 && !l.closed; 2], line: l.line, guide_only: l.at < 0.0 })
         .collect();
     let mut out = cut_passes(part, stack, cutters, &passes, &cut, stop)?;
     let at = out.moves.first().map_or([0.0; 3], |m| m.to);

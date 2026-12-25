@@ -302,17 +302,22 @@ fn a_flow_saves_and_reads_back() {
     let (_, params) = form.command(&app.session.doc).unwrap();
     let kind = &params["kind"];
     assert_eq!((kind["strategy"].as_str(), kind["along"].as_str(), kind["direction"].as_str()), (Some("flow3d"), Some("longer"), Some("both")));
+    assert_eq!(kind["extension"], 0.0, "a new one stops at the edges");
     assert!(kind["cusp"].is_null(), "spaced by the stepover until a height is typed");
     assert!(kind["passes"]["ramp_angle"].is_null(), "no ramp by default");
     form.flow_along = 2;
+    form.blend_extension = "0.25 in".into();
     form.cusp = "0.005 mm".into();
     form.cusp_typed = true;
     let (id, params) = form.command(&app.session.doc).unwrap();
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p = program(&mut app);
     assert_eq!(p["setups"][0]["operations"][0]["kind"]["cusp"], 0.005);
+    assert_eq!(p["setups"][0]["operations"][0]["kind"]["extension"], 6.35);
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.strategy, back.flow_along, back.cusp.as_str(), back.cusp_typed), (StrategyChoice::Flow, 2, "0.005 mm", true));
+    let (_, again) = back.command(&app.session.doc).unwrap();
+    assert_eq!(again["kind"]["extension"], 6.35);
     assert_eq!(back.geometry, floors);
 }
 

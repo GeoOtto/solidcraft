@@ -421,7 +421,7 @@ impl Field {
             F::ParallelAngle => s == S::Parallel,
             F::Slope => matches!(s, S::SteepShallow | S::Contour3d),
             F::BlendBand => s == S::SteepShallow,
-            F::BlendExtension => s == S::Blend,
+            F::BlendExtension => matches!(s, S::Flow | S::Blend),
             F::Tolerance => s.is_3d(),
             F::CutDirection => s.is_3d() && s != S::Adaptive3d,
             F::CoverUndrilled | F::CapHoles | F::CapWidth => matches!(s, S::Parallel | S::SteepShallow),

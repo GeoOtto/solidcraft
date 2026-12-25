@@ -550,6 +550,10 @@ pub enum Strategy {
         /// stepover and the toolpath says so. `None` uses `passes.stepover`.
         #[serde(default)]
         cusp: Option<f64>,
+        /// How far past the faces' edges each pass carries on, straight on in line with the face
+        /// (mm; George, 2026-12-25). 0 stops at the edges.
+        #[serde(default)]
+        extension: f64,
         #[serde(default = "finish_tolerance")]
         tolerance: f64,
         #[serde(default)]

@@ -705,7 +705,7 @@ fn make_3d(
             }
             (got.moves, got.findings)
         }
-        Strategy::Flow3d { along, cusp, direction, .. } => {
+        Strategy::Flow3d { along, cusp, extension, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Flow could be read".into());
             }
@@ -720,6 +720,7 @@ fn make_3d(
                 },
                 stepover: passes.stepover,
                 cusp: *cusp,
+                extension: *extension,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,
@@ -1717,7 +1718,11 @@ impl<'a> StockLeft<'a> {
         let steps = across as usize;
         let at = |i: usize| r * (2.0 * i as f64 / across - 1.0);
         let foil = |(dx, dy): (f64, f64)| self.upright(x + dx, y + dy).iter().all(|&(a, b)| b.min(high) - a.max(low) <= FOIL);
-        (0..=steps).flat_map(|i| (0..=steps).map(move |j| (i, j))).map(|(i, j)| (at(i), at(j))).filter(|(dx, dy)| dx * dx + dy * dy <= r * r).all(foil)
+        (0..=steps)
+            .flat_map(|i| (0..=steps).map(move |j| (i, j)))
+            .map(|(i, j)| (at(i), at(j)))
+            .filter(|(dx, dy)| dx * dx + dy * dy <= r * r)
+            .all(foil)
     }
 
     /// [`Remaining::section`], worked out.
