@@ -753,8 +753,12 @@ fn more(
     }
     if let Some(places) = row["one_of"].as_u64() {
         let places = places.to_string();
-        let said =
-            if state == "accepted" { tr!("ui.print_rows.one_of", places = &places) } else { tr!("ui.print_rows.one_of_left", places = &places) };
+        let said = match (state, row["on_view"].as_bool()) {
+            ("accepted", _) => tr!("ui.print_rows.one_of", places = &places),
+            (_, Some(true)) => tr!("ui.print_rows.one_of_left_lines", places = &places),
+            (_, Some(false)) => tr!("ui.print_rows.one_of_left_elsewhere", places = &places),
+            (_, None) => tr!("ui.print_rows.one_of_left", places = &places),
+        };
         ui_kit::text(ui, &said, ui_kit::Text::Note("print_rows_one_of"));
     }
     let typed = typed_mm(&card.typed, key, unit);

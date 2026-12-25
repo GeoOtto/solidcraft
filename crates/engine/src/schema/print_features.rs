@@ -364,6 +364,9 @@ pub struct PrintRowListed {
     /// An accepted dimension on one of this many places with its size, when nothing said which.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub one_of: Option<u32>,
+    /// With the print laid on the part: whether one of the views laid there shows its callout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_view: Option<bool>,
     /// The face a person pointed its note at ("Point at face").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointed: Option<PrintFaceListed>,

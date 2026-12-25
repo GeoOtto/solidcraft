@@ -1506,6 +1506,17 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     };
     let row = listed(&mut s, untold);
     assert!(row["one_of"].as_u64().is_some_and(|n| n > 1) && row["confirmed"] != true && row["state"] == "waiting", "{row}");
+    assert_eq!(row["on_view"], true, "{row}");
+    // One whose words are on none of the views laid is not told to lay the print again.
+    let area_of = |s: &mut Session, area: Option<[f64; 4]>| {
+        let print = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0];
+        std::mem::replace(&mut print.rows.iter_mut().find(|r| r.number == untold).unwrap().area, area)
+    };
+    let area = area_of(&mut s, Some([-20.0, -20.0, -10.0, -15.0]));
+    assert_eq!(listed(&mut s, untold)["on_view"], false);
+    let off = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask(untold), {"number": 999}]}));
+    assert!(off["left"][0]["why"].as_str().unwrap().contains("on none of the views laid on the part"), "{off}");
+    area_of(&mut s, area);
 
     // One accepted before the print's lines were gone by stays, and says it is one of several when the
     // print is laid again; the ones told don't.

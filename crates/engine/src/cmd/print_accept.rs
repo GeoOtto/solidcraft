@@ -221,6 +221,8 @@ fn accept_one(
             "nothing tells which: accept it by itself"
         } else if stands.laid {
             "the print's lines don't tell which: pick its faces, or accept it by itself"
+        } else if super::print_views::on_view(s, &record.laid, &row) == Some(false) {
+            "its callout is on none of the views laid on the part: pick its faces, or accept it by itself"
         } else {
             "nothing tells which: lay the print on the part, or accept it by itself"
         };
