@@ -166,6 +166,8 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),

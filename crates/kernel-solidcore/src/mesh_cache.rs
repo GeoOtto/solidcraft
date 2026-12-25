@@ -24,7 +24,7 @@ use solidcore_record::brep::Brep;
 use solidcraft_geom::Mesh;
 
 use crate::Result;
-use crate::body::{Body, MeshTolerance};
+use crate::body::{Body, MeshTolerance, Stray};
 
 /// Meshes kept at most.
 const MOST: usize = 8;
@@ -43,6 +43,8 @@ struct Entry {
     /// Whether the mesh has its display edges flagged ([`Body::flag_mesh_edges`]), as
     /// [`Body::mesh`] gives it, or only the triangles [`triangles`] reads.
     flagged: bool,
+    /// The triangles far off their surface ([`triangles_and_strays`]); `None` when nobody asked for them.
+    strays: Option<Vec<Stray>>,
 }
 
 impl Entry {
@@ -91,7 +93,7 @@ pub(crate) fn bytes(m: &Mesh) -> usize {
 /// else `make`'s, kept. The lock is not held while `make` meshes, so bodies mesh in parallel; two
 /// asks of one mesh at once may both make it (the same mesh), and one is kept.
 pub(crate) fn mesh(body: &Body, t: &MeshTolerance, make: impl FnOnce() -> Result<Mesh>) -> Result<Mesh> {
-    kept_or_made(body, t, true, make)
+    kept_or_made(body, t, (true, false), || Ok((make()?, None))).map(|(m, _)| m)
 }
 
 /// `body`'s triangles at `t`, for a caller that reads only the triangles and the face of each
@@ -100,22 +102,32 @@ pub(crate) fn mesh(body: &Body, t: &MeshTolerance, make: impl FnOnce() -> Result
 /// display edges' flags, so the triangles are those of [`mesh`] to the bit; a later [`mesh`]
 /// of the body makes the flagged mesh and keeps it in this one's place.
 pub(crate) fn triangles(body: &Body, t: &MeshTolerance, make: impl FnOnce() -> Result<Mesh>) -> Result<Mesh> {
-    kept_or_made(body, t, false, make)
+    kept_or_made(body, t, (false, false), || Ok((make()?, None))).map(|(m, _)| m)
 }
 
-/// [`mesh`] (`flagged`) or [`triangles`]: an entry found for the key that is flagged when
-/// `flagged` asks for it, else `make`'s, kept with `flagged`.
-fn kept_or_made(body: &Body, t: &MeshTolerance, flagged: bool, make: impl FnOnce() -> Result<Mesh>) -> Result<Mesh> {
+/// [`triangles`] with those far off their surface ([`Body::triangles_and_strays`]): a mesh kept
+/// without them is made again, with them.
+pub(crate) fn triangles_and_strays(body: &Body, t: &MeshTolerance, make: impl FnOnce() -> Result<(Mesh, Vec<Stray>)>) -> Result<(Mesh, Vec<Stray>)> {
+    let (mesh, strays) = kept_or_made(body, t, (false, true), || make().map(|(m, strays)| (m, Some(strays))))?;
+    Ok((mesh, strays.unwrap_or_default()))
+}
+
+/// A mesh and, when they were asked for, those of its triangles far off their surface.
+type Made = (Mesh, Option<Vec<Stray>>);
+
+/// [`mesh`] (`flagged`), [`triangles`] or [`triangles_and_strays`] (`named`): an entry found for
+/// the key that is flagged, or names them, when that is asked for, else `make`'s, kept.
+fn kept_or_made(body: &Body, t: &MeshTolerance, (flagged, named): (bool, bool), make: impl FnOnce() -> Result<Made>) -> Result<Made> {
     let key = Key { record: body.record.arc(), splits: body.splits.as_ref(), size: body.size().to_bits(), tolerance: t.key() };
-    let found =
-        RECENT.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|e| key.finds(e) && (e.flagged || !flagged)).map(|e| e.mesh.clone());
-    if let Some(m) = found {
-        return Ok(Mesh::clone(&m));
+    let serves = |e: &&Entry| key.finds(e) && (e.flagged || !flagged) && (e.strays.is_some() || !named);
+    let found = RECENT.lock().unwrap_or_else(PoisonError::into_inner).iter().find(serves).map(|e| (e.mesh.clone(), e.strays.clone()));
+    if let Some((m, strays)) = found {
+        return Ok((Mesh::clone(&m), strays));
     }
-    let made = make()?;
+    let (made, strays) = make()?;
     let size = bytes(&made);
     if size > MOST_BYTES / 4 {
-        return Ok(made);
+        return Ok((made, strays));
     }
     let entry = Entry {
         record: Arc::downgrade(key.record),
@@ -125,12 +137,13 @@ fn kept_or_made(body: &Body, t: &MeshTolerance, flagged: bool, make: impl FnOnce
         mesh: Arc::new(made.clone()),
         bytes: size,
         flagged,
+        strays: strays.clone(),
     };
     let mut recent = RECENT.lock().unwrap_or_else(PoisonError::into_inner);
     // (a flagged mesh made beside one kept takes its place; an unflagged one never displaces a
     // flagged one, found first above unless another thread kept it meanwhile)
     if !flagged && recent.iter().any(|e| key.finds(e) && e.flagged) {
-        return Ok(made);
+        return Ok((made, strays));
     }
     recent.retain(|e| e.alive() && !key.finds(e));
     recent.push_back(entry);
@@ -139,5 +152,5 @@ fn kept_or_made(body: &Body, t: &MeshTolerance, flagged: bool, make: impl FnOnce
         let Some(old) = recent.pop_front() else { break };
         total -= old.bytes;
     }
-    Ok(made)
+    Ok((made, strays))
 }
