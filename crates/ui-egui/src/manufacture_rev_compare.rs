@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cad_geom::rev_match::State;
+use cad_geom::rev_match::{FaceMatch, State};
 use cad_geom::rigid::Rigid3;
 use egui::Color32;
 use serde_json::json;
@@ -103,6 +103,15 @@ impl Drop for Job {
     }
 }
 
+/// What the card lights on the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lit {
+    /// The faces of a row.
+    Row(usize),
+    /// The faces the two were lined up on.
+    Same,
+}
+
 /// The open card.
 struct Card {
     document: String,
@@ -113,9 +122,9 @@ struct Card {
     answer: Answer,
     /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
     moved: bool,
-    /// The row whose faces stay lit.
-    lit: Option<usize>,
-    hovered: Option<usize>,
+    /// What stays lit.
+    lit: Option<Lit>,
+    hovered: Option<Lit>,
     /// The view opened beside the shown one for this, closed with the card.
     opened: Option<u64>,
 }
@@ -428,14 +437,23 @@ pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     CARD.with_borrow(|c| {
         let Some(card) = c.as_ref().filter(|k| k.document == app.session.document_id) else { return Vec::new() };
-        let (Some(i), Answer::Found(found), Some(read)) = (card.hovered.or(card.lit), &card.answer, &card.read) else { return Vec::new() };
-        let rows = rows_of(found, place(found).unwrap_or(0));
-        let Some(row) = rows.get(i) else { return Vec::new() };
-        read.names.iter().zip([&row.old, &row.new]).flat_map(|(body, part)| lit(body, part.as_ref())).collect()
+        let (Some(lit), Answer::Found(found), Some(read)) = (card.hovered.or(card.lit), &card.answer, &card.read) else { return Vec::new() };
+        let n = place(found).unwrap_or(0);
+        let parts = match lit {
+            Lit::Row(i) => rows_of(found, n).get(i).map(|r| [r.old.clone(), r.new.clone()]).unwrap_or_default(),
+            Lit::Same => found.placings.get(n).map(|p| [&p.matches.old, &p.matches.new].map(|m| same_faces(m))).unwrap_or_default(),
+        };
+        read.names.iter().zip(&parts).flat_map(|(body, part)| lit_faces(body, part.as_ref())).collect()
     })
 }
 
-fn lit(body: &str, part: Option<&RevPart>) -> Vec<Sel> {
+/// The faces that are the same on both.
+fn same_faces(matches: &[FaceMatch]) -> Option<RevPart> {
+    let faces = matches.iter().enumerate().filter(|(_, m)| m.state == State::Same).map(|(i, _)| i).collect();
+    Some(RevPart { kind: RevKind::Surface, faces, at: [0.0; 3] })
+}
+
+fn lit_faces(body: &str, part: Option<&RevPart>) -> Vec<Sel> {
     part.into_iter().flat_map(|p| p.faces.iter().map(|f| Sel::Face { body: body.to_string(), index: *f, point: vec3(p.at) })).collect()
 }
 
@@ -533,8 +551,8 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
 fn answer(
     ui: &mut egui::Ui,
     found: &RevCompared,
-    lit: &mut Option<usize>,
-    hovered: &mut Option<usize>,
+    lit: &mut Option<Lit>,
+    hovered: &mut Option<Lit>,
     ask: &mut Option<Ask>,
     len: &dyn Fn(f64) -> String,
 ) {
@@ -558,15 +576,15 @@ fn answer(
     ui.horizontal_wrapped(|ui| {
         for (i, row) in rows.iter().enumerate() {
             let text = format!("{}  {}", i + 1, words(row, len));
-            let on = *lit == Some(i);
+            let on = *lit == Some(Lit::Row(i));
             let chip = ui_kit::choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
             let dot = chip.rect.left_center() + egui::vec2(6.0, 0.0);
             ui.painter().circle_filled(dot, 3.0, Tone::of(&row.what).color());
             if chip.clicked() {
-                *lit = (!on).then_some(i);
+                *lit = (!on).then_some(Lit::Row(i));
             }
             if chip.hovered() {
-                *hovered = Some(i);
+                *hovered = Some(Lit::Row(i));
             }
         }
     });
@@ -581,6 +599,11 @@ fn answer(
                 }
             }
         });
+    }
+    let same = p.matches.new.iter().filter(|m| m.state == State::Same).count();
+    let on = ui_kit::text(ui, &tr!("ui.rev_compare.lined_up_on", count = &same.to_string()), ui_kit::Text::Note("rev_compare_lined_up_on"));
+    if on.hovered() {
+        *hovered = Some(Lit::Same);
     }
     let points = p.matches.new.iter().filter(|m| m.state == State::AtPoints).count();
     if points > 0 {

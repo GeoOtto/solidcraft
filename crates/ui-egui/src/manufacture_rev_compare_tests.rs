@@ -111,7 +111,7 @@ fn a_row_lights_its_faces_on_both() {
     start(&mut h.app);
     settle(&mut h);
     assert!(highlighted(&h.app).is_empty() && !lights(&h.app));
-    CARD.with_borrow_mut(|c| c.as_mut().unwrap().lit = Some(0));
+    CARD.with_borrow_mut(|c| c.as_mut().unwrap().lit = Some(Lit::Row(0)));
     let mut on: Vec<String> =
         highlighted(&h.app).iter().filter_map(|s| if let Sel::Face { body, .. } = s { Some(body.clone()) } else { None }).collect();
     on.dedup();
