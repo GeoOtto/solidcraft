@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::zero::{ZeroGeometry, ZeroPick};
 use crate::{OperationKind, Setup, Strategy};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
@@ -30,6 +31,10 @@ pub const DEFAULT_PROBE_CLEARANCE: f64 = 5.08;
 /// it is expected never reads as early; small beside the shop's 10.16 mm overtravel and below
 /// anything a programmer would mean as a different surface.
 pub const TOUCH_TOL: f64 = 0.1;
+/// How far a wall must run below the ball's widest point, and how far below the wall's top the
+/// ball's top stays, mm, where the depth is worked out: the tip is then the ball's diameter and
+/// this much below the top.
+pub const WALL_MARGIN: f64 = 1.0;
 
 /// What a probing operation measures: the 12 types the shop uses (survey, in order of use) plus
 /// the rectangular pocket that pairs with the rectangular boss. The size of a web, pocket, bore or
@@ -302,6 +307,15 @@ pub struct Probe {
     /// Nothing needs picking for a type the stock answers alone ([`ProbeKind::found_on_stock`]).
     #[serde(default)]
     pub from_stock: bool,
+    /// Faces picked on the setup's stock or its workholding, beside the part faces in `target`
+    /// (George, 2026-12-23: "i need to be able to select the stock box or fixture with the
+    /// probe"). Spelled as a setup's zero picks are, and only [`Probe::pick_name`]'s kinds: a
+    /// stock pick is `+x -x +y -y +z` on a box, `+z` or the axis on a round blank, or a stock
+    /// body's own face name; a fixture's names its use, body and face. With any stock pick the
+    /// stock is what the probe meets, not the part inside it, and `from_stock`'s own picks are not
+    /// made. Left out of the file when empty, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<ZeroPick>,
     /// The stock still on the picked faces, each measured square to itself, mm: what the
     /// semi-finish left. The cycle then expects the feature that much heavier (a bore smaller, a
     /// boss bigger by twice this), so the error it finds is the tool's, not the stock's. Not used
@@ -325,6 +339,44 @@ pub struct Probe {
     /// write unchanged.
     #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
     pub print: ProbePrint,
+    /// How far the tip goes below the top of the walls measured (the lowest of their tops), mm.
+    /// `None`: worked out from the ball, the wall and the fixtures under it. Not used on a Z
+    /// surface. Left out of the file when `None`, so older files read and write unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+}
+
+/// The most faces a probing may pick on the stock and the workholding: a cycle takes four at most,
+/// and one operation may make several cycles. Bounds hostile input.
+pub const MAX_PROBE_PICKS: usize = 64;
+
+impl Probe {
+    /// The face or round wall a stock or workholding pick names, for the picks a probe can touch;
+    /// `None` for a pick on the part (those are in [`Probe::target`]) and for edges, corners,
+    /// datums and anything a newer version wrote.
+    #[must_use]
+    pub fn pick_name(pick: &ZeroPick) -> Option<&str> {
+        let (ZeroPick::Stock { geometry } | ZeroPick::Fixture { geometry, .. } | ZeroPick::DesignFixture { geometry, .. }) = pick else {
+            return None;
+        };
+        match geometry {
+            ZeroGeometry::Face { name } | ZeroGeometry::Axis { name } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the probe touches the stock: asked for as a whole ([`Probe::from_stock`]) or by a
+    /// pick on it.
+    #[must_use]
+    pub fn on_stock(&self) -> bool {
+        self.from_stock || self.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }))
+    }
+
+    /// Whether every pick is on the workholding: a vise probed before the stock goes in.
+    #[must_use]
+    pub fn only_workholding(&self) -> bool {
+        !self.from_stock && self.target.is_empty() && !self.picks.is_empty() && !self.on_stock()
+    }
 }
 
 /// Whether a probing operation prints its results, and how it numbers them (the manual's W,
@@ -427,6 +479,9 @@ pub enum ProbeLeftOut {
     NoClearApproach,
     /// The wall does not reach 1 mm below the stylus's contact height.
     WallTooShort,
+    /// A fixture stands too close under the bore's ball; a [`crate::FindingKind::Note`] beside it
+    /// names the fixture.
+    FixtureUnder,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
     /// The feature is too narrow for the stylus.

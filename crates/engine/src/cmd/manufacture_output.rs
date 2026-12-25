@@ -254,13 +254,13 @@ fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result
 }
 
 /// The one line that says what a setup's probe operations were and were not checked against:
-/// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
-/// library fixture in red. None when the setup has no probe operation.
+/// Generate looks at the part and the fixtures (`cam_toolpath::probe`, `manufacture_probe_picks`)
+/// and names each library fixture it could not read in red. None when the setup has no probe operation.
 fn probe_note(probes: &[&Operation]) -> Option<String> {
     let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
     (!names.is_empty()).then(|| {
         format!(
-            "Probing ({}): checked against the part and modelled fixtures when generated, not against the stock left or a library fixture. Watch them the first time through",
+            "Probing ({}): checked against the part and the fixtures when generated, not against the stock left. Watch them the first time through",
             names.join(", ")
         )
     })
@@ -789,6 +789,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     let why = match why {
                         model::ProbeLeftOut::NoClearApproach => "no clear way to it",
                         model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                         model::ProbeLeftOut::Collision => "the probe would hit something on the way",
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -801,6 +802,15 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
                 FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::ProbeEmptyFixture => {
+                    format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
+                }
+                FindingKind::ProbeNearFixture { fixture, gap } => {
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::CoreLeft { diameter, loose } => {
                     let then = if *loose { ": it can come loose" } else { "" };

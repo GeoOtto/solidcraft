@@ -918,6 +918,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             let why = match why {
                 ProbeLeftOut::NoClearApproach => "no clear way to it",
                 ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                 ProbeLeftOut::Collision => "the probe would hit something on the way",
                 ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                 ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -937,6 +938,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::LeftUncut { why, lengths } => {
             ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::ProbeEmptyFixture => (
+            "probe_empty_fixture",
+            "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into(),
+        ),
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),

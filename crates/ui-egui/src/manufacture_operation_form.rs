@@ -25,7 +25,7 @@ use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{
-    DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE,
+    DEFAULT_CORRECTION_LIMIT, DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED, DEFAULT_SIZE_TOLERANCE, WALL_MARGIN,
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
@@ -715,13 +715,20 @@ pub struct OperationForm {
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
     pub groups: Vec<GroupForm>,
-    /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths),
-    /// the feed (per minute, as the other feeds), and whether the stock box is measured.
+    /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths)
+    /// and the feed (per minute, as the other feeds).
     pub probe_kind: usize,
     pub overtravel: String,
     pub probe_feed: String,
     pub probe_clearance: String,
-    pub from_stock: bool,
+    /// How far the ball's tip goes below the top of the walls measured: worked out, or what the
+    /// box says. The box holds the last depth typed, or the default for the probe picked.
+    pub probe_depth_typed: bool,
+    pub probe_depth: String,
+    /// What the probe touches: the part, or the stock and the fixtures
+    /// (`manufacture_probe_pick`), whose faces are not in `geometry`. Probe Geometry measures what
+    /// a tool cut, so it stays on the part.
+    pub probe_on: crate::manufacture_probe_pick::ProbePicks,
     /// Probe Geometry: whether the measurement corrects the tool that cut the feature (else it
     /// only checks the size), that tool (never a probe; empty until one is known), the null band
     /// and the most it may be corrected by (lengths on the whole size).
@@ -1145,7 +1152,9 @@ impl OperationForm {
             overtravel: len(DEFAULT_OVERTRAVEL),
             probe_feed: String::new(),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
-            from_stock: false,
+            probe_depth_typed: false,
+            probe_depth: String::new(),
+            probe_on: Default::default(),
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
             saved_passes: None,
@@ -1496,7 +1505,9 @@ impl OperationForm {
                 self.overtravel = len(probe.overtravel);
                 self.put_speed(doc, SpeedBox::ProbeFeed, probe.feed);
                 self.probe_clearance = len(probe.clearance);
-                self.from_stock = probe.from_stock;
+                self.probe_depth_typed = probe.depth.is_some();
+                self.probe_depth = probe.depth.map(len).unwrap_or_default();
+                self.probe_on = crate::manufacture_probe_pick::ProbePicks::read(probe);
                 self.probe_print = probe.print;
                 self.probe_stock_left = len(probe.stock_left);
                 self.probe_corrects = false;
@@ -2063,7 +2074,7 @@ impl OperationForm {
         }
         if choice == StrategyChoice::ProbeGeometry {
             // A size is measured on the part's own walls, never on the stock box.
-            self.from_stock = false;
+            self.probe_on = Default::default();
             if !PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.measures_size()) {
                 self.probe_kind = SIZE_KIND;
             }
@@ -2232,6 +2243,11 @@ impl OperationForm {
         self.ask_again.as_deref() == Some(refused) || self.save_command(doc).is_err_and(|why| why == refused)
     }
 
+    /// Whether the probe measures the stock with nothing to pick (`ProbeKind::found_on_stock`).
+    pub(crate) fn stock_alone(&self) -> bool {
+        self.probe_on.whole_stock() && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock())
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
@@ -2239,9 +2255,11 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        let alone = self.strategy == StrategyChoice::Probe && self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
-        if self.strategy.is_probe() && !alone && self.geometry.is_empty() {
-            return Err(tr!("ui.cam_op_need_probe_target").to_string());
+        if self.strategy.is_probe()
+            && !self.stock_alone()
+            && let Some(need) = self.probe_on.needs(self.geometry.is_empty())
+        {
+            return Err(need.to_string());
         }
         if self.nothing_picked() {
             return Err(match self.strategy.geometry() {
@@ -2507,6 +2525,7 @@ impl OperationForm {
         } else {
             ProbeUpdate::CheckSize { tolerance: len(&self.probe_size_tolerance, tr!("ui.cam_op_probe_size_tolerance"))? }
         };
+        let (target, picks) = self.probe_on.saved(target);
         Ok(Probe {
             probe,
             target,
@@ -2515,11 +2534,17 @@ impl OperationForm {
                 .read_speed(doc, SpeedBox::ProbeFeed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
-            from_stock: self.from_stock,
+            from_stock: self.probe_on.whole_stock(),
+            picks,
             stock_left: if sizes { len(&self.probe_stock_left, tr!("ui.cam_op_probe_stock_left"))? } else { 0.0 },
             update,
             angle: self.probe_angle,
             print: self.probe_print,
+            depth: if self.probe_depth_typed && probe != ProbeKind::SurfaceZ {
+                Some(len(&self.probe_depth, tr!("ui.cam_op_probe_depth"))?)
+            } else {
+                None
+            },
         })
     }
 
@@ -3832,6 +3857,9 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
         }
         PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
+        // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
+        // stock is not what was meant.
+        PickInto::Geometry if form.strategy == StrategyChoice::Probe && !form.probe_on.on_part() => {}
         PickInto::Geometry | PickInto::Boundary | PickInto::Group(_) => toggle_picks(app, form, alone || form.single_edges),
     }
     let _ = app.run("select.set", json!({"items": []}));
@@ -4359,6 +4387,11 @@ where
 }
 
 impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Whether the read for `key` has ended, with an answer or without one.
+    pub(crate) fn settled(&self, key: &ReadKey) -> bool {
+        self.built_from.as_ref() == Some(key)
+    }
+
     /// Nothing to read: no answer, and the one being read is stopped.
     fn clear(&mut self) {
         self.read = None;
@@ -4816,6 +4849,10 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     let Some(crate::manufacture_window::Form::Operation(f)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else {
         return Vec::new();
     };
+    // Measured on the stock or a fixture, the part's picks are out of it, and so are unlit.
+    if f.strategy == StrategyChoice::Probe && !f.probe_on.on_part() {
+        return Vec::new();
+    }
     match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
         Some(row) => row.sels.clone(),
         // Over something picked already, it goes unlit: the click would take it out.
@@ -5296,7 +5333,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         };
         layout::section(ui, what);
     }
-    let picked = draw_geometry(app, ui, form);
+    let picked = draw_geometry(app, ui, p, form);
     if !matches!(picked, Press::None) {
         press = picked;
     }
@@ -5395,10 +5432,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 }
 
 /// The picked geometry: what a click does, the picks as rows, and the quicker ways to pick.
-fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
+fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm) -> Press {
     let mut press = Press::None;
     let geometry = form.strategy.geometry();
-    if geometry != Geometry::None {
+    let elsewhere = form.strategy == StrategyChoice::Probe && crate::manufacture_probe_pick::rows(ui, p, form);
+    if geometry != Geometry::None && !elsewhere {
         // A round face in two halves is one row, and counts once.
         let whole = geometry != Geometry::Edges && !form.shown.rows.is_empty();
         let count = if whole { form.shown.rows.len() } else { form.geometry.len() }.to_string();
@@ -6261,11 +6299,34 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     }
     if sizes {
         draw_probe_size(ui, p, form, doc);
+        draw_probe_depth(ui, p, form, doc);
     } else {
-        tip(ui, tr!("ui.cam_op_tip_probe_from_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_probe_from_stock"), &mut form.from_stock));
         let offset = p.setup(&form.setup).map(|s| offset_name(s.wcs.offset)).unwrap_or_default();
         tip(ui, tr!("ui.cam_op_tip_probe_offset"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_probe_offset"), &offset));
+        draw_probe_depth(ui, p, form, doc);
         probe_travel_rows(doc, ui, form);
+    }
+}
+
+/// How deep the probe goes beside a wall: worked out from the wall and the vise, or typed. A
+/// face touched from above has none.
+fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm, doc: &Document) {
+    if PROBE_KINDS.get(form.probe_kind) == Some(&ProbeKind::SurfaceZ) {
+        return;
+    }
+    let ways = [tr!("ui.cam_op_probe_depth_auto"), tr!("ui.cam_op_probe_depth_typed")];
+    let mut at = usize::from(form.probe_depth_typed);
+    tip(ui, tr!("ui.cam_op_tip_probe_depth"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_depth"), "cam_op_probe_depth", &mut at, &ways));
+    form.probe_depth_typed = at == 1;
+    if form.probe_depth_typed {
+        // Never blank: it starts at what a tall wall is given.
+        if form.probe_depth.is_empty() {
+            let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
+            form.probe_depth = length_input::shown(doc, ball + WALL_MARGIN);
+        }
+        tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
+            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)
+        });
     }
 }
 
