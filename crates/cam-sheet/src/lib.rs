@@ -725,6 +725,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
         | SetupFinding::JawsAbovePartBottom { fixture, .. }
+        | SetupFinding::JawsOnPartSides { fixture, .. }
         | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
@@ -752,7 +753,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
-            format!("{fixture}: the stock sits {} in the jaws (the library's guide is {} or more)", length(*grip, units, true), length(*min, units, true)),
+            format!("{fixture}: grip {}, the library's guide is {} or more", length(*grip, units, true), length(*min, units, true)),
         ),
         SetupFinding::GripTooDeep { fixture, grip, max } => (
             "grip_too_deep",
@@ -850,6 +851,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawsAbovePart { fixture, by } => {
             ("jaws_above_part", format!("{fixture}: its jaws stand {} above the top of the finished part", length(*by, units, true)))
         }
+        SetupFinding::JawsOnPartSides { fixture, by } => (
+            "jaws_on_part_sides",
+            format!("{fixture}: the jaws hold {} of the part's own sides, so that much of them can't be cut in this setup", length(*by, units, true)),
+        ),
         SetupFinding::JawsAbovePartBottom { fixture, by } => (
             "jaws_above_part_bottom",
             format!("{fixture}: its jaws stand {} above the bottom of the finished part, where its sides get cut", length(*by, units, true)),

@@ -68,8 +68,11 @@ pub struct UseFields {
     pub turns: Vec<JawsTurned>,
     /// An index into [`TURNS`].
     pub turn: usize,
-    /// 0: closed on the stock; 1: the typed opening.
+    /// 0: closed on the stock; 1: the typed opening; 2: closed on the part an earlier setup cut.
     pub opening: usize,
+    /// Nobody has picked how the jaws close: on the part in what an earlier setup left, which is
+    /// smaller than the box round all of it, else on the stock.
+    pub opening_follows: bool,
     pub opening_value: String,
     pub parallels: bool,
     pub parallel_height: String,
@@ -170,6 +173,10 @@ pub struct WorkholdingFields {
     /// The bar under the part there is to hold it by, mm, from the drawn stock: the grip and the
     /// parallels start within it.
     pub bar_under: Option<f64>,
+    /// The stock is what an earlier setup left, so jaws can close on the part in it.
+    pub last_stock: bool,
+    /// The vises whose jaws hold the part's own sides, and by how much, mm, as last drawn.
+    pub on_sides: Vec<(String, f64)>,
     /// Said once when the folder in Preferences had no library and one was found beside it.
     pub library_found: Option<String>,
 }
@@ -202,13 +209,20 @@ pub(crate) fn plain_config() -> FixtureConfig {
     }
 }
 
+/// `config` as the library keeps it, for a job of any stock.
+fn on_any_stock(config: &FixtureConfig) -> FixtureConfig {
+    let opening = if config.opening == Opening::ToPart { Opening::ToStock } else { config.opening };
+    FixtureConfig { opening, ..config.clone() }
+}
+
 fn turn_index(t: QuarterTurn) -> usize {
     TURNS.iter().position(|x| *x == t).unwrap_or(0)
 }
 
 /// Whether `config` is the saved setup `saved`: all of it, or all but a grip the saved one leaves
-/// to the job's stock.
+/// to the job's stock. Jaws closed on the part are the saved setup's jaws closed on the stock.
 fn same_saved(saved: &FixtureConfig, config: &FixtureConfig) -> bool {
+    let config = &on_any_stock(config);
     saved == config || (saved.grip.is_none() && *saved == FixtureConfig { grip: None, ..config.clone() })
 }
 
@@ -238,10 +252,15 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         }),
         turns: config.reversed.as_ref().map(|r| r.turns.clone()).unwrap_or_default(),
         turn: turn_index(config.turn),
-        opening: usize::from(matches!(config.opening, Opening::Value { .. })),
+        opening: match config.opening {
+            Opening::ToStock => 0,
+            Opening::Value { .. } => 1,
+            Opening::ToPart => 2,
+        },
+        opening_follows: false,
         opening_value: match config.opening {
             Opening::Value { mm } => len(mm),
-            Opening::ToStock => String::new(),
+            Opening::ToStock | Opening::ToPart => String::new(),
         },
         parallels: p.is_some(),
         parallel_height: p.map(|p| len(p.height)).unwrap_or_default(),
@@ -309,6 +328,7 @@ pub(crate) fn fresh_use(doc: &Document, def: &FixtureDef, f: &WorkholdingFields)
         table: beside.is_some(),
         place_beside: beside,
         offset: if seated(def) { next_offset(f, holder_of(f).is_none()) } else { String::new() },
+        opening_follows: config.opening == Opening::ToStock,
         ..use_fields(doc, def.clone(), &config, None)
     }
 }
@@ -488,7 +508,12 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
         jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
         plain_jaws: false,
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
-        opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
+        opening: match u.opening {
+            _ if u.def.slide.is_none() => Opening::ToStock,
+            1 => Opening::Value { mm: mm(&u.opening_value)? },
+            2 => Opening::ToPart,
+            _ => Opening::ToStock,
+        },
         grip: if seat && parallels.is_none() { own(&u.grip, &full_jaw(doc, u))? } else { None },
         turn: TURNS.get(u.turn).copied().unwrap_or_default(),
         on,
@@ -500,7 +525,7 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     if let Some(saved) = u.config.checked_sub(1).and_then(|i| u.def.configs.get(i)) {
         config.name = saved.name.clone();
         // A grip that follows the stock is still the saved setup, which names none.
-        if config != *saved && !(follows_stock(u) && same_saved(saved, &config)) {
+        if on_any_stock(&config) != *saved && !(follows_stock(u) && same_saved(saved, &config)) {
             config.name.clear();
         }
     }
@@ -712,6 +737,7 @@ fn save_config(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) {
             if follows_stock(u) {
                 config.grip = None;
             }
+            config = on_any_stock(&config);
             config.name = name;
             let p = json!({ "folder": f.folder, "fixture": u.def.id, "config": config });
             app.session.execute("cam.fixtures.config.save", &p).map(|_| config).map_err(|e| e.to_string())
@@ -828,9 +854,9 @@ fn reversed_row(ui: &mut egui::Ui, u: &mut UseFields) {
             &[tr!("ui.cam.fix_reversed_none"), tr!("ui.cam.fix_reversed_both"), &one, &two],
         );
     });
-    // An opening typed for the jaws as they were holds nothing now: they close on the stock.
+    // An opening typed for the jaws as they were holds nothing now: they close by themselves.
     if u.reversed != was {
-        u.opening = 0;
+        (u.opening, u.opening_follows) = (0, true);
     }
 }
 
@@ -905,8 +931,14 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
 
 /// [`follow_jaws`] for every fixture of the setup, whether or not its card is in sight.
 pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
-    let (height, bar) = (f.stock_height, f.bar_under);
-    f.uses.iter_mut().for_each(|u| follow_jaws(doc, u, height, bar));
+    let (height, bar, last) = (f.stock_height, f.bar_under, f.last_stock);
+    f.uses.iter_mut().for_each(|u| {
+        // Jaws closed on the part, once the stock is not an earlier setup's, close on the stock.
+        if u.opening_follows || (u.opening == 2 && !last) {
+            u.opening = if last { 2 } else { 0 };
+        }
+        follow_jaws(doc, u, height, bar);
+    });
 }
 
 /// The picture of a kind of fixture.
@@ -1021,13 +1053,17 @@ fn jaw_rows(
     u: &mut UseFields,
     shop_height: &str,
     (stock_height, bar): (Option<f64>, Option<f64>),
+    (last_stock, on_sides): (bool, Option<f64>),
     own: &my_defaults::Saved,
     shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>,
 ) -> Option<my_defaults::Ask> {
     let mut asked = None;
     if u.def.slide.is_some() {
-        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed")];
-        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, &kinds);
+        let kinds = [tr!("ui.cam.fix_opening_closed"), tr!("ui.cam.fix_opening_typed"), tr!("ui.cam.fix_opening_part")];
+        let kinds = if last_stock { &kinds[..] } else { &kinds[..2] };
+        let was = u.opening;
+        ui_kit::choice_row(ui, tr!("ui.cam.fix_opening"), "cam_fix_opening", &mut u.opening, kinds);
+        u.opening_follows &= u.opening == was;
         if u.opening == 1 {
             ui_kit::expr_row(ui, tr!("ui.cam.fix_opening_value"), &mut u.opening_value);
         }
@@ -1054,6 +1090,10 @@ fn jaw_rows(
             ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_above_bed_tip"), |ui| {
                 ui_kit::value_row(ui, tr!("ui.cam.fix_above_bed"), &crate::manufacture_window::tenths(doc, up));
             });
+        }
+        if let Some(by) = on_sides {
+            let by = crate::manufacture_window::tenths(doc, by);
+            ui_kit::text(ui, &tr!("ui.cam.fix_jaws_on_sides", by = &by), ui_kit::Text::Note("cam_fix_on_sides"));
         }
     }
     asked
@@ -1161,6 +1201,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     {
         // Where it stands is this setup's; the saved setup is its jaws, turn, opening and parallels.
         let new = use_fields(doc, u.def.clone(), &saved, None);
+        let opening_follows = saved.opening == Opening::ToStock;
         *u = UseFields {
             id: u.id.clone(),
             at: u.at,
@@ -1171,6 +1212,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             station: u.station,
             on_turn: u.on_turn,
             on_at: u.on_at,
+            opening_follows,
             idle: u.idle,
             group: u.group.clone(),
             table: u.table,
@@ -1320,13 +1362,14 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     let can_save = library_def.is_some() && !f.folder.is_empty();
     let (shop_height, stock_up) = (&f.parallels_height, (f.stock_height, f.bar_under));
+    let sides = (f.last_stock, f.on_sides.iter().find(|(id, _)| id == u.use_id()).map(|(_, by)| *by));
     if u.holds() {
-        parallels = jaw_rows(doc, ui, u, shop_height, stock_up, &own, shop.as_ref());
+        parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
     }
     ui_kit::section(ui, "cam_fix_more", tr!("ui.cam.fix_more"), false, |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam.fix_turn"), "cam_fix_turn", &mut u.turn, &TURN_NAMES);
         if !u.holds() {
-            parallels = jaw_rows(doc, ui, u, shop_height, stock_up, &own, shop.as_ref());
+            parallels = jaw_rows(doc, ui, u, shop_height, stock_up, sides, &own, shop.as_ref());
         }
         if on_table {
             crate::manufacture_on_machine::show_rows(ui, &mut f.build.on_machine, &u.def.name);
@@ -1416,6 +1459,11 @@ pub(crate) fn nothing_holds(f: &WorkholdingFields) -> bool {
     f.uses.is_empty() && f.design.is_empty()
 }
 
+/// The vises whose jaws hold the part's own sides with stock still on them, and by how much, mm.
+pub(crate) fn on_sides(above: &[JawsAbove]) -> Vec<(String, f64)> {
+    above.iter().filter(|a| a.over == JawsOver::PartSides).map(|a| (a.fixture.clone(), a.by)).collect()
+}
+
 /// Jaws that stand above the stock or the part they hold, in the setup as last drawn: the tool
 /// would meet them before the part's top is done.
 pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbove]) -> Vec<String> {
@@ -1428,6 +1476,8 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
                 JawsOver::Stock => tr!("ui.cam.fix_jaws_above_stock", name = name, by = &by).to_string(),
                 JawsOver::Part => tr!("ui.cam.fix_jaws_above_part", name = name, by = &by).to_string(),
                 JawsOver::PartBottom => tr!("ui.cam.fix_jaws_above_bottom", name = name, by = &by).to_string(),
+                // Nothing to put right: a plain note under the vise's Grip.
+                JawsOver::PartSides => return None,
             })
         })
         .collect()

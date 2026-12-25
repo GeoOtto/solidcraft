@@ -655,3 +655,37 @@ fn stock_too_wide_for_the_jaws_is_told_how_far_they_open_reversed() {
     assert!(plain.len() == 1 && !plain[0].contains("11"), "{plain:?}");
     assert!(wide.len() == 1 && wide[0].starts_with(&plain[0]) && wide[0].contains("11"), "{wide:?}");
 }
+
+/// The shop's 2-10865, 2026-12-24: after the flip the jaws stayed as wide as the bar, with the part
+/// loose between them.
+#[test]
+fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { last_stock: true, ..Default::default() };
+    f.uses.push(fresh_use(&doc, &vise(), &f));
+    follow_stock(&doc, &mut f);
+    let c = config_of(&doc, &f.uses[0]).unwrap();
+    assert_eq!((c.opening, c.name.as_str()), (Opening::ToPart, "Turned"), "still the saved setup");
+    assert_eq!(use_fields(&doc, vise(), &c, None).opening, 2, "and opens so again");
+    // Another kind of stock is closed on again, until the person picks.
+    f.last_stock = false;
+    follow_stock(&doc, &mut f);
+    assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    f.last_stock = true;
+    f.uses[0].opening_follows = false;
+    follow_stock(&doc, &mut f);
+    assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    // A setup saved closed on the stock stays so.
+    let mut saved = WorkholdingFields { last_stock: true, uses: vec![use_fields(&doc, vise(), &plain_config(), None)], ..Default::default() };
+    follow_stock(&doc, &mut saved);
+    assert_eq!(config_of(&doc, &saved.uses[0]).unwrap().opening, Opening::ToStock);
+}
+
+#[test]
+fn jaws_on_the_parts_own_sides_are_a_note_and_nothing_to_put_right() {
+    let doc = inch_doc();
+    let f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    let found = [JawsAbove { fixture: "kurt6".into(), by: 2.54, over: JawsOver::PartSides }];
+    assert!(jaws_above(&doc, &f, &found).is_empty());
+    assert_eq!(on_sides(&found), [("kurt6".to_string(), 2.54)]);
+}

@@ -4,7 +4,6 @@
 //! ([`VisePlace::id`]) where it would name one of the library's own datums.
 
 use solidcraft_cam_model::{FixtureDef, FixtureUse};
-use solidcraft_math::Vec3Geom;
 
 use crate::place::{Placement, rigid, seat_now};
 

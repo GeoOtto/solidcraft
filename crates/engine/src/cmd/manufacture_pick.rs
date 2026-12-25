@@ -16,7 +16,7 @@ use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 
-use super::manufacture::{from_wcs, part_bounds, setup_preview, stock_box};
+use super::manufacture::{from_wcs, held_box, part_bounds, setup_preview, stock_box};
 use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
@@ -256,7 +256,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         }
     }
     let box_of = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } if !setup.workholding.is_empty() => stock_box("cam.setup.create", s, w, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } if !setup.workholding.is_empty() => held_box("cam.setup.create", s, &setup).ok(),
         _ => None,
     };
     let stock_at = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of).ok();

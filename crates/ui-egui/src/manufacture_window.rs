@@ -3011,6 +3011,8 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         Some(max[2] - min[2])
     });
     f.workholding.bar_under = drawn.and_then(|p| p.bar_under);
+    f.workholding.last_stock = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
+    f.workholding.on_sides = drawn.map(|p| crate::manufacture_workholding::on_sides(&p.jaws_above)).unwrap_or_default();
     crate::manufacture_workholding::follow_stock(&app.session.doc, &mut f.workholding);
     let empty = crate::manufacture_workholding::nothing_holds(&f.workholding);
     let summary = fixture_summary(&f.workholding);

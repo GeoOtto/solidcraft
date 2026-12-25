@@ -12,7 +12,7 @@ use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
 use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup, Stock};
 use solidcraft_math::{Rigid3, Vec3};
 
-use super::manufacture::{part_bounds, stock_box};
+use super::manufacture::{held_box, part_bounds};
 use super::manufacture_fixture_keepout::{SAME_FRAME, box_of};
 use super::manufacture_fixture_solids::{FixtureSolids, solids_where};
 use crate::Session;
@@ -63,7 +63,7 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
         return setup;
     }
     let boxed = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.placement", s, &setup).ok(),
         _ => None,
     };
     let (Ok(placed), Ok(stock)) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };

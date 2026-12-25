@@ -309,7 +309,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         if let Some(sl) = u.def.slide {
             check_slide(u, &sl)?;
             let used = match u.config.opening {
-                Opening::ToStock => sl.model_opening,
+                Opening::ToStock | Opening::ToPart => sl.model_opening,
                 Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
             };
             let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
@@ -687,7 +687,7 @@ fn by_stock(
         Some(sl) => {
             check_slide(u, &sl)?;
             let needed = match u.config.opening {
-                Opening::ToStock => hi - lo - 2.0 * inset,
+                Opening::ToStock | Opening::ToPart => hi - lo - 2.0 * inset,
                 Opening::Value { mm } => typed_opening(id, &sl, mm)?,
             };
             // A typed opening must hold the stock: never narrower (the jaws inside it), never

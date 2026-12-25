@@ -82,6 +82,14 @@ fn a_click_takes_the_corner_the_hole_or_the_spot_it_is_on() {
     let down = |x: f64, y: f64| click(&later, [x, y, 100.0], [x, y, 0.0]);
     assert!(matches!(down(20.0, 15.0).unwrap().unwrap().to, ZeroPick::Part { .. }));
     assert_eq!(down(5.0, 40.0).unwrap_err(), NO_FACES_LEFT);
+    // From the side the top is edge-on, so a click on its edge runs just over it: the edge takes
+    // the vise where it was clicked, and its corner when that is what is under the click.
+    let side = |x: f64, z: f64| click(&later, [x, -100.0, z], [x, 0.0, z]);
+    let t = side(22.0, -4.5).unwrap().unwrap();
+    assert!(matches!(&t.to, ZeroPick::Part { geometry: ZeroGeometry::OnFace { .. }, .. }) && same(t.at, [22.0, 10.0, -5.0]), "{t:?}");
+    let t = side(10.3, -4.7).unwrap().unwrap();
+    assert!(matches!(&t.to, ZeroPick::Part { geometry: ZeroGeometry::Point { .. }, .. }) && same(t.at, [10.0, 10.0, -5.0]), "{t:?}");
+    assert_eq!(side(22.0, -3.0).unwrap_err(), NO_FACES_LEFT);
 }
 
 #[test]
@@ -431,4 +439,26 @@ fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
     let block = s.doc.features[0].id;
     run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
     assert!((top(&s) - before - 4.0).abs() < 1e-6, "{} then {}", before, top(&s));
+}
+
+#[test]
+fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let boxed = |opening: Value| {
+        let mut s = job();
+        let first = setup(&s).id.clone();
+        let mut config = serde_json::to_value(plain()).unwrap();
+        config["opening"] = opening;
+        let u = json!({"def": vise(&hash), "config": config});
+        run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": first}, "workholding": [u]}));
+        let later = &s.doc.manufacture.setups[1];
+        super::super::manufacture_toolpath::fixture_stock_box(&s, later).unwrap()
+    };
+    let wide = |(min, max): StockBox| (max[0] - min[0], max[1] - min[1]);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+    assert!(near(wide(boxed(json!({"kind": "to_stock"}))), (60.0, 50.0)));
+    assert!(near(wide(boxed(json!({"kind": "to_stock", "on_part": true}))), (40.0, 30.0)));
+    // A typed opening the bar can't be in is the part's.
+    assert!(near(wide(boxed(json!({"kind": "value", "mm": 30.0}))), (40.0, 30.0)));
 }

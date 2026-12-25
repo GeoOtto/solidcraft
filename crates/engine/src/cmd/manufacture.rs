@@ -343,6 +343,18 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
     }
 }
 
+/// The box the fixtures of `setup` are placed round when its stock has none of its own (a body, or
+/// what an earlier setup left): [`stock_box`], less what that setup cut off the part's sides when
+/// the vise closes on the part ([`solidcraft_cam_fixture::holding::on_the_part`]).
+pub(crate) fn held_box(cmd: &str, s: &Session, setup: &Setup) -> Result<([f64; 3], [f64; 3])> {
+    let all = stock_box(cmd, s, &setup.wcs, &setup.stock, 0)?;
+    if !matches!(setup.stock, Stock::FromSetup { .. }) {
+        return Ok(all);
+    }
+    let part = part_bounds(cmd, s, &setup.wcs, &setup.part_bodies);
+    Ok(part.map_or(all, |part| solidcraft_cam_fixture::holding::on_the_part(&setup.workholding, all, &part)))
+}
+
 /// A setup's stock given as a body or as an earlier setup's in-process stock, as the box around
 /// it in the setup's WCS: what the toolpath strategies read heights and face areas from.
 pub(crate) struct StockAsBox {
@@ -568,7 +580,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box(cmd, s, setup).ok(),
         _ => None,
     };
     let context = super::manufacture_zero::ZeroContext {

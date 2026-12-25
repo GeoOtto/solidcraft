@@ -17,7 +17,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 /// Said for a kind of geometry a newer version wrote.
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
-use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
+use super::manufacture::{body_box_in_wcs, from_wcs, held_box, to_wcs};
 use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
@@ -659,7 +659,7 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
 fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.zero", s, setup).ok(),
         _ => None,
     };
     // A named place of a vise joined to the part is where the vise stands now.

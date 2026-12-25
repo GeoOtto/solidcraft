@@ -162,7 +162,7 @@ pub(crate) fn with_misses(s: &Session, mut setup: Setup) -> Setup {
     if !measured || setup.workholding.iter().all(|u| u.joined.is_none()) {
         return setup;
     }
-    let Ok(stock_box) = super::manufacture::stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0) else { return setup };
+    let Ok(stock_box) = super::manufacture::held_box("cam.setup.placement", s, &setup) else { return setup };
     let placed = place(&setup.workholding, &setup.stock, Some(stock_box)).map(|p| p.findings).unwrap_or_default();
     let of_joints = placed.into_iter().filter(|f| matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointOffStation { .. }));
     setup.findings.extend(of_joints);
@@ -296,7 +296,8 @@ pub fn joint_target(s: &Session, setup: &Setup, click: &Click) -> Result<Option<
                 (None, None) => {
                     // Only its box is known, and what is drawn stands inside that.
                     if matches!(setup.stock, Stock::FromSetup { .. }) {
-                        return Err(NO_FACES_LEFT.into());
+                        let parts = setup.part_bodies.iter().filter_map(solid);
+                        return beside(&st, s, setup, parts, ray, click.near)?.map(Some).ok_or_else(|| NO_FACES_LEFT.into());
                     }
                     let Some(hit) = stock_from_click(&st, &setup.stock, &setup.wcs, click.origin, click.direction)? else { return Ok(None) };
                     let geometry = match hit.geometry {
@@ -313,6 +314,46 @@ pub fn joint_target(s: &Session, setup: &Setup, click: &Click) -> Result<Option<
     let at = point_of(&st, &context(s, setup, &[]), &to, p(near))?;
     Ok(Some(JointTarget { to, at, near: p(near), keep_grip }))
 }
+
+/// What a click just past `parts` means, as from the side, where the face it is on is edge-on: the
+/// first edge of theirs under it, by its corner, its center when it is round, else the spot on a
+/// face beside it.
+fn beside<'a>(
+    st: &ModelState,
+    s: &Session,
+    setup: &Setup,
+    parts: impl Iterator<Item = &'a ModelBody>,
+    ray: (Vec3, Vec3),
+    near: &dyn Fn(Point) -> bool,
+) -> Result<Option<JointTarget>, String> {
+    let (o, d) = ray;
+    let edges = parts.flat_map(|b| (0..b.body.edge_count()).map(move |i| (b, i)));
+    let under = edges.filter_map(|(b, i)| {
+        let points = b.body.edge_points(i, EDGE_SAG)?;
+        let on = points.windows(2).filter_map(|w| {
+            let far = (w[0].1 - o).len().max((w[1].1 - o).len());
+            let (at, q) = solidcraft_geom::mesh_distance::closest_on_segments(o, o + d * far, w[0].1, w[1].1);
+            near(p(q)).then_some(((q - at).len(), q))
+        });
+        let (_, q) = on.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let exact = solidcraft_kernel::point_closest(q, &b.body, solidcraft_kernel::Members::Edges(&[i])).ok().flatten().filter(|d| d.exact)?;
+        Some(((exact.to - o).dot(d), b, i, exact.to))
+    });
+    let Some((far, b, edge, at)) = under.min_by(|a, b| a.0.total_cmp(&b.0)) else { return Ok(None) };
+    let of = |geometry| ZeroPick::Part { body: b.name.clone(), geometry };
+    let to = if let Some(name) = snapped(b, (far, at), ray, near) {
+        of(ZeroGeometry::Point { name })
+    } else {
+        let names = solidcraft_doc::naming::face_names(b);
+        let Some(name) = b.body.edge_faces(edge).into_iter().find_map(|f| names.get(f).filter(|n| !n.is_empty())) else { return Ok(None) };
+        of(ZeroGeometry::OnFace { name: name.clone(), at: p(at) })
+    };
+    let at_wcs = point_of(st, &context(s, setup, &[]), &to, p(at))?;
+    Ok(Some(JointTarget { to, at: at_wcs, near: p(at), keep_grip: false }))
+}
+
+/// How far the chords an edge is looked for along may stand off it, mm.
+const EDGE_SAG: f64 = 0.05;
 
 /// The name of the corner of `b` under the click, else of its round edge there (for its center);
 /// neither from behind the face met `far` along the ray, at `at`.

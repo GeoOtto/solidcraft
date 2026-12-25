@@ -9,7 +9,7 @@
 //! closed on the stock's sides is in [`StockHolding::holds`], the ones standing on a place of their
 //! own as well as the one the stock places.
 
-use solidcraft_cam_model::{FixtureUse, Frame, JawGrip, Opening, SetupFinding, Stock, StockAxis};
+use solidcraft_cam_model::{FixtureUse, Frame, JawGrip, Opening, QuarterTurn, SetupFinding, Stock, StockAxis, holding_use};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::place::{CLAMP_MARGIN, FRAME_TOL, Placement, StockBox, extent, frame_of, inch, rigid, stock_bounds};
@@ -28,6 +28,32 @@ pub const BAR_TO_HOLD: f64 = 1.524;
 pub fn bar_under(stock: &StockBox, part: &StockBox) -> Option<f64> {
     let bar = part.0[2] - stock.0[2];
     (bar.is_finite() && bar >= BAR_TO_HOLD - FRAME_TOL).then_some(bar)
+}
+
+/// The box the vises of `workholding` close on, for a stock an earlier setup left, of which only
+/// the box round all of it (`bar`) is known: the `part`'s sides and bottom in it when the vise that
+/// holds it closes on the part ([`Opening::ToPart`]), or is opened by a typed length less than the
+/// bar is wide, which can only be meant for the part. Both boxes in the setup's WCS.
+#[must_use]
+pub fn on_the_part(workholding: &[FixtureUse], bar: StockBox, part: &StockBox) -> StockBox {
+    let Some(u) = holding_use(workholding) else { return bar };
+    // The jaws close along Y, a quarter turned along X.
+    let k = usize::from(matches!(u.config.turn, QuarterTurn::R0 | QuarterTurn::R180));
+    let on_part = match u.config.opening {
+        Opening::ToPart => true,
+        Opening::ToStock => false,
+        Opening::Value { mm } => mm >= 0.0 && mm < bar.1[k] - bar.0[k] - JAW_TOP_TOL,
+    };
+    if !on_part {
+        return bar;
+    }
+    let (min, max) = bar;
+    let held = (
+        std::array::from_fn(|i| min[i].max(part.0[i])),
+        [max[0].min(part.1[0]), max[1].min(part.1[1]), max[2]],
+    );
+    // A part outside the bar, or one that can't be measured, holds nothing.
+    if (0..3).all(|i| held.1[i] - held.0[i] > FRAME_TOL) { held } else { bar }
 }
 
 /// Jaws closed on the stock.
@@ -116,6 +142,9 @@ pub enum JawsOver {
     /// The part's bottom, with bar under it to hold by and stock to cut off its sides: the tool
     /// meets the jaws before the outside is done.
     PartBottom,
+    /// The part's bottom, with next to no bar under it and stock still to cut off its sides: the
+    /// jaws hold the part itself, and what they cover is left for another setup.
+    PartSides,
 }
 
 /// A vise whose jaw tops stand higher than what it holds, or than the bottom of a part it should
@@ -346,8 +375,11 @@ impl StockHolding {
         };
         let over_part = |h: &JawHold| {
             let part = part?;
-            let by_bar = || bar_under(stock, part).filter(|_| !h.cut_to_part && sides_cut(h, part));
-            above(h, JawsOver::Part, part.1[2]).or_else(|| by_bar().and_then(|_| above(h, JawsOver::PartBottom, part.0[2])))
+            let sides = || {
+                let over = if bar_under(stock, part).is_some() { JawsOver::PartBottom } else { JawsOver::PartSides };
+                (!h.cut_to_part && sides_cut(h, part)).then(|| above(h, over, part.0[2])).flatten()
+            };
+            above(h, JawsOver::Part, part.1[2]).or_else(sides)
         };
         self.holds.iter().filter_map(|h| above(h, JawsOver::Stock, stock.1[2]).or_else(|| over_part(h))).collect()
     }
@@ -361,6 +393,7 @@ impl StockHolding {
             JawsOver::Stock => SetupFinding::JawsAboveStock { fixture, by },
             JawsOver::Part => SetupFinding::JawsAbovePart { fixture, by },
             JawsOver::PartBottom => SetupFinding::JawsAbovePartBottom { fixture, by },
+            JawsOver::PartSides => SetupFinding::JawsOnPartSides { fixture, by },
         });
         let on_parallels = |id: &str| workholding.iter().any(|u| u.use_id() == id && u.config.parallels.is_some());
         let off_bed = self.holds.iter().filter(|h| h.grips.is_plain() && !h.cut_to_part && !on_parallels(&h.fixture)).filter_map(|h| {
