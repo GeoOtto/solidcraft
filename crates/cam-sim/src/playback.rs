@@ -23,7 +23,7 @@ use crate::cutter::Cutter;
 use crate::head::Head;
 use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
-use crate::stock::DexelStock;
+use crate::stock::{DexelStock, Was};
 use crate::{MAX_POSES, Obstacle, SimError};
 
 /// The longest one span may take on the display clock, seconds (a day). A span that would take
@@ -32,6 +32,9 @@ const LONGEST_SPAN: f64 = 86_400.0;
 
 /// How many spans are cut on every core at once between asking to stop.
 const CUT_BATCH: usize = 2048;
+
+/// How many copies of a stock part cut are planned in the memory of one whole stock.
+const COPIES_A_STOCK: usize = 4;
 
 /// How a [`Playback`] is built.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,24 +105,17 @@ impl Cut {
         if let Some(u) = &mut self.untouched {
             u.cut_spans(&op.cutter, spans, &never);
         }
-        // The stock less only what the flutes took, copied once and only where another part of the
-        // tool comes down to the stock: what takes nothing out leaves it as it was.
-        let mut before: Option<DexelStock> = None;
-        let mut hit = |stock: &mut DexelStock, take: &dyn Fn(&mut DexelStock) -> f64| {
-            if self.untouched.is_none() && before.is_none() {
-                before = Some(stock.clone());
-            }
-            if take(stock) > STRUCK && self.untouched.is_none() {
-                self.untouched = before.take();
-            }
-        };
+        // The columns another part of the tool takes something out of, as the flutes left them:
+        // only where one does is the whole stock copied.
+        let mut was = self.untouched.is_none().then(Was::default);
+        let mut struck_some = false;
         let top = self.stock.top();
         if let Some(head) = &op.head
             && let Some(stands) = self.stock.bounds()
         {
             let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
             if !spans.is_empty() {
-                hit(&mut self.stock, &|stock| stock.cut_by_head(head, &spans));
+                struck_some |= self.stock.cut_by_head(head, &spans, was.as_mut()) > STRUCK;
             }
         }
         for (struck, rapid) in op.struck.iter().zip([false, true]) {
@@ -130,13 +126,40 @@ impl Cut {
             };
             let spans: Vec<Span> = spans.iter().filter(|s| s.rapid == rapid).filter(low).map(|s| Span { rapid: false, ..*s }).collect();
             if !spans.is_empty() {
-                hit(&mut self.stock, &|stock| stock.cut_spans(struck, &spans, &never));
+                struck_some |= self.stock.cut_spans_noting(struck, &spans, &never, was.as_mut()) > STRUCK;
             }
+        }
+        if let Some(was) = was.filter(|_| struck_some) {
+            self.untouched = Some(self.stock.as_it_was(&was));
         }
     }
 
+    /// A copy to be kept: how it differs from the uncut stock `start`.
+    fn kept(&self, start: &DexelStock) -> Kept {
+        Kept { stock: start.apart_from(&self.stock), untouched: self.untouched.as_ref().map(|u| self.stock.apart_from(u)) }
+    }
+}
+
+/// A kept copy of a [`Cut`]: only the columns that differ, so many copies fit the memory of one
+/// whole stock where little of it is cut.
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    /// The columns the uncut stock has different.
+    stock: Was,
+    /// The columns the stock as the flutes alone leave it has different from this one.
+    untouched: Option<Was>,
+}
+
+impl Kept {
+    fn cut(&self, start: &DexelStock) -> Cut {
+        let stock = start.as_it_was(&self.stock);
+        let untouched = self.untouched.as_ref().map(|was| stock.as_it_was(was));
+        Cut { stock, untouched }
+    }
+
+    /// Its size, bytes; never 0.
     fn bytes(&self) -> usize {
-        stock_bytes(&self.stock).saturating_add(self.untouched.as_ref().map_or(0, stock_bytes))
+        self.stock.bytes().saturating_add(self.untouched.as_ref().map_or(0, Was::bytes)).max(1)
     }
 }
 
@@ -155,18 +178,42 @@ pub struct PlayedPose {
 #[derive(Clone, Debug)]
 struct Keys {
     /// The stock after this many spans, in rising order; the first is the uncut stock (0 spans).
-    list: Vec<(usize, Cut)>,
+    list: Vec<(usize, Kept)>,
     /// The estimated size of the copies after the first, bytes.
     kept_bytes: usize,
+    /// A copy is kept every so many spans: twice as many each time the memory runs out.
+    every: usize,
     /// Whether every copy that will be kept is kept ([`Playback::prepare`] has run to the end).
     done: bool,
 }
 
-/// Where copies are kept: every `every` spans, at each operation's start when `at_ops`, while
-/// their sizes add up to at most `budget` bytes.
+impl Keys {
+    /// Keeps `key`, the stock after `k` spans, while the copies' sizes add up to at most `budget`
+    /// bytes. When it would take them past that, every other copy is let go and from then on they
+    /// are kept half as often, so what is kept stays spread over the whole setup.
+    fn keep(&mut self, k: usize, key: Kept, budget: usize) {
+        let size = key.bytes();
+        if size > budget || self.list.last().is_none_or(|(n, _)| *n >= k) {
+            return;
+        }
+        while self.kept_bytes.saturating_add(size) > budget && self.list.len() > 1 {
+            let mut at = 0usize;
+            self.list.retain(|_| {
+                at += 1;
+                at % 2 == 1
+            });
+            self.kept_bytes = self.list.iter().skip(1).map(|(_, key)| key.bytes()).sum();
+            self.every = self.every.saturating_mul(2);
+        }
+        self.kept_bytes = self.kept_bytes.saturating_add(size);
+        self.list.push((k, key));
+    }
+}
+
+/// Where copies are kept besides every so many spans ([`Keys::every`]): at each operation's start
+/// when `at_ops`; and the most memory they may take.
 #[derive(Clone, Copy, Debug)]
 struct KeyPlan {
-    every: usize,
     at_ops: bool,
     budget: usize,
 }
@@ -186,6 +233,8 @@ pub struct Playback {
     /// The time each span ends at, seconds; never falls.
     ends: Vec<f64>,
     ops: Vec<PlayedOp>,
+    /// The uncut stock.
+    start: DexelStock,
     keys: RwLock<Keys>,
     plan: KeyPlan,
     /// Held while copies are being made, so two calls of [`Playback::prepare`] never both cut.
@@ -205,6 +254,7 @@ impl Clone for Playback {
             spans: self.spans.clone(),
             ends: self.ends.clone(),
             ops: self.ops.clone(),
+            start: self.start.clone(),
             keys: RwLock::new(self.keys().clone()),
             plan: self.plan,
             preparing: Mutex::new(()),
@@ -364,10 +414,23 @@ impl Playback {
         stop(now);
         // Copies of the stock are kept evenly by span, as many as the memory is likely to allow,
         // and at each operation's start while that still fits (see `prepare`).
-        let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).clamp(1, 4096);
-        let plan = KeyPlan { every: all.len().div_ceil(room).max(1), at_ops: ops.len() * 2 <= room, budget: options.keyframe_bytes };
-        let keys = Keys { list: vec![(0usize, Cut { stock: start.dexels, untouched: None })], kept_bytes: 0, done: false };
-        Ok(Some(Playback { frame, spans: all, ends, ops, keys: RwLock::new(keys), plan, preparing: Mutex::new(()), notes, left_out, stops }))
+        // A copy is mostly a small part of a stock; where it is not, some are let go again.
+        let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).saturating_mul(COPIES_A_STOCK).clamp(1, 4096);
+        let plan = KeyPlan { at_ops: ops.len() * 2 <= room, budget: options.keyframe_bytes };
+        let keys = Keys { list: vec![(0usize, Kept::default())], kept_bytes: 0, every: all.len().div_ceil(room).max(1), done: false };
+        Ok(Some(Playback {
+            frame,
+            spans: all,
+            ends,
+            ops,
+            start: start.dexels,
+            keys: RwLock::new(keys),
+            plan,
+            preparing: Mutex::new(()),
+            notes,
+            left_out,
+            stops,
+        }))
     }
 
     /// Cuts the setup once from start to end, keeping copies of the stock on the way (each one
@@ -378,16 +441,16 @@ impl Playback {
     /// end again.
     pub fn prepare(&self, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
         let _one = self.preparing.lock().unwrap_or_else(PoisonError::into_inner);
-        let (from_key, mut stock, mut kept_bytes) = {
+        let (from_key, mut stock) = {
             let keys = self.keys();
             if keys.done {
                 drop(keys);
                 return self.stock_at(self.duration(), cancel);
             }
             let (n, last) = keys.list.last()?;
-            (*n, last.clone(), keys.kept_bytes)
+            (*n, last.cut(&self.start))
         };
-        let KeyPlan { every, at_ops, budget } = self.plan;
+        let KeyPlan { at_ops, budget } = self.plan;
         // The spans between two places a copy may be kept are cut together on every core
         // (`DexelStock::cut_spans`): the stock at each place is the one cutting them one by one
         // gives, so the copies and the playback are the same on any number of cores.
@@ -395,8 +458,13 @@ impl Playback {
         // A call that comes back after a stop carries on from the last copy kept.
         for op in self.ops.iter().filter(|o| o.last > from_key) {
             let mut from = op.first.max(from_key);
-            let places = (from..op.last).filter(|&k| k > from_key && (k % every == 0 || (at_ops && k == op.first)));
-            for k in places.chain(std::iter::once(op.last)) {
+            if at_ops && from > from_key {
+                let kept = stock.kept(&self.start);
+                self.keys_mut().keep(from, kept, budget);
+            }
+            while from < op.last {
+                let every = self.keys().every;
+                let k = (from / every + 1).saturating_mul(every).min(op.last);
                 for batch in self.spans.get(from..k).unwrap_or(&[]).chunks(CUT_BATCH) {
                     if cancel() {
                         return None;
@@ -404,17 +472,9 @@ impl Playback {
                     stock.cut(op, batch);
                 }
                 from = k;
-                if k == op.last {
-                    break;
-                }
-                let size = stock.bytes();
-                if kept_bytes.saturating_add(size) <= budget {
-                    let mut keys = self.keys_mut();
-                    if keys.list.last().is_some_and(|(n, _)| *n < k) {
-                        kept_bytes += size;
-                        keys.kept_bytes = kept_bytes;
-                        keys.list.push((k, stock.clone()));
-                    }
+                if k % every == 0 {
+                    let kept = stock.kept(&self.start);
+                    self.keys_mut().keep(k, kept, budget);
                 }
             }
         }
@@ -425,7 +485,7 @@ impl Playback {
     /// The stock's grid, mm.
     #[must_use]
     pub fn cell(&self) -> f64 {
-        self.keys().list.first().map_or(0.0, |(_, k)| k.stock.cell())
+        self.start.cell()
     }
 
     /// Whether every copy [`Playback::prepare`] keeps is kept.
@@ -626,7 +686,7 @@ impl Playback {
             let keys = self.keys();
             let from = keys.list.partition_point(|(n, _)| *n <= whole).checked_sub(1)?;
             let (done, key) = keys.list.get(from)?;
-            (*done, key.clone())
+            (*done, key.cut(&self.start))
         };
         // The whole spans since the copy, each operation's on every core at once: the stock
         // `cut_spans` leaves is the one cutting them one by one leaves, as in `build`.

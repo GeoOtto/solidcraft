@@ -2884,6 +2884,52 @@ fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left(
     }
 }
 
+/// A slot in passes, its tool's shank, holder and the spindle all in the block: what is kept for the
+/// flutes alone is what they leave by themselves, wherever it is cut from, and takes little room.
+#[test]
+fn the_stock_as_the_flutes_leave_it_comes_back_from_the_few_columns_kept_of_it() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 80.0, 40.0], tenon: None });
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 8.0, 20.0, 12.0);
+    let segments = vec![HolderSegment { height: 5.0, lower_diameter: 16.0, upper_diameter: 16.0 }];
+    let held = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare.clone() };
+    let mut moves = vec![rapid([-10.0, 40.0, 60.0])];
+    for z in [34.0, 28.0, 22.0, 16.0, 10.0] {
+        moves.extend([rapid([-10.0, 40.0, z]), line([110.0, 40.0, z]), rapid([110.0, 40.0, 60.0]), rapid([-10.0, 40.0, 60.0])]);
+    }
+    let slot = path(moves);
+    let play = |cutting: &Tool, hits: bool, keyframe_bytes: usize| {
+        let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+        if hits {
+            let rings = vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }];
+            process.spindles.insert("op1".into(), SpindleShape { rings, boxes: Vec::new() });
+        }
+        let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &slot, tool: cutting }] }];
+        let p = Playback::build(&runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false);
+        p.unwrap().unwrap()
+    };
+    let never = || false;
+    // The shank and holder left out: only the flutes cut.
+    let thin = Tool { holder: None, shaft_diameter: 1.0, ..bare.clone() };
+    let (alone, few, many) = (play(&thin, false, 64 << 20), play(&held, true, 1), play(&held, true, 64 << 20));
+    assert!(few.keyframes() == 1 && many.keyframes() > 5, "{} {}", few.keyframes(), many.keyframes());
+    let mut struck = 0;
+    for k in 0..=24 {
+        let t = alone.duration() * f64::from(k) / 24.0;
+        let clean = alone.played_stock(t, &never).unwrap();
+        assert!(clean.untouched.is_none(), "at {t}");
+        for p in [&few, &many] {
+            let got = p.played_stock(t, &never).unwrap();
+            assert!(got.untouched.as_ref().unwrap_or(&got.stock.dexels) == &clean.stock.dexels, "at {t}");
+            struck += usize::from(got.untouched.is_some());
+        }
+        assert!(few.stock_at(t, &never).unwrap().dexels == many.stock_at(t, &never).unwrap().dexels, "at {t}");
+    }
+    assert!(struck > 10, "{struck}");
+    // Only what is cut is kept of a copy: two whole stocks would be 200 by 160 columns twice.
+    let kept = many.kept_bytes() / (many.keyframes() - 1);
+    assert!(kept < 200 * 160 * 40 / 3, "{kept} bytes a copy");
+}
+
 #[test]
 fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
     // A budget of one byte keeps only the start, so every stock is cut from it; a large one keeps
