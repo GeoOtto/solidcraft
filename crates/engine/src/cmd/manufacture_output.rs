@@ -254,13 +254,13 @@ fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result
 }
 
 /// The one line that says what a setup's probe operations were and were not checked against:
-/// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
-/// library fixture in red. None when the setup has no probe operation.
+/// Generate looks at the part and the fixtures (`cam_toolpath::probe`, `manufacture_probe_picks`)
+/// and names each library fixture it could not read in red. None when the setup has no probe operation.
 fn probe_note(probes: &[&Operation]) -> Option<String> {
     let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
     (!names.is_empty()).then(|| {
         format!(
-            "Probing ({}): checked against the part and modelled fixtures when generated, not against the stock left or a library fixture. Watch them the first time through",
+            "Probing ({}): checked against the part and the fixtures when generated, not against the stock left. Watch them the first time through",
             names.join(", ")
         )
     })
@@ -441,7 +441,7 @@ fn post_program(
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
 /// control has no correct form for), with the id and a line of each one left out. Refused as a
 /// whole only when nothing can be posted for a reason that is not one operation's (no machine).
-fn post_what_can_be(
+pub(crate) fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
     numbers: &[u32],
@@ -734,6 +734,11 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportOriginalActive { original } => {
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
+                FindingKind::DeepFirstCut { over, depth } => format!(
+                    "{op}'s first pass cuts {} deep: {} of stock still stands over its top. Face the stock off first, or raise the top",
+                    length_in(*depth, units),
+                    length_in(*over, units)
+                ),
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
                     format!(
                         "{op} cuts {} {} deeper or wider than its original imported toolpath",
@@ -792,6 +797,7 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     let why = match why {
                         model::ProbeLeftOut::NoClearApproach => "no clear way to it",
                         model::ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                        model::ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                         model::ProbeLeftOut::Collision => "the probe would hit something on the way",
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -804,6 +810,15 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),
                 FindingKind::EngraveCharsLeftOut { cut, left_out } => format!("{op}: {}", model::engrave_left_out_text(cut, left_out)),
+                FindingKind::ProbeEmptyFixture => {
+                    format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
+                }
+                FindingKind::ProbeNearFixture { fixture, gap } => {
+                    format!(
+                        "{op}: the probe's tip passes only {} above {fixture}: type a smaller Depth, or hold the stock higher",
+                        length_in(*gap, units)
+                    )
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::CoreLeft { diameter, loose } => {
                     let then = if *loose { ": it can come loose" } else { "" };
@@ -1514,4 +1529,4 @@ impl Watch<'static> {
 
 #[cfg(test)]
 #[path = "manufacture_output_tests.rs"]
-mod tests;
+pub(crate) mod tests;

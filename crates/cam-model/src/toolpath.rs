@@ -107,6 +107,14 @@ pub enum FindingKind {
     /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
     /// (integrator, Verify Vera).
     CoreLeft { diameter: f64, loose: bool },
+    /// A probing of the fixture alone comes down where the stock sits when it is loaded: it is
+    /// made for the empty fixture, and run with the stock in the probe comes down on the stock. Red.
+    /// Decided 2026-12-23 (Verify Vera).
+    ProbeEmptyFixture,
+    /// A probe's tip passes `gap` mm over a fixture (`fixture`, the body) while it measures: less
+    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
+    /// 2026-12-25 (George's trial part: .003 in over the jaws, with nothing said).
+    ProbeNearFixture { fixture: String, gap: f64 },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -302,6 +310,9 @@ pub enum FindingKind {
     /// (Verify Vera on #330), so what runs before it measures or cuts the part unturned. `at` is
     /// the toolpath's first point. Shown red; it still posts (George, 2026-12-08).
     AngleProbeNotFirst { before: String },
+    /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
+    /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.
+    DeepFirstCut { over: f64, depth: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -341,6 +352,8 @@ impl FindingKind {
             | Self::ImportLeavesMore { .. }
             | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
+            | Self::ProbeEmptyFixture
+            | Self::ProbeNearFixture { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }
@@ -356,6 +369,7 @@ impl FindingKind {
             | Self::LeftUncut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::DeepFirstCut { .. }
             | Self::UnroughedStock { .. }
             | Self::DrillsIntoFixture { .. }
             | Self::HoleNotOpen { .. }

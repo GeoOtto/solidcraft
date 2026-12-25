@@ -29,6 +29,8 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
 
+use crate::{Stop, ToolpathError};
+
 /// How the stock left before the operation is read.
 pub trait StockTops {
     /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None` when
@@ -164,13 +166,26 @@ fn column_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, q: [f64; 2], z: f64, 
 /// `clearance`: how far over the stock a rapid down stops; `offset`: how far off a pass's
 /// start an offset column may stand, and how far inside the tool a retract reads the stock (the
 /// conservative copy's wall skin, the roughing's leftover and the stock to leave).
-pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedTool<'_>, clearance: f64, offset: f64, plunge_feed: f64) -> Fed {
+///
+/// # Errors
+/// [`ToolpathError::Cancelled`] once `stop` is set; `moves` is then empty.
+#[allow(clippy::too_many_arguments)]
+pub fn feed_into_stock(
+    moves: &mut Vec<Move>,
+    tops: &dyn StockTops,
+    tool: &FeedTool<'_>,
+    clearance: f64,
+    offset: f64,
+    plunge_feed: f64,
+    stop: Stop<'_>,
+) -> Result<Fed, ToolpathError> {
     let src = std::mem::take(moves);
     let mut out = Vec::with_capacity(src.len());
     let mut fed = Fed::default();
     let mut at: Option<[f64; 3]> = None;
     let r = (tool.widest)(0.0);
     for (i, m) in src.iter().cloned().enumerate() {
+        stop.check()?;
         if matches!(m.kind, MoveKind::Section { .. }) {
             out.push(m);
             continue;
@@ -289,7 +304,7 @@ pub fn feed_into_stock(moves: &mut Vec<Move>, tops: &dyn StockTops, tool: &FeedT
         }
     }
     *moves = out;
-    fed
+    Ok(fed)
 }
 
 /// A point on the pass after `to` (`ahead`), between [`COLUMN_FROM`] and [`COLUMN_TO`] tool radii

@@ -304,7 +304,9 @@ fn cut_of_tag(tag: &str, tool: &Tool) -> Option<&'static str> {
         "drill" => "holes",
         "bore" if tool.kind == model::ToolKind::BoringBar => "holes",
         "adaptive2d" | "adaptive3d" => "adaptive",
-        "parallel3d" | "scallop3d" | "pencil3d" | "contour3d" | "steep_shallow3d" | "flow" | "multi_axis_contour" => "3D finishing",
+        "parallel3d" | "flow3d" | "blend3d" | "scallop3d" | "pencil3d" | "contour3d" | "steep_shallow3d" | "flow" | "multi_axis_contour" => {
+            "3D finishing"
+        }
         _ => "2D and other",
     })
 }
@@ -317,6 +319,8 @@ fn cut_of(kind: &OperationKind, tool: &Tool) -> Option<&'static str> {
             Strategy::Bore { .. } => "bore",
             Strategy::Adaptive2d { .. } | Strategy::Adaptive3d { .. } => "adaptive2d",
             Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
             | Strategy::Scallop3d { .. }
             | Strategy::Pencil3d { .. }
             | Strategy::Contour3d { .. }

@@ -45,17 +45,18 @@ pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MAN
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection};
 pub use nc_time::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave, EngraveContent,
-    FACE_ARC_OF_DIAMETER, FACE_RUN_OUT_OF_DIAMETER, FaceEnds, FeedField, FeedFrom, FeedsSource, FilledFeed, HeavyBite, HeightFrom, HeightLevels,
-    HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND,
-    MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole,
-    TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, worked_out_free_feed,
+    BlendCurves, BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_RUN_OUT_OF_DIAMETER, FaceEnds, FeedField, FeedFrom, FeedsSource, FilledFeed, FlowLines,
+    HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey,
+    LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side,
+    Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight,
+    chamfer_whole_width, worked_out_free_feed,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{
-    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind,
-    ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
+    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, MAX_PROBE_PICKS, Probe, ProbeAxis,
+    ProbeCycle, ProbeKind, ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
 pub use setup::{
     FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, PostLeftOut, Run, RunOn, RunOrder, SawCut, Setup, Stock, StockRule, Visit, Wcs,

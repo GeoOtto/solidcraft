@@ -918,6 +918,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             let why = match why {
                 ProbeLeftOut::NoClearApproach => "no clear way to it",
                 ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                 ProbeLeftOut::Collision => "the probe would hit something on the way",
                 ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                 ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -937,6 +938,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::LeftUncut { why, lengths } => {
             ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::ProbeEmptyFixture => (
+            "probe_empty_fixture",
+            "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into(),
+        ),
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::StraightIntoStock { depth } => (
@@ -1027,6 +1035,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::DeepFirstCut { over, depth } => (
+            "deep_first_cut",
+            format!("The first pass cuts {} deep: {} of stock still stands over its top", length(*depth, units, true), length(*over, units, true)),
+        ),
         FindingKind::ImportCutsDeeper { by, cell, at_least } => (
             "import_cuts_deeper",
             format!(
@@ -1236,6 +1248,8 @@ fn strategy_words(op: &Operation) -> String {
         Strategy::Trace { .. } => "Trace",
         Strategy::Adaptive3d { .. } => "3D adaptive",
         Strategy::Parallel3d { .. } => "Parallel",
+        Strategy::Flow3d { .. } => "Flow",
+        Strategy::Blend3d { .. } => "Blend",
         Strategy::Scallop3d { .. } => "Scallop",
         Strategy::Pencil3d { .. } => "Pencil",
         Strategy::Contour3d { .. } => "3D contour",

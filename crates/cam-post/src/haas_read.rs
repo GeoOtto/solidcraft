@@ -46,7 +46,7 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
 use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
-use crate::format::comment_text;
+use crate::format::{COMMENT_WIDTH, comment_text};
 use crate::haas::MM_PER_INCH;
 
 /// The control's length step (Haas: 4 places in inch, 3 in mm), in mm: a posted arc's ends sit on
@@ -75,7 +75,8 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
     read_back_probed(text, machine, operations, &[])
 }
 
-/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+/// An operation's name as its comment in the program (in several vises the work offset is written
+/// after it), and as [`NcMotion::section`] gives it.
 #[must_use]
 pub fn operation_comment(name: &str) -> String {
     comment_text(name)
@@ -175,6 +176,11 @@ struct Reader {
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
+    /// The codes in force that move the coordinates in a way the reader doesn't follow
+    /// ([`Reader::shift`]): X Y Z stay unknown under them.
+    shifts: Vec<u32>,
+    /// The axes a `G52` has shifted and none has put back to zero yet: as [`Reader::shifts`].
+    shifted: Vec<char>,
     /// The operations whose `G41`/`G42` moves are the tool's centre ([`read_back_posted`]).
     centre_comp: Vec<String>,
     /// `G41`/`G42` is in force on a part edge: X and Y stay unknown until `G40`.
@@ -208,6 +214,22 @@ impl Block {
 /// A G or M code's number, when it is a whole number (`G154`, not `G154.1`).
 fn whole(v: f64) -> Option<u32> {
     (v >= 0.0 && v.fract() == 0.0 && v < 10_000.0).then_some(v as u32)
+}
+
+/// The one of `names` a comment starts: the name itself, or in a setup cut in several vises the
+/// name with the vise's work offset after it (`FACE - G55`), as much of it as the line keeps.
+fn section_of<'n>(names: &'n [String], text: &str) -> Option<&'n String> {
+    let in_a_vise = |name: &&String| {
+        let Some(rest) = text.strip_prefix(name.as_str()) else { return false };
+        // (A cut comment may have lost a space at its end too.)
+        let cut = text.len() + 1 >= COMMENT_WIDTH && " - G".starts_with(rest);
+        cut || rest.strip_prefix(" - G").is_some_and(|offset| {
+            let (number, p) = offset.split_once(" P").map_or((offset, None), |(n, p)| (n, Some(p)));
+            let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+            digits(number) && p.is_none_or(digits)
+        })
+    };
+    names.iter().find(|name| *name == text).or_else(|| names.iter().filter(in_a_vise).max_by_key(|name| name.len()))
 }
 
 impl Reader {
@@ -246,6 +268,8 @@ impl Reader {
             units_named: false,
             guards: Vec::new(),
             turned_unknown: false,
+            shifts: Vec::new(),
+            shifted: Vec::new(),
             centre_comp: Vec::new(),
             comp_edge: false,
             probed: Vec::new(),
@@ -267,7 +291,33 @@ impl Reader {
         // (Not a rotary the machine doesn't have: a three-axis program would never write it again.)
         let moved: Vec<char> = moved_axes(text).into_iter().filter(|l| self.axes.contains(l)).collect();
         self.lose(&moved);
+        self.shift(text);
         self.out.findings.push(NcFinding::Unread { line: self.line, text: text.to_string(), why: why.into() });
+    }
+
+    /// A line not read that shifts, scales, mirrors or turns the coordinates of the moves after it:
+    /// X Y Z written after it are not where they say, so they stay not known until it is taken off
+    /// (`G52` at zero in every axis it shifted, `G50`, `G100`, `G15`). A `G10` or `G92` holds to the end of the program.
+    fn shift(&mut self, text: &str) {
+        let Ok(ws) = words(text) else { return };
+        for g in ws.iter().filter(|w| w.letter == 'G').filter_map(|w| w.number.and_then(whole)) {
+            let (on, off) = match g {
+                52 => {
+                    for w in ws.iter().filter(|w| AXES.contains(&w.letter)) {
+                        self.shifted.retain(|l| *l != w.letter);
+                        self.shifted.extend((w.number != Some(0.0)).then_some(w.letter));
+                    }
+                    continue;
+                }
+                10 | 92 | 51 | 101 | 16 => (Some(g), None),
+                50 => (None, Some(51)),
+                100 => (None, Some(101)),
+                15 => (None, Some(16)),
+                _ => continue,
+            };
+            self.shifts.retain(|s| Some(*s) != off);
+            self.shifts.extend(on);
+        }
     }
 
     /// `axes` are somewhere the reader can't know until the program writes them again.
@@ -282,11 +332,11 @@ impl Reader {
 
     /// The program goes on in other coordinates where these differ from the ones in force: the
     /// places written so far say nothing about where the axes are in them.
-    fn in_coordinates(&mut self, offset: WorkOffset, dwo: bool) {
-        if (offset, dwo) != (self.offset, self.dwo) {
+    fn in_coordinates(&mut self, offset: WorkOffset, dwo: bool, tcpc: bool) {
+        if (offset, dwo, tcpc) != (self.offset, self.dwo, self.tcpc) {
             (self.at.x, self.at.y, self.at.z) = (None, None, None);
         }
-        (self.offset, self.dwo) = (offset, dwo);
+        (self.offset, self.dwo, self.tcpc) = (offset, dwo, tcpc);
     }
 
     /// Another length offset (or none): the tip is at another Z with the machine where it was.
@@ -351,6 +401,11 @@ impl Reader {
         if self.turned_unknown || self.comp_edge {
             self.lose_xy(&mut to);
         }
+        if !self.shifts.is_empty() || !self.shifted.is_empty() {
+            self.lose_xy(&mut to);
+            to.z = None;
+            self.lose(&['Z']);
+        }
         self.at = to;
         let mode = self.mode();
         self.push(kind, to, mode);
@@ -366,9 +421,9 @@ impl Reader {
             let Some(close) = rest[open..].find(')') else { break };
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
-            if self.sections.contains(&text) {
-                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
-                self.section = Some(text);
+            if let Some(name) = section_of(&self.sections, &text) {
+                self.out.sections.push(NcSection { line: self.line, name: name.clone() });
+                self.section = Some(name.clone());
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);
                 self.staged = None;
@@ -500,14 +555,14 @@ impl Reader {
                 47 => engrave = true,
                 49 => {
                     self.length_offset(None);
-                    self.tcpc = false;
+                    self.in_coordinates(self.offset, self.dwo, false);
                 }
                 53 => machine = true,
-                54..=59 => self.in_coordinates(WorkOffset::Standard { number: g as u8 }, self.dwo),
-                110..=129 => self.in_coordinates(WorkOffset::Extended { p: (g - 109) as u8 }, self.dwo),
+                54..=59 => self.in_coordinates(WorkOffset::Standard { number: g as u8 }, self.dwo, self.tcpc),
+                110..=129 => self.in_coordinates(WorkOffset::Extended { p: (g - 109) as u8 }, self.dwo, self.tcpc),
                 154 => {
                     let p = b.get('P').and_then(whole).filter(|p| (1..=99).contains(p)).ok_or("G154 needs P1 to P99")?;
-                    self.in_coordinates(WorkOffset::Extended { p: p as u8 }, self.dwo);
+                    self.in_coordinates(WorkOffset::Extended { p: p as u8 }, self.dwo, self.tcpc);
                 }
                 80 => {
                     self.cycle = None;
@@ -522,10 +577,10 @@ impl Reader {
                 234 => {
                     let h = b.get('H').and_then(whole).ok_or("G234 has no H word")?;
                     self.length_offset(Some(h));
-                    self.tcpc = true;
+                    self.in_coordinates(self.offset, self.dwo, true);
                 }
-                254 => self.in_coordinates(self.offset, true),
-                255 => self.in_coordinates(self.offset, false),
+                254 => self.in_coordinates(self.offset, true, self.tcpc),
+                255 => self.in_coordinates(self.offset, false, self.tcpc),
                 93 => return Err("inverse time feed (G93) is not read yet".into()),
                 g => return Err(format!("G{g} is not a code this reader knows")),
             }

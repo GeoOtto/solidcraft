@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.deep_first_cut": "The first pass cuts {depth} deep: {over} of stock still stands over its top. Face the stock off first, or raise the top."
+  }
+}

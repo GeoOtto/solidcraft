@@ -884,6 +884,24 @@ fn post_probe(offset: u32, tp: Toolpath, options: PostOptions) -> Result<String,
 }
 
 #[test]
+fn a_probing_made_for_an_empty_fixture_says_so_in_the_program() {
+    let moves = || {
+        vec![
+            rapid(p(0.0, 0.0, 1.0)),
+            probe_at(p(0.0, 0.0, 0.25), solidcraft_cam_model::ProbeCycle::Surface { axis: solidcraft_cam_model::ProbeAxis::Z, target: 0.0 }),
+            rapid(p(0.0, 0.0, 1.0)),
+        ]
+    };
+    let mut tp = probe_path("Probe vise", moves());
+    let plain = post_probe(54, tp.clone(), PostOptions::default()).unwrap();
+    assert!(!plain.contains("MUST BE EMPTY"), "{plain}");
+    tp.findings.push(solidcraft_cam_model::Finding { at: [0.0; 3], kind: solidcraft_cam_model::FindingKind::ProbeEmptyFixture });
+    let text = post_probe(54, tp, PostOptions::default()).unwrap();
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} in {text}"));
+    assert!(at("(FIXTURE MUST BE EMPTY - NO STOCK IN IT)") < at("G65 P9832"), "{text}");
+}
+
+#[test]
 fn a_surface_z_probe_turns_the_probe_on_moves_protected_measures_into_the_setups_offset_and_turns_it_off() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
     // The block's top at Z0: down to 0.4 in above it protected, then P9811 Z0. with Q0.4 (10.16 mm),
@@ -1590,10 +1608,12 @@ fn a_probe_that_prints_its_result_ends_each_cycle_with_w() {
             feed: 1016.0,
             clearance: 5.08,
             from_stock: false,
+            picks: Vec::new(),
             stock_left: 0.0,
             update: ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.01 * IN },
             angle: Default::default(),
             print,
+            depth: None,
         }));
         s.operations.push(op);
         run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Check bore", moves.clone())], PostOptions::default(), None)

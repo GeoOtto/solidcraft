@@ -226,7 +226,7 @@ pub(crate) fn solids_of(
 
 /// [`solids_of`] for a workholding and stock that are in no setup yet (what a form would make),
 /// reading the models of the uses `wanted` picks only. All are placed.
-fn solids_where(
+pub(super) fn solids_where(
     workholding: &[FixtureUse],
     stock: &Stock,
     folder: Option<&Path>,

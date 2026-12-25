@@ -36,12 +36,18 @@ pub(crate) struct MachineLines {
 /// Names each section's operation in `time`. `posted` says which operations (by id) are in the
 /// program: one left out must not take the time of another of its name.
 pub(crate) fn name_operations(time: &mut NcTime, setup: &Setup, posted: &dyn Fn(&str) -> bool) {
-    let posted: Vec<(&str, String)> = setup
+    let mut posted: Vec<(&str, String)> = setup
         .operations
         .iter()
         .filter(|o| !o.suppressed && posted(&o.id))
         .map(|o| (o.id.as_str(), cam_post::haas::operation_comment(&o.name)))
         .collect();
+    // In several vises the program runs back and forth between them, so the order doesn't tell two
+    // of one name apart: neither gets a time.
+    if setup.runs().len() > 1 {
+        let names: Vec<String> = posted.iter().map(|(_, name)| name.clone()).collect();
+        posted.retain(|(_, name)| names.iter().filter(|n| *n == name).count() == 1);
+    }
     time.name_operations(&posted);
 }
 
