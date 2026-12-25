@@ -1913,12 +1913,20 @@ pub struct Told {
     pub lifts: usize,
 }
 
+/// A level's passes with everything no height changes: levels with the same area, stock and air
+/// share one.
+pub struct Laid {
+    cut: Vec<(Run, Vec<Seg2>)>,
+    /// Per stretch of `cut`, where its feed differs.
+    slowed: Vec<Vec<(f64, f64, f64)>>,
+    /// At height 0.
+    findings: Vec<Finding>,
+    uncut: Vec<Region2>,
+    told: Told,
+}
+
 /// One level cleared: the tool's centre stays in `area`, `material` is the stock at `z` (which may
 /// be more than really stands, never less), and `air` where the tool may come straight down.
-///
-/// Going straight at it, a pocket open at one side is crossed with a way back for every pass. With a
-/// slot opened down its middle first, each pass after that goes in along one side and out along the
-/// other. A level is worked out each way, and the quickest kept.
 #[allow(clippy::too_many_arguments)]
 pub fn clear_level<K: Regions>(
     kernel: &K,
@@ -1932,8 +1940,29 @@ pub fn clear_level<K: Regions>(
     stop: Stop,
     air: &[Region2],
 ) -> Result<(Cleared, Told), ToolpathError> {
-    let straight = || cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, (&[], false));
-    let middle = |one_pass: bool| -> Result<Option<(Cleared, Told)>, ToolpathError> {
+    Ok(laid(kernel, area, material, cutter, ae, feeds, entry, stop, air)?.at(z, feeds, entry))
+}
+
+/// The passes of [`clear_level`], for any height: of `entry` only how it comes down into the stock
+/// is read.
+///
+/// Going straight at it, a pocket open at one side is crossed with a way back for every pass. With a
+/// slot opened down its middle first, each pass after that goes in along one side and out along the
+/// other. A level is worked out each way, and the quickest kept.
+#[allow(clippy::too_many_arguments)]
+pub fn laid<K: Regions>(
+    kernel: &K,
+    area: &[Region2],
+    material: &[Region2],
+    cutter: Cutter,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    stop: Stop,
+    air: &[Region2],
+) -> Result<Laid, ToolpathError> {
+    let straight = || cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&[], false));
+    let middle = |one_pass: bool| -> Result<Option<Laid>, ToolpathError> {
         let r = cutter.radius;
         let good = [r, ae].iter().all(|v| v.is_finite() && *v > 0.0) && ae <= 2.0 * r;
         // On a big level the slot saves little, and looking twice takes its time and memory.
@@ -1949,16 +1978,19 @@ pub fn clear_level<K: Regions>(
             // No middle to speak of, or none that can be worked out.
             _ => return Ok(None),
         };
-        cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, (&slot, one_pass)).map(Some)
+        cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&slot, one_pass)).map(Some)
     };
     let mut ways = solidcraft_cam_par::map(3, |i| if i == 0 { straight().map(Some) } else { middle(i == 2) }).into_iter();
     let Some(mut best) = ways.next().transpose()?.flatten() else { return Err(ToolpathError::NoGeometry) };
-    let mut took = time(&best.0.moves, feeds.cutting);
+    // The same whatever height asks: a lift goes up and down by twice the tool's diameter.
+    let lift = Entry { from: ae, retract_height: 4.0 * cutter.radius, clearance_height: 4.0 * cutter.radius, ..*entry };
+    let took_by = |l: &Laid| time(&l.at(0.0, feeds, &lift).0.moves, feeds.cutting);
+    let mut took = took_by(&best);
     for (way, worth) in ways.zip([WORTH_IT, WORTH_FULL_WIDTH]) {
         match way {
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
-            Ok(Some(w)) if w.0.uncut.len() <= best.0.uncut.len() => {
-                let t = time(&w.0.moves, feeds.cutting);
+            Ok(Some(w)) if w.uncut.len() <= best.uncut.len() => {
+                let t = took_by(&w);
                 if t < (1.0 - worth) * took {
                     (best, took) = (w, t);
                 }
@@ -2002,7 +2034,7 @@ fn time(moves: &[Move], cutting: f64) -> f64 {
     out
 }
 
-/// [`clear_level`] gone at one way: `first` is the part of the area cleared before the rest, if any,
+/// [`laid`] gone at one way: `first` is the part of the area cleared before the rest, if any,
 /// and whether in one pass along it, however wide its bite.
 #[allow(clippy::too_many_arguments)]
 fn cleared<K: Regions>(
@@ -2010,14 +2042,13 @@ fn cleared<K: Regions>(
     area: &[Region2],
     material: &[Region2],
     cutter: Cutter,
-    z: f64,
     ae: f64,
     feeds: &Feeds,
     entry: &Entry,
     stop: Stop,
     air: &[Region2],
     (first, one_pass): (&[Region2], bool),
-) -> Result<(Cleared, Told), ToolpathError> {
+) -> Result<Laid, ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -2267,48 +2298,24 @@ fn cleared<K: Regions>(
                 *least = slowest.min(*least);
             }
             findings.extend(overloads(segs, bites, limit).into_iter().map(|(at, angle, length)| Finding {
-                at: v3(at, z),
+                at: v3(at, 0.0),
                 kind: FindingKind::EngagementOverLimit { angle, limit, length, spots: 1, longest: 0.0 },
             }));
         }
     })?;
     // Said once a level, at the first of them, with the slowest feed of all.
     if let Some((Some(at), slowest)) = full.filter(|f| f.1 < 1.0) {
-        findings.push(Finding { at: v3(at, z), kind: FindingKind::note(format!("{FULL_WIDTH_NOTE}{:.0}%", 100.0 * slowest), &[]) });
+        findings.push(Finding { at: v3(at, 0.0), kind: FindingKind::note(format!("{FULL_WIDTH_NOTE}{:.0}%", 100.0 * slowest), &[]) });
     }
-    let mut path = Path::new(*feeds);
-    for ((run, segs), slowed) in cut.iter().zip(&slowed) {
-        if run.link {
-            let Some(&from) = run.points.first() else { continue };
-            if run.lifted {
-                told.lifts += 1;
-                path.retract_and_land(from, z, entry.retract_height, entry.clearance_height, feeds.link);
-            } else {
-                told.links += 1;
-            }
-            path.tagged(MoveRole::Link, |p| p.segs_at_slowed(segs, z, slowed));
-        } else if let Some((c, h)) = run.down {
-            told.lifts += 1;
-            path.retract_and_enter(c + Vec2::new(h, 0.0), entry.from, entry.retract_height, entry.clearance_height);
-            crate::adaptive::descend_on_loop(&mut path, segs, entry.from, z, entry.ramp_angle, feeds, &[]);
-            if let Some(p) = path.pos() {
-                // The ramp ends anywhere on its circle: round to where the first pass goes on from.
-                let from = (Vec2::new(p[0], p[1]) - c).angle().rem_euclid(TAU);
-                if h > TOL && from > 1e-6 && from < TAU - 1e-6 {
-                    path.segs_at(&[Seg2::Arc { center: c, radius: h, start: from, sweep: TAU - from }], z);
-                }
-            }
-        } else {
-            told.passes += 1;
-            path.segs_at_slowed(segs, z, slowed);
-        }
-    }
+    told.passes = cut.iter().filter(|c| !c.0.link && c.0.down.is_none()).count();
+    told.links = cut.iter().filter(|c| c.0.link && !c.0.lifted && !c.0.points.is_empty()).count();
+    told.lifts = cut.iter().filter(|c| c.0.down.is_some() || c.0.link && c.0.lifted && !c.0.points.is_empty()).count();
     let mut uncut = Vec::new();
     findings = crate::adaptive::grouped(findings);
     // Steps left on a wall because the tool finds no way to them.
     for segs in missed {
         let Some(s) = segs.get(segs.len() / 2) else { continue };
-        findings.push(Finding { at: v3(s.point_at(0.5), z), kind: FindingKind::Unreached });
+        findings.push(Finding { at: v3(s.point_at(0.5), 0.0), kind: FindingKind::Unreached });
         let round = segs
             .iter()
             .map(|s| s.bounds())
@@ -2337,15 +2344,51 @@ fn cleared<K: Regions>(
             Some(i) => {
                 if !told_shut.contains(&i) {
                     told_shut.push(i);
-                    findings.push(Finding { at: v3(shut[i].1, z), kind: FindingKind::NoEntry { helix_diameter: shut[i].2 } });
+                    findings.push(Finding { at: v3(shut[i].1, 0.0), kind: FindingKind::NoEntry { helix_diameter: shut[i].2 } });
                 }
             }
-            None => findings.push(Finding { at: v3(mid, z), kind: FindingKind::Unreached }),
+            None => findings.push(Finding { at: v3(mid, 0.0), kind: FindingKind::Unreached }),
         }
         uncut.push(boxed(lo - Vec2::new(r, r), hi + Vec2::new(r, r)));
     }
-    findings.extend(ridges.into_iter().map(|p| Finding { at: v3(p, z), kind: FindingKind::Unreached }));
-    Ok((Cleared { moves: path.finish(entry.clearance_height), findings, unreached: uncut.clone(), uncut }, told))
+    findings.extend(ridges.into_iter().map(|p| Finding { at: v3(p, 0.0), kind: FindingKind::Unreached }));
+    // Only where each begins is still asked for: held for the levels to come, the steps are many.
+    for (run, _) in &mut cut {
+        run.points.truncate(1);
+        run.points.shrink_to_fit();
+    }
+    Ok(Laid { cut, slowed, findings, uncut, told })
+}
+
+impl Laid {
+    /// The moves at the height `z`, coming down into it as `entry` says.
+    pub fn at(&self, z: f64, feeds: &Feeds, entry: &Entry) -> (Cleared, Told) {
+        let mut path = Path::new(*feeds);
+        for ((run, segs), slowed) in self.cut.iter().zip(&self.slowed) {
+            if run.link {
+                let Some(&from) = run.points.first() else { continue };
+                if run.lifted {
+                    path.retract_and_land(from, z, entry.retract_height, entry.clearance_height, feeds.link);
+                }
+                path.tagged(MoveRole::Link, |p| p.segs_at_slowed(segs, z, slowed));
+            } else if let Some((c, h)) = run.down {
+                path.retract_and_enter(c + Vec2::new(h, 0.0), entry.from, entry.retract_height, entry.clearance_height);
+                crate::adaptive::descend_on_loop(&mut path, segs, entry.from, z, entry.ramp_angle, feeds, &[]);
+                if let Some(p) = path.pos() {
+                    // The ramp ends anywhere on its circle: round to where the first pass goes on from.
+                    let from = (Vec2::new(p[0], p[1]) - c).angle().rem_euclid(TAU);
+                    if h > TOL && from > 1e-6 && from < TAU - 1e-6 {
+                        path.segs_at(&[Seg2::Arc { center: c, radius: h, start: from, sweep: TAU - from }], z);
+                    }
+                }
+            } else {
+                path.segs_at_slowed(segs, z, slowed);
+            }
+        }
+        let findings = self.findings.iter().map(|f| Finding { at: [f.at[0], f.at[1], z], kind: f.kind.clone() }).collect();
+        let moves = path.finish(entry.clearance_height);
+        (Cleared { moves, findings, unreached: self.uncut.clone(), uncut: self.uncut.clone() }, self.told.clone())
+    }
 }
 
 /// A tool with a corner radius clears the floor only under its flat: where the last passes met, what
