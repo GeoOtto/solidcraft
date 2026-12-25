@@ -32,6 +32,7 @@ use cad_geom::det::DetMath;
 use std::collections::HashMap;
 
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
+use solidcraft_kernel::api::Mesh;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_kernel::{Body, MeshTolerance};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -278,7 +279,8 @@ impl Facets {
     /// `body`'s mesh at `chord`, closed and consistently turned, or why not. `diagonal` is the
     /// body's exact box's.
     fn of(body: &Body, chord: f64, tolerance: f64, diagonal: f64) -> Result<Facets, String> {
-        let (mesh, strays) = body.triangles_and_strays(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"))?;
+        let made = |chord: f64| body.triangles_and_strays(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"));
+        let (mesh, strays, chord) = best_mesh(made, chord)?;
         // Counted on this mesh, not on the coarse one [`Body::unmeshed_faces`] makes: there a
         // face much smaller than the part, such as what a cross hole leaves of a drill point,
         // can fall together to nothing.
@@ -300,7 +302,7 @@ impl Facets {
         let points: Vec<Vec3> = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
         let kept = meshed_chord(chord, body.size(), diagonal);
         let mut facets = Facets::closed(&points, &mesh.triangles, 2.0 * (kept + tolerance))?;
-        facets.stray(&strays, kept)?;
+        facets.stray(&strays, kept);
         if !body.is_mesh() {
             facets.loosen(body, tolerance)?;
         }
@@ -310,17 +312,19 @@ impl Facets {
     /// Allows the facets the mesher left further than `kept`, the chord in `slack`, off their
     /// surface (`strays`, by their place among those it gave) what they stand off over it, twice,
     /// as `slack` counts the chord. By an edge the part's edge and face stand apart at, close to a
-    /// drill point's tip above all, no facet can be brought within it.
-    fn stray(&mut self, strays: &[(usize, Option<f64>)], kept: f64) -> Result<(), String> {
+    /// drill point's tip above all, no facet can be brought within it. One whose distance off
+    /// can't be measured is taken to stand off by its longest side: its corners are on the
+    /// surface, which between them would have to turn a right angle away to go further.
+    fn stray(&mut self, strays: &[(usize, Option<f64>)], kept: f64) {
         if strays.is_empty() {
-            return Ok(());
+            return;
         }
         let far: HashMap<usize, Option<f64>> = strays.iter().copied().collect();
-        for (e, i) in self.extra.iter_mut().zip(&self.given) {
-            match far.get(&(*i as usize)) {
-                Some(Some(d)) if d.is_finite() => *e = e.max(2.0 * (d - kept)),
-                Some(_) => return Err("a facet whose distance off its face can't be measured".into()),
-                None => {}
+        for t in 0..self.triangles.len() {
+            let Some(far) = self.given.get(t).and_then(|i| far.get(&(*i as usize))) else { continue };
+            let off = far.filter(|d| d.is_finite()).unwrap_or_else(|| longest_side(self.corners(t)));
+            if let Some(e) = self.extra.get_mut(t) {
+                *e = e.max(2.0 * (off - kept));
             }
         }
         // A box takes the most its triangles are given. A branch's children come after it.
@@ -337,7 +341,6 @@ impl Facets {
                 n.extra = n.extra.max(most);
             }
         }
-        Ok(())
     }
 
     /// Allows the facets at a corner or an edge of a looser tolerance than `tolerance` (the
@@ -703,13 +706,58 @@ impl Facets {
     }
 }
 
+/// The triangles a mesh leaves far off their faces, by their place in it, and how far.
+type Strays = Vec<(usize, Option<f64>)>;
+
+/// How many times nearer its faces a coarser mesh's worst triangle must be to be taken for a finer
+/// one's ([`best_mesh`]), and how many times over its own chord that may be.
+const NEARER: f64 = 4.0;
+
+/// How many times the chord is doubled for one the mesher keeps.
+const COARSER: usize = 5;
+
+/// The furthest any of `strays` stands off its face; its longest side where that can't be measured.
+fn worst_off(mesh: &Mesh, strays: &[(usize, Option<f64>)]) -> f64 {
+    let at = |n: u32| mesh.positions.get(n as usize).map_or(Vec3::default(), |p| Vec3::new(p.x, p.y, p.z));
+    let side = |t: usize| mesh.triangles.get(t).map_or(0.0, |t| longest_side(t.map(at)));
+    strays.iter().map(|&(t, far)| far.filter(|d| d.is_finite()).unwrap_or_else(|| side(t))).fold(0.0, f64::max)
+}
+
+/// The mesh `made` gives at `chord`, its strays and its chord; or at a coarser one, where a face
+/// runs into the most points the mesher gives one and is left with triangles far off it (a plain
+/// ball of 60 mm radius at 0.00125 mm: 17 mm inside it, where a chord of 0.0025 is kept all over).
+/// Triangles by an edge that no chord brings nearer stay as they are at `chord`.
+fn best_mesh(made: impl Fn(f64) -> Result<(Mesh, Strays), String>, chord: f64) -> Result<(Mesh, Strays, f64), String> {
+    let (mesh, strays) = made(chord)?;
+    let far = worst_off(&mesh, &strays);
+    let mut coarser = chord;
+    for _ in 0..COARSER {
+        coarser *= 2.0;
+        // One that is as far off everywhere as this is at its worst is no better.
+        if far <= 2.0 * coarser {
+            break;
+        }
+        let (next, its) = made(coarser)?;
+        if worst_off(&next, &its) <= (NEARER * coarser).min(far / NEARER) {
+            return Ok((next, its, coarser));
+        }
+    }
+    Ok((mesh, strays, chord))
+}
+
+/// The longest side of the triangle with corners `t`.
+fn longest_side(t: [Vec3; 3]) -> f64 {
+    let [a, b, c] = t;
+    a.dist(b).max(b.dist(c)).max(c.dist(a))
+}
+
 /// The unit normal of the facet with corners `t` and edge product `n`, however small it is: by
 /// a cut edge near a drill point's tip facets are a hundred-thousandth of a millimetre across.
 /// `None` where the corners' own rounding could turn it (by about a hundredth of a degree).
 fn unit_normal(n: Vec3, t: [Vec3; 3]) -> Option<Vec3> {
     let [a, b, c] = t;
     let far = a.len().max(b.len()).max(c.len());
-    let side = a.dist(b).max(b.dist(c)).max(c.dist(a));
+    let side = longest_side(t);
     let long = n.len();
     (long.is_finite() && long > 2e4 * f64::EPSILON * far * side).then(|| n * (1.0 / long))
 }
@@ -970,6 +1018,17 @@ mod facet_tests {
             let got = f.signed(p);
             assert!((got - want).abs() < 1e-9, "{p:?}: {got} not {want}");
         }
+    }
+
+    #[test]
+    fn a_facet_that_cant_be_measured_is_allowed_its_longest_side() {
+        let (pts, tris) = cube(Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 4.0, 10.0));
+        let mut f = Facets::closed(&pts, &tris, 0.0).unwrap();
+        // Both facets of the bottom, 3 by 4: one not measured, one half a millimetre off.
+        f.stray(&[(0, None), (1, Some(0.5))], 0.1);
+        assert_eq!((f.extra[0], f.extra[1], f.extra[2]), (2.0 * 4.9, 0.8, 0.0));
+        let at = f.read(Vec3::new(1.5, 2.0, -20.0));
+        assert!(at.low <= 20.0 - 9.8 + 1e-9 && at.mesh == 20.0 && at.high >= 20.0, "{at:?}");
     }
 
     #[test]
