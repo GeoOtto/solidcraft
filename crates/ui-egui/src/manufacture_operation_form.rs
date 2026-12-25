@@ -1677,6 +1677,7 @@ impl OperationForm {
         let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
         self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
         self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
+        self.filled.top = follows(|r| &r.top).then(|| self.top.clone());
         self.filled.bottom = follows(|r| &r.bottom).then(|| self.bottom.clone());
         self.heights_from = crate::manufacture_height_from::HeightsFrom::saved(doc, p);
         self.ramp = p.ramp_angle.is_some();
@@ -2483,8 +2484,12 @@ impl OperationForm {
             // Saved before the engine said what stands highest too: the next form opened fills it in.
             let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
             // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
-            let own_bottoms = self.strategy == StrategyChoice::Bore && ours(&self.bottom, &self.filled.bottom);
-            let follows = [own_bottoms, ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
+            let follows = [
+                ours(&self.top, &self.filled.top),
+                ours(&self.bottom, &self.filled.bottom),
+                ours(&self.clearance, &self.filled.clearance),
+                ours(&self.retract, &self.filled.retract),
+            ];
             Ok(Passes {
                 height_refs: crate::manufacture_height_from::refs(doc, self, [top, bottom, clearance_height, retract_height], follows),
                 top,
@@ -2946,7 +2951,7 @@ impl OperationForm {
             self.clearance = len(clearance);
             self.retract = len(retract);
         }
-        self.heights_from.read_again();
+        crate::manufacture_height_from::read_again(self);
     }
 
     /// The operation as the form holds it now, unsaved, with its setup's id: what a toolpath made

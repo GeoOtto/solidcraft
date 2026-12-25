@@ -381,6 +381,25 @@ fn a_cut_that_no_longer_goes_through_the_part_is_said() {
     assert_eq!(not_followed(&s, 0), [through]);
 }
 
+/// Rapids measured from a vise face go up with the stock, in case the face is gone. The toolpath is
+/// named all the same: the face may still be there, and then they are under the new stock.
+#[test]
+fn rapids_from_a_vise_face_go_up_with_the_stock_and_are_said() {
+    use solidcraft_doc::manufacture::model::HeightFrom;
+    let (mut s, feature) = plate();
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"top": 1.27}}))["setup"].clone();
+    let id = face_op(&mut s, &setup, [1.05, 1.0, 1.65, 1.25], true);
+    let refs =
+        super::super::manufacture_heights::passes_mut(&mut program(&mut s).setups[0].operations[0].kind).unwrap().height_refs.as_mut().unwrap();
+    for r in [&mut refs.clearance, &mut refs.retract] {
+        r.from = HeightFrom::FixtureFace { fixture: "vise-1".into(), body: "Jaw".into(), face: "f1".into() };
+    }
+    let was = heights(&s, 0);
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 50.8}}));
+    assert!(at_heights(&s, 0, was.map(|z| z + 1.0)), "{:?}", heights(&s, 0));
+    assert_eq!(not_followed(&s, 0), [id]);
+}
+
 /// The second setup cuts what the first left. Its stock grew up to 1 in, so its rapids nobody typed
 /// go over it and its typed ones, now in the stock, are named.
 #[test]

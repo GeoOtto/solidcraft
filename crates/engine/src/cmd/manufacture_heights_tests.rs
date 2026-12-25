@@ -115,14 +115,65 @@ fn one_lost_height_keeps_its_number_and_the_others_go_on() {
     assert_eq!((&r["changed"], &r["unresolved"][0]["height"]), (&json!([op.clone()]), &json!("clearance")), "{r}");
     assert_eq!(saved_heights(&s, &op), (21.0, 20.0, 65.0, 24.0));
 
-    // A thicker bar takes the top and the retract with it; the clearance is where it was.
+    // A thicker bar takes the top and the retract with it, and the clearance up as far.
     run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 10.0, "bottom": 0.0}}));
     assert_eq!(height_findings(&generated(&mut s, &op)).len(), 1);
     assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({}))["changed"], json!([op.clone()]));
-    assert_eq!(saved_heights(&s, &op), (30.0, 20.0, 65.0, 33.0));
+    assert_eq!(saved_heights(&s, &op), (30.0, 20.0, 74.0, 33.0));
     // So does a taller part, whose stock goes with it, in the same step.
     run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 2, "corner": [0, 0, 20], "operation": "join", "targets": ["Part"]}));
-    assert_eq!(saved_heights(&s, &op), (32.0, 22.0, 65.0, 35.0));
+    assert_eq!(saved_heights(&s, &op), (32.0, 22.0, 76.0, 35.0));
+}
+
+/// A bar thicker than a lost retract or clearance: it goes up with the top, so the
+/// toolpath is still made and no rapid runs under the bar. A thinner one takes nothing down.
+#[test]
+fn a_lost_retract_or_clearance_goes_up_with_the_bar_and_never_down() {
+    let gone = || json!({"from": {"kind": "fixture_face", "fixture": "vise-1", "body": "Jaw", "face": "f1"}, "offset": 1.0});
+    for kind in [json!({"strategy": "face"}), json!({"strategy": "parallel3d", "faces": [], "angle": 0.0})] {
+        for lost in ["retract", "clearance"] {
+            let (mut s, setup) = plate();
+            let mut p = passes(21.0, 20.0);
+            p["height_refs"] =
+                json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("top", 15.0), "retract": from("top", 5.0)});
+            p["height_refs"][lost] = gone();
+            let mut kind = kind.clone();
+            (kind["kind"], kind["passes"]) = (json!("three_axis"), p);
+            let op = add_op(&mut s, &setup, kind.clone());
+            // How far over the part the bar is, and the clearance and the retract then.
+            for (over, clearance, retract) in [(1.0, 36.0, 26.0), (30.0, 65.0, 55.0), (31.0, 66.0, 56.0)] {
+                if over > 1.0 {
+                    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": over, "bottom": 0.0}}));
+                }
+                let g = generated(&mut s, &op);
+                let said = height_findings(&g);
+                assert_eq!((said.len(), said[0].0.as_str()), (1, lost), "{g}");
+                assert_eq!(said[0].1.contains("went up"), over > 1.0, "{said:?}");
+                // A 3D toolpath's own moves go no higher than the retract.
+                let highest = if kind["strategy"] == "face" { clearance } else { retract };
+                assert!((g["stats"]["z_max"].as_f64().unwrap() - highest).abs() < 1e-9, "{lost} lost, {over} over: {g}");
+                run(&mut s, "cam.operation.resolve_heights", json!({}));
+                assert_eq!(saved_heights(&s, &op), (20.0 + over, 20.0, clearance, retract), "{lost}");
+            }
+            run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+            run(&mut s, "cam.operation.resolve_heights", json!({}));
+            let (_, _, clearance, retract) = saved_heights(&s, &op);
+            assert_eq!(if lost == "retract" { retract } else { clearance }, if lost == "retract" { 56.0 } else { 66.0 }, "never down");
+        }
+    }
+}
+
+/// Heights out of order beside one that is lost: both are said, also of the same height.
+#[test]
+fn a_lost_height_out_of_order_says_both() {
+    let (mut s, setup) = plate();
+    let gone = json!({"from": {"kind": "face", "face": "Part::gone"}, "offset": 0.0});
+    let mut p = passes(21.0, 20.0);
+    p["height_refs"] = json!({"top": from("model_bottom", 0.0), "bottom": gone, "clearance": from("top", 15.0), "retract": from("top", 5.0)});
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": p}));
+    let said = height_findings(&generated(&mut s, &op));
+    assert_eq!(said.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["bottom", "bottom"], "{said:?}");
+    assert!(said[0].1.contains("not on the part") && said[1].1.contains("above the top"), "{said:?}");
 }
 
 #[test]

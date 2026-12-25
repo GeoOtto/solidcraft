@@ -3,8 +3,8 @@
 //! stock's, a picked face, or the operation's own top) plus an offset, along the tool axis in the
 //! operation's own work plane. Resolved again before every generate (so the part check, which
 //! reads the generated toolpaths, sees them too): a changed model or stock moves them. A height
-//! that can't be resolved keeps its last absolute value (never zero) while the others go on, heights
-//! out of order all keep theirs, and both say so as a finding. `cam.operation.resolve_heights` writes the resolved values into the
+//! that can't be resolved keeps its last absolute value (never zero) while the others go on, a clearance
+//! or retract going up with the top; heights out of order all keep theirs. Both say so as a finding. `cam.operation.resolve_heights` writes the resolved values into the
 //! saved operation, only where they changed.
 
 use serde_json::{Value, json};
@@ -171,7 +171,7 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
         fixture: fixtures,
         face: &face,
     };
-    let (now, gone) = refs.resolve(&levels, last);
+    let (mut now, gone) = refs.resolve(&levels, last);
     let mut lost: Vec<Unresolved> = gone
         .into_iter()
         .map(|u| Unresolved {
@@ -180,6 +180,7 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
             from_fixture: matches!(u.from, HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }),
         })
         .collect();
+    raise_lost(&mut now, last, &mut lost);
     // The order rules typed heights meet (doc's `check_passes`).
     let wrong = if now.bottom > now.top {
         Some(("bottom", "it would be above the top"))
@@ -189,9 +190,25 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
         None
     };
     let Some((height, why)) = wrong else { return Heights { now, lost } };
-    lost.retain(|u| u.height != height);
     lost.push(Unresolved { height, why: why.into(), from_fixture: false });
     Heights { now: last, lost }
+}
+
+/// A clearance or a retract that is lost goes up as far as the top did, and the clearance as far as
+/// the retract: a thicker bar never ends over a rapid. Neither ever goes down.
+fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, lost: &mut [Unresolved]) {
+    let top = (now.top - last.top).max(0.0);
+    let mut raise = |height: &str, z: &mut f64, by: f64| {
+        if by > 0.0
+            && let Some(u) = lost.iter_mut().find(|u| u.height == height)
+        {
+            *z += by;
+            u.why.push_str("; it went up with the top");
+        }
+    };
+    raise("retract", &mut now.retract, top);
+    let retract = now.retract - last.retract;
+    raise("clearance", &mut now.clearance, top.max(retract));
 }
 
 /// `setup` with an earlier setup's in-process stock given as the box around it
@@ -291,6 +308,11 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
             OperationKind::Positional { strategy: k, .. } => (true, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
             OperationKind::MultiAxis(_) => continue,
         };
+        let own_bottom = matches!(
+            &op.kind,
+            OperationKind::ThreeAxis(k) | OperationKind::Positional { strategy: k, .. }
+                if matches!(k, Strategy::Bore { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. })
+        );
         if passes_of(&op.kind).is_none() {
             continue;
         }
@@ -305,7 +327,7 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         let was_at = [p.top, p.clearance_height, p.retract_height];
         // Down to the part's bottom or past it; where that was is not known, past the stock's. A
         // hole's own bottom is worked out from the hole.
-        let own = p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
+        let own = own_bottom && p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
         let through = !own && p.bottom <= lo.unwrap_or(stock_was.0) + ON_LEVEL;
         let up = goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] });
         let down_to = goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]);
@@ -334,7 +356,7 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         {
             set_heights(p, h.now);
         }
-        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let is_at = surely_at(op, was_at);
         let under = was_at.iter().zip(is_at).any(|(b, a)| *b >= stock_was.1 - ON_LEVEL && a < stock_now.1 - ON_LEVEL);
         let short = through && part_now.zip(passes_of(&op.kind)).is_some_and(|((bottom, _), p)| p.bottom > bottom + ON_LEVEL);
         if under || short || (tilted && part_top.is_none()) {
@@ -343,6 +365,20 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
     }
     now.operations = operations;
     left
+}
+
+/// `op`'s top, clearance and retract as saved now, `was` before. One from what holds the part isn't
+/// read here: it may still be there and not go up with the stock, so it counts where it was.
+fn surely_at(op: &Operation, was: [f64; 3]) -> [f64; 3] {
+    let Some(p) = passes_of(&op.kind) else { return was };
+    let from = p.height_refs.as_deref().map(|r| [&r.top, &r.clearance, &r.retract].map(|r| &r.from));
+    let mut now = [p.top, p.clearance_height, p.retract_height];
+    for (k, z) in now.iter_mut().enumerate() {
+        if from.is_some_and(|f| matches!(f[k], HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. })) {
+            *z = z.min(was[k]);
+        }
+    }
+    now
 }
 
 /// Takes the operations of `later`, whose stock is what setup `was` leaves, along where that
@@ -379,7 +415,7 @@ pub(super) fn follow_first_stock(st: &ModelState, was: &Setup, now: &Setup, late
         {
             set_heights(p, h.now);
         }
-        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let is_at = surely_at(op, was_at);
         let under = |((b, a), by): ((&f64, f64), bool)| !by && *b >= top_was - ON_LEVEL && a < top_now - ON_LEVEL;
         if was_at.iter().zip(is_at).zip(from_stock).any(under) {
             left.push(op.id.clone());
