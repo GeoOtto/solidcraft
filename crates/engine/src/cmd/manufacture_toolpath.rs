@@ -19,7 +19,7 @@
 
 /// How many times the cutting feed an adaptive's light cuts run at the most.
 pub use solidcraft_cam_toolpath::adaptive::FEED_UP_MAX as LIGHT_CUTS_UP_TO;
-pub use solidcraft_cam_toolpath::{floor_over, flute_passes};
+pub use solidcraft_cam_toolpath::{FLUTE_SLACK, floor_over, flute_passes};
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;

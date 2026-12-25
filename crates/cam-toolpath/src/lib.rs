@@ -275,7 +275,7 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner: corner_of(tool) })
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner: tool.round_end() })
     }
 }
 
@@ -832,7 +832,7 @@ fn made<K: Regions>(
         let mut within = strategy.clone();
         if let Strategy::Contour2d { passes, .. } = &mut within {
             let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
-            passes.stepdown = one_pass(deep, flutes, corner_of(tool)) + FLUTE_SLACK;
+            passes.stepdown = one_pass(deep, flutes, tool.round_end()) + FLUTE_SLACK;
         }
         held = Some(within);
     }
@@ -2472,11 +2472,6 @@ fn flutes_of(tool: &Tool) -> Option<f64> {
     Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0)
 }
 
-/// The corner radius of `tool`, mm: a ball's is its own radius.
-fn corner_of(tool: &Tool) -> f64 {
-    if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { tool.diameter / 2.0 } else { tool.corner_radius }
-}
-
 /// The deepest one of the passes that take `deep` (mm) goes with `flutes` (mm) and a corner radius
 /// of `corner`. Where one pass does it, the flutes; where it takes more, less the corner, so each
 /// cuts away the foot the corner of the one above left on the wall: at the full flutes it stayed on
@@ -2490,7 +2485,7 @@ fn one_pass(deep: f64, flutes: f64, corner: f64) -> f64 {
 /// a length above zero.
 pub fn flute_passes(deep: f64, tool: &Tool) -> Option<(usize, f64)> {
     let flutes = flutes_of(tool)?;
-    let n = (deep / (one_pass(deep, flutes, corner_of(tool)) + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
+    let n = (deep / (one_pass(deep, flutes, tool.round_end()) + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
     (deep > 0.0 && n.is_finite() && n <= MAX_LEVELS as f64).then(|| (n as usize, deep / n))
 }
 
@@ -2528,7 +2523,7 @@ fn flute_findings(strategy: &Strategy, tool: &Tool, at: [f64; 3]) -> Result<Vec<
     }
     let Strategy::Contour2d { side, finish_passes, .. } = strategy else { return Ok(Vec::new()) };
     let mut out = Vec::new();
-    let finish = flute_levels(passes, Some(flutes), corner_of(tool))?;
+    let finish = flute_levels(passes, Some(flutes), tool.round_end())?;
     if *finish_passes > 0 && finish.len() > 1 {
         let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
         out.push(found(FindingKind::note(&text, &[deepest(&finish), flutes])));

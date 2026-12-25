@@ -575,6 +575,38 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// A contour's own stepdown leaves no rib of the tool's corner on the wall, and the line under it
+/// gives each pass's depth. A ball's round end is over half its flutes, so a rib can stay and
+/// nothing is said of one; a typed stepdown has no line (Vera, 2026-12-25).
+#[test]
+fn a_contours_own_stepdown_leaves_no_rib_of_the_corner() {
+    let said = |tool: Value| {
+        let (mut app, setup) = job();
+        run(&mut app, "cam.tools.add", json!({"tools": [tool]}));
+        let p = program(&mut app);
+        let doc = &app.session.doc;
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+        form.bottom = "12 mm".into();
+        form.drive_defaults(doc);
+        let own = (form.stepdown.clone(), form.contour_passes_said(doc));
+        form.stepdown = "9 mm".into();
+        form.drive_defaults(doc);
+        assert_eq!(form.contour_passes_said(doc), None, "typed");
+        own
+    };
+    let mut tool = end_mill();
+    (tool["flute_length"], tool["shoulder_length"]) = (json!(5.0), json!(5.0));
+    let plain = |count, depth| Some(tr!("ui.cam_op_flute_passes", count = count, depth = depth, flutes = "5 mm").to_string());
+    assert_eq!(said(tool.clone()), ("4.5 mm".into(), plain("2", "4.5 mm")), "9 mm deep, a sharp corner");
+    let mut bull = tool.clone();
+    bull["corner_radius"] = json!(1.0);
+    let no_rib = tr!("ui.cam_op_flute_passes_corner", count = "3", depth = "3 mm").to_string();
+    assert_eq!(said(bull), ("3 mm".into(), Some(no_rib)));
+    let mut ball = tool;
+    ball["kind"] = json!("ball_end_mill");
+    assert_eq!(said(ball).1, plain("4", "2.25 mm"));
+}
+
 /// 3D Adaptive's own stepdown stays under the flutes by the foot of stock the tool's corner leaves on the
 /// walls, so the shank clears it, and the form says so; a typed one stays (Vera, 2026-12-25).
 #[test]

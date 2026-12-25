@@ -45,7 +45,9 @@ use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksRead, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{
+    BorePasses, FLUTE_SLACK, PicksRead, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made,
+};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -986,11 +988,6 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
         field.clone_from(&value);
         *last = Some(value);
     }
-}
-
-/// The flute length of the job's tool `id`, mm; `None` where it has none on record.
-fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
-    doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
 }
 
 /// [`drive`] with a source that may have nothing to say: then a box the form filled goes blank, so
@@ -2167,6 +2164,20 @@ impl OperationForm {
         let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
         let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
         flute_passes(deep, doc.manufacture.tool(&self.tool)?).filter(|(n, _)| *n > 1)
+    }
+
+    /// The line under a contour's own stepdown where the cut takes several passes: how deep each
+    /// goes, and that they leave no rib where none is past the flutes less the corner. A corner over
+    /// half the flutes (a ball) can leave one at these depths too, so there it isn't said.
+    pub(crate) fn contour_passes_said(&self, doc: &Document) -> Option<String> {
+        let (count, deep) = self.contour_passes(doc).filter(|_| self.stepdown_left_alone())?;
+        let tool = doc.manufacture.tool(&self.tool)?;
+        let (count, depth) = (count.to_string(), length_input::shown(doc, deep));
+        Some(if tool.stepdown_cutting_foot().is_some_and(|most| deep <= most + FLUTE_SLACK) {
+            tr!("ui.cam_op_flute_passes_corner", count = &count, depth = &depth).to_string()
+        } else {
+            tr!("ui.cam_op_flute_passes", count = &count, depth = &depth, flutes = &length_input::shown(doc, tool.flute_length)).to_string()
+        })
     }
 
     /// What to check when a contour's top and bottom are the same height: it is made, but cuts no depth.
@@ -6666,19 +6677,10 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         StrategyChoice::Contour => {
             let one_pass = one_pass_hint(doc, form);
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
-            match (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
-                (true, Some((count, _)), Some(flutes)) => {
-                    let rounded = doc.manufacture.tool(&form.tool).is_some_and(|t| t.kind == ToolKind::BallEndMill || t.corner_radius > 0.0);
-                    let (count, flutes) = (count.to_string(), length_input::shown(doc, flutes));
-                    let said = if rounded {
-                        tr!("ui.cam_op_flute_passes_corner", count = &count, flutes = &flutes)
-                    } else {
-                        tr!("ui.cam_op_flute_passes", count = &count, flutes = &flutes)
-                    };
-                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
-                }
+            match form.contour_passes_said(doc) {
+                Some(said) => ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim),
                 // A typed stepdown or height brings the line up or takes it away.
-                _ => note_room(ui),
+                None => note_room(ui),
             }
         }
         StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
