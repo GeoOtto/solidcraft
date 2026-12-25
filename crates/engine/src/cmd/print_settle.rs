@@ -9,6 +9,7 @@ use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settl
 
 use super::CommandSpec;
 use super::print_faces::{Could, Stands, called_out};
+use super::print_progress::{self, PRINT_STOPPED};
 use crate::params::bad;
 use crate::schema::print_features::{PrintLaidRowsParams, PrintPlaceSaid, PrintSettled, PrintSettledRow};
 use crate::schema::{TypedContract, output_schema_for};
@@ -34,6 +35,9 @@ fn compare_places(s: &mut Session, p: &Value) -> Result<Value> {
     let record = s.doc.manufacture.prints.iter().find(|r| r.plane == request.plane);
     let record = record.ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
     let settled = settled(s, record);
+    if print_progress::stopped() {
+        return Err(bad(CMD, PRINT_STOPPED));
+    }
     serde_json::to_value(settled).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -73,6 +77,9 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
     let mut dims = Vec::new();
     let mut today = Vec::new();
     for (number, view, could) in &could {
+        if print_progress::stopped() {
+            break;
+        }
         let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
         let ids: Vec<Option<u32>> = could.places.iter().map(|p| numbered.of(&p.stands)).collect();
         today.push((row, goes_today(row, could, &ids)));
