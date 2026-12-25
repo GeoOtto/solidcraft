@@ -460,6 +460,22 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
     }
 }
 
+/// A slot up to twice the tool's width is opened with one pass down it and no more, whatever its sides
+/// have left: over the load for its length alone, and said so once.
+#[test]
+fn a_narrow_slot_gets_one_pass_full_width_and_its_sides_at_the_load() {
+    for (wide, load) in [(0.6, 0.1), (0.7, 0.03), (0.8, 0.05), (1.0, 0.1)] {
+        let floor = vec![region(rect(0.0, 0.0, 4.0, wide), vec![])];
+        let stock = vec![region(rect(-1.0, -1.0, 3.0, 3.0), vec![])];
+        let case = Case { name: "slot", floor, stock, radius: 0.25, load };
+        for degrees in [0.0, 31.0] {
+            let (case, _, moves) = steered(&case, degrees);
+            let j = judge(&case, &moves, -0.25 * IN);
+            assert!(j.over < 3.4 && j.missed == 0.0 && j.lifts == 1, "{wide} at a load of {load}, {degrees} degrees: {j:?}");
+        }
+    }
+}
+
 /// A level is worked out several ways and the quickest kept: which one may not hang on the feeds, as
 /// a toolpath made before they were changed would no longer be the one made after.
 #[test]

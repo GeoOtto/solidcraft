@@ -51,9 +51,13 @@ const SLOT: f64 = 0.4;
 /// The one pass runs this near the gap's middle (a share of the tool's radius), and is tried where the
 /// tool's centre has up to this much room to either side: in a wider gap passes at the load pay.
 const ONE_PASS: f64 = 0.06;
-const NARROW: f64 = 0.6;
+const NARROW: f64 = 1.5;
+/// A bite over this (radians) has stock all across the tool.
+const FULL_WIDTH: f64 = 2.8;
 /// Another way than straight at it is taken where it saves at least this share of the time.
 const WORTH_IT: f64 = 0.02;
+/// And one with a pass over the load where it saves at least this.
+const WORTH_FULL_WIDTH: f64 = 0.15;
 /// How far (mm) a pass keeps inside the area, so that its fitted arcs do not leave it.
 const KEEP_IN: f64 = 0.006;
 /// How far (mm) the fitted lines and arcs may lie from the steps.
@@ -62,6 +66,8 @@ const FIT: f64 = 0.004;
 const CRUMB: f64 = 0.254;
 /// A bite under this (radians) is none.
 const NO_BITE: f64 = 0.02;
+/// A pass ends where all it still takes is this thick (mm, .0003 in): less than is cut along a wall.
+const SKIN: f64 = 0.008;
 /// What a place with no bite, but nearer than a link's gap to stock, is told as (radians).
 const BESIDE: f64 = 2e-6;
 /// The bite (radians) a link may have where it is made straight over a corner a hair wide: it runs
@@ -625,15 +631,16 @@ impl<'a, K: Regions> Level<'a, K> {
 }
 
 impl<'a, K: Regions> Level<'a, K> {
-    /// Keeps the tool's centre in `area` from here on.
-    fn keep_in(&mut self, area: &'a [Region2]) {
+    /// Keeps the tool's centre in `area` from here on. What lies in its outermost `slack` of reach is
+    /// left for later.
+    fn keep_in(&mut self, area: &'a [Region2], slack: f64) {
         for m in &mut self.marks.0 {
             *m &= !(MAY | SIDE);
         }
         self.sq.fill(area, &mut self.marks, MAY);
         self.sq.near_sides(area, KEEP_IN + self.sq.size, &mut self.marks, SIDE);
         let (r, size) = (self.r, self.sq.size);
-        self.marks.set_by_distance(&self.sq, (MAY, false), r, FOR_NOW, &|d| d <= r - size);
+        self.marks.set_by_distance(&self.sq, (MAY, false), r, FOR_NOW, &|d| d <= r - size - slack);
         for m in &mut self.marks.0 {
             if *m & (LEFT | LATER) != 0 {
                 *m = *m & !(LEFT | LATER) | if *m & FOR_NOW != 0 { LEFT } else { LATER };
@@ -1115,6 +1122,7 @@ impl<'a, K: Regions> Level<'a, K> {
         let (mut kept, mut sure) = (1, 0);
         let before = self.taken;
         let mut idle = 0.0;
+        let no_bite = side_cut_angle(SKIN.min(self.r), self.r).max(NO_BITE);
         let mut turn = 0.0;
         let mut tight = 0.0;
         loop {
@@ -1149,7 +1157,7 @@ impl<'a, K: Regions> Level<'a, K> {
             }
             self.mark(at);
             out.push(at);
-            if took < NO_BITE {
+            if took < no_bite {
                 idle += s;
                 if idle > 0.6 * self.r {
                     break;
@@ -1157,7 +1165,7 @@ impl<'a, K: Regions> Level<'a, K> {
             } else {
                 idle = 0.0;
             }
-            if took > NO_BITE {
+            if took > no_bite {
                 kept = out.len();
                 // From here on the pass is kept up to here at the least.
                 if kept > 2 && self.taken > before {
@@ -1947,12 +1955,12 @@ pub fn clear_level<K: Regions>(
     let mut ways = solidcraft_cam_par::map(3, |i| if i == 0 { straight().map(Some) } else { middle(i == 2) }).into_iter();
     let Some(mut best) = ways.next().transpose()?.flatten() else { return Err(ToolpathError::NoGeometry) };
     let mut took = time(&best.0.moves, feeds.cutting);
-    for way in ways {
+    for (way, worth) in ways.zip([WORTH_IT, WORTH_FULL_WIDTH]) {
         match way {
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Ok(Some(w)) if w.0.uncut.len() <= best.0.uncut.len() => {
                 let t = time(&w.0.moves, feeds.cutting);
-                if t < (1.0 - WORTH_IT) * took {
+                if t < (1.0 - worth) * took {
                     (best, took) = (w, t);
                 }
             }
@@ -2034,11 +2042,9 @@ fn cleared<K: Regions>(
     let size = level.sq.size;
     level.refresh_all();
     if !first.is_empty() {
-        level.keep_in(first);
+        level.keep_in(first, if one_pass { 3.0 * ONE_PASS * r } else { 0.0 });
     }
     let mut early = !first.is_empty();
-    // Which of `cut` run full width along a narrow gap.
-    let mut full: Vec<usize> = Vec::new();
     let limit = side_cut_angle(ae, r);
     let holds = [
         Hold { aim: limit, most: limit * 1.1, bend: BEND * r },
@@ -2057,6 +2063,10 @@ fn cleared<K: Regions>(
         stop.check()?;
         let mut starts = level.starts();
         starts.retain(|(k, _)| !vain.iter().any(|v| level.sq.at(*v).dist(level.sq.at(*k)) < 2.5 * size));
+        if early && one_pass {
+            // Not back along the gap for what the pass left at its sides.
+            starts.retain(|(k, _)| level.stock_by(*k) > 2);
+        }
         if starts.is_empty() {
             if hard + 1 < holds.len() && !vain.is_empty() {
                 hard += 1;
@@ -2065,7 +2075,7 @@ fn cleared<K: Regions>(
             }
             if early && !cut.is_empty() {
                 early = false;
-                level.keep_in(area);
+                level.keep_in(area, 0.0);
                 vain.clear();
                 hard = 0;
                 continue;
@@ -2075,7 +2085,7 @@ fn cleared<K: Regions>(
             let Some(g) = pieces.iter().enumerate().position(|(i, _)| (early || !entered[i]) && level.stands_in(i, ae * ae)) else {
                 if early {
                     early = false;
-                    level.keep_in(area);
+                    level.keep_in(area, 0.0);
                     continue;
                 }
                 break;
@@ -2086,7 +2096,7 @@ fn cleared<K: Regions>(
             let Ok((c, h)) = crate::adaptive::entry(&pieces[g], r, &radii, stop) else {
                 if early {
                     early = false;
-                    level.keep_in(area);
+                    level.keep_in(area, 0.0);
                 }
                 continue;
             };
@@ -2130,8 +2140,11 @@ fn cleared<K: Regions>(
         };
         let link = level.pulled(&link)?;
         let before = level.taken;
-        let wide = level.marks.has(k, TIGHT_THERE) || early && one_pass;
-        let hold = if wide { Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r } } else { holds[hard] };
+        let hold = if level.marks.has(k, TIGHT_THERE) || early && one_pass {
+            Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r }
+        } else {
+            holds[hard]
+        };
         let points = level.pass(start, way, hold, stop)?;
         if points.len() < 3 || level.taken == before {
             level.unmark(0);
@@ -2146,9 +2159,6 @@ fn cleared<K: Regions>(
         }
         let segs = with_end_run_out(&level, fitted(&level, &points, stop)?);
         at = segs.last().map(|s| s.end()).or(at);
-        if wide {
-            full.push(cut.len());
-        }
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
         vain.clear();
         hard = 0;
@@ -2209,6 +2219,7 @@ fn cleared<K: Regions>(
     let mut told = Told::default();
     let mut slowed: Vec<Vec<(f64, f64, f64)>> = Vec::with_capacity(cut.len());
     let mut findings = Vec::new();
+    let mut full: Option<(Option<Vec2>, f64)> = None;
     let segs = || cut.iter().map(|c| &c.1);
     Exact::new(kernel, material, r, feeds.link_gap, segs()).along(segs(), feeds.link_gap, stop, |i, bites| {
         let (run, segs) = &cut[i];
@@ -2217,6 +2228,19 @@ fn cleared<K: Regions>(
             told.link_bite = bites.iter().fold(told.link_bite, |m, b| m.max(b.1));
         }
         if run.down.is_none() {
+            // How long it is in stock all across.
+            let (mut from, mut long) = (0.0, 0.0);
+            for &(to, bite) in bites {
+                if bite > FULL_WIDTH {
+                    long += to - from;
+                }
+                from = to;
+            }
+            if long > 2.0 * r {
+                let slowest = bites.iter().filter(|b| b.1 > FULL_WIDTH).map(|b| slow_factor(limit, b.1)).fold(1.0, f64::min);
+                let (_, least) = full.get_or_insert((segs.get(segs.len() / 2).map(|s| s.point_at(0.5)), 1.0));
+                *least = slowest.min(*least);
+            }
             findings.extend(overloads(segs, bites, limit).into_iter().map(|(at, angle, length)| Finding {
                 at: v3(at, z),
                 kind: FindingKind::EngagementOverLimit { angle, limit, length, spots: 1, longest: 0.0 },
@@ -2224,9 +2248,7 @@ fn cleared<K: Regions>(
         }
     })?;
     // Said once a level, at the first of them, with the slowest feed of all.
-    let slowest = full.iter().filter_map(|i| slowed.get(*i)).flatten().map(|s| s.2).fold(1.0, f64::min);
-    let gap = full.first().and_then(|i| cut.get(*i)).and_then(|(_, segs)| segs.get(segs.len() / 2)).map(|s| s.point_at(0.5));
-    if let Some(at) = gap.filter(|_| slowest < 1.0) {
+    if let Some((Some(at), slowest)) = full.filter(|f| f.1 < 1.0) {
         findings.push(Finding { at: v3(at, z), kind: FindingKind::note(format!("{FULL_WIDTH_NOTE}{:.0}%", 100.0 * slowest), &[]) });
     }
     let mut path = Path::new(*feeds);
@@ -2283,7 +2305,7 @@ fn cleared<K: Regions>(
 }
 
 /// What is said of a pass cut full width along a narrow gap; how far its feed is slowed follows.
-pub const FULL_WIDTH_NOTE: &str = "The first pass down a narrow gap here is cut full width, with the feed slowed to as little as ";
+pub const FULL_WIDTH_NOTE: &str = "The tool runs full width down a narrow gap here, with the feed slowed to as little as ";
 
 /// The part of `area` farthest from the walls stock stands along: up to `half` to either side of
 /// its middle. Empty where no wall is, no middle that far from one, or one farther than `room`.
