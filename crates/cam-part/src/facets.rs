@@ -1051,8 +1051,7 @@ impl Facets {
         let mut volume = 0.0;
         for t in &tris {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
-            let n = (b - a).cross(c - a);
-            face_normal.push(n.normalized().ok_or_else(|| "a facet has no area".to_string())?);
+            face_normal.push(facet_normal(a, b, c).ok_or_else(|| "a facet has no area".to_string())?);
             volume += a.dot(b.cross(c)) / 6.0;
         }
         if beside_bare.is_none() && !(volume > 0.0) {
@@ -1881,6 +1880,21 @@ fn crosses(p: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> Option<i32> {
     Some(if det < 0.0 { 1 } else { -1 })
 }
 
+/// The least a facet's width (mm) may be for it to have a side: far below what corners are welded
+/// at, and far above what coordinates of some metres are rounded to.
+const LEAST_WIDTH: f64 = 1e-10;
+
+/// The unit normal of the facet `a`, `b`, `c` (counter-clockwise seen from outside); `None` where
+/// its corners are in a line. A small needle has one too: its area alone, a millionth of a
+/// millimetre by a thousandth, would pass for none, and splitting its neighbours never gives it
+/// more, so a face with a few of them was given up (a casting picked as stock, 2026-12-25).
+fn facet_normal(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
+    let across = (b - a).cross(c - a);
+    let long = a.dist(b).max(b.dist(c)).max(c.dist(a));
+    let area = across.len();
+    across.normalized().or_else(|| (area > long * LEAST_WIDTH).then(|| across * (1.0 / area)))
+}
+
 /// How many times [`without_flat`] goes over the facets: a row of flat ones needs a pass each.
 const FLAT_PASSES: usize = 256;
 
@@ -1894,7 +1908,7 @@ const FLAT_PASSES: usize = 256;
 /// `faces` is the face each is on, kept in step (or empty).
 fn without_flat(tris: &mut Vec<[u32; 3]>, faces: &mut Vec<u32>, nodes_at: &[Vec3], gaps: bool) -> Result<(), Broken> {
     let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
-    let is_flat = |t: &[u32; 3]| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).normalized().is_none();
+    let is_flat = |t: &[u32; 3]| facet_normal(at(t[0]), at(t[1]), at(t[2])).is_none();
     let mut flat: Vec<usize> = tris.iter().enumerate().filter(|(_, t)| is_flat(t)).map(|(n, _)| n).collect();
     if flat.is_empty() {
         return Ok(());
