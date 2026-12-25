@@ -772,7 +772,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
             });
             if card.job.is_some() {
                 ui.horizontal(|ui| {
-                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Inline);
                     if ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked() {
                         (card.job, card.answer) = (None, Answer::Stopped);
                     }
@@ -788,7 +788,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 }
                 Answer::Stopped => {
                     ui.horizontal(|ui| {
-                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Note("rev_compare_stopped"));
+                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Inline);
                         if ui_kit::button(ui, tr!("ui.rev_compare.again"), ui_kit::Button::Small).clicked() {
                             card.read = None;
                         }
