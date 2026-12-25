@@ -500,14 +500,14 @@ impl Cut {
     fn through(&self, stock: &mut DexelStock, axis: usize, within: (f64, f64), stopped: &dyn Fn() -> bool) -> std::result::Result<(), String> {
         let wide = self.cutter.max_radius(|_| true);
         let near = |s: &Span| {
-            let upright = s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18;
+            let upright = s.fixed_axis() && (s.axis_from - Vec3::Z).length() < 1e-9;
             // Half a square past the edge too: a column stands for its whole square.
             let r = stock.cell() + if upright { wide } else { wide + self.cutter.length() };
             let (a, b) = if axis == 0 { (s.from.x, s.to.x) } else { (s.from.y, s.to.y) };
             a.min(b) - r <= within.1 && a.max(b) + r >= within.0
         };
         let spans: Vec<Span> = self.spans.iter().filter(|s| near(s)).copied().collect();
-        let columns = |s: &Span| ((s.to - s.from).len() + 2.0 * wide) * 2.0 * wide / (stock.cell() * stock.cell());
+        let columns = |s: &Span| ((s.to - s.from).length() + 2.0 * wide) * 2.0 * wide / (stock.cell() * stock.cell());
         let mut ends = Vec::new();
         let (mut count, mut work) = (0, 0.0);
         for (k, s) in spans.iter().enumerate() {
