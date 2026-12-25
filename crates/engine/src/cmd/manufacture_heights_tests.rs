@@ -159,6 +159,15 @@ fn a_lost_retract_or_clearance_goes_up_with_the_bar_and_never_down() {
             run(&mut s, "cam.operation.resolve_heights", json!({}));
             let (_, _, clearance, retract) = saved_heights(&s, &op);
             assert_eq!(if lost == "retract" { retract } else { clearance }, if lost == "retract" { 56.0 } else { 66.0 }, "never down");
+            // Thin and thick again and again lifts it no further.
+            for over in [31.0, 1.0, 31.0, 40.0] {
+                run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": over, "bottom": 0.0}}));
+                run(&mut s, "cam.operation.resolve_heights", json!({}));
+                let (_, _, clearance, retract) = saved_heights(&s, &op);
+                let most = f64::max(over, 31.0);
+                let want = if lost == "retract" { 25.0 + most } else { 35.0 + most };
+                assert_eq!(if lost == "retract" { retract } else { clearance }, want, "{lost}, {over} over");
+            }
         }
     }
 }

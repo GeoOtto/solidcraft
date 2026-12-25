@@ -1273,6 +1273,10 @@ pub struct HeightRef {
     /// The height itself is `from` and `offset`. Older files have none: typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follows: bool,
+    /// Of a clearance or a retract whose `from` can't be found any more and that went up with the
+    /// top: how far over the top it was when it was last known (mm). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_over_top: Option<f64>,
 }
 
 /// What a height is measured from.

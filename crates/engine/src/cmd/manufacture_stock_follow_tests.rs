@@ -144,7 +144,7 @@ fn set_heights(s: &mut Session, op: usize, top: f64, nobody_typed: bool) {
     use solidcraft_doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs};
     let kind = &mut program(s).setups[0].operations[op].kind;
     let p = super::super::manufacture_heights::passes_mut(kind).unwrap();
-    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows, lost_over_top: None };
     p.height_refs = Some(Box::new(HeightRefs {
         top: at(top, false),
         bottom: at(top - 0.05, false),
@@ -348,7 +348,7 @@ fn face_op(s: &mut Session, setup: &Value, [top, bottom, clearance, retract]: [f
     let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 1000.0, "cutting_feed": 250.0, "plunge_feed": 100.0});
     let id = run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
     let op = program(s).setups.iter_mut().flat_map(|x| &mut x.operations).find(|o| o.id == id).unwrap();
-    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows, lost_over_top: None };
     super::super::manufacture_heights::passes_mut(&mut op.kind).unwrap().height_refs = Some(Box::new(HeightRefs {
         top: at(top, false),
         bottom: at(bottom, false),
