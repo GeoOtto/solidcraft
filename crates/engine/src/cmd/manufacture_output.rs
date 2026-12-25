@@ -284,7 +284,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, units);
+            // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
+            // and another run's stock said as such, never as the part.
+            let name = match &h.run {
+                Some(run) => format!("{} in {run}", name_of(&h.operation)),
+                None => name_of(&h.operation),
+            };
+            let mut issue = issue_of(&h.operation, &name, &event, units);
+            if let Some(met) = &h.met {
+                issue.message = issue.message.replace("hits the part", &format!("hits {met}"));
+            }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -308,6 +317,14 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     if check.cancelled {
         unchecked.push("the part check was stopped before every toolpath was checked".into());
+    }
+    // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    if let Some(h) = check.link_height {
+        let offset = check.link_offset.as_deref().unwrap_or("G54");
+        warnings.push(format!(
+            "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
+            length_words(h, display_units(s))
+        ));
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
@@ -516,7 +533,7 @@ fn build_sheet_with(
 /// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
 /// box; the setup's own findings and the part check say the rest).
 fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
-    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+    let Ok(placed) = solidcraft_cam_fixture::place_setup(setup, None) else { return sheet::SetupExtras::default() };
     let workholding = setup
         .workholding
         .iter()
@@ -612,10 +629,12 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings, and
+    // the vises it also runs on checked against the workholding as it is now (Verify Vera, #616):
+    // one edited since, say turned, is left out of the runs and named.
     let m = &s.doc.manufacture;
     let setup = m.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
-    let mut setup = setup.with_pre_op_findings(&m.setups);
+    let mut setup = solidcraft_doc::manufacture::setup_for_readers(&m.setups, setup);
     setup.findings.extend(super::manufacture_stock_follow::stock_finding(s, &setup));
     Ok(setup)
 }
@@ -1107,6 +1126,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
     unchecked.extend(on_machine.unchecked);
+    // A vise's typed offset place that disagrees with where it stands (several parts per run).
+    unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
     unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
