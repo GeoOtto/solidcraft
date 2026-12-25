@@ -399,6 +399,7 @@ pub(crate) fn simulate_asked(
         // with a skin): where an eroded part met it, this run's own cut took that material away.
         let began = check.as_ref().map(|_| strip.copy());
         let mut removed = 0.0;
+        let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
@@ -437,40 +438,56 @@ pub(crate) fn simulate_asked(
                 }
                 continue;
             }
-            for i in 0..=n {
-                if i == 0 && !span.rapid {
+            let first = usize::from(!span.rapid);
+            let upright = span.fixed_axis() && span.axis_from.x == 0.0 && span.axis_from.y == 0.0 && span.axis_from.z > 0.0;
+            let at = |i: usize| span.at(i as f64 / n as f64);
+            for (p, part) in PARTS.into_iter().enumerate() {
+                if !span.rapid && part == ToolPart::Flutes {
                     continue;
                 }
-                let pose = span.at(i as f64 / n as f64);
-                for (p, part) in PARTS.into_iter().enumerate() {
-                    if !span.rapid && part == ToolPart::Flutes {
+                // The poses still to look at, the next ones last: a stretch of them is passed
+                // over whole where nothing stands under the tool all along it, else it is halved.
+                stretches.clear();
+                if first <= n {
+                    stretches.push((first, n));
+                }
+                while let Some((from, to)) = stretches.pop() {
+                    if upright && to - from >= STRETCH {
+                        if !strip.clear_along(&cutter, at(from).tip, at(to).tip, |q| q == part) {
+                            let mid = from + (to - from) / 2;
+                            stretches.push((mid + 1, to));
+                            stretches.push((from, mid));
+                        }
                         continue;
                     }
-                    let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
-                        let within = inner.is_some() && inner_clear;
-                        // Asked only where it can count: a narrow part on a feed move, within.
-                        let own = within
-                            && !span.rapid
-                            && narrow.get(p).copied().unwrap_or(false)
-                            && match (inner, began.as_ref()) {
-                                (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
-                                _ => false,
+                    for i in from..=to {
+                        let pose = at(i);
+                        let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
+                        if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
+                            let within = inner.is_some() && inner_clear;
+                            // Asked only where it can count: a narrow part on a feed move, within.
+                            let own = within
+                                && !span.rapid
+                                && narrow.get(p).copied().unwrap_or(false)
+                                && match (inner, began.as_ref()) {
+                                    (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
+                                    _ => false,
+                                };
+                            // Asked only where it can count: within, with the setup's first stock known.
+                            let skin = match own_cuts.as_mut() {
+                                Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                                _ => Skin::default(),
                             };
-                        // Asked only where it can count: within, with the setup's first stock known.
-                        let skin = match own_cuts.as_mut() {
-                            Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
-                            _ => Skin::default(),
-                        };
-                        found
-                            .entry((span.move_index, span.rapid, p))
-                            .and_modify(|h| {
-                                h.depth = h.depth.max(depth);
-                                h.within &= within;
-                                h.own |= own;
-                                h.skin.and(skin);
-                            })
-                            .or_insert(Hit { first: (k, i), depth, within, own, skin });
+                            found
+                                .entry((span.move_index, span.rapid, p))
+                                .and_modify(|h| {
+                                    h.depth = h.depth.max(depth);
+                                    h.within &= within;
+                                    h.own |= own;
+                                    h.skin.and(skin);
+                                })
+                                .or_insert(Hit { first: (k, i), depth, within, own, skin });
+                        }
                     }
                 }
             }
@@ -604,6 +621,9 @@ impl OwnCuts<'_> {
         strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, rows)
     }
 }
+
+/// A stretch of fewer poses than this is looked at pose by pose.
+const STRETCH: usize = 4;
 
 /// How far a retract may move across, mm, and still be straight up.
 const RETRACT_ACROSS: f64 = 1e-6;
