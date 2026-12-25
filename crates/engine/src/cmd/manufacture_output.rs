@@ -786,11 +786,6 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
             let op = name_of(id);
             let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. } | FindingKind::StockChangeBroken { .. })).then(|| id.clone());
             let line = match &f.kind {
-                // No vise or fixture in the setup at all (George's card, 2026-12-09: entered from
-                // outside anyway, with a red warning): said as that, not as a fixture left out.
-                FindingKind::FixtureUnchecked { fixture, .. } if fixture == solidcraft_cam_toolpath::fixtures::NO_WORKHOLDING && setup.workholding.is_empty() && setup.fixture_bodies.is_empty() => {
-                    format!("{op} comes down beside the stock to cut in from the side, and the setup has no vise or fixture to check those entries against: make sure those sides are clear")
-                }
                 // The setup's own line says it once, for every operation.
                 FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
                 FindingKind::FixtureUnchecked { fixture, reason } if model::kept_off_as_drawn(reason) => {
