@@ -918,7 +918,7 @@ fn a_new_drilling_leaves_out_a_hole_with_part_over_it() {
     assert_eq!(form.geometry.len(), 2, "every hole stays until the part is read");
     drop_covered(&mut app, None, &mut form);
     assert_eq!((form.geometry.len(), form.diameters.len()), (1, 1), "{:?}", form.geometry);
-    assert_eq!((form.note.as_deref(), form.auto_holes_said.ends_with(&covered("8 mm"))), (None, true), "{}", form.auto_holes_said);
+    assert_eq!(form.note, Some(covered("8 mm")), "said on the form, not only in the row's hover");
     let every: Vec<String> = all_holes(&mut app, &form).into_iter().filter(|(_, d)| (d - 8.0).abs() < 1e-6).map(|(r, _)| r).collect();
     assert_eq!(every.len(), 2);
     // Added by hand, it stays.

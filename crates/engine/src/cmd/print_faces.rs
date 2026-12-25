@@ -400,7 +400,8 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
     if cand.what == BOLT_CIRCLE {
         let circles = bolt_circles(size, &alike);
         let circles = if alike.cut { circles.max(2) } else { circles };
-        // "2X" on one is how many holes it has, or how many circles there are.
+        // "2X" on one is how many holes it has, or how many circles there are. "3X" on three circles
+        // of three holes is taken for the circles: the size is the same on each.
         return if u32::try_from(circles).is_ok_and(|n| n == size.count) { 1 } else { circles };
     }
     let round = radius_of(cand).is_some();
@@ -607,8 +608,7 @@ fn radius_of(cand: &PrintCandidate) -> Option<f64> {
 /// Whether the callout is for the side its view shows, and for the far one: `FARSIDE` or
 /// `NEARSIDE` alone says one, anything else both.
 fn sides_of(text: &str) -> (bool, bool) {
-    let text: String = text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
-    let (near, far) = (text.contains("NEARSIDE"), text.contains("FARSIDE"));
+    let (near, far) = solidcraft_io::print_callouts::sides_said(text);
     (near || !far, far || !near)
 }
 
@@ -814,6 +814,7 @@ mod tests {
         assert_eq!(sides_of("Ø.500 FAR SIDE"), (false, true));
         assert_eq!(sides_of("Ø.500 NEAR SIDE"), (true, false));
         assert_eq!(sides_of("2X .250 NEARSIDE & FARSIDE"), (true, true));
+        assert_eq!(sides_of("\u{00D8}.250 NEAR & FAR SIDE"), (true, true));
         assert_eq!(sides_of("Ø.500 THRU"), (true, true));
     }
 }

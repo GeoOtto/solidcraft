@@ -321,6 +321,17 @@ fn counts_on_each_side_add_up() {
     assert_eq!(c[0].count, Some(4));
 }
 
+/// "NEAR & FAR SIDE" with no number is one on each side; it was read as one place.
+#[test]
+fn near_and_far_side_with_no_number_is_two() {
+    for (text, count) in [("NEARSIDE & FARSIDE", Some(2)), ("NEAR & FAR SIDE", Some(2)), ("FAR SIDE", None), ("(4) NEAR AND FAR SIDE", Some(4))] {
+        let c = read(vec![span("\u{00D8}.250 \u{21A7}.50", 100.0, 100.0, 3.0, 0.0), span(text, 100.0, 95.5, 3.0, 0.0)]);
+        assert_eq!((c.len(), c[0].value, c[0].count), (1, Some(0.25), count), "{text}: {c:#?}");
+    }
+    let c = read(vec![span("\u{00D8}.250 THRU", 100.0, 100.0, 3.0, 0.0), span("C'SINK NEAR & FAR SIDE", 100.0, 95.5, 3.0, 0.0)]);
+    assert_eq!(c[0].count, None, "{c:#?}");
+}
+
 #[test]
 fn a_sentence_is_a_note() {
     let c = read(vec![span("BREAK ALL SHARP EDGES .010 MAX", 100.0, 100.0, 3.0, 0.0)]);

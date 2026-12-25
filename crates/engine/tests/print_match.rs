@@ -1505,6 +1505,17 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     };
     let row = listed(&mut s, untold);
     assert!(row["one_of"].as_u64().is_some_and(|n| n > 1) && row["confirmed"] != true && row["state"] == "waiting", "{row}");
+    assert_eq!(row["on_view"], true, "{row}");
+    // One whose words are on none of the views laid is not told to lay the print again.
+    let area_of = |s: &mut Session, area: Option<[f64; 4]>| {
+        let print = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0];
+        std::mem::replace(&mut print.rows.iter_mut().find(|r| r.number == untold).unwrap().area, area)
+    };
+    let area = area_of(&mut s, Some([-20.0, -20.0, -10.0, -15.0]));
+    assert_eq!(listed(&mut s, untold)["on_view"], false);
+    let off = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask(untold), {"number": 999}]}));
+    assert!(off["left"][0]["why"].as_str().unwrap().contains("on none of the views laid on the part"), "{off}");
+    area_of(&mut s, area);
 
     // One accepted before the print's lines were gone by stays, and says it is one of several when the
     // print is laid again; the ones told don't.
@@ -1735,6 +1746,15 @@ fn a_size_that_rounds_to_the_printed_one_as_well_is_in_doubt() {
     // A person says which.
     let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1, "pick": 1}]}));
     assert!((done["accepted"][0]["model_mm"].as_f64().unwrap() - 1.125 * 25.4).abs() < 1e-6 && done["accepted"][0]["one_of"].is_null(), "{done}");
+
+    // The other is outside the print's tolerance: only one is meant, whoever ticks it.
+    let mut s = slotted(4.0, &[[0.2, 1.13], [2.0, 1.125]]);
+    let mut tight = dim(1, "1.13", 2);
+    tight["deviations"] = json!([0.003, -0.003]);
+    let plane = run(&mut s, "print.to_model", print_of(json!([tight]), "in"))["plane"].as_u64().unwrap();
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 999}]}));
+    assert!((done["accepted"][0]["model_mm"].as_f64().unwrap_or_default() - 1.13 * 25.4).abs() < 1e-6, "{done}");
+    assert_eq!((row(&s, 0).one_of, row(&s, 0).size.unwrap().picked), (None, false));
 
     // The same for holes; "2X" says it is the size there are two of.
     for (count, waits) in [(1, true), (2, false)] {
