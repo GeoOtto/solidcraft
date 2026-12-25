@@ -117,16 +117,16 @@ impl Events {
             self.put(e);
         }
     }
-    /// The events to report, at most `cap`, in move order, and whether any were left out. Past the
+    /// The events to report, at most `cap`, in move order, and what was left out. Past the
     /// cap the worst of each kind stays whatever the others are; then a hit on a rapid (`rapid`
     /// says which moves are) before one at feed, and a gouge or a fixture hit before a shank or
     /// holder rubbing stock; a plain hit before one within the erosion, and one in a cut's skin,
     /// which is no hit, last of all. Among like ones the deepest, then the earliest (Verify Vera,
     /// 2026-12-23: a thousand rubs must never crowd out a rapid through stock).
-    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, bool) {
+    fn listed(self, cap: usize, rapid: &dyn Fn(usize) -> bool) -> (Vec<SimEvent>, LeftOff) {
         let mut events: Vec<SimEvent> = self.found.into_values().collect();
         if events.len() <= cap {
-            return (events, false);
+            return (events, LeftOff::Nothing);
         }
         events.sort_by(|a, b| {
             let light = |e: &SimEvent| {
@@ -141,11 +141,22 @@ impl Events {
         let mut ranked: Vec<(bool, SimEvent)> =
             events.into_iter().map(|e| (!kinds.insert((e.kind.key(), e.within_erosion, e.in_cut_skin)), e)).collect();
         ranked.sort_by_key(|(more, _)| *more);
+        let left_off = if ranked.iter().skip(cap).all(|(_, e)| e.in_cut_skin) { LeftOff::CutSkin } else { LeftOff::Hits };
         ranked.truncate(cap);
         let mut events: Vec<SimEvent> = ranked.into_iter().map(|(_, e)| e).collect();
         events.sort_by_key(SimEvent::order);
-        (events, true)
+        (events, left_off)
     }
+}
+
+/// What a report's list left out past its cap ([`Events::listed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftOff {
+    Nothing,
+    /// Only brushes of a cut's own skin (`in_cut_skin`), which are no hits.
+    CutSkin,
+    /// At least one that is, or may be, a hit.
+    Hits,
 }
 
 /// Whether move `m` of `toolpath` is a rapid.
@@ -188,6 +199,10 @@ pub struct SimReport {
     pub events: Vec<SimEvent>,
     /// Whether more events were found than `max_events`.
     pub truncated: bool,
+    /// Whether one of those past `max_events` was, or may be, a hit: `false` with `truncated` when
+    /// all of them only brush the skin a cut left (`in_cut_skin`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hits_left_off: bool,
     /// Moves that could not be followed, in move order: nothing they did was cut or checked, so
     /// each must be shown as a problem, never as clear. The run went on past them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -474,8 +489,9 @@ pub(crate) fn simulate_asked(
         }
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
-    let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
-    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
+    let (events, left_off) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
+    let (truncated, hits_left_off) = (left_off != LeftOff::Nothing, left_off == LeftOff::Hits);
+    Ok(SimReport { removed_volume: removed, events, truncated, hits_left_off, left_out, skin_brushes })
 }
 
 /// Whether what a tool met in a strip is the skin of a cut ([`Strip::in_cut_skin`]), the cuts just
@@ -1594,7 +1610,8 @@ impl PartPlan {
                 break;
             }
         }
-        let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
+        let (events, left_off) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
+        let truncated = left_off != LeftOff::Nothing;
         let left_out = merged(self.left_out.clone(), unanswered);
         PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
     }
