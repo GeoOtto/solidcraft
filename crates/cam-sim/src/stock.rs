@@ -15,7 +15,7 @@ use solidcraft_cam_model::Stock;
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::{Cutter, ToolPart};
+use crate::cutter::{Cutter, Sweep, ToolPart};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
@@ -120,11 +120,31 @@ impl DexelStock {
     /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
     /// may be (its centre within `pad` of the ring), so the columns hold all the material.
     pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
+        DexelStock::round_in(center, radius, inner, z_min, z_max, cell, pad, None)
+    }
+
+    /// [`DexelStock::round`], of the piece of it between two corners across X and Y alone.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn round_in(
+        center: [f64; 3],
+        radius: f64,
+        inner: f64,
+        z_min: f64,
+        z_max: f64,
+        cell: f64,
+        pad: f64,
+        window: Option<([f64; 2], [f64; 2])>,
+    ) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
         }
-        let mut s = DexelStock::grid([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius], cell, z_max)?;
+        let (mut min, mut max) = ([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius]);
+        if let Some((lo, hi)) = window {
+            min = [min[0].max(lo[0]), min[1].max(lo[1])];
+            max = [max[0].min(hi[0]), max[1].min(hi[1])];
+        }
+        let mut s = DexelStock::grid(min, max, cell, z_max)?;
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
@@ -250,6 +270,11 @@ impl DexelStock {
         self.top
     }
 
+    /// Whether `other` stands on the same grid (its columns are this one's, one for one).
+    pub(crate) fn same_grid(&self, other: &DexelStock) -> bool {
+        self.nx == other.nx && self.ny == other.ny && self.cell == other.cell && self.x0 == other.x0 && self.y0 == other.y0
+    }
+
     fn layout(&self) -> Layout {
         Layout { x0: self.x0, y0: self.y0, cell: self.cell, nx: self.nx, top: self.top }
     }
@@ -341,6 +366,40 @@ impl DexelStock {
         removed.into_iter().sum::<f64>() * cell * cell
     }
 
+    /// Takes away everything the whole tool passes on `spans`, rapids too, shank and holder too:
+    /// what is left has been met by none of them. For telling what is certainly still there
+    /// ([`crate::sure_hits`]). `false` when a span turns the tool, which is not cut exactly:
+    /// nothing is taken then.
+    pub(crate) fn take_all(&mut self, cutter: &Cutter, spans: &[Span]) -> bool {
+        if spans.iter().any(|s| !s.fixed_axis()) {
+            return false;
+        }
+        self.in_strips(|strip| {
+            for span in spans {
+                // The flutes as they are cut elsewhere, then all of the tool.
+                strip.cut_span(cutter, span);
+                strip.cut_straight(cutter, span, |_| true);
+            }
+        });
+        true
+    }
+
+    /// About how much work [`DexelStock::take_all`] is for `spans`, one move's after another's, as
+    /// a count of columns passed over: the same on every computer. A move is worth
+    /// [`MOVE_WORK`] of them before its first. One that climbs, falls or stands tilted can pass
+    /// over a column again and again and find something to work out every time, where a level one
+    /// leaves nothing above it, so its columns count [`SLOPED_WORK`] times.
+    pub(crate) fn work_of(&self, cutter: &Cutter, spans: &[Span]) -> f64 {
+        let g = self.layout();
+        let columns = |s: &Span| {
+            let ((lo_a, hi_a), (lo_b, hi_b)) = cutter.bounds(s.from, s.axis_from, |_| true).zip(cutter.bounds(s.to, s.axis_from, |_| true))?;
+            let (i0, i1, j0, j1) = g.range(lo_a.min(lo_b), hi_a.max(hi_b), (0, self.ny))?;
+            Some(((i1 - i0 + 1) * (j1 - j0 + 1)) as f64)
+        };
+        let level = |s: &Span| s.from.z == s.to.z && s.axis_from.x == 0.0 && s.axis_from.y == 0.0;
+        spans.iter().map(|s| MOVE_WORK + columns(s).unwrap_or(0.0) * if level(s) { 1.0 } else { SLOPED_WORK }).sum()
+    }
+
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
     pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let cell = self.cell;
@@ -357,9 +416,14 @@ impl DexelStock {
     /// any column, mm, or `None` when they are clear.
     #[must_use]
     pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None).map(|(depth, _)| depth)
     }
 }
+
+/// What a move and a column of a sloped one cost beside a column of a level one
+/// ([`DexelStock::work_of`]), as measured.
+const MOVE_WORK: f64 = 500.0;
+const SLOPED_WORK: f64 = 16.0;
 
 /// How many spans a strip of [`DexelStock::cut_spans`] cuts between asking to stop.
 pub const CANCEL_SPANS: usize = 256;
@@ -464,6 +528,23 @@ fn subtract(col: &mut Vec<(f64, f64)>, cut: &mut [(f64, f64)]) -> f64 {
     (before - after).max(0.0)
 }
 
+/// A tool's pieces along one line, each joined to the one it meets: a drill's point and its body
+/// (or a ball and its shank side) are one length of tool there, not two.
+fn joined(cut: &mut Vec<(f64, f64)>) {
+    if cut.len() < 2 {
+        return;
+    }
+    cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cut.dedup_by(|next, kept| {
+        // Pieces that meet can be a rounding apart on a leaning tool.
+        let meets = next.0 <= kept.1 + 1e-6;
+        if meets {
+            kept.1 = kept.1.max(next.1);
+        }
+        meets
+    });
+}
+
 /// The longest overlap of any of `cut` with any of a column's material, when over 1e-9 mm.
 fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
     let mut deepest: Option<f64> = None;
@@ -478,9 +559,25 @@ fn longest(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<f64> {
     deepest
 }
 
+/// The heights from the lowest to the highest where any of `cut` overlaps a column's material by
+/// more than 1e-9 mm.
+fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let mut out: Option<(f64, f64)> = None;
+    for &(c0, c1) in cut {
+        for &(m0, m1) in col {
+            let (a, b) = (c0.max(m0), c1.min(m1));
+            if b - a > 1e-9 {
+                out = Some(out.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
+            }
+        }
+    }
+    out
+}
+
 /// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
 /// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
-/// pose) is clear of the material in every column the tool overlaps (`true` without one).
+/// pose) is clear of the material in every column the tool overlaps (`true` without one). Material
+/// `first` says was never there does not count for `inner`.
 #[allow(clippy::too_many_arguments)]
 fn overlap_in(
     g: &Layout,
@@ -491,6 +588,7 @@ fn overlap_in(
     axis: Vec3,
     part: impl Fn(ToolPart) -> bool + Copy,
     inner: Option<&Cutter>,
+    first: Option<First<'_>>,
 ) -> Option<(f64, bool)> {
     let low = cutter.lowest_z(tip, axis, part)?;
     if low >= g.top {
@@ -516,15 +614,48 @@ fn overlap_in(
             }
             let (x, y) = g.center(i, j);
             cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+            joined(&mut cut);
             let Some(o) = longest(&cut, col) else { continue };
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
             if inner_clear && let Some(c) = inner {
                 c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut_inner);
+                if let Some(top) = first.and_then(|f| f.real_top(i, j)) {
+                    cut_inner.iter_mut().for_each(|(_, b)| *b = b.min(top));
+                }
                 inner_clear = longest(&cut_inner, col).is_none();
             }
         }
     }
     deepest.map(|d| (d, inner_clear))
+}
+
+/// A setup's stock before any toolpath cut it, and how much higher than the real one it was made
+/// ([`crate::process::padding`]).
+#[derive(Clone, Copy)]
+pub(crate) struct First<'a> {
+    pub stock: &'a DexelStock,
+    pub padded: f64,
+    /// For a setup whose stock comes from another: what was certainly material of the first of
+    /// them, on the same grid ([`crate::process::first_certain`]). A stock that is its own
+    /// `certain` is asked more strictly in [`Strip::in_cut_skin`].
+    pub certain: Option<&'a DexelStock>,
+    /// Whether the stock may have pockets and undercuts no cut made: it is a body, or comes from a
+    /// setup whose stock is one.
+    /// The stock itself is still the padded one: a cut that took only the padding beside a cast wall
+    /// (under .72 of a cell) can count as the cut that left it, which picks a gray note over a
+    /// "may touch" line and proves nothing; a certain rub is [`crate::sure_hits`]'s to find.
+    pub shaped: bool,
+}
+
+impl First<'_> {
+    /// How high real material can stand at the centre of a column of a padded stock: a cut that
+    /// ends at the real top leaves the padding above it as a thin cap (Verify Vera, 2026-12-24:
+    /// the shank passing it on the next level read as rubbing material). `None` for no such stock.
+    fn real_top(&self, i: usize, j: usize) -> Option<f64> {
+        let (_, top) = *self.stock.columns.get(j * self.stock.nx + i)?.last()?;
+        // The stock's top was found by steps, not exactly.
+        (self.padded > 0.0).then(|| top - self.padded - self.stock.cell / 100.0)
+    }
 }
 
 /// Some rows of a stock, cut on their own: what a cut does to a column depends on nothing but that
@@ -536,7 +667,64 @@ pub(crate) struct Strip<'a> {
     columns: &'a mut [Vec<(f64, f64)>],
 }
 
+/// A strip's material as it stood at one moment (see [`Strip::copy`]).
+pub(crate) struct StripCopy {
+    g: Layout,
+    j0: usize,
+    columns: Vec<Vec<(f64, f64)>>,
+}
+
+impl StripCopy {
+    /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
+    /// [`Strip::overlap`].
+    pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None).map(|(depth, _)| depth)
+    }
+}
+
+/// Rows just past a strip's edge, cut again for that strip alone ([`Strip::beside`]).
+pub(crate) struct Beside {
+    g: Layout,
+    j0: usize,
+    columns: Vec<Vec<(f64, f64)>>,
+}
+
+impl Beside {
+    /// These rows as a strip, to follow the cuts.
+    pub(crate) fn follow(&mut self, cut: impl FnOnce(&mut Strip<'_>)) {
+        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns };
+        cut(&mut strip);
+    }
+
+    fn column(&self, i: usize, j: usize) -> Option<&Vec<(f64, f64)>> {
+        self.columns.get(j.checked_sub(self.j0)? * self.g.nx + i)
+    }
+}
+
+/// How many cells away a column may stand for [`Strip::in_cut_skin`] to look at it.
+fn skin_cells(band: f64, cell: f64) -> usize {
+    ((band + cell) / cell).ceil().min(64.0) as usize
+}
+
 impl Strip<'_> {
+    /// The rows on either side of the strip that [`Strip::in_cut_skin`] looks at with `band`, as
+    /// they stand in `from` (on this stock's grid).
+    pub(crate) fn beside(&self, from: &DexelStock, band: f64) -> Vec<Beside> {
+        let ((r0, r1), r, nx) = (self.rows(), skin_cells(band, self.g.cell), self.g.nx);
+        [(r0.saturating_sub(r), r0), (r1, (r1 + r).min(from.ny))]
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let columns = from.columns.get(a * nx..b * nx).filter(|c| !c.is_empty())?.to_vec();
+                Some(Beside { g: self.g, j0: a, columns })
+            })
+            .collect()
+    }
+
+    /// The strip's material as it is now, kept apart from later cuts.
+    pub(crate) fn copy(&self) -> StripCopy {
+        StripCopy { g: self.g, j0: self.j0, columns: self.columns.to_vec() }
+    }
+
     fn rows(&self) -> (usize, usize) {
         (self.j0, self.j0 + self.columns.len() / self.g.nx.max(1))
     }
@@ -551,6 +739,10 @@ impl Strip<'_> {
         let (a, b) = self.rows();
         let half = self.g.cell / 2.0;
         (self.g.y0 + a as f64 * self.g.cell - half, self.g.y0 + (b as f64 - 1.0) * self.g.cell + half)
+    }
+
+    fn column(&self, i: usize, j: usize) -> Option<&Vec<(f64, f64)>> {
+        self.columns.get((j.checked_sub(self.j0)?) * self.g.nx + i)
     }
 
     fn subtract(&mut self, i: usize, j: usize, cut: &mut [(f64, f64)]) -> f64 {
@@ -600,12 +792,42 @@ impl Strip<'_> {
                 return self.cut_vertical(cutter, span, true);
             }
         }
+        if span.fixed_axis() {
+            return self.cut_straight(cutter, span, |k| k == ToolPart::Flutes);
+        }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
         let mut removed = 0.0;
         for i in 0..=n {
             let p = span.at(i as f64 / n as f64);
             removed += self.cut_pose(cutter, p.tip, p.axis);
+        }
+        removed
+    }
+
+    /// The exact sweep of the pieces `part` accepts along a straight span of a tool that does not
+    /// turn, at any tilt and of any shape ([`Sweep`]).
+    fn cut_straight(&mut self, cutter: &Cutter, span: &Span, part: impl Fn(ToolPart) -> bool + Copy) -> f64 {
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) = (cutter.bounds(span.from, span.axis_from, part), cutter.bounds(span.to, span.axis_from, part))
+        else {
+            return 0.0;
+        };
+        let (lo, hi) = (lo_a.min(lo_b), hi_a.max(hi_b));
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
+        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, part);
+        let mut cut = Vec::new();
+        let mut removed = 0.0;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                // Nothing to take from a column wholly above or below the whole move.
+                match self.column(i, j).and_then(|c| Some((c.first()?.0, c.last()?.1))) {
+                    Some((bottom, top)) if top > lo.z && bottom < hi.z => {}
+                    _ => continue,
+                }
+                let (x, y) = self.g.center(i, j);
+                sweep.column(x, y, &mut cut);
+                removed += self.subtract(i, j, &mut cut);
+            }
         }
         removed
     }
@@ -681,9 +903,85 @@ impl Strip<'_> {
         removed
     }
 
+    /// Whether every column of the strip where the pieces `part` accepts meet material at a pose
+    /// lies within `band` (and the cell's own width) of a column that a cut has lowered since
+    /// `origin`, the setup's first stock: a column of this strip as it is now, one in `beside`
+    /// (the rows next to it) as it is there, any other as it stood in `at_start` (when the run
+    /// began). That cut must have gone down past where the
+    /// pieces meet the column (less the skin): one that only faced the top left no skin 10 mm
+    /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
+    /// `true` when the pieces meet nothing here.
+    ///
+    /// With `origin` its own `certain`, or [`First::shaped`], a cut counts only where it took
+    /// material that was there all along the heights met (but for the skin at their ends): a
+    /// casting's own pocket stays uncut stock though a cut faced the metal above it (Verify Vera,
+    /// 2026-12-24).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn in_cut_skin(
+        &self,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+        band: f64,
+        origin: First<'_>,
+        at_start: &DexelStock,
+        beside: &[Beside],
+    ) -> bool {
+        let Some((lo, hi)) = cutter.bounds(tip, axis, part) else { return true };
+        let (r0, r1) = self.rows();
+        let Some((i0, i1, ja, jb)) = self.g.range(lo, hi, (r0, r1)) else { return true };
+        let (nx, ny, cell) = (self.g.nx, origin.stock.ny, self.g.cell);
+        if !(band.is_finite() && band >= 0.0 && cell > 0.0) {
+            return false;
+        }
+        let reach = band + cell;
+        let r = skin_cells(band, cell);
+        // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
+        // `band` is the skin and a cell, of which half a cell is slack.
+        let floor = band - cell / 2.0;
+        let all_along = origin.shaped || origin.certain.is_some_and(|c| std::ptr::eq(c, origin.stock));
+        let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
+            let Some(first) = origin.stock.columns.get(j * nx + i) else { return false };
+            if all_along && !first.iter().any(|&(a, b)| a <= z0 + floor && b >= z1 - floor) {
+                return false;
+            }
+            let real = origin.real_top(i, j).unwrap_or(f64::INFINITY);
+            let now = if (r0..r1).contains(&j) {
+                self.columns.get((j - r0) * nx + i)
+            } else {
+                beside.iter().find_map(|b| b.column(i, j)).or_else(|| at_start.columns.get(j * nx + i))
+            };
+            now.is_some_and(|c| c != first && !c.iter().map(|&(a, b)| (a, b.min(real))).any(|(a, b)| a < b && a < z1 && b > z0 + floor))
+        };
+        let mut cut = Vec::new();
+        for j in ja..=jb {
+            for i in i0..=i1 {
+                let Some(col) = self.columns.get((j - r0) * nx + i) else { continue };
+                if col.is_empty() {
+                    continue;
+                }
+                let (x, y) = self.g.center(i, j);
+                cutter.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut);
+                let Some(met) = met(&cut, col) else { continue };
+                let near = (j.saturating_sub(r)..=(j + r).min(ny.saturating_sub(1))).any(|jj| {
+                    (i.saturating_sub(r)..=(i + r).min(nx.saturating_sub(1))).any(|ii| {
+                        let (di, dj) = (ii.abs_diff(i) as f64 * cell, jj.abs_diff(j) as f64 * cell);
+                        di * di + dj * dj <= reach * reach && lowered(ii, jj, met)
+                    })
+                });
+                if !near {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest
     /// overlap of any of its columns, mm; `None` when they are clear), and whether `inner`, a
-    /// smaller tool at the same pose, is clear of the material in every column the tool overlaps.
+    /// smaller tool at the same pose, is clear of the material in every column the tool overlaps
+    /// (that of a stock padded over the real one, `first`, not counted).
     pub(crate) fn overlap(
         &self,
         cutter: &Cutter,
@@ -691,8 +989,9 @@ impl Strip<'_> {
         axis: Vec3,
         part: impl Fn(ToolPart) -> bool + Copy,
         inner: Option<&Cutter>,
+        first: Option<First<'_>>,
     ) -> Option<(f64, bool)> {
-        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner)
+        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first)
     }
 }
 
@@ -753,6 +1052,19 @@ fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
 
 /// The most steps one column may take when a solid is sampled into a stock.
 const MAX_COLUMN_STEPS: usize = 100_000;
+
+/// `lengths` of a column (lowest first) within `span`, as one where no more than two `eps` apart,
+/// as [`solid_column`] has them.
+fn off_facets(lengths: &[(f64, f64)], span: (f64, f64), eps: f64) -> Vec<(f64, f64)> {
+    let mut col: Vec<(f64, f64)> = Vec::with_capacity(lengths.len());
+    for (a, b) in lengths.iter().map(|&(a, b)| (a.max(span.0), b.min(span.1))).filter(|(a, b)| b > a) {
+        match col.last_mut() {
+            Some(last) if a - last.1 <= 2.0 * eps => last.1 = last.1.max(b),
+            _ => col.push((a, b)),
+        }
+    }
+    col
+}
 
 /// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
 /// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
@@ -830,15 +1142,52 @@ impl DexelStock {
         if !(min[2].is_finite() && max[2].is_finite() && max[2] > min[2]) {
             return Err(SimError::Stock(format!("the solid's Z extent {} to {} is empty", min[2], max[2])));
         }
-        let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
+        DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?.of_solid(solid, to_solid, (min[2], max[2]), cancel)
+    }
+
+    /// `solid`'s own material on this stock's grid, as [`DexelStock::from_solid`] (`None` when
+    /// `cancel` answered).
+    pub(crate) fn regrown(
+        &self,
+        solid: &(dyn Obstacle + Sync),
+        to_solid: &Rigid3,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<DexelStock>, SimError> {
+        let (lo, hi) = crate::process::box_in(to_solid, solid);
+        let empty = DexelStock { columns: vec![Vec::new(); self.columns.len()], ..self.clone() };
+        empty.of_solid(solid, to_solid, (lo.z - self.cell, hi.z + self.cell), cancel)
+    }
+
+    /// This grid holding `solid`'s material between the heights `span` ([`DexelStock::from_solid`]).
+    fn of_solid(
+        mut self,
+        solid: &(dyn Obstacle + Sync),
+        to_solid: &Rigid3,
+        span: (f64, f64),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<DexelStock>, SimError> {
+        let s = &self;
         let stop = AtomicBool::new(false);
+        let grid = crate::facet_columns::Grid { first: [s.x0, s.y0], cell: s.cell, count: [s.nx, s.ny] };
+        let facets = solid.closed_facets().and_then(|b| crate::facet_columns::FacetRows::new(&b, to_solid, grid));
+        if cancel() {
+            return Ok(None);
+        }
         let rows = solidcraft_cam_par::try_map_polled(
             s.ny,
             |j| {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                let read = facets.as_ref().map(|f| f.row(j)).unwrap_or_default();
                 let mut row = Vec::with_capacity(s.nx);
                 for i in 0..s.nx {
+                    if let Some(Some(lengths)) = read.get(i) {
+                        row.push(off_facets(lengths, span, s.cell / 100.0));
+                        continue;
+                    }
                     let (x, y) = s.center(i, j);
-                    match solid_column(solid, to_solid, [x, y], (min[2], max[2]), s.cell / 100.0, &stop)? {
+                    match solid_column(solid, to_solid, [x, y], span, s.cell / 100.0, &stop)? {
                         Some(col) => row.push(col),
                         None => return Ok(None),
                     }
@@ -852,13 +1201,13 @@ impl DexelStock {
             },
         )?;
         let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
-        s.columns = rows.into_iter().flatten().collect();
-        let top = s.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
+        self.columns = rows.into_iter().flatten().collect();
+        let top = self.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
         if !top.is_finite() {
             return Err(SimError::Stock("the solid has no material inside the stock's box".into()));
         }
-        s.top = top;
-        Ok(Some(s))
+        self.top = top;
+        Ok(Some(self))
     }
 
     /// The column holding `(x, y)`, or `None` outside the grid.

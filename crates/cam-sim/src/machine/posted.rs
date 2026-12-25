@@ -467,9 +467,16 @@ mod tests {
         change.kind = NcMotionKind::ToolChange { tool: 2, by_hand: false };
         let motions = vec![on(mv(1, -80.0, 100.0), 1), on(mv(2, -80.0, -10.0), 1), change, on(mv(4, -80.0, 100.0), 2), on(mv(5, -80.0, -10.0), 2)];
         let placed = Some(vec![(G54, [-300.0, -200.0, -500.0])]);
-        let r =
-            check_posted_with(&NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() }, &vertical(), &tools, &placed, None, &jaw, &|| false)
-                .unwrap();
+        let r = check_posted_with(
+            &NcReadBack { motions, findings: Vec::new(), resolution: 0.0, sections: Vec::new() },
+            &vertical(),
+            &tools,
+            &placed,
+            None,
+            &jaw,
+            &|| false,
+        )
+        .unwrap();
         let PostedCheck::Full { check, .. } = &r.check else { panic!("{:?}", r.check) };
         let hits: Vec<(&str, &str, usize)> = check
             .findings

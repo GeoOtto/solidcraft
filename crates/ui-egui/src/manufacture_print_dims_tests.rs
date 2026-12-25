@@ -192,6 +192,83 @@ fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// A made-up callout that waits, with these places on the part.
+fn waiting(number: u64, on_view: Option<OnView>, on_faces: Vec<Place>) -> Dim {
+    Dim {
+        key: (1, number),
+        text: "1.000".to_owned(),
+        other: None,
+        state: "waiting",
+        status: None,
+        on_view,
+        on_faces,
+        numbered: Vec::new(),
+        note: None,
+        annotation: None,
+    }
+}
+
+#[test]
+fn a_size_inside_the_part_shows_on_the_side_its_print_has_it() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 40, "height": 20})).unwrap();
+    // A blind bore from the top: its bottom is out of sight from the front.
+    h.app.run("solid.cylinder", json!({"radius": 5, "height": 12, "base": [20, 20, 8], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+    h.app.cam.target = Vec3::new(20.0, 20.0, 10.0);
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    let front = |seen: Vec<Vec<[f64; 3]>>| vec![Place { seen, ..place([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Vec::new()) }];
+    let (floor, end) = (vec![[20.0, 20.0, 8.05]], vec![[20.0, -0.05, 10.0]]);
+    let (deep, plain) = (waiting(1, None, front(vec![end.clone(), floor.clone()])), waiting(2, None, front(vec![end])));
+    // One that can be read from its other side is no hidden size.
+    let mut from_above = waiting(3, None, front(vec![floor.clone()]));
+    from_above.on_faces.push(Place { seen: vec![floor], ..place([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Vec::new()) });
+    let mut sight = Sight::of(&h.app, &proj, tile, &[]);
+    assert_eq!([&deep, &plain, &from_above].map(|d| sight.inside(d)), [true, false, false]);
+    // With the bore cut away there is nothing for its depth to stand on.
+    h.app.run("inspect.section", json!({"plane": "XZ", "at": "30 mm", "flip": false})).unwrap();
+    let mut cuts = crate::viewport::section_planes(&h.app);
+    if cuts[0].keeps(Vec3::new(20.0, 20.0, 8.05), 1e-6) {
+        h.app.run("inspect.section", json!({"plane": "XZ", "at": "30 mm", "flip": true})).unwrap();
+        cuts = crate::viewport::section_planes(&h.app);
+    }
+    assert!(!Sight::of(&h.app, &proj, tile, &cuts).inside(&deep));
+}
+
+#[test]
+fn along_the_tool_takes_a_sections_other_distances_off_its_picture() {
+    let on = |runs: Option<[f64; 3]>| {
+        let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        Some(OnView { canvas: 7, corners, upright: false, lines: 1.0, on_section: true, runs: runs.map(Vec3::from) })
+    };
+    let text = |number: Option<u32>, at: f64| LaidText { number, strips: vec![[at; 5]] };
+    let known = Known {
+        document: String::new(),
+        revision: 0,
+        canvases_hidden: false,
+        dual: false,
+        // Across the part, down it, and a diameter, which has no way of its own.
+        dims: vec![
+            waiting(1, on(Some([1.0, 0.0, 0.0])), Vec::new()),
+            waiting(2, on(Some([0.0, 0.0, -1.0])), Vec::new()),
+            waiting(3, on(None), Vec::new()),
+        ],
+        notes: HashSet::new(),
+        dimensions: HashSet::new(),
+        annotations: HashSet::new(),
+        texts: HashMap::new(),
+        section_texts: HashMap::from([(7, vec![text(Some(1), 0.1), text(Some(2), 0.2), text(Some(3), 0.3), text(None, 0.4)])]),
+    };
+    let shows = |axis: [f64; 3], canvas: u64| section_along(&known, canvas, axis.into());
+    let without = |out: &[f64], kept: &[f64]| {
+        let strips = |at: &[f64]| Arc::new(at.iter().map(|a| [*a; 5]).collect::<Vec<_>>());
+        Some(Shows::Without(strips(out), strips(kept)))
+    };
+    assert_eq!(shows([0.0, 0.0, 1.0], 7), without(&[0.1], &[0.2, 0.3, 0.4]));
+    assert_eq!(shows([1.0, 0.0, 0.0], 7), without(&[0.2], &[0.1, 0.3, 0.4]));
+    assert_eq!(shows([0.0, 0.0, 1.0], 8), None, "another picture is as it was");
+}
+
 fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {
     Place { right, up, middle: [0.0; 3], wide: 1.0, high: 1.0, lines: Vec::new(), arrows, seen: Vec::new() }
 }
@@ -282,6 +359,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         dimensions: HashSet::new(),
         annotations: HashSet::new(),
         texts: HashMap::new(),
+        section_texts: HashMap::new(),
     };
     let tags = |app: &mut SolveApp, pitch: f64, axis: Option<Vec3>, open: Option<Key>| -> Vec<(usize, String)> {
         (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
