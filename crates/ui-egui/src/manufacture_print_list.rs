@@ -547,23 +547,34 @@ pub(super) fn zero_on(at: &str, round: &Value, len: &dyn Fn(f64) -> String) -> S
 /// press is gray and its hover says why.
 fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f64) -> String, ask: &mut Option<Ask>) {
     let zero = &print["zero"];
+    let axes = || ["X", "Y", "Z"].iter().enumerate();
+    let differ: Vec<String> = axes()
+        .filter_map(|(k, axis)| {
+            let at = |i: usize| zero["differ_mm"][k][i].as_f64();
+            Some(tr!("ui.print_rows.zero_differ", axis = axis, a = &len(at(0)?), b = &len(at(1)?)).to_string())
+        })
+        .collect();
+    let found = axes().any(|(k, _)| zero["zero_mm"][k].is_f64());
     let why_not = match zero["at_origin"].as_bool() {
+        Some(false) if !found => Some(differ.join(" ")),
         Some(false) => None,
-        Some(true) => Some(tr!("ui.print_rows.zero_there")),
-        None => Some(tr!("ui.print_rows.zero_none")),
+        Some(true) => Some(tr!("ui.print_rows.zero_there").to_string()),
+        None => Some(tr!("ui.print_rows.zero_none").to_string()),
     };
     if why_not.is_none() {
-        let axes = || ["X", "Y", "Z"].iter().zip(zero["zero_mm"].as_array().into_iter().flatten());
         let at: Vec<String> = axes()
-            .enumerate()
-            .filter_map(|(k, (axis, mm))| mm.as_f64().map(|mm| zero_on(&format!("{axis} {}", len(mm)), &zero["round_mm"][k], len)))
+            .filter_map(|(k, axis)| zero["zero_mm"][k].as_f64().map(|mm| zero_on(&format!("{axis} {}", len(mm)), &zero["round_mm"][k], len)))
             .collect();
-        let stays: Vec<&str> = axes().filter(|(_, mm)| mm.is_null()).map(|(axis, _)| *axis).collect();
+        let stays: Vec<&str> =
+            axes().filter(|(k, _)| zero["zero_mm"][*k].is_null() && zero["differ_mm"][*k].is_null()).map(|(_, axis)| *axis).collect();
         let mut text = tr!("ui.print_rows.zero", at = &at.join(", ")).to_string();
         if !stays.is_empty() {
             text = format!("{text} {}", tr!("ui.print_rows.zero_stays", axes = &stays.join(", ")));
         }
         ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_zero"));
+    }
+    if !differ.is_empty() {
+        ui_kit::text(ui, &differ.join(" "), ui_kit::Text::Note("print_rows_zero_differ"));
     }
     let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy && why_not.is_none(), false);
     let button = match why_not {

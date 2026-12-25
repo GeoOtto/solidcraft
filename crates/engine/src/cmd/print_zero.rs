@@ -83,19 +83,20 @@ pub(super) fn of_rows(s: &Session, record: &PrintRecord) -> HashMap<u32, Zero> {
 fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
     let st = s.world_state().ok()?;
     let mut on: [Option<(Level, On)>; 3] = Default::default();
-    let mut disagree = [false; 3];
+    let mut differ_mm: [Option<[f64; 2]>; 3] = [None; 3];
     for (level, spots) in record.ordinates.iter().filter_map(|line| level_of(&st, record, line)) {
         let here = On::of(&super::print_faces::Rims::of(&st), &level, &spots);
         match &mut on[level.axis] {
-            Some((was, _)) if (was.mm - level.mm).abs() > SAME_MM => disagree[level.axis] = true,
+            Some((was, _)) if (was.mm - level.mm).abs() > SAME_MM => differ_mm[level.axis] = Some([was.mm, level.mm]),
             Some((_, was)) => was.join(here),
             none => *none = Some((level, here)),
         }
     }
-    for axis in (0..3).filter(|k| disagree[*k]) {
+    for axis in (0..3).filter(|k| differ_mm[*k].is_some()) {
         on[axis] = None;
     }
-    if on.iter().all(Option::is_none) {
+    let some = on.iter().any(Option::is_some);
+    if !some && differ_mm.iter().all(Option::is_none) {
         return None;
     }
     let zero_mm = on.each_ref().map(|z| z.as_ref().map(|(level, _)| level.mm));
@@ -107,7 +108,8 @@ fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
         }
     }
     let move_mm = zero_mm.map(|z| z.map_or(0.0, |z| -z));
-    let listed = PrintZeroListed { zero_mm, round_mm, at_origin: move_mm.iter().all(|m| m.abs() <= SAME_MM), move_mm };
+    let at_origin = some && move_mm.iter().all(|m| m.abs() <= SAME_MM);
+    let listed = PrintZeroListed { zero_mm, round_mm, differ_mm, at_origin, move_mm };
     Some(Found { listed, bodies })
 }
 
@@ -336,7 +338,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         .position(|r| r.plane == request.plane)
         .ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
     let record = s.doc.manufacture.prints[index].clone();
-    let Found { listed: zero, mut bodies } = found(s, &record).ok_or_else(|| {
+    let Found { listed: zero, mut bodies } = found(s, &record).filter(|f| f.listed.zero_mm.iter().any(Option::is_some)).ok_or_else(|| {
         bad(CMD, "no zero found on the print: it needs a printed 0 with two or more dimensions counted from it (three from a hole) that fit one place on the part")
     })?;
     if zero.at_origin {
