@@ -30,7 +30,9 @@
 use serde_json::{Value, json};
 use solidcraft_doc::PlaneRef;
 use solidcraft_doc::annotations::{AnnotationPlane, PlaneSource, check_name};
-use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintView, ToleranceFrom};
+use solidcraft_doc::manufacture_print::{
+    MAX_PRINT_VIEWS, PrintAnnotation, PrintCandidate, PrintFace, PrintRecord, PrintRow, PrintView, ToleranceFrom,
+};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 use solidcraft_sketch::DimensionTolerance;
 
@@ -201,10 +203,11 @@ fn accept_one(
     let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here, at.along.map(<[f64; 3]>::from)).ok());
     let on_its_spot = there.is_some();
     // On one of several places and nothing said which: told, so a person looks.
-    let mut one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > size.count.max(1));
+    let called_out = super::print_faces::called_out(&size, Some(&cand));
+    let mut one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > called_out);
     if stands.elsewhere {
         // The places found, and the one its line is drawn for.
-        let places = one_of.unwrap_or(size.count.max(1)).saturating_add(1);
+        let places = one_of.unwrap_or(called_out).saturating_add(1);
         one_of = Some(places);
         if !alone {
             record.rows[i].one_of = one_of;
@@ -214,8 +217,12 @@ fn accept_one(
         }
     }
     if let Some(places) = one_of.filter(|_| !alone) {
-        let todo = if stands.laid {
+        let todo = if cand.what == "bolt_circle" {
+            "nothing tells which: accept it by itself"
+        } else if stands.laid {
             "the print's lines don't tell which: pick its faces, or accept it by itself"
+        } else if super::print_views::on_view(s, &record.laid, &row) == Some(false) {
+            "its callout is on none of the views laid on the part: pick its faces, or accept it by itself"
         } else {
             "nothing tells which: lay the print on the part, or accept it by itself"
         };
@@ -250,6 +257,7 @@ fn accept_one(
     kept.one_of = one_of;
     if let Some(z) = kept.size.as_mut() {
         z.kind.clone_from(&size.kind);
+        z.picked = ask.pick.is_some();
     }
     first_goes(kept, &cand);
     // The row then lights the faces it is really between.
@@ -397,7 +405,10 @@ fn put_on(
     tolerance: DimensionTolerance,
     count: Option<u32>,
 ) -> std::result::Result<(u64, String), String> {
-    let plane = view_plane(s, record, placed.view)?;
+    let plane = match placed.depth {
+        Some(depth) => step_plane(s, record, placed.view, depth)?,
+        None => view_plane(s, record, placed.view)?,
+    };
     let before: Vec<String> = dimension_ids(s, plane);
     let mut entities = Vec::with_capacity(placed.entities.len());
     for e in &placed.entities {
@@ -518,6 +529,9 @@ struct Placed {
     /// Where its text goes on the view's plane (sketch mm), when the default place could sit by
     /// another feature (a hole size's text next to its own hole, clear of the others).
     text_at: Option<[f64; 2]>,
+    /// How far along the view's normal it lies, for a size at one place on it: a hole's at its own
+    /// mouth, which may be on a step under the part's outermost face.
+    depth: Option<f64>,
 }
 
 /// Whether a row's kind measured this way can go on the model as a dimension at all ([`place`] can
@@ -579,6 +593,7 @@ fn round(s: &Session, cand: &PrintCandidate, diameter: bool) -> std::result::Res
                 entities: vec![json!({"edge": [p.x, p.y, p.z], "body": body})],
                 ty: Some(if diameter { "diameter" } else { "radius" }),
                 text_at: Some(clear_of_holes(&st, view, arr(center), radius)),
+                depth: super::print_faces::mouth(&st, &body, center, radius, view.normal()).map(|p| dot(p, view.normal())),
             });
         }
     }
@@ -656,6 +671,7 @@ fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Plac
                         entities: vec![json!({"edge": ea, "body": a.0.body}), json!({"edge": eb, "body": b.0.body})],
                         ty: None,
                         text_at: None,
+                        depth: None,
                     });
                 }
             }
@@ -696,7 +712,13 @@ fn edge_distance(s: &Session, cand: &PrintCandidate) -> std::result::Result<Plac
             }
             for view in View::ALL.into_iter().filter(|v| dot(n, v.normal()).abs() <= 1e-9) {
                 if let Some(side) = side_edge(&st, f, view) {
-                    return Ok(Placed { view, entities: vec![edge.clone(), json!({"edge": side, "body": f.body})], ty: None, text_at: None });
+                    return Ok(Placed {
+                        view,
+                        entities: vec![edge.clone(), json!({"edge": side, "body": f.body})],
+                        ty: None,
+                        text_at: None,
+                        depth: None,
+                    });
                 }
             }
         }
@@ -707,7 +729,7 @@ fn edge_distance(s: &Session, cand: &PrintCandidate) -> std::result::Result<Plac
                 && apart(a.1, a.0, b.0)
                 && let Some(view) = side_on(a.1)
             {
-                return Ok(Placed { view, entities: vec![a.2.clone(), b.2.clone()], ty: None, text_at: None });
+                return Ok(Placed { view, entities: vec![a.2.clone(), b.2.clone()], ty: None, text_at: None, depth: None });
             }
         }
     }
@@ -732,7 +754,13 @@ fn hole_to_face(s: &Session, cand: &PrintCandidate) -> std::result::Result<Place
                     continue;
                 }
                 if let (Some(hole), Some(side)) = (hole_circle(&st, *at, view, &bodies_of(cand)), side_edge(&st, f, view)) {
-                    return Ok(Placed { view, entities: vec![centre(hole), json!({"edge": side, "body": f.body})], ty: None, text_at: None });
+                    return Ok(Placed {
+                        view,
+                        entities: vec![centre(hole), json!({"edge": side, "body": f.body})],
+                        ty: None,
+                        text_at: None,
+                        depth: None,
+                    });
                 }
             }
         }
@@ -818,7 +846,7 @@ fn centre_to_centre(
             continue;
         };
         if let (Some(ha), Some(hb)) = (hole_circle(st, a, view, bodies), hole_circle(st, b, view, bodies)) {
-            return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty), text_at: None });
+            return Some(Placed { view, entities: vec![centre(ha), centre(hb)], ty: Some(ty), text_at: None, depth: None });
         }
     }
     None
@@ -939,10 +967,55 @@ fn view_plane(s: &mut Session, record: &mut PrintRecord, view: View) -> std::res
         }
         return Ok(id);
     }
-    let base = s.doc.annotations.plane(record.plane).map(|p| p.name.clone()).unwrap_or_default();
-    let name = format!("{base} {}", view.word());
-    check_name(&name).map_err(|e| e.to_string())?;
     let at = reader_side(s, record, view)?;
+    let id = add_plane(s, record, view.word(), at)?;
+    record.views.retain(|v| v.view != view.word());
+    record.views.push(PrintView { view: view.word().into(), plane: id });
+    Ok(id)
+}
+
+/// A plane at `depth` along the view's normal, for a size at a step: the view's own where it stands
+/// there, else one kept beside it, made when there is none yet. The view's own when a print has as
+/// many planes as it keeps.
+fn step_plane(s: &mut Session, record: &mut PrintRecord, view: View, depth: f64) -> std::result::Result<u64, String> {
+    let level = |at: &solidcraft_kernel::api::record::Plane| (dot(arr(at.origin), view.normal()) - depth).abs() <= SAME_MM;
+    let stands = |s: &Session, id: u64| {
+        s.doc.annotations.plane(id).is_some_and(|p| matches!(&p.on, PlaneSource::Plane { plane: PlaneRef::Custom { plane } } if level(plane)))
+    };
+    let of = |record: &PrintRecord, word: &str| -> Vec<u64> { record.views.iter().filter(|v| v.view == word).map(|v| v.plane).collect() };
+    let own = if view == View::Front { vec![record.plane] } else { of(record, view.word()) };
+    let used = |s: &Session, id: u64| s.doc.annotations.plane(id).is_some_and(|p| !bare(p));
+    if let Some(id) = own.iter().copied().find(|id| used(s, *id) && stands(s, *id)) {
+        return Ok(id);
+    }
+    // Its own plane still has no size on it: it goes, or stays, at the outermost face.
+    if !own.iter().any(|id| used(s, *id)) && level(&reader_side(s, record, view)?) {
+        return view_plane(s, record, view);
+    }
+    let word = format!("{} step", view.word());
+    if let Some(id) = of(record, &word).into_iter().find(|id| stands(s, *id)) {
+        return Ok(id);
+    }
+    if record.views.len() >= MAX_PRINT_VIEWS {
+        return view_plane(s, record, view);
+    }
+    let mut at = super::annotation::view_plane(view.word()).ok_or("no such view")?;
+    let n = view.normal();
+    let off = depth - dot(arr(at.origin), n);
+    (at.origin.x, at.origin.y, at.origin.z) = (at.origin.x + n[0] * off, at.origin.y + n[1] * off, at.origin.z + n[2] * off);
+    let id = add_plane(s, record, &word, at)?;
+    record.views.push(PrintView { view: word, plane: id });
+    Ok(id)
+}
+
+/// Adds an annotation plane at `at` named after the print's own and `word`.
+fn add_plane(s: &mut Session, record: &PrintRecord, word: &str, at: solidcraft_kernel::api::record::Plane) -> std::result::Result<u64, String> {
+    let base = s.doc.annotations.plane(record.plane).map(|p| p.name.clone()).unwrap_or_default();
+    let taken = |name: &String| s.doc.annotations.planes.iter().any(|p| &p.name == name);
+    let first = format!("{base} {word}");
+    // Steps at other depths are numbered on.
+    let name = std::iter::once(first.clone()).chain((2..=MAX_PRINT_VIEWS + 1).map(|k| format!("{first} {k}"))).find(|n| !taken(n)).unwrap_or(first);
+    check_name(&name).map_err(|e| e.to_string())?;
     let id = s.doc_mut().allocate_id().map_err(|e| e.to_string())?;
     let plane = AnnotationPlane {
         id,
@@ -958,8 +1031,6 @@ fn view_plane(s: &mut Session, record: &mut PrintRecord, view: View) -> std::res
     probe.planes.push(plane.clone());
     probe.validate().map_err(|e| e.to_string())?;
     s.doc_mut().annotations.planes.push(plane);
-    record.views.retain(|v| v.view != view.word());
-    record.views.push(PrintView { view: view.word().into(), plane: id });
     Ok(id)
 }
 

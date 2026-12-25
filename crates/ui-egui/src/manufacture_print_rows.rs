@@ -971,7 +971,12 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             let moved: Vec<String> = ["X", "Y", "Z"]
                 .iter()
                 .zip(v["moved_mm"].as_array().into_iter().flatten())
-                .filter_map(|(axis, mm)| mm.as_f64().filter(|mm| mm.abs() > 0.0).map(|mm| format!("{axis} {}", format_length(mm, &unit, PLACES))))
+                .enumerate()
+                .filter_map(|(k, (axis, mm))| {
+                    let mm = mm.as_f64().filter(|mm| mm.abs() > 0.0)?;
+                    let len = |mm: f64| format_length(mm, &unit, PLACES);
+                    Some(list::zero_on(&format!("{axis} {}", len(mm)), &v["round_mm"][k], &len))
+                })
                 .collect();
             let mut text = tr!("ui.print_rows.zero_moved", by = &moved.join(", ")).to_string();
             let left: Vec<&str> = v["left_in_place"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();

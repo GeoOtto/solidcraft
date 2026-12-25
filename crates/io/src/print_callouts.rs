@@ -1006,6 +1006,11 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     {
         c.count = Some(in_brackets.iter().sum());
     }
+    // One on each side, when it gives no number. A hole THRU is one: its chamfer or sink is on both.
+    let thru = joined.to_ascii_uppercase().contains("THRU");
+    if c.count.is_none() && !thru && crate::print_sides::sides_said(&joined) == (true, true) {
+        c.count = Some(2);
+    }
     for w in &words {
         let up = w.trim_end_matches('.').to_ascii_uppercase();
         if matches!(up.as_str(), "REF" | "TYP" | "BASIC" | "MAX" | "MIN") && !c.qualifiers.contains(&up) {

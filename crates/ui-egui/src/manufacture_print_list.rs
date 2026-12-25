@@ -533,25 +533,48 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
     }
 }
 
+/// A place or a move along an axis, and what the print's zero is on there: the center of the
+/// diameter `round`, or a flat face.
+pub(super) fn zero_on(at: &str, round: &Value, len: &dyn Fn(f64) -> String) -> String {
+    match round.as_f64() {
+        Some(dia) => tr!("ui.print_rows.zero_on_round", at = at, dia = &len(dia)).to_string(),
+        None => tr!("ui.print_rows.zero_on_face", at = at).to_string(),
+    }
+}
+
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the
 /// press that moves the part there. With no zero on the print, or the part already there, the
 /// press is gray and its hover says why.
 fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f64) -> String, ask: &mut Option<Ask>) {
     let zero = &print["zero"];
+    let axes = || ["X", "Y", "Z"].iter().enumerate();
+    let differ: Vec<String> = axes()
+        .filter_map(|(k, axis)| {
+            let at = |i: usize| zero["differ_mm"][k][i].as_f64();
+            Some(tr!("ui.print_rows.zero_differ", axis = axis, a = &len(at(0)?), b = &len(at(1)?)).to_string())
+        })
+        .collect();
+    let found = axes().any(|(k, _)| zero["zero_mm"][k].is_f64());
     let why_not = match zero["at_origin"].as_bool() {
+        Some(false) if !found => Some(differ.join(" ")),
         Some(false) => None,
-        Some(true) => Some(tr!("ui.print_rows.zero_there")),
-        None => Some(tr!("ui.print_rows.zero_none")),
+        Some(true) => Some(tr!("ui.print_rows.zero_there").to_string()),
+        None => Some(tr!("ui.print_rows.zero_none").to_string()),
     };
     if why_not.is_none() {
-        let axes = || ["X", "Y", "Z"].iter().zip(zero["zero_mm"].as_array().into_iter().flatten());
-        let at: Vec<String> = axes().filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm)))).collect();
-        let stays: Vec<&str> = axes().filter(|(_, mm)| mm.is_null()).map(|(axis, _)| *axis).collect();
+        let at: Vec<String> = axes()
+            .filter_map(|(k, axis)| zero["zero_mm"][k].as_f64().map(|mm| zero_on(&format!("{axis} {}", len(mm)), &zero["round_mm"][k], len)))
+            .collect();
+        let stays: Vec<&str> =
+            axes().filter(|(k, _)| zero["zero_mm"][*k].is_null() && zero["differ_mm"][*k].is_null()).map(|(_, axis)| *axis).collect();
         let mut text = tr!("ui.print_rows.zero", at = &at.join(", ")).to_string();
         if !stays.is_empty() {
             text = format!("{text} {}", tr!("ui.print_rows.zero_stays", axes = &stays.join(", ")));
         }
         ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_zero"));
+    }
+    if !differ.is_empty() {
+        ui_kit::text(ui, &differ.join(" "), ui_kit::Text::Note("print_rows_zero_differ"));
     }
     let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy && why_not.is_none(), false);
     let button = match why_not {
@@ -753,8 +776,12 @@ fn more(
     }
     if let Some(places) = row["one_of"].as_u64() {
         let places = places.to_string();
-        let said =
-            if state == "accepted" { tr!("ui.print_rows.one_of", places = &places) } else { tr!("ui.print_rows.one_of_left", places = &places) };
+        let said = match (state, row["on_view"].as_bool()) {
+            ("accepted", _) => tr!("ui.print_rows.one_of", places = &places),
+            (_, Some(true)) => tr!("ui.print_rows.one_of_left_lines", places = &places),
+            (_, Some(false)) => tr!("ui.print_rows.one_of_left_elsewhere", places = &places),
+            (_, None) => tr!("ui.print_rows.one_of_left", places = &places),
+        };
         ui_kit::text(ui, &said, ui_kit::Text::Note("print_rows_one_of"));
     }
     let typed = typed_mm(&card.typed, key, unit);
