@@ -203,10 +203,11 @@ fn accept_one(
     let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here, at.along.map(<[f64; 3]>::from)).ok());
     let on_its_spot = there.is_some();
     // On one of several places and nothing said which: told, so a person looks.
-    let mut one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > size.count.max(1));
+    let called_out = super::print_faces::called_out(&size, Some(&cand));
+    let mut one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > called_out);
     if stands.elsewhere {
         // The places found, and the one its line is drawn for.
-        let places = one_of.unwrap_or(size.count.max(1)).saturating_add(1);
+        let places = one_of.unwrap_or(called_out).saturating_add(1);
         one_of = Some(places);
         if !alone {
             record.rows[i].one_of = one_of;
@@ -216,7 +217,9 @@ fn accept_one(
         }
     }
     if let Some(places) = one_of.filter(|_| !alone) {
-        let todo = if stands.laid {
+        let todo = if cand.what == "bolt_circle" {
+            "nothing tells which: accept it by itself"
+        } else if stands.laid {
             "the print's lines don't tell which: pick its faces, or accept it by itself"
         } else {
             "nothing tells which: lay the print on the part, or accept it by itself"
