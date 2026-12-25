@@ -39,6 +39,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::PartSolid;
 use crate::bound::box_gap;
+use crate::whole::Cylinder;
 
 /// How far the walked line of an edge stands off its curve, mm, at most.
 const EDGE_CHORD: f64 = 0.001;
@@ -693,6 +694,13 @@ impl Facets {
         }
     }
 
+    /// Whether `p` is surely off the true surface: further from every facet than that one may
+    /// stand from it, a loose or stray facet's own allowance counted.
+    fn surely_off(&self, p: Vec3) -> bool {
+        let at = self.read(p);
+        at.low > 0.0 || at.high < 0.0
+    }
+
     /// Whether no triangle comes within `radius` of the line through `base` along unit `axis`
     /// between heights `h0` and `h1` along it (the triangle cut to that slab, seen down the axis,
     /// stays further than `radius` from it). A loose triangle is kept its `extra` further off.
@@ -993,16 +1001,32 @@ impl Obstacle for FacetSolid {
         if !(base.is_finite() && h0.is_finite() && h1.is_finite() && radius.is_finite() && h0 <= h1 && radius >= 0.0) {
             return None;
         }
-        // The true surface is within `slack` of the mesh: no triangle within `slack` of the
-        // cylinder (the cylinder grown by it, wider and longer, is missed) means no surface in it.
-        for b in &self.bodies {
+        // A body whose faces' own surfaces say it holds none of them is not asked on facets
+        // (their slack, with an imported part's tolerance in it, would refuse a tool standing
+        // on a wall): each point given, on a surface the cylinder crosses, must be off the body,
+        // further from its facets than the true surface ever is. Else the true surface is
+        // within `slack` of the mesh: no triangle within `slack` of the cylinder (the cylinder
+        // grown by it, wider and longer, is missed) means no surface in it.
+        let whole = Cylinder::new(base, axis, h0, h1, radius);
+        for (i, b) in self.bodies.iter().enumerate() {
+            if let Some(ask) = self.exact.member_misses_cylinder(i, &whole)
+                && ask.iter().all(|&p| b.surely_off(p))
+            {
+                continue;
+            }
             if !b.misses_cylinder(base, axis, h0 - b.slack, h1 + b.slack, radius + b.slack) {
                 return Some(Ok(false));
             }
         }
-        // So each body holds all of it or none: one point on its axis says which (it is more
-        // than `slack` from every mesh, so its value is the mesh's, exact in sign).
-        Some(self.signed_distance(base + axis * ((h0 + h1) / 2.0)).map(|d| d > 0.0))
+        // So each body holds all of it or none: one point on its axis says which. Only where
+        // it is further than the slack from every body's facets: nearer, the facets' sign is
+        // not the true one (on a convex face the chords lie inside the surface, so a point
+        // between a chord and the arc reads outside), and the cells are searched instead.
+        let mid = base + axis * ((h0 + h1) / 2.0);
+        if !self.bodies.iter().all(|b| b.surely_off(mid)) {
+            return None;
+        }
+        Some(self.signed_distance(mid).map(|d| d > 0.0))
     }
 
     fn box_bounds(&self, min: Vec3, max: Vec3) -> Option<Result<(f64, f64), ObstacleError>> {
