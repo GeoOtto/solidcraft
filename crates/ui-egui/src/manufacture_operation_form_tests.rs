@@ -4219,6 +4219,52 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     assert_eq!(edit.retract, "30 mm");
 }
 
+/// A Face saved with ends of its own keeps them, says what they are, and follows another tool by
+/// its size; the button takes the cutter's instead (Verify Vera).
+#[test]
+fn a_face_saved_with_its_own_ends_says_so_and_goes_back_to_the_cutters() {
+    let (mut app, setup) = job();
+    let mut big = end_mill();
+    (big["id"], big["number"], big["diameter"], big["shaft_diameter"]) = (json!("em50"), json!(9), json!(50.0), json!(50.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [big]}));
+    let p = program(&mut app);
+    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let mut kind = new.kind(&app.session.doc).unwrap();
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let params = json!({"setup": setup, "tool": new.tool, "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    app.run("cam.operation.create", params).unwrap();
+    let last = |p: &Value| p["setups"][0]["operations"].as_array().unwrap().last().unwrap().clone();
+    let p = program(&mut app);
+    let op = last(&p)["id"].as_str().unwrap().to_string();
+    assert_eq!(last(&p)["kind"]["ends"]["extension"], json!(7.0), "saved with them");
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    form.drive_defaults(&app.session.doc);
+    let doc = &app.session.doc;
+    let ends = |form: &OperationForm| form.kind(doc).unwrap()["ends"].clone();
+    let shown = |run: f64, arc: f64| {
+        let len = |mm: f64| crate::length_input::shown(doc, mm);
+        Some(tr!("ui.cam_op_face_ends_value", run = &len(run), arc = &len(arc)).to_string())
+    };
+    assert_eq!(ends(&form), json!({"extension": 7.0, "arc_radius": 2.0}));
+    assert_eq!(form.face_ends_text(doc), shown(2.0, 2.0), "the 10 mm tool's edge, 2 mm past the stock");
+    let saved = form.face_ends.replace(solidcraft_engine::doc::manufacture::model::FaceEnds { extension: 3.0, arc_radius: 2.0 });
+    let len = |mm: f64| crate::length_input::shown(doc, mm);
+    let short = tr!("ui.cam_op_face_ends_short", run = &len(2.0), arc = &len(2.0)).to_string();
+    assert_eq!(form.face_ends_text(doc), Some(short), "the edge stops 2 mm short of the stock's");
+    form.face_ends = saved;
+    let small = std::mem::replace(&mut form.tool, "em50".to_string());
+    assert_eq!(ends(&form), json!({"extension": 35.0, "arc_radius": 10.0}));
+    form.tool = small;
+    // The button.
+    form.face_ends = None;
+    let cutters = solidcraft_engine::doc::manufacture::model::FaceEnds::for_tool(10.0);
+    assert_eq!(form.face_ends_text(doc), shown(cutters.extension - 5.0, cutters.arc_radius));
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(last(&p)["kind"]["ends"].is_null(), "{}", last(&p));
+}
+
 /// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
 /// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
 #[test]

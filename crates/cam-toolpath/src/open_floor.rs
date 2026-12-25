@@ -6,11 +6,12 @@
 use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_kernel_api::BoolOp;
-use solidcraft_kernel_api::regions::Regions;
-use solidcraft_math::Seg2Geom;
+use solidcraft_kernel_api::regions::{RegionPlace, Regions};
+use solidcraft_math::prelude::*;
 
+use crate::adaptive::split_at_points;
 use crate::error::ToolpathError;
-use crate::geom2::split_full_circles;
+use crate::geom2::{TOL, seg_meets_seg, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 
 /// What a picked floor stands beside, for each of `Geometry::regions`.
@@ -39,19 +40,36 @@ impl FloorSides {
 /// part must stand to be in its way: past a wall's own reading error.
 const CLEARLY: f64 = 0.05;
 
-/// The areas to clear for `picked`, and whether any was run off its open sides. Each open one is
-/// grown by `reach`, kept `within` (the stock with room round it), and the part standing above
-/// the floor (`part`, never smaller than it is) is taken away; the piece the pick lies on is what
-/// is cleared, up to the part's walls and no farther. An open pick the part stands on is left as
-/// picked: its floor is not at the operation's depth. One cut into on purpose stands on nothing: the
-/// part under it goes.
+/// How far (mm) a strip starts inside the pick, so the two overlap rather than meet edge to edge.
+const OVERLAP: f64 = 0.01;
+
+/// What the open sides of picked floors run out over, and how far.
+#[derive(Clone, Copy)]
+pub(crate) struct RunOff<'a> {
+    /// The part above the floor (never smaller than it is): what must not be cut.
+    pub standing: &'a [Region2],
+    /// The whole part, seen from above.
+    pub whole: &'a [Region2],
+    /// The stock with room round it for the tool; `None` where it isn't known.
+    pub within: Option<&'a [Region2]>,
+    /// How far to run out over a lower floor: enough for the tool to leave the pick.
+    pub over_part: f64,
+    /// How far to run out where the part ends: past the stock's edge.
+    pub past_part: f64,
+    /// The tool's radius: a lower ledge narrower than this counts as the part's end.
+    pub radius: f64,
+}
+
+/// The areas to clear for `picked`, and whether any was run off its open sides. Each open side
+/// is carried straight out ([`strips_of`]), so only what is beside the pick is added, never what
+/// lies round the end of a wall; it is kept within the stock, and the part standing above the
+/// floor is taken away. Its holes are cleared over the same way. An open pick the part stands on is left as picked: its floor is not at
+/// the operation's depth. One cut into on purpose stands on nothing: the part under it goes.
 pub(crate) fn run_off<K: Regions>(
     kernel: &K,
     picked: &[Region2],
     sides: &[FloorSides],
-    part: &[Region2],
-    reach: f64,
-    within: Option<&[Region2]>,
+    off: &RunOff<'_>,
 ) -> Result<(Vec<Region2>, bool), ToolpathError> {
     let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
     let mut out: Vec<Region2> = Vec::new();
@@ -62,24 +80,45 @@ pub(crate) fn run_off<K: Regions>(
         let side = sides.get(i).copied().unwrap_or_default();
         if side.run_off() {
             let less;
-            let part = if side == FloorSides::CutInto && !part.is_empty() {
-                let left = boolean(part, one, BoolOp::Cut)?;
+            let part = if side == FloorSides::CutInto && !off.standing.is_empty() {
+                let left = boolean(off.standing, one, BoolOp::Cut)?;
                 // Not worth the toolpath: a part the kernel can't trim this way stays as read.
                 less = without_strips(kernel, pick, &left).unwrap_or(left);
                 &less
             } else {
-                part
+                off.standing
             };
             let inside = offset_regions(kernel, one, -CLEARLY)?;
             let stands_on = !inside.is_empty() && !part.is_empty() && !boolean(&inside, part, BoolOp::Intersect)?.is_empty();
             if !inside.is_empty() && !stands_on {
-                let mut grown = offset_regions(kernel, one, reach)?;
-                if let Some(within) = within {
-                    grown = boolean(&grown, within, BoolOp::Intersect)?;
+                let (near, far) = strips_of(kernel, &pick.outer, &RunOff { standing: part, ..*off })?;
+                let union = |strips: Vec<Region2>| -> Result<Vec<Region2>, ToolpathError> {
+                    let mut all: Vec<Region2> = Vec::new();
+                    for s in strips {
+                        all = if all.is_empty() { vec![s] } else { boolean(&all, &[s], BoolOp::Union)? };
+                    }
+                    Ok(all)
+                };
+                let (mut strips, mut far) = (union(near)?, union(far)?);
+                for h in &pick.holes {
+                    let over = over_hole(kernel, h, off.over_part)?;
+                    strips = if strips.is_empty() { over } else { boolean(&strips, &over, BoolOp::Union)? };
                 }
-                if !part.is_empty() {
-                    grown = boolean(&grown, part, BoolOp::Cut)?;
+                if !far.is_empty() && !off.whole.is_empty() {
+                    far = boolean(&far, off.whole, BoolOp::Cut)?;
                 }
+                if !far.is_empty() {
+                    strips = if strips.is_empty() { far } else { boolean(&strips, &far, BoolOp::Union)? };
+                }
+                if let Some(within) = off.within
+                    && !strips.is_empty()
+                {
+                    strips = boolean(&strips, within, BoolOp::Intersect)?;
+                }
+                if !part.is_empty() && !strips.is_empty() {
+                    strips = boolean(&strips, part, BoolOp::Cut)?;
+                }
+                let grown = if strips.is_empty() { Vec::new() } else { boolean(one, &strips, BoolOp::Union)? };
                 let mut kept = Vec::new();
                 for piece in grown {
                     if !boolean(std::slice::from_ref(&piece), &inside, BoolOp::Intersect)?.is_empty() {
@@ -157,6 +196,146 @@ fn just_outside(side: &Seg2) -> Option<Region2> {
         _ => return None,
     };
     Some(Region2 { outer: Loop2 { segs }, holes: Vec::new() })
+}
+
+/// The room out over the hole `h` of a pick, `reach` in from its edge all round: stock standing
+/// over a hole or a lower floor there is cleared like that past an open side. What stands in it (a
+/// boss) is taken away after.
+fn over_hole<K: Regions>(kernel: &K, h: &Loop2, reach: f64) -> Result<Vec<Region2>, ToolpathError> {
+    let hole = [counter_clockwise(h.clone())];
+    let mut over = offset_regions(kernel, &hole, OVERLAP)?;
+    let middle = offset_regions(kernel, &hole, -reach)?;
+    if !middle.is_empty() {
+        over = kernel.region_boolean(&over, &middle, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    }
+    Ok(over)
+}
+
+/// What is just past a stretch of a pick's edge.
+#[derive(Clone, Copy, PartialEq)]
+enum Past {
+    /// The part, standing above the floor: closed.
+    Wall,
+    /// A lower floor of the part.
+    LowerFloor,
+    /// No part.
+    Nothing,
+}
+
+/// The strips straight out from the open stretches of the outline `outer`, square to it, and the
+/// corners between two that meet at an outside corner: those over a lower floor or as wide as one
+/// (`over_part`), and those out to the stock's edge where the part ends (`past_part`).
+fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
+    // Counter-clockwise, so outward is on the right.
+    let outer = if outer.signed_area() < 0.0 { outer.reversed() } else { outer.clone() };
+    let lies_in = |regions: &[Region2], q: Vec2| -> Result<bool, ToolpathError> {
+        for r in regions {
+            if crate::place::place_of(kernel, r, q)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut stretches: Vec<(Seg2, Past)> = Vec::new();
+    for s in split_full_circles(outer.segs.clone()) {
+        let mut points: Vec<Vec2> = Vec::new();
+        for (regions, by) in [(off.standing, CLEARLY), (off.whole, off.radius)] {
+            let Some(moved) = moved_out(&s, by) else { continue };
+            for k in regions.iter().flat_map(|r| r.loops()).flat_map(|lp| &lp.segs) {
+                points.extend(seg_meets_seg(&moved, k).into_iter().map(|q| s.point_at(s.closest_param(q))));
+            }
+        }
+        for piece in split_at_points(&s, &points) {
+            let beside = |by: f64| moved_out(&piece, by).map(|m| m.mid());
+            let past = match (beside(CLEARLY), beside(off.radius)) {
+                (Some(q), _) if lies_in(off.standing, q)? => Past::Wall,
+                (_, Some(q)) if !lies_in(off.whole, q)? => Past::Nothing,
+                _ => Past::LowerFloor,
+            };
+            stretches.push((piece, past));
+        }
+    }
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for (i, (s, past)) in stretches.iter().enumerate() {
+        if *past == Past::Wall {
+            continue;
+        }
+        near.extend(strip(s, off.over_part));
+        if *past == Past::Nothing {
+            far.extend(strip(s, off.past_part));
+        }
+        let Some((next, after)) = stretches.get((i + 1) % stretches.len()).filter(|(_, p)| *p != Past::Wall) else { continue };
+        near.extend(corner(s, next, off.over_part));
+        if (*past, *after) == (Past::Nothing, Past::Nothing) {
+            far.extend(corner(s, next, off.past_part));
+        }
+    }
+    Ok((near, far))
+}
+
+/// `s` moved `by` to its right; an arc turning right keeps at least half its radius. `None` for a
+/// shape with no direction.
+fn moved_out(s: &Seg2, by: f64) -> Option<Seg2> {
+    match *s {
+        Seg2::Line { a, b } => {
+            let n = (b - a).normalized()?.perp() * -by;
+            Some(Seg2::Line { a: a + n, b: b + n })
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let radius = if sweep > 0.0 { radius + by } else { (radius - by).max(0.5 * radius) };
+            Some(Seg2::Arc { center, radius, start, sweep })
+        }
+        _ => None,
+    }
+}
+
+/// The area from `s` out to `reach` on its right, starting a hair on its left. An arc turning
+/// right closes in on its own center and stops short of it.
+fn strip(s: &Seg2, reach: f64) -> Option<Region2> {
+    let (near, far) = match *s {
+        Seg2::Line { .. } => (moved_out(s, -OVERLAP)?, moved_out(s, reach)?),
+        Seg2::Arc { center, radius, start, sweep } => {
+            let at = |radius: f64| Seg2::Arc { center, radius, start, sweep };
+            match sweep > 0.0 {
+                true => (at((radius - OVERLAP).max(0.5 * radius)), at(radius + reach)),
+                false => (at(radius + OVERLAP), at((radius - reach).max(OVERLAP.min(0.5 * radius)))),
+            }
+        }
+        _ => return None,
+    };
+    if s.length() <= TOL {
+        return None;
+    }
+    let back = far.reversed();
+    let segs = vec![near, Seg2::Line { a: near.end(), b: back.start() }, back, Seg2::Line { a: back.end(), b: near.start() }];
+    Some(counter_clockwise(Loop2 { segs }))
+}
+
+/// The corner between the strips of `s` and of `next` after it, `reach` out, where the outline
+/// turns left there: squared off up to a right angle, cut across past one.
+fn corner(s: &Seg2, next: &Seg2, reach: f64) -> Option<Region2> {
+    let p = next.start();
+    let (d, e) = (s.end_tangent().normalized()?, next.start_tangent().normalized()?);
+    let turn = d.cross(e).det_atan2(d.dot(e));
+    if turn <= 1e-3 {
+        return None;
+    }
+    let (n, m) = (d.perp() * -reach, e.perp() * -reach);
+    // Starts a hair inside both strips.
+    let back = (n + m).normalized().map_or(Vec2::new(0.0, 0.0), |u| u * -OVERLAP);
+    let mut pts = vec![p + back, p + n - d * OVERLAP];
+    let square = (0.5 * turn).det_tan();
+    if square < 1.0 + 1e-6 {
+        pts.push(p + n + d * (reach * square));
+    } else {
+        pts.extend([p + n + d * reach, p + m - e * reach]);
+    }
+    pts.push(p + m + e * OVERLAP);
+    Some(counter_clockwise(Loop2::polygon(&pts)))
+}
+
+fn counter_clockwise(outer: Loop2) -> Region2 {
+    Region2 { outer: if outer.signed_area() < 0.0 { outer.reversed() } else { outer }, holes: Vec::new() }
 }
 
 /// How far the stock `outline` stands past the part's own box, on the side where it stands

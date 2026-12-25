@@ -158,7 +158,15 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
     assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
     let text = serde_json::to_string(&s).unwrap();
     assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
-    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5, to_stock_bottom: true, feed_height: Some(7.62) };
+    let s = Strategy::Drill {
+        holes: vec!["h1".into()],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: true,
+        break_through: 0.5,
+        to_stock_bottom: true,
+        feed_height: Some(7.62),
+    };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -284,7 +292,15 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None };
+        let s = Strategy::Drill {
+            holes: vec!["h1".into()],
+            cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 },
+            chamfer: Some(c),
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -577,4 +593,36 @@ fn a_toolpath_cuts_is_typed_or_is_left_out_by_one_rule() {
     // A Manual NC entry has no tool: typed where it stands.
     let stop = path("", vec![at(MoveKind::Manual { action: ManualAction::OptionalStop })]);
     assert_eq!(post_slot(&stop, &tools), Ok(None));
+}
+
+/// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
+/// edge runs .2 in past the stock on a .2 in arc.
+#[test]
+fn a_faces_ends_are_shares_of_the_cutter() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075)] {
+        let ends = FaceEnds::for_tool(d * IN);
+        assert!((ends.extension - extension * IN).abs() < 1e-9 && (ends.arc_radius - arc * IN).abs() < 1e-9, "{ends:?}");
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: 0.0, arc_radius: 0.0 });
+    }
+}
+
+/// Another tool on a facing with ends of its own keeps their shares of the diameter (Verify Vera).
+#[test]
+fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    let saved = FaceEnds { extension: 2.1 * IN, arc_radius: 0.6 * IN };
+    let bigger = saved.for_another_tool(3.0 * IN, 4.0 * IN);
+    assert!((bigger.extension - 2.8 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
+    let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
+    assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
+    let (three, four) = (FaceEnds::for_tool(3.0 * IN).for_another_tool(3.0 * IN, 4.0 * IN), FaceEnds::for_tool(4.0 * IN));
+    assert!((three.extension - four.extension).abs() < 1e-9 && (three.arc_radius - four.arc_radius).abs() < 1e-9);
+    for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
+        assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
+    }
 }

@@ -233,11 +233,20 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             kept
         };
         let mut their_parts = found(&theirs.part_bodies, "part body", &mut notes);
-        // The job counts a solid's placements in the model file's order; the first when it says none.
-        if theirs.part_placement > 1
+        // The job counts a solid's placements in the model file's order; the first when it says none,
+        // which is said, since it may be another one the setup cuts.
+        if theirs.part_placement.is_none() {
+            for part in &their_parts {
+                let times = placements.of(part).len();
+                if times > 1 {
+                    notes.push(format!("Setup {name:?}: part {part:?} is in the model {times} times, and only the first is the setup's part"));
+                }
+            }
+        }
+        if let Some(which) = theirs.part_placement
             && let [part] = theirs.part_bodies.as_slice()
         {
-            let (placed, which) = (placements.of(part), theirs.part_placement);
+            let placed = placements.of(part);
             match usize::try_from(which).ok().and_then(|n| placed.get(n - 1)) {
                 Some(one) => their_parts = vec![one.clone()],
                 None => notes.push(format!(
