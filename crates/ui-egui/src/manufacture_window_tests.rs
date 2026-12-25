@@ -1167,8 +1167,6 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "pencil3d",
         "contour3d",
         "steep_shallow3d",
-        "flow3d",
-        "blend3d",
         "engrave",
         "probe",
         "scribe",

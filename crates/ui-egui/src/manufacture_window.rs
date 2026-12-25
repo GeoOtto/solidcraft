@@ -539,8 +539,6 @@ pub(crate) fn strategy_icon(tag: &str) -> &'static str {
         "pencil3d" => "cam_pencil",
         "contour3d" => "cam_contour_3d",
         "steep_shallow3d" => "cam_steep_shallow",
-        "flow3d" => "cam_flow",
-        "blend3d" => "cam_blend",
         "engrave" => "cam_engrave",
         "probe" => "cam_probe",
         "scribe" => "cam_scribe",
