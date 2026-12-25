@@ -627,7 +627,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
                     Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE)
-                        .map(|near| kernel.region_boolean(&all, &near, BoolOp::Cut, crate::offset::BOOLEAN_TOLERANCE))
+                        .map(|near| crate::remaining::combine(kernel, &all, &near, BoolOp::Cut))
                     {
                         Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
                         _ => area_of(&all) - area_of(&area) > WALL_SKIN_NOTE_AREA,

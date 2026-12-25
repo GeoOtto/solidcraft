@@ -292,7 +292,9 @@ fn closed(kept: Vec<Seg2>, sides: &[&Seg2], joint: f64) -> Option<Vec<Region2>> 
     let shut = if sides_only.is_empty() || sides_only.len() == kept.len() { None } else { join(sides_only, joint) };
     let shut = match shut {
         Some(loops) => loops,
-        None => join(kept, joint)?,
+        // Two sides of a region that meet a hair apart leave a piece no longer than a joint, and
+        // both its ends are one joint: the loops close without it.
+        None => join(kept.clone(), joint).or_else(|| join(kept.into_iter().filter(|s| s.length() > joint).collect(), joint))?,
     };
     let grown = regions_of(shut)?;
     // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
@@ -1083,6 +1085,35 @@ mod tests {
             }
         }
         assert_eq!(answered, 7 * 6 * 3);
+    }
+
+    /// An outline whose sides meet a ten-millionth apart, as [`combine`] hands on, still grows
+    /// without the kernel: rest roughing asks that of a level's area to tell a wall's skin.
+    #[test]
+    fn an_outline_whose_sides_meet_a_hair_apart_grows_without_booleans() {
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let line = |x0: f64, y0: f64, x1: f64, y1: f64| Seg2::Line { a: Vec2::new(x0, y0), b: Vec2::new(x1, y1) };
+        let corner = |x: f64, y: f64, start: f64| Seg2::Arc { center: Vec2::new(x, y), radius: 4.0, start, sweep: quarter };
+        let outline = |hair: f64| {
+            let segs = vec![
+                line(4.0, 0.0, 26.0, 0.0),
+                corner(26.0, 4.0, -quarter),
+                line(30.0, 4.0, 30.0, 16.0),
+                corner(26.0, 16.0, 0.0),
+                line(26.0 + hair, 20.0, 4.0, 20.0),
+                corner(4.0, 16.0, quarter),
+                line(0.0, 16.0 + hair, 0.0, 4.0),
+                corner(4.0, 4.0, 2.0 * quarter),
+            ];
+            vec![Region2 { outer: Loop2 { segs }, holes: vec![] }]
+        };
+        for d in [0.1, 0.32, 5.0] {
+            let want = area(&grow_any(&outline(0.0), d, Stop::NEVER).expect("closed"));
+            for hair in [1.05e-7, 1.3e-7, 5e-7, 9e-7] {
+                let got = grow_any(&outline(hair), d, Stop::NEVER).unwrap_or_else(|| panic!("{hair} apart, grown by {d}"));
+                assert!((area(&got) - want).abs() < 1e-4, "{hair} apart, grown by {d}: {} for {want}", area(&got));
+            }
+        }
     }
 
     /// A floor and the band next to it joined without the kernel: the kernel's own union, for
