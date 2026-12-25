@@ -150,11 +150,13 @@ pub(crate) struct SegGrid {
     size: f64,
     buckets: std::collections::HashMap<(i64, i64), Vec<usize>>,
     pub(crate) segs: Vec<Seg2>,
+    /// The corners of the box round each.
+    boxes: Vec<[Vec2; 2]>,
 }
 
 impl SegGrid {
     pub(crate) fn new(size: f64) -> SegGrid {
-        SegGrid { size: size.max(1e-6), buckets: Default::default(), segs: Vec::new() }
+        SegGrid { size: size.max(1e-6), buckets: Default::default(), segs: Vec::new(), boxes: Vec::new() }
     }
 
     fn key(&self, p: Vec2) -> (i64, i64) {
@@ -167,6 +169,7 @@ impl SegGrid {
         let (i0, j0) = self.key(b.min);
         let (i1, j1) = self.key(b.max);
         self.segs.push(sg);
+        self.boxes.push([b.min, b.max]);
         if (i1 - i0 + 1).saturating_mul(j1 - j0 + 1) > 1_000_000 {
             self.buckets.entry((i64::MIN, i64::MIN)).or_default().push(i);
             return;
@@ -180,6 +183,7 @@ impl SegGrid {
 
     pub(crate) fn pop(&mut self) {
         let Some(sg) = self.segs.pop() else { return };
+        self.boxes.pop();
         let i = self.segs.len();
         let b = sg.bounds();
         let (i0, j0) = self.key(b.min);
@@ -203,26 +207,36 @@ impl SegGrid {
 
     /// Every segment within `d` of `p` (`d` no more than the bucket size), each once.
     pub(crate) fn near(&self, p: Vec2, d: f64) -> Vec<Seg2> {
-        self.near_of(p, d, usize::MAX)
+        self.about(p, d, usize::MAX).into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
     }
 
-    /// [`SegGrid::near`] of the first `count` segments pushed.
-    pub(crate) fn near_of(&self, p: Vec2, d: f64, count: usize) -> Vec<Seg2> {
+    /// Which of the first `count` segments pushed may be within `d` of `p`, by their boxes.
+    fn about(&self, p: Vec2, d: f64, count: usize) -> Vec<usize> {
         let (kx, ky) = self.key(p);
         let mut ids: Vec<usize> = Vec::new();
+        let mut take = |v: &[usize]| ids.extend(v.iter().copied().take_while(|i| *i < count).filter(|i| self.box_within(*i, p, d)));
         for x in kx - 1..=kx + 1 {
             for y in ky - 1..=ky + 1 {
                 if let Some(v) = self.buckets.get(&(x, y)) {
-                    ids.extend(v.iter().copied().take_while(|i| *i < count));
+                    take(v);
                 }
             }
         }
         if let Some(v) = self.buckets.get(&(i64::MIN, i64::MIN)) {
-            ids.extend(v.iter().copied().take_while(|i| *i < count));
+            take(v);
         }
         ids.sort_unstable();
         ids.dedup();
-        ids.into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
+        ids
+    }
+
+    /// Whether the box of segment `i` comes within `d` of `p`: no segment nearer than its box.
+    fn box_within(&self, i: usize, p: Vec2, d: f64) -> bool {
+        self.boxes.get(i).is_some_and(|[a, b]| {
+            let x = (a.x - p.x).max(p.x - b.x).max(0.0);
+            let y = (a.y - p.y).max(p.y - b.y).max(0.0);
+            x * x + y * y <= d * d * (1.0 + 1e-9)
+        })
     }
 }
 
@@ -331,7 +345,14 @@ pub(crate) fn engagement_by_spans<K: Regions>(
         return Ok(0.0);
     }
     // The latest first: they lie nearest the tool.
-    for s in last.into_iter().chain(swept.near_of(centre, radius + sweep, count).into_iter().rev()) {
+    let before = swept.about(centre, radius + sweep, count).into_iter().rev().map(Some);
+    for i in last.iter().map(|_| None).chain(before) {
+        let s = match i {
+            None => last,
+            Some(i) if open.iter().any(|o| swept.box_within(i, o.2, sweep + o.3 + SWEEP_SLACK)) => swept.segs.get(i).copied(),
+            Some(_) => None,
+        };
+        let Some(s) = s else { continue };
         if !open.iter().any(|o| s.distance_to(o.2) <= sweep + o.3 + SWEEP_SLACK) {
             continue;
         }

@@ -254,6 +254,13 @@ fn cases() -> Vec<Case> {
             radius: 0.25,
             load: 0.1,
         },
+        Case {
+            name: "big plate, two bosses",
+            floor: vec![region(rect(-2.0, -2.0, 32.0, 14.0), vec![rect(4.0, 3.0, 12.0, 9.0), circle(22.0, 6.0, 3.0)])],
+            stock: vec![region(rect(0.0, 0.0, 30.0, 12.0), vec![])],
+            radius: 0.25,
+            load: 0.05,
+        },
         Case { name: "75% load", floor: vec![region(open, vec![])], stock: block(), radius: 0.25, load: 0.375 },
     ]
 }
@@ -263,7 +270,7 @@ fn area_and_air(case: &Case) -> (Vec<Region2>, Vec<Region2>) {
     let area = offset_regions(&K, &case.floor, -r).unwrap();
     // Where the tool stands clear of the stock.
     let grown = offset_regions(&K, &case.stock, r + 0.01).unwrap();
-    let round = rect(-20.0, -20.0, 20.0, 20.0);
+    let round = rect(-60.0, -60.0, 60.0, 60.0);
     if case.name.starts_with("closed") {
         return (area, Vec::new());
     }
@@ -287,6 +294,7 @@ fn side_by_side() {
         };
         let cutter = Cutter { radius: case.radius * IN, centre_cutting: None, corner: 0.0 };
         let z = -0.25 * IN;
+        let held = most_memory();
         let t = std::time::Instant::now();
         let old = adaptive::clear_level_air(
             &K,
@@ -304,9 +312,11 @@ fn side_by_side() {
             Some(&air),
         );
         let old_took = t.elapsed().as_secs_f64();
+        let old_held = most_memory();
         let t = std::time::Instant::now();
         let new = steer::clear_level(&K, &area, &case.stock, cutter, z, case.load * IN, &feeds(), &entry, Stop::NEVER, &air);
         let new_took = t.elapsed().as_secs_f64();
+        println!("most memory {held} MB before, {old_held} after today's, {} after the new", most_memory());
         println!("== {}", case.name);
         match old {
             Ok((moves, found)) => {
@@ -324,6 +334,13 @@ fn side_by_side() {
             Err(e) => println!("new: {e:?}"),
         }
     }
+}
+
+/// The most memory the test has held so far, MB, where the system tells it.
+fn most_memory() -> u64 {
+    let told = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = told.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|l| l.trim().split(' ').next().and_then(|n| n.parse::<u64>().ok()));
+    line.unwrap_or(0) / 1024
 }
 
 /// A picture of the level, where `STEER_PICTURES` names a folder for them.
