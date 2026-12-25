@@ -23,7 +23,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodies, rows_of};
 use solidcraft_engine::doc::appearance::Look;
 use solidcraft_engine::doc::display_units::format_length;
-use solidcraft_engine::geom::Mesh;
+use solidcraft_engine::geom::{Mesh, Vec3Geom as _};
 use solidcraft_engine::schema::rev_compare::{RevChange, RevKind, RevPart, RevWhat};
 use solidcraft_kernel::api::record::Vec3;
 
@@ -209,7 +209,7 @@ fn bodies(app: &SolveApp) -> Vec<String> {
 fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
     let mut of: Vec<&String> = Vec::new();
     for s in picked {
-        if let Sel::Body { body, .. } | Sel::Face { body, .. } | Sel::Edge { body, .. } = s
+        if let Sel::Body { name: body, .. } | Sel::Face { body, .. } | Sel::Edge { body, .. } = s
             && !of.contains(&body)
         {
             of.push(body);
