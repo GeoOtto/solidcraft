@@ -340,6 +340,17 @@ pub(super) fn in_doubt(st: &ModelState, rims: &Rims, row: &PrintRow) -> Option<u
     u32::try_from(places_with(st, rims, row, None)).ok().filter(|n| *n > size.count.max(1))
 }
 
+/// The way a row's linear size runs in the model, as the view its box `corners` is on shows it: by
+/// the place the print tells, else the way every place of that size runs. None when they differ.
+pub(super) fn runs(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], told: &Told) -> Option<[f64; 3]> {
+    let sheet = Sheet::of(corners.map(Vec3::from))?;
+    let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
+    let cand = size.candidates.first().filter(|c| is_linear(&c.what))?;
+    let Spans { spans, more, .. } = Spans::of(st, rims, size, cand.size, size.by_hand.then_some(0), &sheet);
+    let one_way = || spans.first().filter(|a| !more && spans.iter().all(|b| parallel(a.along, b.along)));
+    told.span(&sheet, &spans).filter(|_| !more).or_else(one_way).map(|s| s.along.into())
+}
+
 /// A place as the command gives it.
 fn given(place: Place) -> PrintFacePlace {
     let points = |lines: Vec<Vec<Vec3>>| lines.into_iter().map(|l| l.into_iter().map(Into::into).collect()).collect();
