@@ -19,6 +19,9 @@ use crate::head::{BlockSweep, Head};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
+/// How many columns of two stocks are held against each other at a time on one core.
+const COMPARED: usize = 1 << 15;
+
 /// The most columns a stock may have (a 2000 × 2000 grid).
 pub const MAX_COLUMNS: usize = 4_000_000;
 
@@ -372,7 +375,7 @@ impl DexelStock {
 
     /// The whole stock as one strip.
     fn whole(&mut self) -> Strip<'_> {
-        Strip { g: self.layout(), j0: 0, columns: &mut self.columns, tops: None }
+        Strip { g: self.layout(), j0: 0, columns: &mut self.columns, tops: None, noted: None }
     }
 
     /// `f` on each strip of the stock (rows of columns, the same strips whatever the machine: the
@@ -380,12 +383,54 @@ impl DexelStock {
     /// order. A strip changes only its own columns, so the stock afterwards is the same as going
     /// through the strips one after another.
     pub(crate) fn in_strips<R: Send>(&mut self, f: impl Fn(&mut Strip<'_>) -> R + Sync) -> Vec<R> {
+        self.in_strips_noting(None, f)
+    }
+
+    /// [`DexelStock::in_strips`], adding to `was` every column it changes as it was.
+    fn in_strips_noting<R: Send>(&mut self, was: Option<&mut Was>, f: impl Fn(&mut Strip<'_>) -> R + Sync) -> Vec<R> {
         let g = self.layout();
         let rows = self.ny.div_ceil(STRIPS).max(MIN_STRIP_ROWS);
-        solidcraft_cam_par::map_chunks_mut(&mut self.columns, rows * g.nx, |k, columns| {
+        let note = was.is_some();
+        let done = solidcraft_cam_par::map_chunks_mut(&mut self.columns, rows * g.nx, |k, columns| {
             let tops = Some(Tops::new(columns.len() / g.nx.max(1), g.nx));
-            f(&mut Strip { g, j0: k * rows, columns, tops })
-        })
+            let noted = note.then(|| Noted { seen: vec![false; columns.len()], was: Vec::new() });
+            let mut strip = Strip { g, j0: k * rows, columns, tops, noted };
+            let answer = f(&mut strip);
+            (answer, strip.noted.map(|n| n.was).unwrap_or_default())
+        });
+        let mut answers = Vec::with_capacity(done.len());
+        let mut all = was;
+        for (k, (answer, columns)) in done.into_iter().enumerate() {
+            answers.push(answer);
+            if let Some(all) = &mut all {
+                all.0.extend(columns.into_iter().map(|(at, c)| (k * rows * g.nx + at, c)));
+            }
+        }
+        answers
+    }
+
+    /// This stock with the columns of `was` put back.
+    pub(crate) fn as_it_was(&self, was: &Was) -> DexelStock {
+        let mut stock = self.clone();
+        // A column noted by two cuts was first as the earlier one found it.
+        for (at, column) in was.0.iter().rev() {
+            if let Some(c) = stock.columns.get_mut(*at) {
+                c.clone_from(column);
+            }
+        }
+        stock
+    }
+
+    /// The columns in which `other`, on the same grid, is not as this stock: what
+    /// [`DexelStock::as_it_was`] makes `other` of.
+    pub(crate) fn apart_from(&self, other: &DexelStock) -> Was {
+        let rows = self.columns.chunks(COMPARED).zip(other.columns.chunks(COMPARED)).collect::<Vec<_>>();
+        let apart = solidcraft_cam_par::map(rows.len(), |k| {
+            let (ours, theirs) = rows.get(k).copied().unwrap_or_default();
+            let at = |(i, (a, b)): (usize, (&Column, &Column))| (a != b).then(|| (k * COMPARED + i, b.clone()));
+            ours.iter().zip(theirs).enumerate().filter_map(at).collect::<Vec<_>>()
+        });
+        Was(apart.into_iter().flatten().collect())
     }
 
     /// A saw cut made by hand: takes away the material on the `normal` side of the plane through
@@ -474,6 +519,11 @@ impl DexelStock {
     /// stops early once `cancel` answers true (asked every [`CANCEL_SPANS`] spans it cuts); the
     /// stock is then part cut and should be dropped.
     pub fn cut_spans(&mut self, cutter: &Cutter, spans: &[Span], cancel: &(dyn Fn() -> bool + Sync)) -> f64 {
+        self.cut_spans_noting(cutter, spans, cancel, None)
+    }
+
+    /// [`DexelStock::cut_spans`], adding to `was` every column it changes as it was.
+    pub(crate) fn cut_spans_noting(&mut self, cutter: &Cutter, spans: &[Span], cancel: &(dyn Fn() -> bool + Sync), was: Option<&mut Was>) -> f64 {
         let cell = self.cell;
         let reach = cutter.length();
         let wide = cutter.max_radius(|_| true) + 1e-6;
@@ -484,7 +534,7 @@ impl DexelStock {
             let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         };
-        let removed = self.in_strips(|strip| {
+        let removed = self.in_strips_noting(was, |strip| {
             let (y0, y1) = strip.y_extent();
             let mut removed = 0.0;
             for (k, span) in spans.iter().enumerate() {
@@ -537,14 +587,14 @@ impl DexelStock {
     }
 
     /// Takes out all the machine's head passes through on `spans`, for a picture; returns the
-    /// volume removed, mm³.
-    pub(crate) fn cut_by_head(&mut self, head: &Head, spans: &[Span]) -> f64 {
+    /// volume removed, mm³. Every column it changes is added to `was` as it was.
+    pub(crate) fn cut_by_head(&mut self, head: &Head, spans: &[Span], mut was: Option<&mut Was>) -> f64 {
         let cell = self.cell;
         let (known, turned): (Vec<Span>, Vec<Span>) = spans.iter().partition(|s| head.sweeps(s).is_some());
         let sweeps: Vec<BlockSweep<'_>> = known.iter().filter_map(|s| head.sweeps(s)).flatten().collect();
-        let taken = self.in_strips(|strip| sweeps.iter().map(|s| strip.cut_by(s)).sum::<f64>());
+        let taken = self.in_strips_noting(was.as_deref_mut(), |strip| sweeps.iter().map(|s| strip.cut_by(s)).sum::<f64>());
         let round = head.round.as_struck(true).filter(|_| !turned.is_empty());
-        let rest = round.map_or(0.0, |c| self.cut_spans(&c, &turned, &|| false));
+        let rest = round.map_or(0.0, |c| self.cut_spans_noting(&c, &turned, &|| false, was));
         taken.into_iter().sum::<f64>() * cell * cell + rest
     }
 
@@ -645,6 +695,12 @@ impl Band {
     }
 }
 
+/// Whether any of `cut` overlaps any of the column's material: a cut that does not leaves it as
+/// it is.
+fn meets(col: &Column, cut: &[(f64, f64)]) -> bool {
+    col.iter().any(|&(a, b)| cut.iter().any(|&(c0, c1)| c1 > a && c0 < b))
+}
+
 /// Takes `cut` (any intervals, possibly overlapping) out of a column; returns the length removed.
 fn subtract(col: &mut Column, cut: &mut [(f64, f64)]) -> f64 {
     if col.is_empty() || cut.is_empty() {
@@ -652,7 +708,7 @@ fn subtract(col: &mut Column, cut: &mut [(f64, f64)]) -> f64 {
     }
     // Most cuts miss a column's material altogether (a finishing pass over a column an earlier
     // pass took lower): the column stays as it is, with nothing made or dropped.
-    if !col.iter().any(|&(a, b)| cut.iter().any(|&(c0, c1)| c1 > a && c0 < b)) {
+    if !meets(col, cut) {
         return 0.0;
     }
     // One piece shortened by one cut, by far the most common: nothing is made to hold it.
@@ -844,6 +900,27 @@ pub(crate) struct Strip<'a> {
     columns: &'a mut [Column],
     /// The highest material of its tiles, for a strip that follows many moves.
     tops: Option<Tops>,
+    /// The columns changed so far as they were, where that is asked for.
+    noted: Option<Noted>,
+}
+
+/// Columns of a strip as they were before it changed them.
+struct Noted {
+    /// Which columns of the strip are in `was`.
+    seen: Vec<bool>,
+    was: Vec<(usize, Column)>,
+}
+
+/// Columns of a stock as they were at an earlier time, by their place in it. A few of them stand
+/// for a copy of the whole stock where little of it changes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Was(Vec<(usize, Column)>);
+
+impl Was {
+    /// Its size in memory, bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.len() * size_of::<(usize, Column)>() + self.0.iter().map(|(_, c)| c.held()).sum::<usize>()
+    }
 }
 
 /// A tile of a strip is this many columns each way.
@@ -949,7 +1026,7 @@ pub(crate) struct Beside {
 impl Beside {
     /// These rows as a strip, to follow the cuts.
     pub(crate) fn follow(&mut self, cut: impl FnOnce(&mut Strip<'_>)) {
-        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns, tops: self.tops.take() };
+        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns, tops: self.tops.take(), noted: None };
         cut(&mut strip);
         self.tops = strip.tops.take();
     }
@@ -1004,7 +1081,15 @@ impl Strip<'_> {
     }
 
     fn subtract(&mut self, i: usize, j: usize, cut: &mut [(f64, f64)]) -> f64 {
-        let Some(col) = self.columns.get_mut((j - self.j0) * self.g.nx + i) else { return 0.0 };
+        let at = (j - self.j0) * self.g.nx + i;
+        let Some(col) = self.columns.get_mut(at) else { return 0.0 };
+        if let Some(noted) = &mut self.noted
+            && meets(col, cut)
+            && let Some(seen) = noted.seen.get_mut(at).filter(|seen| !**seen)
+        {
+            *seen = true;
+            noted.was.push((at, col.clone()));
+        }
         let removed = subtract(col, cut);
         if removed > 0.0
             && let Some(tops) = &mut self.tops
@@ -2137,7 +2222,7 @@ mod column_tests {
                 // Rows 7 to 61: a strip that is not a whole number of tiles, nor starts the stock.
                 let columns = &mut columns[7 * g.nx..61 * g.nx];
                 let tops = Some(Tops::new(columns.len() / g.nx, g.nx));
-                let mut strip = Strip { g, j0: 7, columns, tops };
+                let mut strip = Strip { g, j0: 7, columns, tops, noted: None };
                 let z = |v: f64| if axis.z < 0.0 { 20.0 - v } else { v };
                 let mut at = Vec3::new(35.0, 20.0, z(18.0));
                 for k in 0..220 {
@@ -2189,7 +2274,7 @@ mod column_tests {
         let (g, columns) = (stock.layout(), &mut stock.columns);
         let columns = &mut columns[7 * g.nx..61 * g.nx];
         let tops = Some(Tops::new(columns.len() / g.nx, g.nx));
-        let mut strip = Strip { g, j0: 7, columns, tops };
+        let mut strip = Strip { g, j0: 7, columns, tops, noted: None };
         let (mut told, mut clear, mut touched) = (0, 0, 0);
         let mut at = Vec3::new(35.0, 20.0, 18.0);
         for k in 0..600 {
@@ -2241,7 +2326,7 @@ mod column_tests {
         let (g, columns) = (stock.layout(), &mut stock.columns);
         let columns = &mut columns[7 * g.nx..61 * g.nx];
         let tops = Some(Tops::new(columns.len() / g.nx, g.nx));
-        let mut strip = Strip { g, j0: 7, columns, tops };
+        let mut strip = Strip { g, j0: 7, columns, tops, noted: None };
         let (s, c) = std::f64::consts::FRAC_PI_6.sin_cos();
         let (mut told, mut clear, mut touched) = (0, 0, 0);
         for k in 0..400 {
