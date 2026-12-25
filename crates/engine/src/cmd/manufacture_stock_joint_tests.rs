@@ -554,17 +554,24 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     let (found, lines) = said(&s, &on_left);
     assert!(found.is_empty() && not_on(&lines), "{lines:?}");
     let left = read(&s, &on_left);
-    assert!(left.narrower && left.whole && left.past.iter().zip([0.0, 0.762, 0.0, 0.762]).all(|(a, b)| (a - b).abs() < 1e-3), "{left:?}");
+    assert!(left.narrower && left.whole && left.past.iter().zip([10.0, 0.762, 10.0, 0.762]).all(|(a, b)| (a - b).abs() < 1e-3), "{left:?}");
+    let boxed = |s: &Session, at: &Setup| crate::cmd::manufacture_toolpath::fixture_stock_box(s, at).unwrap();
+    let bar = boxed(&s, &on_left);
     on_left.workholding[0].config.opening = Opening::ToLeft { past: left.past };
-    let (min, max) = crate::cmd::manufacture_toolpath::fixture_stock_box(&s, &on_left).unwrap();
+    let (min, max) = boxed(&s, &on_left);
     assert!((max[1] - min[1] - 31.524).abs() < 2e-3, "{min:?} {max:?}");
+    // Along the jaws the vise stays where it was.
+    assert!((min[0] - bar.0[0]).abs() < 1e-9 && (max[0] - bar.1[0]).abs() < 1e-9, "{min:?} {max:?} {bar:?}");
     let (found, lines) = said(&s, &on_left);
     assert!(found.is_empty() && !not_on(&lines), "{lines:?}");
     assert_eq!(read(&s, &on_left), left, "the form reads the same from there");
     run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.0)}));
-    // Out of date it tells nothing of what is left; made again, the jaws stand off the sides.
+    // Out of date it tells nothing of what is left, so nothing is said that pressing OK can't put
+    // right; made again, the jaws stand off the sides.
     let left = read(&s, &on_left);
     assert!(!left.narrower && !left.whole, "{left:?}");
+    let (_, lines) = said(&s, &on_left);
+    assert!(!not_on(&lines), "{lines:?}");
     generate(&mut s, &round);
     assert!(not_on(&said(&s, &on_left).1));
     run(&mut s, "cam.operation.update", json!({"operation": face, "kind": top(0.762)}));

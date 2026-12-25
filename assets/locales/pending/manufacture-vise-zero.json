@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.cam.fix_closes_elsewhere": "The jaws now close on the width the last setup leaves. This setup is saved with another width, so OK moves the vise.",
     "ui.cam.fix_jaws_above_bottom": "The jaws of {name} stand {by} above the bottom of the part, where its sides get cut. Set a smaller Grip.",
     "ui.cam.fix_jaws_on_sides": "The jaws hold {by} of the part's own sides, so that much of them can't be cut in this setup.",
     "ui.cam.fix_left_on_bottom": "The vise is placed at the part's finished bottom, but the last setup leaves {by} on it.",
@@ -18,6 +19,7 @@
     "ui.cam.zero_vise_width": "Middle of the jaw width"
   },
   "de": {
+    "ui.cam.fix_closes_elsewhere": "Die Backen schließen jetzt auf die Breite, die die letzte Aufspannung stehen lässt. Diese Aufspannung ist mit einer anderen Breite gespeichert, daher verschiebt OK den Schraubstock.",
     "ui.cam.fix_jaws_above_bottom": "Die Backen von {name} stehen {by} über der Unterkante des Teils, wo seine Seiten bearbeitet werden. Kleinere Spanntiefe eingeben.",
     "ui.cam.fix_jaws_on_sides": "Die Backen halten {by} der Seiten des Teils selbst; so viel davon kann in dieser Aufspannung nicht bearbeitet werden.",
     "ui.cam.fix_left_on_bottom": "Der Schraubstock liegt an der fertigen Unterseite des Teils, aber die letzte Aufspannung lässt {by} darauf stehen.",
@@ -36,6 +38,7 @@
     "ui.cam.zero_vise_width": "Mitte der Backenbreite"
   },
   "ja": {
+    "ui.cam.fix_closes_elsewhere": "口金は、前のセットアップが残す幅に合わせて閉じるようになりました。このセットアップは別の幅で保存されているため、OK を押すとバイスが動きます。",
     "ui.cam.fix_jaws_above_bottom": "{name} の口金がパーツ下面より {by} 高く、側面を加工する位置にかかっています。掴み代を小さくしてください。",
     "ui.cam.fix_jaws_on_sides": "口金がパーツ自体の側面を {by} つかんでいるため、その部分はこのセットアップでは加工できません。",
     "ui.cam.fix_left_on_bottom": "バイスはパーツの仕上がり下面に合わせてありますが、前のセットアップではそこに {by} 残ります。",
@@ -54,6 +57,7 @@
     "ui.cam.zero_vise_width": "口金幅の中央"
   },
   "zh": {
+    "ui.cam.fix_closes_elsewhere": "钳口现在夹在上一个装夹留下的宽度上。此装夹是按另一宽度保存的，因此点“确定”会移动虎钳。",
     "ui.cam.fix_jaws_above_bottom": "{name} 的钳口比零件底面高出 {by}，正好在要加工侧面的位置。请设置更小的夹持深度。",
     "ui.cam.fix_jaws_on_sides": "钳口夹住零件自身侧面 {by}，因此这部分在此装夹中无法加工。",
     "ui.cam.fix_left_on_bottom": "虎钳按零件的成品底面放置，但上一个装夹在其上留有 {by}。",
@@ -72,6 +76,7 @@
     "ui.cam.zero_vise_width": "钳口宽度中间"
   },
   "ko": {
+    "ui.cam.fix_closes_elsewhere": "이제 조가 이전 설정이 남긴 폭에 맞춰 닫힙니다. 이 설정은 다른 폭으로 저장되어 있으므로 확인을 누르면 바이스가 움직입니다.",
     "ui.cam.fix_jaws_above_bottom": "{name}의 조가 파트 아랫면보다 {by} 높아 측면을 가공할 자리에 걸립니다. 물림 깊이를 줄이세요.",
     "ui.cam.fix_jaws_on_sides": "조가 파트 자체의 측면을 {by} 잡고 있어 그만큼은 이 설정에서 가공할 수 없습니다.",
     "ui.cam.fix_left_on_bottom": "바이스는 파트의 완성된 아랫면에 맞춰져 있지만 이전 설정이 그 위에 {by} 남깁니다.",
@@ -90,6 +95,7 @@
     "ui.cam.zero_vise_width": "조 너비의 가운데"
   },
   "vi": {
+    "ui.cam.fix_closes_elsewhere": "Hàm kẹp giờ kẹp vào bề rộng mà lần gá trước để lại. Lần gá này được lưu với bề rộng khác, nên nhấn OK sẽ dời ê tô.",
     "ui.cam.fix_jaws_above_bottom": "Má kẹp của {name} cao hơn mặt đáy chi tiết {by}, đúng chỗ các mặt bên được cắt. Hãy đặt độ sâu kẹp nhỏ hơn.",
     "ui.cam.fix_jaws_on_sides": "Hai hàm kẹp giữ {by} mặt bên của chính chi tiết, nên phần đó không thể gia công trong lần gá này.",
     "ui.cam.fix_left_on_bottom": "Ê tô được đặt theo mặt đáy hoàn thiện của chi tiết, nhưng lần gá trước còn để lại {by} trên đó.",
@@ -108,6 +114,7 @@
     "ui.cam.zero_vise_width": "Giữa chiều rộng má kẹp"
   },
   "ar": {
+    "ui.cam.fix_closes_elsewhere": "يُغلق الفكان الآن على العرض الذي يتركه الإعداد الأخير. هذا الإعداد محفوظ بعرض آخر، لذلك يؤدي الضغط على موافق إلى تحريك الملزمة.",
     "ui.cam.fix_jaws_above_bottom": "فكا {name} أعلى من أسفل القطعة بمقدار {by}، حيث تُقطع جوانبها. اضبط عمق قبض أصغر.",
     "ui.cam.fix_jaws_on_sides": "يمسك الفكان {by} من جوانب القطعة نفسها، لذا لا يمكن قطع هذا الجزء منها في هذا الإعداد.",
     "ui.cam.fix_left_on_bottom": "وُضعت الملزمة عند أسفل القطعة النهائي، لكن الإعداد الأخير يترك {by} عليه.",
@@ -126,6 +133,7 @@
     "ui.cam.zero_vise_width": "منتصف عرض الفكين"
   },
   "he": {
+    "ui.cam.fix_closes_elsewhere": "הלסתות נסגרות עכשיו על הרוחב שההצבה האחרונה משאירה. ההצבה הזו נשמרה עם רוחב אחר, ולכן אישור מזיז את המלחציים.",
     "ui.cam.fix_jaws_above_bottom": "הלסתות של {name} גבוהות מתחתית החלק ב-{by}, במקום שבו נחתכות דפנותיו. הגדירו עומק אחיזה קטן יותר.",
     "ui.cam.fix_jaws_on_sides": "הלסתות אוחזות {by} מצידי החלק עצמו, ולכן לא ניתן לעבד חלק זה שלהם בהצבה זו.",
     "ui.cam.fix_left_on_bottom": "המלחציים ממוקמים בתחתית הגמורה של החלק, אך ההצבה האחרונה משאירה עליה {by}.",

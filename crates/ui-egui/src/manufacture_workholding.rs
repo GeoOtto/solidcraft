@@ -13,6 +13,7 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
+use solidcraft_cam_fixture::left_on::CUT_TO_SIZE;
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
@@ -73,6 +74,8 @@ pub struct UseFields {
     /// Closed on the stock, how far that stands past the part in what an earlier setup left, as last
     /// measured; `None` for the bar as it was.
     pub stock_left: Option<[f64; 4]>,
+    /// How the jaws close in the setup as it is saved; `None` for a vise put in since.
+    pub opening_saved: Option<Opening>,
     /// Nobody has picked how the jaws close: on the part in what an earlier setup left, which is
     /// smaller than the box round all of it, else on the stock.
     pub opening_follows: bool,
@@ -277,6 +280,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
             Opening::ToPart => 2,
         },
         stock_left: if let Opening::ToLeft { past } = config.opening { Some(past) } else { None },
+        opening_saved: None,
         opening_follows: false,
         typed_on_part: matches!(config.opening, Opening::ValueOnPart { .. }),
         opening_value: config.opening.typed().map(len).unwrap_or_default(),
@@ -311,7 +315,18 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
 /// The fields showing use `u` as a setup holds it.
 pub(crate) fn fields_of(doc: &Document, u: FixtureUse) -> UseFields {
     let joined = u.joined.map(|j| Joined::of(doc, j));
-    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, joined, piece: u.piece, jaws: u.jaws, ..use_fields(doc, u.def, &u.config, u.at) }
+    let opening_saved = Some(u.config.opening);
+    UseFields {
+        id: u.id,
+        offset: offset_shown(u.offset),
+        idle: u.idle,
+        group: u.group,
+        joined,
+        piece: u.piece,
+        jaws: u.jaws,
+        opening_saved,
+        ..use_fields(doc, u.def, &u.config, u.at)
+    }
 }
 
 /// Whether a fixture holds stock in jaws or on a seat (else it stands on the table, or on
@@ -948,6 +963,18 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
     follow(&mut u.grip, &mut u.grip_shown, Some(now));
 }
 
+/// Whether the jaws, closed on the stock before and after, close on another width of it than the
+/// setup is saved with: OK then moves the vise, whatever it was pressed for.
+pub(crate) fn closes_elsewhere(u: &UseFields) -> bool {
+    match u.opening_saved {
+        Some(Opening::ToStock) if u.opening == 0 => u.stock_left.is_some(),
+        Some(Opening::ToLeft { past }) if u.opening == 0 => {
+            u.stock_left.is_none_or(|now| now.into_iter().zip(past).any(|(now, was)| (now - was).abs() > CUT_TO_SIZE))
+        }
+        _ => false,
+    }
+}
+
 /// [`follow_jaws`] for every fixture of the setup, whether or not its card is in sight.
 pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
     let (height, bar, last, sides_cut) = (f.stock_height, f.bar_under, f.last_stock, f.sides_cut);
@@ -1104,6 +1131,9 @@ fn jaw_rows(
         if (u.opening, &u.opening_value) != (was.0, &was.1) {
             u.typed_on_part = last_stock;
         }
+        if last_stock && closes_elsewhere(u) {
+            ui_kit::text(ui, tr!("ui.cam.fix_closes_elsewhere"), ui_kit::Text::Note("cam_fix_closes_elsewhere"));
+        }
         reversed_row(ui, u);
     }
     if u.def.seat.is_none() && u.def.jaw_sets.is_empty() {
@@ -1258,6 +1288,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             station: u.station,
             on_turn: u.on_turn,
             on_at: u.on_at,
+            opening_saved: u.opening_saved,
             opening_follows,
             typed_on_part: last_stock,
             idle: u.idle,

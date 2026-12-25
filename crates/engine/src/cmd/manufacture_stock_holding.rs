@@ -84,8 +84,10 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
         match opening {
             Opening::ToPart | Opening::ValueOnPart { .. } => setup.findings.extend(left.findings),
             Opening::ToLeft { .. } => {
-                let now = left.past.iter().zip(opening.past_part());
-                let moved = now.into_iter().any(|(now, was)| (now - was).abs() > CUT_TO_SIZE);
+                // A toolpath that is out of date may have cut what is missing: only less than was
+                // saved is sure then.
+                let moved = |(now, was): (f64, f64)| was - now > CUT_TO_SIZE || left.whole && now - was > CUT_TO_SIZE;
+                let moved = left.past.into_iter().zip(opening.past_part()).any(moved);
                 setup.findings.extend(moved.then_some(SetupFinding::JawsNotOnStockLeft { fixture }));
                 setup.findings.extend(left.findings.into_iter().filter(on_bed));
             }
@@ -109,6 +111,8 @@ pub struct LeftWhereHeld {
     wcs: Wcs,
     part_bodies: Vec<String>,
     sides: Vec<HeldSide>,
+    /// How far the bar stood past the part's four sides, as [`Opening::ToLeft`] holds it.
+    bar: [f64; 4],
     /// The toolpaths that are up to date of the setups the stock comes from, with their setup's
     /// zero and their tool.
     cuts: Vec<(Wcs, Arc<Toolpath>, Tool)>,
@@ -123,8 +127,6 @@ struct HeldSide {
     /// Which way it faces, and places on it, in the setup.
     out: [f64; 3],
     places: Vec<[f64; 3]>,
-    /// How far the bar stood past it, mm.
-    bar: f64,
 }
 
 /// What [`LeftWhereHeld::run`] read.
@@ -133,7 +135,8 @@ pub struct LeftRead {
     /// What the toolpaths leave where a vise closed on the finished part is placed.
     pub findings: Vec<SetupFinding>,
     /// How far what they leave stands past the part, as [`Opening::ToLeft`] holds it: the bar's own
-    /// where none cuts it.
+    /// where none cuts it, and at the ends of the jaws, where nobody looks (the vise stays where it
+    /// is along them).
     pub past: [f64; 4],
     /// They cut the bar narrower between the jaws.
     pub narrower: bool,
@@ -191,22 +194,21 @@ fn begin_left(
     let mut sides = Vec::new();
     for high in [false, true] {
         let at = part_at[usize::from(high)][k];
-        let bar = (bar_at[usize::from(high)][k] - at).abs();
-        if bar > CUT_TO_SIZE {
+        if (bar_at[usize::from(high)][k] - at).abs() > CUT_TO_SIZE {
             let mut out = [0.0; 3];
             out[k] = if high { 1.0 } else { -1.0 };
             let spots = cells(ALONG, part.0[a], part.1[a])
                 .flat_map(|x| cells(UP, part.0[2], part.0[2] + grip).map(move |z| if k == 1 { [x, at, z] } else { [at, x, z] }));
-            sides.push(HeldSide { at: Some(k + 2 * usize::from(high)), out, places: spots.collect(), bar });
+            sides.push(HeldSide { at: Some(k + 2 * usize::from(high)), out, places: spots.collect() });
         }
     }
-    let under = (bar.0[2] - part.0[2]).abs();
-    if under > CUT_TO_SIZE {
+    if (bar.0[2] - part.0[2]).abs() > CUT_TO_SIZE {
         let spots = cells(ALONG, part.0[0], part.1[0]).flat_map(|x| cells(ALONG, part.0[1], part.1[1]).map(move |y| [x, y, part.0[2]]));
-        sides.push(HeldSide { at: None, out: [0.0, 0.0, -1.0], places: spots.collect(), bar: under });
+        sides.push(HeldSide { at: None, out: [0.0, 0.0, -1.0], places: spots.collect() });
     }
+    let bar = [part.0[0] - bar.0[0], part.0[1] - bar.0[1], bar.1[0] - part.1[0], bar.1[1] - part.1[1]].map(|by| by.max(0.0));
     let (cuts, whole) = if sides.is_empty() { (Vec::new(), true) } else { earlier_cuts(s, &st, setup, kept) };
-    Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, cuts, whole })
+    Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, bar, cuts, whole })
 }
 
 impl LeftWhereHeld {
@@ -217,8 +219,8 @@ impl LeftWhereHeld {
         let bodies: Vec<_> = self.part_bodies.iter().filter_map(|n| self.st.body(n)).filter(|b| !b.body.is_mesh()).collect();
         let design = |p: [f64; 3]| Vec3::from(from_wcs(&self.wcs, p));
         let mut worst: [Option<Option<f64>>; 2] = [None, None];
-        let (mut past, mut narrower) = ([0.0; 4], false);
-        for HeldSide { at, out, places, bar } in &self.sides {
+        let (mut past, mut narrower) = (self.bar, false);
+        for HeldSide { at, out, places } in &self.sides {
             let out = design(*out) - design([0.0; 3]);
             // Only where the part really has that side: a round one touches its box along a line.
             let places: Vec<Vec3> = places.iter().map(|p| design(*p)).collect();
@@ -236,8 +238,9 @@ impl LeftWhereHeld {
             let by = if round { spots.iter().map(|s| s.left).min_by(f64::total_cmp).filter(|l| l.is_finite()) } else { left(&spots) };
             let cut = by.is_some_and(|by| by <= CUT_TO_SIZE);
             if let Some(at) = at.and_then(|at| past.get_mut(at)) {
-                *at = if cut { 0.0 } else { by.map_or(*bar, |by| by.min(*bar)) };
-                narrower |= *bar - *at > CUT_TO_SIZE;
+                let bar = *at;
+                *at = if cut { 0.0 } else { by.map_or(bar, |by| by.min(bar)) };
+                narrower |= bar - *at > CUT_TO_SIZE;
             }
             if cut {
                 continue;
@@ -253,8 +256,7 @@ impl LeftWhereHeld {
             |(on_bed, by): (bool, Option<Option<f64>>)| Some(SetupFinding::StockLeftWhereHeld { fixture: self.fixture.clone(), on_bed, by: by? });
         // With bar still under the part the jaws hold that, not the sides looked at.
         if worst[1].is_some_and(|under| under.is_none_or(|by| by >= BAR_TO_HOLD)) {
-            narrower = false;
-            self.sides.iter().filter_map(|s| Some((past.get_mut(s.at?)?, s.bar))).for_each(|(past, bar)| *past = bar);
+            (past, narrower) = (self.bar, false);
         }
         let findings = [(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect();
         Some(LeftRead { findings, past, narrower, whole: self.whole })
