@@ -17,7 +17,9 @@ use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::place::{place, rigid};
 use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Loop2, Region2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureUse, Probe, Setup, Stock, Tool, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick};
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, FixtureUse, Probe, Run, Setup, Stock, Tool, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick,
+};
 use solidcraft_doc::naming::face_names;
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::affine::distance_along;
@@ -254,7 +256,7 @@ pub struct ProbeLook {
 /// The design can't be read, in words.
 pub fn begin_probe_look(s: &Session, setup: &Setup, library: bool) -> Result<ProbeLook, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
-    let stock_box = if library && !setup.workholding.is_empty() { fixture_stock_box(s, &setup) } else { None };
+    let stock_box = if library && !setup.workholding.is_empty() { fixture_stock_box(s, setup) } else { None };
     Ok(ProbeLook { st, setup: setup.clone(), folder: s.cam_fixture_folder.clone(), stock_box })
 }
 
@@ -417,6 +419,105 @@ impl<'a> Standing<'a> {
         Ok(unread.into_iter().map(|(id, reason)| FindingKind::FixtureUnchecked { fixture: id.clone(), reason }).collect())
     }
 
+    /// Adds what stands round the probe in every other vise the setup runs in (`Setup::runs`), as
+    /// seen from the vise the cycles are planned in: each copy is the same part in the same vise,
+    /// only moved, so what is near the probe there is what is near it here once that is moved
+    /// back. A fixture of the library, a body of the design used as a fixture, and the stock and
+    /// parallels of the other copies, the stock as the box it is before anything is cut. Each is named with the vise the
+    /// probe is in, so a line about it says where to look.
+    ///
+    /// Answers one finding for each vise that can't be placed, and for each fixture that can't be
+    /// read near the probe there: not checked.
+    ///
+    /// # Errors
+    /// [`STOPPED`] only.
+    fn keep_clear_in_other_vises(
+        &self,
+        s: &Session,
+        around: &mut Around,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<FindingKind>, String> {
+        let runs = self.setup.runs();
+        if runs.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let named = |r: &Run| format!("{} ({})", if r.use_id.is_empty() { "the setup's own place" } else { &r.use_id }, r.offset.name());
+        let placed = solidcraft_cam_fixture::place_setup(self.setup, fixture_stock_box(s, self.setup));
+        let motion = |r: &Run| {
+            let run = placed.as_ref().ok().and_then(|p| p.runs.iter().find(|x| x.fixture == r.use_id));
+            run.and_then(|x| rigid(&x.motion, "vise").ok())
+        };
+        // The holding vise's own place first: it does not move.
+        let places: Vec<_> = runs.iter().enumerate().map(|(i, r)| (r, (i > 0).then(|| motion(r)))).collect();
+        // What each copy has in it, as boxes: its stock before anything is cut, and the parallels
+        // under it.
+        let mut said = Vec::new();
+        let stock = super::manufacture_part_check::stock_box_wcs(s, self.setup);
+        if stock.is_none() {
+            let reason = "how big its stock is isn't known, so the probe was not checked against it".to_string();
+            said.extend(runs.iter().skip(1).map(|r| FindingKind::FixtureUnchecked { fixture: r.use_id.clone(), reason: reason.clone() }));
+        }
+        let parallels = self.fixtures.iter().flat_map(|f| &f.parallels).map(|x| ("the parallel", x.min, x.max));
+        let copied: Vec<_> = stock.map(|(low, high)| ("the stock", low, high)).into_iter().chain(parallels).collect();
+        for (i, (run, moved)) in places.iter().enumerate() {
+            let back = match moved {
+                None => None,
+                Some(Some(m)) => Some(m.inverse()),
+                Some(None) => {
+                    let reason = "it could not be placed, so the probe was not checked there".to_string();
+                    said.push(FindingKind::FixtureUnchecked { fixture: run.use_id.clone(), reason });
+                    continue;
+                }
+            };
+            let seen = |q: Point| from_wcs(&self.setup.wcs, back.as_ref().map_or(q, |b| p(b.point(v(q)))));
+            let here = named(run);
+            // What is in the other copies, wherever the probe is.
+            for (k, (_, other)) in places.iter().enumerate().filter(|(k, _)| *k != i) {
+                let to = match other {
+                    None => None,
+                    Some(Some(m)) => Some(m),
+                    Some(None) => continue,
+                };
+                for (what, low, high) in &copied {
+                    let at = corners(*low, *high).map(|q| seen(to.map_or(q, |m| p(m.point(v(q))))));
+                    let name = format!("{what} in {}, probing in {here}", named(places[k].0));
+                    around.obstacles.extend(boxed(around.frame, at, ObstacleKind::Fixture, &name));
+                }
+            }
+            // The rest was looked at from the holding vise already.
+            let Some(back) = back else { continue };
+            let columns = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|d| p(back.vector(v(d))));
+            let shift = p(back.point(v([0.0; 3])));
+            let back = [
+                [columns[0][0], columns[0][1], columns[0][2], 0.0],
+                [columns[1][0], columns[1][1], columns[1][2], 0.0],
+                [columns[2][0], columns[2][1], columns[2][2], 0.0],
+                [shift[0], shift[1], shift[2], 1.0],
+            ];
+            // This vise stands where the holding one does once moved back: it is there already.
+            let library = self.fixtures.iter().flat_map(|f| &f.solids).filter(|x| x.fixture != run.use_id);
+            let library = library.map(|x| (x.fixture.clone(), x.body.clone(), Ok(x.solid.clone())));
+            let own = self.setup.fixture_bodies.iter().filter_map(|n| self.st.body(n));
+            let own = own.map(|b| (b.name.clone(), b.name.clone(), solidcraft_kernel::transform_matrix(&b.body, design_to_wcs(&self.setup.wcs))));
+            for (id, body, solid) in library.chain(own) {
+                if stopped(stop) {
+                    return Err(STOPPED.into());
+                }
+                let moved = solid.and_then(|x| solidcraft_kernel::transform_matrix(&x, back)).map_err(|e| e.to_string());
+                let added = moved
+                    .and_then(|x| self.placed(&format!("{body}, probing in {here}"), &x))
+                    .and_then(|b| around.add_exact(&b, ObstacleKind::Fixture));
+                let known = |k: &FindingKind| matches!(k, FindingKind::FixtureUnchecked { fixture, .. } if *fixture == id);
+                if let Err(why) = added
+                    && !said.iter().any(known)
+                {
+                    said.push(FindingKind::FixtureUnchecked { fixture: id, reason: format!("{why}, probing in {here}") });
+                }
+            }
+        }
+        Ok(said)
+    }
+
     /// The face `pick` names, as it stands now.
     ///
     /// # Errors
@@ -564,9 +665,10 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read is named in `g.probe_checked`, one whose
-///   solid the kernel can't section near the probe also in a finding as not checked, with why. The
-///   others are named as unchecked by the strategy, as before.
+///   [`ObstacleKind::Picked`]. Each library fixture read, and each fixture body of the design, is
+///   named in `g.probe_checked`. A library fixture whose solid the kernel can't section near the
+///   probe is in a finding as not checked, with why; the others are named as unchecked by the
+///   strategy, as before.
 ///
 /// A probing with no such pick only gets the library fixtures. A pick whose face is not there
 /// any more is a red finding.
@@ -585,6 +687,9 @@ pub(super) fn read(
     used: &mut Vec<String>,
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<Finding>, String> {
+    // The design's fixture bodies are always among the obstacles, or nothing was made.
+    let own = setup.fixture_bodies.iter().filter(|n| st.body(n).is_some() && setup.workholding.iter().all(|u| u.use_id() != n.as_str()));
+    g.probe_checked.extend(own.cloned());
     if settings.picks.is_empty() && setup.workholding.is_empty() {
         return Ok(Vec::new());
     }
@@ -666,11 +771,10 @@ pub(super) fn read(
             around.obstacles.extend(boxed(frame, corners(x.min, x.max).map(out), ObstacleKind::Fixture, "parallel"));
         }
         let ids = setup.workholding.iter().map(|u| u.use_id());
-        g.probe_checked = ids
-            .filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id))
-            .map(str::to_owned)
-            .collect();
+        let read = ids.filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id));
+        g.probe_checked.extend(read.map(str::to_owned));
     }
+    said.extend(standing.keep_clear_in_other_vises(s, &mut around, stop)?);
     g.obstacles.extend(around.obstacles);
     said.extend(left.into_iter().map(|why| FindingKind::PickLeftOut { pick: String::new(), why }));
     Ok(said.into_iter().map(|kind| Finding { at, kind }).collect())

@@ -1578,6 +1578,7 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_tool_library_name_is_never_a_windows_device_or_wildcard() {
