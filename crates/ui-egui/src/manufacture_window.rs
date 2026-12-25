@@ -1755,6 +1755,10 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
         ui_kit::Item::action("cam:new_manual", tr!("ui.cam.manual.after_this"), "cam_manual_nc"),
         RowAction::NewManual { setup: setup.into(), after: Some(id.into()) },
     ));
+    menu.push((
+        ui_kit::Item::action("cam:duplicate", tr!("ui.cam.duplicate"), "copy"),
+        RowAction::Run("cam.operation.duplicate", json!({ "operation": id })),
+    ));
     let label = if suppressed { tr!("ui.cam.unsuppress") } else { tr!("ui.cam.suppress") };
     menu.push((
         ui_kit::Item::action("cam:suppress", label, "suppress"),

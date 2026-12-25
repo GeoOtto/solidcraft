@@ -5250,3 +5250,41 @@ fn a_click_on_either_rim_of_a_hole_is_the_hole() {
         }
     }
 }
+
+/// Programming a two-sided plate by hand, 2026-12-25: with Open chain ticked, one click on a slot's
+/// floor edge still took the whole loop round the floor.
+#[test]
+fn a_click_with_open_chain_ticked_takes_one_wall_not_the_loop() {
+    let (mut app, setup) = job();
+    // A slot out both ends, clear of the hole.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 30, "height": 10, "corner": [30, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let foot = |q: &Vec3| (q.x - 30.0).abs() < 1e-6 && (q.z - 10.0).abs() < 1e-6;
+    for (ticked, edges) in [(false, 4), (true, 1)] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        if ticked {
+            set_open_chain(&mut form, true);
+            form.open_chain_set = true;
+        }
+        click_edge(&mut app, foot);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), edges, "ticked {ticked}: {:?} {:?}", form.geometry, form.note);
+    }
+}
+
+/// The same day: Bore's Diameter from and to both read the tool's own size, so Add holes found none.
+#[test]
+fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for (choice, to) in [(StrategyChoice::Bore, "8 mm"), (StrategyChoice::Drill, "5 mm")] {
+        let mut small = end_mill();
+        (small["id"], small["number"], small["diameter"]) = (json!("em5"), json!(6), json!(5.0));
+        run(&mut app, "cam.tools.add", json!({"tools": [small]}));
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.tool = "em5".into();
+        read_widest_hole(&mut app, &mut form);
+        form.follow_values(&app.session.doc, false);
+        assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("5 mm", to), "{choice:?}");
+    }
+}

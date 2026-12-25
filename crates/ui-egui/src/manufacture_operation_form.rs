@@ -540,6 +540,9 @@ pub struct OperationForm {
     /// The smallest and largest hole diameter Pick holes in range takes, as typed.
     pub hole_from: String,
     pub hole_to: String,
+    /// The widest hole of the part the type takes (mm), read once for each type but Drill: the
+    /// size range starts at every hole the tool goes in.
+    widest_hole: Option<(StrategyChoice, f64)>,
     /// The colour last picked from the By colour row, and whether clicks in the view take only
     /// faces of it (pick by colour, George 2026-12-07).
     pub colour: Option<[u8; 3]>,
@@ -1111,6 +1114,7 @@ impl OperationForm {
             single_edges: false,
             hole_from: String::new(),
             hole_to: String::new(),
+            widest_hole: None,
             colour: None,
             colour_only: false,
             colour_cache: ColourCache::default(),
@@ -2134,7 +2138,10 @@ impl OperationForm {
         }
         if self.strategy.geometry() == Geometry::Holes {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
-            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d), typing);
+            // A drill's holes are its own size; what is bored or thread milled is wider than the
+            // tool, by any amount.
+            let most = self.widest_hole.filter(|(s, _)| *s == self.strategy).map_or(d, |(_, most)| most.max(d));
+            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(most), typing);
         }
         self.follow_groups(doc);
     }
@@ -4125,6 +4132,7 @@ pub(crate) fn show(
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
+    read_widest_hole(app, form);
     form.follow_values(&app.session.doc, typing);
     crate::frame_watch::step(app, "toolpath form: values followed");
     read_shop_feeds(app, Some(ui.ctx()), form);
@@ -4590,7 +4598,7 @@ fn expand_click(
     item: &Sel,
     alone: bool,
 ) -> (Vec<Sel>, Option<solidcraft_engine::cmd::manufacture_plane::ChamferFace>, Option<String>) {
-    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, smooth_chain, wall_click};
+    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, open_run, smooth_chain, wall_click};
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = wanted(form);
     let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
@@ -4607,6 +4615,10 @@ fn expand_click(
         return (edges_of(body, edges, *point), Some(size), None);
     }
     match item {
+        // Open chain ticked by hand asks for less than the loop: one wall of a slot, say.
+        Sel::Edge { body, index, point } if walls && !alone && form.contour_open_chain && form.open_chain_set => {
+            (edges_of(body, open_run(st, session, setup, plane, body, *index), *point), None, None)
+        }
         Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
             // A trace may climb; every other edge operation cuts at one height.
             let level = form.strategy != StrategyChoice::Trace;
@@ -5433,7 +5445,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
     // The preview is what a click would pick: keyed on everything that click reads, the
     // design's revision included (Verify Vera on the picking plan).
     let key = format!(
-        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{:?}|{:?}|{:?}",
+        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{}|{:?}|{:?}|{:?}",
         std::sync::Arc::as_ptr(&st),
         app.session.revision,
         form.setup,
@@ -5441,6 +5453,7 @@ fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
         form.pick_into,
         form.plane(),
         form.single_edges,
+        form.contour_open_chain && form.open_chain_set,
         form.geometry,
         form.boundary_faces,
         form.blend_curves
@@ -5746,6 +5759,16 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     } else {
         form.note = Some(tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string());
     }
+}
+
+/// Reads [`OperationForm::widest_hole`] for a type that works holes wider than its tool.
+fn read_widest_hole(app: &mut SolveApp, form: &mut OperationForm) {
+    let wants = form.strategy.geometry() == Geometry::Holes && form.strategy != StrategyChoice::Drill && form.kept_kind.is_none();
+    if !wants || form.widest_hole.is_some_and(|(s, _)| s == form.strategy) {
+        return;
+    }
+    let widest = all_holes(app, form).into_iter().map(|(_, d)| d).fold(0.0, f64::max);
+    form.widest_hole = Some((form.strategy, widest));
 }
 
 /// How close two hole diameters must be to count as the same size, mm.
@@ -6193,8 +6216,13 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         };
         let help = if geometry == Geometry::Floors { tr!("ui.cam_op_tip_floors_or_edges") } else { tr!("ui.cam_op_tip_geometry") };
         // Where the next click goes, when that is not here.
-        let elsewhere = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
+        let elsewhere = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge) {
             Some(tr!("ui.cam_op_pick_geometry_back"))
+        } else if let PickInto::Height(which) = form.pick_into {
+            Some(match which {
+                HeightPick::Top => tr!("ui.cam_op_pick_next_top"),
+                HeightPick::Bottom => tr!("ui.cam_op_pick_next_bottom"),
+            })
         } else if form.pick_into == PickInto::Tabs {
             Some(tr!("ui.cam_op_tabs_picking"))
         } else if form.pick_into != PickInto::Geometry {

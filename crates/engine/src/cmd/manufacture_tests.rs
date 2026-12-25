@@ -301,6 +301,39 @@ fn the_program_survives_a_save_and_reopen_and_an_empty_one_is_not_saved() {
     assert_eq!(reopened.doc.manufacture.setups[0].name, "Vise, first side");
 }
 
+/// George's plate, 2026-12-25: a second Flow had to be typed from nothing.
+#[test]
+fn a_duplicated_operation_lands_after_its_own_with_everything_set_on_it() {
+    let mut s = session_with_part();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em", 1)]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let mut add = |name: &str| {
+        let params = json!({"setup": setup, "tool": "em", "name": name, "kind": face(), "spindle_rpm": 4321.0, "coolant": "air"});
+        run(&mut s, "cam.operation.create", params)["operation"].as_str().unwrap().to_string()
+    };
+    let (first, second) = (add("EM 10 Face"), add("Last"));
+    let copies: Vec<String> =
+        (0..2).map(|_| run(&mut s, "cam.operation.duplicate", json!({"operation": first}))["operation"].as_str().unwrap().to_string()).collect();
+    let again = run(&mut s, "cam.operation.duplicate", json!({"operation": copies[0]}))["operation"].as_str().unwrap().to_string();
+    let ops = &s.doc.manufacture.setups[0].operations;
+    let listed: Vec<(&str, &str)> = ops.iter().map(|o| (o.id.as_str(), o.name.as_str())).collect();
+    assert_eq!(
+        listed,
+        [
+            (first.as_str(), "EM 10 Face"),
+            (copies[1].as_str(), "EM 10 Face 2"),
+            (copies[0].as_str(), "EM 10 Face 1"),
+            (again.as_str(), "EM 10 Face 3"),
+            (second.as_str(), "Last")
+        ]
+    );
+    let same = solidcraft_doc::manufacture::model::Operation { id: first.clone(), name: "EM 10 Face".into(), ..ops[1].clone() };
+    assert_eq!(same, ops[0]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc.manufacture.setups[0].operations.len(), 4);
+    assert!(s.execute("cam.operation.duplicate", &json!({"operation": "nope"})).is_err());
+}
+
 #[test]
 fn undo_undoes_program_changes() {
     let mut s = session_with_part();
