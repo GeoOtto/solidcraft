@@ -193,11 +193,13 @@ impl Tool {
     }
 
     /// `stepdown` (mm) held to what the tool can cut level under level: its flutes, and with `foot` (a
-    /// roughing that goes down along walls it leaves standing) [`Tool::stepdown_over_foot`] too.
+    /// roughing that goes down along walls it leaves standing) [`Tool::stepdown_over_foot`] too. Where that
+    /// leaves under a quarter of the flutes (a ball insert whose flutes are just over its radius), the
+    /// flutes alone: hundreds of levels would keep the shank off, and the toolpath says that it rubs.
     #[must_use]
     pub fn hold_stepdown(&self, stepdown: f64, foot: bool) -> f64 {
         let flutes = if self.flute_length > 0.0 { stepdown.min(self.flute_length) } else { stepdown };
-        self.stepdown_over_foot().filter(|_| foot).map_or(flutes, |most| flutes.min(most))
+        self.stepdown_over_foot().filter(|most| foot && *most >= self.flute_length * 0.25).map_or(flutes, |most| flutes.min(most))
     }
 
     /// The settings that differ from `other`, by field name in the record's order. The T number,

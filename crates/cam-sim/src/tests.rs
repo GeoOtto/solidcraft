@@ -3028,10 +3028,16 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
             let r =
                 with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece)).unwrap();
+            // (How many looks it took goes by where the pieces end, as a stretch cleared at once
+            // ends there too, never by how many cores had them.)
+            let again = with_threads(cores + 1, || crate::sim::check_part_in_pieces(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false, per_piece))
+                .unwrap();
+            assert_eq!(again, r, "pieces of {per_piece} poses on {cores} cores and one more");
+            let r = PartReport { cells_searched: one.cells_searched, ..r };
             assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
         }
         let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
-        assert_eq!(r, one);
+        assert_eq!(PartReport { cells_searched: one.cells_searched, ..r }, one);
     }
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
@@ -3338,6 +3344,102 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
     assert_eq!(into.events, into_full.events);
+}
+
+/// Upright boxes that say whether an upright cylinder misses them, or keep that to themselves.
+struct Posts {
+    solid: Union,
+    boxes: Vec<(Vec3, Vec3)>,
+    says: bool,
+}
+
+impl Obstacle for Posts {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        self.solid.signed_distance(p)
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.solid.bounds()
+    }
+    fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
+        if !self.says || axis != Vec3::Z {
+            return None;
+        }
+        Some(Ok(self.boxes.iter().all(|&(lo, hi)| {
+            let (x, y) = (base.x - base.x.clamp(lo.x, hi.x), base.y - base.y.clamp(lo.y, hi.y));
+            base.z + h1 < lo.z || base.z + h0 > hi.z || x.det_hypot(y) > radius
+        })))
+    }
+}
+
+#[test]
+fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
+    // A corner radius mill with a holder wider than it, between posts of several heights: long
+    // moves level, down and sloping, cutting, linking and at rapid. A part that can say what a
+    // cylinder misses is passed in stretches; one that cannot is searched at every pose. Both
+    // find the same, touch for touch.
+    let mut mill = tool(ToolKind::BullNoseEndMill, 8.0, 1.0, 6.0, 14.0, 7.0);
+    let round = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![round(4.0, 12.0), round(6.0, 16.0)] });
+    let boxes = [
+        ([0.0, 0.0, 0.0], [90.0, 60.0, 5.0]),
+        ([10.0, 10.0, 5.0], [30.0, 25.0, 22.0]),
+        ([50.0, 5.0, 5.0], [58.0, 50.0, 14.0]),
+        ([20.0, 40.0, 5.0], [80.0, 46.0, 9.0]),
+    ]
+    .map(|(a, b): ([f64; 3], [f64; 3])| (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])));
+    let posts =
+        |says| Posts { solid: Union(boxes.iter().map(|&(min, max)| Box::new(BoxSolid { min, max }) as _).collect()), boxes: boxes.to_vec(), says };
+    let mut seed = 77_u64;
+    let mut next = |a: f64, b: f64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        a + (b - a) * ((seed >> 11) as f64 / (1_u64 << 53) as f64)
+    };
+    let roles = [solidcraft_cam_model::MoveRole::Cut, solidcraft_cam_model::MoveRole::Link];
+    let mut moves = vec![rapid([-10.0, -10.0, 30.0])];
+    for k in 0..90 {
+        let z = if k % 3 == 0 { next(4.0, 26.0) } else { moves.last().unwrap().to[2] };
+        let to = if k % 6 == 3 { moves.last().map(|m| [m.to[0], m.to[1], z]).unwrap() } else { [next(-10.0, 100.0), next(-10.0, 70.0), z] };
+        moves.push(if k % 5 == 4 { rapid(to) } else { Move { role: roles[k % 2], ..line(to) } });
+    }
+    for flutes_on_feeds in [true, false] {
+        let base = PartCheckOptions {
+            radial_stock_to_leave: 0.3,
+            axial_stock_to_leave: 0.2,
+            resolution: 0.4,
+            max_events: 100_000,
+            flutes_on_feeds,
+            ..PartCheckOptions::default()
+        };
+        let options = PartCheckOptions { clearance_limit: base.tolerance, ..base };
+        let quick = check_part(&path(moves.clone()), &mill, Some(&posts(true)), None, &options).unwrap();
+        let each = check_part(&path(moves.clone()), &mill, Some(&posts(false)), None, &options).unwrap();
+        assert!(each.events.len() > 15, "{} events", each.events.len());
+        assert_eq!(quick.events, each.events);
+        assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
+    }
+}
+
+#[test]
+fn a_holder_s_step_passing_just_over_the_part_is_cleared_without_a_search() {
+    // The holder is 12 across for 40 and 30 across above that, on a 30 stick-out: with the tip at
+    // Z0.5 the step is at Z70.5, 0.5 over a 70 tall wall whose side is 7 from the axis: past the
+    // narrow length (6), under the step (15). Bands halved four times from the holder's whole
+    // length are over 4 long, so the one that holds the step took the narrow length for wide.
+    let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
+    let round = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![round(40.0, 12.0), round(30.0, 30.0)] });
+    let wall = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 20.0, 70.0));
+    let part = Posts { solid: Union(vec![Box::new(BoxSolid { min: wall.0, max: wall.1 })]), boxes: vec![wall], says: true };
+    let options = PartCheckOptions { clearance_limit: 0.01, ..PartCheckOptions::default() };
+    let at = |z: f64| {
+        check_part(&path(vec![rapid([10.0, -7.0, 90.0]), line([10.0, -7.0, z]), line([290.0, -7.0, z])]), &mill, Some(&part), None, &options).unwrap()
+    };
+    let over = at(0.5);
+    assert!(over.events.is_empty(), "{:?}", over.events);
+    // (Searched at each of 1,100 poses it took 1.28 million.)
+    assert!(over.cells_searched < 10_000, "{} cells", over.cells_searched);
+    // Half a millimetre lower than the wall's top it is found.
+    assert!(at(-0.5).events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })));
 }
 
 #[test]
@@ -4091,11 +4193,11 @@ fn a_quick_pass_over_columns_takes_what_cutting_every_column_in_full_takes() {
             for _ in 0..4 {
                 let on = s.from + (s.to - s.from) * rng.next();
                 let (turn, out) = (rng.range(0.0, std::f64::consts::TAU), radius * rng.range(0.0, 1.0).sqrt());
-                let (x, y) = (on.x + out * turn.cos(), on.y + out * turn.sin());
+                let (x, y) = (on.x + out * turn.det_cos(), on.y + out * turn.det_sin());
                 let floor = glide.floor((x - s.from.x, y - s.from.y));
                 for k in 0..=200 {
                     let p = s.from + (s.to - s.from) * (f64::from(k) / 200.0);
-                    let Some(h) = cutter.flute_bottom((p.x - x).hypot(p.y - y)) else { continue };
+                    let Some(h) = cutter.flute_bottom((p.x - x).det_hypot(p.y - y)) else { continue };
                     assert!(floor <= p.z + h, "{:?} at {x} {y}: {floor} over {} of {s:?}", t.kind, p.z + h);
                 }
             }

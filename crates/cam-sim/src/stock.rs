@@ -608,7 +608,8 @@ fn overlap_in(
     let mut inner_clear = true;
     let band = Band::new(tip, axis, cutter.max_radius(part));
     // A tool standing straight up or down meets nothing beyond its radius.
-    let out_of_reach = |x: f64, y: f64| axis.x == 0.0 && axis.y == 0.0 && (x - tip.x).powi(2) + (y - tip.y).powi(2) > band.radius * band.radius;
+    let out_of_reach =
+        |x: f64, y: f64| axis.x == 0.0 && axis.y == 0.0 && (x - tip.x).det_powi(2) + (y - tip.y).det_powi(2) > band.radius * band.radius;
     let mut live = Vec::new();
     let mut read = None;
     for j in ja..=jb {
@@ -1064,7 +1065,7 @@ impl Strip<'_> {
                 let (x, y) = self.g.center(i, j);
                 let (ex, ey) = (x - a.x, y - a.y);
                 let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-                if (ex - t * dx).powi(2) + (ey - t * dy).powi(2) <= radius * radius {
+                if (ex - t * dx).det_powi(2) + (ey - t * dy).det_powi(2) <= radius * radius {
                     return false;
                 }
             }
@@ -1749,8 +1750,7 @@ mod tile_tests {
             at = to;
             // The move just cut, and one across the strip that nothing cut.
             let z = next(3.0, 21.0);
-            let other =
-                Span { from: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), to: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), ..span };
+            let other = Span { from: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), to: Vec3::new(next(0.0, 70.0), next(0.0, 45.0), z), ..span };
             for (span, part) in [&span, &other].into_iter().flat_map(|s| [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder].map(|p| (s, p))) {
                 let n = 40;
                 let touches = (0..=n).any(|i| {
