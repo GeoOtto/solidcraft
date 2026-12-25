@@ -55,6 +55,9 @@ macro_rules! unpaged_preferences {
             /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
             /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
             cam_jobs_folder: String = String::new();
+            /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
+            /// never dragged.
+            cam_print_window: Option<[u32; 2]> = None;
             /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.

@@ -1443,7 +1443,16 @@ mod tests {
             let island = Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 10.0), holes: Vec::new() };
             centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, left, Stop::NEVER).unwrap()
         };
-        let feeds = Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, link: 1000.0, link_gap: 0.0, coolant: Coolant::Off };
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            link: 1000.0,
+            link_gap: 0.0,
+            feed_plane: None,
+            coolant: Coolant::Off,
+        };
         let mut path = Path::new(feeds);
         let out = split_full_circles(ring(0.0, 8.0).loops[0].segs.clone());
         path.retract_and_enter(out[0].start(), -3.0, 5.0, 15.0);
