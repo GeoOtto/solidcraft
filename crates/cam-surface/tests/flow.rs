@@ -63,6 +63,7 @@ fn settings(stepover: f64, along: FlowAlong) -> Flow {
         along,
         stepover,
         cusp: None,
+        extension: 0.0,
         floor: -100.0,
         tolerance: TOL,
         link_z: 50.0,
@@ -76,13 +77,21 @@ fn settings(stepover: f64, along: FlowAlong) -> Flow {
 
 /// The body as facets no more than an eighth of the tolerance off, as the app cuts it.
 fn facets_of(body: &solidcraft_kernel::Body) -> Facets {
+    facets_of_all(&[body])
+}
+
+fn facets_of_all(bodies: &[&solidcraft_kernel::Body]) -> Facets {
     let chord = 0.125 * TOL;
-    let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
-    let corner = |i: u32| {
-        let p = m.positions[i as usize];
-        [p.x, p.y, p.z]
-    };
-    Facets::new(m.triangles.iter().map(|t| (t.map(corner), 0)), chord).unwrap()
+    let mut all = Vec::new();
+    for body in bodies {
+        let m = body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+        let corner = |i: u32| {
+            let p = m.positions[i as usize];
+            [p.x, p.y, p.z]
+        };
+        all.extend(m.triangles.iter().map(|t| (t.map(corner), 0)));
+    }
+    Facets::new(all, chord).unwrap()
 }
 
 /// The body read, with the faces whose surface `which` picks as flow faces.
@@ -523,5 +532,150 @@ fn countersinks_are_cut_from_the_top_down_and_every_ring_the_same_way() {
         let turns = |w: &[[f64; 3]]| (w[0][0] - x) * w[1][1] - (w[1][0] - x) * w[0][1];
         let back = cuts.windows(2).filter(|w| turns(w) < -1e-3).count();
         assert_eq!(back, 0, "a ring of the cone at {x} runs the other way");
+    }
+}
+
+/// Where the passes of `got` come down on the part, x and y of every cutting move and their height.
+fn cuts(got: &solidcraft_cam_surface::flow::Planned) -> Vec<[f64; 3]> {
+    got.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.to).collect()
+}
+
+/// A block 40 by 20 by 10 with its top edge at y 0 rounded to 3, and the faces `which` takes by
+/// their box: lowest and highest corner.
+fn rounded_block(which: impl Fn([f64; 3], [f64; 3]) -> bool, post: bool) -> (Facets, Part3d, Vec<FlowFace>) {
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 20.0, 10.0)));
+    let mut body = ok(solidcraft_kernel::fillet_radii(&body, &[(Vec3::new(20.0, 0.0, 10.0), 3.0)]));
+    if post {
+        // Stands 3 past the end the passes run off at, and higher than the block.
+        let post = ok(solidcraft_kernel::box_solid(Vec3::new(43.0, -10.0, -5.0), Vec3::new(50.0, 30.0, 20.0)));
+        let foot = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, -10.0, -5.0), Vec3::new(50.0, 30.0, 0.0)));
+        body = ok(solidcraft_kernel::ops::boolean(&body, &foot, solidcraft_kernel::BoolOp::Union)).expect("foot");
+        body = ok(solidcraft_kernel::ops::boolean(&body, &post, solidcraft_kernel::BoolOp::Union)).expect("post");
+    }
+    let rec = body.record();
+    let part = Part3d::read(&[rec], &Frame::IDENTITY).unwrap();
+    let out = outward_faces(&[rec]);
+    let faces: Vec<FlowFace> = (0..rec.faces.len())
+        .filter(|&i| part.patches.iter().filter(|p| p.face == i).map(|p| p.bounds).reduce(|a, b| a.union(&b)).is_some_and(|b| which(b.min, b.max)))
+        .map(|face| FlowFace { face, outward: out[face] })
+        .collect();
+    (facets_of(&body), part, faces)
+}
+
+fn is_round(lo: [f64; 3], hi: [f64; 3]) -> bool {
+    (lo[2] - 7.0).abs() < 1e-3 && (hi[1] - 3.0).abs() < 1e-3
+}
+
+fn is_top(lo: [f64; 3], hi: [f64; 3]) -> bool {
+    (lo[2] - 10.0).abs() < 1e-3 && (hi[2] - 10.0).abs() < 1e-3
+}
+
+/// George, 2026-12-25: "can we get tangential exetention in flow?".
+#[test]
+fn an_extension_runs_each_pass_on_past_both_its_ends_in_line_with_the_face() {
+    let (facets, part, faces) = rounded_block(is_round, false);
+    assert_eq!(faces.len(), 1);
+    let stack = ball_stack(4.0);
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let lengthways = |along: FlowAlong| {
+        let l = &lines_on(&part, faces[0], &settings(0.5, along), &cutter)[1];
+        (l[0][0] - l[l.len() - 1][0]).abs() > 30.0
+    };
+    let (long, round) = if lengthways(FlowAlong::U) { (FlowAlong::U, FlowAlong::V) } else { (FlowAlong::V, FlowAlong::U) };
+    let run = |along: FlowAlong, extension: f64| {
+        let s = Flow { extension, floor: 0.0, ..settings(0.5, along) };
+        let got = flow(&facets, &part, &faces, &stack, &cutter, &s, Stop::NEVER).unwrap();
+        assert!(got.findings.is_empty(), "{along:?} by {extension}: {:?}", got.findings);
+        cuts(&got)
+    };
+    let reach = |c: &[[f64; 3]], k: usize| c.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], p| [a.min(p[k]), b.max(p[k])]);
+    // Along the block: 5 past both ends, each pass as high out there as on the face.
+    let (plain, on) = (run(long, 0.0), run(long, 5.0));
+    let ([a, b], [c, d]) = (reach(&plain, 0), reach(&on, 0));
+    assert!(a.abs() < 0.01 && (b - 40.0).abs() < 0.01 && (c + 5.0).abs() < 0.01 && (d - 45.0).abs() < 0.01, "{a} {b} {c} {d}");
+    for p in on.iter().filter(|p| p[0] > 40.5) {
+        let beside = on.iter().any(|q| q[0] < 0.5 && (q[1] - p[1]).abs() < 1e-3 && (q[2] - p[2]).abs() < 3.0 * TOL);
+        assert!(beside, "{p:?} is not in line with its pass");
+    }
+    // Round the edge: level over the top, and straight down beside the wall, the ball on it.
+    let (plain, on) = (run(round, 0.0), run(round, 2.0));
+    let ([_, back], [low, _]) = (reach(&plain, 1), reach(&plain, 2));
+    let ([front, far], [under, top]) = (reach(&on, 1), reach(&on, 2));
+    assert!((far - back - 2.0).abs() < 0.01 && (low - under - 2.0).abs() < 0.05, "{back} {far} {low} {under}");
+    assert!(top < 10.0 + 3.0 * TOL && front > -2.0 - 3.0 * TOL, "{top} {front}");
+}
+
+#[test]
+fn an_extension_stops_where_another_picked_face_goes_on() {
+    let (facets, part, both) = rounded_block(|lo, hi| is_round(lo, hi) || is_top(lo, hi), false);
+    assert_eq!(both.len(), 2);
+    let stack = ball_stack(4.0);
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let count = |c: &[[f64; 3]]| c.iter().filter(|p| p[0] > -0.01 && p[0] < 40.01 && p[1] > 3.2 && p[1] < 5.5 && (p[2] - 10.0).abs() < 0.01).count();
+    for along in [FlowAlong::U, FlowAlong::V] {
+        // On the round alone the passes that go up it run on over the top; not with the top picked too.
+        let of = |extension: f64| {
+            let s = Flow { extension, ..settings(1.0, along) };
+            let got = flow(&facets, &part, &both, &stack, &cutter, &s, Stop::NEVER).unwrap();
+            got.moves.iter().map(|m| m.to).collect::<Vec<_>>()
+        };
+        let (plain, on) = (of(0.0), of(2.0));
+        assert_eq!(count(&plain), count(&on), "{along:?}: passes ran on over the other picked face");
+        assert!(on.iter().any(|p| p[0] < -1.9 || p[2] < 5.0), "{along:?}: the open ends still run on");
+    }
+}
+
+#[test]
+fn an_extension_stays_out_of_what_stands_past_the_edge() {
+    let (facets, part, faces) = rounded_block(is_round, true);
+    assert_eq!(faces.len(), 1);
+    let stack = ball_stack(4.0);
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let s = Flow { extension: 8.0, floor: 0.0, ..settings(0.5, FlowAlong::Longer) };
+    // `flow` proves its moves clear of the part, or refuses.
+    let got = flow(&facets, &part, &faces, &stack, &cutter, &s, Stop::NEVER).unwrap();
+    let c = cuts(&got);
+    let far = c.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!(far <= 41.0 + TOL && far > 40.5, "{far}: up to the post, its side a radius off, and no farther");
+    assert!(c.iter().all(|p| p[2] < 10.1), "nor up it");
+    assert!(c.iter().any(|p| p[0] < -7.9), "the free end runs on");
+}
+
+/// Two blocks side by side with a gap between them: how far apart two picked faces may be and still
+/// count as meeting (Vera, 2026-12-25: a gap of .001 and one of .010 in).
+#[test]
+fn an_extension_stops_at_a_neighbor_that_nearly_meets_and_runs_on_over_an_open_gap() {
+    // On the tolerance .001 in the form starts at.
+    for (gap, meets) in [(0.0254, true), (0.254, false)] {
+        let left = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 20.0, 10.0)));
+        let right = ok(solidcraft_kernel::box_solid(Vec3::new(20.0 + gap, 0.0, 0.0), Vec3::new(40.0, 20.0, 10.0)));
+        let recs = [left.record(), right.record()];
+        let part = Part3d::read(&recs, &Frame::IDENTITY).unwrap();
+        let out = outward_faces(&recs);
+        let faces: Vec<FlowFace> = (0..out.len())
+            .filter(|&i| {
+                part.patches.iter().filter(|p| p.face == i).map(|p| p.bounds).reduce(|a, b| a.union(&b)).is_some_and(|b| is_top(b.min, b.max))
+            })
+            .map(|face| FlowFace { face, outward: out[face] })
+            .collect();
+        assert_eq!(faces.len(), 2);
+        let tris = facets_of_all(&[&left, &right]);
+        let stack = ball_stack(4.0);
+        let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+        // Passes that go over a line 2 past the gap, on their way along X.
+        let over = |along: FlowAlong, extension: f64| {
+            let s = Flow { extension, floor: 0.0, tolerance: 0.0127, ..settings(1.0, along) };
+            let got = flow(&tris, &part, &faces, &stack, &cutter, &s, Stop::NEVER).unwrap();
+            cuts(&got).windows(2).filter(|w| (w[0][1] - w[1][1]).abs() < 1e-6 && (w[0][0] < 22.0) != (w[1][0] < 22.0)).count()
+        };
+        let mut seen = 0;
+        for along in [FlowAlong::U, FlowAlong::V] {
+            let (plain, on) = (over(along, 0.0), over(along, 3.0));
+            if plain > 5 {
+                seen += 1;
+                assert_eq!(on == plain, meets, "a gap of {gap}: {along:?}, {plain} then {on}");
+            }
+        }
+        assert_eq!(seen, 1);
     }
 }

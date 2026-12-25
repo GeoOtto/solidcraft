@@ -30,6 +30,11 @@
 //! and the face doesn't carry on from the last; the first face picked goes first, then each time
 //! the one with a side nearest where the last pass ended. Nothing depends on the number of cores.
 //!
+//! With an extension, each pass carries on past both its ends, straight on in line with the face, so
+//! the tool comes on and goes off beside it. Not where the end meets another picked face (its own
+//! passes cut that) nor on a ring, which has no ends. Out there the pass is only a guide: the tool
+//! keeps its height over open air and stops where the rest of the part is in the way.
+//!
 //! A round end touches a slope above its tip, so the tip goes under a sloped face's bottom edge to
 //! finish it ([`lowest_tip`]); a bottom height that stops it sooner is said, with what is left.
 
@@ -103,6 +108,8 @@ pub struct Flow {
     pub stepover: f64,
     /// A scallop height to leave instead of the stepover (mm). Used with a round-ended cutter.
     pub cusp: Option<f64>,
+    /// How far past the face's edge each pass carries on, straight on in line with it (0: not at all).
+    pub extension: f64,
     /// The tip never goes below this.
     pub floor: f64,
     /// How far the path may stand from the exact one, never into the part.
@@ -142,6 +149,9 @@ impl Flow {
             && !(h.is_finite() && h > 0.0)
         {
             return Err(SurfaceError::Parameter { name: "scallop height", value: h });
+        }
+        if !(s.extension.is_finite() && s.extension >= 0.0) {
+            return Err(SurfaceError::Parameter { name: "tangent extension", value: s.extension });
         }
         if !(s.tolerance > 0.0) {
             return Err(SurfaceError::Parameter { name: "tolerance", value: s.tolerance });
@@ -287,6 +297,30 @@ impl<'a> FaceView<'a> {
             (Some(p), Some(q)) => sub(q, p),
             _ => [0.0; 3],
         }
+    }
+
+    /// The face's edges, as lines of places no farther than about `apart` from each other.
+    fn edges(&self, apart: f64) -> Vec<Vec<OnFace>> {
+        let [u0, v0, u1, v1] = self.rect;
+        let corners = [[u0, v0, 1.0, 0.0], [u1, v0, 1.0, 0.0], [u1, v1, 1.0, 0.0], [u0, v1, 1.0, 0.0]];
+        let whole: Vec<TrimPiece> = (0..4).filter_map(|i| TrimPiece::new(vec![corners[i], corners[(i + 1) % 4]])).collect();
+        let line = |piece: &TrimPiece, n: usize| -> Vec<OnFace> {
+            (0..=n)
+                .filter_map(|k| {
+                    let h = crate::bezier::eval(&piece.pts, k as f64 / n as f64);
+                    let p = self.point((h[0] / h[2]).clamp(u0, u1), (h[1] / h[2]).clamp(v0, v1))?;
+                    Some(OnFace { face: self.face, p, n: None })
+                })
+                .collect()
+        };
+        self.trim
+            .unwrap_or(&whole)
+            .iter()
+            .map(|piece| {
+                let long: f64 = line(piece, GAP_SAMPLES).windows(2).map(|w| len(sub(w[1].p, w[0].p))).sum();
+                line(piece, ((long / apart).ceil() as usize).clamp(GAP_SAMPLES, MAX_LINE_POINTS))
+            })
+            .collect()
     }
 
     /// The 3D length of the face's middle line running this way, inside the trim.
@@ -619,8 +653,8 @@ pub(crate) struct Pass {
     pub line: Vec<OnFace>,
     /// Past the faces, in line with them: only a guide, with no metal of its own to leave.
     pub guide_only: bool,
-    /// The first and last places are past the faces, in line with the pass.
-    pub guide_ends: bool,
+    /// Whether the first and the last place are past the faces, in line with the pass.
+    pub guide_ends: [bool; 2],
 }
 
 impl Pass {
@@ -639,7 +673,13 @@ impl Pass {
             } else if let (Some(c), Some(tip), Some(run)) =
                 (centre_of(*on, cutters.of(on.face), clear), tip_of(*on, cutters.of(on.face)), out.last_mut())
             {
-                run.push(Spot { c, tip, on: on.p[2], up: n[2], hold: self.guide_only || (self.guide_ends && (i == 0 || i + 1 == self.line.len())) });
+                run.push(Spot {
+                    c,
+                    tip,
+                    on: on.p[2],
+                    up: n[2],
+                    hold: self.guide_only || (self.guide_ends[0] && i == 0) || (self.guide_ends[1] && i + 1 == self.line.len()),
+                });
             }
         }
         out.retain(|l| l.len() >= 2);
@@ -678,8 +718,19 @@ fn thinned(line: Vec<Spot>, sag: f64) -> Vec<Spot> {
     line.into_iter().zip(keep).filter(|(_, k)| *k).map(|(s, _)| s).collect()
 }
 
-/// The passes over the faces in cutting order (the module's rules).
-fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, stepover: f64, cutters: &Cutters, clear: f64) -> Vec<Vec<Spot>> {
+/// Whether a pass on this face may carry on past an end of it standing here.
+type Free<'a> = &'a dyn Fn(usize, [f64; 3]) -> bool;
+
+/// The passes over the faces in cutting order (the module's rules), each carried on past its ends
+/// by `extension` where it is [`Free`] to.
+fn passes_in_order(
+    mut patches: Vec<Vec<Row>>,
+    direction: CutDirection,
+    stepover: f64,
+    cutters: &Cutters,
+    clear: f64,
+    (extension, free): (f64, Free),
+) -> Vec<Vec<Spot>> {
     let spots = |st: &[OnFace]| -> Vec<Spot> {
         st.iter()
             .filter_map(|&on| {
@@ -759,8 +810,22 @@ fn passes_in_order(mut patches: Vec<Vec<Row>>, direction: CutDirection, stepover
                 row.stretches.reverse();
                 row.stretches.iter_mut().for_each(|s| s.reverse());
             }
-            for st in &row.stretches {
-                let p = spots(st);
+            let round = ring(row);
+            for st in &mut row.stretches {
+                let mut ran = [false; 2];
+                if extension > 0.0
+                    && !round
+                    && let Some(face) = st.first().map(|on| on.face)
+                {
+                    ran = crate::blend::run_on(st, extension, &|p| free(face, p));
+                }
+                let mut p = spots(st);
+                if let Some(first) = p.first_mut().filter(|_| ran[0]) {
+                    first.hold = true;
+                }
+                if let Some(last) = p.last_mut().filter(|_| ran[1]) {
+                    last.hold = true;
+                }
                 if p.len() >= 2 {
                     at = p.last().map(|x| x.c);
                     out.push(p);
@@ -796,7 +861,18 @@ pub fn flow(
         }
     }
     let several = patches.len() > 1;
-    let passes = passes_in_order(patches, s.direction, s.stepover, cutters, WALL_CLEAR * s.tolerance);
+    // Where a pass ends on the edge of another picked face it goes no farther.
+    let reach = 4.0 * s.tolerance;
+    let mut edges: Vec<(usize, crate::blend::Near)> = Vec::new();
+    if s.extension > 0.0 && several {
+        for f in faces {
+            stop.check()?;
+            let Some(view) = FaceView::of(guide, *f) else { continue };
+            edges.push((view.face, crate::blend::Near::new(view.edges(2.0 * reach).iter().map(Vec::as_slice), 2.0 * reach)));
+        }
+    }
+    let free = |face: usize, p: [f64; 3]| edges.iter().all(|(other, near)| *other == face || near.to(p).is_none_or(|d| d > reach));
+    let passes = passes_in_order(patches, s.direction, s.stepover, cutters, WALL_CLEAR * s.tolerance, (s.extension, &free));
 
     let mut out = follow_passes(part, stack, cutters.widest(), &passes, s, s.direction == CutDirection::Both, stop)?;
     let first_cut = out.moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid)).map_or([0.0; 3], |m| m.to);
@@ -925,7 +1001,10 @@ fn follow_passes(
                         continue;
                     }
                     let known = Known { from: points.last().copied(), drops: Some([w[0].1, w[1].1]) };
-                    let f = follow_known(part, stack, w[0].0.c, w[1].0.c, &known, s.floor, s.tolerance, stop)?;
+                    // Set a hair off the last of a face, over a wall below it, the tool rests on nothing:
+                    // it stays at the face, and doesn't fall down the wall to the bottom height.
+                    let floor = (w[0].0.tip.min(w[1].0.tip) - s.tolerance).max(s.floor);
+                    let f = follow_known(part, stack, w[0].0.c, w[1].0.c, &known, floor, s.tolerance, stop)?;
                     if unsettled.is_none() {
                         unsettled = f.unsettled.first().copied();
                     }
