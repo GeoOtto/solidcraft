@@ -1047,7 +1047,12 @@ struct Found<'a> {
 impl<'a> Found<'a> {
     /// What `o` found, less the red lines and hits `shown` already says.
     fn new(o: &'a Outcome, shown: Option<&Outcome>) -> Self {
-        let mut hits: Vec<&Hit> = o.hits.iter().filter(|h| shown.is_none_or(|s| !s.hits.contains(h))).collect();
+        // Looked up by its words: a thousand hits each against a thousand took over 1 ms a frame.
+        let mut said: std::collections::HashMap<&str, Vec<&Hit>> = std::collections::HashMap::new();
+        for h in shown.iter().flat_map(|s| &s.hits) {
+            said.entry(h.what.as_str()).or_default().push(h);
+        }
+        let mut hits: Vec<&Hit> = o.hits.iter().filter(|h| said.get(h.what.as_str()).is_none_or(|same| !same.contains(h))).collect();
         let alerts = o
             .alerts
             .iter()

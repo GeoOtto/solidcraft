@@ -667,6 +667,20 @@ fn a_red_line_and_the_hits_it_counts_are_one_line_that_opens() {
     assert_eq!(groups[1].lines[0].at, Some([11.0, 0.0, 0.0]));
 }
 
+/// A post says again only what the check didn't: a hit with the same words at another place or
+/// depth is another hit.
+#[test]
+fn a_hit_the_check_already_said_is_counted_once_by_its_words_place_and_depth() {
+    let hit = |what: &str, depth: f64| Hit { what: what.into(), depth: Some(depth), design_at: Some([1.0, 2.0, 3.0]), ..Hit::default() };
+    let elsewhere = Hit { design_at: Some([9.0, 2.0, 3.0]), ..hit("Slot, move 1", 0.1) };
+    let checked = Outcome { hits: vec![hit("Slot, move 1", 0.1), hit("Slot, move 2", 0.1)], ..quiet_outcome() };
+    let post =
+        Outcome { hits: vec![hit("Slot, move 1", 0.1), hit("Slot, move 1", 0.2), elsewhere.clone(), hit("Slot, move 3", 0.1)], ..quiet_outcome() };
+    let left = Found::new(&post, Some(&checked));
+    assert_eq!(left.hits, [&hit("Slot, move 1", 0.2), &elsewhere, &hit("Slot, move 3", 0.1)]);
+    assert_eq!(Found::new(&post, None).hits.len(), 4);
+}
+
 /// An answer that found nothing to list keeps its own color, as nothing under it says why.
 #[test]
 fn a_warning_answer_is_dim_only_when_the_list_says_why() {
