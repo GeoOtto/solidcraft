@@ -1536,7 +1536,7 @@ fn editor_with(
     let t = Tokens::get();
     let font = egui::FontId::monospace(t.font_label);
     let tight = super::layout::tight_box(ui);
-    let (inset, gap) = if tight { (t.space_4 as i8, t.space_2) } else { (t.form_inset.round() as i8, t.space_4) };
+    let (inset, gap) = if tight { (t.space_3 as i8, t.space_4) } else { (t.form_inset.round() as i8, t.space_4) };
     // The box's unit, while the value leaves it room. A value in the form's own unit gives that up
     // first: "0.0155 wall" says more than "0.0155 in". Not while it is typed in.
     let typed_in = ui.scope_id().with("sc_box_typed_in");
