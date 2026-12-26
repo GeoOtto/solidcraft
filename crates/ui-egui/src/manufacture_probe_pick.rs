@@ -115,6 +115,11 @@ impl ProbePicks {
         }
     }
 
+    /// Sets what is measured by the picks once more, for another tool axis.
+    pub(crate) fn read_again(&mut self) {
+        self.changed = self.on != PART && !self.picks.is_empty();
+    }
+
     /// The stock with no side of it picked: all of it, for a type that needs none.
     pub(crate) fn whole_stock(&self) -> bool {
         self.on == STOCK && self.picks.is_empty()
@@ -126,6 +131,7 @@ impl ProbePicks {
         match self.on {
             // Not saved without the face that was clicked last, nor before it says what is measured.
             FIXTURE if !self.clicks.is_empty() || (self.changed && !self.picks.is_empty()) => Some(tr!("ui.cam_op_probe_reading_fixture")),
+            STOCK if self.changed && !self.picks.is_empty() => Some(tr!("ui.cam_op_probe_reading_stock")),
             PART => no_walls.then(|| tr!("ui.cam_op_need_probe_target")),
             _ if !self.picks.is_empty() => None,
             STOCK => (!self.by_walls || no_walls).then(|| tr!("ui.cam_op_probe_need_stock")),
@@ -201,8 +207,8 @@ fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     let o = &f.probe_on;
     let s = &app.session;
     let by = serde_json::json!([o.on, s.cam_fixture_folder, fixture_files_changed(), o.picks, f.plane()]);
-    // The stock is in the design: what was picked on it is known at once.
-    let ctx = ctx.filter(|_| o.on != STOCK || !o.changed);
+    // What was picked on a plain stock is known at once; a body, a casting's say, takes a while.
+    let ctx = ctx.filter(|_| o.on != STOCK || !o.changed || matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. }));
     let key = (s.uid, s.revision, setup.id.clone(), by);
     let mut seeing = o.seeing.clone();
     if seeing.settled(&key) && !o.changed {

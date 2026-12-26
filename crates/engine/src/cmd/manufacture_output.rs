@@ -276,6 +276,15 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     }
 }
 
+/// What Simulate and Post say of `toolpaths` against the part and the fixtures: each hit, and what
+/// could not be checked.
+#[cfg(test)]
+pub(crate) fn issues_with(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> (Vec<SimulationIssue>, Vec<String>) {
+    let units = SheetUnits::from(solidcraft_cam_sheet::DisplayUnits::Inches);
+    let found = part_issues(s, setup, toolpaths, &Watch { cancel: &|| false, progress: &|_| {} }, false, units);
+    (found.hits, found.unchecked)
+}
+
 /// The most part and fixture hits a result lists; the rest are counted in a warning.
 pub const MAX_PART_HITS: usize = 50;
 
@@ -297,8 +306,19 @@ struct PartIssues {
 }
 
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
-/// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
-const PROBE_CHECKED: &str = "checked against the part and the fixtures when generated, not against the stock left";
+/// and the fixtures (`cam_toolpath::probe`), and the part check at the fixtures again as they are now.
+fn probe_checked(setup: &Setup) -> &'static str {
+    if holds_something(setup) {
+        "checked against the part when generated and against the fixtures as they are now, not against the stock left"
+    } else {
+        "checked against the part when generated, not against the stock left"
+    }
+}
+
+/// Whether `setup` has a fixture, from the library or drawn in the design.
+fn holds_something(setup: &Setup) -> bool {
+    !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty()
+}
 
 /// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
 /// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
@@ -323,25 +343,28 @@ fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result
 
 /// The one line that says what a setup's probe operations were not checked against; none when it
 /// has none.
-fn probe_note(probes: &[&Operation]) -> Option<String> {
+fn probe_note(setup: &Setup, probes: &[&Operation]) -> Option<String> {
     let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
-    (!names.is_empty()).then(|| format!("Probing ({}): {PROBE_CHECKED}. Watch them the first time through", names.join(", ")))
+    (!names.is_empty()).then(|| format!("Probing ({}): {}. Watch them the first time through", names.join(", "), probe_checked(setup)))
 }
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
-    // A probe cuts nothing: its operations are left out of the check and said in one plain line.
+    // A probe cuts nothing: its operations are checked against the fixtures alone, and what they
+    // were checked against is said in one plain line.
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
     // One with no toolpath has its own red line, and was checked against nothing.
     let not_made = |t: &Toolpath| t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
     let (none, probes): (Vec<_>, Vec<_>) = toolpaths.iter().filter_map(|(op, t)| Some((probing(op)?, not_made(t)))).partition(|(_, none)| *none);
     let probes: Vec<&Operation> = probes.into_iter().map(|(o, _)| o).collect();
-    let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
+    let mut warnings: Vec<String> = probe_note(setup, &probes).into_iter().collect();
     // Not in red, but no clear mark in the tree either: not all of it was checked.
-    let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_CHECKED}", o.name))).collect();
+    let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {}", o.name, probe_checked(setup)))).collect();
     operations.extend(none.iter().map(|(o, _)| (o.id.clone(), format!("{} has no toolpath, so it is not checked", o.name))));
-    let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
+    let held = holds_something(setup);
+    let toolpaths: Vec<(String, Arc<Toolpath>)> =
+        toolpaths.iter().filter(|(op, t)| probing(op).is_none() || (held && !not_made(t))).cloned().collect();
     let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
         return PartIssues { notes: warnings, operations, ..PartIssues::default() };
@@ -403,6 +426,11 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
             if let Some(corners) = h.corners {
                 issue.message = issue.message.replace(CUTS_IN, &corner_words(corners, units));
+            }
+            if probing(&h.operation).is_some() {
+                for (cutter, probe) in [("the flutes", "the probe's ball"), ("the shank", "the probe's stem"), ("the holder", "the probe's body")] {
+                    issue.message = issue.message.replace(cutter, probe);
+                }
             }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue

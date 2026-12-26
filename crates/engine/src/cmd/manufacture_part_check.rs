@@ -681,10 +681,30 @@ fn check_inner(
         };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
-        let answer = match threaded {
+        // A probe cuts nothing and Generate keeps it clear of the part it measures. The fixtures may
+        // have moved since, so it is followed down every side it measures against them, as they are
+        // now, with its ball and stem drawn as a cutter's (Verify Vera, 2026-12-26).
+        let run = super::manufacture_toolpath::probed_as_run(op, t);
+        let probe = run.as_ref().map(|_| as_a_cutter(tool));
+        let answer = match (&run, threaded) {
+            (Some((run, from)), _) => match held {
+                Some(_) => {
+                    let options = PartCheckOptions { flutes_on_feeds: true, whole_tool_on_cuts: false, ..options.clone() };
+                    check_part_on_cores(run, probe.as_ref().unwrap_or(tool), None, held, &options, cancel).map(|r| on_its_moves(r, from))
+                }
+                None => Ok(solidcraft_cam_sim::PartReport {
+                    events: Vec::new(),
+                    truncated: false,
+                    min_clearance: Vec::new(),
+                    cells_searched: 0,
+                    cancelled: false,
+                    left_out: Vec::new(),
+                    unsure: None,
+                }),
+            },
             // Only the flutes may be in the thread: the shank and holder see the part as modelled.
-            Some(cuts) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
-            None => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
+            (None, Some(cuts)) => check_part_with_cuts(t, tool, part_now, cuts, held, &options, cancel),
+            (None, None) => check_part_on_cores(t, tool, Some(part_now), held, &options, cancel),
         };
         solidcraft_cam_surface::stage_times::print(&format!("part check (background check / Simulate): {}", op.name), began.elapsed().as_secs_f64());
         // Per operation in the app's log: where Simulate's time goes.
@@ -777,7 +797,11 @@ fn check_inner(
                 }
             }
             if held.is_some_and(|f| down_to(f.bounds())) {
-                match check_part_on_cores(t, &over, None, held, &options, cancel) {
+                let answer = match &run {
+                    Some((run, from)) => check_part_on_cores(run, &as_a_cutter(&over), None, held, &options, cancel).map(|r| on_its_moves(r, from)),
+                    None => check_part_on_cores(t, &over, None, held, &options, cancel),
+                };
+                match answer {
                     Ok(r) => {
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
                         found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
@@ -911,6 +935,40 @@ fn check_inner(
         mine.add_to(&mut out);
     }
     Ok(out)
+}
+
+/// Probe `tool` as the check draws it: a ball on its stem, the shape of a lollipop mill.
+fn as_a_cutter(tool: &Tool) -> Tool {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    if tool.kind != ToolKind::Probe {
+        return tool.clone();
+    }
+    Tool { kind: ToolKind::LollipopMill, flute_length: tool.diameter, corner_radius: 0.0, taper_angle: None, ..tool.clone() }
+}
+
+/// What was found on a probing followed down its sides, on the moves of the toolpath itself
+/// (`from`, [`super::manufacture_toolpath::probed_as_run`]): a cycle that meets a fixture on its way
+/// in and out is one hit with that part of the tool, the deepest.
+fn on_its_moves(mut report: solidcraft_cam_sim::PartReport, from: &[usize]) -> solidcraft_cam_sim::PartReport {
+    let of = |i: usize| from.get(i).copied().unwrap_or(i);
+    let mut one: Vec<solidcraft_cam_sim::SimEvent> = Vec::with_capacity(report.events.len());
+    for mut e in report.events {
+        e.move_index = of(e.move_index);
+        match one.iter_mut().find(|o| o.move_index == e.move_index && o.kind == e.kind) {
+            Some(o) if o.depth >= e.depth => {}
+            Some(o) => *o = e,
+            None => one.push(e),
+        }
+    }
+    if let Some(u) = report.unsure.as_mut() {
+        u.deepest.move_index = of(u.deepest.move_index);
+    }
+    report.events = one;
+    for l in &mut report.left_out {
+        l.move_index = of(l.move_index);
+    }
+    report.left_out.dedup();
+    report
 }
 
 /// How near the tool a fixture standing higher than the spindle's face is said to be in the way of a

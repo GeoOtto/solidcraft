@@ -6630,9 +6630,11 @@ fn a_blind_hole_is_drilled_to_full_size_and_tapped_a_pitch_above_it() {
         let g = run(s, "cam.operation.generate", json!({"operation": op}));
         let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         let deep = |s: &mut Session, x: f64| {
-            let at = moves_of(s, op).into_iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. }) && (m.to[0] - x).abs() < 1e-6).unwrap();
-            let MoveKind::Cycle { depth, .. } = at.kind else { unreachable!() };
-            depth
+            let depth_at = |m: &Move| match m.kind {
+                MoveKind::Cycle { depth, .. } if (m.to[0] - x).abs() < 1e-6 => Some(depth),
+                _ => None,
+            };
+            moves_of(s, op).iter().find_map(depth_at).unwrap()
         };
         let depths = [deep(s, 20.0), deep(s, 40.0)];
         (depths, found.iter().filter(|f| format!("{:?}", f.kind).contains("less thread")).count())
@@ -6674,6 +6676,14 @@ fn a_blind_hole_is_drilled_to_full_size_and_tapped_a_pitch_above_it() {
     // A depth typed past the bottom stays as typed.
     run(&mut s, "cam.operation.update", json!({"operation": tapped, "kind": kind(&tapping, json!({"break_through": 0.5}))}));
     assert!(near(made(&mut s, &tapped).0, [10.5, 10.5]));
+    // Drilled here and tapped in the next setup: the same depths, whichever setup the drill was in.
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": kind(&plain, json!({}))}));
+    run(&mut s, "cam.operation.delete", json!({"operation": tapped}));
+    let next = json!({"op_number": 60, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}});
+    let next = run(&mut s, "cam.setup.create", next)["setup"].as_str().unwrap().to_string();
+    let tapped = add_op_with(&mut s, &next, "tap", kind(&tapping, json!({})));
+    let (got, notes) = made(&mut s, &tapped);
+    assert!(near(got, [9.0, 9.0 - point]) && notes == 1, "{got:?} {notes}");
 }
 
 /// Material an earlier operation left standing (Bill, 2026-12-22, rows 18 and 215: R under posts

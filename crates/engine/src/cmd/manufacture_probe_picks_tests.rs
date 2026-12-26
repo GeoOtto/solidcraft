@@ -93,6 +93,7 @@ fn made(s: &mut Session, probe: &str, picks: &[ZeroPick], depth: Option<f64>) ->
 fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let (op, t) = made(s, probe, picks, None);
     // The part check agrees: no move of it meets the vise.
+    assert_eq!(said(s, &op, &t), 0);
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
@@ -296,6 +297,9 @@ fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
     };
     assert!(!hits(&s, &op, &moved([0.0, 0.0, -2.5])).is_empty(), "the nut");
     assert!(!hits(&s, &op, &moved([0.0, -70.0, 0.0])).is_empty(), "the housing");
+    // Simulate and Post say the same.
+    assert_eq!(said(&s, &op, &t), 0);
+    assert!(said(&s, &op, &moved([0.0, 0.0, -2.5])) > 0 && said(&s, &op, &moved([0.0, -70.0, 0.0])) > 0);
     // Typed .8 over the nut is a plain note by its name, .4 over it is red; into it, it isn't made.
     let (_, t) = made(&mut s, "surface_x", &end, Some(29.3));
     let noted = |k: &FindingKind| matches!(k, FindingKind::Note { text, lengths } if text.contains("above Nut") && (lengths[0] - 0.8).abs() < NEAR);
@@ -396,6 +400,100 @@ fn a_jaw_under_any_side_a_probe_goes_down_is_met() {
     let config = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].config;
     config.parallels.as_mut().unwrap().height = 5.0;
     assert!(!hits(&s, &on_stock, &made).is_empty());
+}
+
+/// How many of `op`'s toolpath `t`'s moves Simulate and Post say hit a fixture.
+fn said(s: &Session, op: &Value, t: &Toolpath) -> usize {
+    let toolpaths = [(op.as_str().unwrap().to_string(), Arc::new(t.clone()))];
+    let (hits, unchecked) = super::super::manufacture_output::issues_with(s, setup(s), &toolpaths);
+    assert!(unchecked.is_empty() && hits.iter().all(|h| h.kind == "fixture" && h.message.contains("the probe's ")), "{hits:?} {unchecked:?}");
+    hits.iter().map(|h| h.move_index).collect::<std::collections::BTreeSet<_>>().len()
+}
+
+fn block(s: &mut Session, name: &str, [length, width, height]: Point, corner: Point) {
+    run(s, "solid.box", json!({"length": length, "width": width, "height": height, "corner": corner, "operation": "new_body", "body_name": name}));
+}
+
+/// The same for a fixture drawn in the design: a clamp put in where a side is measured, after the
+/// probing was made, is met by the ball on its way down and said (Verify Vera, 2026-12-26).
+#[test]
+fn a_clamp_of_the_design_moved_in_under_a_probed_side_is_said() {
+    // A clamp on the +Y side, its top at `top`, over where the ball comes down at Y 53 to 61.
+    let met = |top: f64| {
+        let dir = folder();
+        let mut s = job(blank(), None, dir.path());
+        let sides = [ZeroPick::Stock { geometry: face("-y") }, ZeroPick::Stock { geometry: face("+y") }];
+        let (op, t) = made(&mut s, "web_y", &sides, None);
+        assert!(cycles(&t).len() == 1, "{t:?}");
+        block(&mut s, "Clamp", [20.0; 3], [20.0, 52.0, top - 20.0]);
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies = vec!["Clamp".into()];
+        said(&s, &op, &t)
+    };
+    // The tip goes 7 down.
+    assert_eq!((met(-9.0), met(-3.0)), (0, 1));
+}
+
+/// A clamp of the design that is itself measured: the ball's touch on it is no hit, another one
+/// beside it is; and moving or resizing it puts the toolpath out of date. Hidden, it still stands
+/// there.
+#[test]
+fn a_measured_clamp_is_no_hit_and_a_changed_one_makes_the_toolpath_again() {
+    use super::super::manufacture_toolpath::out_of_date_operations;
+    let dir = folder();
+    let mut s = job(blank(), None, dir.path());
+    block(&mut s, "Clamp", [20.0, 20.0, 18.0], [20.0, 80.0, -20.0]);
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies = vec!["Clamp".into()];
+    let side = clicked(&s, ProbeOn::Fixture, [200.0, 90.0, -8.0], [-1.0, 0.0, 0.0]);
+    let (op, t) = made(&mut s, "surface_x", &[side], None);
+    assert!(cycles(&t).len() == 1, "{t:?}");
+    assert_eq!(said(&s, &op, &t), 0);
+
+    let again = |s: &mut Session, id: &str, change: Value| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(out_of_date_operations(s).is_empty());
+        run(s, id, change);
+        !out_of_date_operations(s).is_empty()
+    };
+    assert!(!again(&mut s, "browser.visibility", json!({"items": ["Clamp"], "visible": false})));
+    assert_eq!(said(&s, &op, &t), 0);
+    assert!(again(&mut s, "solid.move", json!({"bodies": ["Clamp"], "translate": [0, 0, -1]})));
+    let corner = json!({"length": 5, "width": 5, "height": 5, "corner": [20, 80, -8], "operation": "cut", "targets": ["Clamp"]});
+    assert!(again(&mut s, "solid.box", corner));
+    block(&mut s, "Stop", [15.0, 20.0, 17.0], [43.0, 80.0, -20.0]);
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies.push("Stop".into());
+    assert!(said(&s, &op, &t) > 0 && !out_of_date_operations(&s).is_empty());
+}
+
+#[test]
+#[ignore = "timing, prints only"]
+fn timing_of_a_probing_checked_against_three_vises() {
+    use super::super::manufacture_fixture_solids::tests::write_vise_less;
+    use solidcraft_doc::manufacture::model::Frame;
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    // Pockets in the backs of the jaws: about 1,000 faces a vise.
+    let pockets: Vec<(&str, [i32; 3], [i32; 3])> = [("Fixed", -20), ("Moving", 67)]
+        .iter()
+        .flat_map(|&(jaw, y)| (0..100).map(move |k| (jaw, [-58 + 5 * (k % 23), y, 52 + 7 * (k / 23)], [3, 3, 4])))
+        .collect();
+    let hash = write_vise_less(dir.path(), &pockets);
+    let su = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0];
+    su.workholding[0].def = vise(&hash);
+    for (id, x) in [("left", -300.0), ("right", 300.0)] {
+        let mut more = su.workholding[0].clone();
+        more.id = id.into();
+        more.at = Some(Frame { origin: [x, 0.0, -80.0], ..Frame::IDENTITY });
+        su.workholding.push(more);
+    }
+    let sides = [ZeroPick::Stock { geometry: face("-x") }, ZeroPick::Stock { geometry: face("+x") }];
+    let began = std::time::Instant::now();
+    let (op, t) = made(&mut s, "web_x", &sides, None);
+    println!("made, the vises read: {:.2} s, {} cycles", began.elapsed().as_secs_f64(), cycles(&t).len());
+    for again in ["first", "kept"] {
+        let began = std::time::Instant::now();
+        let hits = said(&s, &op, &t);
+        println!("checked, {again}: {:.2} s, {hits} hits", began.elapsed().as_secs_f64());
+    }
 }
 
 /// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
