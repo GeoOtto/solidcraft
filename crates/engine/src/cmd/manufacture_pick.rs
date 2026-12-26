@@ -11,7 +11,7 @@ use solidcraft_cam_fixture::holding::stock_holding;
 pub use solidcraft_cam_fixture::holding::{JAW_TOP_TOL, JawsAbove, JawsOver, bar_under};
 pub use solidcraft_cam_fixture::zero_places::{VisePlace, places_of};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Tenon, Wcs};
 use solidcraft_kernel::FaceSurface;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
@@ -241,14 +241,16 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
             out.stock_faces.push(f.iter().map(|i| c(*i)).collect());
         }
     };
-    match &setup.stock {
-        Stock::Box { min, max, tenon: Some(t) } if t.height > 0.0 && t.height < max[2] - min[2] => {
-            // The block above the dovetail, then the tenon under it.
-            let shoulder = min[2] + t.height;
-            boxed(&mut out, [min[0], min[1], shoulder], *max);
-            tenon(&mut out, w, *min, *max, t);
+    // The block above the dovetail, then the tenon under it.
+    let block = |out: &mut Preview, min: [f64; 3], max: [f64; 3], dovetail: Option<&Tenon>| match dovetail {
+        Some(t) if t.height > 0.0 && t.height < max[2] - min[2] => {
+            boxed(out, [min[0], min[1], min[2] + t.height], max);
+            tenon(out, w, min, max, t);
         }
-        Stock::Box { min, max, .. } => boxed(&mut out, *min, *max),
+        _ => boxed(out, min, max),
+    };
+    match &setup.stock {
+        Stock::Box { min, max, tenon } => block(&mut out, *min, *max, tenon.as_ref()),
         Stock::Cylinder { center, radius, z_min, z_max } => round(&mut out, w, *center, &[*radius], *z_min, *z_max),
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             round(&mut out, w, *center, &[*outer_radius, *inner_radius], *z_min, *z_max)
@@ -257,7 +259,7 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         Stock::Body { .. } => {}
         Stock::FromSetup { .. } => {
             if let Ok((min, max)) = stock_box("cam.setup.create", s, w, &setup.stock, 0) {
-                boxed(&mut out, min, max);
+                block(&mut out, min, max, setup.stock.tenon());
             }
         }
     }
@@ -314,7 +316,7 @@ fn of_a_joint(f: &SetupFinding) -> bool {
 /// `t.along`, centered across it, `t.width` wide where it meets the block and wider by its
 /// flank angle down to the stock's bottom (never wider than the block). Its top is the block's
 /// own bottom face, so only its flanks, bottom and ends are added.
-fn tenon(out: &mut Preview, w: &Wcs, min: [f64; 3], max: [f64; 3], t: &solidcraft_doc::manufacture::model::Tenon) {
+fn tenon(out: &mut Preview, w: &Wcs, min: [f64; 3], max: [f64; 3], t: &Tenon) {
     use solidcraft_doc::manufacture::model::StockAxis;
     let (along, across) = match t.along {
         StockAxis::X => (0, 1),

@@ -728,6 +728,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PieceEdited { fixture }
         | SetupFinding::PieceElsewhere { fixture }
         | SetupFinding::LibraryDiffers { fixture }
+        | SetupFinding::PieceNotCopied { fixture, .. }
+        | SetupFinding::TenonCut { fixture }
         | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
@@ -905,6 +907,17 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         }
         SetupFinding::PieceElsewhere { fixture } => {
             ("piece_elsewhere", format!("{fixture}: its component stands somewhere else in the design than in this setup. The setup's place is used"))
+        }
+        SetupFinding::PieceNotCopied { fixture, jaws, from, .. } => (
+            "piece_not_copied",
+            if *jaws {
+                format!("{fixture}: the change made by hand to its soft jaws in {from} is not in this setup's jaws: make it here too")
+            } else {
+                format!("{fixture}: the change made to it by hand in {from} is not in this setup's copy: make it here too")
+            },
+        ),
+        SetupFinding::TenonCut { fixture } => {
+            ("tenon_cut", format!("{fixture}: it holds the dovetail, but a toolpath before this setup cuts into the dovetail: check how the part is held"))
         }
         SetupFinding::LibraryDiffers { fixture } => (
             "library_differs",

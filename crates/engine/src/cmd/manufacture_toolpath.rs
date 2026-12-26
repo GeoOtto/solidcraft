@@ -286,7 +286,7 @@ impl Frame {
         self.point_in(arr(p))[2]
     }
 
-    fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
+    pub(super) fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
         resolve::frame_plane(self.origin, self.x, self.z, z).map_err(|e| e.to_string())
     }
 }
@@ -5589,6 +5589,12 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op
 }
 
+/// `setup` with only what its toolpaths depend on besides its operations: its name cuts nothing, so
+/// OP50 becoming OP50-1 (`cam.setup.next_part`), or any new name, leaves them all current.
+fn without_name(setup: &Setup) -> Setup {
+    Setup { name: String::new(), operations: Vec::new(), ..setup.clone() }
+}
+
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock;
 /// `files`: the fixture library's files as read.
 fn key_with(
@@ -5606,8 +5612,7 @@ fn key_with(
     // The tool's library link (and its copy of the master) cuts nothing: linking, sending to the
     // library or relinking leaves the toolpath current; taking the master's settings does not.
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
-    let mut bare = setup.clone();
-    bare.operations.clear();
+    let mut bare = without_name(setup);
     // One with its own clearance to fixtures doesn't follow the setup's, unless it reads what
     // earlier ones left: those may follow it. (Rest roughing's setups are hashed whole below.)
     if op.fixture_avoid.is_some() && !reads_earlier(setup, oi) {
@@ -5627,9 +5632,7 @@ fn key_with(
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
-        let mut bare = su.clone();
-        bare.operations.clear();
-        serde_json::to_string(&bare).ok()?.hash(&mut h);
+        serde_json::to_string(&without_name(su)).ok()?.hash(&mut h);
         for o in ops.iter().filter(|_| stock_ops) {
             serde_json::to_string(o).ok()?.hash(&mut h);
             serde_json::to_string(&mfg.tool(&o.tool)).ok()?.hash(&mut h);
@@ -5645,9 +5648,7 @@ fn key_with(
     if reads_earlier(setup, oi) {
         let slow = |o: &Operation| Operation { spindle_rpm: 0.0, cutting_feed: 0.0, plunge_feed: 0.0, ..o.clone() };
         for before in setups_before(mfg, setup) {
-            let mut bare = before.clone();
-            bare.operations.clear();
-            serde_json::to_string(&bare).ok()?.hash(&mut h);
+            serde_json::to_string(&without_name(before)).ok()?.hash(&mut h);
             for earlier in &before.operations {
                 serde_json::to_string(&slow(earlier)).ok()?.hash(&mut h);
                 serde_json::to_string(&mfg.tool(&earlier.tool)).ok()?.hash(&mut h);

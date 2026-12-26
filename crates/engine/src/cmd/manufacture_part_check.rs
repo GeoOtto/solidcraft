@@ -499,7 +499,9 @@ fn check_inner(
         shapes.extend(super::manufacture_soft_jaws::held(su, &st).bodies);
     }
     let bare = {
+        // Its name touches nothing (a rename, or OP50 becoming OP50-1).
         let mut bare = su.clone();
+        bare.name.clear();
         bare.operations.clear();
         serde_json::to_string(&bare).ok()
     };

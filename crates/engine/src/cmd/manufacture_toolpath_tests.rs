@@ -3286,6 +3286,12 @@ fn a_bore_starts_from_a_hole_an_earlier_setup_drilled_from_the_other_side() {
     let key = key_of(&s, &op).unwrap();
     let flat = drill(&mut s, "T3");
     assert_ne!(key_of(&s, &op).unwrap(), key, "the earlier setup is in its key");
+    // Either setup called something else moves nothing.
+    let key = key_of(&s, &op).unwrap();
+    for (setup, name) in [(&first, "OP50-1"), (&second, "OP60 other side")] {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "name": name}));
+        assert_eq!(key_of(&s, &op).unwrap(), key, "{name}");
+    }
     let b = geometry_of(&s, &op).unwrap().bores[0];
     assert!(b.start_diameter.is_some_and(|d| (d - (6.0 - 0.508)).abs() < 1e-9), "{b:?}");
     assert!(b.start_bottom.is_none() && b.start_top.is_some_and(|z| z.abs() < 1e-9), "{b:?}");
