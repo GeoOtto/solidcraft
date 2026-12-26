@@ -249,7 +249,14 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            files: Arc::default(),
+        }
     };
     let mut state =
         State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
@@ -270,6 +277,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            files: Arc::default(),
         }),
         ..State::default()
     };
@@ -282,7 +290,17 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
 /// A run of `command` on setup "s" that has not answered, the worker's end kept.
 fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    (Running { setup: "s".into(), command: command.into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+    (
+        Running {
+            setup: "s".into(),
+            command: command.into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            files: Arc::default(),
+        },
+        tx,
+    )
 }
 
 #[test]
@@ -423,7 +441,9 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         every: false,
+        files: 0,
         finished: true,
+        left: 0,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
@@ -432,6 +452,10 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     c.every = true;
     assert!(should_start(&c, Some("s"), true, rev, 20.0), "checked again with every operation");
     c.every = false;
+    // A vise file swapped on the shared drive: the design and its toolpaths are what they were.
+    c.files = 1;
+    assert!(should_start(&c, Some("s"), true, rev, 20.0), "checked again with the vise as it is");
+    c.files = 0;
     // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
     let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
     c.now = again.clone();
@@ -472,7 +496,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let at = (h.app.session.uid, h.app.session.work_revision());
     // The harness has no setup: a check on "s" ends with no toolpaths, so nothing it found holds
     // in the tree, and the outcome is still its words.
     let (run, tx) = waiting("cam.simulate");
@@ -560,6 +584,116 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
 }
 
+/// A toolpath is clear only from a check that finished on it as it is, found nothing in it and left
+/// nothing of the setup unchecked.
+#[test]
+fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let at = revision(&h.app);
+    let now: Toolpaths = vec![("op1".into(), path()), ("op2".into(), path())];
+    let done = Checked {
+        setup: "s".into(),
+        revision: at,
+        toolpaths: now.clone(),
+        outcome: quiet_outcome(),
+        problems: vec![("op1".into(), 2)],
+        marks: Vec::new(),
+        marked_on: fingerprint(&now),
+        every: false,
+        files: 0,
+        finished: true,
+        left: 0,
+    };
+    let mut with = |change: &dyn Fn(&mut Checked)| {
+        let mut d = done.clone();
+        change(&mut d);
+        h.app.manufacture_actions.check = Check { now: now.clone(), done: Some(d), ..Check::default() };
+        ["op1", "op2", "gone"].map(|op| operation_clear(&h.app, op))
+    };
+    assert_eq!(with(&|_| ()), [false, true, false], "nothing found in the second alone");
+    let none = [false; 3];
+    assert_eq!(with(&|d| d.left = 1), none, "part of the setup could not be checked");
+    assert_eq!(with(&|d| d.finished = false), none, "stopped");
+    assert_eq!(with(&|d| d.outcome.tone = Tone::Warning), none, "it ended on a warning");
+    assert_eq!(with(&|d| d.toolpaths[1].1 = path()), none, "made again since");
+    // Only a clamp moved: the toolpaths are what they were, the design isn't.
+    assert_eq!(with(&|d| d.revision = (at.0, at.1.wrapping_add(1))), none);
+    assert_eq!(with(&|d| d.every = true), none, "checked with the other setting");
+    assert_eq!(with(&|d| d.files = 1), none, "a fixture file changed on the drive since");
+}
+
+/// A Simulate reads the fixture files again as it starts, so a swap it finds itself is no reason
+/// to let its answer go; one found while it looks is.
+#[test]
+fn a_check_counts_for_the_fixture_files_it_went_by() {
+    assert_eq!(files_gone_by(None, 3), 3, "nothing to look at");
+    assert_eq!(files_gone_by(Some(3), 3), 3);
+    assert_eq!(files_gone_by(Some(3), 4), u64::MAX);
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let mut current = |files: u64| {
+        let (run, tx) = waiting("cam.simulate");
+        run.files.store(files, Ordering::Release);
+        h.app.manufacture_actions.check =
+            Check { off: true, running: Some(Started { run, revision: at, toolpaths: Vec::new(), every: false }), ..Check::default() };
+        tx.send(Ok(json!({"issues": [], "unchecked": ["the vise"]}))).unwrap();
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        left_unchecked(&h.app, "s")
+    };
+    assert_eq!(current(0), 1, "this design has no fixture file");
+    assert_eq!(current(u64::MAX), 0, "changed while it looked");
+}
+
+/// A toolpath reads as being checked while a check of its setup looks at it as it is now.
+#[test]
+fn a_toolpath_is_being_checked_only_as_the_running_check_has_it() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"]})).unwrap()["setup"].as_str().unwrap().to_string();
+    let entry = json!({"setup": setup, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}});
+    let op = h.app.run("cam.operation.create", entry).unwrap()["operation"].as_str().unwrap().to_string();
+    let now: Toolpaths = vec![(op.clone(), path())];
+    let at = revision(&h.app);
+    let mut checking = |setup: &str, started_on: &Toolpaths, at: Revision, every: bool| {
+        let (mut run, _tx) = waiting("cam.simulate");
+        run.setup = setup.to_string();
+        let running = Some(Started { run, revision: at, toolpaths: started_on.clone(), every });
+        h.app.manufacture_actions.check = Check { now: now.clone(), running, ..Check::default() };
+        operation_checking(&h.app, &op)
+    };
+    assert!(checking(&setup, &now, at, false));
+    assert!(checking(&setup, &Vec::new(), at, false), "made by the check itself");
+    assert!(!checking(&setup, &vec![(op.clone(), path())], at, false), "made again since it started");
+    assert!(!checking("other", &now, at, false), "another setup's check");
+    assert!(!checking(&setup, &now, (at.0, at.1.wrapping_add(1)), false), "the design as it was");
+    assert!(!checking(&setup, &now, at, true), "with the other setting");
+}
+
+/// "No gouges" beside the bar is only of what the check could look at: how much it couldn't is said
+/// with it, while the check holds.
+#[test]
+fn what_a_check_could_not_look_at_is_counted_while_it_holds() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let mut ends = |answer: Result<Value, String>| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+        tx.send(answer).unwrap();
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        (left_unchecked(&h.app, "s"), left_unchecked(&h.app, "other"))
+    };
+    let some = json!({"issues": [], "checked": false, "unchecked": ["Face is not checked against the part: no part body", "the stock is not checked: no stock"]});
+    assert_eq!(ends(Ok(some)), (2, 0));
+    assert_eq!(ends(Ok(json!({"issues": [], "checked": true, "unchecked": []}))), (0, 0));
+    assert_eq!(ends(Err("the model could not be read".into())), (0, 0), "a check that failed is not checked at all");
+}
+
 /// A stopped check is not done: Simulate starts it again, and one that finished is left as it is.
 #[test]
 fn simulate_checks_again_after_a_check_that_was_stopped() {
@@ -608,8 +742,9 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
 fn a_background_check_gives_way_to_a_toolpath_being_made() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
+    let (_, op) = crate::manufacture_generate::tests::faced(&mut h);
     let ctx = egui::Context::default();
-    let at = (h.app.session.uid, h.app.session.doc_revision());
+    let at = (h.app.session.uid, h.app.session.work_revision());
     crate::manufacture_window::open(&mut h.app);
     let start = |h: &mut crate::scenario::Harness| {
         let (run, tx) = waiting("cam.simulate");
@@ -630,8 +765,7 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     // A Generate's.
     let _tx = start(&mut h);
     assert!(running(&mut h));
-    let (_made, job) = crate::manufacture_generate::Generating::pretend(&["op1"], 0.5);
-    h.app.manufacture.as_mut().unwrap().generating = Some(job);
+    let _made = crate::manufacture_making::pretend(&mut h.app, &[&op], 0.5);
     assert!(!running(&mut h));
     // One a person asked for goes on, with the switch off too (Check now is offered then).
     let _tx = start(&mut h);

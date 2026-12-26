@@ -621,6 +621,10 @@ impl Documents {
 pub(crate) fn render_owner(app: &SolveApp, uid: u64) -> Option<&Session> {
     if app.session.uid == uid { Some(&app.session) } else { app.docs.background().find(|s| s.uid == uid) }
 }
+/// Every open design, by its session.
+pub(crate) fn open_designs(app: &SolveApp) -> impl Iterator<Item = u64> + '_ {
+    std::iter::once(app.session.uid).chain(app.docs.background().map(|s| s.uid))
+}
 pub(crate) fn with_render_owner<T>(
     app: &mut SolveApp,
     uid: u64,

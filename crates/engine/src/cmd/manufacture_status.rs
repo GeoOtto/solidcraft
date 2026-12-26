@@ -133,7 +133,7 @@ struct Kept {
 /// The last ones worked out, the newest at the end.
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-/// How many are kept, for every open design together: two readings of the fixture files each.
+/// How many answers are kept, for every open design together: two readings of the fixture files each.
 const MOST_KEPT: usize = 8;
 
 fn kept() -> std::sync::MutexGuard<'static, Vec<Kept>> {
@@ -144,6 +144,30 @@ fn kept() -> std::sync::MutexGuard<'static, Vec<Kept>> {
 /// memory).
 pub(super) fn forget() {
     kept().clear();
+}
+
+/// Lets go of the statuses of session `uid`, and of what is remembered of its toolpaths let go of,
+/// with the bodies they were made from.
+pub(super) fn design_closed(uid: u64) {
+    kept().retain(|k| k.session != uid);
+    let_go().retain(|w| w.session != uid);
+}
+
+/// Compares the design's bodies with those its kept toolpaths were made from, each pair once
+/// ([`same_part`] remembers it), with the store free meanwhile.
+fn compare_bodies(s: &Session, st: &ModelState) {
+    let mut pairs: Vec<(Body, Body)> = Vec::new();
+    for e in store().iter().filter(|e| e.session == s.uid) {
+        for (name, was) in &e.bodies {
+            let Some(is) = st.body(name).map(|b| &b.body).filter(|is| !is.same_shape(was)) else { continue };
+            if !pairs.iter().any(|(a, b)| a.same_shape(is) && b.same_shape(was)) {
+                pairs.push((is.clone(), was.clone()));
+            }
+        }
+    }
+    for (is, was) in &pairs {
+        same_part(is, was);
+    }
 }
 
 fn of(s: &Session, files: &Files) -> Arc<Statuses> {
@@ -163,6 +187,10 @@ fn of(s: &Session, files: &Files) -> Arc<Statuses> {
     let asked: Vec<(&Operation, &str)> = s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().map(|o| (o, su.id.as_str()))).collect();
     for (op, _) in asked.iter().filter(|(o, _)| !o.suppressed) {
         key_kept(s, &op.id, files);
+    }
+    // The bodies likewise, compared the first time they are others than those kept.
+    if let Some(st) = &st {
+        compare_bodies(s, st);
     }
     let from = Checked::now(s, files.stamps.clone());
     let (statuses, changes) = {
@@ -238,6 +266,7 @@ struct LetGoOf {
     key: u64,
     edits: u64,
     bodies: Vec<(String, Body)>,
+    picks: Picks,
 }
 
 /// The toolpaths let go of ([`make_room`]), the oldest first.
@@ -255,7 +284,7 @@ fn was_let_go(s: &Session, st: Option<&ModelState>, op: &Operation, files: &File
     let list = let_go();
     let Some(was) = list.iter().find(|w| w.session == s.uid && w.operation == op.id) else { return Has::None };
     let key = key_kept(s, &op.id, files).is_some_and(|(k, setup)| k == was.key && setup == was.setup);
-    if key && edits_of(s, &op.id) == Some(was.edits) && st.is_some_and(|st| bodies_unchanged(st, &was.bodies)) {
+    if key && edits_of(s, &op.id) == Some(was.edits) && st.is_some_and(|st| bodies_unchanged(st, &was.bodies, &was.picks)) {
         Has::LetGo
     } else {
         Has::OutOfDate { last: None }
@@ -286,8 +315,99 @@ pub(super) fn make_room(store: &mut Vec<Entry>, session: u64, op_id: &str, draft
         if list.len() >= MOST_LET_GO {
             list.remove(0);
         }
-        list.push(LetGoOf { session: e.session, operation: e.operation, setup: e.setup, key: e.key, edits: e.edits, bodies: e.bodies });
+        list.push(LetGoOf {
+            session: e.session,
+            operation: e.operation,
+            setup: e.setup,
+            key: e.key,
+            edits: e.edits,
+            bodies: e.bodies,
+            picks: e.picks,
+        });
     }
+}
+
+/// What one toolpath is made from, as the design was when it was asked: another once its values, its
+/// setup, its hand edits, the toolpaths it reads, a fixture or the model has changed. It says
+/// whether a Stop, or a reason it couldn't be made, still holds. It is asked before the toolpath is
+/// made, so which bodies it reads isn't known yet: any body changed counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MadeFrom {
+    key: Option<(u64, String)>,
+    edits: Option<u64>,
+    model: u64,
+    off: bool,
+}
+
+impl MadeFrom {
+    /// Whether the toolpath is suppressed.
+    pub fn off(&self) -> bool {
+        self.off
+    }
+}
+
+/// [`MadeFrom`] for each toolpath of the program, in its order.
+pub type MadeFromAll = Vec<(String, MadeFrom)>;
+
+/// [`MadeFrom`] for each toolpath as the design is now, by the fixture files as held. The same `Arc`
+/// is given until the design, its model or those files change, so it is cheap to ask each frame.
+pub fn made_from(s: &Session) -> Arc<MadeFromAll> {
+    static LAST: Mutex<Vec<(u64, Checked, Arc<MadeFromAll>)>> = Mutex::new(Vec::new());
+    if !has_toolpaths(s) {
+        return Arc::default();
+    }
+    let files = Files::held(s);
+    let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((.., all)) = last().iter().find(|(uid, from, _)| *uid == s.uid && from.holds(s, &files.stamps)) {
+        return all.clone();
+    }
+    let model = model_number(s);
+    let ops = s.doc.manufacture.setups.iter().flat_map(|su| &su.operations);
+    let one = |o: &Operation| MadeFrom { key: key_kept(s, &o.id, &files), edits: edits_of(s, &o.id), model, off: o.suppressed };
+    let all: Arc<MadeFromAll> = Arc::new(ops.map(|o| (o.id.clone(), one(o))).collect());
+    let mut last = last();
+    last.retain(|(uid, ..)| *uid != s.uid);
+    if last.len() >= MOST_KEPT {
+        last.remove(0);
+    }
+    last.push((s.uid, Checked::now(s, files.stamps.clone()), all.clone()));
+    all
+}
+
+/// A design's bodies as last numbered.
+struct Numbered {
+    session: u64,
+    state: std::sync::Weak<ModelState>,
+    bodies: Vec<(String, Body)>,
+    number: u64,
+}
+
+/// The number of `s`'s bodies: the same while each is the same shape. A rebuild that gives the same
+/// shapes, or a change to the document that touches none, keeps it.
+fn model_number(s: &Session) -> u64 {
+    static LAST: Mutex<(u64, Vec<Numbered>)> = Mutex::new((0, Vec::new()));
+    let Ok(st) = s.world_state() else { return 0 };
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (count, list) = &mut *last;
+    let at = list.iter().position(|n| n.session == s.uid);
+    if let Some(n) = at.and_then(|i| list.get(i)).filter(|n| std::ptr::eq(n.state.as_ptr(), Arc::as_ptr(&st))) {
+        return n.number;
+    }
+    let bodies: Vec<(String, Body)> = st.bodies.iter().map(|b| (b.name.clone(), b.body.clone())).collect();
+    let was = at.map(|i| list.remove(i));
+    let same = was.filter(|n| n.bodies.len() == bodies.len() && n.bodies.iter().zip(&bodies).all(|((a, x), (b, y))| a == b && same_part(x, y)));
+    let number = same.map_or_else(
+        || {
+            *count += 1;
+            *count
+        },
+        |n| n.number,
+    );
+    if list.len() >= MOST_KEPT {
+        list.remove(0);
+    }
+    list.push(Numbered { session: s.uid, state: Arc::downgrade(&st), bodies, number });
+    number
 }
 
 #[cfg(test)]
