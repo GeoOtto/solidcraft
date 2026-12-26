@@ -4038,13 +4038,12 @@ fn a_chamfer_or_angle_in_several_places_says_so() {
         let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
         let row = &done["accepted"][0];
         let said = row["kept_as_note"].as_str().unwrap_or_else(|| panic!("{done}"));
-        assert_eq!(said.contains("places on the part"), row["one_of"].is_u64(), "{done}");
+        assert_eq!(said.contains("more than one place on the part"), row["one_of"].is_u64(), "{done}");
         assert_eq!(json!(s.doc.manufacture.prints[0].rows[number - 1].one_of), row["one_of"], "{done}");
         told.push(row["one_of"].as_u64());
     }
-    // The chamfers up the corners look two ways, each at 45 to the length and to the width; the one
-    // on the top edge to the width and the height.
-    assert_eq!(told, [Some(2), None, None, None, Some(6)]);
+    // The angle is at each chamfer, on both its sides: more than one place, and not counted.
+    assert_eq!(told, [Some(2), None, None, None, Some(2)]);
 }
 
 /// A size the match didn't find is measured off the faces a person picks and accepted as a real

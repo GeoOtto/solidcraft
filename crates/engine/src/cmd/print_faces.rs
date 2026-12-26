@@ -680,8 +680,9 @@ fn chamfers(size: &PrintSize, alike: &Alike) -> usize {
     if cut { apart.len().max(more_than(size)) } else { apart.len().max(1) }
 }
 
-/// How many pairs of directions the part's flat faces look along have an angle between them, from
-/// either side. 1 for a cone's own angle.
+/// 2 when more than one pair of the part's flat faces has an angle between them, from either side, else
+/// 1, as for a cone's own angle. The pairs are of ways the faces look, so how many there are is not how
+/// many places a person sees.
 fn angles(rims: &Rims, cand: &PrintCandidate) -> usize {
     let ways: Vec<Vec3> = rims.flats.levels.iter().map(|l| l.dir).collect();
     let is = |a: Vec3, b: Vec3| {
@@ -689,7 +690,7 @@ fn angles(rims: &Rims, cand: &PrintCandidate) -> usize {
         [between, 180.0 - between].iter().any(|d| (d - cand.size).abs() <= SAME_ANGLE)
     };
     let pairs: usize = ways.iter().enumerate().map(|(k, a)| ways.iter().skip(k + 1).filter(|b| is(*a, **b)).count()).sum();
-    if cand.faces.len() == 2 { pairs.max(1) } else { 1 }
+    if cand.faces.len() == 2 { pairs.clamp(1, 2) } else { 1 }
 }
 
 /// How many places a row's callout speaks for when it goes on `cand`: its count, but a bolt circle's

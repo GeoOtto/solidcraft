@@ -331,7 +331,7 @@ fn as_note(
     if !alone {
         return Err(format!("{why}: accept it by itself to keep it as an OK'd note"));
     }
-    let places = one_of.map(|n| format!("; its size is in {n} places on the part")).unwrap_or_default();
+    let places = if one_of.is_some() { "; its size is in more than one place on the part" } else { "" };
     let row = &record.rows[i];
     let id = row
         .note

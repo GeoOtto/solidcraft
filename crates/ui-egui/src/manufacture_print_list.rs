@@ -788,7 +788,7 @@ fn more(
     if let Some(places) = row["one_of"].as_u64() {
         let places = places.to_string();
         let said = match (state, row["on_view"].as_bool()) {
-            ("accepted", _) if row["kept_as_note"] == true => tr!("ui.print_rows.one_of_note", places = &places),
+            ("accepted", _) if row["kept_as_note"] == true => tr!("ui.print_rows.one_of_note").into(),
             ("accepted", _) => tr!("ui.print_rows.one_of", places = &places),
             (_, Some(true)) => tr!("ui.print_rows.one_of_left_lines", places = &places),
             (_, Some(false)) => tr!("ui.print_rows.one_of_left_elsewhere", places = &places),

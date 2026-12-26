@@ -744,7 +744,7 @@ fn a_size_in_two_places_says_it_went_on_one_of_them() {
     close(&mut h.app);
 }
 
-/// A chamfer two edges have, accepted as a note: the row says the size is in two places.
+/// A chamfer two edges have, accepted as a note: the row says the size is in more than one place.
 #[test]
 fn a_chamfer_in_two_places_says_so_as_a_note() {
     let mut h = crate::scenario::Harness::new();
@@ -767,7 +767,7 @@ fn a_chamfer_in_two_places_says_so_as_a_note() {
     CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
     h.frames(3);
     let shown = said(&h);
-    assert!(shown.contains("This size is in 2 places on the part") && !shown.contains("On 1 of 2"), "{shown}");
+    assert!(shown.contains("This size is in more than one place on the part") && !shown.contains("On 1 of 2"), "{shown}");
     close(&mut h.app);
 }
 
