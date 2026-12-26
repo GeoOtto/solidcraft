@@ -2157,27 +2157,25 @@ fn program_view(
         };
         let (name, detail) = setup_words(program, s);
         let open = !w.folded.contains(&id);
-        // The time gives way to the work offset and the machine where the panel is narrow: it is on
-        // hover too.
         let icon = Some("cam_setup");
-        let shown_time = cut_time.as_ref().filter(|time| {
-            let end = mark + cut_time_room(ui, Some(time)) + ui_kit::row_height();
-            rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width()
-        });
-        let time_room = cut_time_room(ui, shown_time);
+        let time_room = cut_time_room(ui, cut_time.as_ref());
+        let end = mark + time_room + ui_kit::row_height();
+        // A machine's name there is no room for is left out, not cut: it is on hover.
+        let fits = rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width();
+        let beside = if fits { detail.clone() } else { offset_text(&s["wcs"]["offset"]) };
         let band = rows::Band {
             key: &id,
             title: &name,
-            detail: &detail,
+            detail: &beside,
             open: Some(open),
             fold_help: tr!("ui.cam.fold_setup"),
             picked: picked && w.nc.is_none(),
-            end: mark + time_room + ui_kit::row_height(),
+            end,
             warns: false,
         };
         let drawn = rows::band_with(ui, &band, icon);
         let row = drawn.row;
-        draw_cut_time(ui, row.rect, mark, &id, shown_time);
+        draw_cut_time(ui, row.rect, mark, &id, cut_time.as_ref());
         solidcraft_ui_registry::publish_handle(&format!("cam:{id}"), row.rect.center());
         solidcraft_ui_registry::publish_handle(&format!("cam:{id}:beside"), egui::pos2(row.rect.left() + 1.0, row.rect.center().y));
         // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.
