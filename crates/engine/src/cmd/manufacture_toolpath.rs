@@ -5018,6 +5018,8 @@ pub struct ShownToolpath {
     pub generate_time_s: f64,
     /// How long it cuts for.
     pub cut_time: CutTime,
+    /// How deep a probing toolpath goes ([`Toolpath::probe_depth`]).
+    pub probe_depth: Option<f64>,
 }
 
 /// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
@@ -5049,6 +5051,7 @@ fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
         findings: e.findings.clone(),
         generate_time_s: e.stats.generate_time_s,
         cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
+        probe_depth: e.toolpath.probe_depth(),
     }
 }
 

@@ -840,6 +840,8 @@ pub struct OperationForm {
     /// box says. The box holds the last depth typed, or the default for the probe picked.
     pub probe_depth_typed: bool,
     pub probe_depth: String,
+    /// How deep its toolpath goes while the depth is worked out, mm: what Typed starts at.
+    pub probe_depth_made: Option<f64>,
     /// What the probe touches: the part, or the stock and the fixtures
     /// (`manufacture_probe_pick`), whose faces are not in `geometry`. Probe Geometry measures what
     /// a tool cut, so it stays on the part.
@@ -1347,6 +1349,7 @@ impl OperationForm {
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             probe_depth_typed: false,
             probe_depth: String::new(),
+            probe_depth_made: None,
             probe_on: Default::default(),
             height_click: Default::default(),
             probe_angle: AngleSettings::default(),
@@ -8071,10 +8074,11 @@ fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm
     tip(ui, tr!("ui.cam_op_tip_probe_depth"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_depth"), "cam_op_probe_depth", &mut at, &ways));
     form.probe_depth_typed = at == 1;
     if form.probe_depth_typed {
-        // Never blank: it starts at what a tall wall is given.
+        // Never blank: it starts where Automatic put the tip, over the vise's jaws, else at what a
+        // tall wall is given.
         if form.probe_depth.is_empty() {
             let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
-            form.probe_depth = length_input::shown(doc, ball + WALL_MARGIN);
+            form.probe_depth = length_input::shown(doc, form.probe_depth_made.unwrap_or(ball + WALL_MARGIN));
         }
         tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
             ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)

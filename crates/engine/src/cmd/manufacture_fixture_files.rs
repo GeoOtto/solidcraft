@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use solidcraft_doc::manufacture::model::FixtureUse;
+use solidcraft_doc::manufacture::model::{FixtureUse, ModelRef};
 
 use super::manufacture_fixture_solids::sha256_hex;
 use crate::Session;
@@ -303,7 +303,21 @@ pub struct FixtureRead {
     revision: u64,
     folder: String,
     models: Vec<String>,
+    /// The fixtures' own models, each once: what [`FixtureRead::ahead`] reads.
+    own: Vec<ModelRef>,
     began: u64,
+}
+
+/// The fixtures' models of one design, to be read into memory on any thread before they are needed.
+pub struct ModelsAhead {
+    folder: String,
+    own: Vec<ModelRef>,
+}
+
+impl ModelsAhead {
+    pub fn run(self) {
+        super::manufacture_fixture_solids::read_ahead(Path::new(&self.folder), &self.own);
+    }
 }
 
 /// A finished [`FixtureRead`], for [`take_read`].
@@ -322,17 +336,36 @@ pub fn begin_read_again(s: &Session) -> Option<FixtureRead> {
     Some(read_of(s, folder, models))
 }
 
+/// The files the library fixtures of `s` are read from (not their jaws', which are small), each once.
+fn own_models(s: &Session) -> Vec<ModelRef> {
+    let mut own: Vec<ModelRef> = Vec::new();
+    for u in s.doc.manufacture.setups.iter().flat_map(|su| &su.workholding) {
+        let m = &u.def.model;
+        if super::manufacture_new_plate::is_a_file(m) && !own.contains(m) {
+            own.push(m.clone());
+        }
+    }
+    own
+}
+
 fn read_of(s: &Session, folder: &str, models: BTreeSet<&str>) -> FixtureRead {
     FixtureRead {
         session: s.uid,
         revision: s.doc_revision(),
         folder: folder.to_string(),
         models: models.into_iter().map(str::to_string).collect(),
+        own: own_models(s),
         began: begins(),
     }
 }
 
 impl FixtureRead {
+    /// The same fixtures' models, to be read into memory once the files are looked at.
+    #[must_use]
+    pub fn ahead(&self) -> ModelsAhead {
+        ModelsAhead { folder: self.folder.clone(), own: self.own.clone() }
+    }
+
     pub fn run(self) -> FixtureReadDone {
         let read = Stamps::read(Path::new(&self.folder), self.models.iter().map(String::as_str));
         FixtureReadDone(self, read)

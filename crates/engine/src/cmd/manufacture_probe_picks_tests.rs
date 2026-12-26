@@ -330,6 +330,8 @@ fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
             FindingKind::ProbeNearFixture { gap, .. } if f.kind.holds_post() => Some(*gap),
             _ => None,
         });
+        // What the form's Typed box starts at: the blank's top is at 0.
+        assert!((crate::cmd::manufacture_toolpath::shown_toolpaths(&s)[0].probe_depth.unwrap() + tip.unwrap()).abs() < NEAR);
         (tip, close, t)
     };
     // Jaws 40 tall, the blank's bottom at -30 on the parallels: their tops are at 10 - parallels.
