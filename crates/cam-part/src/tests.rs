@@ -1711,6 +1711,66 @@ fn a_shallow_gouge_into_a_doubted_body_is_always_told() {
     }
 }
 
+/// Points as a tool finishing `body` has them: off its faces by `off`, in it and out of it, and
+/// close together. Each with how far off its face it was put.
+fn points_beside(body: &solidcraft_kernel::Body, dice: &mut Dice, off: (f64, f64), n: usize) -> Vec<Vec3> {
+    let faces: Vec<usize> = (0..body.face_count()).collect();
+    let size = PartSolid::new(vec![body.clone()]).unwrap().bounds();
+    let from = |d: &mut Dice| Vec3::new(d.between(size.0.x, size.1.x), d.between(size.0.y, size.1.y), d.between(size.0.z, size.1.z));
+    let mut points = Vec::new();
+    while points.len() < n {
+        let x = from(dice);
+        let near = body.closest_to_point(&faces, &[], [x.x, x.y, x.z]).unwrap().unwrap();
+        let foot = Vec3::new(near.to[0], near.to[1], near.to[2]);
+        let Some(way) = (x - foot).normalized() else { continue };
+        for _ in 0..20 {
+            points.push(foot + way * (dice.between(off.0, off.1) * if dice.next() < 0.5 { -1.0 } else { 1.0 }) + way.cross(dice.unit()) * 0.02);
+        }
+    }
+    points
+}
+
+#[test]
+fn a_side_read_off_a_place_further_from_the_wall_is_the_side_asked_at_the_point() {
+    let mut dice = Dice(47);
+    for (name, body) in parts_of_every_face() {
+        let plain = PartSolid::new(vec![body.clone()]).unwrap();
+        let mut doubted = PartSolid::new(vec![body.clone()]).unwrap();
+        let loose = body.vertex_point(0).map(|v| crate::facets::Loose::at_corner(v, 0.8)).into_iter().collect();
+        doubted.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose });
+        // .0004 to .016 in off the wall: nearer than the smallest cube has room for.
+        let points = points_beside(&body, &mut dice, (0.01, 0.4), 1500);
+        let want = plain.signed_distances(&points).unwrap();
+        assert!(want.iter().filter(|d| **d < -0.01).count() > 200 && want.iter().filter(|d| **d > 0.01).count() > 200, "{name}");
+        assert_eq!(doubted.signed_distances(&points).unwrap(), want, "{name}");
+        assert!(doubted.members[0].doubtful.as_ref().unwrap().settled.count() > 0, "{name}: no cube was asked");
+    }
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_a_doubted_body_right_beside_its_walls() {
+    let mut dice = Dice(53);
+    for (name, body) in parts_of_every_face() {
+        for off in [(0.0, 0.01), (0.01, 0.05), (0.05, 0.4)] {
+            let points = points_beside(&body, &mut dice, off, 3000);
+            let run = |doubted: bool| {
+                let mut part = PartSolid::new(vec![body.clone()]).unwrap();
+                if doubted {
+                    part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: Vec::new() });
+                }
+                let (began, told) = (std::time::Instant::now(), crate::sides_told());
+                for some in points.chunks(50) {
+                    part.signed_distances(some).unwrap();
+                }
+                (crate::sides_told() - told, began.elapsed().as_secs_f64())
+            };
+            let (plain, doubted) = (run(false), run(true));
+            println!("{name} {off:?}: sides asked {} and {}, {:.2} and {:.2} s", plain.0, doubted.0, plain.1, doubted.1);
+        }
+    }
+}
+
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_the_sides_of_points_beside_a_doubted_body() {

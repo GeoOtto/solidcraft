@@ -528,9 +528,9 @@ impl PartSolid {
     /// (never shallower) inside; and in doubt where the faces beside a point do not say the same
     /// side as the kernel ([`beside`]).
     fn exact(&self, m: &Member, body: &Body, points: &[Vec3]) -> Result<Vec<Told>, ObstacleError> {
-        let classes = self.sides_of(m, body, points)?;
         let mesh = m.body.is_mesh();
         let near = if mesh { nearests(body, &m.faces, points) } else { m.nearests(body, points) };
+        let classes = self.sides_of(m, body, points, &near)?;
         let mut told = Vec::with_capacity(points.len());
         let (mut held, mut feet) = (Vec::new(), Vec::new());
         for (i, ((&p, (class, bound)), near)) in points.iter().zip(classes).zip(near).enumerate() {
@@ -596,9 +596,17 @@ impl PartSolid {
 
     /// The side each of `points` lies on, and what [`PartSolid::beyond`] says of it where that was
     /// worked out. On a body with a face that would not make facets a side is read off its cube
-    /// ([`sides::Cube`]) where there is room, and where not the kernel's word is held against a
-    /// second and a third ask.
-    fn sides_of(&self, m: &Member, body: &Body, points: &[Vec3]) -> Result<Vec<(PointClass, Option<f64>)>, ObstacleError> {
+    /// ([`sides::Cube`]) where there is room, beside a face off the cubes of two points further off
+    /// it that lie on its side ([`sides::further`]) where both say the same, and where not the
+    /// kernel's word is held against a second and a third ask. `near` holds what is solved already
+    /// of the body's nearest place to each point.
+    fn sides_of(
+        &self,
+        m: &Member,
+        body: &Body,
+        points: &[Vec3],
+        near: &[Option<(f64, Vec3)>],
+    ) -> Result<Vec<(PointClass, Option<f64>)>, ObstacleError> {
         let Some(doubt) = &m.doubtful else {
             SIDES.fetch_add(points.len() as u64, Ordering::Relaxed);
             let classes = body.classify_points(points).map_err(|e| failed("point classification", e))?;
@@ -612,6 +620,7 @@ impl PartSolid {
         let cubes: Vec<Option<sides::Cube>> =
             points.iter().zip(&bounds).map(|(&p, &room)| sides::Cube::about(p, room, m.tolerance).filter(|_| !on_a_loose_line(p))).collect();
         let mut told: Vec<Option<PointClass>> = self.by_cubes(doubt, body, &cubes)?;
+        self.by_further_cubes(m, body, doubt, points, near, &cubes, &mut told)?;
         let left: Vec<usize> = (0..points.len()).filter(|&i| told.get(i).is_some_and(Option::is_none)).collect();
         if !left.is_empty() {
             let at: Vec<Vec3> = left.iter().filter_map(|&i| points.get(i).copied()).collect();
@@ -631,13 +640,15 @@ impl PartSolid {
                     // The faces' own surfaces say how near a face can be; a surface that runs on
                     // past its face can say next to nothing, and then the kernel's nearest point does.
                     sides::step_in(*bounds.get(i)?, sides::FURTHEST, m.tolerance).or_else(|| {
-                        let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).ok()??;
-                        sides::step_in(near.distance, sides::FURTHEST_SOLVED, m.tolerance)
+                        let solved = || nearests(body, &m.faces, &[*p]).into_iter().next().flatten();
+                        let (d, _) = near.get(i).copied().flatten().or_else(solved)?;
+                        sides::step_in(d, sides::FURTHEST_SOLVED, m.tolerance)
                     })
                 })
                 .collect();
             hold(body, &at, &steps, &mut classes)?;
-            self.held_further(m, body, &at, &mut classes)?;
+            let near: Vec<_> = left.iter().map(|&i| near.get(i).copied().flatten()).collect();
+            self.held_further(m, body, &at, &near, &mut classes)?;
             for (&i, c) in left.iter().zip(classes) {
                 if let Some(t) = told.get_mut(i) {
                     *t = Some(c);
@@ -651,7 +662,14 @@ impl PartSolid {
     /// Each of `points` told inside right beside a face, where the second and third ask can still be
     /// on the wrong line ([`sides::cramped`]), told by two points further off that face on the same
     /// side ([`sides::further`]): outside only where both say so. Those told outside stand: most of a check's points are beside a wall.
-    fn held_further(&self, m: &Member, body: &Body, points: &[Vec3], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
+    fn held_further(
+        &self,
+        m: &Member,
+        body: &Body,
+        points: &[Vec3],
+        near: &[Option<(f64, Vec3)>],
+        classes: &mut [PointClass],
+    ) -> Result<(), ObstacleError> {
         let (mut which, mut at) = (Vec::new(), Vec::new());
         for (i, (&p, &c)) in points.iter().zip(classes.iter()).enumerate() {
             if c != PointClass::Inside || !sides::cramped(self.beyond(m, p)) {
@@ -661,9 +679,14 @@ impl PartSolid {
             if stopped() {
                 return Err(ObstacleError::Failed("stopped".into()));
             }
-            let Some(near) = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))? else { continue };
-            let [x, y, z] = near.to;
-            if let Some(two) = sides::further(p, Vec3::new(x, y, z), &|q| self.beyond(m, q)) {
+            let foot = match near.get(i).copied().flatten() {
+                Some((_, foot)) => foot,
+                None => match body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))? {
+                    Some(c) => Vec3::new(c.to[0], c.to[1], c.to[2]),
+                    None => continue,
+                },
+            };
+            if let Some(two) = sides::further(p, foot, &|q| self.beyond(m, q)) {
                 which.push(i);
                 at.extend(two);
             }
@@ -672,7 +695,7 @@ impl PartSolid {
             return Ok(());
         }
         // Each has more room than `cramped` asks for, so this goes no deeper.
-        let told = self.sides_of(m, body, &at)?;
+        let told = self.sides_of(m, body, &at, &[])?;
         let mut turned = 0_u64;
         for (i, two) in which.into_iter().zip(told.as_chunks::<2>().0) {
             let outside = two.iter().all(|(side, _)| *side == PointClass::Outside);
@@ -682,6 +705,44 @@ impl PartSolid {
             }
         }
         TURNED.fetch_add(turned, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Sets in `told` the side of each of `points` too near a face for a cube of its own (`cubes`):
+    /// that of two points further off that face, read off theirs. A tool finishing a wall has nearly
+    /// all of its points there, and each would cost the kernel up to three asks on the whole body.
+    #[allow(clippy::too_many_arguments)]
+    fn by_further_cubes(
+        &self,
+        m: &Member,
+        body: &Body,
+        doubt: &Doubt,
+        points: &[Vec3],
+        near: &[Option<(f64, Vec3)>],
+        cubes: &[Option<sides::Cube>],
+        told: &mut [Option<PointClass>],
+    ) -> Result<(), ObstacleError> {
+        let on_a_loose_line = |p: Vec3| doubt.loose.iter().any(|l| l.holds(p));
+        let (mut which, mut theirs) = (Vec::new(), Vec::new());
+        for (i, ((&p, near), cube)) in points.iter().zip(near).zip(cubes).enumerate() {
+            // Within what the kernel calls the surface it is asked, as it was.
+            let Some((_, foot)) = near.filter(|n| cube.is_none() && n.0 > m.tolerance.max(ON_THE_SURFACE)) else { continue };
+            if on_a_loose_line(p) {
+                continue;
+            }
+            let of = |q: Vec3| sides::Cube::about(q, self.beyond(m, q), m.tolerance).filter(|_| !on_a_loose_line(q));
+            if let Some([a, b]) = sides::further(p, foot, &|q| self.beyond(m, q))
+                && let (Some(a), Some(b)) = (of(a), of(b))
+            {
+                which.push(i);
+                theirs.extend([Some(a), Some(b)]);
+            }
+        }
+        for (i, two) in which.into_iter().zip(self.by_cubes(doubt, body, &theirs)?.as_chunks::<2>().0) {
+            if let Some(t) = told.get_mut(i).filter(|_| two[0] == two[1]) {
+                *t = two[0];
+            }
+        }
         Ok(())
     }
 
