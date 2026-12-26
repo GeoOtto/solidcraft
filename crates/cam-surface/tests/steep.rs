@@ -999,7 +999,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             let mut angles = Vec::new();
             for w in plan.moves.windows(2) {
                 let (a, b) = (w[0].to, w[1].to);
-                if w[1].kind == MoveKind::Rapid || matches!(w[1].kind, MoveKind::Section { .. }) || w[1].role == MoveRole::Link || (a[1] - y) * (b[1] - y) > 0.0 {
+                if w[1].kind == MoveKind::Rapid
+                    || matches!(w[1].kind, MoveKind::Section { .. })
+                    || w[1].role == MoveRole::Link
+                    || (a[1] - y) * (b[1] - y) > 0.0
+                {
                     continue;
                 }
                 let t = if a[1] == b[1] { 0.0 } else { (y - a[1]) / (b[1] - a[1]) };
@@ -1011,7 +1015,11 @@ fn no_strip_is_left_on_a_small_fillet_between_the_loops_and_the_first_contour() 
             angles.sort_by(f64::total_cmp);
             let from = angles.partition_point(|a| *a < 10f64.to_radians());
             let widest = angles[from..].windows(2).map(|w| (w[1] - w[0]) * (fillet - r)).fold(0.0, f64::max);
-            assert!(widest < 1.5 * stepover, "{widest} apart at y {y}, step {step}: {:?}", angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>());
+            assert!(
+                widest < 1.5 * stepover,
+                "{widest} apart at y {y}, step {step}: {:?}",
+                angles.iter().map(|a| a.to_degrees().round()).collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -1605,11 +1613,11 @@ fn contours_on_a_nearly_upright_wall_over_a_narrow_step_are_kept() {
     }
 }
 
-/// SurfCAM row 39 (2026-12-25): a contour that only rolls over the edge between two steep faces was
-/// left out alone between two that cut, a step twice as high, with nothing said. A top rim and an
-/// edge rolled over for several levels in a row are still left (George, 2026-12-06).
+/// A contour that only rolls over the edge between two steep faces cuts nothing and is left out, one
+/// level alone as well as several (SurfCAM row 39, 2026-12-25), as a top rim's is (George,
+/// 2026-12-06). Every level that touches a face stays, and nothing is said of the rest.
 #[test]
-fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
+fn a_contour_that_only_rolls_over_an_edge_goes_and_the_faces_keep_every_level() {
     let side = [[0.0, 20.0], [5.774, 10.0], [6.649, 0.0]];
     for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
         // The tips with which the tool only rolls: over the top rim, and over the edge.
@@ -1619,12 +1627,13 @@ fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
             let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
             let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
             assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
-            let gap = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
-            // One level or two in the edge's 2.1 or .8 mm with the taller steps, more with the last.
-            if down > 0.7 {
-                assert!(gap < down + 0.01, "a step {gap} high, corner {corner}, down {down}: {at:?}");
-            } else {
-                assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "passes stacked on an edge, corner {corner}: {at:?}");
+            assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "a pass on the edge, corner {corner}, down {down}: {at:?}");
+            // Two neighbors a step apart, but for the pair either side of the edge.
+            for w in at.windows(2).filter(|w| w[1] - w[0] > down + 0.01) {
+                assert!(
+                    w[0] < edge[0] + 0.3 && w[1] > edge[1] - 0.3 && w[1] - w[0] < (edge[1] - edge[0]).max(down) + down + 0.3,
+                    "corner {corner}, down {down}: {w:?} of {at:?}"
+                );
             }
         }
     }
@@ -1650,9 +1659,99 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
             let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
             let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
             assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
-            let said =
-                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
+            let said = made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("left out here")));
             assert!(!said, "{name}, down {down}: {:?}", made.findings);
         }
+    }
+}
+
+/// Between a dome and a low post with a gap only just wider than the ball, a level just under the
+/// post's top only rolls over its rim. The dome's passes above and below ran close enough to be
+/// read as the post's own, and the pass was said to be missing (small-46, 2026-12-25).
+#[test]
+fn a_rim_the_tool_rolls_over_beside_a_dome_is_no_missing_pass() {
+    use solidcraft_kernel::BoolOp;
+    let i = 25.4;
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x * i, y * i, z * i);
+    let plate = ok(solidcraft_kernel::box_solid(at(0.0, 0.0, 0.0), at(8.0, 5.0, 0.5)));
+    let dome = ok(solidcraft_kernel::sphere(at(1.1, 2.3, 0.6), 0.55 * i));
+    let post = ok(solidcraft_kernel::cylinder(at(2.2, 2.3, 0.4), Vec3::new(0.0, 0.0, 1.0), 0.2 * i, 0.3 * i));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &dome, BoolOp::Union)).unwrap();
+    let part = facets_of(&ok(solidcraft_kernel::ops::boolean(&both, &post, BoolOp::Union)).unwrap(), 0.0025);
+    let region = vec![vec![[0.0, 0.0], [8.0 * i, 0.0], [8.0 * i, 5.0 * i], [0.0, 5.0 * i]]];
+    let tolerance = 0.0004 * i;
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 0.05 * i,
+        stepover: 0.02 * i,
+        top: 0.994 * i,
+        floor: 0.5 * i,
+        tolerance,
+        smoothing: Some(tolerance),
+        link_z: 1.5 * i,
+        ..settings()
+    };
+    let plan = contours(&part, &ball(0.25 * i), &region, &set, Stop::NEVER).unwrap();
+    let rim = |m: &&Move| (m.to[0] - 2.2 * i).det_hypot(m.to[1] - 2.3 * i) < 0.36 * i && m.to[2] > 0.56 * i && m.to[2] < 0.7 * i;
+    assert_eq!(
+        plan.moves.iter().filter(rim).filter(|m| m.kind != MoveKind::Rapid && m.role != MoveRole::Link).count(),
+        0,
+        "the rim is only rolled over"
+    );
+    assert!(plan.findings.is_empty(), "{:?}", plan.findings);
+}
+
+/// Bosses side by side along X, each `[middle, x, y, h]`, on the floor Z 0, their top edges rounded `round`.
+fn round_topped(bosses: &[[f64; 4]], round: f64) -> solidcraft_cam_surface::facets::Facets {
+    let mut faces = Vec::new();
+    for &[mid, x, y, h] in bosses {
+        let at = |out: f64, z: f64| {
+            let (a, b) = (0.5 * x + out, 0.5 * y + out);
+            [[mid + a, -b, z], [mid + a, b, z], [mid - a, b, z], [mid - a, -b, z]]
+        };
+        let mut rings = vec![at(0.0, 0.0)];
+        rings.extend((0..=60).map(|k| {
+            let (sin, cos) = (f64::from(k) * 1.5f64).to_radians().sin_cos();
+            at(round * (cos - 1.0), h - round + round * sin)
+        }));
+        for w in rings.windows(2) {
+            for k in 0..4 {
+                let m = (k + 1) % 4;
+                faces.extend([([w[0][k], w[0][m], w[1][m]], 0usize), ([w[0][k], w[1][m], w[1][k]], 0)]);
+            }
+        }
+        if let Some(t) = rings.last() {
+            faces.extend([([t[0], t[1], t[2]], 0), ([t[0], t[2], t[3]], 0)]);
+        }
+    }
+    let f = [[-100.0, -60.0, 0.0], [100.0, -60.0, 0.0], [100.0, 60.0, 0.0], [-100.0, 60.0, 0.0]];
+    faces.extend([([f[0], f[1], f[2]], 0), ([f[0], f[2], f[3]], 0)]);
+    solidcraft_cam_surface::facets::Facets::new(faces, 0.0005).unwrap()
+}
+
+/// A height just under the round top edge of a boss, where the surface lies at 17 and 9 degrees, has no
+/// wall to cut, and no pass is said to be missing there (seen on a made-up block, 2026-12-25). The
+/// taller boss beside it sets the heights so.
+#[test]
+fn a_height_on_a_round_top_edge_flatter_than_the_slope_names_no_lost_pass() {
+    let h = 20.32;
+    let region = vec![vec![[-38.1, -25.4], [70.1, -25.4], [70.1, 25.4], [-38.1, 25.4]]];
+    for (kind, d, corner, higher) in [(ToolKind::BallEndMill, 6.35, 3.175, 21.6248), (ToolKind::BullNoseEndMill, 9.525, 0.762, 21.5232)] {
+        let part = round_topped(&[[0.0, 50.8, 25.4, h], [50.0, 20.0, 25.4, higher]], 2.54);
+        let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
+        let s = SteepShallow {
+            top: 25.0,
+            floor: 18.0,
+            stepdown: 0.508,
+            stepover: 0.508,
+            overlap: 0.254,
+            slope: 30f64.to_radians(),
+            tolerance: 0.005,
+            smoothing: Some(0.005),
+            ..settings()
+        };
+        let made = contours(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+        assert!(made.findings.is_empty(), "{kind:?}: {:?}", made.findings);
+        assert!(level_moves(&made.moves).iter().any(|(a, _)| a[2] > h - 1.0 && a[2] < h), "{kind:?}");
     }
 }
