@@ -289,6 +289,7 @@ fn an_operation_becomes_a_toolpath() {
         },
         ends: None,
         finish_depth: 0.0,
+        direction: Default::default(),
     };
     assert_eq!(engrave::toolpath(&operation(OperationKind::ThreeAxis(face))), Err(EngraveError::NotEngraving("op-engrave".to_string())));
 }

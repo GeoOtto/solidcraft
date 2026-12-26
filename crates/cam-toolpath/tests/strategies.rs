@@ -159,7 +159,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     use solidcraft_cam_toolpath::not_made as empty;
     // A value it can't use, through generate: a tool of no diameter.
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], ..Default::default() };
-    let face = op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0), ends: None, finish_depth: 0.0 });
+    let face = op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0), ends: None, finish_depth: 0.0, direction: Default::default() });
     let mut thin = tool();
     thin.diameter = 0.0;
     assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("Nothing cut: check the tool diameter"));
@@ -764,7 +764,7 @@ fn a_pocket_compensates_its_wall_ring_only() {
 #[test]
 fn comp_at_the_control_on_a_strategy_without_leads_is_cut_as_computer_and_named() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], ..Default::default() };
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0 };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default() };
     let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Wear), &tool(), &geo).unwrap();
     let plain = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     assert_eq!(tp.moves, plain.moves);
@@ -3215,7 +3215,17 @@ fn inch_face_on(
     let mut mill = tool();
     (mill.diameter, mill.shaft_diameter) = (2.0 * IN, 2.0 * IN);
     let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.1 * IN, 0.05 * IN, 1.4 * IN) };
-    generate_with(&K, &su, &op(Strategy::Face { passes, ends, finish_depth: 0.0 }), &mill, geometry, None, fx, Stop::NEVER).unwrap()
+    generate_with(
+        &K,
+        &su,
+        &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default() }),
+        &mill,
+        geometry,
+        None,
+        fx,
+        Stop::NEVER,
+    )
+    .unwrap()
 }
 
 /// The arcs a face comes down and goes up on (upright, not the turns between its rows).
@@ -3306,7 +3316,17 @@ fn a_picked_face_smaller_than_the_stock_says_the_tool_comes_down_on_it() {
         let passes = Passes { retract_height: top + 0.2 * IN, clearance_height: top + 0.6 * IN, ..passes(top, bottom, 0.05 * IN, 1.4 * IN) };
         let ends = Some(solidcraft_cam_model::FaceEnds { extension: extension * IN, arc_radius: 0.0 });
         let geo = Geometry { regions: vec![region(rect(x0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
-        let tp = generate_with(&K, &su, &op(Strategy::Face { passes, ends, finish_depth: 0.0 }), &mill, &geo, None, None, Stop::NEVER).unwrap();
+        let tp = generate_with(
+            &K,
+            &su,
+            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default() }),
+            &mill,
+            &geo,
+            None,
+            None,
+            Stop::NEVER,
+        )
+        .unwrap();
         let notes = tp.findings.iter().filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.as_str()) } else { None });
         notes.filter(|t| t.contains("smaller than the stock")).map(|t| t.contains("short of")).collect::<Vec<_>>()
     };
@@ -3338,7 +3358,8 @@ fn a_picked_face_on_unreadable_stock_is_still_made_and_a_stopped_read_still_stop
     const IN: f64 = 25.4;
     let mut su = setup();
     su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, 3.0 * IN, 0.0], tenon: None };
-    let face = op(Strategy::Face { passes: passes(0.0, -0.1 * IN, 0.05 * IN, 0.3 * IN), ends: None, finish_depth: 0.0 });
+    let face =
+        op(Strategy::Face { passes: passes(0.0, -0.1 * IN, 0.05 * IN, 0.3 * IN), ends: None, finish_depth: 0.0, direction: Default::default() });
     let geo = Geometry { regions: vec![region(rect(2.0 * IN, 0.0, 6.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
     let flag = AtomicBool::new(false);
     let made =
@@ -3460,7 +3481,7 @@ fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_
         let mut mill = tool();
         (mill.kind, mill.diameter, mill.shaft_diameter) = (kind, 2.0 * IN, 2.0 * IN);
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.025 * IN, 1.4 * IN) };
-        let op = op(Strategy::Face { passes, ends: None, finish_depth: 0.0 });
+        let op = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default() });
         generate_with(&K, &su, &op, &mill, &Geometry::default(), None, Some(fx), Stop::NEVER).unwrap()
     };
     let says = |tp: &Toolpath, words: &str| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words)));
@@ -3512,8 +3533,17 @@ fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
         let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, step * IN, 1.4 * IN) };
         let picked = face.map(|[a, b, c, d]| region(rect(a * IN, b * IN, (c - a) * IN, (d - b) * IN), vec![]));
         let geometry = Geometry { regions: picked.into_iter().collect(), ..Default::default() };
-        generate_with(&K, &su, &op(Strategy::Face { passes, ends, finish_depth: 0.0 }), &mill, &geometry, None, Some(&Boxes(fx, vec![])), Stop::NEVER)
-            .unwrap()
+        generate_with(
+            &K,
+            &su,
+            &op(Strategy::Face { passes, ends, finish_depth: 0.0, direction: Default::default() }),
+            &mill,
+            &geometry,
+            None,
+            Some(&Boxes(fx, vec![])),
+            Stop::NEVER,
+        )
+        .unwrap()
     };
     let made = |deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| made_at(0.05, deep, face, ends, fx);
     let says = |tp: &Toolpath, words: &str| {
@@ -3646,7 +3676,7 @@ fn a_small_cutters_face_pass_ends_short_of_a_jaw_just_past_the_stock() {
         generate_with(
             &K,
             &su,
-            &op(Strategy::Face { passes: passes.clone(), ends: None, finish_depth: 0.0 }),
+            &op(Strategy::Face { passes: passes.clone(), ends: None, finish_depth: 0.0, direction: Default::default() }),
             &mill,
             &Geometry::default(),
             None,
@@ -3713,7 +3743,7 @@ fn facing_steps_down_where_each_level_ends_and_runs_back() {
 fn facing_in_steps_with_no_workholding_says_nothing_of_it() {
     // George's card (2026-12-25): "No line at all" where the setup has no vise or fixture.
     let face_op = |bottom: f64| {
-        let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0), ends: None, finish_depth: 0.0 };
+        let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0), ends: None, finish_depth: 0.0, direction: Default::default() };
         generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
     };
     let unchecked = |tp: &Toolpath| tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count();
@@ -4630,7 +4660,7 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
         };
         o
     };
-    let face_op = positional(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 8.0), ends: None, finish_depth: 0.0 });
+    let face_op = positional(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default() });
     let tp = generate(&K, &s, &face_op, &tool(), &Geometry::default()).unwrap();
     assert_eq!(tp.work_plane, Some(plane));
     let rows: Vec<&Move> = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] == -1.0).collect();
@@ -4832,7 +4862,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     let face = generate(
         &K,
         &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0 }),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default() }),
         &tool(),
         &Geometry::default(),
     )
@@ -4901,7 +4931,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
     assert!(
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
     );
-    let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0 });
+    let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None, finish_depth: 0.0, direction: Default::default() });
     with_preset.preset = Some(3);
     assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("Nothing cut: tool 1 no longer has the speeds and feeds"));
 }
@@ -6663,7 +6693,7 @@ fn facing_rings_say_they_go_in_by_a_ramp_or_plunge() {
     let tp = generate_with(
         &K,
         &setup(),
-        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0 }),
+        &op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default() }),
         &tool(),
         &geo,
         None,
@@ -7314,7 +7344,7 @@ fn facing_round_a_clamp_on_the_stock_cuts_rings_clear_of_it() {
     let geo = Geometry::default();
     let clamp = ("clamp", [40.0, 20.0, 1.0], [60.0, 30.0, 10.0]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0 };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default() };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
@@ -7334,7 +7364,7 @@ fn facing_rows_past_the_stock_end_keep_clear_of_a_clamp_there() {
     let geo = Geometry::default();
     let clamp = ("end clamp", [106.5, 20.0, -20.0], [115.0, 30.0, 10.0]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0 };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default() };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 1.0 - 1e-9).collect();
@@ -7351,7 +7381,7 @@ fn a_stock_too_thin_to_ring_is_faced_only_when_its_rows_clear_the_fixtures() {
     // it unfaced and named; with the clamp moved away it is faced as one row (Vera, #209).
     let mut thin = setup();
     thin.stock = Stock::Box { min: [0.0, 10.0, -20.0], max: [100.0, 10.0, 1.0], tenon: None };
-    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0 };
+    let s = Strategy::Face { passes: passes(1.0, 0.0, 1.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default() };
     let run = |x: f64| {
         let fx = Boxes(vec![("end clamp", [x, 0.0, -20.0], [x + 8.0, 20.0, 10.0])], vec![]);
         generate_with(&K, &thin, &op(s.clone()), &tool(), &Geometry::default(), None, Some(&fx), Stop::NEVER).unwrap()
@@ -8970,7 +9000,12 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
         ("contour", contour_outside(p.clone()), regions(), corner),
-        ("face", Strategy::Face { passes: passes(1.0, -1.0, 2.0, 6.0), ends: None, finish_depth: 0.0 }, Geometry::default(), middle),
+        (
+            "face",
+            Strategy::Face { passes: passes(1.0, -1.0, 2.0, 6.0), ends: None, finish_depth: 0.0, direction: Default::default() },
+            Geometry::default(),
+            middle,
+        ),
         ("pocket", Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false }, regions(), middle),
         (
             "adaptive",
@@ -11756,7 +11791,7 @@ fn no_fast_way_up_or_down_goes_through_the_foot_a_corner_radius_leaves_on_the_wa
 fn a_face_takes_its_finish_depth_as_the_last_pass() {
     let mill = tool();
     let depths = |finish: f64| {
-        let face = op(Strategy::Face { passes: passes(3.0, 0.0, 1.0, 8.0), ends: None, finish_depth: finish });
+        let face = op(Strategy::Face { passes: passes(3.0, 0.0, 1.0, 8.0), ends: None, finish_depth: finish, direction: Default::default() });
         let made = generate(&K, &setup(), &face, &mill, &Geometry::default()).unwrap();
         let mut at: Vec<f64> = made.moves.iter().filter(|m| m.role == MoveRole::Cut).map(|m| m.to[2]).collect();
         at.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
@@ -11766,4 +11801,58 @@ fn a_face_takes_its_finish_depth_as_the_last_pass() {
     assert!(near(&depths(0.0), &[2.0, 1.0, 0.0]));
     assert!(near(&depths(0.3), &[2.1, 1.2, 0.3, 0.0]), "{:?}", depths(0.3));
     assert!(near(&depths(5.0), &[0.0]), "{:?}", depths(5.0));
+}
+
+/// A face's passes along Y are its passes along X of the work turned a quarter; Automatic takes the
+/// quicker way, and never one that comes down on the stock or leaves some of it to save time.
+#[test]
+fn a_face_runs_along_x_along_y_or_the_quicker_way() {
+    use solidcraft_cam_model::FaceDirection::{self, AlongX, AlongY, Automatic};
+    const IN: f64 = 25.4;
+    let mut mill = tool();
+    (mill.diameter, mill.shaft_diameter) = (2.0 * IN, 2.0 * IN);
+    let run = |x: f64, y: f64, direction: FaceDirection, geometry: &Geometry, fx: Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures>| {
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [x * IN, y * IN, 0.0], tenon: None };
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.1 * IN, 0.05 * IN, 1.4 * IN) };
+        let face = op(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction });
+        generate_with(&K, &su, &face, &mill, geometry, None, fx, Stop::NEVER).unwrap()
+    };
+    let none = Geometry::default();
+    let small =
+        |tp: &Toolpath| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("smaller than the stock")));
+    // How far the cuts reach in X and in Y.
+    let long = |tp: &Toolpath| {
+        let cuts = || tp.moves.iter().filter(|m| m.role == MoveRole::Cut).map(|m| m.to);
+        let over = |k: usize| cuts().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max) - cuts().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        over(0) > over(1)
+    };
+    // Whatever the direction the whole of it is the other's, turned about the corner at zero.
+    let (y, x) = (run(3.0, 11.0, AlongY, &none, None), run(11.0, 3.0, AlongX, &none, None));
+    assert_eq!(y.moves.len(), x.moves.len());
+    for (a, b) in y.moves.iter().zip(&x.moves) {
+        // The turned stock lies over X from 0 to 11 and Y from -3 to 0.
+        let want = [3.0 * IN - b.to[1], b.to[0], b.to[2]];
+        assert!((0..3).all(|k| (a.to[k] - want[k]).abs() < 1e-9), "{:?} for {want:?}", a.to);
+        if let (MoveKind::Arc { center: c, normal: n, ccw }, MoveKind::Arc { center: d, normal: m, ccw: w }) = (&a.kind, &b.kind) {
+            assert!((c[0] - (3.0 * IN - d[1])).abs() < 1e-9 && (c[1] - d[0]).abs() < 1e-9 && ccw == w);
+            assert!((n[0] + m[1]).abs() < 1e-9 && (n[1] - m[0]).abs() < 1e-9 && (n[2] - m[2]).abs() < 1e-9);
+        }
+    }
+    assert!(!long(&y));
+    assert!(!long(&run(3.0, 11.0, Automatic, &none, None)) && long(&run(11.0, 3.0, Automatic, &none, None)));
+    assert_eq!(run(5.0, 5.0, Automatic, &none, None).moves, run(5.0, 5.0, AlongX, &none, None).moves);
+    // A picked strip across the stock's whole width in Y, long in X but ending inside it: along X the
+    // tool would come down on the stock.
+    let strip = Geometry { regions: vec![region(rect(3.0 * IN, 0.0, 9.0 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+    assert!(small(&run(12.0, 3.0, AlongX, &strip, None)));
+    assert!(!small(&run(12.0, 3.0, Automatic, &strip, None)));
+    // A clamp just past one end is in the turned way's way too, at its own place.
+    let clamp = Boxes(vec![("clamp", [0.5 * IN, 11.0 * IN, -IN], [2.5 * IN, 14.0 * IN, 0.5 * IN])], vec![]);
+    let other = Boxes(vec![("clamp", [11.0 * IN, 0.5 * IN, -IN], [14.0 * IN, 2.5 * IN, 0.5 * IN])], vec![]);
+    let (y, x) = (run(3.0, 11.0, AlongY, &none, Some(&clamp)), run(11.0, 3.0, AlongX, &none, Some(&other)));
+    assert_eq!(y.moves.len(), x.moves.len());
+    assert_eq!(y.findings.len(), x.findings.len());
+    let north = |tp: &Toolpath, k: usize| tp.moves.iter().map(|m| m.to[k]).fold(f64::NEG_INFINITY, f64::max);
+    assert!((north(&y, 1) - north(&x, 0)).abs() < 1e-9 && north(&y, 1) < north(&run(3.0, 11.0, AlongY, &none, None), 1) + 1e-9);
 }

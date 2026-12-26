@@ -5,7 +5,7 @@
 //! facing (no return rapids).
 
 use cad_values::{Region2, Seg2};
-use solidcraft_cam_model::{FaceEnds, Move, Passes, Stock};
+use solidcraft_cam_model::{FaceEnds, Finding, FindingKind, Move, MoveKind, Passes, Stock};
 use solidcraft_math::Aabb2;
 use solidcraft_math::prelude::*;
 
@@ -280,6 +280,40 @@ pub(crate) fn face_in(
     let rows = rows(area, cutter, passes.stepover, ends)?;
     let off = rows.off(stock, cutter);
     cut_rows(rows, passes.stepover, passes, levels, ends, off, feeds)
+}
+
+/// A rapid's rate (mm/min) where two ways to face are weighed: an ordinary machine's, as nothing
+/// here knows which one it is.
+const RAPID_RATE: f64 = 15_000.0;
+
+/// The better of a face's rows along X and along Y: the one that leaves less undone, then the one
+/// that doesn't come down on the stock, then the one that takes less time. Along X where they are alike, or where the other can't be made.
+pub(crate) fn quicker(x: (Vec<Move>, Vec<Finding>), y: Result<(Vec<Move>, Vec<Finding>), ToolpathError>) -> (Vec<Move>, Vec<Finding>) {
+    let faults = |found: &[Finding]| {
+        let of = |is: fn(&FindingKind) -> bool| found.iter().filter(|f| is(&f.kind)).count();
+        let on_stock = |k: &FindingKind| matches!(k, FindingKind::Note { text, .. } if crate::DOWN_ON_STOCK.contains(&text.as_str()));
+        (of(|k| matches!(k, FindingKind::LeftUncut { .. } | FindingKind::FixtureBlocked { .. })), of(on_stock))
+    };
+    // An arc by its chord: both ways have as many of them, all small.
+    let minutes = |moves: &[Move]| -> f64 {
+        let way = |w: &[Move]| match w {
+            [a, b] => {
+                let d = [0, 1, 2].map(|k| b.to[k] - a.to[k]);
+                let long = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                long / if b.kind == MoveKind::Rapid || b.feed <= 0.0 { RAPID_RATE } else { b.feed }
+            }
+            _ => 0.0,
+        };
+        moves.windows(2).map(way).sum()
+    };
+    let Ok(y) = y else { return x };
+    let order = |w: &(Vec<Move>, Vec<Finding>)| (w.0.is_empty(), faults(&w.1));
+    match order(&y).cmp(&order(&x)) {
+        std::cmp::Ordering::Less => y,
+        // A hair quicker is no reason to turn it.
+        std::cmp::Ordering::Equal if minutes(&y.0) < 0.999 * minutes(&x.0) => y,
+        _ => x,
+    }
 }
 
 /// The Y of the first and of the last row's centre in [`face`] over `area`.

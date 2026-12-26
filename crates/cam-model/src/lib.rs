@@ -43,12 +43,12 @@ pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MAN
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection};
 pub use nc_time::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
 pub use operation::{
-    BlendCurves, BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle,
-    EdgeProfile, Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT, FACE_RUN_OUT_OF_DIAMETER, FaceEnds, FeedField, FeedFrom,
-    FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare,
-    ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, LoopSide, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy,
-    Operation, OperationKind, Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand,
-    TraceChamfer, UnresolvedHeight, chamfer_whole_width, rough_leaves,
+    BlendCurves, BlendOrder, Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    Engrave, EngraveContent, FACE_ARC_OF_DIAMETER, FACE_LEAST_RUN_OUT, FACE_RUN_OUT_OF_DIAMETER, FaceDirection, FaceEnds, FeedField, FeedFrom,
+    FeedsSource, FilledFeed, FlowLines, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir,
+    ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, LoopSide, MAX_EDGE_BAND, MAX_TABS, MultiAxisStrategy, Operation, OperationKind,
+    Passes, ROUGH_LEAVES_OF_DIAMETER, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed,
+    ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, rough_leaves,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};

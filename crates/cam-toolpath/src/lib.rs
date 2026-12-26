@@ -72,6 +72,7 @@ mod tabs;
 pub mod thread;
 pub mod trace;
 mod trim;
+mod turned;
 pub mod uncut;
 mod weld;
 
@@ -84,7 +85,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Compensation, Coolant, CutDirection, FaceDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
     ProbeLeftOut, Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
@@ -1035,7 +1036,7 @@ fn made<K: Regions>(
     };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
-        Strategy::Face { passes, ends, finish_depth } => {
+        Strategy::Face { passes, ends, finish_depth, direction } => {
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
             let area = if !geometry.regions.is_empty() {
                 Some(face::regions_bounds(&geometry.regions)?)
@@ -1066,20 +1067,34 @@ fn made<K: Regions>(
             // With no face picked the area is the stock itself.
             let metal = around.or(area.filter(|_| geometry.regions.is_empty()));
             let outline = metal.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
-            match (area, fixtures) {
-                (Some(area), Some(fx)) => {
-                    let (moves, found) = face_around(kernel, area, metal, cutter, passes, *finish_depth, ends, &feeds, fx, tool, stop)?;
-                    findings = found;
-                    moves
-                }
-                (Some(area), None) => {
+            let rows = |area: face::Rect, metal: Option<face::Rect>, outline: face::Rect, fixtures: Option<&dyn fixtures::Fixtures>| match fixtures {
+                Some(fx) => face_around(kernel, area, metal, cutter, passes, *finish_depth, ends, &feeds, fx, tool, stop),
+                None => {
                     let moves = face::face_in(area, metal, cutter, passes, &face::levels(passes, *finish_depth)?, ends, &feeds)?;
-                    findings.extend(over_stock(area, outline, cutter, passes, ends));
+                    Ok((moves, over_stock(area, outline, cutter, passes, ends).into_iter().collect()))
+                }
+            };
+            match area {
+                Some(area) => {
+                    let along_x = || rows(area, metal, outline, fixtures);
+                    let along_y = || {
+                        let fixtures = fixtures.map(turned::Turned::new);
+                        let fixtures = fixtures.as_ref().map(|f| f as &dyn fixtures::Fixtures);
+                        let (mut moves, mut found) = rows(turned::rect(area), metal.map(turned::rect), turned::rect(outline), fixtures)?;
+                        turned::turned_back(&mut moves, &mut found);
+                        Ok::<_, ToolpathError>((moves, found))
+                    };
+                    let (moves, found) = match direction {
+                        FaceDirection::AlongX => along_x()?,
+                        FaceDirection::AlongY => along_y()?,
+                        FaceDirection::Automatic => face::quicker(along_x()?, along_y()),
+                    };
+                    findings.extend(found);
                     moves
                 }
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
                 // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
-                (None, _) => {
+                None => {
                     findings.push(Finding {
                         at: [0.0, 0.0, passes.bottom],
                         kind: FindingKind::note(
@@ -2223,6 +2238,15 @@ fn clear_around<K: Regions>(
     Ok((moves, findings))
 }
 
+/// What a face says when its tool comes down with stock under it: three of [`over_stock`], then its
+/// rings. Of its two ways the one that says none of these is taken ([`face::quicker`]).
+const DOWN_ON_STOCK: [&str; 4] = [
+    "The picked face is smaller than the stock: passes end {} short of the stock's edge, so the tool comes down on top of it unless it is already cut away there. A face mill can't do that",
+    "The picked face is smaller than the stock: passes end only {} past the stock, less than half the tool, so the tool comes down with its edge over it unless it is already cut away there",
+    "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do",
+    "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do",
+];
+
 /// A finding when a facing pass's ends stop less than half the cutter past `stock`, the outline of
 /// the metal standing over the face's bottom (a picked face can be smaller than it): the tool comes
 /// down onto each depth with its edge, or all of it, over the metal there.
@@ -2231,15 +2255,9 @@ fn over_stock(area: face::Rect, stock: face::Rect, cutter: Cutter, passes: &Pass
     let past = ends.extension + (stock.0[0] - x0).min(x1 - stock.1[0]);
     let smaller = past < ends.extension - geom2::TOL;
     let text = match (past < 0.0, smaller) {
-        (true, _) => {
-            "The picked face is smaller than the stock: passes end {} short of the stock's edge, so the tool comes down on top of it unless it is already cut away there. A face mill can't do that"
-        }
-        (false, true) => {
-            "The picked face is smaller than the stock: passes end only {} past the stock, less than half the tool, so the tool comes down with its edge over it unless it is already cut away there"
-        }
-        (false, false) => {
-            "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do"
-        }
+        (true, _) => DOWN_ON_STOCK[0],
+        (false, true) => DOWN_ON_STOCK[1],
+        (false, false) => DOWN_ON_STOCK[2],
     };
     (past < cutter.radius - geom2::TOL).then(|| Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[past.abs()]) })
 }
@@ -2384,8 +2402,7 @@ fn face_around<K: Regions>(
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
     if let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)) {
-        let text = "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do";
-        findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
+        findings.push(Finding { at: m.to, kind: FindingKind::note(DOWN_ON_STOCK[3], &[]) });
     }
     Ok((moves, findings))
 }

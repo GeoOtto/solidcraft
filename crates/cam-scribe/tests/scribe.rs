@@ -309,7 +309,11 @@ fn what_cannot_be_scribed_is_refused_by_name() {
     let curve = [line(1, [2.0, 10.0, 5.0], [18.0, 10.0, 5.0])];
     let run = |tool: &Tool, op: &Operation, curves: &[ScribeCurve]| generate(&K, &part, tool, op, curves, 5.0, Stop::NEVER).unwrap_err();
     assert_eq!(
-        run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes(), ends: None, finish_depth: 0.0 })), &curve),
+        run(
+            &point(),
+            &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes(), ends: None, finish_depth: 0.0, direction: Default::default() })),
+            &curve
+        ),
         ScribeError::NotScribe("op1".into())
     );
     assert!(matches!(run(&tool(ToolKind::SpotDrill, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
