@@ -13,7 +13,7 @@ use solidcraft_doc::manufacture::model::Setup;
 use solidcraft_kernel::Body;
 
 use super::manufacture_ceiling::{part_top, raw_stock_top};
-use super::manufacture_fixture_keepout::{FixtureKeepout, SAME_FRAME, fixture_keepout, wcs_to_work_plane};
+use super::manufacture_fixture_keepout::{FixtureKeepout, Library, SAME_FRAME, fixture_keepout, wcs_to_work_plane};
 use super::manufacture_height_levels::{HeightLevelsNow, height_levels};
 use super::manufacture_toolpath::{Frame, fixture_stock_box, stock_left_top};
 use crate::Session;
@@ -74,7 +74,8 @@ pub fn clear_heights(
 
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let all = fixture_keepout(setup, &design, folder, fixture_stock_box(s, setup), &to_frame, &stopped);
+    let files = super::manufacture_fixture_files::stamps_now(s);
+    let all = fixture_keepout(setup, &design, Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), &to_frame, &stopped);
     if stopped() {
         return Err("stopped".into());
     }
