@@ -523,6 +523,19 @@ fn a_light_load_holds_where_the_passes_curve() {
     }
 }
 
+/// Down into a small closed pocket at a light load: it went back hundreds of times for next to nothing.
+#[test]
+fn a_small_pocket_at_a_light_load_is_not_gone_back_into_for_nothing() {
+    let floor = vec![region(rect(0.0, 0.0, 1.3, 1.0), vec![])];
+    let case = Case { name: "small pocket", floor, stock: vec![region(rect(-1.0, -1.0, 2.3, 2.0), vec![])], radius: 0.375, load: 0.01 };
+    for degrees in [0.0, 31.0] {
+        let (_, told, _) = steered(&case, degrees);
+        assert!(told.passes < 350, "{} passes at {degrees}", told.passes);
+        let (over, cut) = over_and_cut(&case, degrees);
+        assert!(over < 0.02 * cut, "{over:.2} in over the load of {cut:.1} at {degrees}");
+    }
+}
+
 /// A strip of stock along a wall, with hardly more room beside it than the tool needs, as over a vise's
 /// jaws: passes at the load run along it. It was taken in one, full width, as a narrow slot is.
 #[test]
