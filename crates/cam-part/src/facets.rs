@@ -1098,6 +1098,11 @@ impl Facets {
     /// These facets and triangles for the flat ones of the faces `bare` of `m` ([`crate::fill`]),
     /// but those of `not`, with the faces still left bare: `None` where none could be filled.
     fn filled(&self, m: &Member, bare: &[usize], not: &BTreeSet<usize>, loose: &[Loose]) -> Option<(Facets, Vec<usize>)> {
+        let flat = |i: &usize| m.bounds.get(*i).is_some_and(|b| b.flat.get().is_some());
+        let to_fill: Vec<usize> = bare.iter().copied().filter(|i| !not.contains(i) && flat(i)).collect();
+        if to_fill.is_empty() {
+            return None;
+        }
         let mut open: HashSet<[u32; 2]> = self.triangles.iter().flat_map(|t| [[t[1], t[0]], [t[2], t[1]], [t[0], t[2]]]).collect();
         for t in &self.triangles {
             for e in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
@@ -1108,10 +1113,6 @@ impl Facets {
         rim.sort_unstable();
         // As far as the mesher holds a node to the faces it is on.
         let off = |p: Vec3| 0.5 * (self.slack + loose.iter().map(|l| l.extra(p, m.tolerance)).fold(0.0, f64::max)) + 2.0 * EDGE_CHORD;
-        let to_fill: Vec<usize> = bare.iter().copied().filter(|i| !not.contains(i)).collect();
-        if to_fill.is_empty() {
-            return None;
-        }
         let made = crate::fill::fill(m, &to_fill, &crate::fill::Gap { nodes: &self.nodes_at, rim, off: &off });
         let points = [self.nodes_at.as_slice(), &made.nodes].concat();
         let mut left_bare: BTreeSet<u32> = BTreeSet::new();

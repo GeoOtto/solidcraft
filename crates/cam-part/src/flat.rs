@@ -23,6 +23,8 @@ pub(crate) struct Flat {
     runs: Vec<Run>,
     /// What it holds.
     area: f64,
+    /// How many loops its outline has.
+    loops: usize,
 }
 
 /// Some lines of one edge, one after another.
@@ -97,7 +99,7 @@ impl Flat {
         let least = if normal.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let u = normal.cross(least).normalized()?;
         let axes = [u, normal.cross(u), normal];
-        let mut flat = Flat { origin, axes, runs: Vec::new(), area: 0.0 };
+        let mut flat = Flat { origin, axes, runs: Vec::new(), area: 0.0, loops: 0 };
         if record.edges.len() != lines.len() {
             return None;
         }
@@ -110,6 +112,7 @@ impl Flat {
         for (number, l) in its.loops.iter().enumerate() {
             // A corner alone bounds nothing of a plane.
             let Loop::Edges { edges } = l else { continue };
+            flat.loops += 1;
             let corners = |k: usize| {
                 let e = edges.get(k)?;
                 let [start, end] = record.edges.get(e.edge as usize)?.vertices;
@@ -198,6 +201,11 @@ impl Flat {
     /// What the face holds, by its edges.
     pub(crate) fn area(&self) -> f64 {
         self.area
+    }
+
+    /// How many loops its outline has: one round it and one round each of its holes.
+    pub(crate) fn loops(&self) -> usize {
+        self.loops
     }
 
     /// The most the face may end from any of its edges as walked.

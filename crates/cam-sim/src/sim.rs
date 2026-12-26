@@ -937,6 +937,11 @@ pub struct PartReport {
     pub min_clearance: Vec<Option<f64>>,
     /// How many surface cells (and whole flat discs) were measured: the work the check took.
     pub cells_searched: u64,
+    /// At how many poses the look for a gouge just past the tolerance was ended by its share of the
+    /// work: nothing deeper than the tolerance was found there, and the tool as a whole is only
+    /// shown to be no more than `resolution` deeper than what was.
+    #[serde(default)]
+    pub looks_ended: u64,
     /// The check was stopped by its `cancel` ([`check_part_cancellable`]) before the end: the
     /// events found so far are listed, but the moves after them were not checked, so a cancelled
     /// report must be shown as not checked, never as clear.
@@ -1301,6 +1306,15 @@ const BATCH: usize = 32;
 /// And once only the deepest place is looked for.
 const BATCH_DOWN: usize = 4;
 
+/// What a piece may still spend on looking for something deep enough to tell of.
+#[derive(Clone, Copy, Default)]
+struct Hunt {
+    /// How many cells more ([`CELLS_TO_FIND`]).
+    more: usize,
+    /// How many poses it ran out on ([`PartReport::looks_ended`]).
+    ended: u64,
+}
+
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -1315,7 +1329,7 @@ const BATCH_DOWN: usize = 4;
 /// little more than that depth, says it at once.
 ///
 /// The cells searched are counted in `cells`. Those that only go on looking for something deep
-/// enough to tell of are taken from `more`. Past `most` work asked of the obstacle the search
+/// enough to tell of are taken from `hunt`. Past `most` work asked of the obstacle the search
 /// gives up.
 fn least_distance(
     obstacle: &dyn Obstacle,
@@ -1327,7 +1341,7 @@ fn least_distance(
     touch: f64,
     limit: f64,
     floor: &dyn Fn(bool, &mut u64) -> Option<f64>,
-    (cells, more, most): (&mut u64, &mut usize, u64),
+    (cells, hunt, most): (&mut u64, &mut Hunt, u64),
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, SimError> {
     let mut best = limit;
@@ -1363,12 +1377,16 @@ fn least_distance(
     }
     let mut opened = 0usize;
     let mut asks = [CELLS_FIRST, CELLS_LONG].into_iter().peekable();
-    // Where on the tool the least was found: the surface, its place on it and half the cell.
-    let mut deepest: Option<(usize, [f64; 2], [f64; 2])> = None;
+    // Where on the tool the least was found.
+    let mut deepest: Option<Place> = None;
     // How far it is from there, also where that is further than `limit`.
     let mut nearest = f64::INFINITY;
-    // What `more` was, given back by a search that came to its end: only those cut short use it up.
-    let had = *more;
+    let point = |k: usize, at: [f64; 2]| {
+        let surface = surfaces.get(k)?;
+        Some((surface_point(surface, at[0], at[1], radial, axial, frame), surface_rates(surface, radial, axial)))
+    };
+    // What was left of `hunt`, given back by a search that came to its end: only those cut short use it up.
+    let had = hunt.more;
     // And the least once followed down from there.
     let mut followed = f64::INFINITY;
     let before = work::done();
@@ -1393,20 +1411,22 @@ fn least_distance(
             if near_enough(best, least) {
                 // Down from the deepest place found first: what is deep enough is mostly beside it.
                 if best >= -touch
-                    && (followed.is_infinite() || *more == 0)
-                    && let Some((k, at, half)) = deepest.filter(|_| nearest < followed - tol / 8.0)
-                    && let Some(surface) = surfaces.get(k)
+                    && (followed.is_infinite() || hunt.more == 0)
+                    && let Some(from) = deepest.filter(|_| nearest < followed - tol / 8.0)
                 {
-                    let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
-                    followed = downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), nearest, tol / 4.0, cells)?;
+                    followed = downhill(obstacle, surfaces.len(), &point, from, nearest, tol / 4.0, cells)?;
                     if followed < -touch {
                         best = best.min(followed);
                     }
                 }
-                if best < -touch || *more == 0 {
+                if best < -touch {
                     break;
                 }
-                *more = more.saturating_sub(BATCH);
+                if hunt.more == 0 {
+                    hunt.ended += u64::from(least < -touch);
+                    break;
+                }
+                hunt.more = hunt.more.saturating_sub(BATCH);
             }
             batch.clear();
             while batch.len() < if least > f64::MIN && !near_enough(best, least) { BATCH_DOWN } else { BATCH } {
@@ -1418,7 +1438,7 @@ fn least_distance(
                 batch.push(cell);
             }
             if batch.is_empty() {
-                *more = had;
+                hunt.more = had;
                 break;
             }
             // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
@@ -1544,40 +1564,56 @@ fn least_distance(
         }
     }
     // What is told is as deep as the tool goes there, not as deep as the middle of a cell is.
-    if let Some((k, at, half)) = deepest.filter(|_| best < -touch && least < best - tol / 8.0)
-        && let Some(surface) = surfaces.get(k)
-    {
-        let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
-        best = best.min(downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), best, tol / 8.0, cells)?);
+    if let Some(from) = deepest.filter(|_| best < -touch && least < best - tol / 8.0) {
+        best = best.min(downhill(obstacle, surfaces.len(), &point, from, best, tol / 8.0, cells)?);
     }
     Ok(Some(best))
 }
 
 /// The most rounds [`downhill`] goes on for.
-const DOWNHILL: usize = 32;
+const DOWNHILL: usize = 64;
 
-/// The least distance near a place on a surface of the tool, no more than `best`, which it has:
-/// from there to whichever side is nearer, in longer steps while one is and shorter where none is, down to steps of
-/// `fine` mm. `rates` is how far a step of one goes along each of the two ways.
+/// A place on the tool: the surface, its two parameters there and half as far as to step each way.
+type Place = (usize, [f64; 2], [f64; 2]);
+
+/// The least distance near the place `from` on the tool, no more than `best`, which it has:
+/// from there to whichever side is nearer, in longer steps while one is and shorter where none is,
+/// down to steps of `fine` mm, and over the edge of a surface onto the one that goes on from it (a
+/// corner radius is several bands). `point` is the point at a place and `rates` how far a step of
+/// one goes along each of its two ways, for each of the `count` surfaces.
 fn downhill(
     obstacle: &dyn Obstacle,
-    place: &dyn Fn([f64; 2]) -> Vec3,
-    rates: (f64, f64),
-    (mut at, mut half): ([f64; 2], [f64; 2]),
+    count: usize,
+    point: &dyn Fn(usize, [f64; 2]) -> Option<(Vec3, (f64, f64))>,
+    from: Place,
     mut best: f64,
     fine: f64,
     cells: &mut u64,
 ) -> Result<f64, SimError> {
+    let (mut k, mut at, mut half) = from;
+    // The surfaces it has been over the edge of.
+    let mut left: Vec<usize> = Vec::new();
     for _ in 0..DOWNHILL {
+        let Some((here, rates)) = point(k, at) else { break };
         if (rates.0 * half[0]).max(rates.1 * half[1]) < fine {
-            break;
+            left.push(k);
+            // One that begins or ends where this one does.
+            let next = (0..count).filter(|n| !left.contains(n)).find_map(|n| {
+                let ends = [0.0, 1.0].into_iter().filter(|&s| point(n, [s, at[1]]).is_some_and(|(p, _)| p.dist(here) <= SAME_PLACE));
+                ends.map(|s| (n, s)).next()
+            });
+            let Some((n, s)) = next.filter(|_| at[0] <= 0.0 || at[0] >= 1.0) else { break };
+            // In small steps at first: it mostly goes no further down there.
+            let along = point(n, [s, at[1]]).map_or(1.0, |(_, rates)| rates.0);
+            (k, at, half) = (n, [s, at[1]], [(4.0 * fine / along.max(fine)).min(0.5), half[1]]);
+            continue;
         }
         // Along the surface only as far as it goes; round it there is no end.
         let s = |s: f64| s.clamp(0.0, 1.0);
         let [a, b] = half;
         let sides = [[s(at[0] - a), at[1]], [s(at[0] + a), at[1]], [at[0], at[1] - b], [at[0], at[1] + b]];
         *cells += sides.len() as u64;
-        let points: Vec<Vec3> = sides.iter().map(|&at| place(at)).collect();
+        let points: Vec<Vec3> = sides.iter().filter_map(|&at| Some(point(k, at)?.0)).collect();
         let ds = obstacle.signed_distances(&points)?;
         match sides.into_iter().zip(ds).filter(|(_, d)| d.is_finite() && *d < best).min_by(|a, b| a.1.total_cmp(&b.1)) {
             // Longer steps while it goes on down: the cell it starts from can be far smaller than the way there.
@@ -1587,6 +1623,9 @@ fn downhill(
     }
     Ok(best)
 }
+
+/// Two points of the tool's outline nearer than this are the same, mm.
+const SAME_PLACE: f64 = 1e-6;
 
 /// The range of `cos` over `[a, b]`.
 fn cos_range(a: f64, b: f64) -> (f64, f64) {
@@ -2011,8 +2050,7 @@ struct Found {
     settled: BTreeMap<(usize, (u8, u8)), Allowed>,
     /// Per move and kind of hit, that asking how deep a pose can be at the most told nothing of use.
     no_help: BTreeSet<(usize, (u8, u8))>,
-    /// How many cells more it may open to find something to tell of ([`CELLS_TO_FIND`]).
-    more: usize,
+    hunt: Hunt,
 }
 
 impl PartPlan {
@@ -2505,6 +2543,7 @@ impl PartPlan {
             let _in = doubt::taken_as_in();
             let more = self.check_as_read(&again, seen, fixtures, cancel);
             found.cells = found.cells.saturating_add(more.cells);
+            found.hunt.ended = found.hunt.ended.saturating_add(more.hunt.ended);
             found.cancelled = more.cancelled;
             found.unsure = more.events;
             found.work = found.work.saturating_add(more.work);
@@ -2531,7 +2570,7 @@ impl PartPlan {
     ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
-        let mut found = Found { more: CELLS_TO_FIND, ..Found::default() };
+        let mut found = Found { hunt: Hunt { more: CELLS_TO_FIND, ended: 0 }, ..Found::default() };
         let mut posed = 0usize;
         let mut ahead = [Ahead { next: 0, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
         let mut done = 0usize;
@@ -2569,7 +2608,7 @@ impl PartPlan {
                     return found;
                 }
                 posed += 1;
-                found.more = found.more.saturating_add(CELLS_A_POSE);
+                found.hunt.more = found.hunt.more.saturating_add(CELLS_A_POSE);
                 let pose = span.at(i as f64 / n as f64);
                 let frame = Frame::new(pose.tip, pose.axis);
                 let doubts = doubt::read_as_clear();
@@ -2651,6 +2690,7 @@ impl PartPlan {
                         } else if near {
                             let grown = grow.then_some((r, a));
                             let shown = Cell::new(None);
+                            let asked = Cell::new(false);
                             let at = (pose.move_index, kind.key());
                             // Not again on a move where it was of no help, but in a long search.
                             let no_help = found.no_help.contains(&at);
@@ -2658,12 +2698,13 @@ impl PartPlan {
                                 if no_help && !again {
                                     return None;
                                 }
+                                asked.set(true);
                                 shown.set(self.no_deeper(obstacle, &frame, *part_kind, grown, touch, cells));
                                 Some(shown.get().map_or(f64::NEG_INFINITY, |a| -a.deep))
                             };
                             // Once the move has a hit, one deeper by less than is measured to says no more.
-                            let mut none = 0usize;
-                            let more = if known.is_none() { &mut found.more } else { &mut none };
+                            let mut none = Hunt::default();
+                            let hunt = if known.is_none() { &mut found.hunt } else { &mut none };
                             match least_distance(
                                 obstacle,
                                 surf,
@@ -2674,11 +2715,11 @@ impl PartPlan {
                                 touch,
                                 limit,
                                 &floor,
-                                (&mut found.cells, more, self.pose_work),
+                                (&mut found.cells, hunt, self.pose_work),
                                 cancel,
                             ) {
                                 Ok(Some(d)) => {
-                                    if shown.get().is_some_and(|most| -most.deep < d.min(-touch) - resolution) {
+                                    if asked.get() && shown.get().is_none_or(|most| -most.deep < d.min(-touch) - resolution) {
                                         found.no_help.insert(at);
                                     }
                                     // As deep as it can be, near enough.
@@ -2732,7 +2773,7 @@ impl PartPlan {
                             touch,
                             limit,
                             &floor,
-                            (&mut found.cells, &mut found.more, self.pose_work),
+                            (&mut found.cells, &mut found.hunt, self.pose_work),
                             cancel,
                         ) {
                             Ok(Some(d)) => d,
@@ -2830,10 +2871,11 @@ impl PartPlan {
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
         let mut unsure = Events::default();
-        let mut cells = 0u64;
+        let (mut cells, mut looks_ended) = (0u64, 0u64);
         let mut cancelled = false;
         for run in runs {
             cells = cells.saturating_add(run.cells);
+            looks_ended = looks_ended.saturating_add(run.hunt.ended);
             events.take(run.events);
             unsure.take(run.unsure);
             for (m, d) in run.clearance {
@@ -2863,7 +2905,7 @@ impl PartPlan {
         let unsure = deepest.map(|deepest| Unsure { places, deepest });
         let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out, unsure }
+        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, looks_ended, cancelled, left_out, unsure }
     }
 }
 

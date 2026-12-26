@@ -151,7 +151,9 @@ fn one(flat: &Flat, edges: Vec<Vec<u32>>, between: &[&Vec<u32>], nodes: &dyn Fn(
         }
         loops.push(round);
     }
-    if !between.is_empty() {
+    // Round a hole whose wall is bare too no facet runs, and what a small one holds is within what
+    // a long outline may be off.
+    if !between.is_empty() || loops.len() != flat.loops() {
         return None;
     }
     let flat_of = |l: &Vec<u32>| l.iter().map(|&n| Some(flat.over(nodes(n)?))).collect::<Option<Vec<[f64; 2]>>>();

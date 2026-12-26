@@ -742,6 +742,32 @@ fn a_flat_face_without_triangles_is_filled_and_reads_as_with_the_meshers_own() {
     }
 }
 
+/// A hole whose wall has no triangles either leaves nothing of the mesh round its edge, and what it
+/// holds is less than a long outline may be off: the flat round it is left bare, not closed over it.
+#[test]
+fn a_flat_face_is_not_filled_over_a_small_hole_whose_wall_is_bare_too() {
+    let plate = box_solid(Vec3::ZERO, Vec3::new(300.0, 200.0, 20.0)).unwrap();
+    let drill = cylinder(Vec3::new(140.0, 90.0, -5.0), Vec3::Z, 1.5, 30.0).unwrap();
+    let body = through_step(&solidcraft_kernel::boolean(&plate, &drill, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap(), "0.01");
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let known = part();
+    let bounds = &known.members[0].bounds;
+    let is_flat = |f: &usize| matches!(bounds[*f].surface, crate::bound::SurfaceBound::Plane { .. });
+    let wall: Vec<usize> = (0..bounds.len()).filter(|f| !is_flat(f)).collect();
+    let top = (0..bounds.len()).find(|&f| is_flat(&f) && bounds[f].lo.z > 19.0).unwrap();
+    assert!(!wall.is_empty());
+    let filled = |left: &[usize]| crate::FacetSolid::with_filled_faces(part(), 0.00125, 0.01, left).unwrap();
+    // The wall there, the top is filled round it.
+    assert_eq!(filled(&[top]).took().filled, 1);
+    let both = filled(&[wall.clone(), vec![top]].concat());
+    assert_eq!((both.took().filled, both.bare_faces()), (0, wall.len() + 1));
+    // Air in the hole, metal beside it.
+    for (x, inside) in [(140.0, false), (143.0, true)] {
+        let d = both.signed_distance(Vec3::new(x, 90.0, 19.5)).unwrap();
+        assert_eq!(d < 0.0, inside, "{d} at X{x}");
+    }
+}
+
 /// A corner-radius tool a hair into a floor and a wall all along a pass: no piece of it says that
 /// the rest is no deeper, so each pose was searched to the last cell allowed, and the check of a long
 /// contour never finished (2026-12-26). The whole tool, a little smaller, says it at once.
@@ -773,6 +799,33 @@ fn a_corner_radius_tool_a_hair_into_a_floor_and_a_wall_is_measured_with_little_w
                 assert!(depth > 0.0 && (depth - into).abs() <= opts.resolution, "{said}");
             }
         }
+    }
+}
+
+/// A plate faced a little under its top with a face mill that has a corner radius: the corner is
+/// several bands, and the look for the deepest place ended at the edge of the one it began on, so
+/// each pose read less deep than the whole tool can be and was searched again (2026-12-26).
+#[test]
+fn a_plate_faced_under_its_top_is_measured_with_little_work() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let mut body = box_solid(Vec3::ZERO, Vec3::new(150.0, 100.0, 19.0)).unwrap();
+    for (x, y) in [(15.0, 15.0), (135.0, 15.0), (15.0, 85.0), (135.0, 85.0)] {
+        let hole = cylinder(Vec3::new(x, y, -1.0), Vec3::Z, 4.0, 40.0).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    for corner in [0.0, 0.4, 0.8] {
+        let kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
+        let tool = Tool { kind, corner_radius: corner, ..flat(50.0) };
+        let m =
+            |kind, x: f64, y: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, 18.75], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![m(MoveKind::Rapid, -40.0, 30.0), m(MoveKind::Linear, 190.0, 30.0), m(MoveKind::Linear, -40.0, 70.0)];
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+        assert!(r.cells_searched < 100_000 && r.left_out.is_empty(), "corner {corner}: {} cells, {:?}", r.cells_searched, r.left_out);
+        assert_eq!(r.events.len(), 2, "corner {corner}: {:?}", r.events);
+        assert!(r.events.iter().all(|e| (e.depth - 0.25).abs() < 1e-3), "corner {corner}: {:?}", r.events);
     }
 }
 
@@ -2554,7 +2607,7 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     for (name, facets, tool, most) in [
         ("plain", &plain, flat(6.35), 200_000),
         ("holed", &holed_facets, flat(6.35), 200_000),
-        ("plain, corner radius", &plain, bull.clone(), 12_000),
+        ("plain, corner radius", &plain, bull.clone(), 20_000),
         ("holed, corner radius", &holed_facets, bull, 200_000),
     ] {
         let r = run(facets, &tool, 0.009);
