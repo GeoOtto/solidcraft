@@ -1778,6 +1778,10 @@ pub(crate) enum StockTops<'a> {
     Raw(f64),
     /// Nothing could be read: every plunge feeds from where it starts.
     Unknown,
+    /// The first of these for the cutter, and the same stock for what is wider over it: how high
+    /// over the tip each part of the shank and holder starts, and how much farther out it reaches
+    /// ([`wider_parts`]). `highest`: no stock is higher, where that is known.
+    WholeTool { cutter: &'a StockTops<'a>, wider: Vec<(f64, f64)>, highest: Option<f64> },
     /// Heights given by hand, for tests: the answer of [`StockTops::near`] for `(x, y, r)`.
     #[cfg(test)]
     Given(Box<dyn Fn(f64, f64, f64) -> Option<Option<f64>>>),
@@ -1836,7 +1840,61 @@ impl Reach {
     }
 }
 
+/// The parts of `tool` (its shank and holder) that reach farther out than all under them: how high
+/// over the tip each starts, and how much farther out than the cutter it reaches. None for a tool
+/// that can't be drawn.
+pub(crate) fn wider_parts(tool: &Tool) -> Vec<(f64, f64)> {
+    let Ok(bare) = Stack::of(tool, 0.0) else { return Vec::new() };
+    let radius = 0.5 * tool.diameter;
+    let mut parts: Vec<(f64, f64)> = Vec::new();
+    for p in &bare.pieces {
+        let more = p.radius - radius;
+        if more > 0.0 && !parts.iter().any(|q| q.0 <= p.lift && q.1 >= more) {
+            parts.push((p.lift, more));
+        }
+    }
+    parts
+}
+
 impl StockTops<'_> {
+    /// How high the tip has to stand for the whole tool to be over the stock: the `cutter`'s own
+    /// answer, and under each wider part the stock's top (by `read`) less how high that part starts.
+    fn whole_tool(
+        cutter: Option<Option<f64>>,
+        wider: &[(f64, f64)],
+        highest: Option<f64>,
+        reach: Reach,
+        read: impl Fn(Reach) -> Option<Option<f64>>,
+    ) -> Option<Option<f64>> {
+        let highest = highest.map_or(f64::INFINITY, |h| h + reach.over_raw);
+        let mut need = cutter?;
+        for &(lift, more) in wider {
+            // A part that starts over all the stock, or can't ask for more, needs no look.
+            if highest - lift <= need.unwrap_or(f64::NEG_INFINITY).max(reach.enough) {
+                continue;
+            }
+            if let Some(top) = read(Reach { radius: reach.radius + more, enough: reach.enough + lift, ..reach })? {
+                need = Some(need.map_or(top - lift, |n| n.max(top - lift)));
+            }
+        }
+        Some(need)
+    }
+
+    /// The stock's top as the cutter's [`StockTops::near`] (`whole`: [`StockTops::near_whole`])
+    /// reads it, under a part with no round end.
+    fn under_flat(&self, x: f64, y: f64, reach: Reach, whole: bool) -> Option<Option<f64>> {
+        match self {
+            StockTops::Round { left, .. } => {
+                let flat = StockTops::Left(left);
+                if whole { flat.near_whole(x, y, reach) } else { flat.near(x, y, reach) }
+            }
+            #[cfg(test)]
+            StockTops::GivenRound(f, _) => f(x, y, reach.whole()),
+            _ if whole => self.near_whole(x, y, reach),
+            _ => self.near(x, y, reach),
+        }
+    }
+
     /// `Some(top)` of the material within `reach` of `(x, y)` (`Some(None)`: none there), `None`
     /// when it can't be told.
     pub(crate) fn near(&self, x: f64, y: f64, reach: impl Into<Reach>) -> Option<Option<f64>> {
@@ -1853,6 +1911,9 @@ impl StockTops<'_> {
             }
             StockTops::Raw(top) => Some(Some(*top)),
             StockTops::Unknown => None,
+            StockTops::WholeTool { cutter, wider, highest } => {
+                StockTops::whole_tool(cutter.near(x, y, reach), wider, *highest, reach, |r| cutter.under_flat(x, y, r, false))
+            }
             #[cfg(test)]
             StockTops::Given(f) => f(x, y, reach.whole()),
             #[cfg(test)]
@@ -1869,6 +1930,7 @@ impl StockTops<'_> {
     fn is_raw(&self, top: f64, x: f64, y: f64, r: f64) -> bool {
         match self {
             StockTops::Left(left) | StockTops::Round { left, .. } => matches!(left.blank, Blank::Faces(_)) && left.blank.may_be(top, x, y, r),
+            StockTops::WholeTool { cutter, .. } => cutter.is_raw(top, x, y, r),
             #[cfg(test)]
             StockTops::GivenRaw(_) => true,
             _ => false,
@@ -1881,6 +1943,9 @@ impl StockTops<'_> {
         match self {
             StockTops::Left(s) => s.top_over(x, y, reach.whole(), reach.over_raw),
             StockTops::Round { left, corner } => round_top(|r| left.top_over(x, y, r, reach.over_raw), reach, *corner),
+            StockTops::WholeTool { cutter, wider, highest } => {
+                StockTops::whole_tool(cutter.near_whole(x, y, reach), wider, *highest, reach, |r| cutter.under_flat(x, y, r, true))
+            }
             #[cfg(test)]
             StockTops::GivenWhole(_, f) => f(x, y, reach.whole()),
             _ => self.near(x, y, reach),
@@ -2064,7 +2129,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         let p = from.unwrap_or([to[0], to[1], f64::INFINITY]);
         let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
         if flat <= 1e-9 {
-            // Straight up never meets stock the tool did not just come through.
+            // Straight up never meets stock the tool, its shank and holder did not just come through.
             if to[2] >= p[2] {
                 out.push(m);
                 continue;

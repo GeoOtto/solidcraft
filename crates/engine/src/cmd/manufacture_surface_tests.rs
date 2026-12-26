@@ -1769,6 +1769,82 @@ fn a_ball_lifts_out_of_a_strip_taller_than_its_flutes_in_one_rapid() {
     );
 }
 
+/// A block `tall` high from 2 off the tool's center in y, the rest flat at 0.
+fn block_beside(tall: f64) -> StockTops<'static> {
+    StockTops::Given(Box::new(move |_, y, r| Some(Some(if y + r >= 2.0 { tall } else { 0.0 }))))
+}
+
+/// A shank 3 round from 8 over the tip and a holder 10 round from 30 over it, on a cutter 1 round.
+fn shank_and_holder<'a>(cutter: &'a StockTops<'a>) -> StockTops<'a> {
+    StockTops::WholeTool { cutter, wider: vec![(8.0, 2.0), (30.0, 9.0)], highest: None }
+}
+
+/// Stock beside the cutter that only the wider shank or the holder would meet stops a rapid down
+/// where that part is still over it, and lifts a rapid across until it is; stock they just clear
+/// changes nothing.
+#[test]
+fn a_finishs_rapids_see_stock_only_the_shank_or_the_holder_would_meet() {
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, feed: 1000.0, ..rapid(to) };
+    let down = |tall: f64, y: f64| {
+        let mut moves = vec![rapid([0.0, y, 90.0]), rapid([0.0, y, 5.0]), line([0.0, y, 4.0]), line([-9.0, y, 4.0])];
+        let fed = feed_into_stock(&mut moves, &shank_and_holder(&block_beside(tall)), 1.0, 2.54, 1000.0, 300.0);
+        (fed.changed, moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).fold(f64::MAX, f64::min))
+    };
+    // The shank: 20 tall less the 8 it starts at.
+    assert_eq!(down(20.0, 0.0), (1, 12.0 + 2.54));
+    // Only the holder, 5 farther out: 40 tall less its 30.
+    assert_eq!(down(40.0, -5.0), (1, 10.0 + 2.54));
+    // Both reach it: whichever asks for more, the shank here.
+    assert_eq!(down(40.0, 0.0), (1, 32.0 + 2.54));
+    // The shank just over the block with the tip at 5, and the holder over one farther out.
+    assert_eq!(down(12.9 - 2.54, 0.0), (0, 5.0));
+    assert_eq!(down(34.9 - 2.54, -5.0), (0, 5.0));
+    let across = |z: f64| {
+        let mut moves = vec![line([-20.0, 0.0, z]), rapid([20.0, 0.0, z])];
+        let fed = feed_into_stock(&mut moves, &shank_and_holder(&block_beside(20.0)), 1.0, 2.54, 1000.0, 300.0);
+        (fed.changed, moves.iter().map(|m| m.to[2]).fold(f64::MIN, f64::max))
+    };
+    let (changed, over) = across(11.0);
+    assert!(changed > 0 && over >= 12.25 && over < 12.26, "{changed} {over}");
+    assert_eq!(across(12.26), (0, 12.26));
+}
+
+/// The end's rise of a ball lowers what stands under the ball, never what the shank or holder would
+/// meet; no part is looked under that starts over all the stock; stock that can't be told there is
+/// never taken for clear.
+#[test]
+fn a_part_over_the_cutter_is_flat_and_is_not_looked_under_over_all_the_stock() {
+    let ball = StockTops::GivenRound(Box::new(|_, y, r| Some(Some(if y + r >= 2.0 { 20.0 } else { 0.0 }))), 1.0);
+    let read = |tops: &StockTops<'_>| (tops.near(0.0, 0.0, 1.0), tops.near_whole(0.0, 0.0, 1.0));
+    assert_eq!(read(&shank_and_holder(&ball)), (Some(Some(12.0)), Some(Some(12.0))));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let note = seen.clone();
+    let flat = StockTops::Given(Box::new(move |_, _, r| {
+        note.borrow_mut().push(r);
+        Some(Some(0.0))
+    }));
+    let tops = StockTops::WholeTool { cutter: &flat, wider: vec![(8.0, 2.0), (30.0, 9.0)], highest: Some(20.0) };
+    assert_eq!(tops.near(0.0, 0.0, 1.0), Some(Some(0.0)));
+    assert_eq!(*seen.borrow(), [1.0, 3.0], "the cutter and the shank, not the holder");
+    let far = StockTops::Given(Box::new(|_, _, r| (r < 5.0).then_some(Some(0.0))));
+    let mut moves = vec![rapid([0.0, 0.0, 90.0]), rapid([0.0, 0.0, 5.0])];
+    feed_into_stock(&mut moves, &shank_and_holder(&far), 1.0, 2.54, 1000.0, 300.0);
+    assert_eq!(moves[1].kind, MoveKind::Linear, "{moves:?}");
+}
+
+/// Only what reaches farther out than all under it counts, from where it starts.
+#[test]
+fn the_wider_parts_of_a_tool_are_its_shank_and_the_holders_steps() {
+    let mut tool: solidcraft_doc::manufacture::model::Tool = serde_json::from_value(end_mill()).unwrap();
+    (tool.diameter, tool.shaft_diameter, tool.flute_length, tool.shoulder_length, tool.body_length) = (6.0, 10.0, 12.0, 12.0, 40.0);
+    let step = |height: f64, lower: f64, upper: f64| json!({"height": height, "lower_diameter": lower, "upper_diameter": upper});
+    tool.holder = Some(serde_json::from_value(json!({"description": "Holder", "product_id": null, "segments": [step(5.0, 20.0, 20.0), step(30.0, 16.0, 16.0), step(9.0, 50.0, 50.0)]})).unwrap());
+    // The shank, the holder's nose and its flange; not the slimmer body between them.
+    assert_eq!(wider_parts(&tool), [(12.0, 2.0), (40.0, 7.0), (75.0, 22.0)]);
+    (tool.shaft_diameter, tool.holder) = (6.0, None);
+    assert_eq!(wider_parts(&tool), []);
+}
+
 /// With no roughing before it, a hop between two passes meets the blank as it came: said, though a
 /// hop past what a roughing leaves beside it is not.
 #[test]
