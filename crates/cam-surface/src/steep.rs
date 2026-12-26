@@ -2057,16 +2057,8 @@ fn shallow_passes(
     let corner = Roll::of(stack, s.tolerance);
     let undipped = |run: Vec<[f64; 2]>, stop: Stop| -> Result<Vec<[f64; 2]>, SurfaceError> {
         let Some(roll) = corner else { return Ok(run) };
-        let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
-            match resting(p, s.tolerance, stop)? {
-                // The normal is enough: a dip spanned moves the loop by DIP_SHIFT of a stepover at
-                // most, so a wrong one leaves no loop out.
-                Some(z) => Ok(roll.edge_by_normal(part, stack, [p[0], p[1], z], stop)?.is_some()),
-                None => Ok(false),
-            }
-        };
         let inside = |a: [f64; 2], b: [f64; 2]| within(region, [a[0], a[1], 0.0], [b[0], b[1], 0.0]);
-        without_dips(run, 2.0 * (roll.corner + roll.flat), s.tolerance, DIP_SHIFT * s.stepover, &rolls, &inside, stop)
+        roll.undipped(part, stack, run, s.stepover, &|p, stop| resting(p, s.tolerance, stop), &inside, stop)
     };
     let edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => {
@@ -2603,6 +2595,29 @@ impl Roll {
         self.stays_on_edge(part, stack, tip, [x, y], 0.0, stop)
     }
 
+    /// The loop `run` without the dips the tool only rolls through ([`without_dips`]). `resting`
+    /// gives the height the tool comes to rest at. A dip can be as deep as the tool is wide, so the
+    /// normal alone is not enough: a face read wrong would keep the loop off a real hollow.
+    #[allow(clippy::too_many_arguments)]
+    fn undipped(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        run: Vec<[f64; 2]>,
+        stepover: f64,
+        resting: &dyn Fn([f64; 2], Stop) -> Result<Option<f64>, SurfaceError>,
+        inside: &dyn Fn([f64; 2], [f64; 2]) -> bool,
+        stop: Stop,
+    ) -> Result<Vec<[f64; 2]>, SurfaceError> {
+        let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
+            match resting(p, stop)? {
+                Some(z) => self.rolls(part, stack, [p[0], p[1], z], stop),
+                None => Ok(false),
+            }
+        };
+        without_dips(run, 2.0 * (self.corner + self.flat), self.tolerance, DIP_SHIFT * stepover, &rolls, inside, stop)
+    }
+
     /// Where the tool let down at `tip` touches, if the face's normal there says it is on an edge.
     /// The normal alone, which an imported file can have wrong: enough only where nothing is left
     /// out for it.
@@ -2617,7 +2632,9 @@ impl Roll {
     /// Takes back from `rolling` (the points of a pass on an edge by the face's normal) those where
     /// the touch does not stay put, as [`Self::rolls`] asks. Each run is asked at its ends and every
     /// half tool radius between, and a point goes only if the places asked either side of it both say
-    /// edge: a pass along a rim has far more points than it needs asking.
+    /// edge: a pass along a rim has far more points than it needs asking. A land narrower than that
+    /// between two edges can be passed over here. What keeps it is the second look in
+    /// [`touching_pieces`]: every move with both ends rolling is asked again at its middle.
     fn keep_unproved(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], rolling: &mut [bool], stop: Stop) -> Result<(), SurfaceError> {
         let step = 0.5 * (self.corner + self.flat);
         let mut last: Option<(usize, bool)> = None;
@@ -3319,6 +3336,19 @@ mod tests {
             pass.extend([[half + 1.0, side, z], [half + 9.0, y(half + 9.0), z]]);
             let kept = roll.without_rolls(&part, &stack, &pass, Stop::NEVER).unwrap();
             assert_eq!(kept.len(), runs, "{half}: {kept:?}");
+            // Trimming makes no new way: a piece's new start, and the straight to its next point, lie on
+            // the pass that was checked, so they stand no nearer the part than it did.
+            let on_the_pass = |q: [f64; 2]| {
+                pass.windows(2).any(|w| {
+                    let (a, b) = ([q[0] - w[0][0], q[1] - w[0][1]], [w[1][0] - q[0], w[1][1] - q[1]]);
+                    let long = (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1]);
+                    (a[0].det_hypot(a[1]) + b[0].det_hypot(b[1]) - long).abs() < 1e-9
+                })
+            };
+            for w in kept.iter().flat_map(|r| r.windows(2)) {
+                let at = |t: f64| [0, 1].map(|c| w[0][c] + t * (w[1][c] - w[0][c]));
+                assert!([0.0, 0.25, 0.5, 0.75, 1.0].into_iter().all(|t| on_the_pass(at(t))), "{w:?} of {pass:?}");
+            }
             assert!(kept[0].first() == pass.first() && kept[runs - 1].last() == pass.last(), "{kept:?}");
             let on_rim: f64 =
                 kept.iter().flat_map(|r| r.windows(2)).filter(|w| w[0][1] == -31.0 && w[1][1] == -31.0).map(|w| w[1][0] - w[0][0]).sum();
@@ -3414,8 +3444,17 @@ mod tests {
     /// A sharp edge among them is still told.
     #[test]
     fn a_touch_that_moves_along_is_no_edge_whatever_the_normal_says() {
-        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
-        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        // A ball and a bull nose of the same size.
+        for (flat, corner) in [(0.0, 6.0), (3.0, 3.0)] {
+            touches_moving_along(flat, corner);
+        }
+    }
+
+    fn touches_moving_along(flat: f64, corner: f64) {
+        let tool = crate::stack::Piece { lift: 0.0, flat, corner, slope: 0.0, radius: flat + corner, part: Part::Flutes };
+        let stack = Stack { pieces: vec![tool], groups: vec![] };
+        // Where the bull nose's corner touches as the ball does with its middle at `y`.
+        let like_ball = |y: f64| y * corner / 6.0 - flat;
         let roll = Roll::of(&stack, 0.01).unwrap();
         let bad =
             |side: &[[f64; 2]], off: bool| BadNormals { part: crate::facets::Facets::new(drawn_out(side), 1e-3).unwrap(), off, known: f64::INFINITY };
@@ -3447,10 +3486,10 @@ mod tests {
         for (r, lean) in [(1.5, 60.0), (1.5, 85.0), (1.0, 60.0), (0.6, 45.0), (3.0, 75.0)] {
             for off in [false, true] {
                 let part = bad(&rounded(r, lean), off);
-                // Where the ball touches the middle of the round, and either side of it.
+                // Where the tool touches the middle of the round, and either side of it.
                 for share in [0.3, 0.5, 0.7] {
-                    let y = -(r + 6.0) * (share * lean.to_radians()).det_sin();
-                    assert_eq!(kept(&part, y), (true, true), "radius {r}, wall {lean}, share {share}, off {off}");
+                    let y = -(r + corner) * (share * lean.to_radians()).det_sin() - flat;
+                    assert_eq!(kept(&part, y), (true, true), "radius {r}, wall {lean}, share {share}, off {off}, flat {flat}");
                 }
             }
         }
@@ -3467,19 +3506,66 @@ mod tests {
         let hollow = bad(&tall, true);
         for k in 0..12 {
             let y = -8.0 + 0.5 * f64::from(k);
-            assert_eq!(kept(&hollow, y), (true, true), "the hollow wall at Y {y}");
+            assert_eq!(kept(&hollow, y), (true, true), "the hollow wall at Y {y}, flat {flat}");
         }
         // The same faces the other way about, 83 degrees at the bottom: a rounded top, that meets
         // the flat at a real edge of 27 degrees.
         let round: Vec<[f64; 2]> = wall[1..].iter().rev().map(|p| [-p[0], -p[1]]).chain([[40.0, 0.0]]).collect();
         let round = bad(&round, true);
         for (y, cut) in [(-4.5, true), (-3.5, true), (-2.0, false)] {
-            assert_eq!(kept(&round, y), (cut, cut), "the rounded wall at Y {y}");
+            assert_eq!(kept(&round, like_ball(y)), (cut, cut), "the rounded wall at Y {y}, flat {flat}");
         }
         // A gentle slope, and the sharp edge at the top of it, 40 degrees.
         let slope = bad(&[[-40.0, -40.0 * 40f64.to_radians().det_tan()], [0.0, 0.0], [40.0, 0.0]], true);
-        assert_eq!(kept(&slope, -12.0), (true, true), "the slope");
-        assert_eq!(kept(&slope, -2.0), (false, false), "its top edge");
+        assert_eq!(kept(&slope, -12.0), (true, true), "the slope, flat {flat}");
+        assert_eq!(kept(&slope, like_ball(-2.0)), (false, false), "its top edge, flat {flat}");
+    }
+
+    /// A land .1 in wide, its normals read wrong, crossed square by a .5 in ball that rolls over the
+    /// edge on either side of it: the land is cut.
+    #[test]
+    fn a_narrow_land_between_two_edges_is_cut() {
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.35, slope: 0.0, radius: 6.35, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.01).unwrap();
+        for lean in [20f64, 60.0, 89.0] {
+            for off in [false, true] {
+                let out = 1.27 + 20.0 / lean.to_radians().det_tan();
+                let side = [[-out, -20.0], [-1.27, 0.0], [1.27, 0.0], [out, -20.0]];
+                let part = BadNormals { part: crate::facets::Facets::new(drawn_out(&side), 1e-3).unwrap(), off, known: f64::INFINITY };
+                let pass = crate::path::follow(&part, &stack, [0.0, -5.0], [0.0, 5.0], -30.0, 0.01, Stop::NEVER).unwrap();
+                let kept = touching_pieces(&part, &stack, pass, Some(roll), 80f64.to_radians().det_tan(), 0.1, Stop::NEVER).unwrap();
+                let cut = |y: f64| kept.iter().any(|f| f.points.windows(2).any(|w| w[0][1] <= y && y <= w[1][1]));
+                assert!((-12..=12).all(|k| cut(0.1 * f64::from(k))), "sides {lean}, off {off}: {kept:?}");
+            }
+        }
+    }
+
+    /// A loop goes straight past a dip only where the tool rolls over an edge in it: over a face whose
+    /// normal is read wrong it cuts, and the loop keeps its way.
+    #[test]
+    fn a_dip_over_a_face_read_wrong_stays() {
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.01).unwrap();
+        let dent = [[-1.0, 10.0], [-1.0, 0.0], [-0.2, -0.2], [0.0, -1.0], [10.0, -1.0]];
+        let mut run: Vec<[f64; 2]> = dent
+            .windows(2)
+            .flat_map(|w| (0..10).map(move |k| f64::from(k) / 10.0).map(move |t| [0, 1].map(|c| w[0][c] + t * (w[1][c] - w[0][c]))))
+            .collect();
+        run.extend(dent.last());
+        let made = |side: &[[f64; 2]]| {
+            let part = BadNormals { part: crate::facets::Facets::new(drawn_out(side), 1e-3).unwrap(), off: true, known: f64::INFINITY };
+            let rests = |p: [f64; 2], stop: Stop| Ok(part.drop(&stack, p[0], p[1], 1e-4, stop)?.z);
+            let told = run.iter().filter(|p| p[0].abs() <= 1.0 && p[1].abs() <= 1.0).all(|p| {
+                let z = rests(*p, Stop::NEVER).unwrap().unwrap();
+                roll.edge_by_normal(&part, &stack, [p[0], p[1], z], Stop::NEVER).unwrap().is_some()
+            });
+            (told, roll.undipped(&part, &stack, run.clone(), 0.1, &rests, &|_, _| true, Stop::NEVER).unwrap() == run)
+        };
+        // On a flat face, and over the edge of one that drops away upright beside the dip.
+        assert_eq!(made(&[[-40.0, 0.0], [40.0, 0.0]]), (true, true), "the normal says edge, and the dip stays");
+        assert_eq!(made(&[[-40.0, 0.0], [-3.0, 0.0], [-3.0, -20.0], [40.0, -20.0]]), (true, false), "a real edge");
     }
 
     /// Every stretch with no pass between two that cut is named with its length, the longest first;
