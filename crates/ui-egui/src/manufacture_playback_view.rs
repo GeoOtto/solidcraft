@@ -58,8 +58,9 @@ pub(crate) struct PlayMark {
     pub text: String,
 }
 
-/// The marks for a setup, and the design they were found on (session and revision when they
-/// were handed in): an edit after that makes them out of date and they are dropped.
+/// The marks for a setup, and the design they were found on
+/// ([`crate::manufacture_actions::revision`]): an edit of what the check read makes them out of
+/// date and they are dropped.
 struct Marks {
     setup: String,
     revision: (u64, u64),
@@ -157,9 +158,9 @@ fn close(st: &mut State) {
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
 /// Simulate looked and found nothing; `None`, that it has not looked at the toolpaths as they are.
-/// The marks hold until the design changes or new ones come.
+/// The marks hold until what the check read of the design changes or new ones come.
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Option<Vec<PlayMark>>) {
-    let revision = (app.session.uid, app.session.work_revision());
+    let revision = crate::manufacture_actions::revision(app, setup);
     if let Ok(mut st) = state(ctx).lock() {
         st.marks = marks.map(|list| Marks { setup: setup.to_string(), revision, list });
     }
@@ -229,7 +230,7 @@ pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
 pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
     let shared = state(ctx);
     let mut st = shared.lock().ok()?;
-    marks_for(&mut st, setup, (app.session.uid, app.session.work_revision())).map(<[PlayMark]>::len)
+    marks_for(&mut st, setup, crate::manufacture_actions::revision(app, setup)).map(<[PlayMark]>::len)
 }
 
 /// The speed picked, for tests.
@@ -457,7 +458,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
     if let Some(why) = st.failed.clone() {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
-        let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
+        let marks = marks_for(&mut st, &key.2, crate::manufacture_actions::revision(app, &key.2)).map(<[PlayMark]>::to_vec);
         let left = crate::manufacture_actions::left_unchecked(app, &key.2);
         if controls(ui, &mut st, &player, marks.as_deref(), left) {
             let program = !st.program;

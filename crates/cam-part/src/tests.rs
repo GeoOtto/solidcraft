@@ -457,7 +457,7 @@ fn a_ball_finishing_over_a_dome_is_cleared_whole_and_one_into_it_still_gouges() 
 
 #[test]
 fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
-    // George's plate 102936: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
+    // A big plate of the shop's: its STEP body's tolerance (0.01) gave the facets a slack of 0.0225,
     // more than the check's tolerance, so no pose of a finishing ball could be cleared whole on
     // the facets and every one was searched (6,070 cells a move, 164 s for one Steep and
     // Shallow). Where the facets cannot say, the exact part is asked at the ball's centre.
@@ -1194,7 +1194,7 @@ fn imported_plate_with_a_boss() -> PartSolid {
 
 #[test]
 fn a_flat_beside_a_wall_of_an_imported_part_is_cleared_whole_too() {
-    // George's 102936 (a STEP stating 0.01 mm): the facets' slack (twice the chord and the
+    // The shop's big plate (a STEP stating 0.01 mm): the facets' slack (twice the chord and the
     // body's tolerance) is then above anything the tool may be shrunk by at a 0.01 check, so
     // the facets alone clear no pose standing on a wall (197 s, 6.26 M cells for 37 moves; this
     // lap 2.6 M). The faces' own surfaces clear it, the edges measured as near them as they are.
@@ -1412,7 +1412,7 @@ fn a_shank_corner_touching_a_round_past_the_tolerance_is_found_and_within_it_is_
 #[test]
 fn a_shank_beside_a_wall_of_an_imported_part_is_cleared_whole_and_one_into_it_still_collides() {
     // The shank and the holder are never grown, and only whether they reach past the tolerance
-    // into the part is asked: on 102936 read from STEP they fell to the facets' slack band along
+    // into the part is asked: on the big plate read from STEP they fell to the facets' slack band along
     // every deep wall (2D Adaptive 270 s, Steep and Shallow 322 s on a plate read back at
     // 0.01). The part missing them shrunk by the tolerance clears them at once.
     let base = PartCheckOptions::default();

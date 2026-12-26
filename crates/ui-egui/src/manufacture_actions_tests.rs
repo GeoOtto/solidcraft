@@ -439,7 +439,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         outcome: quiet_outcome(),
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
-        marked_on: fingerprint(&now),
+        marked_on: (fingerprint(&now), 0),
         every: false,
         files: 0,
         finished: true,
@@ -468,6 +468,17 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     let (run, _tx) = waiting("cam.simulate");
     c.running = Some(Started { run, revision: rev, toolpaths: Vec::new(), every: false });
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
+}
+
+/// What a toolpath's own making found is in its row's count already: in the check's answer it is a
+/// hit in the list and red on the playback, never a second problem of the row.
+#[test]
+fn a_drill_into_a_fixture_is_listed_as_a_hit_and_counted_once() {
+    let v = json!({"issues": [{"operation": "op1", "kind": "drills_into_fixture", "depth": 0.4, "design_at": [1.0, 2.0, 3.0],
+        "message": "Drill: the drill goes 0.0171\" into Vise: stop it higher or move the fixture"}]});
+    let hits = hits_of(v.get("issues"));
+    assert_eq!((hits.len(), hits[0].design_at), (1, Some([1.0, 2.0, 3.0])));
+    assert!(problems_of(&v).is_empty());
 }
 
 #[test]
@@ -545,7 +556,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let run = |h: &mut crate::scenario::Harness| {
         let (run, tx) = waiting("cam.simulate");
         h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
@@ -560,7 +571,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     let made_again = |h: &mut crate::scenario::Harness| {
         let d = h.app.manufacture_actions.check.done.as_mut().unwrap();
         d.toolpaths = vec![("op1".into(), path())];
-        d.marked_on = d.marked_on.wrapping_add(1);
+        d.marked_on.0 = d.marked_on.0.wrapping_add(1);
         check_tick(&mut h.app, &ctx, Some("s"), true);
     };
     // Stopped, also after an earlier one that found nothing.
@@ -568,7 +579,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     let _tx = run(&mut h);
     check_stopped(&mut h.app, &ctx);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
-    h.app.manufacture_actions.check.done.as_mut().unwrap().marked_on = 0;
+    h.app.manufacture_actions.check.done.as_mut().unwrap().marked_on = (0, 0);
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None, "nor when its toolpaths are looked at again");
     made_again(&mut h);
@@ -582,6 +593,15 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     clean(&mut h);
     made_again(&mut h);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+    // Finished, and then a vise file was found changed, with the check switched off (Vera on #887).
+    clean(&mut h);
+    let c = &mut h.app.manufacture_actions.check;
+    c.off = true;
+    let d = c.done.as_mut().unwrap();
+    d.files += 1;
+    d.marked_on.1 = d.files;
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
 }
 
 /// A toolpath is clear only from a check that finished on it as it is, found nothing in it and left
@@ -590,7 +610,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
 fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let now: Toolpaths = vec![("op1".into(), path()), ("op2".into(), path())];
     let done = Checked {
         setup: "s".into(),
@@ -599,7 +619,7 @@ fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
         outcome: quiet_outcome(),
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
-        marked_on: fingerprint(&now),
+        marked_on: (fingerprint(&now), 0),
         every: false,
         files: 0,
         finished: true,
@@ -633,7 +653,7 @@ fn a_check_counts_for_the_fixture_files_it_went_by() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let mut current = |files: u64| {
         let (run, tx) = waiting("cam.simulate");
         run.files.store(files, Ordering::Release);
@@ -657,7 +677,7 @@ fn a_toolpath_is_being_checked_only_as_the_running_check_has_it() {
     let entry = json!({"setup": setup, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}});
     let op = h.app.run("cam.operation.create", entry).unwrap()["operation"].as_str().unwrap().to_string();
     let now: Toolpaths = vec![(op.clone(), path())];
-    let at = revision(&h.app);
+    let at = revision(&h.app, &setup);
     let mut checking = |setup: &str, started_on: &Toolpaths, at: Revision, every: bool| {
         let (mut run, _tx) = waiting("cam.simulate");
         run.setup = setup.to_string();
@@ -680,7 +700,7 @@ fn what_a_check_could_not_look_at_is_counted_while_it_holds() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let mut ends = |answer: Result<Value, String>| {
         let (run, tx) = waiting("cam.simulate");
         h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
@@ -700,7 +720,7 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
@@ -716,6 +736,14 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     // There is no setup "s" here, so the new check ends at once and says so.
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_some() || c.done.as_ref().is_some_and(|d| d.outcome.text != stopped), "checked again");
+    // With the background check switched off, a change starts none, so the line doesn't say so.
+    assert!(stopped.contains("after the next change"), "{stopped}");
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    h.app.manufacture_actions.check.off = true;
+    check_stopped(&mut h.app, &ctx);
+    let stopped = h.app.manufacture_actions.check.done.as_ref().unwrap().outcome.text.clone();
+    assert!(stopped.contains("Simulate") && !stopped.contains("change"), "{stopped}");
 }
 
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
@@ -726,14 +754,14 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
     let mut h = crate::scenario::Harness::new();
     h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
     h.app.session.execute("edit.undo", &json!({})).unwrap();
-    assert_ne!(revision(&h.app), at);
+    assert_ne!(revision(&h.app, "s"), at);
 }
 
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is

@@ -1656,6 +1656,85 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
+/// A drill into the fixture under its hole is a hit in Simulate, with its place and depth, and not
+/// a check left undone; Post and Simulate say it in the same words (George's first part,
+/// 2026-12-25: "Not wholly checked: the tool goes into the vise").
+#[test]
+fn a_drill_into_a_fixture_is_a_hit_and_not_left_unchecked() {
+    use solidcraft_doc::manufacture::model::{Finding, FindingKind};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let drills = Finding { at: [10.0, 5.0, -21.0], kind: FindingKind::DrillsIntoFixture { fixture: "Vise".into(), depth: 2.54 } };
+    let undone = Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: "Part::f1".into(), why: "it is gone".into() } };
+    let mut t = hand_path(&op);
+    t.findings = vec![drills.clone(), undone];
+    let paths = [(op.clone(), Arc::new(t))];
+    let units = SheetUnits::from(DisplayUnits::Inches);
+    let hits = made_hits(&su, &paths, &[], units);
+    let [hit] = hits.as_slice() else { panic!("{hits:?}") };
+    assert_eq!((hit.operation.as_str(), hit.kind.as_str(), hit.depth), (op.as_str(), DRILLS_INTO, Some(2.54)));
+    assert!(hit.at.is_some_and(|a| a.iter().zip([10.0, 5.0, -21.0]).all(|(a, b)| (a - b).abs() < 1e-9)), "{hit:?}");
+    assert!(hit.message.contains("the drill goes 0.1000\" into Vise"), "{hit:?}");
+    // Left undone is only what was: the pick. Post has both lines, the hit's word for word.
+    let left = finding_holds_of(&su, &paths, units, |k| !is_hit(k));
+    assert!(left.len() == 1 && left[0].contains("a pick was left out"), "{left:?}");
+    let post = finding_holds(&su, &paths, units);
+    assert!(post.len() == 2 && post.contains(&hit.message), "{post:?}");
+    // The check has the same hit at that hole: it is said once. One at another hole hides nothing.
+    let check = |x: f64| {
+        let mut h = hit.clone();
+        h.kind = "fixture".into();
+        h.design_at = h.design_at.map(|d| [d[0] + x, d[1], d[2] + 0.3]);
+        made_hits(&su, &paths, &[h], units).len()
+    };
+    assert_eq!((check(0.0), check(20.0)), (0, 1));
+
+    // The whole way: a pin stands beside the middle of a through hole and the drill goes down on
+    // it. The check's place for it is the tool's middle, not where it touches the pin, so the two
+    // are at the same hole and it is said once (Vera, 2026-12-26).
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 2, "height": 20, "base": [20, 15, 0], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.5, "height": 15, "base": [21, 15, -10], "axis": [0, 0, 1], "operation": "new", "body_name": "Pin"}),
+    );
+    let wall = crate::cmd::manufacture_toolpath::tests::face_named(
+        &s,
+        |f| matches!(f, solidcraft_kernel::FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9),
+    );
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Pin"]}));
+    run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    let mut drill = end_mill();
+    for (key, value) in
+        [("id", json!("d4")), ("number", json!(2)), ("kind", json!("drill")), ("diameter", json!(4.0)), ("shaft_diameter", json!(4.0))]
+    {
+        drill[key] = value;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "d4", "spindle_rpm": 3000.0, "cutting_feed": 200.0, "plunge_feed": 100.0,
+            "kind": {"kind": "three_axis", "strategy": "drill", "holes": [wall], "cycle": {"cycle": "drill", "dwell_s": 0.0}}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let issues = r["issues"].as_array().unwrap();
+    let on_pin: Vec<&Value> =
+        issues.iter().filter(|i| i["operation"] == json!(op) && (i["kind"] == json!("fixture") || i["kind"] == json!(DRILLS_INTO))).collect();
+    let [hit] = on_pin.as_slice() else { panic!("{on_pin:?} in {r}") };
+    let near = |i: usize, want: f64| hit["design_at"][i].as_f64().is_some_and(|v| (v - want).abs() < 0.1);
+    assert!(near(0, 20.0) && near(1, 15.0), "{hit}");
+    let into = |list: &Value| list.as_array().into_iter().flatten().any(|l| l.to_string().contains("stop it higher or move the fixture"));
+    assert!(!into(&r["unchecked"]), "{r}");
+}
+
 #[test]
 fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     use solidcraft_doc::manufacture::model::{Finding, FindingKind};

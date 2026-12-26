@@ -602,7 +602,7 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
 /// round and rounded inside corners, in a pocket's and a notch's sharp inside corners, and round
 /// a hole. The same moves 0.002 in deeper are one.
 #[test]
-fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
+fn a_small_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
     use crate::cmd::manufacture_toolpath::tests::end_mill;
     let mut s = crate::Session::default();
     run(&mut s, "solid.box", json!({"length": 100, "width": 70, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
@@ -648,7 +648,7 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
         &mut s,
         "cam.operation.create",
         json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.254, "tip_offset": 1.0}}),
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.3, "tip_offset": 1.0}}),
     )["operation"]
         .as_str()
         .unwrap()

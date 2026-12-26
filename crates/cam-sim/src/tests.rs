@@ -1443,7 +1443,7 @@ fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_wa
 /// same, so a Conservative stock reads as tight as straight down (half a cell across, nothing
 /// along), not grown as for a tilted view (a cell and a half across, a cell along). With the
 /// tilted growth a flipped rest roughing saw every wall the first side cut as uncut and went
-/// round them all again (MD995101S, 2026-12-22).
+/// round them all again (a shop part, 2026-12-22).
 #[test]
 fn a_flipped_view_reads_the_stock_as_tight_as_straight_down() {
     let mut s = block();
@@ -1928,7 +1928,7 @@ fn rapids_into_stock(r: &SimReport) -> Vec<usize> {
 
 #[test]
 fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_tool() {
-    // Verify Vera's rule (2026-12-10): 102936's floor retracts read as rapids into stock against
+    // Verify Vera's rule (2026-12-10): the big plate's floor retracts read as rapids into stock against
     // the skin Conservative stock keeps beside a cut. The climb below the tool's top at the start
     // is that pose's own envelope, which the cut checked.
     // 1. A cut, then straight up: nothing.
@@ -2002,7 +2002,7 @@ fn a_climb_shorter_than_the_skin_into_solid_stock_is_a_hit() {
 
 #[test]
 fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
-    // Paul's 2-10865 look-alike (2026-12-19): the G47 part mark read "a rapid move takes the
+    // Paul's look-alike of a shop part (2026-12-19): the G47 part mark read "a rapid move takes the
     // flutes through material" at its depth. Each stroke rapids straight up out of the line it
     // just cut, within the one engraving move: the retract rule takes it as any other.
     let engraving = |strokes: Vec<Move>| {
@@ -2064,7 +2064,7 @@ fn step_down(shaft: f64, before: bool) -> SimReport {
 #[test]
 fn a_shank_no_wider_than_the_cut_brushing_its_own_skin_is_counted_not_red() {
     // Verify Vera's rule (2026-12-10, Bill's thousand 0.0009 in "the shank rubs material" lines on
-    // 102936): a feed move whose shank is no wider than the cut, within the erosion, in the skin
+    // the big plate): a feed move whose shank is no wider than the cut, within the erosion, in the skin
     // this run's own cut left, is a brush: counted, not an event.
     let shank_hits = |r: &SimReport| -> Vec<usize> {
         r.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Shank })).map(|e| e.move_index).collect()
@@ -4517,10 +4517,10 @@ fn chamfer_mill() -> Tool {
     t
 }
 
-/// The MD995101S chamfer (the coordinator, 2026-12-22): 0.010 in wide, the tip 0.040 in below the
-/// wall leg, so the tip runs 1.27 mm under the top and the axis 1.016 mm off the edge.
-const CHAMFER_W: f64 = 0.254;
-const CHAMFER_TIP: f64 = 1.016;
+/// A small chamfer, made-up sizes: 0.24 mm wide, the tip 1 mm below the
+/// wall leg, so the tip runs 1.24 mm under the top and the axis 1 mm off the edge.
+const CHAMFER_W: f64 = 0.24;
+const CHAMFER_TIP: f64 = 1.0;
 
 /// The chamfer mill along the block's y = 0 wall (top Z20), `extra` deeper than asked.
 fn chamfer_pass(extra: f64) -> Toolpath {
@@ -4540,7 +4540,8 @@ fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
     // Against the part as modelled (no chamfer on it): the cone is half the leg into both faces.
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&block), None, &opts).unwrap();
     let g = gouges(&r);
-    assert!(g.iter().any(|d| near(*d, CHAMFER_W / 2.0, 0.01)), "{g:?}");
+    let leg = CHAMFER_W / 2.0; // found to within the search's resolution
+    assert!(g.iter().any(|d| (leg - opts.resolution..=leg + 1e-9).contains(d)), "{g:?}");
     // Against the part less the chamfer asked for: clear.
     let asked = EdgeChamfer::new(std::slice::from_ref(&outline), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
     let less = Less { solid: &block, cut: &asked };
@@ -4627,8 +4628,8 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
 #[test]
 fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
     let opts = PartCheckOptions::default();
-    // A step 1.1 mm under the top, 10 mm out from the y = 0 wall: the tip (1.27 under the top)
-    // goes 0.17 into its floor (found to within the search's resolution).
+    // A step 1.1 mm under the top, 10 mm out from the y = 0 wall: the tip (1.24 under the top)
+    // goes 0.14 into its floor (found to within the search's resolution).
     let wall = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
     let step = Region2 { outer: rect(-20.0, -10.0, 70.0, 0.0), holes: vec![] };
     let part = Union(vec![Box::new(Prism::new(&wall, 0.0, 20.0).unwrap()), Box::new(Prism::new(&step, 0.0, 18.9).unwrap())]);
@@ -4636,7 +4637,7 @@ fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
     let less = Less { solid: &part, cut: &asked };
     let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     let g = gouges(&r);
-    assert!(g.iter().any(|d| (0.17 - opts.resolution..=0.17 + 1e-9).contains(d)), "{g:?}");
+    assert!(g.iter().any(|d| (0.14 - opts.resolution..=0.14 + 1e-9).contains(d)), "{g:?}");
 }
 
 #[test]
@@ -4662,7 +4663,7 @@ fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactl
     assert!(near(on(k, k), 0.0, 1e-12), "on the round's middle");
     assert!(on(k * 0.5, k * 0.5) < 0.0 && on(CHAMFER_W / 2.0, CHAMFER_W / 2.0) > 0.0);
     assert!(on(3.0 * CHAMFER_W, 3.0 * CHAMFER_W) > 0.0, "deep in the material is not the round");
-    // The tool round the hole, centre 1.016 inside the edge: clear against the plate less it.
+    // The tool round the hole, centre CHAMFER_TIP inside the edge: clear against the plate less it.
     let (rc, z) = (r - CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
     let mut moves = vec![rapid([25.0 + rc, 15.0, 30.0]), rapid([25.0 + rc, 15.0, z])];
     for k in 1..=360 {
