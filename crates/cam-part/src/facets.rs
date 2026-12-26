@@ -45,7 +45,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
 use crate::flat::{Flat, Near};
 use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
-use crate::{Member, PartSolid};
+use crate::{Member, PartSolid, side_counts};
 
 /// The most triangles a part is measured on; a finer mesh than this is not made, and the exact
 /// part is used.
@@ -806,6 +806,16 @@ impl FacetSolid {
                     class(foot - off * 0.5)
                 );
             }
+        }
+        said
+    }
+
+    /// [`FacetSolid::told_by`], with the part's wrong sides counted once where `count` asks for it.
+    pub(crate) fn words(&self, p: Vec3, count: bool) -> String {
+        let mut said = self.told_by(p);
+        let bare = |i: usize| self.bodies.get(i).map(|b| b.bare.clone()).unwrap_or_default();
+        if count && let Some(counted) = self.exact.sides_counted(&bare, &|q| self.signed_distance(q).ok()) {
+            said += &format!("; {counted}; {}", self.drawn_words());
         }
         said
     }
@@ -2599,12 +2609,7 @@ impl Obstacle for FacetSolid {
     }
 
     fn words_at(&self, p: Vec3) -> Option<String> {
-        let mut said = self.told_by(p);
-        let bare = |i: usize| self.bodies.get(i).map(|b| b.bare.clone()).unwrap_or_default();
-        if let Some(counted) = self.exact.sides_counted(&bare, &|q| self.signed_distance(q).ok()) {
-            said += &format!("; {counted}; {}", self.drawn_words());
-        }
-        Some(said)
+        Some(self.words(p, side_counts::wanted()))
     }
 
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {
