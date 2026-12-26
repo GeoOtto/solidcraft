@@ -828,15 +828,14 @@ pub fn rough_outside<K: Regions + Sync>(
     };
     let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
     crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
-    // Entered by a ramp or a helix, the tool never comes straight down into stock on purpose.
-    if s.ramp_angle.is_some() {
-        let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
-        let top = known.and_then(Remaining::top).unwrap_or(s.top);
-        let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
-        let skin = known.map_or(0.0, Remaining::floor_skin);
-        if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
-            got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
-        }
+    // With no ramp set too: the tool comes down in the air or in a hole where it finds one, and a
+    // place where it found none is said.
+    let known = remaining.or(outside.map(|o| o.standing.unwrap_or(o.stock)));
+    let top = known.and_then(Remaining::top).unwrap_or(s.top);
+    let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
+    let skin = known.map_or(0.0, Remaining::floor_skin);
+    if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
+        got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
     }
     // One warning per toolpath, not one a level.
     let mut seen = std::collections::BTreeSet::new();

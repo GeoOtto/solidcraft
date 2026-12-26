@@ -214,8 +214,9 @@ pub(crate) fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64
 /// outer one stands in from the edge: stock the tool only grazes on its way down is no hit.
 const RINGS: [(f64, usize); 3] = [(0.0, 1), (0.45, 6), (0.8, 12)];
 
-/// With this many of the points of [`RINGS`] on stock, the tool is on stock.
-const HITS: usize = 5;
+/// With this many of the points of [`RINGS`] on stock, the tool is on stock: about a tenth of its
+/// end. (At 5, a quarter of it could come down on the ledge beside a bore with nothing said.)
+const HITS: usize = 3;
 
 /// Stock no higher than this over the tip (mm) is a floor's skin, not a bite; a reader of the stock
 /// that shows more than this over a cut floor says so ([`crate::Remaining::floor_skin`]).
@@ -453,6 +454,23 @@ mod tests {
         assert!(hit.at == [20.0, 30.0, z] && hit.depth == 5.0, "{hit:?}");
         assert_eq!(found(20.0, 30.0, z), None);
         assert!(into_stock(&after(20.0, 30.0), r, 0.0, 0.0, &|_| None, Stop::NEVER).unwrap().is_some());
+    }
+
+    /// A tool part over the block's edge, as over a ledge beside a bore, comes down into it; one that
+    /// only grazes it doesn't.
+    #[test]
+    fn a_way_down_with_part_of_the_tool_on_stock_is_a_hit() {
+        for k in 0..9 {
+            let along = 20.0 + 0.3 * f64::from(k);
+            let down = |over: f64| {
+                let x = -9.0 - 5.0 + over;
+                let moves = [mv(MoveKind::Rapid, [x, along, 10.0], 0.0), mv(MoveKind::Linear, [x, along, -5.0], 100.0)];
+                into_stock(&moves, 5.0, 0.0, 0.0, &block(0.0), Stop::NEVER).unwrap()
+            };
+            // A fifth of the tool's end, and a fiftieth.
+            assert!(down(2.6).is_some_and(|hit| hit.depth == 5.0));
+            assert_eq!(down(0.5), None);
+        }
     }
 
     /// Ways down beside the block ask for its stock once, however many heights they end at.
