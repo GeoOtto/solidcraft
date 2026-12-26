@@ -517,6 +517,16 @@ pub fn comp_left_off(findings: &[Finding]) -> bool {
     findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if comp_notes::ALL.contains(&text.as_str())))
 }
 
+/// How the note begins that says why an imported toolpath can't be edited ([`says_why_locked`]).
+pub const LOCKED_WHY: &str = "Can't be edited here, it came in as moves only: ";
+
+/// Whether this finding only says why an imported toolpath can't be edited. That is for the person at
+/// the screen: nothing about it changes what the machine does, so the setup sheet leaves it out.
+#[must_use]
+pub fn says_why_locked(finding: &Finding) -> bool {
+    matches!(&finding.kind, FindingKind::Note { text, .. } if text.starts_with(LOCKED_WHY))
+}
+
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
 /// takes mm and gives the reader's units, with the unit). A `{}` with no length left reads "?",
 /// and lengths with no `{}` left are added at the end in brackets, so nothing is dropped.

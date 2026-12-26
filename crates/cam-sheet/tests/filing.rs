@@ -193,14 +193,14 @@ fn a_name_given_twice_is_filed_once() {
     assert_eq!(plan.steps.len(), 1, "one replace, one archived copy");
 }
 
-/// OP50 into OP50-1 and OP50-2 (George, 2026-12-26): only the part number is put in.
+/// OP50 into OP50-1 and OP50-2: only the part number is put in.
 #[test]
 fn a_part_number_goes_in_after_the_op() {
     for (typed, with, up_to) in [
         ("OP50", Some("OP50-1"), "OP50"),
         ("OP50 rough", Some("OP50-1 rough"), "OP50"),
-        ("102936-1007-0010_OP98B", Some("102936-1007-0010_OP98-1B"), "102936-1007-0010_OP98"),
-        ("7501-201.a_op40", Some("7501-201.a_op40-1"), "7501-201.a_op40"),
+        ("123456-7001-0020_OP98B", Some("123456-7001-0020_OP98-1B"), "123456-7001-0020_OP98"),
+        ("1234-501.a_op40", Some("1234-501.a_op40-1"), "1234-501.a_op40"),
         ("OP50-2A", None, "OP50"),
     ] {
         assert_eq!((with_stage(typed, 1).as_deref(), up_to_op(typed).as_deref()), (with, Some(up_to)), "{typed}");

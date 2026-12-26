@@ -148,6 +148,8 @@ pub enum Note {
     RebuildRefused { operation: String, why: String },
     /// The job gives no rebuild block for the operation, and says why.
     LockedReason { operation: String, why: String },
+    /// How many operations have no rebuild block and no reason from the job: each says so itself.
+    NoSettings { count: usize },
     /// A setup's stock is the box the source worked out by `rule`: it is used as given.
     StockRule { setup: String, rule: String },
     /// The source's toolpath was out of date: its moves were not brought over, so the rebuilt
@@ -171,6 +173,8 @@ impl std::fmt::Display for Note {
                 write!(f, "{operation} came in as an imported toolpath only, not rebuilt: {why}")
             }
             Note::LockedReason { operation, why } => write!(f, "{operation} came in as an imported toolpath only: {why}"),
+            Note::NoSettings { count: 1 } => write!(f, "1 toolpath can't be edited: {NO_SETTINGS}"),
+            Note::NoSettings { count } => write!(f, "{count} toolpaths can't be edited: {NO_SETTINGS}"),
             Note::StockRule { setup, rule } => {
                 write!(f, "Setup {setup}: the stock is the box the other program worked out ({rule}); check it fits")
             }
@@ -484,6 +488,9 @@ struct OpIn {
     rebuild: Option<serde_json::Value>,
 }
 
+/// Said of an operation with no rebuild block when the exporter gives no reason of its own.
+pub const NO_SETTINGS: &str = "the export has its moves but no settings to make it again from";
+
 /// The exporter's own reason for giving an operation no rebuild block: `locked_reason` in its
 /// `settings`. Empty when it gave none.
 fn locked_reason(settings: &serde_json::Map<String, serde_json::Value>) -> String {
@@ -719,6 +726,10 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             return refuse(format!("the job's moves files are larger than {MAX_JOB_MOVES_BYTES} bytes in all"));
         }
     }
+    let count = operations.iter_mut().filter_map(|o| locked_mut(&mut o.operation.kind)).filter(|l| l.why == NO_SETTINGS).count();
+    if count > 0 {
+        notes.push(Note::NoSettings { count });
+    }
     notes.extend(not_exported(&job.mmt));
     let mut programs = Vec::new();
     for p in job.programs {
@@ -919,10 +930,13 @@ fn operation(
     };
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
         None => {
-            if let Some(l) = locked_mut(&mut operation.kind)
-                && !l.why.is_empty()
-            {
-                notes.push(Note::LockedReason { operation: operation.name.clone(), why: l.why.clone() });
+            if let Some(l) = locked_mut(&mut operation.kind) {
+                if l.why.is_empty() {
+                    // Counted by the caller, one line for all of them.
+                    l.why = NO_SETTINGS.into();
+                } else {
+                    notes.push(Note::LockedReason { operation: operation.name.clone(), why: l.why.clone() });
+                }
             }
             None
         }

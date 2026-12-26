@@ -468,6 +468,9 @@ fn check_inner(
                     base.tolerance,
                     t.mark
                 );
+                if t.filled > 0 {
+                    log::info!("part check: {}: {} flat face(s) given triangles from the ones round them", names.join(", "), t.filled);
+                }
                 if f.bare_faces() > 0 {
                     log::info!("part check: {}: the face(s) without triangles: {}", names.join(", "), f.bare_words());
                     if t.undecided.0 > 0 {

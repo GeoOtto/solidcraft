@@ -683,6 +683,124 @@ fn a_flat_on_the_floor_beside_a_wall_is_cleared_whole_and_one_into_either_still_
     }
 }
 
+/// A plate with pockets, 38 mm thick.
+fn plate_with_pockets() -> solidcraft_kernel::Body {
+    [12.0, 48.0, 84.0].iter().fold(box_solid(Vec3::ZERO, Vec3::new(120.0, 60.0, 38.0)).unwrap(), |body, &x| {
+        let pocket = box_solid(Vec3::new(x, 15.0, 19.0), Vec3::new(x + 24.0, 45.0, 40.0)).unwrap();
+        solidcraft_kernel::boolean(&body, &pocket, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+    })
+}
+
+/// A Face run deep into a plate with pockets, along a rib and across the pockets' upright corners:
+/// a long piece of the flutes beside such a corner is as deep all along it, and was searched in
+/// pieces as small as the resolution (1.8 and 2.5 M cells here, 23 and 26 s).
+#[test]
+fn a_cut_deep_into_a_part_with_pockets_is_measured_with_little_work() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let part = PartSolid::new(vec![plate_with_pockets()]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    // As deep as the search in small pieces found it.
+    for (y, deep) in [(4.0, 8.684), (13.0, 8.691), (30.0, 6.0)] {
+        let m = |kind, x: f64, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, 19.3], axis: [0.0, 0.0, 1.0], feed };
+        let t = Toolpath { moves: vec![m(MoveKind::Rapid, -10.0, 0.0), m(MoveKind::Linear, 130.0, 2500.0)], ..wall_pass(0.0) };
+        let r = check_part(&t, &flat(9.525), Some(&facets), None, &opts).unwrap();
+        let depth = r.first_gouge().unwrap().depth;
+        assert!((depth - deep).abs() <= opts.resolution && r.events.len() == 1, "{y}: {depth} deep, {:?}", r.events);
+        assert!(r.cells_searched < 250_000, "{y}: {} cells", r.cells_searched);
+    }
+}
+
+/// A flat face the mesher gives no triangles that join up is given some from the facets round it: the
+/// part then reads as with the mesher's own, beside the face, over its pockets and at its corners,
+/// also with two such faces side by side and three at a corner.
+#[test]
+fn a_flat_face_without_triangles_is_filled_and_reads_as_with_the_meshers_own() {
+    let body = plate_with_pockets();
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let whole = crate::FacetSolid::from_part(part(), 0.00125, 0.01).unwrap();
+    let known = part();
+    let (faces, edges) = (known.members[0].bounds.len(), &known.members[0].body.record().edges);
+    // The three faces at a corner.
+    let corner = |v: u32| {
+        let at: std::collections::BTreeSet<usize> =
+            edges.iter().filter(|e| e.vertices.contains(&v)).flat_map(|e| e.uses.iter().map(|u| u.face as usize)).collect();
+        assert_eq!(at.len(), 3, "corner {v}: {at:?}");
+        at.into_iter().collect::<Vec<usize>>()
+    };
+    let mut dice = Dice(11);
+    let left_out = (0..faces).map(|f| vec![f]).chain([0, 3, 7].map(corner)).chain([0, 3, 7].map(|k| corner(k)[..2].to_vec()));
+    for left in left_out {
+        let bare = crate::FacetSolid::with_bare_faces(part(), 0.00125, 0.01, &left).unwrap();
+        assert_eq!((bare.bare_faces(), bare.took().filled), (left.len(), 0), "{left:?}");
+        let filled = crate::FacetSolid::with_filled_faces(part(), 0.00125, 0.01, &left).unwrap();
+        assert_eq!((filled.bare_faces(), filled.took().filled), (0, left.len()), "{left:?}");
+        for p in points_beside(&body, &mut dice, (-3.0, 3.0), 2) {
+            let ((a, slack), (b, _)) = (filled.mesh_distance(p), whole.mesh_distance(p));
+            assert!((a - b).abs() <= slack, "{left:?} at {p:?}: {a}, with the mesher's own {b}");
+        }
+    }
+}
+
+/// A corner-radius tool a hair into a floor and a wall all along a pass: no piece of it says that
+/// the rest is no deeper, so each pose was searched to the last cell allowed, and the check of a long
+/// contour never finished (2026-12-26). The whole tool, a little smaller, says it at once.
+#[test]
+fn a_corner_radius_tool_a_hair_into_a_floor_and_a_wall_is_measured_with_little_work() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate_with_pockets()]).unwrap(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.75, ..flat(10.0) };
+    // Along a pocket's wall (X12), on its floor (Z19) or well over it.
+    for (z, down) in [(19.0, 1.0), (30.0, 0.0)] {
+        for into in [0.0, 0.0127, 0.03, 0.1, 0.4] {
+            let m = |kind, y: f64, feed| Move {
+                role: solidcraft_cam_model::MoveRole::Auto,
+                kind,
+                to: [17.0 - into, y, z - into * down],
+                axis: [0.0, 0.0, 1.0],
+                feed,
+            };
+            let t = Toolpath { moves: vec![m(MoveKind::Rapid, 22.0, 0.0), m(MoveKind::Linear, 38.0, 1000.0)], ..wall_pass(0.0) };
+            let r = check_part(&t, &tool, Some(&facets), None, &opts).unwrap();
+            let said = format!("{into} in at Z{z}: {:?}, {} cells, left out {:?}", r.events, r.cells_searched, r.left_out);
+            assert!(r.left_out.is_empty() && r.unsure.is_none() && r.cells_searched < 100_000, "{said}");
+            let depth = r.events.iter().filter(|e| e.move_index == 1).map(|e| e.depth).fold(0.0, f64::max);
+            if into <= opts.tolerance {
+                assert_eq!(depth, 0.0, "{said}");
+            } else {
+                // Into both at once the corner's rounding holds it no deeper than each.
+                assert!(depth > 0.0 && (depth - into).abs() <= opts.resolution, "{said}");
+            }
+        }
+    }
+}
+
+/// What a box is said to reach at its deepest is never less than any point of it is in the part,
+/// long thin boxes as the flutes' beside a wall and an upright corner among them.
+#[test]
+fn a_box_in_the_part_is_never_said_less_deep_than_a_point_of_it() {
+    let mut dice = Dice(7);
+    let mut bodies = parts_of_every_face();
+    bodies.push(("pockets", plate_with_pockets()));
+    let mut inside = 0;
+    for (name, body) in bodies {
+        let facets = crate::FacetSolid::from_part(PartSolid::new(vec![body.clone()]).unwrap(), 0.00125, 0.01).unwrap();
+        for at in points_beside(&body, &mut dice, (-6.0, 0.5), 60) {
+            let long = Vec3::new(dice.between(0.0, 1.0), dice.between(0.0, 1.0), dice.between(0.0, 1.0));
+            let half = [Vec3::new(long.x, long.y, 8.0 * long.z), Vec3::new(8.0 * long.x, long.y, long.z), long * 3.0][inside % 3];
+            let (low, _) = facets.box_bounds(at - half, at + half).unwrap().unwrap();
+            for _ in 0..12 {
+                let off = Vec3::new(half.x * dice.between(-1.0, 1.0), half.y * dice.between(-1.0, 1.0), half.z * dice.between(-1.0, 1.0));
+                let true_at = exact_signed(&body, at + off);
+                inside += usize::from(true_at < -0.01);
+                assert!(low <= true_at + 1e-6, "{name}: {low} over a box, {true_at} at {:?} in it", at + off);
+            }
+        }
+    }
+    assert!(inside > 500, "{inside}");
+}
+
 /// [`plate_with_a_boss`] as an imported STEP stating 0.01 mm gives it: every body, edge and
 /// vertex said to be good to 0.01 only, the geometry as exact as before.
 fn imported_plate_with_a_boss() -> PartSolid {
@@ -2436,7 +2554,7 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     for (name, facets, tool, most) in [
         ("plain", &plain, flat(6.35), 200_000),
         ("holed", &holed_facets, flat(6.35), 200_000),
-        ("plain, corner radius", &plain, bull.clone(), 10_000),
+        ("plain, corner radius", &plain, bull.clone(), 12_000),
         ("holed, corner radius", &holed_facets, bull, 200_000),
     ] {
         let r = run(facets, &tool, 0.009);

@@ -25,7 +25,7 @@ pub(crate) enum Of {
     Output(String),
     /// The red lines a saved NC program was last posted with.
     Program(String),
-    /// What is off with a setup's own stock, zero or heights.
+    /// What is off with a setup's own stock, zero or heights, then the red lines of its toolpaths.
     Setup(String),
     /// What there is to know of the shown setup's fixtures.
     Fixtures,
@@ -365,7 +365,12 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         Of::Setup(id) => {
             let at = app.session.doc.manufacture.setups.iter().position(|s| s.id == *id)?;
             let name = &app.session.doc.manufacture.setups[at].name;
-            let lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
+            let mut lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
+            for op in app.session.doc.manufacture.setups[at].operations.iter().filter(|o| !o.suppressed) {
+                let own = crate::manufacture_toolpath_view::warning_lines(app, &op.id).into_iter().filter(|l| l.red);
+                lines.extend(own.map(|l| Line::of_toolpath(format!("{}: {}", op.name, l.text), l.size, l.at)));
+            }
+            lines.extend(crate::manufacture_actions::found_lines(app, id).into_iter().filter(|l| l.red));
             Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))
         }
         Of::Fixtures => {

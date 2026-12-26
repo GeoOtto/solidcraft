@@ -583,11 +583,8 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
         None => format!("{} {}", cut_clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
     };
     let checked = v.get("checked").and_then(Value::as_bool).unwrap_or(false);
-    let mut words = if issues == 0 {
-        tr!("manufacture.output.simulated", time = &time)
-    } else {
-        tr!("manufacture.output.simulated_issues", time = &time, issues = &issues.to_string())
-    };
+    // How many problems it found stands on the button beside this line, which opens their list.
+    let mut words = tr!("manufacture.output.simulated", time = &time);
     // What the part and fixture check could not check: never a clean line (Bench Ben's review).
     let unchecked = strings(v, "unchecked");
     let alerts = strings(v, "alerts");

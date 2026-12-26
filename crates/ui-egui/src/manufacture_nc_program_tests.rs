@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::manufacture_window::Form;
-use crate::manufacture_window::tests::{two_faces, wait_for};
+use crate::manufacture_window::tests::{add_face, two_faces, wait_for};
 use crate::scenario::Harness;
 
 /// Two toolpaths of OP50 on a Haas, made, in a design whose job is filed in a made-up part's
@@ -103,6 +103,42 @@ fn post_asks_for_a_machine_when_none_is_picked() {
     click(&mut h, "cam:form-first");
     assert!(form(&h).is_none(), "{:?}", said(&h));
     wait_for_post(&mut h, &id, None);
+}
+
+/// Another setup's program number is said in red while it is typed, not only once the file is
+/// written (Bill's look at small-53, 2026-12-26). Post still goes through.
+#[test]
+fn the_form_says_a_program_number_is_taken_while_it_is_typed() {
+    let (mut h, _) = in_a_jobs_folder();
+    let second = json!({"name": "OP60", "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}, "machine": "haas-vf-2ss"});
+    let second = h.app.run("cam.setup.create", second).unwrap()["setup"].as_str().unwrap().to_string();
+    add_face(&mut h, &second, 20.0);
+    let taken = first_program(&h.app.session, &second).number;
+    let setup = format!("cam:{}", h.app.session.doc.manufacture.setups[0].id);
+    click(&mut h, &setup);
+    click(&mut h, "cam:post");
+    let own = first_program(&h.app.session, &h.app.session.doc.manufacture.setups[0].id).number;
+    let said = |h: &mut Harness, number: String| {
+        let Some(Form::Program(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the form") };
+        f.number = number;
+        form(h).unwrap().number_taken(&h.app)
+    };
+    assert_ne!(own, taken);
+    let words = said(&mut h, format!("O{taken:05}")).expect("taken");
+    assert!(words.contains(&format!("O{taken:05}")), "{words}");
+    assert_eq!(said(&mut h, taken.to_string()), Some(words.clone()), "without its O");
+    for free in ["O07777".to_string(), String::new(), "O".to_string(), format!("O{own:05}")] {
+        assert_eq!(said(&mut h, free.clone()), None, "{free}");
+    }
+    said(&mut h, format!("O{taken:05}"));
+    h.frames(2);
+    let mut shown = false;
+    for s in &h.shapes {
+        crate::test_support::each_shape(&s.shape, &mut |s| shown |= matches!(s, egui::Shape::Text(t) if t.galley.text() == words));
+    }
+    assert!(shown, "in the form");
+    click(&mut h, "cam:form-first");
+    assert_eq!((form(&h).is_none(), programs(&h)[0].number), (true, Some(taken)));
 }
 
 /// A try picked in the form is what the next posts are too; a toolpath ticked off in it

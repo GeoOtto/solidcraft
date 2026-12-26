@@ -1,6 +1,7 @@
 //! Running a toolpath: stock removal with stock collisions ([`simulate`]), and the tool against the
 //! part and the fixtures ([`check_part`]).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
 use crate::plunge::Plunge;
 use crate::stock::{Beside, DexelStock, First, Strip};
+use crate::work;
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -760,9 +762,7 @@ fn retract_climb(spans: &[Span], moves: &[Move], k: usize, after_climb: bool) ->
     let next = before.move_index == span.move_index
         || before.move_index + 1 == span.move_index
         || (before.move_index < span.move_index
-            && moves
-                .get(before.move_index + 1..span.move_index)
-                .is_some_and(|between| between.iter().all(|m| m.kind.is_marker())));
+            && moves.get(before.move_index + 1..span.move_index).is_some_and(|between| between.iter().all(|m| m.kind.is_marker())));
     // Up its own axis: a drill cycle's way back out of the hole in a tilted work plane runs
     // along the plane's axis, not world Z (Finn's UMC-750 3+2 run, 2026-12-19: the side drills'
     // retracts read "rapid into stock").
@@ -884,6 +884,18 @@ pub struct PartCheckOptions {
     /// (Vera, 2026-12-20: keyed per strategy); off by default.
     #[serde(default)]
     pub whole_tool_on_cuts: bool,
+    /// The most work the check does for one toolpath ([`work`]), after which the moves it has not
+    /// looked at are left out and said to be: a tool held against a face the solid is slow to
+    /// answer for would otherwise be checked for hours. Counted, never timed, so that it stops at
+    /// the same move on every computer.
+    #[serde(default = "most_work")]
+    pub most_work: u64,
+}
+
+/// Some minutes of work on any computer: three times the most a toolpath of a shop part is known
+/// to need.
+fn most_work() -> u64 {
+    30_000_000
 }
 
 fn checked() -> bool {
@@ -904,6 +916,7 @@ impl Default for PartCheckOptions {
             max_events: 1000,
             flutes_on_feeds: true,
             whole_tool_on_cuts: false,
+            most_work: most_work(),
         }
     }
 }
@@ -1194,12 +1207,19 @@ struct Allowed {
     ball: f64,
     /// How far up from the tip and in from the side, mm: up² + in² ≤ `deep`².
     shrinks: [(f64, f64); 3],
+    /// What [`WHOLE_FLUTES_BAND`] is a share of, mm.
+    thin: f64,
 }
 
 impl Allowed {
     /// A pose no deeper than the tolerance `tol`: no gouge.
     fn within(tol: f64) -> Allowed {
-        Allowed { deep: tol, ball: WHOLE_POSE_SHRINKS[0].1 * tol, shrinks: WHOLE_POSE_SHRINKS.map(|(up, inward)| (up * tol, inward * tol)) }
+        Allowed {
+            deep: tol,
+            ball: WHOLE_POSE_SHRINKS[0].1 * tol,
+            shrinks: WHOLE_POSE_SHRINKS.map(|(up, inward)| (up * tol, inward * tol)),
+            thin: tol,
+        }
     }
 
     /// A pose no deeper, to [`DEEPER_BY`], than the `found` its move was already found to be. An
@@ -1211,7 +1231,7 @@ impl Allowed {
         // Under the whole by a hair, so that rounding never makes the two more than `deep`.
         let rest = 0.999 * ((deep - most) * (deep + most)).max(0.0).sqrt();
         let even = std::f64::consts::FRAC_1_SQRT_2 * deep;
-        Allowed { deep, ball: most, shrinks: [(most, rest), (rest, most), (even, even)] }
+        Allowed { deep, ball: most, shrinks: [(most, rest), (rest, most), (even, even)], thin: tol }
     }
 }
 
@@ -1240,8 +1260,46 @@ const WHOLE_CONE_MOST: u32 = 256;
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
+/// How many cells one pose's search opens before it asks how deep the pose can be at all
+/// ([`PartPlan::no_deeper`]): most searches are over by then.
+const CELLS_FIRST: usize = 64;
+
+/// How many cells a search opens before it asks that again, where it was of no help on the move.
+const CELLS_LONG: usize = 8192;
+
+/// How many cells more the poses of a piece open, together, where a pose can be no deeper than its
+/// search would leave open anyway, but by what is found can't be said to gouge: so a hit just past
+/// the tolerance is found without every pose of a long pass being searched all over for one.
+const CELLS_TO_FIND: usize = 2048;
+
+/// And how many more with every pose of it.
+const CELLS_A_POSE: usize = 64;
+
+/// How many times [`PartPlan::no_deeper`] doubles the depth it tries, up from the tolerance.
+const DEEPER_TRIES: u32 = 12;
+
+/// The most work one piece of a long toolpath takes ([`work`]): the rest of its poses are then not
+/// checked, and their moves said to be. A piece with the tool a hair into the part at every pose
+/// takes some 100,000. A toolpath of few pieces has an even share of [`PartCheckOptions::most_work`] for each.
+const PIECE_WORK: u64 = 500_000;
+
+/// How few pieces [`PartCheckOptions::most_work`] is shared over: one short move by itself stops in good time.
+const FEWEST_SHARES: u64 = 8;
+
+/// What share of [`PartCheckOptions::most_work`] the solid may take over one pose.
+const POSE_SHARE: u64 = 75;
+
+/// How many pieces are begun before what they took is counted.
+const PIECES_AT_ONCE: usize = 32;
+
+/// Why a move past either is not checked.
+const TOO_LONG: &str = "checking it would take too long";
+
 /// How many cells' centres are asked of the solid at once.
 const BATCH: usize = 32;
+
+/// And once only the deepest place is looked for.
+const BATCH_DOWN: usize = 4;
 
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
@@ -1249,6 +1307,16 @@ const BATCH: usize = 32;
 /// capped at `limit`. Once something within `tol` of touching is found, the answer only has to
 /// say whether the surfaces go deeper than `touch`: a true least distance between `-touch` and
 /// `tol` is then answered by any value from it up to `tol`.
+///
+/// `floor` says, asked once the search has grown long, a value the least distance is surely not
+/// below, and may leave it unsaid until it is asked again (`true`) by a search far longer. A tool
+/// a hair past a floor or into a wall is as deep all along it, so no part of it says that the
+/// rest is no deeper until the parts are as small as the resolution; the whole tool, shrunk by a
+/// little more than that depth, says it at once.
+///
+/// The cells searched are counted in `cells`. Those that only go on looking for something deep
+/// enough to tell of are taken from `more`. Past `most` work asked of the obstacle the search
+/// gives up.
 fn least_distance(
     obstacle: &dyn Obstacle,
     surfaces: &[Surface],
@@ -1258,10 +1326,16 @@ fn least_distance(
     tol: f64,
     touch: f64,
     limit: f64,
-    cells: &mut u64,
+    floor: &dyn Fn(bool, &mut u64) -> Option<f64>,
+    (cells, more, most): (&mut u64, &mut usize, u64),
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, SimError> {
     let mut best = limit;
+    let mut least = f64::NEG_INFINITY;
+    // How much deeper than what is found a cell must go to be opened. Where no point can be deeper
+    // than what is found but by `tol`, only something deep enough to tell of is still looked for.
+    let near_enough = |best: f64, least: f64| least >= best - tol;
+    let enough = |best: f64, least: f64| if near_enough(best, least) && best >= -touch { -touch } else { best - tol };
     // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
     let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
@@ -1288,6 +1362,16 @@ fn least_distance(
         }
     }
     let mut opened = 0usize;
+    let mut asks = [CELLS_FIRST, CELLS_LONG].into_iter().peekable();
+    // Where on the tool the least was found: the surface, its place on it and half the cell.
+    let mut deepest: Option<(usize, [f64; 2], [f64; 2])> = None;
+    // How far it is from there, also where that is further than `limit`.
+    let mut nearest = f64::INFINITY;
+    // What `more` was, given back by a search that came to its end: only those cut short use it up.
+    let had = *more;
+    // And the least once followed down from there.
+    let mut followed = f64::INFINITY;
+    let before = work::done();
     // Cells are measured in batches (their centres asked of the solid together, which a
     // kernel-backed solid answers with one classification), then handled one by one as before.
     let mut batch: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::with_capacity(BATCH);
@@ -1296,16 +1380,45 @@ fn least_distance(
     let mut ready: Vec<((usize, f64, f64, f64, f64, f64), f64, Probed)> = Vec::new();
     loop {
         if ready.is_empty() {
+            if let Some(at) = asks.next_if(|&at| opened >= at && !near_enough(best, least))
+                && let Some(deep) = floor(at > CELLS_FIRST, cells)
+            {
+                least = deep.max(f64::MIN);
+                // Now it is the deepest place that is looked for, and nothing else: down from the
+                // cells that can hold it, one way at a time.
+                stack.sort_by(|a, b| b.5.total_cmp(&a.5));
+            }
+            // No deeper than what is found, to the resolution: looked for a while longer where
+            // nothing found is deep enough to tell of.
+            if near_enough(best, least) {
+                // Down from the deepest place found first: what is deep enough is mostly beside it.
+                if best >= -touch
+                    && (followed.is_infinite() || *more == 0)
+                    && let Some((k, at, half)) = deepest.filter(|_| nearest < followed - tol / 8.0)
+                    && let Some(surface) = surfaces.get(k)
+                {
+                    let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
+                    followed = downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), nearest, tol / 4.0, cells)?;
+                    if followed < -touch {
+                        best = best.min(followed);
+                    }
+                }
+                if best < -touch || *more == 0 {
+                    break;
+                }
+                *more = more.saturating_sub(BATCH);
+            }
             batch.clear();
-            while batch.len() < BATCH {
+            while batch.len() < if least > f64::MIN && !near_enough(best, least) { BATCH_DOWN } else { BATCH } {
                 let Some(cell) = stack.pop() else { break };
                 // Bounded when it was split off, and nothing nearer than that can be found in it.
-                if cell.5 >= best - tol {
+                if cell.5 >= enough(best, least) {
                     continue;
                 }
                 batch.push(cell);
             }
             if batch.is_empty() {
+                *more = had;
                 break;
             }
             // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
@@ -1357,12 +1470,12 @@ fn least_distance(
             ready.extend(answered.into_iter().rev());
         }
         let Some(((k, s0, s1, t0, t1, known), d, probed)) = ready.pop() else { break };
-        if known >= best - tol {
+        if known >= enough(best, least) {
             continue;
         }
         opened += 1;
         *cells += 1;
-        if opened > MAX_CELLS {
+        if opened > MAX_CELLS || work::done().wrapping_sub(before) > most {
             return Err(SimError::TooMuchWork(format!("over {MAX_CELLS} surface cells at one pose: raise the tolerance")));
         }
         let Some(surface) = surfaces.get(k) else { continue };
@@ -1371,6 +1484,10 @@ fn least_distance(
             return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
         }
         best = best.min(d);
+        if d < nearest {
+            nearest = d;
+            deepest = Some((k, [sm, tm], [(s1 - s0) / 2.0, (t1 - t0) / 2.0]));
+        }
         let (rs, rt) = surface_rates(surface, radial, axial);
         let (ls, lt) = (rs * (s1 - s0), rt * (t1 - t0));
         // No point of the cell is further from its centre than this.
@@ -1380,7 +1497,7 @@ fn least_distance(
         let low = known.max(d - reach);
         // Once the tool touches (within the resolution), a cell that cannot go deeper than
         // `touch` changes nothing that is reported.
-        if low >= best - tol || reach < tol || (best <= tol && low >= -touch) {
+        if low >= enough(best, least) || reach < if near_enough(best, least) { touch.min(tol) } else { tol } || (best <= tol && low >= -touch) {
             continue;
         }
         // A flat of the tool lying on or over a flat of the part, its side along a wall, its foot
@@ -1393,7 +1510,7 @@ fn least_distance(
                 low = low.max(dp - far);
             }
         }
-        if low >= best - tol || (best <= tol && low >= -touch) {
+        if low >= enough(best, least) || (best <= tol && low >= -touch) {
             continue;
         }
         // The halves either way. Where the solid bounds a box, split the way that clears the
@@ -1417,13 +1534,58 @@ fn least_distance(
             by_s > by_t || ls >= lt
         };
         let pick = if split_s { 0 } else { 2 };
-        for i in [pick, pick + 1] {
+        // In a long search the half that can go deeper is opened first: the sooner the deepest is
+        // found, the more of the rest is left closed.
+        let deeper_last = least > f64::MIN && lows.get(pick) < lows.get(pick + 1);
+        for i in if deeper_last { [pick + 1, pick] } else { [pick, pick + 1] } {
             if let (Some(((a, b), (c, e))), Some(&l)) = (halves.get(i), lows.get(i)) {
                 stack.push((k, *a, *b, *c, *e, l.max(low)));
             }
         }
     }
+    // What is told is as deep as the tool goes there, not as deep as the middle of a cell is.
+    if let Some((k, at, half)) = deepest.filter(|_| best < -touch && least < best - tol / 8.0)
+        && let Some(surface) = surfaces.get(k)
+    {
+        let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
+        best = best.min(downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), best, tol / 8.0, cells)?);
+    }
     Ok(Some(best))
+}
+
+/// The most rounds [`downhill`] goes on for.
+const DOWNHILL: usize = 32;
+
+/// The least distance near a place on a surface of the tool, no more than `best`, which it has:
+/// from there to whichever side is nearer, in longer steps while one is and shorter where none is, down to steps of
+/// `fine` mm. `rates` is how far a step of one goes along each of the two ways.
+fn downhill(
+    obstacle: &dyn Obstacle,
+    place: &dyn Fn([f64; 2]) -> Vec3,
+    rates: (f64, f64),
+    (mut at, mut half): ([f64; 2], [f64; 2]),
+    mut best: f64,
+    fine: f64,
+    cells: &mut u64,
+) -> Result<f64, SimError> {
+    for _ in 0..DOWNHILL {
+        if (rates.0 * half[0]).max(rates.1 * half[1]) < fine {
+            break;
+        }
+        // Along the surface only as far as it goes; round it there is no end.
+        let s = |s: f64| s.clamp(0.0, 1.0);
+        let [a, b] = half;
+        let sides = [[s(at[0] - a), at[1]], [s(at[0] + a), at[1]], [at[0], at[1] - b], [at[0], at[1] + b]];
+        *cells += sides.len() as u64;
+        let points: Vec<Vec3> = sides.iter().map(|&at| place(at)).collect();
+        let ds = obstacle.signed_distances(&points)?;
+        match sides.into_iter().zip(ds).filter(|(_, d)| d.is_finite() && *d < best).min_by(|a, b| a.1.total_cmp(&b.1)) {
+            // Longer steps while it goes on down: the cell it starts from can be far smaller than the way there.
+            Some((side, d)) => (at, best, half) = (side, d, [(2.0 * half[0]).min(0.5), (2.0 * half[1]).min(1.0)]),
+            None => half = half.map(|h| h / 2.0),
+        }
+    }
+    Ok(best)
 }
 
 /// The range of `cos` over `[a, b]`.
@@ -1660,31 +1822,49 @@ pub(crate) fn check_part_in_pieces(
     per_piece: usize,
 ) -> Result<PartReport, SimError> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let plan = PartPlan::new(toolpath, tool, options)?;
+    let mut plan = PartPlan::new(toolpath, tool, options)?;
     let pieces = plan.pieces(per_piece.max(1));
+    plan.piece_work = (options.most_work / (pieces.len() as u64).max(FEWEST_SHARES)).max(PIECE_WORK).min(options.most_work);
     let stop = AtomicBool::new(cancel());
     let stopped = || stop.load(Ordering::Relaxed);
     // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
     // for minutes, so a stop asked while every piece is out must still reach them (George,
     // 2026-12-09: the check went on for minutes after Stop).
-    let found = solidcraft_cam_par::try_map_polled(
-        pieces.len(),
-        |k| {
-            let poses = pieces.get(k).map_or(&[][..], Vec::as_slice);
-            let seen = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
-            Ok::<Found, std::convert::Infallible>(plan.check(poses, seen, fixtures.map(|f| f as &dyn Obstacle), &stopped))
-        },
-        &mut || {
-            if !stopped() && cancel() {
-                stop.store(true, Ordering::Relaxed);
-            }
-        },
-    );
-    let found = match found {
-        Ok(found) => found,
-        Err(e) => match e {},
-    };
+    let mut found: Vec<Found> = Vec::with_capacity(pieces.len());
+    let mut taken = 0u64;
+    let mut cut_short = false;
+    for some in pieces.chunks(PIECES_AT_ONCE) {
+        if taken >= options.most_work {
+            found.push(plan.not_checked(some.iter().flatten()));
+            continue;
+        }
+        let run = solidcraft_cam_par::try_map_polled(
+            some.len(),
+            |k| {
+                let poses = some.get(k).map_or(&[][..], Vec::as_slice);
+                let seen = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
+                Ok::<Found, std::convert::Infallible>(plan.check(poses, seen, fixtures.map(|f| f as &dyn Obstacle), &stopped))
+            },
+            &mut || {
+                if !stopped() && cancel() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        let run = match run {
+            Ok(run) => run,
+            Err(e) => match e {},
+        };
+        taken = run.iter().fold(taken, |sum, f| sum.saturating_add(f.work));
+        found.extend(run);
+        if stopped() {
+            cut_short = true;
+            break;
+        }
+    }
     let mut report = plan.report(toolpath, found);
+    // A stop heard as the last of some pieces ended: those after them were never begun.
+    report.cancelled |= cut_short;
     let flutes = part.to_flutes.or(part.part);
     plan.measure_down(&mut report, toolpath, (flutes.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle)), cancel);
     Ok(report)
@@ -1780,6 +1960,9 @@ pub(crate) struct PartPlan {
     radial: f64,
     axial: f64,
     cap: usize,
+    /// The most work one piece takes, and one pose.
+    piece_work: u64,
+    pose_work: u64,
     flutes_on_feeds: bool,
     /// Per move: whether it removes material as the strategy made it against the part (a cut,
     /// or a move not tagged), so `flutes_on_feeds` off may leave its flutes out. Links, leads,
@@ -1821,6 +2004,15 @@ struct Found {
     doubted: BTreeSet<(usize, usize)>,
     /// What those hit with every such place taken as in it.
     unsure: Events,
+    /// What it took ([`work`]).
+    work: u64,
+    /// For a move and a kind of event, the most a pose looked at for it can be in, where that is all
+    /// its search was left to find out.
+    settled: BTreeMap<(usize, (u8, u8)), Allowed>,
+    /// Per move and kind of hit, that asking how deep a pose can be at the most told nothing of use.
+    no_help: BTreeSet<(usize, (u8, u8))>,
+    /// How many cells more it may open to find something to tell of ([`CELLS_TO_FIND`]).
+    more: usize,
 }
 
 impl PartPlan {
@@ -1870,6 +2062,8 @@ impl PartPlan {
             radial,
             axial,
             cap: options.max_events,
+            piece_work: options.most_work,
+            pose_work: options.most_work / POSE_SHARE,
             flutes_on_feeds: options.flutes_on_feeds,
             cut_moves,
             shank_in_flutes,
@@ -1946,7 +2140,7 @@ impl PartPlan {
             }
             if clear && hc < top {
                 let above = reach(inward);
-                match self.cylinders_miss(obstacle, frame, travel, hc, top, &above, cells) {
+                match self.cylinders_miss(obstacle, frame, travel, hc, top, &above, allowed.thin, cells) {
                     Some(true) => return true,
                     Some(false) => {}
                     None => {
@@ -1975,7 +2169,7 @@ impl PartPlan {
             // higher, a corner radius reached into every slope it runs along (a 2 in face mill
             // with .060 corners linking over a hump: 3.98 M cells searched in 1500 moves, 20 s).
             let within = |hi: f64| Surface::widest_below(grown, hi - up, radial, axial) - inward;
-            match self.cylinders_miss(obstacle, frame, travel, h0, top + up, &within, cells) {
+            match self.cylinders_miss(obstacle, frame, travel, h0, top + up, &within, allowed.thin, cells) {
                 Some(true) => return true,
                 Some(false) => {}
                 // The solid cannot say: ask points up the axis.
@@ -1987,6 +2181,50 @@ impl PartPlan {
         let e = allowed.deep / std::f64::consts::SQRT_2;
         let h0 = e - axial.abs();
         travel.none() && top > h0 && self.balls_cover(obstacle, frame, h0, top, &reach(e), cells)
+    }
+
+    /// How deep the tool's `part_kind` can be in the solid at `frame` at the most: the least of the
+    /// depths tried, from `from` up, by which the tool shrunk misses the solid
+    /// ([`PartPlan::cleared_whole`] for the flutes `grown` by the stock to leave,
+    /// [`PartPlan::part_misses_shrunk`] else), to about a quarter of the resolution. `None`
+    /// where it misses it by none of them.
+    fn no_deeper(
+        &self,
+        obstacle: &dyn Obstacle,
+        frame: &Frame,
+        part_kind: ToolPart,
+        grown: Option<(f64, f64)>,
+        from: f64,
+        cells: &mut u64,
+    ) -> Option<Allowed> {
+        // No deeper whichever side a place in doubt is on: the search itself asks of those.
+        let _in = doubt::taken_as_in();
+        let still = Travel::default();
+        let mut misses = |deep: f64| {
+            // Shrunk nearly all straight in or straight up, as along a wall or a floor, or both ways
+            // well, as with one wall touched and another gone into.
+            [Allowed::past(deep - DEEPER_BY * self.tol, self.tol), Allowed::within(deep)].into_iter().find(|allowed| match grown {
+                Some(grown) => self.cleared_whole(obstacle, frame, still, grown, allowed, cells),
+                None => self.part_misses_shrunk(obstacle, frame, still, part_kind, allowed, cells),
+            })
+        };
+        let (mut not, mut deep) = (from, from);
+        for _ in 0..DEEPER_TRIES {
+            deep *= 2.0;
+            if let Some(mut by) = misses(deep) {
+                while deep - not > (0.25 * self.resolution).min(0.5 * self.tol) {
+                    let mid = (not + deep) / 2.0;
+                    if let Some(closer) = misses(mid) {
+                        (deep, by) = (mid, closer);
+                    } else {
+                        not = mid;
+                    }
+                }
+                return Some(by);
+            }
+            not = deep;
+        }
+        None
     }
 
     /// The height of a ball end's centre above the tip: the flutes start with a half sphere
@@ -2049,6 +2287,7 @@ impl PartPlan {
         h0: f64,
         h1: f64,
         reach: &dyn Fn(f64) -> f64,
+        thin: f64,
         cells: &mut u64,
     ) -> Option<bool> {
         let mut bands = vec![(h0, h1, 0u32)];
@@ -2061,7 +2300,7 @@ impl PartPlan {
             }
             match obstacle.misses_cylinder(frame.tip, frame.axis, a - travel.along, b + travel.along, reach(b).max(0.0) + travel.across)? {
                 Ok(true) => {}
-                Ok(false) if depth < WHOLE_POSE_BANDS || (b - a > WHOLE_FLUTES_BAND * self.tol && reach(a) < reach(b)) => {
+                Ok(false) if depth < WHOLE_POSE_BANDS || (b - a > WHOLE_FLUTES_BAND * thin && reach(a) < reach(b)) => {
                     let m = (a + b) / 2.0;
                     bands.push((a, m, depth + 1));
                     bands.push((m, b, depth + 1));
@@ -2141,7 +2380,7 @@ impl PartPlan {
                 }
                 let m = (a + b) / 2.0;
                 // A cone passing close over an edge is cleared only in bands thin beside the gap.
-                let thinner = || b - a > WHOLE_FLUTES_BAND * self.tol && widest(a, m).min(widest(m, b)) < r;
+                let thinner = || b - a > WHOLE_FLUTES_BAND * allowed.thin && widest(a, m).min(widest(m, b)) < r;
                 match obstacle.misses_cylinder(frame.tip, frame.axis, a - travel.along, b + travel.along, r + travel.across) {
                     Some(Ok(true)) => {}
                     Some(Ok(false)) if depth < WHOLE_POSE_BANDS || thinner() => {
@@ -2268,8 +2507,18 @@ impl PartPlan {
             found.cells = found.cells.saturating_add(more.cells);
             found.cancelled = more.cancelled;
             found.unsure = more.events;
+            found.work = found.work.saturating_add(more.work);
+            for (m, why) in more.unanswered {
+                found.unanswered.entry(m).or_insert(why);
+            }
         }
         found
+    }
+
+    /// Every move of `poses` said not to be checked, for the work it would take.
+    fn not_checked<'a>(&self, poses: impl Iterator<Item = &'a (usize, usize, usize)>) -> Found {
+        let moves = poses.filter_map(|&(k, _, _)| self.spans.get(k)).map(|(span, _)| span.at(1.0).move_index);
+        Found { unanswered: moves.map(|m| (m, TOO_LONG.to_string())).collect(), ..Found::default() }
     }
 
     /// [`PartPlan::check`] with a place in doubt taken as the thread's reading has it.
@@ -2282,11 +2531,12 @@ impl PartPlan {
     ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
-        let mut found = Found::default();
+        let mut found = Found { more: CELLS_TO_FIND, ..Found::default() };
         let mut posed = 0usize;
         let mut ahead = [Ahead { next: 0, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
         let mut done = 0usize;
-        for &(k, first, last) in poses {
+        let before = work::done();
+        for (at, &(k, first, last)) in poses.iter().enumerate() {
             let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
             let doubts = doubt::read_as_clear();
@@ -2311,7 +2561,15 @@ impl PartPlan {
                     found.cancelled = true;
                     return found;
                 }
+                found.work = found.cells.saturating_add(work::done().wrapping_sub(before));
+                if found.work > self.piece_work {
+                    for (m, why) in self.not_checked(poses.get(at..).unwrap_or(&[]).iter()).unanswered {
+                        found.unanswered.entry(m).or_insert(why);
+                    }
+                    return found;
+                }
                 posed += 1;
+                found.more = found.more.saturating_add(CELLS_A_POSE);
                 let pose = span.at(i as f64 / n as f64);
                 let frame = Frame::new(pose.tip, pose.axis);
                 let doubts = doubt::read_as_clear();
@@ -2323,9 +2581,8 @@ impl PartPlan {
                     // every deep wall it runs beside at no distance, took most of the check.
                     // The holder too, and a wider shank, where the strategy proved the whole tool
                     // (Iggy 2026-12-20: what of our own cutting moves is still searched).
-                    let proved = flutes_left_out
-                        && !span.rapid
-                        && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
+                    let proved =
+                        flutes_left_out && !span.rapid && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
                     let seen = if *part_kind == ToolPart::Flutes { to_flutes.or(part) } else { part };
                     if let Some(obstacle) = seen.filter(|_| !(flutes_left_out && grow) && !proved && !climb_clear) {
                         // Up out of its own cut the flutes start as deep in the part as that cut
@@ -2349,7 +2606,14 @@ impl PartPlan {
                         // told (a floor cut 0.0109 mm too deep under 7000 in of path: each pose's
                         // depth measured afresh, the check had no answer in half an hour).
                         let known = found.events.deepest(pose.move_index, &kind);
-                        let allowed = known.map_or_else(|| Allowed::within(tol), |d| Allowed::past(d, tol));
+                        // Nor does one no deeper than a pose of the move was shown to be at the most: what
+                        // was found there is all there is to tell of it, to the resolution.
+                        let settled = found.settled.get(&(pose.move_index, kind.key())).copied();
+                        let allowed = match (known, settled) {
+                            (known, Some(most)) if most.deep > known.unwrap_or(tol) + DEEPER_BY * tol => most,
+                            (Some(d), _) => Allowed::past(d, tol),
+                            (None, _) => Allowed::within(tol),
+                        };
                         let shrunk = known.is_some() || limit <= tol;
                         let touch = known.map_or(tol, |d| d.max(tol));
                         // The whole tool's box (grown by the stock to leave) held at least
@@ -2385,14 +2649,52 @@ impl PartPlan {
                         let d = if along || whole || apart {
                             -tol
                         } else if near {
-                            match least_distance(obstacle, surf, &frame, r, a, resolution, touch, limit, &mut found.cells, cancel) {
-                                Ok(Some(d)) => d,
+                            let grown = grow.then_some((r, a));
+                            let shown = Cell::new(None);
+                            let at = (pose.move_index, kind.key());
+                            // Not again on a move where it was of no help, but in a long search.
+                            let no_help = found.no_help.contains(&at);
+                            let floor = |again: bool, cells: &mut u64| {
+                                if no_help && !again {
+                                    return None;
+                                }
+                                shown.set(self.no_deeper(obstacle, &frame, *part_kind, grown, touch, cells));
+                                Some(shown.get().map_or(f64::NEG_INFINITY, |a| -a.deep))
+                            };
+                            // Once the move has a hit, one deeper by less than is measured to says no more.
+                            let mut none = 0usize;
+                            let more = if known.is_none() { &mut found.more } else { &mut none };
+                            match least_distance(
+                                obstacle,
+                                surf,
+                                &frame,
+                                r,
+                                a,
+                                resolution,
+                                touch,
+                                limit,
+                                &floor,
+                                (&mut found.cells, more, self.pose_work),
+                                cancel,
+                            ) {
+                                Ok(Some(d)) => {
+                                    if shown.get().is_some_and(|most| -most.deep < d.min(-touch) - resolution) {
+                                        found.no_help.insert(at);
+                                    }
+                                    // As deep as it can be, near enough.
+                                    if let Some(most) = shown.get().filter(|most| d < -tol && -most.deep >= d - tol)
+                                        && found.settled.get(&at).is_none_or(|before| most.deep > before.deep)
+                                    {
+                                        found.settled.insert(at, most);
+                                    }
+                                    d
+                                }
                                 Ok(None) => {
                                     found.cancelled = true;
                                     return found;
                                 }
                                 Err(e) => {
-                                    found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the part could not be measured here: {e}"));
+                                    found.unanswered.entry(pose.move_index).or_insert_with(|| not_measured("the part", &e));
                                     continue;
                                 }
                             }
@@ -2417,14 +2719,29 @@ impl PartPlan {
                     {
                         let kind = EventKind::FixtureCollision { part: *part_kind };
                         let touch = found.events.deepest(pose.move_index, &kind).map_or(tol, |d| d.max(tol));
-                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, touch, limit, &mut found.cells, cancel) {
+                        let floor = |_: bool, cells: &mut u64| {
+                            Some(self.no_deeper(obstacle, &frame, *part_kind, None, touch, cells).map_or(f64::NEG_INFINITY, |a| -a.deep))
+                        };
+                        let d = match least_distance(
+                            obstacle,
+                            surf,
+                            &frame,
+                            0.0,
+                            0.0,
+                            resolution,
+                            touch,
+                            limit,
+                            &floor,
+                            (&mut found.cells, &mut found.more, self.pose_work),
+                            cancel,
+                        ) {
                             Ok(Some(d)) => d,
                             Ok(None) => {
                                 found.cancelled = true;
                                 return found;
                             }
                             Err(e) => {
-                                found.unanswered.entry(pose.move_index).or_insert_with(|| format!("the fixtures could not be measured here: {e}"));
+                                found.unanswered.entry(pose.move_index).or_insert_with(|| not_measured("the fixtures", &e));
                                 continue;
                             }
                         };
@@ -2438,6 +2755,7 @@ impl PartPlan {
                 }
             }
         }
+        found.work = found.cells.saturating_add(work::done().wrapping_sub(before));
         found
     }
 
@@ -2531,10 +2849,12 @@ impl PartPlan {
                 break;
             }
         }
-        // A sure hit of the same kind on the move that is as deep says all there is to say.
+        // A sure hit of the same kind on the move that is as deep, to what a depth is measured to,
+        // says all there is to say.
+        let as_deep = self.tol.max(self.resolution);
         let mut places = 0usize;
         let mut deepest: Option<SimEvent> = None;
-        for e in unsure.found.into_values().filter(|e| events.deepest(e.move_index, &e.kind).is_none_or(|sure| e.depth > sure + self.tol)) {
+        for e in unsure.found.into_values().filter(|e| events.deepest(e.move_index, &e.kind).is_none_or(|sure| e.depth > sure + as_deep)) {
             places += 1;
             if deepest.as_ref().is_none_or(|d| e.depth > d.depth) {
                 deepest = Some(e);
@@ -2544,6 +2864,14 @@ impl PartPlan {
         let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
         PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out, unsure }
+    }
+}
+
+/// Why a move some pose of which `what` could not be measured at is not checked.
+fn not_measured(what: &str, e: &SimError) -> String {
+    match e {
+        SimError::TooMuchWork(_) => TOO_LONG.to_string(),
+        e => format!("{what} could not be measured here: {e}"),
     }
 }
 

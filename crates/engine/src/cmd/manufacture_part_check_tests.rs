@@ -886,12 +886,12 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     assert!(gouges(&sharp) > 0);
 }
 
-/// A 0.010 in break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:
+/// A small break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:
 /// comparison part 6 had 25 false gouges 0.0041 to 0.0051 in deep on one): on straight edges, on
 /// round and rounded inside corners, in a pocket's and a notch's sharp inside corners, and round
 /// a hole. The same moves 0.002 in deeper are one.
 #[test]
-fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
+fn a_small_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
     let mut s = crate::Session::default();
     run(&mut s, "solid.box", json!({"length": 100, "width": 70, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
     // Two corner notches (inside corners at (70, 50) and (25, 50)) and a pocket 6 deep.
@@ -931,7 +931,7 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
         &mut s,
         "cam.operation.create",
         json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
-               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.254, "tip_offset": 1.0}}),
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.3, "tip_offset": 1.0}}),
     )["operation"]
         .as_str()
         .unwrap()
@@ -1010,7 +1010,7 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
 
     // A 6.2 tap drill in the 6 hole, a tenth past the model all round: a gouge until an M7 x 1
-    // is tapped there (comparison part 8's 6.75 drill in an M8 hole modelled at 6.647).
+    // is tapped there.
     let drilling = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
     let drilled = op(&mut s, "T7", drilling);
     let (before, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);

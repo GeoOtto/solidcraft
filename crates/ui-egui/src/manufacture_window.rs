@@ -1592,6 +1592,19 @@ impl Marks {
     /// Clear between the marks, and between them and the name.
     const GAP: f32 = 6.0;
 
+    /// The marks of toolpath `id`. None of the check on one that cuts nothing: a green one would
+    /// read as done.
+    fn of(app: &SolveApp, made: &crate::manufacture_toolpath_view::Made, id: &str, suppressed: bool) -> Self {
+        use crate::manufacture_actions as actions;
+        let checked = !suppressed && !made.cuts_nothing(id);
+        Marks {
+            check: checked.then(|| actions::operation_check(app, id)),
+            found: if checked { actions::operation_problems(app, id) } else { 0 },
+            before: if checked { actions::problems_before(app, id) } else { 0 },
+            own: made.warnings(id),
+        }
+    }
+
     /// How many problems it has now. The two kinds are never the same problem twice: what the
     /// making left undone is not among what the check counts.
     fn red(&self) -> usize {
@@ -2079,27 +2092,41 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
     all
 }
 
+/// The problems on a setup's toolpaths, as their rows count them.
+#[derive(Clone, Copy)]
+struct OnToolpaths {
+    count: usize,
+    /// Whether any is of the toolpaths as they are now; else all are of before the last change.
+    now: bool,
+}
+
 /// The mark at the end of a setup's row that says something is off with its stock or zero, where
 /// an operation's row has its check mark: no line of its own, so the rows below keep their place.
 /// Its words on hover; a click opens the list.
-fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crate::manufacture_warnings::Line], id: &str) {
-    if lines.is_empty() {
+fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crate::manufacture_warnings::Line], on_toolpaths: OnToolpaths, id: &str) {
+    if lines.is_empty() && on_toolpaths.count == 0 {
         return;
     }
     let t = solidcraft_theme::Tokens::get();
-    // A red line counts in red, as on a toolpath's row.
-    let red = lines.iter().filter(|l| l.red).count();
-    let at = if red > 0 {
-        rows::pill(ui, row.rect.right_center(), red, t.error)
+    // A red line counts in red, as on a toolpath's row, and faded while all there is, is of before.
+    let own = lines.iter().filter(|l| l.red).count();
+    let now = !lines.is_empty() || on_toolpaths.now;
+    let at = if own + on_toolpaths.count > 0 {
+        rows::pill(ui, row.rect.right_center(), own + on_toolpaths.count, if now { t.error } else { t.error.gamma_multiply(FADED) })
     } else {
         let size = ui_kit::row_height() * 0.7;
         let at = egui::Rect::from_center_size(egui::pos2(row.rect.right() - size * 0.6, row.rect.center().y), egui::vec2(size, size));
         ui.painter().circle_filled(at.center(), size * 0.2, t.accent);
         at
     };
-    let words = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    let mut words: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    if on_toolpaths.count > 0 {
+        words.push(tr!("manufacture.output.operation_problems", count = &on_toolpaths.count.to_string()).to_string());
+    }
     crate::scenario::publish_target(&format!("cam:setup-mark:{id}"), at);
-    let mark = ui.interact(at, ui.scope_id().with(("cam_setup_mark", id)), egui::Sense::click()).on_hover_text(words);
+    // The list holds only what is found now: a faded count has nothing to open yet.
+    let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
+    let mark = ui.interact(at, ui.scope_id().with(("cam_setup_mark", id)), sense).on_hover_text(words.join("\n"));
     if mark.clicked() {
         crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Setup(id.to_string()));
     }
@@ -2150,7 +2177,10 @@ fn program_view(
             s["operations"].as_array().into_iter().flatten().filter(|o| o["suppressed"] != true).filter_map(|o| o["id"].as_str()).collect();
         let cut_time = made.cut_time(&live);
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
-        let mark = match lines.iter().filter(|l| l.red).count() {
+        // What is wrong on its toolpaths counts too, or a folded setup would hide it.
+        let problems: Vec<_> = live.iter().filter_map(|o| Marks::of(app, &made, o, false).problems()).collect();
+        let on_toolpaths = OnToolpaths { count: problems.iter().map(|(n, _)| n).sum(), now: problems.iter().any(|(_, now)| *now) };
+        let mark = match on_toolpaths.count + lines.iter().filter(|l| l.red).count() {
             0 if lines.is_empty() => 0.0,
             0 => ui_kit::row_height() * 0.9,
             red => Marks::width(ui, red),
@@ -2195,7 +2225,7 @@ fn program_view(
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }
-        setup_mark(app, ui, &row, lines, &id);
+        setup_mark(app, ui, &row, lines, on_toolpaths, &id);
         // The arrow folds its toolpaths away and back.
         if drawn.folded {
             if open {
@@ -2256,14 +2286,7 @@ fn program_view(
                 let seconds = crate::manufacture_making::seconds(app, &oid);
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
-            // No mark of the check on one that cuts nothing: a green one would read as done.
-            let checked = !suppressed && !made.cuts_nothing(&oid);
-            let marks = Marks {
-                check: checked.then(|| crate::manufacture_actions::operation_check(app, &oid)),
-                found: if checked { crate::manufacture_actions::operation_problems(app, &oid) } else { 0 },
-                before: if checked { crate::manufacture_actions::problems_before(app, &oid) } else { 0 },
-                own: made.warnings(&oid),
-            };
+            let marks = Marks::of(app, &made, &oid, suppressed);
             // Gone while it is made again: the time of moves on their way out is no use.
             let cut_time = if suppressed || state.is_some() { None } else { made.cut_time(&[oid.as_str()]) };
             let mark = marks.room(ui).max(crate::manufacture_tree_row::MARKS);

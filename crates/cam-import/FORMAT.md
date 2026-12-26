@@ -100,7 +100,7 @@ These are all in the setup's WCS, in the job's units. One of:
 | `suppressed` | bool | no | Kept. A suppressed op never posts. |
 | `optional`, `protected` | bool | no | Shown as notes. |
 | `source` | string, ≤ 2000 chars | no | The exporter's words for the op. Shown, never parsed. |
-| `settings` | object | no | The source's settings as shown values (stock to leave goes here as text). Shown read-only; they never decide anything. `locked_reason` (string, one line in shop words, cut at 300 chars) says why the op has no `rebuild` block, and shows as a note on its toolpath. Builds from before it was added take it and don't show it. |
+| `settings` | object | no | The source's settings as shown values (stock to leave goes here as text). Shown read-only; they never decide anything. `locked_reason` (string, one line in shop words, cut at 300 chars) says why the op has no `rebuild` block, and shows as a note on its toolpath, on the screen only. With neither it nor a `rebuild` block, Millmold says the export has the op's moves but no settings to make it again from. Builds from before it was added take it and don't show it. |
 | `rebuild` | object | no | See *Rebuild block*. |
 
 ## Moves

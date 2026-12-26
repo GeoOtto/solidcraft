@@ -7920,7 +7920,7 @@ fn feed_finishing(
     toolpath: &mut Toolpath,
     stop: Stop<'_>,
 ) {
-    use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock};
+    use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock, wider_parts};
     use solidcraft_doc::manufacture::model::ToolKind;
     if toolpath.moves.is_empty() {
         return;
@@ -7948,6 +7948,12 @@ fn feed_finishing(
         (None, None) => (StockTops::Unknown, Some("No stock could be read: every plunge feeds from the link height".to_string())),
     };
     let clearance = if note.is_none() { FINISH_FROM } else { PLUNGE_FROM };
+    // The shank and holder keep off the stock too, each at its own height.
+    let highest = match &tops {
+        StockTops::Raw(top) => Some(*top),
+        _ => readable.and_then(solidcraft_cam_toolpath::remaining::Remaining::top),
+    };
+    let tops = StockTops::WholeTool { cutter: &tops, wider: wider_parts(tool), highest };
     let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, clearance, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });

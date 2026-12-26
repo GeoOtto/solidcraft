@@ -325,6 +325,13 @@ pub fn first_program(s: &Session, setup: &str) -> ProgramRow {
     row(s, &NcProgram { setup: setup.to_string(), ..NcProgram::default() }, &HashMap::new())
 }
 
+/// What a post of `setup` (its saved `program`, or its first one) says in red when program number
+/// `number` is another setup's in this job; the form says it while the number is typed.
+pub fn number_taken(s: &Session, setup: &str, program: Option<&str>, number: u32) -> Option<String> {
+    let setup = s.doc.manufacture.setup(setup)?;
+    super::manufacture_program_names::program_names(s, setup, program, Some(number)).ok()?.taken
+}
+
 /// The toolpaths made as the design is now, by their operation.
 type Made<'a> = HashMap<&'a str, &'a Toolpath>;
 

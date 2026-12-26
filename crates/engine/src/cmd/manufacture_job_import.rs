@@ -445,6 +445,9 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                 if let Some(live) = live {
                     if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
                         notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
+                        if let Some(l) = locked::locked_of_mut(&mut op.kind) {
+                            l.why = "its setup is full".into();
+                        }
                     } else {
                         let mut live = live;
                         live.suppressed = op.suppressed;
