@@ -1634,9 +1634,8 @@ impl<'a, K: Regions> Level<'a, K> {
                 for n in 1..=far {
                     last = step(n);
                     let Some(n) = last else { break };
-                    // Beside the stock a link runs at the cutting feed: a little farther off is quicker.
-                    let slow = if self.off[n] < IN_THE_OPEN { 2.0 } else { 1.0 };
-                    to += slow * one;
+                    // A little farther off the stock and the walls is quicker.
+                    to += self.slowness(n) * one;
                 }
                 if let Some(n) = last
                     && to + 1e-9 < back.get(n).0
@@ -1709,20 +1708,46 @@ impl<'a, K: Regions> Level<'a, K> {
         Ok(true)
     }
 
-    /// The squares `way` goes through as few straight legs.
+    /// How much longer a link takes over square `k` than in the open: within its gap of stock or a
+    /// wall it runs at the feed of a light cut.
+    fn slowness(&self, k: usize) -> f64 {
+        let (nx, ny) = (self.sq.nx as i64, self.sq.ny as i64);
+        let (x, y) = (k as i64 % nx, k as i64 / nx);
+        let n = (self.gap / self.sq.size).ceil() as i64;
+        let by_wall = || {
+            Squares::ROUND.iter().any(|(i, j)| {
+                let (x, y) = (x + i * n, y + j * n);
+                x >= 0 && y >= 0 && x < nx && y < ny && !self.marks.has((y * nx + x) as usize, MAY)
+            })
+        };
+        if self.off[k] < IN_THE_OPEN || by_wall() { 2.0 } else { 1.0 }
+    }
+
+    /// The squares `way` goes through as few straight legs, none of them slower than what it stands
+    /// for: a leg pulled tight against the stock is shorter, and takes longer.
     fn pulled(&self, way: &[Vec2]) -> Result<Vec<Vec2>, ToolpathError> {
         let mut out: Vec<Vec2> = way.first().copied().into_iter().collect();
+        let mut takes = vec![0.0; way.len()];
+        for i in 1..way.len() {
+            takes[i] = takes[i - 1] + self.slowness(self.sq.of(way[i])) * way[i - 1].dist(way[i]);
+        }
+        let quick = |i: usize, j: usize| {
+            let (a, b) = (way[i], way[j]);
+            let n = (a.dist(b) / self.sq.size).ceil().max(1.0) as usize;
+            let slow: f64 = (1..=n).map(|k| self.slowness(self.sq.of(a + (b - a) * (k as f64 / n as f64)))).sum();
+            slow / n as f64 * a.dist(b) <= takes[j] - takes[i] + self.sq.size
+        };
         let mut i = 0;
         while i + 1 < way.len() {
             let (mut good, mut hop) = (i + 1, 2);
-            while i + hop < way.len() && self.straight(way[i], way[i + hop], 0.0)? {
+            while i + hop < way.len() && quick(i, i + hop) && self.straight(way[i], way[i + hop], 0.0)? {
                 good = i + hop;
                 hop *= 2;
             }
             let mut bad = (i + hop).min(way.len());
             while bad - good > 1 {
                 let m = (good + bad) / 2;
-                if self.straight(way[i], way[m], 0.0)? { good = m } else { bad = m }
+                if quick(i, m) && self.straight(way[i], way[m], 0.0)? { good = m } else { bad = m }
             }
             out.push(way[good]);
             i = good;
