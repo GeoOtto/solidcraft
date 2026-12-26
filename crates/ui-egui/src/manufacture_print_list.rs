@@ -133,12 +133,13 @@ pub(super) fn sizes_shown(row: &Value, len: &dyn Fn(f64) -> String) -> Vec<usize
 }
 
 /// The faces to light for the size at `k`. A hole's own size names no faces: they come from the
-/// round faces read at the same size, never from a distance that happens to match it.
+/// round faces read at the same size, never from a distance that happens to match it. An accepted
+/// row is on one place, so others of its size never stand in for it.
 fn size_faces(row: &Value, k: usize, len: &dyn Fn(f64) -> String) -> Vec<Sel> {
     let Some(sizes) = row["sizes"].as_array() else { return Vec::new() };
     let Some(size) = sizes.get(k) else { return Vec::new() };
     let own = faces(size);
-    if !own.is_empty() || !matches!(size["what"].as_str(), Some("hole" | "counterbore" | "countersink")) {
+    if !own.is_empty() || row["state"] == "accepted" || !matches!(size["what"].as_str(), Some("hole" | "counterbore" | "countersink")) {
         return own;
     }
     let shown = size["model_mm"].as_f64().map(len);
