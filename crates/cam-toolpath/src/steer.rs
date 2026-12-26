@@ -678,7 +678,8 @@ struct Level<'a, K> {
     /// How many times it was looked for.
     looked: usize,
     /// What [`Level::stock_by`] last said of a square, at most as much now: stock is only taken.
-    /// Emptied where some is put back. With when it was asked ([`Level::asked`]).
+    /// Emptied where some is put back, but not by [`Level::unmark`]: that gives back only what stood
+    /// there when it was asked. With when it was asked ([`Level::asked`]).
     by: std::collections::HashMap<usize, (usize, u32)>,
     /// How many times [`Level::starts`] was asked, and how many when stock was last taken in each [`TILE`].
     asked: u32,
