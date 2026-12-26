@@ -418,11 +418,13 @@ pub fn count_rounds(rims: &[Rim]) -> usize {
 }
 
 /// The place of a round's size, its rims given: at the one its callout's `leader` ends at on the
-/// print, else the one it stands nearest to, on its end toward the reader, with a leader.
-pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3]) -> Option<Place> {
+/// print, else the one it plainly stands nearest to, on its end toward the reader, with a leader.
+/// `any`: it is for every one of them, so the nearest does. None where neither tells which: a right
+/// size on the wrong hole looks right.
+pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3], any: bool) -> Option<Place> {
     let n = sheet.toward();
     let nearest =
-        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, false))?;
+        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, !any))?;
     let own = rims.iter().copied().filter(|r| parallel(r.axis, n));
     let rim = outermost(own.filter(|r| on_line(r.center, nearest.center, n)), n)?;
     let mut place = Place::on(&sheet, rim.center);
@@ -769,6 +771,113 @@ pub struct Zero {
     pub at: [Option<f64>; 3],
     /// The way the callout counts from it along each axis: 1, -1, or 0 when not known.
     pub toward: [f64; 3],
+    /// Only for a callout whose own line stands at what it is for: nothing else says it counts from
+    /// this zero.
+    pub at_line: bool,
+}
+
+/// How far from the end of an ordinate's line to `end` of a span going `along`, when the line
+/// stands at it. The line may step aside to keep clear of the next one: each piece is looked at.
+fn drawn_to(sheet: &Sheet, lines: &[Vec3], along: Vec3, end: &End) -> Option<f64> {
+    let letter = sheet.wide.min(sheet.high);
+    let across = sheet.toward().cross(along);
+    let pieces = lines.as_chunks::<2>().0.iter().filter(|[p, q]| {
+        (*q - *p)
+            .normalized()
+            .is_some_and(|way| way.dot(along).abs() <= SQUARE)
+    });
+    let tip = |[p, q]: &[Vec3; 2]| {
+        if p.dist(sheet.middle) > q.dist(sheet.middle) {
+            *p
+        } else {
+            *q
+        }
+    };
+    pieces
+        .flat_map(|piece| end.from.iter().map(move |at| *at - tip(piece)))
+        .filter(|off| off.dot(along).abs() <= letter * AT_LINE)
+        .map(|off| off.dot(across).abs())
+        .min_by(f64::total_cmp)
+}
+
+/// A place an ordinate could be counted from, by the span its own line stands at one end of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counted {
+    /// The model axis it counts along.
+    pub axis: usize,
+    /// Where along it the count starts.
+    pub from: f64,
+    /// Where along it what it is for is.
+    pub to: f64,
+}
+
+/// The places an ordinate could be counted from: the other end of every span its own line stands at
+/// one end of. Empty for a callout with a dimension line of its own, or no line by its words.
+pub fn counted_from(sheet: &Sheet, spans: &[Span], lines: &[Vec3]) -> Vec<Counted> {
+    let near = by_words(sheet, lines);
+    let mut out: Vec<Counted> = Vec::new();
+    if !measures_along(sheet, lines).is_empty() {
+        return out;
+    }
+    for s in spans {
+        let axis = <[f64; 3]>::from(s.along)
+            .iter()
+            .position(|part| part.abs() > 1.0 - 1e-9);
+        let Some(axis) = axis.filter(|_| near.iter().any(|l| l.way.dot(s.along).abs() <= SQUARE))
+        else {
+            continue;
+        };
+        let at = |end: &End| end.from.first().map(|p| <[f64; 3]>::from(*p)[axis]);
+        for (end, other) in [(&s.a, &s.b), (&s.b, &s.a)] {
+            if let (Some(from), Some(to)) = (at(other), at(end))
+                && drawn_to(sheet, lines, s.along, end).is_some()
+            {
+                out.push(Counted { axis, from, to });
+            }
+        }
+    }
+    out
+}
+
+/// How many sizes to different places must count from one place for it to be what they are counted
+/// from.
+const MIN_COUNTED: usize = 3;
+
+/// What the sizes of one view are counted from along each axis, by what each could be: the place
+/// more of them agree on than on any other. `print` is the print's own zero: it holds for a view
+/// too few sizes tell of, and only where no other place has more of them. Sizes to one place agree
+/// on every place that far off, so they count once.
+pub fn view_zero(counted: &[Counted], print: [Option<f64>; 3]) -> [Option<f64>; 3] {
+    let same = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
+    [0, 1, 2].map(|axis| {
+        // Each place counted from, with the different places counted to.
+        let mut on: Vec<(f64, Vec<f64>)> = Vec::new();
+        for c in counted.iter().filter(|c| c.axis == axis) {
+            let k = on
+                .iter()
+                .position(|(from, _)| same(*from, c.from))
+                .unwrap_or_else(|| {
+                    on.push((c.from, Vec::new()));
+                    on.len() - 1
+                });
+            if let Some((_, ends)) = on.get_mut(k)
+                && !ends.iter().any(|to| same(*to, c.to))
+            {
+                ends.push(c.to);
+            }
+        }
+        let most = on.iter().map(|(_, ends)| ends.len()).max().unwrap_or(0);
+        let mut top = on.iter().filter(|(_, ends)| ends.len() == most);
+        match (top.next(), top.next()) {
+            (Some((from, _)), None) if most >= MIN_COUNTED => Some(*from),
+            _ => print[axis].filter(|zero| {
+                most == 0
+                    || on
+                        .iter()
+                        .any(|(from, ends)| ends.len() == most && same(*from, *zero))
+            }),
+        }
+    })
 }
 
 /// The span counted from the print's zero: the one with an end there and the other on the side the
@@ -794,37 +903,17 @@ pub fn span_from_zero<'a>(
         .filter(|s| counts(s))
         .filter_map(|s| Some((s, s.end_from(zero)?)))
         .collect();
-    let letter = sheet.wide.min(sheet.high);
-    // How far from the end of the callout's line to what a span ends at, for one the line stands at.
-    // The line may step aside to keep clear of the next one: each piece of it is looked at.
-    let drawn_to = |s: &Span, end: &End| {
-        let across = sheet.toward().cross(s.along);
-        let pieces = lines.as_chunks::<2>().0.iter().filter(|[p, q]| {
-            (*q - *p)
-                .normalized()
-                .is_some_and(|way| way.dot(s.along).abs() <= SQUARE)
-        });
-        let tip = |[p, q]: &[Vec3; 2]| {
-            if p.dist(sheet.middle) > q.dist(sheet.middle) {
-                *p
-            } else {
-                *q
-            }
-        };
-        pieces
-            .flat_map(|piece| end.from.iter().map(move |at| *at - tip(piece)))
-            .filter(|off| off.dot(s.along).abs() <= letter * AT_LINE)
-            .map(|off| off.dot(across).abs())
-            .min_by(f64::total_cmp)
-    };
     let drawn: Vec<(&Span, f64)> = if own || near.is_empty() {
         Vec::new()
     } else {
         counted
             .iter()
-            .filter_map(|(s, end)| Some((*s, drawn_to(s, end)?)))
+            .filter_map(|(s, end)| Some((*s, drawn_to(sheet, lines, s.along, end)?)))
             .collect()
     };
+    if zero.at_line && drawn.is_empty() {
+        return None;
+    }
     let nearest = drawn
         .iter()
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -1008,7 +1097,7 @@ mod tests {
             axis: Vec3::Z,
             radius: 5.0,
         };
-        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[]).unwrap();
+        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[], false).unwrap();
         // On the end toward the reader; from the rim to a little short of the words.
         assert_eq!(place.sheet.middle, Vec3::new(30.0, 0.0, 12.0));
         assert_eq!(
@@ -1059,8 +1148,12 @@ mod tests {
         assert_eq!(at(nearest_rim(&two, &sheet, true)), Some(60.0));
         assert_eq!(at(nearest_rim(&two, &callout(30.0, 12.0), true)), None);
         assert!(nearest_rim(&two, &callout(30.0, 12.0), false).is_some());
-        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader).unwrap().arrows[0][0].x;
+        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader, false).unwrap().arrows[0][0].x;
         assert!(tip(&ends) < 10.0 && tip(&[]) > 50.0);
+        // Between them with no leader, it is on neither, unless it is for both.
+        let between = callout(30.0, 12.0);
+        assert!(round_place(&two, between, &[], false).is_none());
+        assert!(round_place(&two, between, &[], true).is_some());
     }
 
     #[test]
@@ -1238,6 +1331,7 @@ mod tests {
             let zero = Zero {
                 at: [Some(20.0), None, None],
                 toward: [side, 0.0, 0.0],
+                at_line: false,
             };
             let s = span_from_zero(sheet, &spans, lines, &zero)?;
             let end = s.end_from(&zero)?.from[0];
@@ -1269,6 +1363,68 @@ mod tests {
             None,
             "its line stands at neither"
         );
+    }
+
+    #[test]
+    fn an_ordinates_line_tells_what_it_could_be_counted_from() {
+        let line = |a: [f64; 2], b: [f64; 2]| [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+        // Twelve from 20 to either side, and twelve further along.
+        let spans = [
+            span(8.0, 20.0, 0.0),
+            span(20.0, 32.0, 0.0),
+            span(50.0, 62.0, 0.0),
+        ];
+        let over = small(32.0, 40.0);
+        let to_it = line([32.0, 38.0], [32.0, 1.0]);
+        let counted = |axis, from, to| Counted { axis, from, to };
+        assert_eq!(
+            counted_from(&over, &spans, &to_it),
+            [counted(0, 20.0, 32.0)]
+        );
+        assert!(counted_from(&over, &spans, &[]).is_empty());
+        let level = line([20.0, 40.0], [44.0, 40.0]);
+        assert!(
+            counted_from(&over, &spans, &level).is_empty(),
+            "its own dimension line"
+        );
+        // With only the line to go by, one with no line is told nothing.
+        let zero = Zero {
+            at: [Some(20.0), None, None],
+            at_line: true,
+            ..Zero::default()
+        };
+        let to = |lines: &[Vec3]| span_from_zero(&over, &spans[1..], lines, &zero).is_some();
+        assert!(to(&to_it) && !to(&[]) && !to(&line([26.0, 38.0], [26.0, 1.0])));
+    }
+
+    #[test]
+    fn a_views_sizes_agree_on_what_they_are_counted_from() {
+        // Each size to a place, from either side of it.
+        let sizes = |to: &[(f64, f64)]| -> Vec<Counted> {
+            let both = |&(to, size): &(f64, f64)| {
+                [to - size, to + size].map(|from| Counted { axis: 1, from, to })
+            };
+            to.iter().flat_map(both).collect()
+        };
+        let told =
+            |to: &[(f64, f64)], print: Option<f64>| view_zero(&sizes(to), [None, print, None])[1];
+        // Three places counted from 10, whatever the print's own zero is.
+        let three = [(15.0, 5.0), (18.0, 8.0), (3.0, 7.0)];
+        assert_eq!(told(&three, None), Some(10.0));
+        assert_eq!(told(&three, Some(0.0)), Some(10.0));
+        // Three sizes to one place agree on both sides of it: that is one, not three.
+        let column = [(15.0, 5.0); 3];
+        assert_eq!(told(&column, None), None);
+        assert_eq!(told(&[&column[..], &three[1..2]].concat(), None), None);
+        assert_eq!(told(&column, Some(20.0)), Some(20.0));
+        // Two from the edge at 24, one of them to the middle: as far from the print's zero at 0,
+        // which the other one speaks against.
+        assert_eq!(told(&[(12.0, 12.0), (5.0, 19.0)], Some(0.0)), None);
+        assert_eq!(told(&[(12.0, 12.0), (5.0, 5.0)], Some(0.0)), Some(0.0));
+        // As many for another place as for the print's zero: the print's; two others over it: none.
+        assert_eq!(told(&[(12.0, 12.0)], Some(0.0)), Some(0.0));
+        assert_eq!(told(&[(15.0, 5.0)], Some(0.0)), None);
+        assert_eq!(told(&[], Some(0.0)), Some(0.0));
     }
 
     #[test]

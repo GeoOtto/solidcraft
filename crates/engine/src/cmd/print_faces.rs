@@ -15,7 +15,8 @@
 //!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
 //!   `NEARSIDE` alone on the print leaves the other side out.
 //! - The same size at more than one place on the part is told apart by where its callout stands on
-//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given.
+//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given. One
+//!   that says how many it is for, and is for all of them (`4X`, `TYP`), goes on the nearest.
 //! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
 //!   a chamfer): the print's own picture shows it.
 //!
@@ -28,7 +29,9 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{
+    MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize, says_typical,
+};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
@@ -39,6 +42,8 @@ use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 const LINEAR: [&str; 4] = ["distance", "hole_to_face", "hole_spacing", FROM_AXIS];
 const FROM_AXIS: &str = "hole_from_axis";
 const BOLT_CIRCLE: &str = "bolt_circle";
+/// Two angles this close are one, degrees.
+const SAME_ANGLE: f64 = 1e-6;
 /// Most places on the part one linear size is looked for at.
 const MAX_SPANS: usize = 400;
 /// Most flat faces at one level looked at.
@@ -146,6 +151,8 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let alike = Alike::same(size, None);
     // Every round of that size: the callout's is told by its leader, or where it stands.
     let own = if round.is_some() { rounds_of(rims, size, &alike) } else { Vec::new() };
+    // One for all of them is right at any.
+    let any = says_typical(&row.text) || usize::try_from(size.count).is_ok_and(|n| n > 1 && n >= count_rounds(own.clone()));
     let view = sheet.toward();
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
@@ -156,7 +163,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(_), _) => place::round_place(&own, sheet, lines),
+            (Some(_), _) => place::round_place(&own, sheet, lines, any),
             (_, BOLT_CIRCLE) => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
@@ -177,12 +184,27 @@ pub(super) struct Told {
     pub lines: Vec<Vec3>,
     /// For a row counted from the print's zero, where that is.
     pub zero: place::Zero,
+    /// Where its view's sizes are counted from, for one only its own line says is.
+    pub by_line: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, &self.zero))
+        let from = |zero| place::span_from_zero(sheet, spans, &self.lines, zero);
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| from(&self.zero)).or_else(|| from(&self.by_line))
     }
+}
+
+/// What a row's length could be counted from, by where its own line stands on its view. Empty where
+/// that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<place::Counted> {
+    let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
+    let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let all = Spans::of(st, rims, size, &Alike::as_printed(row, None), &sheet);
+    if all.more { Vec::new() } else { place::counted_from(&sheet, &all.spans, lines) }
 }
 
 /// Which of a row's sizes its callout could be for.
@@ -398,7 +420,7 @@ fn is_linear(what: &str) -> bool {
 }
 
 /// How many places on the part have a row's size, or one that rounds to it as printed: 1 for a size
-/// at one place, and for a chamfer or an angle, which is kept as a note and goes on none.
+/// at one place.
 pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>) -> usize {
     let Some(size) = row.size.as_ref() else { return 1 };
     let Some(cand) = size.candidates.get(pick.unwrap_or(0)) else { return 1 };
@@ -409,6 +431,11 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
         // "2X" on one is how many holes it has, or how many circles there are. "3X" on three circles
         // of three holes is taken for the circles: the size is the same on each.
         return if u32::try_from(circles).is_ok_and(|n| n == size.count) { 1 } else { circles };
+    }
+    match cand.what.as_str() {
+        "chamfer" => return chamfers(size, &alike),
+        "angle" if !size.by_hand => return angles(rims, cand),
+        _ => {}
     }
     let round = radius_of(cand).is_some();
     if !round && !is_linear(&cand.what) {
@@ -440,6 +467,34 @@ fn bolt_circles(size: &PrintSize, alike: &Alike) -> usize {
         }
     }
     apart.len().max(1)
+}
+
+/// How many chamfers have a row's size: each keeps a point, and one measured by both its legs is one.
+fn chamfers(size: &PrintSize, alike: &Alike) -> usize {
+    let mut apart: Vec<Vec3> = Vec::new();
+    let mut cut = alike.cut;
+    for (_, c) in alike.of(size).filter(|(_, c)| c.what == "chamfer") {
+        cut |= c.at.len() >= MAX_CANDIDATE_PARTS;
+        for p in c.at.iter().map(|p| Vec3::from(*p)) {
+            if !apart.iter().any(|q| place::same_point(*q, p)) {
+                apart.push(p);
+            }
+        }
+    }
+    if cut { apart.len().max(more_than(size)) } else { apart.len().max(1) }
+}
+
+/// 2 when more than one pair of the part's flat faces has an angle between them, from either side, else
+/// 1, as for a cone's own angle. The pairs are of ways the faces look, so how many there are is not how
+/// many places a person sees.
+fn angles(rims: &Rims, cand: &PrintCandidate) -> usize {
+    let ways: Vec<Vec3> = rims.flats.levels.iter().map(|l| l.dir).collect();
+    let is = |a: Vec3, b: Vec3| {
+        let between = solidcraft_kernel::angle_between_deg(a.into(), b.into());
+        [between, 180.0 - between].iter().any(|d| (d - cand.size).abs() <= SAME_ANGLE)
+    };
+    let pairs: usize = ways.iter().enumerate().map(|(k, a)| ways.iter().skip(k + 1).filter(|b| is(*a, **b)).count()).sum();
+    if cand.faces.len() == 2 { pairs.clamp(1, 2) } else { 1 }
 }
 
 /// How many places a row's callout speaks for when it goes on `cand`: its count, but a bolt circle's

@@ -878,7 +878,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         w.error = Some(refused);
     }
     for params in std::mem::take(&mut w.asked) {
-        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
+        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
     }
     // A vise's model file found changed makes toolpaths out of date without an edit: looked at again.
     if w.fixture_files.tick(app, ctx) {
@@ -1087,7 +1087,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         w.error = None;
     }
     let ctx = ui.ctx().clone();
-    apply(app, &ctx, &mut w, run);
+    apply(app, &ctx, &mut w, run, AskedBy::Form);
     app.manufacture = Some(w);
 }
 
@@ -1153,7 +1153,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         });
     });
     let ctx = ui.ctx().clone();
-    apply(app, &ctx, &mut w, run);
+    apply(app, &ctx, &mut w, run, AskedBy::List);
     app.manufacture = Some(w);
     if import {
         import_tools(app);
@@ -1187,8 +1187,42 @@ fn waiting_text(app: &SolveApp, program: &Value, op: &str) -> String {
     }
 }
 
-/// Run a form's or the tree's command; on success the form closes and what it made is picked.
-fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
+/// Who asked for a command: the open form (its Save), or the toolpath list, a menu or a drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AskedBy {
+    Form,
+    List,
+}
+
+/// The open form after a command from the list: it stays, with what is typed in it, unless what it
+/// is about is gone. A toolpath dragged to another setup is edited there.
+fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form> {
+    let has = |setup: &str| doc.manufacture.setups.iter().any(|s| s.id == setup);
+    // The setup the form's toolpath is in now; a new one's is the one it was started in.
+    let now_in = |editing: Option<&str>, setup: &str| match editing {
+        Some(op) => doc.manufacture.setups.iter().find(|s| s.operations.iter().any(|o| o.id == op)).map(|s| s.id.clone()),
+        None => has(setup).then(|| setup.to_string()),
+    };
+    match form {
+        Form::Setup(f) => f.editing.as_deref().is_none_or(has).then_some(Form::Setup(f)),
+        Form::Operation(mut f) => {
+            f.setup = now_in(f.editing.as_deref(), &f.setup)?;
+            Some(Form::Operation(f))
+        }
+        Form::Manual(mut f) => {
+            f.setup = now_in(f.editing.as_deref(), &f.setup)?;
+            // The toolpath a new entry was to go before is gone, or in another setup: it goes last.
+            f.before = f.before.take().filter(|b| now_in(Some(b), "").as_ref() == Some(&f.setup));
+            Some(Form::Manual(f))
+        }
+        Form::SaveTemplate(f) => has(&f.setup).then_some(Form::SaveTemplate(f)),
+        Form::Fixtures(f) => Some(Form::Fixtures(f)),
+    }
+}
+
+/// Run a form's or the list's command and pick what it made. Only the form that asked closes: one
+/// that is open while the list suppresses, moves or deletes another toolpath keeps what is typed.
+fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>, by: AskedBy) {
     let Some((id, params)) = run else { return };
     w.note = None;
     let result = if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
@@ -1220,7 +1254,10 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         Ok(v) => {
             w.error = None;
             w.note = kept_feeds(&app.session.doc, &v);
-            w.form = None;
+            w.form = match by {
+                AskedBy::Form => None,
+                AskedBy::List => w.form.take().and_then(|f| keep_form(&app.session.doc, f)),
+            };
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
             } else if let Some(setup) = v["setup"].as_str() {

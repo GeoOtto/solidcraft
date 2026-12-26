@@ -53,6 +53,7 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 | `places_list` | list, optional | Each place of a callout with a `count` of 2 or more: `{sub, label, at, model_value}`. `label` is the balloon and sub-number (`24.1`, or in two digits from ten places on: `24.01`), `at` a point on it in the model's coordinates and `model_value` that place's own measured size (left out where it isn't measured), both in the print's units. ProShop keeps one reading a dim, so a reader writes one row a place, tagged with its `label`. When the model does not have exactly `count` of them the list is left out, a warning says so and the row is not `accepted_by_person`: a row with a `count` of 2 or more and no full `places_list` is never accepted, a distance printed `2X` included (added 2026-12-24 within version 1; proshop-project #50) |
 | `nominal_text` | string | The callout as printed |
 | `tolerance_text` | string or null | Its tolerance as printed, when it has its own |
+| `tolerance_left` | string, optional | Another tolerance the print gives it that `upper`/`lower` don't hold (a frame, a second ±), as printed: for a person to check beside the limits, never in place of them (added 2026-12-25 within version 1) |
 | `nominal` | number or null | The nominal value |
 | `places` | number or null | Decimal places as printed |
 | `upper`, `lower` | number or null | Signed deviations from the nominal (`lower` is usually negative or 0) |
