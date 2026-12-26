@@ -236,6 +236,14 @@ fn finite(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
 }
 
+/// The radius of a hole already there that is open from `top` but stops short of `bottom`, and
+/// the height it goes down to.
+fn open_above(hole: &BoreHole, top: f64, bottom: f64) -> Option<(f64, f64)> {
+    let foot = hole.start_bottom.filter(|z| *z > bottom + 1e-9 && *z < top)?;
+    let radius = hole.start_diameter.map(|s| s / 2.0).filter(|s| s.is_finite() && *s > 0.0)?;
+    hole.start_top.is_none_or(|z| z >= top - 1e-9).then_some((radius, foot))
+}
+
 /// The radius of the hole already there, when it goes from `top` to `bottom`.
 fn open_through(hole: &BoreHole, top: f64, bottom: f64) -> Option<f64> {
     hole.start_diameter.map(|s| s / 2.0).filter(|s| {
@@ -414,18 +422,23 @@ pub fn bore(
         // the ring leaves it nothing to cut, Verify Vera on #468), the stock's outline (outside),
         // or nothing (from solid: the first ring is a full-width cut).
         let mut open = if spec.internal { pilot } else { Some(hole.start_diameter.map_or(wall + stock, |s| (s / 2.0).max(wall + stock))) };
+        let short = open_above(hole, top, bottom).filter(|_| spec.internal);
         for edge in &edges {
             // Only the stock the ring takes away counts: inside, from what is open out to its
             // edge; outside, from its edge out to what is open.
-            let width = open.map_or(d, |o| (if spec.internal { edge - o } else { o - edge }).max(0.0));
-            if width > ae_limit + 1e-9 {
+            let width = |open: Option<f64>| open.map_or(d, |o| (if spec.internal { edge - o } else { o - edge }).max(0.0));
+            if width(open) > ae_limit + 1e-9 {
                 let rc = if spec.internal { edge - r } else { edge + r };
+                // Down a drilled hole that stops short, only the turns below its foot may be over
+                // the limit (a casting's bores, 2026-12-25: said all the way down).
+                let below = short.filter(|(s, _)| width(Some(open.map_or(*s, |o| o.max(*s)))) <= ae_limit + 1e-9).map(|(_, foot)| foot);
+                let over = below.map_or(turns, |foot| (((foot - bottom) * turns as f64 / (top - bottom) - 1e-9).ceil().max(1.0) as usize).min(turns));
                 findings.push(Finding {
-                    at: [hole.at.x + rc, hole.at.y, top],
+                    at: [hole.at.x + rc, hole.at.y, below.unwrap_or(top)],
                     kind: FindingKind::EngagementOverLimit {
                         angle: ring_engagement(spec.internal, rc, r, open),
                         limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
-                        length: 2.0 * PI * rc * (turns + 1) as f64,
+                        length: 2.0 * PI * rc * (over + 1) as f64,
                         mean: None,
                         load: None,
                     },
