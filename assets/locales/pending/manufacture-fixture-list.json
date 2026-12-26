@@ -16,8 +16,8 @@
     "ui.cam.fixlib_pieces": "pieces: {count}",
     "ui.cam.fixlib_remove_ask": "Remove {name} from the library?",
     "ui.cam.fixlib_rename": "Change the nickname",
-    "ui.cam.fixlib_starred": "new setups start with it",
-    "ui.cam.fixlib_start_with": "Start new setups with it"
+    "ui.cam.fixlib_starred": "shown first",
+    "ui.cam.fixlib_start_with": "Show it first"
   },
   "ar": {
     "ui.cam.fix_short_clamp": "مشبك",
@@ -36,8 +36,8 @@
     "ui.cam.fixlib_pieces": "القطع: {count}",
     "ui.cam.fixlib_remove_ask": "هل تريد إزالة {name} من المكتبة؟",
     "ui.cam.fixlib_rename": "تغيير الاسم المختصر",
-    "ui.cam.fixlib_starred": "تبدأ الإعدادات الجديدة به",
-    "ui.cam.fixlib_start_with": "بدء الإعدادات الجديدة به"
+    "ui.cam.fixlib_starred": "يظهر أولاً",
+    "ui.cam.fixlib_start_with": "إظهاره أولاً"
   },
   "de": {
     "ui.cam.fix_short_clamp": "Spanner",
@@ -56,8 +56,8 @@
     "ui.cam.fixlib_pieces": "Teile: {count}",
     "ui.cam.fixlib_remove_ask": "{name} aus der Bibliothek entfernen?",
     "ui.cam.fixlib_rename": "Spitznamen ändern",
-    "ui.cam.fixlib_starred": "neue Aufspannungen beginnen damit",
-    "ui.cam.fixlib_start_with": "Neue Aufspannungen damit beginnen"
+    "ui.cam.fixlib_starred": "wird zuerst gezeigt",
+    "ui.cam.fixlib_start_with": "Zuerst zeigen"
   },
   "he": {
     "ui.cam.fix_short_clamp": "מהדק",
@@ -76,8 +76,8 @@
     "ui.cam.fixlib_pieces": "חלקים: {count}",
     "ui.cam.fixlib_remove_ask": "להסיר את {name} מהספרייה?",
     "ui.cam.fixlib_rename": "שינוי הכינוי",
-    "ui.cam.fixlib_starred": "מערכים חדשים מתחילים איתו",
-    "ui.cam.fixlib_start_with": "התחלת מערכים חדשים איתו"
+    "ui.cam.fixlib_starred": "מוצג ראשון",
+    "ui.cam.fixlib_start_with": "הצגה ראשונה"
   },
   "ja": {
     "ui.cam.fix_short_clamp": "クランプ",
@@ -96,8 +96,8 @@
     "ui.cam.fixlib_pieces": "部品: {count}",
     "ui.cam.fixlib_remove_ask": "{name} をライブラリから削除しますか?",
     "ui.cam.fixlib_rename": "ニックネームを変更",
-    "ui.cam.fixlib_starred": "新しいセットアップはこれで始まります",
-    "ui.cam.fixlib_start_with": "新しいセットアップをこれで始める"
+    "ui.cam.fixlib_starred": "最初に表示されます",
+    "ui.cam.fixlib_start_with": "最初に表示"
   },
   "ko": {
     "ui.cam.fix_short_clamp": "클램프",
@@ -116,8 +116,8 @@
     "ui.cam.fixlib_pieces": "구성품: {count}",
     "ui.cam.fixlib_remove_ask": "라이브러리에서 {name}을(를) 제거할까요?",
     "ui.cam.fixlib_rename": "별칭 변경",
-    "ui.cam.fixlib_starred": "새 셋업은 이것으로 시작합니다",
-    "ui.cam.fixlib_start_with": "새 셋업을 이것으로 시작"
+    "ui.cam.fixlib_starred": "맨 앞에 표시됨",
+    "ui.cam.fixlib_start_with": "맨 앞에 표시"
   },
   "vi": {
     "ui.cam.fix_short_clamp": "Kẹp",
@@ -136,8 +136,8 @@
     "ui.cam.fixlib_pieces": "số chi tiết: {count}",
     "ui.cam.fixlib_remove_ask": "Xóa {name} khỏi thư viện?",
     "ui.cam.fixlib_rename": "Đổi biệt danh",
-    "ui.cam.fixlib_starred": "thiết lập mới bắt đầu với nó",
-    "ui.cam.fixlib_start_with": "Bắt đầu thiết lập mới với nó"
+    "ui.cam.fixlib_starred": "hiện trước tiên",
+    "ui.cam.fixlib_start_with": "Hiện trước tiên"
   },
   "zh": {
     "ui.cam.fix_short_clamp": "压板",
@@ -156,7 +156,7 @@
     "ui.cam.fixlib_pieces": "组件：{count}",
     "ui.cam.fixlib_remove_ask": "从库中移除 {name}？",
     "ui.cam.fixlib_rename": "更改昵称",
-    "ui.cam.fixlib_starred": "新装夹默认使用",
-    "ui.cam.fixlib_start_with": "新装夹默认使用它"
+    "ui.cam.fixlib_starred": "优先显示",
+    "ui.cam.fixlib_start_with": "优先显示"
   }
 }

@@ -609,8 +609,10 @@ fn pick_list(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, k
     } else {
         let mut pieces: Vec<(usize, &FixtureDef)> =
             f.library.iter().enumerate().filter(|(_, d)| listed(d, kind) && found_by(d, &f.build.find)).collect();
-        // Those the shop gave a name first: that is what they are looked for by.
-        pieces.sort_by_key(|(_, d)| d.nickname.is_none());
+        // The one with the star first, then those the shop gave a name: that is what they are
+        // looked for by.
+        let starred = |d: &FixtureDef| f.default_fixture.as_deref() == Some(d.id.as_str());
+        pieces.sort_by_key(|(_, d)| (!starred(d), d.nickname.is_none()));
         for (k, d) in pieces {
             places.push(k);
             list.push(Fixture {
@@ -620,7 +622,7 @@ fn pick_list(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, k
                 name: d.called(),
                 part: if d.called() == d.name { "" } else { &d.name },
                 detail: String::new(),
-                starred: false,
+                starred: starred(d),
                 menu: Vec::new(),
             });
         }

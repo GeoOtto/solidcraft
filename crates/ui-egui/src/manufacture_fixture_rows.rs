@@ -119,7 +119,7 @@ pub(crate) fn show(
             under(ui, k);
         }
         if big {
-            ui.add_space(gap);
+            ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
         }
     }
     asked
@@ -194,7 +194,7 @@ fn line(ui: &egui::Ui, folder: &str, f: &Fixture<'_>, at: Rect, response: &Respo
     ui.painter().galley(pos2(left, below), second, t.form_dim);
 }
 
-/// The star of the fixture new setups start with, its left edge in the middle of `left`.
+/// The star of the fixture shown first when one is picked, its left edge in the middle of `left`.
 fn star(ui: &egui::Ui, left: egui::Pos2) {
     let at = Rect::from_min_size(pos2(left.x, left.y - STAR / 2.0), vec2(STAR, STAR));
     ui_kit::icons::paint_ink(ui.painter(), at, "star", Tokens::get().warning);

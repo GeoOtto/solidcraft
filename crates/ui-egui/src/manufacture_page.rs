@@ -80,7 +80,11 @@ fn tile_words(ui: &egui::Ui, label: &str, width: f32, ink: egui::Color32, small:
             return plain;
         }
     }
-    let size = if small { least } else { t.font_small };
+    // Two lines break between words, never inside one: the longest one sets the size.
+    let longest = |size: f32| {
+        label.split_whitespace().map(|w| ui.painter().layout_no_wrap(w.to_owned(), FontId::proportional(size), ink).size().x).fold(0.0, f32::max)
+    };
+    let size = if small { least * (width / longest(least).max(1.0)).clamp(0.75, 1.0) } else { t.font_small };
     let mut job = egui::text::LayoutJob::simple(label.to_owned(), FontId::proportional(size), ink, width);
     job.wrap.max_rows = 2;
     if small {

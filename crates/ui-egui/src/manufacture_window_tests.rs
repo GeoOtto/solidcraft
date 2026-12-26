@@ -2034,6 +2034,11 @@ fn stock_shapes_and_fixture_kinds_are_on_one_line_and_fixtures_three_across() {
     let [first, second, third, fourth] = ["v3", "v0", "v1", "v2"].map(|k| rect(&format!("cam:fix-piece:{k}")));
     assert!(first.top() == third.top() && first.right() < second.left() && second.right() < third.left(), "{first} {second} {third}");
     assert!(fourth.top() >= first.bottom(), "{fourth}");
+    // The one with the star goes before them all.
+    f.workholding.default_fixture = Some("v2".into());
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    assert_eq!(rect("cam:fix-piece:v2"), first);
+    f.workholding.default_fixture = None;
     h.app.preferences.cam_fixture_pictures = false;
     panel.frame(&mut h.app, &mut f, Vec::new());
     assert!(rect("cam:fix-piece:v0").top() >= rect("cam:fix-piece:v3").bottom(), "one to a line");
