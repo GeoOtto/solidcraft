@@ -322,6 +322,12 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
     Ok(regions)
 }
 
+/// The whole disc an arc runs round.
+fn disc_of(s: &Seg2) -> Option<Region2> {
+    let Seg2::Arc { center, radius, .. } = s else { return None };
+    Some(Region2 { outer: Loop2::circle(*center, *radius), holes: Vec::new() })
+}
+
 /// The areas a pocket or adaptive clears for the picked `face`: the floor's own, straight across the
 /// holes and lower pockets that open in it. Before those are cut the stock is solid there, and left
 /// round it stands as a post the next tool runs into (SurfCAM round part, 2026-12-23). Only where
@@ -344,6 +350,11 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
     // Nothing of the part above the floor at all reads as an empty section.
     let above = section_clear(frame, b, &[at + up, at + 3.0 * up, at + 10.0 * up]).map_err(|e| format!("`{reference}`: {e}"))?;
     let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    let round: Vec<Region2> = regions
+        .iter()
+        .flat_map(|r| bites(r).into_iter().filter_map(|s| disc_of(&s)).chain([Region2 { outer: r.outer.clone(), holes: Vec::new() }]))
+        .collect();
+    let above = section_near(&above, &round);
     // The holes of the part just below the floor, read only where an outline is bitten into.
     let below = match regions.iter().all(|r| bites(r).is_empty()) {
         true => Vec::new(),
@@ -358,7 +369,7 @@ fn cleared_floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> 
             if !below.iter().flat_map(|r| &r.holes).any(|lp| fills_disc(lp, center, radius)) {
                 continue;
             }
-            let disc = [Region2 { outer: Loop2::circle(center, radius), holes: Vec::new() }];
+            let Some(disc) = disc_of(&arc).map(|d| [d]) else { continue };
             let pieces = if above.is_empty() { disc.to_vec() } else { cut(&disc, &above, solidcraft_kernel_api::BoolOp::Cut)? };
             // What the wall parts from the floor is not the floor's.
             open.extend(
@@ -492,10 +503,38 @@ fn fills_disc(lp: &Loop2, center: Vec2, radius: f64) -> bool {
         && Region2 { outer: lp.clone(), holes: Vec::new() }.area().abs() >= 0.5 * std::f64::consts::PI * radius * radius
 }
 
+/// The box round `lp`: its low and its high corner. `None` for a loop of nothing.
+fn box_of(lp: &Loop2) -> Option<Window> {
+    use solidcraft_math::prelude::*;
+    lp.segs
+        .iter()
+        .map(|s| s.bounds())
+        .map(|b| ([b.min.x, b.min.y], [b.max.x, b.max.y]))
+        .reduce(|(a, b), (c, d)| ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]))
+}
+
+/// Whether two boxes stand apart by more than a hair.
+fn boxes_apart(a: &Window, b: &Window) -> bool {
+    (0..2).any(|k| a.0[k] > b.1[k] + BESIDE || b.0[k] > a.1[k] + BESIDE)
+}
+
+/// `section` with only what matters to a boolean that stays inside `at`: without the regions
+/// whose boxes stand off all of `at`, nor the holes that do. A plate's section has every pocket of
+/// the plate in it, and one floor meets one of them.
+fn section_near(section: &[Region2], at: &[Region2]) -> Vec<Region2> {
+    let near: Vec<Window> = at.iter().filter_map(|r| box_of(&r.outer)).collect();
+    let off = |lp: &Loop2| box_of(lp).is_some_and(|bx| near.iter().all(|n| boxes_apart(&bx, n)));
+    let kept = section.iter().filter(|r| !off(&r.outer));
+    kept.map(|r| Region2 { outer: r.outer.clone(), holes: r.holes.iter().filter(|h| !off(h)).cloned().collect() }).collect()
+}
+
 /// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
 /// clears it.
 fn lies_in(region: &Region2, other: &Region2) -> bool {
     use solidcraft_math::prelude::*;
+    if matches!((box_of(&region.outer), box_of(&other.outer)), (Some(a), Some(b)) if boxes_apart(&a, &b)) {
+        return false;
+    }
     !region.outer.segs.is_empty()
         && region.outer.segs.iter().all(|s| {
             [s.start(), s.mid()].iter().all(|p| matches!(Solidcore.region_place(other, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
@@ -512,6 +551,7 @@ fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> boo
     let up = CLOSED_IN_ABOVE.max(section_clearance(b));
     let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
     let Ok(section) = section_clear(frame, b, &heights) else { return false };
+    let section = section_near(&section, std::slice::from_ref(region));
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     // A free-form wall's outline is read as an arc by itself at the floor and above it.
     let around = b.body.topology().face_edge_loops(face).unwrap_or_default();
@@ -538,7 +578,7 @@ fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> 
     let one = std::slice::from_ref(region);
     solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, one, BESIDE)
         .ok()
-        .and_then(|round| Solidcore.region_boolean(&round, &section, solidcraft_kernel_api::BoolOp::Intersect, 1e-6).ok())
+        .and_then(|round| Solidcore.region_boolean(&round, &section_near(&section, &round), solidcraft_kernel_api::BoolOp::Intersect, 1e-6).ok())
         .is_some_and(|met| !met.is_empty())
 }
 
@@ -594,6 +634,19 @@ pub(crate) struct FloorPicks {
 
 /// Reads the picked `faces` (floors, or edges of an opening) to clear down to the bottom of `passes`.
 pub(crate) fn floor_picks(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    faces: &[String],
+    from_outside: bool,
+    passes: &Passes,
+) -> FloorPicks {
+    sections_once(|| floor_picks_read(st, bodies, frame, tool, faces, from_outside, passes))
+}
+
+/// [`floor_picks`], reading every section it asks for.
+fn floor_picks_read(
     st: &ModelState,
     bodies: &[String],
     frame: &Frame,
@@ -815,6 +868,11 @@ const BESIDE: f64 = 0.01;
 /// from outside the stock (a top with no wall beside it) is meant to stay. A toolpath not made at
 /// all already says so in red.
 fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
+    sections_once(|| floors_left(st, setup, frame, strategy, tool, made))
+}
+
+/// [`floors_not_cut`], reading every section it asks for.
+fn floors_left(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
     let (faces, passes, from_outside) = match strategy {
         Strategy::Pocket2d { faces, passes, .. } => (faces, passes, false),
         Strategy::Adaptive2d { faces, passes, from_outside, .. } => (faces, passes, *from_outside),
@@ -1616,7 +1674,9 @@ fn edge_chains_read(
             let smooth = left == right && !meets(&inner, above)? && !meets(&outer, above)? && meets(&inner, own_below)? && meets(&outer, own_below)?;
             if smooth {
                 for width in CHAIN_LOOK {
-                    let Ok(Some((inner, outer))) = strips(&area, &segs, width) else { continue };
+                    // By the edge's own two sides: a floor narrower than the strip would give what
+                    // lies past it to the other side, and the air would be read there.
+                    let Some((inner, outer)) = sides_of(&segs, width).or_else(|| strips(&area, &segs, width).ok().flatten()) else { continue };
                     let (Ok(above), Ok(below)) = (own(width / 4.0), own(-width / 4.0)) else { continue };
                     let share = |strip: &[Region2]| -> std::result::Result<f64, String> {
                         let whole = strip.iter().map(region_area).sum::<f64>();
@@ -1737,6 +1797,31 @@ fn strips(area: &Region2, segs: &[Seg2], width: f64) -> std::result::Result<Opti
     let inner = Solidcore.region_boolean(&band, area, solidcraft_kernel_api::BoolOp::Intersect, 1e-7).map_err(words)?;
     let outer = Solidcore.region_boolean(&band, area, solidcraft_kernel_api::BoolOp::Cut, 1e-7).map_err(words)?;
     Ok(Some((inner, outer)))
+}
+
+/// The strips `width` wide on the left and on the right of the chain `segs`, kept off its ends as
+/// [`strips`] are. `None` where an arc is too small for one, or the kernel can't join them.
+fn sides_of(segs: &[Seg2], width: f64) -> Option<(Vec<Region2>, Vec<Region2>)> {
+    use solidcraft_math::prelude::*;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for g in segs {
+        let l = g.length();
+        if l <= 4.0 * CHAIN_PROBE {
+            continue;
+        }
+        let off = (2.0 * width).min(l / 4.0);
+        let g = g.part(off / l, 1.0 - off / l);
+        // Round the strip with its area on the left: out along one side and back along the other.
+        let band = |out: Seg2, back: Seg2| -> Option<Region2> {
+            let back = seg_reversed(&back)?;
+            let (a, b) = (Seg2::Line { a: out.end(), b: back.start() }, Seg2::Line { a: back.end(), b: out.start() });
+            Some(Region2 { outer: Loop2 { segs: vec![out, a, back, b] }, holes: Vec::new() })
+        };
+        left.push(band(g, solidcraft_cam_toolpath::moved_right(&g, -width)?)?);
+        right.push(band(solidcraft_cam_toolpath::moved_right(&g, width)?, g)?);
+    }
+    let joined = |all: Vec<Region2>| Solidcore.region_boolean(&all, &[], solidcraft_kernel_api::BoolOp::Union, 1e-7).ok().filter(|r| !r.is_empty());
+    Some((joined(left)?, joined(right)?))
 }
 
 /// The area of `r`: its outline less its holes.
@@ -2484,9 +2569,83 @@ fn clear_of_flats(frame: &Frame, b: &ModelBody, z: f64) -> Option<f64> {
     (clear > near).then(|| z.max(below + clear).min(above - clear))
 }
 
+/// A section read while picks are ([`sections_once`]): its body, plane and heights, and the answer.
+struct SectionKept {
+    body: solidcraft_kernel::Body,
+    at: Vec<u64>,
+    section: std::result::Result<Vec<Region2>, String>,
+}
+
+/// Most sections [`sections_once`] keeps at a time: the picks of one operation lie at few heights.
+const MOST_SECTIONS: usize = 16;
+
+thread_local! {
+    /// The sections kept by [`sections_once`] on this thread; `None` outside it.
+    static SECTIONS: std::cell::RefCell<Option<Vec<SectionKept>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A section that takes longer than this (seconds) has a stage line of its own.
+const SLOW_SECTION: f64 = 0.1;
+
+/// `f`, with each section [`section_clear`] reads in it on this thread read once: every floor
+/// picked at one height asks for the same ones, several times each, and a section of a plate with
+/// forty pockets takes as long as cutting them all.
+fn sections_once<R>(f: impl FnOnce() -> R) -> R {
+    /// Lets the kept sections go, also when `f` panics.
+    struct Done(Option<Vec<SectionKept>>);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            SECTIONS.with(|s| *s.borrow_mut() = self.0.take());
+        }
+    }
+    let _done = Done(SECTIONS.with(|s| s.borrow_mut().replace(Vec::new())));
+    f()
+}
+
 /// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
-/// from the face below it. The first refusal is kept for when none reads.
+/// from the face below it. Inside [`sections_once`] the same one is read once.
 fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    if SECTIONS.with(|s| s.borrow().is_none()) {
+        return section_read(frame, b, heights);
+    }
+    let at: Vec<u64> = [frame.origin, frame.x, frame.y, frame.z].iter().flatten().chain(heights).map(|v| v.to_bits()).collect();
+    let had = SECTIONS.with(|s| s.borrow().iter().flatten().find(|k| k.at == at && k.body.same_shape(&b.body)).map(|k| k.section.clone()));
+    if let Some(section) = had {
+        return section;
+    }
+    let section = section_read(frame, b, heights);
+    SECTIONS.with(|s| {
+        if let Some(kept) = s.borrow_mut().as_mut() {
+            if kept.len() >= MOST_SECTIONS {
+                kept.remove(0);
+            }
+            kept.push(SectionKept { body: b.body.clone(), at, section: section.clone() });
+        }
+    });
+    section
+}
+
+/// [`section_clear`], read off the body. The first refusal is kept for when none reads.
+fn section_read(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    #[cfg(test)]
+    SECTIONS_READ.with(|n| n.set(n.get() + 1));
+    let started = web_time::Instant::now();
+    let read = section_at_first(frame, b, heights);
+    let took = started.elapsed().as_secs_f64();
+    if took > SLOW_SECTION {
+        solidcraft_cam_surface::stage_times::print(if read.is_ok() { "one section of a body" } else { "one section of a body, refused" }, took);
+    }
+    read
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many sections this thread read off a body (tests).
+    pub(crate) static SECTIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The section [`section_read`] times.
+fn section_at_first(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
     let mut first = None;
     for &z in heights {
         let clear = clear_of_flats(frame, b, z).ok_or_else(|| "between two flat faces too close to read apart".to_string());
@@ -3347,7 +3506,9 @@ fn geometry(
             }
         }
         Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+            let mut clock = solidcraft_cam_surface::stage_times::Clock::new("open contour's picks");
             let read = edge_chains(st, bodies, frame, edges, *side, None)?;
+            clock.lap("the edges and their air side");
             for (reference, why) in &read.left_out {
                 leave_out(reference, why.clone());
             }
@@ -3374,6 +3535,7 @@ fn geometry(
                     }
                 }
             }
+            clock.lap("the whole part, a slab at a time");
             // Kept out of the picked bodies where they stand over the chains, as a closed contour is.
             if *side != Side::On {
                 let (own, not_kept) = own_part(st, frame, tool, &read.used, &read.heights, false);
@@ -3381,6 +3543,8 @@ fn geometry(
                 g.lowest_pick = lowest_of_several(&read.heights);
                 read_notes.extend(not_kept);
             }
+            clock.lap("what stands over the picks");
+            clock.report();
             g.open_chains = read.chains;
             g.regions = read.closed;
             g.openings = read.closed_openings;
@@ -7141,7 +7305,9 @@ fn strategy_toolpath(
                 made
             }
             None => {
+                let mut clock = solidcraft_cam_surface::stage_times::Clock::new("2.5D toolpath");
                 let (mut geometry, mut used, picks) = geometry(st, setup, frame, strategy, tool)?;
+                clock.lap("the picks and the part round them read");
                 // A named thread gives the sizes the operation leaves blank.
                 let (named, named_notes) = super::manufacture_thread_name::sized(op);
                 let op = &*named;
@@ -7173,6 +7339,7 @@ fn strategy_toolpath(
                         used.extend(from.stock.bodies());
                     }
                 }
+                clock.lap("the other bodies and what stands before it");
                 let trim_stock = if trims { rest_stock } else { None };
                 let lifted = if over_stock { start_over_stock(cut_setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut geometry) } else { None };
                 let (op, tops, lift_notes) = match &lifted {
@@ -7207,7 +7374,10 @@ fn strategy_toolpath(
                         None => solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, None, quit).map_err(|e| e.to_string())?,
                     },
                 };
+                clock.lap("the moves, with the fixtures");
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
+                clock.lap("floors left uncut looked for");
+                clock.report();
                 // What reading the picks found (an edge left out, a modelled chamfer the tool won't match).
                 raw.findings.extend(picks);
                 raw.findings.extend(probed);

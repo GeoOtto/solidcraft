@@ -8035,3 +8035,85 @@ fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
     add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(0.1, 0.0)}));
     assert!(!covered(&mut s));
 }
+
+/// One 2D pocket on the floors, all at one height, of `across` by `up` square pockets in a plate,
+/// each with a hole through its middle.
+fn plate_of_pockets(across: u32, up: u32) -> (Session, String) {
+    let mut s = Session::default();
+    let (w, h) = (80.0 * f64::from(across), 80.0 * f64::from(up));
+    run(&mut s, "solid.box", json!({"length": w, "width": h, "height": 75, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for (a, b) in (0..across).flat_map(|a| (0..up).map(move |b| (80.0 * f64::from(a), 80.0 * f64::from(b)))) {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 56, "width": 56, "height": 25, "corner": [a + 12.0, b + 12.0, 50], "operation": "cut", "targets": ["Part"]}),
+        );
+        run(&mut s, "solid.cylinder", json!({"diameter": 5, "height": 50, "base": [a + 40.0, b + 40.0, 0], "operation": "cut", "targets": ["Part"]}));
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let stock = json!({"side": 2.0, "top": 1.0, "bottom": 2.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": stock}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let up = |f: &usize| matches!(true_shape::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 50.0).abs() < 1e-6);
+    let floors: Vec<String> = (0..b.body.face_count()).filter(up).map(|f| format_geometry_ref("Part", &names[f])).collect();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": floors, "passes": passes(75.0, 50.0)}));
+    (s, op)
+}
+
+/// Every floor of a plate asked for the same section of it, some six times each: forty pockets took
+/// 18 s to generate and .02 s to cut. One read serves them all, once for the picks and once for the
+/// look at what was left.
+#[test]
+fn floors_at_one_height_read_the_part_once() {
+    let (mut s, op) = plate_of_pockets(3, 2);
+    SECTIONS_READ.with(|n| n.set(0));
+    let found = findings_of(&mut s, &op);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(SECTIONS_READ.with(std::cell::Cell::get), 2);
+    // Each pocket is cut to its floor, straight over its hole.
+    let c = cuts_at(&mut s, &op, 50.0);
+    for (x, y) in [(40.0, 40.0), (120.0, 40.0), (200.0, 40.0), (40.0, 120.0), (120.0, 120.0), (200.0, 120.0)] {
+        let near = |p: &&[f64; 3]| (p[0] - x).abs() <= 23.0 + 1e-6 && (p[1] - y).abs() <= 23.0 + 1e-6;
+        assert!(c.iter().filter(near).count() > 20, "the pocket at {x}, {y}");
+    }
+}
+
+/// A wall 10 high with a step `wide` at its foot over a drop of 12, its foot rounded or sharp: the
+/// open contour along the foot runs the whole wall with a tool wider than the step, out past
+/// both ends, and says nothing.
+#[test]
+fn an_open_chain_on_a_step_narrower_than_the_tool_is_cut() {
+    for (wide, round) in [(4.0, 0.0), (3.0, 2.0), (0.4, 2.0), (30.0, 2.0)] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        let deep = 6.0 + round + wide;
+        run(&mut s, "solid.box", json!({"length": 80, "width": deep, "height": 10, "corner": [0, 0, 20], "operation": "cut", "targets": ["Part"]}));
+        run(&mut s, "solid.box", json!({"length": 80, "width": 6, "height": 12, "corner": [0, 0, 8], "operation": "cut", "targets": ["Part"]}));
+        if round > 0.0 {
+            run(&mut s, "solid.fillet", json!({"edges": [[40, deep, 20]], "radius": round, "body": "Part"}));
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let setup = run(
+            &mut s,
+            "cam.setup.create",
+            json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+        )["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let foot = edge_where(&s, |p| (p.y - (6.0 + wide)).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [foot], "passes": passes(30.0, 20.0), "side": "outside", "open_chain": true});
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        let c = cuts_at(&mut s, &op, 20.0);
+        assert!(!found.iter().any(|(k, _)| k == "not_made" || k == "pick_left_out" || k == "part_blocked"), "{wide} wide, {round} round: {found:?}");
+        assert!(!c.is_empty() && c.iter().all(|p| (p[1] - (1.0 + wide)).abs() < 1e-6), "{wide} wide, {round} round: {c:?}");
+        let (lo, hi) = c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        assert!(lo < -5.0 && hi > 85.0, "{wide} wide, {round} round: from {lo} to {hi}");
+    }
+}

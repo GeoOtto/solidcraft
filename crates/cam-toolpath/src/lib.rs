@@ -48,6 +48,7 @@ pub mod fixtures;
 pub mod floor_left;
 mod geom2;
 mod grow;
+pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
 pub mod link;

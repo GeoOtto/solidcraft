@@ -640,7 +640,7 @@ fn notch_cut_holds(grown: &Loop2, left_out: &[Seg2], gone: &[Seg2], d: f64) -> b
 
 /// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
 /// centre when it turns left (counter-clockwise) and nearer when it turns right.
-pub(crate) fn moved_right(s: &Seg2, d: f64) -> Option<Seg2> {
+pub fn moved_right(s: &Seg2, d: f64) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => {
             let n = -(b - a).normalized()?.perp() * d;

@@ -290,7 +290,15 @@ pub fn chain_path<K: Regions>(
     notes: &mut Vec<Finding>,
 ) -> Result<ChainPath, ToolpathError> {
     let side = |t: Vec2| side_of(oc, t);
-    let mut segs = match beside(kernel, oc, d, stop) {
+    // On a floor (the air inside its outline) only the walls that stand over it are in the way: its
+    // other edges are open, and the tool may hang out over them. Kept whole inside the outline, a
+    // tool wider than a step had no pass along the step's wall, and one along a floor that narrows
+    // stopped where it did. Without the part's walls the outline is all there is to keep to.
+    let over_open_edges = || {
+        let alone = if oc.on || oc.outside_area || d <= TOL || run.part.is_empty() { None } else { beside_alone(oc, d) };
+        alone.filter(|way| way.iter().all(|s| clear_of_part(s, d, run)))
+    };
+    let mut segs = match over_open_edges().map_or_else(|| beside(kernel, oc, d, stop), Ok) {
         // The rest of the outline stops the offset: the picked edges alone give the pass.
         Err(refused @ ToolpathError::Kernel(_)) => {
             stop.check()?;
@@ -770,6 +778,40 @@ mod tests {
         let said = said_of(&roughs, &finishes);
         assert_eq!(said.len(), 3, "{said:?}");
         assert!([&run_out, &alone, &red].iter().all(|f| said.contains(f)), "{said:?}");
+    }
+
+    #[test]
+    fn a_pass_along_a_steps_wall_hangs_over_its_open_edge() {
+        let at = |x: f64, y: f64| Vec2::new(x, y);
+        let block = |name: &str, pts: &[(f64, f64)]| probe::Obstacle {
+            name: name.into(),
+            kind: probe::ObstacleKind::Part,
+            regions: vec![Region2 { outer: Loop2::polygon(&pts.iter().map(|(x, y)| at(*x, *y)).collect::<Vec<_>>()), holes: Vec::new() }],
+            bottom: 0.0,
+            top: 9.0,
+        };
+        // A step's floor at Z0, 7 deep up to x 50 and 19 from there on, its wall behind it at y 0.
+        let floor = [(0.0, 0.0), (0.0, -7.0), (50.0, -7.0), (50.0, -19.0), (90.0, -19.0), (90.0, 0.0)];
+        let area = Region2 { outer: Loop2::polygon(&floor.map(|(x, y)| at(x, y))), holes: Vec::new() };
+        let oc = OpenChain { chain: vec![area.outer.segs[5]], area, outside_area: false, on: false };
+        let wall = block("wall", &[(0.0, 0.0), (90.0, 0.0), (90.0, 30.0), (0.0, 30.0)]);
+        let across = block("across", &[(0.0, -15.0), (45.0, -15.0), (45.0, -7.0), (0.0, -7.0)]);
+        let stock = Some(([0.0, -19.0], [90.0, 30.0]));
+        let mut notes = Vec::new();
+        // A 12 mm tool, wider than the narrow end, along the whole wall and out past both ends.
+        let run = RunOut { stock, part: &[&wall], floor: 0.0 };
+        let cp = chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).unwrap();
+        let xs: Vec<f64> = cp.segs.iter().flat_map(|s| [s.start().x, s.end().x]).collect();
+        assert!(xs.iter().any(|x| *x < -6.0) && xs.iter().any(|x| *x > 96.0), "{:?}", cp.segs);
+        assert!(cp.segs.iter().all(|s| (s.start().y + 6.0).abs() < 1e-9 && (s.end().y + 6.0).abs() < 1e-9), "{:?}", cp.segs);
+        assert!(notes.is_empty(), "{notes:?}");
+        // The narrow end alone, and a second wall across it: no room there, and none is made up.
+        let narrow =
+            Region2 { outer: Loop2::polygon(&[(0.0, 0.0), (0.0, -7.0), (45.0, -7.0), (45.0, 0.0)].map(|(x, y)| at(x, y))), holes: Vec::new() };
+        let oc = OpenChain { chain: vec![narrow.outer.segs[3]], area: narrow, outside_area: false, on: false };
+        assert!(chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).is_ok());
+        let slot = RunOut { stock, part: &[&wall, &across], floor: 0.0 };
+        assert_eq!(chain_path(&Solidcore, &oc, 6.0, 6.0, &slot, Stop::NEVER, &mut notes), Err(ToolpathError::ToolDoesNotFit));
     }
 
     #[test]
