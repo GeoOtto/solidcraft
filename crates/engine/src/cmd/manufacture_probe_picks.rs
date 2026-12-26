@@ -705,6 +705,10 @@ fn between(feature: ProbeFeature, (low, high): (f64, f64)) -> ProbeFeature {
     }
 }
 
+/// The most (mm; 1/32 in) a toolpath may have taken off a side of the bar for it to be
+/// probed still, with a red line that says how much: more, and that side of the bar is gone.
+const SKIMMED: f64 = 0.79375;
+
 /// What the toolpaths before a probing surely left of `feature`, a side or the top of the bar,
 /// where the ball (its radius `ball`) comes to it; `None` for nothing. A wall keeps its place and
 /// loses height, a top keeps its height and loses room. `skims` for a wall they may have cut by
@@ -732,11 +736,14 @@ fn left_of(
                 spots.fold(vec![ends], |spans, (x, y)| both(&spans, &surely(&left.upright(x, y), left.floor_skin(), ends)))
             };
             // A wall cut by less than the skin shows or not by where the grid's rows fall: one that
-            // is gone is asked for that much deeper, and what came off it is said.
-            let Some(stands) = [INSIDE, skin].into_iter().map(at).find(|spans| !spans.is_empty()) else { return Ok(None) };
+            // is gone is asked for deeper, and what came off it is said. Up to the same cut on any
+            // grid, or the same .010 in is said on one side and leaves nothing to probe on the next
+            // (Bill on small-46, 2026-12-25).
+            let most = skin.max(SKIMMED);
+            let Some(stands) = [INSIDE, skin, most + skin].into_iter().map(at).find(|spans| !spans.is_empty()) else { return Ok(None) };
             let Some(found) = tallest(&stands) else { return Ok(None) };
             let began = web_time::Instant::now();
-            let close = skims.close_up(&places, ends, 2.0 * skin);
+            let close = skims.close_up(&places, ends, (2.0 * skin).max(most + 2.0 * Skims::CELL));
             stage_times::print("probe: sides of the stock close up", began.elapsed().as_secs_f64());
             let close = match close {
                 Ok(close) => close,
@@ -750,7 +757,13 @@ fn left_of(
                     let seen = if widest > Skims::CELL { Taken::LessThan(widest) } else { Taken::By(vec![0.0; places.len()]) };
                     (between(feature.clone(), span), seen)
                 }
-                None => (between(feature.clone(), found), Taken::By(close.iter().map(|c| c.off(found)).collect())),
+                None => {
+                    let off: Vec<f64> = close.iter().map(|c| c.off(found)).collect();
+                    if off.iter().zip(&close).any(|(off, c)| *off > most + c.cell) {
+                        return Ok(None);
+                    }
+                    (between(feature.clone(), found), Taken::By(off))
+                }
             }))
         }
         ProbeFeature::Top { z, .. } => {
@@ -816,7 +829,7 @@ impl CloseUp {
 
 impl Skims<'_> {
     /// The grid (mm; .002 in) a wall is looked at in: half of it is the least that shows.
-    const CELL: f64 = 0.05;
+    const CELL: f64 = 0.0508;
     /// How far (mm) to each side of a spot of a round wall is looked at.
     const BESIDE: f64 = 0.25;
     /// The most columns in one look: a very long wall is looked at in a wider grid.
