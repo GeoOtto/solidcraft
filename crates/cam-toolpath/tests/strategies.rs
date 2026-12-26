@@ -10417,6 +10417,7 @@ mod open_chains {
             None,
             None,
             false,
+            None,
             &feeds(),
             Stop::NEVER,
         )
@@ -10560,6 +10561,7 @@ mod open_chains {
                 None,
                 None,
                 false,
+                None,
                 &feeds(),
                 Stop::NEVER,
             )

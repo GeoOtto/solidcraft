@@ -8148,3 +8148,71 @@ fn an_open_contours_roughing_passes_are_cut_where_the_stock_is() {
     assert!(left_out(&mut s, &trimmed) && !left_out(&mut s, &full));
     assert_eq!((rows(&mut s, &trimmed), rows(&mut s, &full)), (3, 8));
 }
+
+/// Beside a block with 5 of stock on it, held by two jaws low on its long sides: a contour of its
+/// front side starts far enough past the stock to come down at rapid to just over each depth, and
+/// feeds only from there.
+#[test]
+fn a_contour_comes_down_at_rapid_past_the_end_of_the_stock() {
+    /// How far the tool feeds straight down, how often, and how far off x 0..80 it does.
+    fn fed_down(moves: &[Move], along: usize) -> (f64, usize, f64) {
+        let (mut fed, mut times, mut off) = (0.0, 0, f64::INFINITY);
+        for w in moves.windows(2) {
+            let (a, b) = (w[0].to, w[1].to);
+            if matches!(w[1].kind, MoveKind::Linear) && a[0] == b[0] && a[1] == b[1] && b[2] < a[2] {
+                fed += a[2] - b[2];
+                times += 1;
+                off = off.min((-b[along]).max(b[along] - 80.0));
+            }
+        }
+        (fed, times, off)
+    }
+    let gap = solidcraft_cam_toolpath::entry::ENTRY_GAP;
+    let made = |stock: Value, jaws: bool, turned: bool| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 90, "width": 70, "height": 30, "corner": [-5, -5, 0], "operation": "new", "body_name": "Blank"}));
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 60, "width": 20, "height": 15, "corner": [10, -25, -10], "operation": "new", "body_name": "Jaw 1"}),
+        );
+        run(&mut s, "solid.box", json!({"length": 60, "width": 20, "height": 15, "corner": [10, 65, -10], "operation": "new", "body_name": "Jaw 2"}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let mut p = json!({"op_number": 10, "part_bodies": ["Part"]});
+        for (k, v) in stock.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let setup = run(&mut s, "cam.setup.create", p)["setup"].as_str().unwrap().to_string();
+        if jaws {
+            run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Jaw 1", "Jaw 2"]}));
+        }
+        let side = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.z - 30.0).abs() < 1e-6);
+        let mut kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [side], "passes": passes(30.0, 20.0), "side": "outside", "open_chain": true});
+        if turned {
+            kind["kind"] = json!("positional");
+            kind["origin"] = json!([0.0, 0.0, 0.0]);
+            kind["x_axis"] = json!([0.0, 1.0, 0.0]);
+            kind["z_axis"] = json!([0.0, 0.0, 1.0]);
+        }
+        let op = add_op(&mut s, &setup, kind);
+        // Turned a quarter, the part's X runs along the plane's -Y.
+        let moves: Vec<Move> =
+            moves_of(&mut s, &op).into_iter().map(|m| if turned { Move { to: [m.to[0], -m.to[1], m.to[2]], ..m } } else { m }).collect();
+        fed_down(&moves, usize::from(turned))
+    };
+    let block = || json!({"stock_around": {"side": 5.0, "top": 0.0, "bottom": 0.0}});
+    let tenth = 5.0 + 5.0 + 2.54 - 1e-6;
+    for turned in [false, true] {
+        let (fed, times, off) = made(block(), true, turned);
+        assert!(times > 0 && (fed - gap * times as f64).abs() < 1e-6 && off >= tenth, "turned {turned}: {fed} in {times}, {off} off");
+    }
+    let (fed, times, _) = made(block(), false, false);
+    assert!(fed > 2.0 * gap * times as f64, "no jaws in the setup, so nobody knows what holds it: {fed} in {times}");
+    // The same block picked as a body may stand for a casting: a quarter inch off it.
+    let (fed, times, off) = made(json!({"stock": {"kind": "body", "body": "Blank"}}), true, false);
+    assert!(times > 0 && (fed - gap * times as f64).abs() < 1e-6 && off >= 5.0 + 5.0 + 6.35 - 1e-6, "{fed} in {times}, {off} off");
+    // The part past the stock it is drawn in counts as metal too.
+    let (fed, times, off) = made(json!({"stock": {"kind": "box", "min": [20.0, -5.0, 0.0], "max": [60.0, 65.0, 30.0]}}), true, false);
+    assert!(times > 0 && (fed > 2.0 * gap * times as f64 || off >= 5.0 + 2.54 - 1e-6), "{fed} in {times}, {off} off");
+}

@@ -431,7 +431,8 @@ fn arc_end_open(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes
     let oc = OpenChain { chain: area.outer.segs[..3].to_vec(), area, outside_area: true, on: false };
     let run = RunOut { stock: Some(([0.0, 0.0], [101.6, 50.8])), part: &[], floor: p.bottom };
     let cutter = Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 };
-    open_chain_passes(&K, &[oc], cutter, &p, stepovers, finish_passes, 0.1, None, &run, None, remaining, full_passes, &FEEDS, Stop::NEVER).unwrap()
+    open_chain_passes(&K, &[oc], cutter, &p, stepovers, finish_passes, 0.1, None, &run, None, remaining, full_passes, None, &FEEDS, Stop::NEVER)
+        .unwrap()
 }
 
 /// The stock the arc end is cut from: nothing past its sides, square corners round its arc.
@@ -600,7 +601,6 @@ fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_ar
     assert_eq!(arc_end_contour(Some(&Nothing), 1, 0).0, one);
 }
 
-/// Two squares contoured by one operation, 16 passes at each of two depths. A pass is left out only
 /// A round pocket finished from the inside out: the first pass goes round a spot the tool never
 /// covers, narrower than the tool. It is said where stock stands on it, and not where the tool goes
 /// over the middle, where nothing is left there, or round a middle wider than the tool.
@@ -639,6 +639,7 @@ fn a_spot_left_standing_in_the_middle_of_a_round_pocket_is_said() {
     assert_eq!(note(45.0, 6.0, &film(45.0)), None, "a middle wider than the tool");
 }
 
+/// Two squares contoured by one operation, 16 passes at each of two depths. A pass is left out only
 /// when it cuts nothing round either square, and is counted once at each depth, not once a square.
 #[test]
 fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() {

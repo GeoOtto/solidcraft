@@ -537,6 +537,43 @@ enum Cut {
     ToStock { more: bool },
 }
 
+/// Steps (mm) a pass is lengthened by to start where the tool may come down at rapid, and the most
+/// of them.
+const START_STEP: f64 = 0.254;
+const START_STEPS: u32 = 50;
+
+/// `segs` begun further out on its own first straight line, by as little as lets the tool, with its
+/// lead of `lead`, come down at rapid (`beside`), where the stretch added is `clear`. As it is where
+/// it need not be, or can't.
+fn started_out(
+    segs: &[Seg2],
+    lead: f64,
+    beside: &dyn Fn(Vec2) -> Result<bool, ToolpathError>,
+    clear: &dyn Fn(&[Seg2]) -> Result<bool, ToolpathError>,
+) -> Result<Vec<Seg2>, ToolpathError> {
+    let whole = || segs.to_vec();
+    let Some(Seg2::Line { a, b }) = segs.first().copied() else { return Ok(whole()) };
+    let Some(along) = (b - a).normalized() else { return Ok(whole()) };
+    // Where the lead arc begins, from where the pass does.
+    let lead = if lead > MIN_LEAD { along.perp() * lead - along * lead } else { Vec2::new(0.0, 0.0) };
+    for k in 0..=START_STEPS {
+        let from = a - along * (f64::from(k) * START_STEP);
+        if !beside(from + lead)? {
+            continue;
+        }
+        let added = Seg2::Line { a: from, b: a };
+        if k == 0 || !clear(&[added])? {
+            break;
+        }
+        let mut out = whole();
+        if let Some(first) = out.first_mut() {
+            *first = Seg2::Line { a: from, b };
+        }
+        return Ok(out);
+    }
+    Ok(whole())
+}
+
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
 /// apart, at every depth of `passes`, then `finish_passes` `finish_stepover` apart, at the full depth
 /// or as few even depths as the tool's `flutes` (mm; `None`: not known) reach, the tool
@@ -548,6 +585,10 @@ enum Cut {
 /// are cut only where it stands, as a closed contour's are
 /// ([`contour::contour_passes_around`]), unless `full_passes`; the pass that makes the wall stays
 /// whole. One that cuts a lot wider than its stepover is said ([`crate::heavy`]).
+///
+/// `beside` says whether the tool may come down at rapid over a place to a height
+/// ([`crate::open_air::open_beside`]): a pass that starts on a straight line starts far enough out
+/// for that where the way is clear.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -562,6 +603,7 @@ pub fn open_chain_passes<K: Regions>(
     keep: Option<&KeepOut>,
     remaining: Option<&dyn Remaining>,
     full_passes: bool,
+    beside: Option<&dyn Fn(Vec2, f64) -> Result<bool, ToolpathError>>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -686,7 +728,7 @@ pub fn open_chain_passes<K: Regions>(
         // pass, which goes on past the stock at its other end.
         let air_before: Vec<bool> = (0..runs.len()).map(|k| k > 0 && runs[k - 1].air).collect();
         let air_after: Vec<bool> = (0..runs.len()).map(|k| runs.get(k + 1).is_some_and(|r| r.air)).collect();
-        for ((r, off_stock), into_air) in runs.into_iter().zip(air_before).zip(air_after) {
+        for ((mut r, off_stock), into_air) in runs.into_iter().zip(air_before).zip(air_after) {
             if r.air {
                 continue;
             }
@@ -697,6 +739,13 @@ pub fn open_chain_passes<K: Regions>(
                     }
                 }
                 None => {
+                    if let Some(beside) = beside {
+                        let clear = |added: &[Seg2]| {
+                            let part = added.iter().all(|s| clear_of_part(s, cutter.radius, run));
+                            Ok(part && fence.map_or(Ok(true), |f| clip::clear_of(kernel, added, f, stop))?)
+                        };
+                        r.segs = started_out(&r.segs, if off_stock { 0.0 } else { lead }, &|p| beside(p, z), &clear)?;
+                    }
                     let arcs = if lead > MIN_LEAD { leads(&r.segs, lead) } else { None };
                     // A lead arc beside the part (where a run-out was stopped) is left out.
                     let mut keep_arc = |arc: Seg2| -> Option<Seg2> {

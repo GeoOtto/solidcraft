@@ -406,6 +406,17 @@ impl FixtureKeepout {
             .collect()
     }
 
+    /// Whether every fixture, the ones left out too, was read and stands where the setup says for sure.
+    pub(crate) fn places_known(&self) -> bool {
+        self.unchecked.is_empty() && self.doubted.is_empty() && self.ignored.as_ref().is_none_or(|i| i.places_known())
+    }
+
+    /// The boxes of the fixture named `name`, left out or not.
+    pub(crate) fn boxes_of(&self, name: &str) -> Vec<Corners> {
+        let own = self.boxes.iter().filter(|b| b.fixture == name).map(|b| (b.min, b.max));
+        own.chain(self.ignored.iter().flat_map(|i| i.boxes_of(name))).collect()
+    }
+
     /// The highest fixture point, if any fixture was read.
     pub fn top(&self) -> Option<f64> {
         self.boxes.iter().map(|b| b.max[2]).reduce(f64::max)

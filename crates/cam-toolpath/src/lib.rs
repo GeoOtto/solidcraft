@@ -57,6 +57,7 @@ pub mod offset;
 mod middle;
 mod open_floor;
 pub mod outline;
+pub mod open_air;
 pub mod open_chain;
 mod place;
 pub mod pocket;
@@ -180,6 +181,9 @@ pub struct Geometry {
     /// For a 2D contour whose loops are not all cut on its `side`: the picks in groups, each cut on
     /// one side by itself, one after the other. The rest of this geometry is then empty.
     pub by_side: Vec<SideGroup>,
+    /// The stock, the part and the pieces beside them as boxes: outside them a way down goes at
+    /// rapid ([`open_air::open_beside`]). `None`: not known, and every way down there is fed.
+    pub metal: Option<open_air::Metal>,
 }
 
 /// Loops (or open runs) of a 2D contour cut on one side.
@@ -1022,6 +1026,13 @@ fn made<K: Regions>(
     let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
     let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
+    // Whether the tool may come down at rapid over a place outside the metal: by the setup's own
+    // fixtures, as none at all is not known.
+    let bands = fixtures::Column::of(tool).bands;
+    let beside = |at: Vec2, z: f64| match (&geometry.metal, workholding) {
+        (Some(metal), Some(fx)) if keeps_out => open_air::open_beside(at, z, &bands, metal, fx),
+        _ => Ok(false),
+    };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes, ends, finish_depth } => {
@@ -1110,6 +1121,7 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     remaining,
                     *full_passes,
+                    Some(&beside),
                     &feeds,
                     stop,
                 )?;
@@ -1911,7 +1923,7 @@ fn made<K: Regions>(
                         // Where it starts it already is, on the edge of the keep-out as often as not.
                         clip::clear_of(kernel, &[solidcraft_math::Seg2::Line { a: from + (to - from) * 0.05, b: to }], fence, stop)
                     };
-                    feet.keep_off(entry::rapids_down(&moves, &e, stop)?, &free, stop)?
+                    feet.keep_off(entry::rapids_down(&moves, &e, &beside, stop)?, &free, stop)?
                 }
                 None => moves,
             }
@@ -2239,6 +2251,7 @@ fn face_around<K: Regions>(
     metal: Option<face::Rect>,
     cutter: Cutter,
     passes: &Passes,
+    finish: f64,
     ends: FaceEnds,
     feeds: &Feeds,
     fx: &dyn fixtures::Fixtures,
@@ -2251,7 +2264,6 @@ fn face_around<K: Regions>(
     let rect = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
         let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
         vec![Region2 {
-    finish: f64,
             outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
             holes: vec![],
         }]
@@ -2362,6 +2374,10 @@ fn face_around<K: Regions>(
             &[],
         ),
     });
+    if finish > 0.0 {
+        let text = "The finish depth of {} was not used: the rings go down in even depths";
+        findings.push(Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[finish]) });
+    }
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
     if let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)) {
@@ -2374,10 +2390,6 @@ fn face_around<K: Regions>(
 /// A face mill's rows between what stands beside the face, a vise's jaws higher than the stock:
 /// straight passes that start and end off the stock, along X or along Y, whichever leaves less, and
 /// in red what stands where the others would run. Rings go in by a plunge there, which a face mill
-    if finish > 0.0 {
-        let text = "The finish depth of {} was not used: the rings go down in even depths";
-        findings.push(Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[finish]) });
-    }
 /// can't do (2026-12-26). They start from the side nothing stands at, with one stepover of cut, and
 /// run over what is lower than the face with how close said. `areas` are the face's and the stock's,
 /// `shortened` what is said of the second of `ends`. `None` where no such pass gets by: a clamp in

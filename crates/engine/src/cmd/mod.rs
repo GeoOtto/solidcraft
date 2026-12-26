@@ -356,6 +356,7 @@ mod manufacture_materials;
 pub mod manufacture_memory;
 pub mod manufacture_new_plate;
 pub mod manufacture_on_machine;
+mod manufacture_open_air;
 pub mod manufacture_output;
 mod manufacture_over_stock;
 pub mod manufacture_part_check;

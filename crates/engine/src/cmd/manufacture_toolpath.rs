@@ -7196,13 +7196,24 @@ fn strategy_toolpath(
         as_it_came.as_ref().and_then(|p| p.after_setup(&setup.id)).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
     // Stock given as a body or as an earlier setup's in-process stock: the strategies read
     // heights and face areas from the box around it, said so (go-through rule).
+    let mut whole = matches!(setup.stock, Stock::Box { .. } | Stock::Cylinder { .. } | Stock::Tube { .. }).then(|| setup.stock.clone());
     let boxed = match strategy {
         Strategy::Engrave(_) | Strategy::Scribe { .. } => None,
         _ => super::manufacture::stock_as_box(s, setup).map(|b| {
             let why = said_of_box(strategy, op, &b);
+            let mut all = b.stock.clone();
+            if let Stock::Box { min, .. } = &mut all {
+                min[2] = b.low;
+            }
+            whole = (!b.part_box).then_some(all);
             (Setup { stock: b.stock, ..setup.clone() }, why, b.part_box)
         }),
     };
+    // Where it may come down at rapid beside the metal: none where the part's box stands in for
+    // stock that can't be measured.
+    let room = super::manufacture_open_air::asks(strategy)
+        .then(|| super::manufacture_open_air::room(setup, &setups_before(&s.doc.manufacture, setup)))
+        .filter(|_| whole.is_some());
     let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
     // Holes the stock before the operation still fills. A stock that can't be read says no, and the
     // holes are cut as they stand in the part.
@@ -7215,7 +7226,7 @@ fn strategy_toolpath(
     let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
     let own = chain.as_ref().and_then(|_| own_key(s, op_id));
     let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
-    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, why, part)| (why.as_slice(), *part)), &skipped, cut_before);
+    let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, why, part)| (why.as_slice(), *part)), &skipped, (cut_before, room));
     let last = own.and_then(|own| {
         let kept = store();
         let same = || {
@@ -7365,6 +7376,11 @@ fn strategy_toolpath(
                     _ => match fixtures_of(s, st, setup, op, stop) {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
+                            if let Some((room, stock)) = room.zip(whole.as_ref()) {
+                                geometry.metal = super::manufacture_open_air::metal(st, setup, stock, work_plane.as_ref(), &fixtures, room);
+                                // Any of them grown is in the way of coming down.
+                                used.extend(setup.part_bodies.iter().cloned());
+                            }
                             let mut t =
                                 solidcraft_cam_toolpath::generate_with(&Solidcore, cut_setup, op, tool, &geometry, trim_stock, Some(&fixtures), quit)
                                     .map_err(|e| e.to_string())?;
@@ -7473,8 +7489,14 @@ fn said_of_box(strategy: &Strategy, op: &Operation, stock: &super::manufacture::
 /// heights worked out, `setup` with its stock as a box where it had to be one (`note`: what is
 /// said of it), the operations before it left out of its stock, which its findings name, and
 /// whether anything was cut before it (`cut_before`), which [`standing_stock`] goes by where the
-/// stock can't be read.
-fn inputs_of(op: &Operation, setup: &Setup, note: Option<(&[String], bool)>, skipped: &[(String, String)], cut_before: bool) -> super::manufacture_surface::Digest {
+/// stock can't be read, with how far off the metal it may come down at rapid.
+fn inputs_of(
+    op: &Operation,
+    setup: &Setup,
+    note: Option<(&[String], bool)>,
+    skipped: &[(String, String)],
+    cut_before: (bool, Option<f64>),
+) -> super::manufacture_surface::Digest {
     let mut op = op.clone();
     op.edits.clear();
     super::manufacture_surface::digest(&(op, &setup.stock, note, skipped, cut_before))

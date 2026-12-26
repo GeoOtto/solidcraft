@@ -368,6 +368,8 @@ pub(crate) struct StockAsBox {
     pub stock: Stock,
     /// What was assumed, in words, for the toolpath's findings.
     pub note: String,
+    /// The bottom of that box, however far `stock`'s was raised.
+    pub low: f64,
     /// Why its bottom is not that box's, for a toolpath that takes its depth from it.
     pub raised: Option<String>,
     /// The stock could not be measured and the box around the part stands in: its top is the
@@ -397,16 +399,18 @@ pub(crate) fn stock_as_box(s: &Session, setup: &Setup) -> Option<StockAsBox> {
         Ok((mut min, max)) => {
             let note = format!("Heights and the area to face are taken from the box around {what}, so the first pass may cut some air");
             let mut raised = None;
+            let low = min[2];
             if earlier && let Some((part_min, _)) = part
                 && part_min[2] > min[2]
             {
                 min[2] = part_min[2];
                 raised = Some(format!("The stock bottom is taken as the part's bottom, which is higher than the bottom of {what}"));
             }
-            Some(StockAsBox { stock: boxed((min, max)), note, raised, part_box: false })
+            Some(StockAsBox { stock: boxed((min, max)), low, note, raised, part_box: false })
         }
         Err(_) => part.map(|b| StockAsBox {
             stock: boxed(b),
+            low: b.0[2],
             note: format!("{what} could not be measured, so the area to face is taken from the box around the part and the first pass starts at the part's top, which may already be in material"),
             raised: None,
             part_box: true,

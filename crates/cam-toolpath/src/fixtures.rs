@@ -949,13 +949,13 @@ pub fn not_checked_by(fixtures: &dyn Fixtures, strategy: &str, at: [f64; 3]) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use solidcraft_cam_model::toolpath::Coolant;
 
     use super::*;
 
     /// A 10 mm flat end mill, 25 of flute.
-    fn end_mill() -> Tool {
+    pub(crate) fn end_mill() -> Tool {
         Tool {
             id: "t1".into(),
             number: 1,
