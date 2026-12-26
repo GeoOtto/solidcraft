@@ -470,6 +470,17 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
 }
 
+/// What a toolpath's own making found is in its row's count already: in the check's answer it is a
+/// hit in the list and red on the playback, never a second problem of the row.
+#[test]
+fn a_drill_into_a_fixture_is_listed_as_a_hit_and_counted_once() {
+    let v = json!({"issues": [{"operation": "op1", "kind": "drills_into_fixture", "depth": 0.4, "design_at": [1.0, 2.0, 3.0],
+        "message": "Drill: the drill goes 0.0171\" into Vise: stop it higher or move the fixture"}]});
+    let hits = hits_of(v.get("issues"));
+    assert_eq!((hits.len(), hits[0].design_at), (1, Some([1.0, 2.0, 3.0])));
+    assert!(problems_of(&v).is_empty());
+}
+
 #[test]
 fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
     let (a, b) = (path(), path());
@@ -666,7 +677,7 @@ fn a_toolpath_is_being_checked_only_as_the_running_check_has_it() {
     let entry = json!({"setup": setup, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}});
     let op = h.app.run("cam.operation.create", entry).unwrap()["operation"].as_str().unwrap().to_string();
     let now: Toolpaths = vec![(op.clone(), path())];
-    let at = revision(&h.app, "s");
+    let at = revision(&h.app, &setup);
     let mut checking = |setup: &str, started_on: &Toolpaths, at: Revision, every: bool| {
         let (mut run, _tx) = waiting("cam.simulate");
         run.setup = setup.to_string();

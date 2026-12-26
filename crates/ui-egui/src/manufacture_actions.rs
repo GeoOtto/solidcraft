@@ -320,7 +320,10 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
     };
     list.iter()
         .filter(|i| {
-            matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture" | "rapid_into_stock" | "holder_hits_stock"))
+            matches!(
+                i.get("kind").and_then(Value::as_str),
+                Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "rapid_into_stock" | "holder_hits_stock")
+            )
         })
         .map(|i| {
             let message = text(i, "message");
@@ -584,7 +587,7 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     // it stands for: its own and `also_at`'s.
     list.iter()
         .flat_map(|i| {
-            let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
+            let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture"));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
             i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
                 operation: text(i, "operation"),
@@ -601,7 +604,8 @@ pub(crate) fn problems_of(v: &Value) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for i in v.get("issues").and_then(Value::as_array).into_iter().flatten() {
         let op = text(i, "operation");
-        if op.is_empty() {
+        // What the toolpath's own making found is in its row's count already.
+        if op.is_empty() || i.get("kind").and_then(Value::as_str) == Some("drills_into_fixture") {
             continue;
         }
         match out.iter_mut().find(|(o, _)| *o == op) {
