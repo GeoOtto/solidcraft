@@ -5307,9 +5307,14 @@ fn narrow_panel_evidence() {
     use StrategyChoice as S;
     use cad_geom::det::DetMath;
     let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
+    let language = std::env::var("SOLIDCRAFT_NARROW_FORM_LANGUAGE").unwrap_or_else(|_| "en".into());
+    crate::i18n::install();
+    let _language = solidcraft_ui_text::scope(&language);
     let (mut app, setup) = job();
     app.preferences.default_units = "in".into();
     run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    // A second hole, not as deep.
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 12.3, "base": [7, 23, 7.7], "operation": "cut", "targets": ["Part"]}));
     run(&mut app, "document.units", json!({"units": "in"}));
     open(&mut app);
     let p = program(&mut app);
@@ -5348,9 +5353,14 @@ fn narrow_panel_evidence() {
                 }
             }
             if kind == S::Drill {
-                click_edge(&mut app, |q| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && q.z > 19.9);
-                live_pick(&mut app, &mut form, false);
+                for (x, y) in [(20.0, 15.0), (7.0, 23.0)] {
+                    click_edge(&mut app, |q| ((q.x - x).det_hypot(q.y - y) - 4.0).abs() < 1e-6 && q.z > 19.9);
+                    live_pick(&mut app, &mut form, false);
+                }
                 (form.drill_depth, form.dwell) = (usize::from(all), "0.5".into());
+            }
+            if all && matches!(kind, S::Adaptive3d | S::Parallel) {
+                form.tolerance = "0.0123".into();
             }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
