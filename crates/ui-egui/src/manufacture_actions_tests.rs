@@ -545,7 +545,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let run = |h: &mut crate::scenario::Harness| {
         let (run, tx) = waiting("cam.simulate");
         h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
@@ -599,7 +599,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
 fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let now: Toolpaths = vec![("op1".into(), path()), ("op2".into(), path())];
     let done = Checked {
         setup: "s".into(),
@@ -642,7 +642,7 @@ fn a_check_counts_for_the_fixture_files_it_went_by() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let mut current = |files: u64| {
         let (run, tx) = waiting("cam.simulate");
         run.files.store(files, Ordering::Release);
@@ -666,7 +666,7 @@ fn a_toolpath_is_being_checked_only_as_the_running_check_has_it() {
     let entry = json!({"setup": setup, "kind": {"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"}});
     let op = h.app.run("cam.operation.create", entry).unwrap()["operation"].as_str().unwrap().to_string();
     let now: Toolpaths = vec![(op.clone(), path())];
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let mut checking = |setup: &str, started_on: &Toolpaths, at: Revision, every: bool| {
         let (mut run, _tx) = waiting("cam.simulate");
         run.setup = setup.to_string();
@@ -689,7 +689,7 @@ fn what_a_check_could_not_look_at_is_counted_while_it_holds() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let mut ends = |answer: Result<Value, String>| {
         let (run, tx) = waiting("cam.simulate");
         h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
@@ -709,7 +709,7 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
@@ -735,14 +735,14 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
     let mut h = crate::scenario::Harness::new();
     h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
     h.app.session.execute("edit.undo", &json!({})).unwrap();
-    assert_ne!(revision(&h.app), at);
+    assert_ne!(revision(&h.app, "s"), at);
 }
 
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is

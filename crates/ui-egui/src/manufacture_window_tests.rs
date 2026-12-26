@@ -1319,6 +1319,117 @@ fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
         .unwrap();
 }
 
+/// Each setup keeps its own check while what that check read is as it was: saving a second setup
+/// took the green off every toolpath of the first, and nothing checked them again while the second
+/// was shown (George's first part, 2026-12-25).
+#[test]
+fn a_second_setup_leaves_the_first_ones_checks_standing() {
+    let mut h = two_listed_faces();
+    let first = h.app.session.doc.manufacture.setups[0].clone();
+    let ops: Vec<String> = first.operations.iter().map(|o| o.id.clone()).collect();
+    // What the last check of its setup says of a toolpath as it is now: `None`, nothing.
+    let mark = |h: &Harness, o: &str| {
+        let found = |d: &crate::manufacture_actions::Checked| (d.finished, d.left, d.problems.clone(), d.outcome.text.clone());
+        h.app.manufacture_actions.check.holding(&h.app, o).map(found)
+    };
+    let checked = |h: &Harness, ids: &[String]| ids.iter().all(|o| mark(h, o).is_some_and(|m| m.0));
+    let wait_for = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..1200 {
+            h.frames(1);
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: never");
+    };
+    wait_for(&mut h, "the first setup's check", &|h| checked(h, &ops));
+    let marks = |h: &Harness| ops.iter().map(|o| mark(h, o)).collect::<Vec<_>>();
+    let was = marks(&h);
+    // The second setup is made, picked, given a tool of its own and a toolpath, and checked.
+    let second = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(marks(&h), was, "before the window has drawn the new setup");
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(second.clone()));
+    h.frames(2);
+    assert_eq!(marks(&h), was);
+    let mut tool = serde_json::to_value(&h.app.session.doc.manufacture.tools[0]).unwrap();
+    for (key, value) in [("id", json!("em12")), ("number", json!(12)), ("length_offset", json!(12)), ("diameter_offset", json!(12))] {
+        tool[key] = value;
+    }
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    add_face(&mut h, &second, 20.5);
+    let third = h.app.session.doc.manufacture.setups[1].operations[0].id.clone();
+    wait_for(&mut h, "the second setup's check", &|h| {
+        assert_eq!(marks(h), was, "while the second setup is made and checked");
+        checked(h, std::slice::from_ref(&third))
+    });
+    // The first one picked again is not checked again.
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(first.id.clone()));
+    h.frames_at_rest(3.0, 0.1);
+    assert!(h.app.manufacture_actions.check.running.is_none() && checked(&h, std::slice::from_ref(&third)));
+    assert_eq!(marks(&h), was);
+    // A change to the first is a change for both: the second is cut after it.
+    h.app.run("cam.operation.update", json!({"operation": ops[0], "cutting_feed": 1500.0})).unwrap();
+    assert!(ops.iter().chain([&third]).all(|o| mark(&h, o).is_none()));
+    wait_for(&mut h, "the first setup checked again", &|h| checked(h, &ops));
+    assert_eq!(mark(&h, &third), None, "not shown, so not checked yet");
+    // After Finish Sketch the design is drawn with the old model in until the new one is worked
+    // out, and that one comes in with no edit: the checks go with it (Vera, 2026-12-26).
+    let old = h.app.session.model.clone();
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "body_name": "Later"})).unwrap();
+    let new = std::mem::replace(&mut h.app.session.model, old);
+    h.app.manufacture_actions.check.reads.look(&h.app.session);
+    let waiting = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert!(checked(&h, &ops), "the part checked is still the one shown");
+    h.app.session.model = new;
+    for _ in 0..2 {
+        assert_ne!(crate::manufacture_actions::revision(&h.app, &first.id), waiting);
+        assert!(ops.iter().all(|o| mark(&h, o).is_none()), "another part, not checked yet");
+        h.app.manufacture_actions.check.reads.look(&h.app.session);
+    }
+    // And so is a tool that shares another's number, or the part itself.
+    let before = crate::manufacture_actions::revision(&h.app, &first.id);
+    let mut same_number = serde_json::to_value(&h.app.session.doc.manufacture.tools[0]).unwrap();
+    same_number["id"] = json!("other");
+    h.app.run("cam.tools.add", json!({"tools": [same_number]})).unwrap();
+    let clash = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert_ne!(clash, before);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "body_name": "Stop"})).unwrap();
+    let mut last = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert_ne!(last, clash);
+    // The first setup's stock, a fixture body, a vise and its opening: each takes its checks away,
+    // and the second's with them (Vera, 2026-12-25). The second's own stock leaves the first's.
+    let vise = |opening: f64| {
+        let def = json!({"id": "vise", "name": "Vise", "kind": "vise", "source": "test", "model": {"path": "vise.step", "sha256": "0".repeat(64)},
+            "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}, {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"}],
+            "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0}, "jaw_sets": [],
+            "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}, "jaw_height": 40.0},
+            "mounts": [], "stations": [], "configs": []});
+        json!({"workholding": [{"def": def, "config": {"opening": {"kind": "value", "mm": opening}}}]})
+    };
+    let stock = json!({"stock_around": {"side": 3.0, "top": 1.0}});
+    for change in [&stock, &json!({"fixture_bodies": ["Stop"]}), &vise(30.0), &vise(31.0)] {
+        let mut p = change.clone();
+        p["setup"] = json!(first.id);
+        let after = crate::manufacture_actions::revision(&h.app, &second);
+        h.app.run("cam.setup.update", p).unwrap();
+        let now = crate::manufacture_actions::revision(&h.app, &first.id);
+        assert_ne!(now, last, "{change}");
+        assert_ne!(crate::manufacture_actions::revision(&h.app, &second), after, "{change}");
+        last = now;
+    }
+    let mut p = stock;
+    p["setup"] = json!(second);
+    let after = crate::manufacture_actions::revision(&h.app, &second);
+    h.frames(1);
+    h.app.run("cam.setup.update", p).unwrap();
+    assert_eq!(crate::manufacture_actions::revision(&h.app, &first.id), last);
+    assert_ne!(crate::manufacture_actions::revision(&h.app, &second), after);
+}
+
 /// Simulate and Post stand above the part of the panel that scrolls: a program longer than the
 /// screen, a refusal's words and all that a check found never push them out of sight (George's
 /// laptop, 2026-12-23).
