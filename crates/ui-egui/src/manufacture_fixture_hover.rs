@@ -28,10 +28,10 @@ const AT_ONCE: usize = 2;
 #[derive(Clone, Copy)]
 pub(crate) enum What<'a> {
     Library(&'a FixtureDef),
-    /// One saved from several pieces: its id, and its file's hash.
+    /// One saved from several pieces: its id, and what [`saved_pictures`] gave.
     Saved {
         id: &'a str,
-        hash: &'a str,
+        picture: u64,
     },
 }
 
@@ -39,9 +39,20 @@ impl What<'_> {
     fn key(self, folder: &str) -> String {
         match self {
             What::Library(def) => format!("{folder}|{}", picture_key(def, None)),
-            What::Saved { id, hash } => format!("{folder}|{id}|{hash}"),
+            What::Saved { id, picture } => format!("{folder}|{id}|{picture:x}"),
         }
     }
+}
+
+/// What the pictures of the fixtures saved from several pieces are kept under: a change of any
+/// fixture of the `library`, or of any saved one in the `answer` of `cam.fixtures.built`, may show
+/// in each of them. Those it doesn't show in come back from the disk.
+pub(crate) fn saved_pictures<'a>(library: impl Iterator<Item = &'a FixtureDef>, answer: &serde_json::Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut key = std::hash::DefaultHasher::new();
+    library.for_each(|def| format!("{def:?}").hash(&mut key));
+    answer["hashes"].to_string().hash(&mut key);
+    key.finish()
 }
 
 enum Picture {

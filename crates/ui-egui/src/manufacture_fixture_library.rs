@@ -21,7 +21,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::gpu::GpuScene;
-use crate::manufacture_fixture_hover::What;
+use crate::manufacture_fixture_hover::{What, saved_pictures};
 use crate::manufacture_fixture_jaw_edit::{self as jaw_edit, Dims, JawEdit};
 use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_rows as rows;
@@ -116,8 +116,8 @@ pub struct LibraryForm {
 pub struct Saved {
     pub id: String,
     pub name: String,
-    /// Its file's hash.
-    pub hash: String,
+    /// What its picture is kept under ([`saved_pictures`]).
+    pub picture: u64,
     /// How many pieces it is built of.
     pub pieces: usize,
 }
@@ -210,12 +210,13 @@ impl LibraryForm {
         // A library with none has no such folder: nothing to say.
         let Ok(built) = run(app, "cam.fixtures.built", json!({ "folder": folder })) else { return };
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let fixtures = built["fixtures"].as_array().into_iter().flatten().enumerate();
+        let picture = saved_pictures(self.fixtures.iter().map(|(def, _, _)| def), &built);
+        let fixtures = built["fixtures"].as_array().into_iter().flatten();
         self.saved = fixtures
-            .map(|(i, b)| Saved {
+            .map(|b| Saved {
                 id: text(&b["id"]),
                 name: text(&b["name"]),
-                hash: text(&built["hashes"][i]),
+                picture,
                 pieces: b["pieces"].as_array().map_or(0, Vec::len),
             })
             .collect();
@@ -788,7 +789,7 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
             }
         });
         let built = saved.iter().map(|s| Fixture {
-            what: What::Saved { id: &s.id, hash: &s.hash },
+            what: What::Saved { id: &s.id, picture: s.picture },
             stand_in: art::saved,
             key: &s.id,
             name: &s.name,

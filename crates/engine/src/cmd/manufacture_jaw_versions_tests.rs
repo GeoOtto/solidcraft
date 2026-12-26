@@ -49,7 +49,7 @@ fn automatic_names_what_it_would_fit_and_each_version_says_whether_it_fits_the_s
     let v = jaw_versions(&s, &dt, "vise").unwrap();
     assert_eq!(v.picked_auto.as_deref(), Some("DT jaws"));
     assert!(v.versions[0].fits, "{:?}", v.versions[0]);
-    assert_eq!(v.versions[0].picture_key, format!("{}::DT jaws", "0".repeat(64)));
+    assert_eq!(v.versions[0].picture_key, picture_key(&def, Some("DT jaws")));
     assert!(jaw_versions(&s, &dt, "nope").is_err());
 }
 
@@ -67,4 +67,32 @@ fn a_picture_of_the_vise_with_a_version_fitted_or_none_when_its_file_is_missing(
     gone.jaw_sets[0].model = Some(ModelRef { path: "jaws/missing.step".into(), sha256: "a".repeat(64) });
     gone.jaw_sets[0].replaces = vec!["Fixed".into(), "Moving".into()];
     assert_eq!(jaw_version_picture(dir.path(), &gone, Some("DT jaws")).unwrap(), None);
+}
+
+#[test]
+fn a_picture_is_kept_under_all_that_it_shows() {
+    let mut def = vise(&"0".repeat(64));
+    def.jaw_sets = vec![dt_set()];
+    let (plain, fitted) = (picture_key(&def, None), picture_key(&def, Some("DT jaws")));
+    assert_ne!(plain, fitted);
+    let mut less = def.clone();
+    less.parts.truncate(1);
+    assert_ne!(picture_key(&less, None), plain, "one model file, other bodies");
+    assert_ne!(picture_key(&less, Some("DT jaws")), fitted);
+    let mut called = def.clone();
+    called.nickname = Some("Big one".into());
+    assert_eq!(picture_key(&called, None), plain, "a nickname shows nowhere in it");
+    let changes: [fn(&mut JawSet); 5] = [
+        |j| j.fixed_bodies.clear(),
+        |j| j.moving_bodies.clear(),
+        |j| j.replaces.push("Fixed".into()),
+        |j| j.frame = Some(Frame::IDENTITY),
+        |j| j.model = Some(ModelRef { path: "jaws.step".into(), sha256: "a".repeat(64) }),
+    ];
+    for (k, change) in changes.iter().enumerate() {
+        let mut other = def.clone();
+        change(&mut other.jaw_sets[0]);
+        assert_ne!(picture_key(&other, Some("DT jaws")), fitted, "change {k} of the jaws");
+        assert_eq!(picture_key(&other, None), plain, "change {k} shows only with the jaws fitted");
+    }
 }

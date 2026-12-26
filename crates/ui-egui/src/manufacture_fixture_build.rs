@@ -18,7 +18,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
-use crate::manufacture_fixture_hover::What;
+use crate::manufacture_fixture_hover::{What, saved_pictures};
 use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
@@ -56,6 +56,8 @@ pub struct Saved {
     pub name: String,
     /// Its file's hash, for saving over it.
     pub hash: String,
+    /// What its picture is kept under ([`saved_pictures`]).
+    pub picture: u64,
 }
 
 /// The Fixture section's building part.
@@ -185,7 +187,7 @@ pub(crate) fn listed(def: &FixtureDef, k: usize) -> bool {
 
 impl Build {
     /// Lists the library's saved fixtures.
-    pub(crate) fn read(&mut self, app: &mut SolveApp, folder: &str) {
+    pub(crate) fn read(&mut self, app: &mut SolveApp, folder: &str, library: &[FixtureDef]) {
         self.saved.clear();
         if folder.trim().is_empty() {
             return;
@@ -193,12 +195,13 @@ impl Build {
         let Ok(answer) = app.session.execute("cam.fixtures.built", &json!({ "folder": folder })) else { return };
         let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
         let hashes = answer["hashes"].as_array().into_iter().flatten().map(|h| h.as_str().unwrap_or_default().to_string());
+        let picture = saved_pictures(library.iter(), &answer);
         self.saved = answer["fixtures"]
             .as_array()
             .into_iter()
             .flatten()
             .zip(hashes)
-            .map(|(b, hash)| Saved { id: text(b, "id"), name: text(b, "name"), hash })
+            .map(|(b, hash)| Saved { id: text(b, "id"), name: text(b, "name"), hash, picture })
             .collect();
     }
 }
@@ -596,7 +599,7 @@ fn pick_list(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, k
         for (k, s) in f.build.saved.iter().enumerate().filter(|(_, s)| s.name.to_lowercase().contains(&typed)) {
             places.push(k);
             list.push(Fixture {
-                what: What::Saved { id: &s.id, hash: &s.hash },
+                what: What::Saved { id: &s.id, picture: s.picture },
                 stand_in: art::saved,
                 key: &s.id,
                 name: &s.name,
@@ -802,7 +805,7 @@ pub(crate) fn settle_save(app: &mut SolveApp, f: &mut WorkholdingFields, params:
     match app.session.execute("cam.fixtures.built.save", &p) {
         Ok(answer) => {
             let folder = f.folder.clone();
-            f.build.read(app, &folder);
+            f.build.read(app, &folder, &f.library);
             f.build.number.saved();
             // The fixture is saved either way; only the ask for its number did not go.
             f.build.said =

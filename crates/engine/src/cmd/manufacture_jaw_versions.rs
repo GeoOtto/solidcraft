@@ -94,10 +94,15 @@ fn names_fixture(f: &SetupFinding, id: &str) -> bool {
 }
 
 /// The key a picture of `def` with jaw set `set` fitted (`None`: the jaws the model shows) is
-/// kept under: it changes when either model file does.
+/// kept under: all that [`jaw_version_picture`] draws from. Two fixtures of one model file that
+/// show different bodies have different keys, and a change of the bodies changes the key.
 pub fn picture_key(def: &FixtureDef, set: Option<&str>) -> String {
-    let own = set.and_then(|n| def.jaw_sets.iter().find(|j| j.name == n)).and_then(|j| j.model.as_ref()).map_or("", |m| m.sha256.as_str());
-    format!("{}:{own}:{}", def.model.sha256, set.unwrap_or(""))
+    let bodies: Vec<_> = def.parts.iter().map(|p| &p.bodies).collect();
+    let fitted = set.map(|n| {
+        let jaws = def.jaw_sets.iter().find(|j| j.name == n);
+        (n, jaws.map(|j| (j.model.as_ref().map(|m| &m.sha256), &j.frame, &j.replaces, &j.fixed_bodies, &j.moving_bodies)))
+    });
+    format!("{}:{bodies:?}:{fitted:?}", def.model.sha256)
 }
 
 /// The picker card's picture: fixture `def` at its model opening with jaw set `set` fitted

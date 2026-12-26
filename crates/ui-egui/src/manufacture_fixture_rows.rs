@@ -36,7 +36,7 @@ pub(crate) struct Fixture<'a> {
     pub part: &'a str,
     /// What else a line has room for: how far it opens, how many joint points.
     pub detail: String,
-    /// New setups start with it.
+    /// Shown first where a fixture is picked.
     pub starred: bool,
     /// What its dots and a right-click offer; none: no dots.
     pub menu: Vec<ui_kit::Item>,

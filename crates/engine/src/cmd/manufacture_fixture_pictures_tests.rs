@@ -31,6 +31,25 @@ fn a_picture_is_drawn_once_and_a_spoiled_one_again() {
     assert_eq!(draw("a", Some(png.clone())), Some(png), "a spoiled file is drawn again");
 }
 
+/// A list is picked from by picture: one fixture never shows another's.
+#[test]
+fn fixtures_of_one_model_file_each_keep_the_picture_of_their_own_bodies() {
+    let dir = folder();
+    let whole = vise(&write_vise(dir.path()));
+    let mut less = whole.clone();
+    less.parts.truncate(1);
+    let kept_in = dir.path().join("pictures");
+    let look =
+        |def: &FixtureDef| kept(Some(&kept_in), &picture_key(def, None), || jaw_version_picture(dir.path(), def, None).ok().flatten()).unwrap();
+    let (a, b) = (look(&whole), look(&less));
+    assert_ne!(a, b);
+    // The first one's bodies changed to the other's: drawn as it is now, not as it was kept.
+    let mut changed = whole.clone();
+    changed.parts = less.parts.clone();
+    assert_eq!(look(&changed), b);
+    assert_eq!(look(&whole), a);
+}
+
 #[test]
 fn a_built_fixture_is_pictured_with_every_piece_and_not_without_one() {
     let dir = folder();

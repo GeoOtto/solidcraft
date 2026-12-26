@@ -391,5 +391,10 @@ fn the_dots_give_a_nickname_the_star_and_a_removal_asked_twice() {
     answer(&mut h, i, Answer::Remove);
     let f = form(&h.app).unwrap();
     assert_eq!(f.fixtures.iter().map(|(d, _, _)| d.id.as_str()).collect::<Vec<_>>(), ["vise"], "{:?}", f.note);
+    // The last one goes too, and its star with it.
+    let i = ask(&mut h, "vise", "remove");
+    answer(&mut h, i, Answer::Remove);
+    let f = form(&h.app).unwrap();
+    assert!(f.fixtures.is_empty() && f.default_fixture.is_none(), "{:?}", f.note);
     let _ = std::fs::remove_dir_all(&root);
 }
