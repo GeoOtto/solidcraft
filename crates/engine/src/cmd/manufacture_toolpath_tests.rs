@@ -5932,7 +5932,7 @@ fn a_bore_goes_past_a_through_holes_end_by_the_tools_corner() {
     }
 }
 
-/// Simone and Verify Vera, 2026-12-26: beside a corner a file states loosely the kernel tells metal as
+/// Beside a corner a file states loosely the kernel tells metal as
 /// air, all along the line through it. All that is looked at under a slot's wall can lie on that line:
 /// the bore still stops at the slot's floor, and a slot that goes through is still bored past its end.
 #[test]
@@ -5981,6 +5981,37 @@ fn a_bore_stops_at_its_floor_beside_a_loosely_stated_corner() {
     let (ends, said) = past(true);
     assert_eq!(ends, [tool.bore_break_through()], "{said:?}");
     assert!(said.is_empty(), "{said:?}");
+    // The other way round: a slot right through the thick of a part cut away below, where a loose
+    // corner beside its end makes the kernel tell the air under it as metal. It stops too, and says so.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for (l, w, h, corner) in [(42, 16, 11, [-1.0, -1.0, -1.0]), (30, 5, 22, [5.0, 0.2, -1.0])] {
+        run(&mut s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": corner, "operation": "cut", "targets": ["Part"]}));
+    }
+    let st = s.world_state().unwrap();
+    let mut b = st.body("Part").unwrap().clone();
+    let wall = |b: &ModelBody| {
+        let on = |f: &usize| match solidcraft_kernel::face_surface(&b.body, *f) {
+            Some(FaceSurface::Plane { point, normal }) => (point.y - 0.2).abs() < 1e-9 && normal.vec().y > 0.5,
+            _ => false,
+        };
+        (0..b.body.face_count()).find(on).unwrap()
+    };
+    let past = |b: &ModelBody, typed: Option<f64>| past_open_ends(&st, &[], &frame, &[Some((b, wall(b)))], None, typed, &tool);
+    let (ends, said) = past(&b, None);
+    assert_eq!(ends, [tool.bore_break_through()], "as it is stated: {said:?}");
+    let mut record = b.body.record().clone();
+    record.vertices.iter_mut().find(|v| v.point == [40.0, 0.0, 10.0]).unwrap().tolerance = 0.87;
+    b.body = solidcraft_kernel::Body::from_record(record).unwrap();
+    let under = Vec3::new(8.75, 0.25, 9.95);
+    assert_eq!(b.body.classify_point(under).unwrap(), solidcraft_kernel::PointClass::Inside, "the kernel is no longer led astray");
+    assert_eq!(seen_in_metal(&b, &frame, &[under]), [Some(false)]);
+    // One line a hole, also with a Break through typed.
+    for typed in [None, Some(3.0)] {
+        let (ends, said) = past(&b, typed);
+        assert_eq!(ends, [0.0], "{said:?}");
+        assert!(said.len() == 1 && text(&said[0]).contains("can't be told if there is metal"), "{said:?}");
+    }
 }
 
 /// A hole that comes out on a slanted face, and one that opens into a cross hole wider than itself:
