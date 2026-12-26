@@ -1122,6 +1122,12 @@ fn a_tap_going_out_through_the_bottom_of_its_hole_is_clear_of_the_part() {
         let (_, beside) = as_made_and_shifted(&mut s, &setup, id, [0.5, 0.0, -5.0]);
         assert!(beside.hits.iter().any(|h| h.kind == EventKind::Gouge), "{beside:?}");
     }
+    // Open into a slot narrower than the tap: asked for a little way into it only, so the slot's
+    // walls below that are still the part's.
+    let slot = json!({"length": 20, "width": 7, "height": 8, "corner": [35, 4.5, 0], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.box", slot);
+    let (_, past) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -6.0]);
+    assert!(past.hits.iter().any(|h| h.kind == EventKind::Gouge), "{past:?}");
 }
 
 /// A 6-32 given only by its name is cut, and checked, at its own .138 major: not at the .1329 a

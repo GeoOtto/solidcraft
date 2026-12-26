@@ -1579,8 +1579,10 @@ type Place = (usize, [f64; 2], [f64; 2]);
 /// The least distance near the place `from` on the tool, no more than `best`, which it has:
 /// from there to whichever side is nearer, in longer steps while one is and shorter where none is,
 /// down to steps of `fine` mm, and over the edge of a surface onto the one that goes on from it (a
-/// corner radius is several bands). `point` is the point at a place and `rates` how far a step of
-/// one goes along each of its two ways, for each of the `count` surfaces.
+/// corner radius is several bands). A place in doubt ([`doubt`]) is taken as clear of the solid,
+/// however deep it is said to be: the search itself tells of those. `point` is the point at a
+/// place and `rates` how far a step of one goes along each of its two ways, for each of the
+/// `count` surfaces.
 fn downhill(
     obstacle: &dyn Obstacle,
     count: usize,
@@ -1590,6 +1592,9 @@ fn downhill(
     fine: f64,
     cells: &mut u64,
 ) -> Result<f64, SimError> {
+    // Only where it is sure to be nearer: from a place in doubt to the next, all along a line the
+    // part can't tell its sides on, it would go as far as they go, past where the tool is in it.
+    let _clear = doubt::taken_as_clear(f64::INFINITY);
     let (mut k, mut at, mut half) = from;
     // The surfaces it has been over the edge of.
     let mut left: Vec<usize> = Vec::new();
