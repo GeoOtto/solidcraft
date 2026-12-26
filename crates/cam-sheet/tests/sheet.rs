@@ -943,6 +943,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 1.4757, loose: true } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 25.4, loose: false } },
+        // Only for the person at the screen: neither listed nor counted.
+        Finding { at: [0.0; 3], kind: FindingKind::note(format!("{}no such key", solidcraft_cam_model::LOCKED_WHY), &[]) },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).

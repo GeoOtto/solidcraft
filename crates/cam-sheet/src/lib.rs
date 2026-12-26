@@ -568,8 +568,8 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             feed_time: m.feed_time,
             rapid_time: m.rapid_time(rapid),
             generated: path.is_some(),
-            finding_count: path.map_or(0, |t| u32::try_from(t.findings.len()).unwrap_or(u32::MAX)),
-            findings: path.map(|t| t.findings.iter().map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
+            finding_count: path.map_or(0, |t| u32::try_from(for_the_sheet(t).count()).unwrap_or(u32::MAX)),
+            findings: path.map(|t| for_the_sheet(t).map(|f| sheet_finding(t, f, input.units())).collect()).unwrap_or_default(),
             tabs: tabs_words(op, input.units()),
         });
     }
@@ -855,6 +855,12 @@ pub fn work_offset_code(offset: WorkOffset) -> Option<String> {
         WorkOffset::Standard { number } => format!("G{number}"),
         WorkOffset::Extended { p } => format!("G154 P{p}"),
     })
+}
+
+/// The findings the setup sheet names: all but why an imported toolpath can't be edited, which is no
+/// use to the person at the machine.
+fn for_the_sheet(toolpath: &Toolpath) -> impl Iterator<Item = &Finding> {
+    toolpath.findings.iter().filter(|f| !solidcraft_cam_model::says_why_locked(f))
 }
 
 /// A finding in shop words. Every kind is shown, an unknown one as a plain warning, and a point

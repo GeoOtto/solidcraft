@@ -194,6 +194,11 @@ pub fn toolpath(
     if l.checked.as_ref() != Some(&check_key(l, setup, tool, &model_now)) {
         findings.push(Finding { at, kind: FindingKind::LockedNotChecked });
     }
+    if !l.why.is_empty() {
+        // A brace would be read as the place of a length.
+        let why = l.why.replace(['{', '}'], "");
+        findings.push(Finding { at, kind: FindingKind::note(format!("{}{why}", solidcraft_cam_model::LOCKED_WHY), &[]) });
+    }
     Some(solidcraft_cam_model::Toolpath {
         operation: op.id.clone(),
         tool: op.tool.clone(),
@@ -240,6 +245,7 @@ mod tests {
             spindle_ccw: false,
             checked: None,
             source: String::new(),
+            why: String::new(),
         };
         (l, bytes)
     }

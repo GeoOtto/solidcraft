@@ -614,3 +614,28 @@ fn a_program_numbered_0_refuses_the_job() {
     j["programs"] = json!([{"name": "zero", "number": 0, "operations": []}]);
     assert!(read(&bundle(&j, &[])).unwrap_err().0.contains("1 to"));
 }
+
+/// The exporter's list of what it left out is named line by line, whatever else its block holds.
+#[test]
+fn what_the_export_left_out_is_named_and_an_odd_list_is_passed_over() {
+    let files = [("moves/a.json", contour())];
+    let named = |own: Value| {
+        let mut j = job("inch", vec![op("a", "em", "moves/a.json")]);
+        j["mmt"] = own;
+        let r = read(&bundle(&j, &files)).unwrap();
+        assert_eq!(r.operations.len(), 1);
+        r.notes.iter().filter(|n| matches!(n, Note::NotExported { .. })).map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let long = "x".repeat(1000);
+    let listed = json!({"exporter": "any", "skipped_operations": [
+        {"id": "7", "name": "Probe Z", "strategy": "probing", "why": "probing\nisn't carried over"},
+        {"id": "8", "name": null, "why": long}, {"id": "9", "name": "Stop"}, {"why": "nameless"}, 5]});
+    let lines = named(listed);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0], "Probe Z was left out by the export: probing isn't carried over");
+    assert!(lines[1].starts_with("8 was left out") && lines[1].len() < 340, "{}", lines[1]);
+    assert_eq!(lines[2], "Stop was left out by the export");
+    for odd in [Value::Null, json!(3), json!([1]), json!({"skipped_operations": "all"})] {
+        assert!(named(odd).is_empty());
+    }
+}

@@ -112,23 +112,32 @@ fn a_file_that_is_not_ours_or_newer_is_refused_and_odd_fields_are_not() {
 fn the_file_is_found_from_the_parts_folder() {
     let job = |folder: &str| JobContext { sheet_folder: Some(folder.into()), ..JobContext::default() };
     let none = JobContext::default();
-    let find = |j: &JobContext, design| super::find(j, design, "K:\\Jobs", "App");
-    let want = Some(PathBuf::from("K:\\App Part Stock\\ACME\\1234-5.json"));
+    let find = |j: &JobContext, design| super::find(j, design, "K:\\Jobs");
+    let want = Some(PathBuf::from("K:\\Jobs\\ACME\\1234-5\\Part Information\\Part Stock.json"));
     assert_eq!(find(&job("K:\\Jobs\\ACME\\1234-5\\G-Code"), None), want);
-    assert_eq!(find(&none, Some("K:\\jobs\\ACME\\1234-5\\CAM_Data\\1234-5.sc")), want);
+    // The folder is written as the path has it.
+    let lower = Some(PathBuf::from("K:\\jobs\\ACME\\1234-5\\Part Information\\Part Stock.json"));
+    assert_eq!(find(&none, Some("K:\\jobs\\ACME\\1234-5\\CAM_Data\\1234-5.sc")), lower);
     // The job wins over where the open model happens to be.
     assert_eq!(find(&job("K:\\Jobs\\ACME\\1234-5\\G-Code"), Some("K:\\Jobs\\B\\9\\Models\\9.step")), want);
     let design = Some("K:\\Jobs\\ACME\\1234-5\\a.sc");
     for customers in ["K:\\Jobs\\", "k:/jobs/", " K:\\Jobs "] {
-        assert_eq!(super::find(&none, design, customers, "App"), want, "{customers}");
+        assert_eq!(super::find(&none, design, customers), want, "{customers}");
     }
     // Deeper, on a server, and on another system.
-    let at = |path, customers| super::find(&none, Some(path), customers, "App").map(|p| p.to_string_lossy().into_owned());
-    assert_eq!(at("K:\\Shop\\Jobs\\A\\1\\a.sc", "K:\\Shop\\Jobs").as_deref(), Some("K:\\Shop\\App Part Stock\\A\\1.json"));
-    assert_eq!(at("\\\\srv\\share\\Jobs\\A\\1\\a.sc", "\\\\srv\\share\\Jobs").as_deref(), Some("\\\\srv\\share\\App Part Stock\\A\\1.json"));
-    assert_eq!(at("/mnt/k/Jobs/ACME/12/a.sc", "/mnt/k/Jobs").as_deref(), Some("/mnt/k/App Part Stock/ACME/12.json"));
-    // No customers folder set, or a whole drive.
-    for customers in ["", " ", "\\", "K:", "K:\\"] {
+    let at = |path, customers| super::find(&none, Some(path), customers).map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(at("K:\\Shop\\Jobs\\A\\1\\a.sc", "K:\\Shop\\Jobs").as_deref(), Some("K:\\Shop\\Jobs\\A\\1\\Part Information\\Part Stock.json"));
+    assert_eq!(
+        at("\\\\srv\\share\\Jobs\\A\\1\\a.sc", "\\\\srv\\share\\Jobs").as_deref(),
+        Some("\\\\srv\\share\\Jobs\\A\\1\\Part Information\\Part Stock.json")
+    );
+    assert_eq!(at("/mnt/k/Jobs/ACME/12/a.sc", "/mnt/k/Jobs").as_deref(), Some("/mnt/k/Jobs/ACME/12/Part Information/Part Stock.json"));
+    // A whole drive of customers.
+    for customers in ["K:", "K:\\"] {
+        assert_eq!(at("K:\\ACME\\12\\a.sc", customers).as_deref(), Some("K:\\ACME\\12\\Part Information\\Part Stock.json"));
+    }
+    // No customers folder set.
+    for customers in ["", " ", "\\"] {
         assert_eq!(at("K:\\Jobs\\ACME\\1234-5\\a.sc", customers), None, "{customers:?}");
     }
     for not_a_part in [
