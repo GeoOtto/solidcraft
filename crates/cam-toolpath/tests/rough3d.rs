@@ -3697,9 +3697,7 @@ fn the_new_passes_come_as_near_a_wall_as_todays_do() {
 
 #[test]
 fn the_new_passes_go_round_a_blank_as_todays_do() {
-    with_the_trial_on(&[
-        between_the_passes_along_a_side_of_a_round_blank_the_tool_stays_down,
-    ]);
+    with_the_trial_on(&[between_the_passes_along_a_side_of_a_round_blank_the_tool_stays_down]);
 }
 
 #[test]
@@ -3758,4 +3756,58 @@ fn a_stop_is_heard_while_the_new_passes_are_worked_out() {
         assert!(matches!(got, Err(Rough3dError::Toolpath(ToolpathError::Cancelled)) | Err(Rough3dError::Surface(_))), "it ended before the stop");
         assert!(asked.elapsed().as_secs_f64() < 1.0, "{:?}", asked.elapsed());
     });
+}
+
+/// A round post up to height 10, `foot` wide on its radius at the bottom and `top` at the top, on a plate.
+fn taper(foot: f64, top: f64) -> solidcraft_cam_surface::facets::Facets {
+    let n = 180;
+    let ring = |r: f64, z: f64, k: usize| {
+        let (s, c) = (std::f64::consts::TAU * (k % n) as f64 / n as f64).det_sin_cos();
+        [r * c, r * s, z]
+    };
+    let mut tris = Vec::new();
+    for k in 0..n {
+        let (a, b, c, d) = (ring(foot, 0.0, k), ring(foot, 0.0, k + 1), ring(top, 10.0, k), ring(top, 10.0, k + 1));
+        let (e, f) = (ring(60.0, 0.0, k), ring(60.0, 0.0, k + 1));
+        tris.extend([[a, b, d], [a, d, c], [[0.0, 0.0, 10.0], c, d], [e, f, b], [e, b, a]].map(|t| (t, 0usize)));
+    }
+    solidcraft_cam_surface::facets::Facets::new(tris, 0.01).unwrap()
+}
+
+/// Every step up a slope is cut, a steep one too, where a step takes no more off the wall than the
+/// outlines of two levels of an upright wall may differ; an upright wall is still left alone.
+#[test]
+fn every_step_up_a_steep_slope_is_cut_and_none_up_a_wall() {
+    let i = 25.4;
+    let tool = flat_tool(0.75 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let ring = |degrees: f64| {
+        let run = 10.0 / degrees.to_radians().det_tan();
+        let part = taper(8.0 + run, 8.0);
+        let fine = Some(0.025 * i);
+        let s = Rough3d { top: 10.0, bottom: 1.0, stepdown: 4.5, fine_stepdown: fine, tolerance: 0.004 * i, ramp_angle: None, ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        // How near the middle the tool came at each height.
+        let mut at: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+        for (p, q) in level_cuts(&got.moves) {
+            let e = at.entry((q[2] * 1000.0).round() as i64).or_insert(f64::INFINITY);
+            *e = e.min(p[0].hypot(p[1])).min(q[0].hypot(q[1]));
+        }
+        // The most stock left on the wall, sideways.
+        let mut left = 0.0_f64;
+        for k in 100..990 {
+            let z = f64::from(k) * 0.01;
+            let near = at.iter().filter(|(h, _)| **h as f64 * 0.001 <= z).map(|(_, r)| *r).fold(f64::INFINITY, f64::min);
+            left = left.max(near - cutter.radius - (8.0 + run * (1.0 - z / 10.0)));
+        }
+        (at.len(), left / i)
+    };
+    for degrees in [45.0, 60.0, 70.0] {
+        let (heights, left) = ring(degrees);
+        assert_eq!(heights, 16, "at {degrees} degrees");
+        // One step's own width, and what the outlines stand off the part.
+        let step = 0.025 / degrees.to_radians().det_tan();
+        assert!(left < step + 0.022, "{left:.4} in left at {degrees} degrees, {step:.4} in a step");
+    }
+    assert_eq!(ring(90.0).0, 2, "an upright wall needs the two levels alone");
 }
