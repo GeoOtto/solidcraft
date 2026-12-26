@@ -390,6 +390,31 @@ fn what_a_change_adds_wears_the_castings_color() {
     for f in 0..b.body.face_count() {
         assert_eq!(s.doc.model_face_look(b, f).as_ref(), Some(&gray), "{}", solidcraft_doc::naming::face_names(b)[f]);
     }
+    drop(st);
+
+    // A block joined on, as a plug is, has no color of its own: it gets the casting's.
+    let block = |s: &mut Session| {
+        let before = super::feature_ids(s);
+        let mut block = json!({"length": "0.5 in", "width": "1 in", "height": "0.5 in", "operation": "join", "targets": [copy]});
+        block["corner"] = json!([5.9 * IN, IN, 0.0]);
+        run(s, "solid.box", block);
+        before
+    };
+    let end = |s: &Session| {
+        let st = s.model.state();
+        let b = st.body(&copy).unwrap();
+        let f = (0..b.body.face_count()).find(|f| face_surface(&b.body, *f).is_some_and(flat(0, 6.4))).expect("the block's end");
+        s.doc.model_face_look(b, f)
+    };
+    let before = block(&mut s);
+    assert_eq!(end(&s), None);
+    super::wear_its_color(&mut s, &before, &copy);
+    assert_eq!(end(&s), Some(gray));
+    // Taken out, and another made in the same place: that one does not get the color left behind.
+    let added: Vec<u64> = super::feature_ids(&s).difference(&before).copied().collect();
+    run(&mut s, "timeline.delete", json!({"features": added}));
+    block(&mut s);
+    assert_eq!(end(&s), None);
 }
 
 #[test]
