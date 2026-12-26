@@ -808,28 +808,34 @@ fn a_toolpath_name_cut_short_reads_whole_on_hover() {
 }
 
 /// Bill on small-52: in a narrow panel a setup's row ended in "Ha...". A machine's name is shown in full
-/// or not at all, and the work offset always.
+/// or not at all, and the work offset stays when the name goes, whatever the setup is called.
 #[test]
 fn a_setups_row_never_cuts_the_machines_name() {
     let mut h = Harness::new();
     let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]});
-    let setup = h.app.run("cam.setup.create", json!({"name": "OP50", "machine": "haas-umc-750", "stock": stock})).unwrap()["setup"].clone();
+    let setup = h.app.run("cam.setup.create", json!({"name": "OP60", "machine": "haas-umc-750", "stock": stock})).unwrap()["setup"].clone();
     crate::manufacture_window::open(&mut h.app);
-    let mut said = |name: &str| {
+    let (mut whole, mut offset_alone) = (0, 0);
+    for letters in 1..=24 {
+        let name = "n".repeat(letters);
         h.app.run("cam.setup.update", json!({"setup": setup, "name": name})).unwrap();
         h.frames(3);
-        let mut said = Vec::new();
         for s in &h.shapes {
             crate::test_support::each_shape(&s.shape, &mut |s| {
                 if let egui::Shape::Text(t) = s {
-                    said.push(t.galley.text().to_string());
+                    match t.galley.text() {
+                        "G54" => offset_alone += 1,
+                        words if words.starts_with("G54 · ") => {
+                            assert!(!t.galley.elided, "{letters}: {words}");
+                            whole += 1;
+                        }
+                        _ => {}
+                    }
                 }
             });
         }
-        (said.iter().any(|t| t == "G54"), said.iter().any(|t| t.starts_with("G54 · ")))
-    };
-    assert_eq!(said("OP50"), (false, true));
-    assert_eq!(said("OP50 second side"), (true, false));
+    }
+    assert!(whole > 0 && offset_alone > 0, "{whole} {offset_alone}");
 }
 
 /// Bill on small-52: a toolpath's second line said "pocket2d".
