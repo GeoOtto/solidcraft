@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.generate_waiting_for": "Waiting for the stock {name} leaves"
+  },
+  "ar": {
+    "ui.cam.generate_waiting_for": "بانتظار الخام الذي يتركه {name}"
+  },
+  "de": {
+    "ui.cam.generate_waiting_for": "Wartet auf das Material, das {name} stehen lässt"
+  },
+  "he": {
+    "ui.cam.generate_waiting_for": "ממתין לחומר הגלם ש-{name} משאיר"
+  },
+  "ja": {
+    "ui.cam.generate_waiting_for": "{name} が残す素材を待っています"
+  },
+  "ko": {
+    "ui.cam.generate_waiting_for": "{name}이(가) 남기는 소재를 기다리는 중"
+  },
+  "vi": {
+    "ui.cam.generate_waiting_for": "Đang chờ phôi mà {name} để lại"
+  },
+  "zh": {
+    "ui.cam.generate_waiting_for": "正在等待 {name} 留下的毛坯"
+  }
+}

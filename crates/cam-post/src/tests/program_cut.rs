@@ -240,7 +240,8 @@ fn moves_under_a_shift_that_is_not_read_are_listed_until_it_is_taken_off() {
 fn a_name_with_the_vises_offset_after_it_is_that_toolpath() {
     let long = "A".repeat(57);
     let full = "B".repeat(60);
-    let names = ["FACE", "FACE - G55", long.as_str(), full.as_str()];
+    let p = "C".repeat(51);
+    let names = ["FACE", "FACE - G55", long.as_str(), full.as_str(), p.as_str()];
     let section = |comment: &str| {
         let read = read_back(&format!("G20\n({comment})\nT1 M06\n"), &vf2(), &names);
         read.sections.first().map(|s| s.name.clone())
@@ -252,10 +253,11 @@ fn a_name_with_the_vises_offset_after_it_is_that_toolpath() {
         ("FACE - G55 - G56", "FACE - G55"),
         (&format!("{long} -"), &long),
         (&full, &full),
+        (&format!("{p} - G154 P"), &p),
     ] {
         assert_eq!(section(comment).as_deref(), Some(name), "{comment}");
     }
-    for other in ["FACE - NO MOVES", "FACE 2", "FACE - GROOVE", "FACE - G54 AGAIN", "FACES - G54"] {
+    for other in ["FACE - NO MOVES", "FACE 2", "FACE - GROOVE", "FACE - G54 AGAIN", "FACES - G54", "FACE - G154 P"] {
         assert_eq!(section(other), None, "{other}");
     }
 }

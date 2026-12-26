@@ -197,6 +197,13 @@ fn rest_roughing_after_the_same_roughing_reads_the_conservative_stock_and_cuts_f
     // Untouched stock: the section at any height is the whole stock box (-2..42), and rest
     // roughing over it is the full roughing.
     let start = StockLeft::new(stock.start(&setup_id).unwrap(), setup, None).unwrap();
+    // Solid metal is never foil, however low the window it is looked at through, nor when stopped.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(start.stands_in((20.0, 20.0), 3.0, (15.0, 16.0), None, None), Some(true));
+    assert_eq!(start.stands_in((20.0, 20.0), 3.0, (15.0, 15.01), None, None), None);
+    assert_eq!(start.stands_in((20.0, 20.0), 3.0, (15.0, 16.0), None, Some(&stop)), None);
+    assert!(!start.only_foil((20.0, 20.0), 3.0, (15.0, 15.01), None));
+    assert_eq!(start.stands_in((200.0, 200.0), 3.0, (15.0, 16.0), None, None), Some(false));
     let whole = start.section(15.0, 16.0, 0.1).unwrap();
     assert_eq!(whole.len(), 1, "{whole:?}");
     assert!(whole[0].holes.is_empty(), "{whole:?}");

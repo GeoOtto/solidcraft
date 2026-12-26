@@ -553,9 +553,8 @@ pub(crate) fn delete(app: &mut SolveApp, ctx: &egui::Context) -> bool {
     let added = app.run("cam.toolpath.edit.add", json!({"operation": p.operation, "edit": {"edit": "delete_passes", "passes": [r]}}));
     clear(ctx);
     if added.is_ok() {
-        let params = json!({"operation": p.operation});
-        let result = app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
-        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        // One the program lacks by now is all it can be refused for: there is nothing to make.
+        let _ = crate::manufacture_making::ask(app, ctx, &json!({"operation": p.operation}), None);
     }
     true
 }

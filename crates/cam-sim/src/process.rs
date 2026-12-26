@@ -184,8 +184,8 @@ pub enum StockModel {
     Centre,
     /// A column loses only what the tool covers across its whole cell: each cut is made with the
     /// flutes shrunk by half the cell's diagonal ([`conservative_erosion`]): across only for a
-    /// flat or bull end mill standing straight along Z (so floors stay exact), all round for
-    /// every other cutter or tool axis. So no material the tool left is ever taken out, and a
+    /// flat or bull end mill or a face mill standing straight along Z (so floors stay exact), all
+    /// round for every other cutter or tool axis. So no material the tool left is ever taken out, and a
     /// [`StockView`] of it holds all of the real material (its sections grown by half a cell,
     /// square, in a view straight down the stock's Z; by a cell and a half across and a cell
     /// along in a tilted view): this is the copy for decisions such as turning a feed into a
@@ -211,8 +211,8 @@ pub fn conservative_erosion(cell: f64) -> f64 {
 pub struct ConservativeSkin {
     /// Across the stock's Z, from a cut wall.
     pub across: f64,
-    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill that stood along the
-    /// stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
+    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill or a face mill that
+    /// stood along the stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
     /// with the flutes shrunk across only); every other cut can leave this much.
     pub along: f64,
 }
@@ -351,6 +351,10 @@ pub struct ProcessEnds {
     /// False when the run was cancelled: the setups and operations listed are those finished,
     /// and the last setup's `end` is its stock after the last operation listed.
     pub complete: bool,
+    /// The run was stopped inside a toolpath: the last setup's `end` is then the stock it began
+    /// with, whatever operations are listed, and [`run_from`] can't go on from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_inside: bool,
     /// As [`ProcessStock::not_run`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<SetupNotRun>,
@@ -981,7 +985,10 @@ fn sure_hits_in(
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
-        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }), cancel);
+        if matches!(run, Err(SimError::Stopped)) {
+            return Ok(None);
+        }
         let Ok(report) = run else { break };
         // A move that could not be followed cut nothing here: what comes after it may meet
         // material that move takes away.
@@ -1100,6 +1107,9 @@ enum Resume {
 
 fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, SimError> {
     let not_prefix = |why: String| SimError::Option { name: "prior", why: format!("is not a start of this job: {why}") };
+    if prior.stopped_inside {
+        return Err(not_prefix("it was stopped inside a toolpath".into()));
+    }
     let mut next = 0;
     let mut covered_not_run = 0;
     for (i, s) in setups.iter().enumerate() {
@@ -1237,6 +1247,7 @@ fn run_core(
                 ends.complete = false;
                 return Ok(ends);
             }
+            let mut stopped = false;
             let report = into_stock(op.toolpath, &s.setup.wcs, &current.frame)
                 .and_then(|tp| {
                     let cell = match options.model {
@@ -1254,9 +1265,19 @@ fn run_core(
                         if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
                     let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
                     let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref(), shaped });
-                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
+                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin, cancel)
                 })
-                .map_err(|e| e.to_string());
+                .map_err(|e| {
+                    stopped = matches!(e, SimError::Stopped);
+                    e.to_string()
+                });
+            // Its stock is cut part way: the setup's end stays the one it had, and what the
+            // toolpaths before this one met is still told.
+            if stopped {
+                ends.complete = false;
+                ends.stopped_inside = true;
+                return Ok(ends);
+            }
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {
                 afters.push(current.clone());
             }

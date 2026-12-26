@@ -1617,7 +1617,7 @@ fn tool_of(id: &str, number: u32, kind: &str, diameter: f64) -> Value {
     t
 }
 
-fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
+pub(crate) fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
     run(
         s,
         "cam.operation.create",
@@ -3023,7 +3023,7 @@ fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
         let findings: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         findings
             .iter()
-            .filter_map(|f| if let FindingKind::Note { text, .. } = &f.kind { Some(text.clone()) } else { None })
+            .filter_map(|f| if let FindingKind::ProbeWarning { why, .. } = &f.kind { Some(why.clone()) } else { None })
             .filter(|t| t.contains("under this hole's wall"))
             .collect()
     };
@@ -3802,6 +3802,10 @@ fn one_operations_stop_stops_it_alone() {
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
 }
 
+fn out_of_date(s: &Session) -> Vec<String> {
+    statuses(s).iter().filter(|o| matches!(o.has, Has::OutOfDate { .. })).map(|o| o.operation.clone()).collect()
+}
+
 #[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
@@ -3809,14 +3813,14 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": made}));
-    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    assert!(out_of_date(&s).is_empty(), "made is current; never was never generated");
     // Live updates also make what was never generated: a design opened from a file has none.
     assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
     run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
-    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    assert_eq!(out_of_date(&s), vec![made.clone()]);
     let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
     assert!(done.answer.is_ok() && done.stopped.is_empty());
-    assert!(out_of_date_operations(&s).is_empty());
+    assert!(out_of_date(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
@@ -3913,6 +3917,179 @@ fn two_pockets(s: &mut Session, setup: &str) -> (String, String) {
     (a, b)
 }
 
+/// A stopped worker minutes from hearing its stop doesn't hold up the next Generate of the same
+/// toolpath (George, 2026-12-24), and its end frees only what it still holds itself.
+#[test]
+fn a_toolpath_let_go_of_can_be_made_by_the_next() {
+    const UID: u64 = u64::MAX - 7;
+    let [deaf_ones, others, nexts] = [(); 3].map(|()| [AtomicBool::new(false), AtomicBool::new(false)]);
+    let start = |op: &str, stop: &AtomicBool| Making::start(UID, op, Some(1), Some(stop));
+    // Asked for "two", the worker is still at "one", which "two" reads.
+    let (deaf, other) = (start("one", &deaf_ones[1]).unwrap(), start("three", &others[0]).unwrap());
+    assert!(start("one", &nexts[0]).is_none(), "made once at a time");
+    let_go_of(&nexts);
+    assert!(start("one", &nexts[0]).is_none(), "another worker's");
+    let_go_of(&deaf_ones);
+    let next = start("one", &nexts[0]).expect("free");
+    assert!(start("three", &nexts[1]).is_none(), "not let go of");
+    drop(deaf);
+    assert!(start("one", &nexts[1]).is_none(), "the next one's own");
+    drop((next, other));
+    assert!(start("one", &nexts[0]).is_some());
+}
+
+/// A toolpath edited in an open form is another one than that of its values before: the form's is
+/// made while a Generate is still making the old one for a toolpath that rests on it.
+#[test]
+fn a_forms_edited_toolpath_does_not_wait_for_the_one_of_its_old_values() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = |bottom: f64| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)});
+    let a = add_op(&mut s, &setup, pocket(15.0));
+    let key = |s: &Session| key_kept(s, &a, &Files::now(s)).map(|(key, _)| key);
+    let old = Making::start(s.uid, &a, key(&s), None).unwrap();
+    assert!(Making::start(s.uid, &a, key(&s), None).is_none(), "the same one is made once");
+    let was = key(&s);
+    run(&mut s, "cam.operation.update", json!({"operation": a, "kind": pocket(14.0)}));
+    assert_ne!(key(&s), was);
+    // Would wait for ever, with the old one still held.
+    let stop = AtomicBool::new(false);
+    let made = begin_generate_operations(&s, std::slice::from_ref(&a)).unwrap().run(&stop, &|_, _| {});
+    assert!(made.answer.is_ok() && made.stopped.is_empty() && current_toolpath(&s, &a).is_some());
+    drop(old);
+}
+
+/// A closed design's toolpaths go, and those of the designs still open stay.
+#[test]
+fn a_design_closed_lets_go_of_its_own_toolpaths() {
+    let made = || {
+        let (mut s, setup) = plate();
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(shown_toolpaths(&s).len(), 1);
+        s
+    };
+    let (closed, open) = (made(), made());
+    design_closed(closed.uid);
+    assert!(store().iter().all(|e| e.session != closed.uid));
+    assert_eq!(shown_toolpaths(&open).len(), 1);
+}
+
+#[test]
+fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
+    // Opening a file starts Generate and the in-process stock view together, and both asked
+    // for every toolpath (Bill, 2026-12-19: a whole big setup made twice at once). The
+    // second waits for the first and takes the toolpath it keeps.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let jobs = [begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap(), begin_generate_operations(&s, std::slice::from_ref(&op)).unwrap()];
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let running: Vec<_> = jobs.into_iter().map(|job| scope.spawn(move || job.run(&AtomicBool::new(false), &|_, _| {}).answer.unwrap())).collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let reused: Vec<bool> = answers.iter().map(|a| a["generated"][0]["reused"].as_bool().unwrap()).collect();
+    assert_eq!(reused.iter().filter(|r| !**r).count(), 1, "made once, taken once: {answers:?}");
+    assert_eq!(answers[0]["generated"][0]["stats"], answers[1]["generated"][0]["stats"]);
+}
+
+#[test]
+fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_after_its_sources() {
+    use crate::cmd::manufacture_generate_order::{Standing, waits_for};
+    let (mut s, setup) = bored_from(None);
+    let first = add_op(&mut s, &setup, bored_rough(false));
+    let other = add_op(&mut s, &setup, bored_rough(false));
+    let rest = add_op(&mut s, &setup, bored_rough(true));
+    // A second setup that starts from what the first leaves, resting on it, and a third that
+    // starts from its own stock.
+    let second = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": setup}}));
+    let later = add_op(&mut s, second["setup"].as_str().unwrap(), bored_rough(true));
+    let third =
+        run(&mut s, "cam.setup.create", json!({"op_number": 30, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let alone = add_op(&mut s, third["setup"].as_str().unwrap(), bored_rough(false));
+    let ops = [first.clone(), other.clone(), rest.clone(), later.clone(), alone.clone()];
+    let mfg = &s.doc.manufacture;
+    // Each starts once those it reads are made: the third setup's never waits, and the rest starts
+    // while it still runs (George, 2026-12-24: a Drill waited for a toolpath it doesn't read).
+    let ready = |order: &Order, done: &[usize], running: &[usize]| {
+        let mut now = Standing::new(5);
+        for &i in done.iter().chain(running) {
+            now.started[i] = true;
+        }
+        for &i in done {
+            now.done[i] = true;
+        }
+        order.ready(&now)
+    };
+    let order = Order::of(mfg, &ops, None);
+    assert_eq!(ready(&order, &[], &[]), [0, 1, 4]);
+    assert!(ready(&order, &[0], &[1, 4]).is_empty(), "the rest reads both before it");
+    assert_eq!(ready(&order, &[0, 1], &[4]), [2]);
+    assert_eq!(ready(&order, &[0, 1, 2], &[4]), [3]);
+    // What a row says it waits for: what it reads and is not made yet, else nothing.
+    assert_eq!(waits_for(&s, &rest, &ops[1..]), Some(other.clone()));
+    assert_eq!(waits_for(&s, &later, &ops[4..]), None);
+    assert_eq!(waits_for(&s, &alone, &ops), None);
+    // Asked in another order, still after what each reads; and alone, nothing to wait for.
+    let backwards: Vec<String> = ops.iter().rev().cloned().collect();
+    assert_eq!(ready(&Order::of(mfg, &backwards, None), &[], &[]), [0, 3, 4]);
+    // One asked for first is made before the others start, after what it reads; one that isn't
+    // asked for changes nothing.
+    let first = Order::of(mfg, &ops, Some(&ops[4]));
+    assert_eq!((ready(&first, &[], &[]), ready(&first, &[], &[4])), (vec![4], vec![]));
+    assert_eq!(ready(&first, &[4], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some(&ops[3])), &[], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some("gone")), &[], &[]), [0, 1, 4]);
+    // Run on any number of cores: each made once, after what it reads, never more cores in use than
+    // there are, and one that panics keeps none of the others waiting.
+    for (cores, panics) in [(1, None), (2, None), (7, None), (1, Some(1)), (4, Some(0))] {
+        let made = std::sync::Mutex::new(Vec::new());
+        let used = std::sync::atomic::AtomicUsize::new(0);
+        order.run(cores, &|i, share| {
+            assert!(used.fetch_add(share, Ordering::SeqCst) + share <= cores, "{cores} cores");
+            std::thread::sleep(std::time::Duration::from_millis(if i == 4 { 20 } else { 2 }));
+            made.lock().unwrap().push(i);
+            used.fetch_sub(share, Ordering::SeqCst);
+            assert!(panics != Some(i), "one that fails badly");
+        });
+        let made = made.into_inner().unwrap();
+        let at = |i: usize| made.iter().position(|m| *m == i).unwrap();
+        assert_eq!(made.len(), 5, "{made:?}");
+        assert!(at(2) > at(0).max(at(1)) && at(3) > at(2), "{cores} cores: {made:?}");
+        if cores == 7 {
+            assert!(at(3) < at(4), "the long one kept nobody waiting: {made:?}");
+        }
+    }
+    Order::of(mfg, &[], None).run(4, &|_, _| panic!("nothing to make"));
+    // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
+    // from the stock they leave over it.
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0), tool_of("T3", 3, "drill", 2.0)]}));
+    let hole = hole_face(&s);
+    let drill = add_op_with(
+        &mut s,
+        &setup,
+        "T3",
+        json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}}),
+    );
+    let bore = |s: &mut Session, internal: bool| {
+        add_op_with(
+            s,
+            &setup,
+            "T2",
+            json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "internal": internal, "passes": passes(20.0, 10.0)}),
+        )
+    };
+    let inside = bore(&mut s, true);
+    let outside = bore(&mut s, false);
+    let order = Order::of(&s.doc.manufacture, &[drill, inside, outside], None);
+    let mut now = Standing::new(3);
+    for i in 0..3 {
+        assert_eq!(order.ready(&now), [i]);
+        (now.started[i], now.done[i]) = (true, true);
+    }
+}
+
 #[test]
 fn a_setup_made_side_by_side_is_the_same_as_its_operations_made_one_at_a_time() {
     let (mut s, setup) = plate();
@@ -3942,9 +4119,10 @@ fn a_generate_job_off_the_window_thread_makes_what_the_command_makes_and_says_wh
     assert!(done.stopped.is_empty());
     let answer = done.answer.unwrap();
     assert_eq!(answer["generated"].as_array().unwrap().len(), 2, "{answer}");
+    // Each says it is begun, and then that it is done; which of the two goes first is not told.
     let mut seen = seen.into_inner().unwrap();
     seen.sort_by_key(|(i, _)| *i);
-    assert_eq!(seen, [(0, 1.0), (1, 1.0)]);
+    assert_eq!(seen, [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)]);
     // What the worker made is the session's own: the command now takes it unchanged.
     let again = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
     assert!(again["generated"].as_array().unwrap().iter().all(|g| g["reused"] == true), "{again}");
@@ -4052,6 +4230,97 @@ fn import_kinds(s: &mut Session, op: &str) -> Vec<FindingKind> {
         .map(|f| f.kind)
         .filter(|k| matches!(k, FindingKind::ImportGap { .. } | FindingKind::ImportNotCompared | FindingKind::ImportOriginalActive { .. }))
         .collect()
+}
+
+/// The bar's bottom is on top after the flip, over a hole the first side cut only to the part's
+/// own bottom: a bore probed there goes into metal, and says so until the skin is faced off.
+#[test]
+fn a_bore_probed_after_the_flip_says_the_skin_still_covers_it() {
+    let (mut s, first) = holed_plate(&[]);
+    let bar = json!({"kind": "box", "min": [-2, -2, -3], "max": [62, 62, 20]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": bar}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 5.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights(20.0, 0.0)}));
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]});
+    let probed = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", kind.clone());
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        g.to_string().matches("Stock may still stand over this one").count()
+    };
+    assert_eq!(probed(&mut s), 1);
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(3.0, 0.0)}));
+    assert_eq!(probed(&mut s), 0);
+}
+
+/// Verify Vera, 2026-12-25: on a stock over some 40 in across, a square of the simulated stock is
+/// bigger than the probe's ball, and every bore probed there was "couldn't check". It is looked at
+/// again on a small block: covered, and open once the skin is faced off.
+#[test]
+fn a_bore_of_a_very_big_stock_is_looked_at_close_up() {
+    let (mut s, first) = holed_plate(&[]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-600, -600, -3], "max": [700, 700, 20]}}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 5.0, "stepover": 8.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights(20.0, 0.0)}));
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let probed = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        let said = g.to_string();
+        (said.matches("Stock may still stand over this one").count(), said.matches("Couldn't check for stock").count())
+    };
+    assert_eq!(probed(&mut s), (1, 0));
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(3.0, 0.0)}));
+    assert_eq!(probed(&mut s), (0, 0));
+}
+
+/// A bore opened from the second side only part of the way: its floor between the ball's tip and
+/// its middle is under the ball's widest, and the ball comes down on it all the same.
+#[test]
+fn a_bore_probed_after_the_flip_says_a_floor_left_under_the_ball() {
+    let (mut s, first) = holed_plate(&[]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": {"kind": "box", "min": [-2, -2, 0], "max": [62, 62, 20]}}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let probed = |s: &mut Session, bottom: f64| -> (f64, usize) {
+        let passes = json!({"top": 0.0, "bottom": bottom, "stepdown": 1.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        add_op_with(s, &second, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": passes}));
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let tip = moves_of(s, &op).iter().find(|m| matches!(m.kind, MoveKind::Probe { .. })).unwrap().to[2];
+        (tip, g.to_string().matches("Stock may still stand over this one").count())
+    };
+    let (tip, said) = probed(&mut s, -1.0);
+    assert_eq!(said, 1);
+    // The ball is 6 mm: its middle is 3 above its tip.
+    assert_eq!(probed(&mut s, tip + 1.0), (tip, 1));
+    assert_eq!(probed(&mut s, tip - 1.0), (tip, 0));
 }
 
 #[test]
@@ -7031,4 +7300,134 @@ fn a_first_3d_adaptive_from_a_plain_box_body_is_the_one_from_box_stock() {
         let (b, ..) = roughed(&mut boxed, &boxed_setup, rest);
         assert!(same_moves(&a, &b), "rest {rest}: {} moves against {}", a.moves.len(), b.moves.len());
     }
+}
+
+/// Verify Vera, 2026-12-25: a look at one spot of the bar ran every earlier toolpath whole. Without
+/// the moves that never come near it, the spot is cut just the same.
+#[test]
+fn a_block_is_cut_the_same_without_the_moves_that_stay_clear_of_it() {
+    use solidcraft_cam_sim::{OperationRun, ProcessOptions, SetupRun, run_ends};
+    let (s, _) = plate();
+    let mut setup = s.doc.manufacture.setups[0].clone();
+    setup.wcs = Wcs { origin: [3.0, -2.0, 1.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0], ..setup.wcs };
+    let tool = &s.doc.manufacture.tools[0];
+    let go = |kind: MoveKind, to: [f64; 3]| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 500.0, role: Default::default() };
+    let mut moves = vec![go(MoveKind::Rapid, [-20.0, -20.0, 30.0])];
+    // Back and forth, stepping down, with an arc at each end and a rapid home between levels.
+    for level in 0..6 {
+        let z = 8.0 - 2.0 * f64::from(level);
+        for row in 0..12 {
+            let y = 4.0 * f64::from(row);
+            let (from, to) = if row % 2 == 0 { (0.0, 50.0) } else { (50.0, 0.0) };
+            moves.push(go(MoveKind::Linear, [from, y, z]));
+            moves.push(go(MoveKind::Linear, [to, y, z - 0.5]));
+            let arc = MoveKind::Arc { center: [to, y + 2.0, z - 0.5], normal: [0.0, 0.0, 1.0], ccw: row % 2 == 0 };
+            moves.push(go(arc, [to, y + 4.0, z - 0.5]));
+        }
+        moves.push(go(MoveKind::Rapid, [50.0, 48.0, 30.0]));
+        moves.push(go(MoveKind::Rapid, [-20.0, -20.0, 30.0]));
+    }
+    let whole = Arc::new(Toolpath {
+        operation: "o".into(),
+        tool: tool.id.clone(),
+        spindle_rpm: 0.0,
+        coolant: Coolant::Off,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    });
+    let cell = 0.2;
+    for (min, max) in [([-3.0, 20.0, -5.0], [-1.0, 24.0, 9.0]), ([20.0, 45.0, -5.0], [26.0, 50.0, 3.0]), ([24.0, 18.0, -20.0], [26.0, 20.0, 9.0])] {
+        let into = Frame::new(setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis).unwrap();
+        let block: Vec<[f64; 3]> = box_corners(min, max).map(|c| into.point_out(c)).collect();
+        let near = near_block(&whole, tool, &setup.wcs, &block, cell);
+        assert!(near.moves.len() < whole.moves.len(), "{} of {}", near.moves.len(), whole.moves.len());
+        setup.stock = Stock::Box { min, max, tenon: None };
+        let end = |t: &Toolpath| {
+            let run = [SetupRun { setup: &setup, operations: vec![OperationRun { toolpath: t, tool }] }];
+            let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
+            run_ends(&run, &[], &options, &|| false).unwrap().after_setup(&setup.id).unwrap().clone()
+        };
+        let cut = end(&whole);
+        assert!(cut == end(&near), "{min:?}");
+        assert!(cut != end(&Toolpath { moves: whole.moves[..1].to_vec(), ..(*whole).clone() }), "nothing cut it: {min:?}");
+    }
+    // Far off, all that is left is where it starts; a tool that tips is left whole.
+    let far = near_block(&whole, tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell);
+    assert_eq!(far.moves.len(), 1);
+    let mut tipped = (*whole).clone();
+    tipped.moves[5].axis = [0.6, 0.0, 0.8];
+    assert_eq!(near_block(&Arc::new(tipped), tool, &setup.wcs, &[[500.0, 500.0, 0.0]], cell).moves.len(), whole.moves.len());
+}
+
+/// Bill on small-45, 2026-12-25: a hole bored up to the very height the other side is then faced
+/// to kept a layer as thick as a number's last digit, and was said to be covered.
+#[test]
+fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
+    let (mut s, first) = holed_plate(&[]);
+    let at = 0.3 * 25.4;
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 76.2, "width": 50.8, "height": 27.94, "corner": [0, 100, at], "operation": "new", "body_name": "Thick"}),
+    );
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 8, "height": 32, "base": [40, 125, at + 30.0], "axis": [0, 0, -1], "operation": "cut", "targets": ["Thick"]}),
+    );
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let faces = run(&mut s, "model.faces", json!({"body": "Thick"}))["faces"].clone();
+    let wall = faces.as_array().unwrap().iter().find(|f| f.to_string().to_lowercase().contains("cylind")).unwrap()["name"].clone();
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 60.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    let bar = json!({"kind": "box", "min": [-2.54, -2.54, -38.1], "max": [78.74, 53.34, 1.0]});
+    let wcs = json!({"origin": [0.0, 100.0, at + 27.94], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "part_bodies": ["Thick"], "wcs": wcs, "stock": bar}));
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [wall], "passes": heights(1.0, -27.94)}));
+    let wcs = json!({"origin": [0.0, 150.8, at], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Thick"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let covered = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [wall]}));
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        let red: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        red.iter().any(|f| f.kind.holds_post() && format!("{:?}", f.kind).contains("Stock may still stand over this one"))
+    };
+    assert!(covered(&mut s), "the skin is there");
+    // Simulate and Post both say it (Post's program probed there with no word).
+    run(&mut s, "cam.machine.add", json!({"machine": "haas-umc-750"}));
+    let dir = tempfile::Builder::new().prefix("solidcraft-covered-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let posted = json!({"setup": second, "machine": "haas-umc-750", "path": dir.path().join("SECOND.nc")});
+    for (cmd, asked) in [("cam.simulate", json!({"setup": second})), ("cam.post", posted)] {
+        let said = run(&mut s, cmd, asked);
+        assert!(said["alerts"].to_string().contains("Stock may still stand over this one"), "{cmd}: {said}");
+    }
+    // Faced to a skin of .010 in, then .1 mm, then to the hole's own height.
+    for (top, left) in [(10.16, 0.254), (0.254, 0.1)] {
+        add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(top, left)}));
+        assert!(covered(&mut s), "{left} is left");
+    }
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(0.1, 0.0)}));
+    assert!(!covered(&mut s));
+    // Faced with a face mill in one go instead: its floor is as exact (Bill on small-47, 2026-12-25).
+    let faced: Vec<String> = s.doc.manufacture.setups[1].operations.iter().filter(|o| o.tool == "M").map(|o| o.id.clone()).collect();
+    for op in faced {
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+    assert!(covered(&mut s), "nothing is faced");
+    let mut face_mill = end_mill("F");
+    face_mill["number"] = json!(4);
+    face_mill["kind"] = json!("face_mill");
+    face_mill["diameter"] = json!(50.8);
+    face_mill["corner_radius"] = json!(2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [face_mill]}));
+    add_op_with(&mut s, &second, "F", json!({"kind": "three_axis", "strategy": "face", "passes": heights(10.16, 0.0)}));
+    assert!(!covered(&mut s));
 }

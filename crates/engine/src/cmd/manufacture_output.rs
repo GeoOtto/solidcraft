@@ -365,6 +365,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }
     }
+    if !check.on_exact_faces.is_empty() {
+        warnings.push(slow_check_line(&check.on_exact_faces));
+    }
     if check.cancelled {
         unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
@@ -384,6 +387,15 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         ));
     }
     PartIssues { hits: issues, notes: warnings, unchecked }
+}
+
+/// What is said of `bodies` whose model would not make facets
+/// ([`super::manufacture_part_check::PartCheck::on_exact_faces`]).
+fn slow_check_line(bodies: &[String]) -> String {
+    format!(
+        "the model of {} is too faulty or too big for the quick check, so its check takes longer; near a faulty face a red line can be wrong or missing",
+        bodies.join(", ")
+    )
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
@@ -756,7 +768,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
                 }
-                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
+                FindingKind::LeftUncut { why, lengths } | FindingKind::ProbeWarning { why, lengths } => {
+                    format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }

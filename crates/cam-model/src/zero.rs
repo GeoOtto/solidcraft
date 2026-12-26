@@ -44,7 +44,8 @@ pub enum ZeroPick {
     /// On a body of the part to machine.
     Part { body: String, geometry: ZeroGeometry },
     /// On the setup's stock, by the stock's own names. Only an exactly defined stock (a box, a
-    /// cylinder, a picked body) can be picked; stock carried from an earlier setup is refused.
+    /// cylinder, a picked body) can be picked for a zero; stock carried from an earlier setup is
+    /// refused there, and in a probing means the bar that setup started with.
     Stock { geometry: ZeroGeometry },
     /// On a library fixture in the setup's workholding. `fixture` is its `FixtureUse::use_id`
     /// (its own id in the setup, so one of three like vises is told from the others), never its

@@ -89,6 +89,8 @@ struct Held {
     session: u64,
     folder: String,
     stamps: Arc<Stamps>,
+    /// Another number each time the stamps changed ([`fixture_files_of`]).
+    changed: u64,
     /// The design revisions they were read for, newest last.
     read_for: Vec<u64>,
     /// When the read they come from began ([`begins`]).
@@ -105,6 +107,7 @@ impl Held {
             session,
             folder: folder.to_string(),
             stamps: Arc::new(read),
+            changed: changes(),
             read_for: vec![revision],
             began,
             had: BTreeSet::new(),
@@ -143,6 +146,11 @@ const MAX_REVISIONS: usize = 32;
 /// How often the stamps held changed ([`fixture_files_changed`]).
 static CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The stamps of a design changed: a number no other change has had.
+fn changes() -> u64 {
+    CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 fn held() -> MutexGuard<'static, Vec<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -179,7 +187,7 @@ fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> 
         if *h.stamps != merged {
             h.stamps = Arc::new(merged);
             h.note_had();
-            CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            h.changed = changes();
         }
         h.read_for.retain(|r| *r != revision);
         if h.read_for.len() >= MAX_REVISIONS {
@@ -195,7 +203,6 @@ fn keep(session: u64, folder: &str, revision: u64, began: u64, read: Stamps) -> 
     let new = Held::new(session, folder, revision, began, read);
     let stamps = new.stamps.clone();
     held.push(new);
-    CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     stamps
 }
 
@@ -272,6 +279,13 @@ pub(crate) fn stamps_held(s: &Session) -> (Option<Arc<Stamps>>, bool) {
 /// out from the files is worked out again. Cheap enough for each frame.
 pub fn fixture_files_changed() -> u64 {
     CHANGED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The number of what the fixture files of design `session` ([`Session::uid`]) were last found to
+/// hold: another one whenever a read finds a file changed, with or without an edit to the design,
+/// and 0 before the first read. No look at the disk.
+pub fn fixture_files_of(session: u64) -> u64 {
+    held().iter().find(|h| h.session == session).map_or(0, |h| h.changed)
 }
 
 /// The fixture files of one design, to be read on any thread.

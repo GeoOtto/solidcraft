@@ -16,6 +16,8 @@
 //! only dispatches here.
 
 use cad_geom::det::DetMath;
+use std::sync::atomic::AtomicBool;
+
 use solidcraft_cam_sim::process::{ConservativeSkin, conservative_skin, plane_frame};
 use solidcraft_cam_sim::{InProcessStock, StockView};
 use solidcraft_cam_surface::band::EdgeBand;
@@ -40,9 +42,10 @@ use solidcraft_doc::manufacture::model::{
     SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
+use solidcraft_math::Vec3;
 
 use super::manufacture_ceiling::setup_ceiling;
-use super::manufacture_toolpath::{Frame, RefKind, locate};
+use super::manufacture_toolpath::{Frame, RefKind, locate, stopped};
 
 /// The largest square a section of the stock left is sampled in when the stock is too big for
 /// the tolerance asked (mm): 4 million squares of it cover 100 m x 100 m.
@@ -1189,7 +1192,7 @@ impl<'a> StockLeft<'a> {
         let (a, b) = (frame.z, stock.frame.z);
         let straight_down = (a.x * b.x + a.y * b.y + a.z * b.z).abs() > 1.0 - 1e-9;
         let cell = stock.dexels.cell();
-        let along = |p: solidcraft_math::Vec3, q: solidcraft_math::Vec3| (p.x * q.x + p.y * q.y + p.z * q.z).abs() > 1.0 - 1e-9;
+        let along = |p: Vec3, q: Vec3| (p.x * q.x + p.y * q.y + p.z * q.z).abs() > 1.0 - 1e-9;
         let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
         Ok(StockLeft { view: stock.view(&frame), cell, skin: conservative_skin(cell, straight_down), square, top: std::sync::OnceLock::new() })
     }
@@ -1198,6 +1201,62 @@ impl<'a> StockLeft<'a> {
     /// copy's skin), a hundredth of a cell more for rounding.
     pub(crate) fn wall_skin(&self) -> f64 {
         self.skin.across + 0.01 * self.cell
+    }
+
+    /// Whether the view's X and Y lie along the stock's own.
+    pub(crate) fn is_square(&self) -> bool {
+        self.square
+    }
+
+    /// The heights the stock stands at over `(x, y)`, low to high: exact where nothing cut it, and
+    /// up to [`Remaining::floor_skin`] more than is there where something did.
+    pub(crate) fn upright(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
+        self.view.line(Vec3::new(x, y, 0.0), Vec3::Z)
+    }
+
+    /// Whether all that stands within `r` of `(x, y)` from `low` to `high` is foil, too thin to be
+    /// there: a face cut to the very height a hole from the other side ended at can leave a layer
+    /// as thick as the last digit of a number (Bill on small-45, 2026-12-25). `false` for a view
+    /// turned from the stock's own axes, where the columns can't be read one by one.
+    pub(crate) fn only_foil(&self, at: (f64, f64), r: f64, heights: (f64, f64), stop: Option<&AtomicBool>) -> bool {
+        self.square && self.stands_in(at, r, heights, None, stop) == Some(false)
+    }
+
+    /// Whether more than foil stands within `r` of `(x, y)` from `low` to `high`, column by column;
+    /// with `and`, only what stands in that stock too. `None` when it can't be told: heights no
+    /// further apart than foil is thick, too many columns, or `stop`.
+    pub(crate) fn stands_in(
+        &self,
+        (x, y): (f64, f64),
+        r: f64,
+        (low, high): (f64, f64),
+        and: Option<&StockLeft<'_>>,
+        stop: Option<&AtomicBool>,
+    ) -> Option<bool> {
+        /// The thinnest layer (mm; .0004 in) that counts.
+        const FOIL: f64 = 0.01;
+        /// The most places asked for across.
+        const MOST: f64 = 2000.0;
+        let across = (4.0 * r / self.cell).ceil().max(2.0);
+        if across.is_nan() || across > MOST || (high - low).is_nan() || high - low <= 2.0 * FOIL {
+            return None;
+        }
+        let steps = across as usize;
+        let at = |i: usize| r * (2.0 * i as f64 / across - 1.0);
+        for dx in (0..=steps).map(at) {
+            if stopped(stop) {
+                return None;
+            }
+            for dy in (0..=steps).map(at).filter(|dy| dx * dx + dy * dy <= r * r) {
+                let here = self.upright(x + dx, y + dy);
+                let also = and.map_or_else(|| vec![(low, high)], |other| other.upright(x + dx, y + dy));
+                let thick = |a: &(f64, f64), b: &(f64, f64)| a.1.min(b.1).min(high) - a.0.max(b.0).max(low) > FOIL;
+                if here.iter().any(|a| also.iter().any(|b| thick(a, b))) {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
     }
 }
 
