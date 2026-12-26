@@ -69,7 +69,9 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .filter(|r| request.plane.is_none_or(|id| r.plane == id))
         .map(|r| {
-            let rows: Vec<PrintRowListed> = r.rows.iter().map(|row| listed(s, &r.laid, row)).collect();
+            let told = super::print_settle::together_kept(s, r);
+            let rows: Vec<PrintRowListed> =
+                r.rows.iter().map(|row| listed(s, &r.laid, row, told.as_ref().and_then(|t| t.get(&row.number)))).collect();
             PrintListed {
                 plane: r.plane,
                 name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
@@ -88,8 +90,14 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// `laid`: the views of its print laid on the part.
-fn listed(s: &Session, laid: &[LaidView], row: &PrintRow) -> PrintRowListed {
+/// `laid`: the views of its print laid on the part. `told`: what the whole print says of its place.
+fn listed(s: &Session, laid: &[LaidView], row: &PrintRow, told: Option<&super::print_settle::Together>) -> PrintRowListed {
+    use super::print_settle::Together;
+    let ready = match told {
+        Some(Together::At(_)) => is_confirmed(row) || super::print_accept::waits_for_a_place(row),
+        Some(Together::Clash(_)) => false,
+        None => is_confirmed(row),
+    };
     let noted = row.note.is_some_and(|id| s.doc.notes.iter().any(|n| n.id == id));
     let deleted = row.accepted && !standing(s, row);
     let state = if row.accepted && !deleted {
@@ -166,7 +174,7 @@ fn listed(s: &Session, laid: &[LaidView], row: &PrintRow) -> PrintRowListed {
                     .collect()
             })
             .unwrap_or_default(),
-        confirmed: noted && is_confirmed(row),
+        confirmed: noted && ready,
         scan: row.scan,
         page: row.page,
         area: row.area,
@@ -176,7 +184,7 @@ fn listed(s: &Session, laid: &[LaidView], row: &PrintRow) -> PrintRowListed {
         check_op,
         final_inspection: found.final_inspection,
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
-        one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted),
+        one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted && !ready),
         on_view: super::print_views::on_view(s, laid, row),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }

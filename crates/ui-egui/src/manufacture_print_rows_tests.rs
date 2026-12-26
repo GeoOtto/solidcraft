@@ -836,6 +836,10 @@ fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
     assert_eq!(fits, [(1, 36.835), (3, 36.74)]);
     assert_eq!(outside, [(0, 37.04), (4, 36.56)]);
     assert_eq!(list::check_of(&two, false, &len), list::Check::Look);
+    // Told by the print's dimensions together, the check takes it with no size picked.
+    let mut told = two.clone();
+    told["confirmed"] = json!(true);
+    assert_eq!(list::check_of(&told, false, &len), list::Check::Accept(None));
     // What a line lights on the model is what it shows and accepts, not whichever size is first.
     assert_eq!(list::sizes_shown(&two, &len), [1, 3]);
     assert_eq!(list::sizes_shown(&row(&[37.04, 36.835, 36.835]), &len), [1]);

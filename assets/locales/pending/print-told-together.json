@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "ui.print_rows.told_together": "أكثر من موضع يطابق، وأبعاد الرسم الأخرى تحدد أيها المقصود. قبول يضعه هناك."
+  },
+  "de": {
+    "ui.print_rows.told_together": "Mehr als eine Stelle passt, und die anderen Maße der Zeichnung sagen, welche. Annehmen setzt es dorthin."
+  },
+  "en": {
+    "ui.print_rows.told_together": "More than one place fits, and the print's other dims tell which. Accept puts it there."
+  },
+  "he": {
+    "ui.print_rows.told_together": "יותר ממקום אחד מתאים, והמידות האחרות בשרטוט אומרות איזה. אישור שם אותה שם."
+  },
+  "ja": {
+    "ui.print_rows.told_together": "合う場所が複数ありますが、図面の他の寸法からどこか分かります。承認するとそこに付きます。"
+  },
+  "ko": {
+    "ui.print_rows.told_together": "맞는 곳이 여러 군데지만 도면의 다른 치수로 어디인지 알 수 있습니다. 수락하면 그곳에 놓입니다."
+  },
+  "vi": {
+    "ui.print_rows.told_together": "Có nhiều chỗ khớp, và các kích thước khác của bản vẽ cho biết là chỗ nào. Chấp nhận sẽ đặt vào đó."
+  },
+  "zh": {
+    "ui.print_rows.told_together": "有多处符合，图纸的其他尺寸说明了是哪一处。接受后会放在那里。"
+  }
+}
