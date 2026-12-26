@@ -164,3 +164,28 @@ fn the_side_clicked_on_the_stock_or_a_fixture_sets_what_is_measured() {
     frames(&mut app, &ctx, |o| !o.changed);
     assert_eq!(kind(&app), ProbeKind::SurfaceX);
 }
+
+/// A stock that is a body of the design is read beside the window, and Save waits for it; another
+/// tool axis asks again what the picks are (Verify Vera, 2026-12-26).
+#[test]
+fn a_body_as_stock_is_read_beside_the_window_and_a_new_tool_axis_asks_again() {
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    let kind = |app: &SolveApp| crate::manufacture_operation_form::PROBE_KINDS[open(app).unwrap().0.probe_kind];
+    let setup = open(&app).unwrap().1.id.clone();
+    app.run("cam.setup.update", serde_json::json!({"setup": setup, "stock": {"kind": "body", "body": "Part"}})).unwrap();
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    let side = probe_pick(&app.session, open(&app).unwrap().1, ProbeOn::Stock, [20.0, 200.0, 10.0], [0.0, -1.0, 0.0]);
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, side);
+    refresh(&mut app, Some(&ctx));
+    let o = picks_mut(&mut app).unwrap();
+    assert!(o.changed, "nothing is read on the window's thread");
+    assert_eq!(o.needs(true), Some(tr!("ui.cam_op_probe_reading_stock")));
+    frames(&mut app, &ctx, |o| !o.changed);
+    assert_eq!(kind(&app), ProbeKind::SurfaceY);
+    assert!(picks_mut(&mut app).unwrap().needs(true).is_none());
+    // The tool comes in along Y: the same side is its top.
+    let doc = app.session.doc.clone();
+    form_mut(&mut app).unwrap().take_plane(&doc, 1, Some(([0.0, 30.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])));
+    frames(&mut app, &ctx, |o| !o.changed);
+    assert_eq!(kind(&app), ProbeKind::SurfaceZ);
+}

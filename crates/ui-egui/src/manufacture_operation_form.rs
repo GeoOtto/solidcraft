@@ -3583,6 +3583,9 @@ impl OperationForm {
             self.geometry.clear();
             self.note = Some(tr!("ui.cam_op_plane_picks_cleared").to_string());
         }
+        // What the picks are is a question of the tool axis, the same faces picked again included.
+        self.probe_kind_for.clear();
+        self.probe_on.read_again();
         if after.is_some() {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);

@@ -4877,8 +4877,9 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 
 /// The holes the earlier operations of `setup` before operation `oi`, and of the setups its stock
 /// comes from, made along `frame`'s axis, read from their current toolpaths (`make`: made now when
-/// missing): by drilling cycles, and with `bores` by bores too. With `usual` a drill that gives no tip
-/// angle has the usual point, not the longest it could have. `None` when a toolpath it needs is not
+/// missing): by drilling cycles, and with `bores` by bores too. With `usual` (a tap
+/// asks) a drill that gives no tip angle has the usual point, not the longest it could have, and a
+/// hole of an earlier setup the size it was drilled, not [`PICKED_UP_AGAIN`]. `None` when a toolpath it needs is not
 /// made and `make` is off, or `stop` stopped it.
 #[allow(clippy::too_many_arguments)]
 fn holes_made(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, (bores, usual): (bool, bool), make: bool, stop: Stop<'_>) -> Option<Vec<HoleMade>> {
@@ -4894,6 +4895,8 @@ fn holes_made(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Fr
         };
         let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
         let same_setup = from.id == setup.id;
+        // How wide it was drilled, for a tap: it is that size wherever the part was picked up since.
+        let again = if usual { 0.0 } else { 2.0 * PICKED_UP_AGAIN };
         // Along the bore's own axis, one way up or the other.
         let up = dot(f.z, frame.z);
         if (same_setup && f != *frame) || len(cross(f.z, frame.z)) > SAME_AXIS {
@@ -4936,7 +4939,7 @@ fn holes_made(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Fr
                 let end = frame.point_in(f.point_out(end));
                 // Cut from the other side, the hole is open below and ends above.
                 let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                HoleMade { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+                HoleMade { at: Vec2::new(end[0], end[1]), diameter: diameter - again, bottom, top }
             });
         }
     }
@@ -6406,7 +6409,24 @@ pub(crate) fn is_probing(op: &Operation) -> bool {
 
 /// Whether `op` probes a fixture's own faces: it touches them on purpose.
 fn measures_a_fixture(op: &Operation) -> bool {
-    matches!(strategy_of(op), Some(Strategy::Probe(p)) if p.picks.iter().any(|p| matches!(p, solidcraft_doc::manufacture::model::ZeroPick::Fixture { .. })))
+    use solidcraft_doc::manufacture::model::ZeroPick;
+    let on_one = |p: &ZeroPick| matches!(p, ZeroPick::Fixture { .. } | ZeroPick::DesignFixture { .. });
+    matches!(strategy_of(op), Some(Strategy::Probe(p)) if p.picks.iter().any(on_one))
+}
+
+/// `t`, the toolpath of a probing `op`, with its tip followed down every side it measures, and the
+/// move of `t` each move came from; `None` for any other operation.
+pub(crate) fn probed_as_run(op: &Operation, t: &Toolpath) -> Option<(Toolpath, Vec<usize>)> {
+    if !is_probing(op) {
+        return None;
+    }
+    let (mut moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
+    // The sides stand on their own now: a cycle left in would be followed once more, down its whole
+    // overtravel, into the very face it measures.
+    for m in moves.iter_mut().filter(|m| matches!(m.kind, MoveKind::Probe { .. })) {
+        m.kind = MoveKind::Linear;
+    }
+    Some((Toolpath { moves, ..t.clone() }, from))
 }
 
 /// Adds `op`, which could not be made, to those a stock is cut without (`skipped`), with why. A

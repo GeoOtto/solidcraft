@@ -1656,6 +1656,62 @@ fn a_low_hop_crosses_at_a_feed_beside_a_boss() {
     }
 }
 
+/// Part 10's pocket floors (2026-12-26): a 1/8 ball with .500 flutes ran through a strip .53 tall
+/// no roughing took, and each way up to the link over it was two rapids. The second read as a
+/// rapid through stock .45 in deep: 87 red lines on a toolpath that only lifted out of its cut. It
+/// is one rapid, and what is really wrong, the shank rubbing the strip, is still said.
+#[test]
+fn a_ball_lifts_out_of_a_strip_taller_than_its_flutes_in_one_rapid() {
+    const IN: f64 = 25.4;
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let cut = |to: [f64; 3]| Move { kind: MoveKind::Linear, feed: 1000.0, ..rapid(to) };
+    let (r, floor, top) = (0.0625 * IN, 0.47 * IN, IN);
+    let strip = StockTops::Given(Box::new(move |_, y: f64, r: f64| Some(if y >= -r { Some(top) } else { None })));
+    // In from open air, through the strip, a low hop over to the next pass and back out.
+    let hop = floor + 1.0;
+    let mut moves = vec![
+        rapid([0.0, -5.0, 40.0]),
+        rapid([0.0, -5.0, floor]),
+        cut([0.0, 20.0, floor]),
+        link([0.0, 20.0, hop]),
+        link([0.3, 20.0, hop]),
+        link([0.3, 20.0, floor]),
+        cut([0.3, -5.0, floor]),
+        rapid([0.3, -5.0, 40.0]),
+    ];
+    feed_into_stock(&mut moves, &strip, r, FINISH_FROM, 1000.0, 300.0);
+    // A hop cut short at a jaw goes on up to the link height: that is one rapid too.
+    let mut jaw = vec![rapid([0.0, 0.0, 40.0]), cut([0.0, 0.0, floor]), link([0.0, 0.0, hop]), rapid([0.0, 0.0, 40.0]), rapid([9.0, 0.0, 40.0])];
+    feed_into_stock(&mut jaw, &StockTops::Given(Box::new(|_, _, _| Some(None))), r, FINISH_FROM, 1000.0, 300.0);
+    assert_eq!(jaw.iter().map(|m| m.to[2]).collect::<Vec<_>>(), [40.0, floor, 40.0, 40.0]);
+    let up = |w: &[Move]| w[1].kind == MoveKind::Rapid && w[1].to[..2] == w[0].to[..2] && w[1].to[2] > w[0].to[2];
+    assert!(moves.windows(3).all(|w| !(up(&w[..2]) && up(&w[1..]))), "{moves:?}");
+    assert!(moves.windows(2).any(|w| up(w) && w[1].to[2] > top), "it still goes over the strip: {moves:?}");
+
+    let mut tool: solidcraft_doc::manufacture::model::Tool = serde_json::from_value(end_mill()).unwrap();
+    tool.kind = solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
+    (tool.diameter, tool.shaft_diameter, tool.corner_radius) = (2.0 * r, 2.0 * r, r);
+    (tool.flute_length, tool.shoulder_length) = (0.5 * IN, 0.5 * IN);
+    let toolpath = Toolpath {
+        operation: "floor".into(),
+        tool: "T1".into(),
+        spindle_rpm: 10000.0,
+        coolant: solidcraft_doc::manufacture::model::Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    };
+    let mut stock = solidcraft_cam_sim::DexelStock::boxed([-4.0, 0.0, 0.0], [4.0, 30.0, top], 0.25).unwrap();
+    let report = solidcraft_cam_sim::simulate(&toolpath, &tool, &mut stock, &solidcraft_cam_sim::SimOptions::default()).unwrap();
+    let rapids = report.events.iter().filter(|e| matches!(e.kind, solidcraft_cam_sim::EventKind::RapidIntoStock { .. })).count();
+    assert_eq!(rapids, 0, "{:?}", report.events);
+    assert!(
+        report.events.iter().any(|e| matches!(e.kind, solidcraft_cam_sim::EventKind::StockCollision { part: solidcraft_cam_sim::ToolPart::Shank })),
+        "the shank rubs"
+    );
+}
+
 /// With no roughing before it, a hop between two passes meets the blank as it came: said, though a
 /// hop past what a roughing leaves beside it is not.
 #[test]

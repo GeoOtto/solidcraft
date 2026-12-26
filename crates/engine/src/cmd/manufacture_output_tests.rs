@@ -1387,6 +1387,34 @@ fn a_library_vise_a_probe_was_not_checked_against_stays_in_red_in_simulate_and_p
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What Simulate and Post check goes over the probe's own toolpaths too: a clamp drawn where the ball
+/// comes down, put in after the toolpath was made, is met, in the probe's words (Verify Vera, 2026-12-26).
+#[test]
+fn a_probes_toolpath_is_checked_against_the_fixtures_as_they_are_now() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, plate, probe_tool};
+    let (mut s, setup) = plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "name": "Probe side", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let op = run(&mut s, "cam.operation.create", probe)["operation"].as_str().unwrap().to_string();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let made: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    let toolpaths = [(op, Arc::new(made))];
+    let hits = |s: &Session| {
+        let watch = Watch { cancel: &|| false, progress: &|_| {} };
+        part_issues(s, &s.doc.manufacture.setups[0], &toolpaths, &watch, false, SheetUnits::from(DisplayUnits::Inches)).hits
+    };
+    assert!(hits(&s).is_empty());
+    run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 19, "corner": [61, 0, 0], "operation": "new_body", "body_name": "Clamp"}));
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies = vec!["Clamp".into()];
+    let met = hits(&s);
+    assert!(met.iter().any(|h| h.kind == "fixture" && h.message.contains("the probe's ball")), "{met:?}");
+    assert!(met.iter().all(|h| !h.message.contains("flutes")), "{met:?}");
+}
+
 #[test]
 fn a_part_check_that_cannot_run_is_said_and_the_program_is_written() {
     let (mut s, setup, _) = session_with_setup("OP20");
