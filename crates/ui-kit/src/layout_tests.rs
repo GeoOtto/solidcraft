@@ -809,6 +809,34 @@ fn an_action_row_is_a_button_in_the_control_column_that_says_when_it_is_clicked(
     assert_eq!(clicks, [false, false, true, false]);
 }
 
+/// In a narrow panel an action's words are all there: the button starts nearer to the left, over the
+/// empty label column. Short ones stay lined up with the boxes.
+#[test]
+fn a_long_action_in_a_narrow_panel_keeps_all_its_words() {
+    let ctx = crate::test_support::context();
+    let mut width = "20 mm".to_string();
+    let mut cut = |label: &str| {
+        let mut draw = |ui: &mut Ui| {
+            ui.set_width(200.0);
+            scope(ui, |ui| {
+                expr_row(ui, "Break through", &mut width);
+                action_row(ui, "fit", label);
+            });
+        };
+        for _ in 0..3 {
+            frame(&ctx, vec![], &mut draw);
+        }
+        let output = crate::test_support::frame_output(&ctx, vec![], &mut draw);
+        let text = text_shapes(&output).find(|text| text.galley.text() == label).unwrap_or_else(|| panic!("{label}"));
+        let (field, action) = (registry::rect_of("dialog:control:Break through").unwrap(), registry::rect_of("dialog:action:fit").unwrap());
+        assert!((action.right() - field.right()).abs() < 0.5 && action.left() >= -0.5, "{action:?} under {field:?}");
+        (text.galley.elided, field.left() - action.left())
+    };
+    assert_eq!(cut("Fit"), (false, 0.0));
+    let (elided, further) = cut("Set the cycle to Tap");
+    assert!(!elided && further > 10.0, "{elided} {further}");
+}
+
 /// Scrubbing a row's label is pointer-only: a single Tab moves directly from one expression
 /// field to the next without stopping on the scrub drag region, and Shift+Tab moves directly back.
 #[test]
@@ -1251,6 +1279,8 @@ fn labels_above_give_the_control_the_rows_whole_width() {
 fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
     let ctx = crate::test_support::context();
     let (mut speed, mut surface, mut wide) = ("12000".to_owned(), "0.0029".to_owned(), "1.5 in".to_owned());
+    // How far each unit starts from the end of its value.
+    let apart = std::cell::RefCell::new(Vec::new());
     let mut paint = |width: f32, button: bool, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))),
@@ -1281,6 +1311,9 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
             });
         });
         let words: Vec<String> = text_shapes(&output).map(|text| text.galley.text().to_owned()).collect();
+        let at = |word: &str| text_shapes(&output).find(|text| text.galley.text() == word).map(|text| text.visual_bounding_rect());
+        let pairs = [(at("12000"), at("rpm")), (at("0.0029"), at("SFM"))];
+        *apart.borrow_mut() = pairs.iter().filter_map(|(value, unit)| Some(unit.as_ref()?.left() - value.as_ref()?.right())).collect();
         (words, pressed)
     };
     let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
@@ -1311,6 +1344,11 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
         paint(width, true, vec![egui::Event::PointerMoved(mark.center())]);
         paint(width, true, vec![button(true)]);
         assert!(paint(width, true, vec![button(false)]).1, "it can be pressed there");
+    }
+    // As wide as the unit just has room, it still stands off the value.
+    for width in 200..=300 {
+        (0..3).for_each(|_| drop(paint(width as f32, false, vec![])));
+        assert!(apart.borrow().iter().all(|gap| *gap >= 3.5), "{width}: a unit touches its value: {:?}", apart.borrow());
     }
     (0..3).for_each(|_| drop(paint(480.0, true, vec![])));
     assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
