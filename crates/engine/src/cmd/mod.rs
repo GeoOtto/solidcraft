@@ -355,6 +355,7 @@ mod manufacture_machines;
 mod manufacture_materials;
 pub mod manufacture_memory;
 pub mod manufacture_new_plate;
+pub mod manufacture_next_part;
 pub mod manufacture_on_machine;
 pub mod manufacture_output;
 mod manufacture_over_stock;
@@ -1110,6 +1111,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_machines::COMMANDS.iter());
     v.extend(manufacture_feeds::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
+    v.extend(manufacture_next_part::COMMANDS.iter());
     v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());
     v.extend(manufacture_shop_defaults::COMMANDS.iter());

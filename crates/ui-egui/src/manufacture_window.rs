@@ -1767,8 +1767,9 @@ pub(crate) enum RowAction {
     },
 }
 
-/// A setup row's right-click menu.
-pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
+/// A setup row's right-click menu; `setups` are the program's, for the number of its next part.
+pub(crate) fn setup_menu(id: &str, setups: &[solidcraft_engine::doc::manufacture::model::Setup]) -> Vec<(ui_kit::Item, RowAction)> {
+    let part = solidcraft_engine::cmd::manufacture_next_part::split(setups, id).map_or(2, |s| s.number).to_string();
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
@@ -1784,6 +1785,11 @@ pub(crate) fn setup_menu(id: &str) -> Vec<(ui_kit::Item, RowAction)> {
         (
             ui_kit::Item::action("cam:simulate", tr!("manufacture.output.simulate"), "cam_simulate"),
             RowAction::Simulate { setup: id.into(), operation: None },
+        ),
+        // OP50 into OP50-1 and OP50-2 (George, 2026-12-26: "rightclick on the setup and make part 2").
+        (
+            ui_kit::Item::action("cam:next_part", tr!("ui.cam.next_part", number = &part), "copy"),
+            RowAction::Run("cam.setup.next_part", json!({ "setup": id })),
         ),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "cam_template"), RowAction::SaveTemplate(id.into())),
         (ui_kit::Item::action("cam:delete", tr!("ui.cam.delete"), "delete"), RowAction::Run("cam.setup.delete", json!({ "setup": id }))),
@@ -2152,7 +2158,7 @@ fn program_view(
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
-        if let Some(a) = row_menu(&row, setup_menu(&id)) {
+        if let Some(a) = row_menu(&row, setup_menu(&id, &app.session.doc.manufacture.setups)) {
             asked = Some(a);
         }
         // A zero that followed an earlier setup's says so under the setup, until it is saved.

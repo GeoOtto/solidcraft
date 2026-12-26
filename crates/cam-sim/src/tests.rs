@@ -705,7 +705,7 @@ fn a_square_head_is_checked_as_it_stands_over_the_part() {
     assert!(met(depth(&su, [-33.0, 63.0], -35.0, None)));
     assert!(depth(&su, [50.0, -88.0], -29.9, None).is_none(), "its underside just over the top");
     // The part a quarter round on the table: the machine's X along the block's Y, its back towards -X.
-    let after = |x: [f64; 3], z: [f64; 3]| setup("op2", [0.0; 3], x, z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let after = |x: [f64; 3], z: [f64; 3]| setup("op2", [0.0; 3], x, z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![], tenon: None });
     let turned = after([0.0, 1.0, 0.0], Z);
     let (over, clear) = (depth(&turned, [20.0, -188.0], -35.0, None), depth(&turned, [20.0, -192.0], -35.0, None));
     assert!(met(over) && clear.is_none(), "{over:?} {clear:?}");
@@ -724,7 +724,7 @@ fn a_square_head_is_checked_as_it_stands_over_the_part() {
 #[test]
 fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
     let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![], tenon: None });
     let cutting = tool(ToolKind::FlatEndMill, 10.0, 0.0, 30.0, 30.0, 10.0);
     let along = |y: f64| path(vec![rapid([-60.0, y, 60.0]), rapid([-60.0, y, -20.0]), line([160.0, y, -20.0]), rapid([160.0, y, 60.0])]);
     let (a, b, c) = (along(0.0), along(40.0), along(0.0));
@@ -1552,7 +1552,13 @@ fn a_flipped_setup_cuts_what_the_first_left_from_below() {
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     // Flipped about X: WCS x = x, y = 40 − y, z = −z (its origin at design (0, 40, 0)).
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let flip = setup(
+        "op2",
+        [0.0, 40.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None },
+    );
     let tool = flat(10.0);
     let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
     let runs = [
@@ -1854,7 +1860,7 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     assert!(p.start("op1").is_some());
     // A body with no solid, and stock from a setup that has not run, do not stop the run: each
     // setup is listed as not run, by name, and the run goes to the end (George's rule).
-    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let later = setup("op0", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None });
     let both = [runs[0].clone(), SetupRun { setup: &later, operations: vec![] }];
     let p = process::run(&both, &[], &opts, &|| false).unwrap();
     assert!(p.complete && p.setups.is_empty(), "{:?}", p.not_run);
@@ -2581,7 +2587,13 @@ fn the_next_setup_gets_the_stock_less_the_saw_cuts_made_between() {
     // Sawn off at design x = 70 (the +X side is the offcut), then flipped as above. The cut is
     // given in the design, not in either setup's WCS.
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
+    let flip = setup(
+        "op2",
+        [0.0, 40.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut], tenon: None },
+    );
     let tool = flat(10.0);
     let a = slot("slot-top", 20.0, 15.0);
     let runs =
@@ -2925,6 +2937,7 @@ fn a_stock_mesh_lands_in_design_coordinates_through_tilted_setups_and_saw_cuts()
         SetupStockKind::FromSetup {
             setup: "op1".into(),
             cuts: vec![solidcraft_cam_model::SawCut { point: [0.0, 5.0, 0.0], normal: [0.0, 1.0, 0.0], note: String::new() }],
+            tenon: None,
         },
     );
     let runs = [SetupRun { setup: &tilted, operations: vec![] }, SetupRun { setup: &sawn, operations: vec![] }];
@@ -3340,7 +3353,13 @@ fn a_playback_names_what_it_leaves_out_and_plays_the_rest() {
 fn a_playback_of_a_flipped_setup_starts_from_the_stock_the_first_left() {
     let opts = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let flip = setup(
+        "op2",
+        [0.0, 40.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None },
+    );
     let tool = flat(10.0);
     let (a, b) = (slot("slot-top", 20.0, 15.0), slot("slot-bottom", 20.0, -5.0));
     let runs = [
@@ -4560,7 +4579,13 @@ fn three_setups() -> (Vec<Setup>, Vec<Toolpath>) {
     let top = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let lost = setup("lost", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "nothing".into(), also: Vec::new() });
     let cut = solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: "band saw".into() };
-    let flip = setup("op2", [0.0, 40.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut] });
+    let flip = setup(
+        "op2",
+        [0.0, 40.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![cut], tenon: None },
+    );
     let paths = vec![slot("a", 12.0, 15.0), slot("b", 26.0, 12.0), slot("c", 8.0, 16.0), slot("d", 30.0, 17.0)];
     (vec![top, lost, flip], paths)
 }
@@ -5663,14 +5688,15 @@ fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
     let mut turn = named("turn", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
     turn.moves[1].axis = [0.0, 0.6, 0.8];
     assert!(sure_in_a_plate(plate(), 1.0, &[(turn, tool.clone()), (into(), tool.clone())]).is_empty());
-    let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
+    let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new(), tenon: None };
     assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
 }
 
 /// The sure hits of a setup on the plate turned over, `after`, whose stock is what `before` left
 /// of the plate less `cuts`: by the closer look too.
 fn sure_turned_over(before: &[(Toolpath, Tool)], cuts: Vec<solidcraft_cam_model::SawCut>, after: &(Toolpath, Tool)) -> usize {
-    let second = setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts });
+    let second =
+        setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts, tenon: None });
     sure_after(before, &second, after, None).0
 }
 
@@ -5699,7 +5725,8 @@ fn sure_after(before: &[(Toolpath, Tool)], second: &Setup, after: &(Toolpath, To
 fn what_a_flat_setup_left_is_known_to_one_that_holds_it_tilted() {
     // Verify Vera (2026-12-24). The second setup's tool leans 30 degrees toward -Y.
     let (s, c) = (0.5, 0.75_f64.sqrt());
-    let second = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let second =
+        setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None });
     // A point of the plate as that setup reads it, `up` along its tool.
     let at = |x: f64, y: f64, z: f64, up: f64| rapid([x, c * y + s * z, c * z - s * y + up]);
     let into = |x: f64| (named("into", vec![at(x, 20.0, -6.0, 60.0), at(x, 20.0, -6.0, 0.0)]), flat(6.0));
@@ -5713,8 +5740,13 @@ fn what_a_flat_setup_left_is_known_to_one_that_holds_it_tilted() {
 #[test]
 fn the_work_of_the_setups_before_is_counted_over_the_whole_second_look() {
     // Verify Vera (2026-12-24): it was counted afresh for every window.
-    let second =
-        setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let second = setup(
+        "op2",
+        [0.0, 40.0, -10.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None },
+    );
     let through =
         named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
     let slot = [(through, flat(10.0))];
@@ -6616,7 +6648,7 @@ fn met_after(
 
 /// The plate turned over, made from what `op1` leaves.
 fn turned_over(cuts: Vec<solidcraft_cam_model::SawCut>) -> Setup {
-    setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts })
+    setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts, tenon: None })
 }
 
 #[test]
@@ -6648,7 +6680,8 @@ fn a_wall_the_setup_before_cut_is_no_stock_that_no_cut_has_reached() {
         assert_eq!(met(&through(10.0), &turned_over(sawn), &into(75.0 - 0.6 * cell)), [true, false, false], "the sawn side, cell {cell}");
         // Held 30 degrees over, along the slot.
         let (s, c) = (0.5, 0.75_f64.sqrt());
-        let tilted = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+        let tilted =
+            setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new(), tenon: None });
         let at = |x: f64, up: f64| rapid([x, c * 20.0 - s * 6.0, -c * 6.0 - s * 20.0 + up]);
         let leaning = |x: f64| (named("into", vec![at(x, 60.0), at(x, 0.0)]), flat(10.0));
         assert_eq!(met(&through(10.0), &tilted, &leaning(50.0)), [true, false, true], "tilted, cell {cell}");

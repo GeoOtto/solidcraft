@@ -764,7 +764,7 @@ pub fn held_zones(setup: &Setup, stock_box: Option<StockBox>) -> Result<Vec<(Str
             continue;
         }
         let top = (b.0[2] + grip).min(b.1[2]);
-        if let (Stock::Box { tenon: Some(t), .. }, solidcraft_doc::manufacture::model::FixtureKind::Dovetail) = (&setup.stock, u.def.kind) {
+        if let (Some(t), solidcraft_doc::manufacture::model::FixtureKind::Dovetail) = (setup.stock.tenon(), u.def.kind) {
             zones.push((f.id.clone(), (b.0, [b.1[0], b.1[1], b.0[2] + t.height])));
         } else if top > b.0[2] {
             zones.push((f.id.clone(), (b.0, [b.1[0], b.1[1], top])));

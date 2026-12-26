@@ -91,6 +91,27 @@ pub fn parse_program_name(text: &str) -> ParsedName {
     ParsedName { name: Some(ProgramName { part, op, stage, rev, try_mark }), warnings }
 }
 
+/// `text` with `-stage` put after its op number (`OP50 rough` is `OP50-1 rough`, `P_OP50B` is
+/// `P_OP50-1B`), and everything else as it was typed. `None` when it has no op number, has a stage
+/// already, or ends in something the standard can't read.
+pub fn with_stage(text: &str, stage: u32) -> Option<String> {
+    let name = parse_program_name(text).name?;
+    if name.stage.is_some() {
+        return None;
+    }
+    let chars: Vec<char> = text.trim().chars().collect();
+    let (_, end) = find_op(&chars)?;
+    let (head, tail) = chars.split_at_checked(end)?;
+    Some(format!("{}-{stage}{}", head.iter().collect::<String>(), tail.iter().collect::<String>()))
+}
+
+/// `text` up to the end of its op number (`P_OP50 rough` is `P_OP50`); `None` when it has none.
+pub fn up_to_op(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let (_, end) = find_op(&chars)?;
+    Some(chars.into_iter().take(end).collect())
+}
+
 /// The last `OP` (any case) not preceded by a letter or digit and followed, after at most one
 /// space, `_` or `-`, by a digit: its index and the end of its op number (digits, then `.` and
 /// letters or digits).

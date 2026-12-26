@@ -991,6 +991,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     let before = std::mem::replace(&mut manufacture(s).setups[i], setup).workholding;
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
+    super::manufacture_next_part::tenons_follow(s, i);
     super::manufacture_fixture_piece::settle(CMD, s, &id, &before)?;
     for f in followed.iter().filter(|f| f.why.is_none()) {
         super::manufacture_fixture_piece::settle(CMD, s, &f.setup, &[])?;
@@ -1093,6 +1094,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         setup.stock_rule = rule;
     }
     place_origin(cmd, s, r.wcs.as_ref(), (&mut setup.wcs, &mut setup.stock, &setup.part_bodies))?;
+    super::manufacture_next_part::keep_tenon(&s.doc.manufacture.setups, &mut setup, &before);
     // The operations stay where they were on the part: their heights follow a moved zero, and a
     // turn is refused while there are any.
     setup.follow_moved_zero(&before.wcs).map_err(|e| bad(cmd, e))?;

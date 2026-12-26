@@ -339,7 +339,7 @@ fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
     assert_eq!(on_the_part(&uses, bar, &away), bar);
     assert_eq!(on_the_part(&[], bar, &part), bar);
     // Placed, both jaws are on the part and it is as wide as the opening.
-    let stock = Stock::FromSetup { setup: "op50".into(), cuts: vec![] };
+    let stock = Stock::FromSetup { setup: "op50".into(), cuts: vec![], tenon: None };
     let placed = place(&uses, &stock, Some(on_the_part(&uses, bar, &part))).unwrap();
     assert!(placed.fixtures[0].opening.is_some_and(|mm| near(mm, 25.4)), "{:?}", placed.fixtures);
     // A typed opening is where the jaws are: off the part, they don't hold it, and it says so.

@@ -497,7 +497,7 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
     let mut later = setup(&s).clone();
     later.id = "flipped".into();
     later.operations.clear();
-    later.stock = Stock::FromSetup { setup: first, cuts: vec![] };
+    later.stock = Stock::FromSetup { setup: first, cuts: vec![], tenon: None };
     (later.wcs.origin, later.wcs.z_axis) = ([10.0, 10.0, -25.0], [0.0, 0.0, -1.0]);
     let config = FixtureConfig { opening: Opening::ToPart, grip: Some(5.0), ..plain() };
     later.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];

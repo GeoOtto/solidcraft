@@ -612,7 +612,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
 /// the design's coordinates. A cut square to an axis reads "Saw off at X 2.750 in ... keep the
 /// −X side"; any other reads as a plane through a point.
 fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
-    let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return Vec::new() };
+    let Stock::FromSetup { setup: earlier, cuts, .. } = &setup.stock else { return Vec::new() };
     let units = input.units();
     let from = input.setups.iter().find(|s| s.id == *earlier);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

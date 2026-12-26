@@ -54,7 +54,7 @@ impl Named<'_> {
 
 /// Whether every operation of the setup that cuts or measures is a probing one: the only setup
 /// whose program is stage `-0`.
-fn probe_only(setup: &Setup) -> bool {
+pub(super) fn probe_only(setup: &Setup) -> bool {
     let is = |kind: &OperationKind| {
         matches!(kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
     };

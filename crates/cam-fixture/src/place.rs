@@ -164,7 +164,7 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             u
         };
         let s = by_stock(held, &seat, set, stock, &b, &mut findings)?;
-        if u.config.parallels.is_some() && matches!(stock, Stock::Box { tenon: Some(_), .. }) {
+        if u.config.parallels.is_some() && stock.tenon().is_some() {
             findings.push(SetupFinding::ParallelsLeftOut { fixture: u.use_id().to_string() });
         }
         placed[i] = Some(s.fixture);
@@ -480,7 +480,7 @@ fn by_stock(
     }
     // Dovetail stock sits on its step (below): a grip or parallels typed are left out, never
     // checked, so they never stop the placement (go-through; `ParallelsLeftOut` says so).
-    let dovetail_stock = matches!(stock, Stock::Box { tenon: Some(_), .. });
+    let dovetail_stock = stock.tenon().is_some();
     let grip = match (u.config.grip, &u.config.parallels) {
         _ if dovetail_stock => seat.jaw_height,
         (None, Some(p)) => {
@@ -523,12 +523,9 @@ fn by_stock(
     // what we want it sitting on").
     // Plain jaws on dovetail stock too (the vise's dovetail jaws not in the library: a finding
     // says so): only the tenon is between them.
-    let on_step = match stock {
-        Stock::Box { tenon: Some(t), .. } => Some(t.height),
-        _ => None,
-    };
-    let (lo, hi) = match (dovetail, stock) {
-        (Some(Some(rule)), Stock::Box { tenon: Some(tenon), .. }) => {
+    let on_step = stock.tenon().map(|t| t.height);
+    let (lo, hi) = match (dovetail, stock.tenon()) {
+        (Some(Some(rule)), Some(tenon)) => {
             if tenon_fit(id, tenon, &rule, s_dir, findings)? {
                 // The tenon runs along the jaws, centred across the box: the jaws meet it at its
                 // top, `width` wide. `s_dir` is then ±1 along the axis across the tenon.
@@ -547,7 +544,7 @@ fn by_stock(
             extent(b, s_dir)
         }
         // Plain jaws on a tenon that runs along them close on the tenon's far face, its widest.
-        (None, Stock::Box { tenon: Some(tenon), .. }) => {
+        (None, Some(tenon)) => {
             let across = match tenon.along {
                 StockAxis::X => 1,
                 StockAxis::Y => 0,
@@ -883,7 +880,7 @@ fn pick_jaws<'a>(u: &'a FixtureUse, stock: &Stock, findings: &mut Vec<SetupFindi
     if u.config.plain_jaws {
         return Ok((None, false));
     }
-    let tenon = matches!(stock, Stock::Box { tenon: Some(_), .. });
+    let tenon = stock.tenon().is_some();
     let wanted = if tenon {
         if u.def.kind == FixtureKind::Dovetail {
             return Ok((None, false));

@@ -570,7 +570,7 @@ fn start_stock_in<'a>(
             let dexels = DexelStock::from_solid(&grown, &frame, min, max, cell, cancel).map_err(named_err)?;
             Ok(dexels.map(|dexels| InProcessStock { dexels, frame }))
         }
-        Stock::FromSetup { setup: earlier, cuts } => {
+        Stock::FromSetup { setup: earlier, cuts, .. } => {
             let mut stock =
                 earlier_end(earlier).cloned().ok_or_else(|| named(format!("its stock comes from setup {earlier}, which does not run before it")))?;
             // Saw cuts by hand between the setups, given in design coordinates, made in the
@@ -598,7 +598,7 @@ fn first_setup<'a>(setups: &[SetupRun<'a>], setup: &'a Setup) -> Option<(&'a Set
     let mut sawn = Vec::new();
     // No more steps than there are setups: a chain that comes round on itself has no first one.
     for _ in 0..setups.len() {
-        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
+        let Stock::FromSetup { setup: earlier, cuts, .. } = &at.stock else { break };
         sawn.extend(cuts);
         at = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier)?;
     }

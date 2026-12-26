@@ -7404,7 +7404,7 @@ fn the_feed_height_stands_above_carried_stock_left_higher_than_the_top() {
     }
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
     let mut s = setup();
-    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![] };
+    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![], tenon: None };
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.retract_height = 25.0;
     p.clearance_height = 30.0;
@@ -7437,7 +7437,7 @@ fn an_adaptive_comes_down_fast_only_over_levels_it_has_cut() {
     let two = vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![]), region(rect(100.0, 0.0, 140.0, 40.0), vec![])];
     let geo = Geometry { regions: two, ..Default::default() };
     let mut s = setup();
-    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![] };
+    s.stock = Stock::FromSetup { setup: "s0".into(), cuts: vec![], tenon: None };
     let mut p = passes(0.0, -30.0, 10.0, 4.0);
     p.retract_height = 25.0;
     p.clearance_height = 30.0;

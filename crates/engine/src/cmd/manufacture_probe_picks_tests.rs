@@ -140,7 +140,7 @@ fn a_click_on_the_stock_names_its_side_in_the_setups_axes() {
     let hit = click(&s, &tube, [0.0, 0.0, -10.0], [-1.0, 0.0, 0.0]).unwrap();
     assert!(hit.geometry == axis(TUBE_HOLE) && near(hit.at, [-20.0, 0.0, -10.0]), "{hit:?}");
     // Carried from a setup that is not there: refused in words.
-    let carried = Stock::FromSetup { setup: "S".into(), cuts: vec![] };
+    let carried = Stock::FromSetup { setup: "S".into(), cuts: vec![], tenon: None };
     assert!(stock_from_click(&st, &carried, &setup(&s).wcs, [0.0; 3], [1.0, 0.0, 0.0]).unwrap_err().contains("not in the program"));
 }
 
@@ -449,7 +449,7 @@ fn a_jaw_probing_goes_out_of_date_when_the_stock_it_closes_on_changes_in_an_earl
     let mut s = job(blank(), Some(on_parallels()), dir.path());
     let mut second = setup(&s).clone();
     second.id = "second".into();
-    second.stock = Stock::FromSetup { setup: setup(&s).id.clone(), cuts: vec![] };
+    second.stock = Stock::FromSetup { setup: setup(&s).id.clone(), cuts: vec![], tenon: None };
     Arc::make_mut(&mut s.doc_mut().manufacture).setups.push(second);
     let jaw = ZeroPick::Fixture { fixture: "vise".into(), body: "Moving".into(), geometry: face("Moving:face:0") };
     let op = run(
@@ -746,7 +746,8 @@ fn a_bar_sawn_between_the_setups_is_probed_on_the_sawn_side() {
     let (s, _, second) = flipped(10.0);
     let mut su = second_of(&s, &second);
     let first = s.doc.manufacture.setups[0].id.clone();
-    su.stock = Stock::FromSetup { setup: first, cuts: vec![SawCut { point: [55.0, 0.0, 0.0], normal: [2.0, 0.0, 0.0], note: String::new() }] };
+    su.stock =
+        Stock::FromSetup { setup: first, cuts: vec![SawCut { point: [55.0, 0.0, 0.0], normal: [2.0, 0.0, 0.0], note: String::new() }], tenon: None };
     let st = s.world_state().unwrap();
     let hit = bar_from_click(&st, &Bar::of(&s.doc.manufacture, &su), &su.wcs, [200.0, 20.0, -5.0], [-1.0, 0.0, 0.0]).unwrap().unwrap();
     assert!(hit.geometry == face("+x") && near(hit.at, [55.0, 20.0, -5.0]), "{hit:?}");
