@@ -88,6 +88,11 @@ pub struct ImportedFrom {
     /// stock as they are now; otherwise the operation is "not yet compared" again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compared: Option<ImportCompare>,
+    /// It came in switched off with its original on, because its picks alone can't show that the
+    /// two cut the same: a compare that finds them within tolerance switches them round, once. A
+    /// person may switch it on at any time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 impl ImportedFrom {

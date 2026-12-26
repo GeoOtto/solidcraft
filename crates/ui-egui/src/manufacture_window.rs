@@ -1861,6 +1861,25 @@ pub(crate) fn operation_menu(id: &str, setup: &str, suppressed: bool, ops: &[&st
 /// How a toolpath rebuilt from an imported job is compared with its original.
 pub(crate) const COMPARE_COMMAND: &str = "cam.operation.compare_import";
 
+/// Why an operation of `setup`, as the program lists it, is off while its original imported
+/// toolpath cuts; `None` for any other.
+pub(crate) fn waits_for(setup: &Value, op: &Value) -> Option<WaitsFor> {
+    let original = &op["imported"]["original"];
+    let cuts = |o: &Value| o["id"] == *original && o["suppressed"] != true;
+    if op["suppressed"] != true || op["imported"]["waits"] != true || !setup["operations"].as_array()?.iter().any(cuts) {
+        return None;
+    }
+    // The compare takes 3-axis toolpaths only yet.
+    Some(if op["kind"]["kind"] == "positional" { WaitsFor::You } else { WaitsFor::Compare })
+}
+
+/// What switches on a rebuilt toolpath that came in off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WaitsFor {
+    Compare,
+    You,
+}
+
 /// Compare With Original for an operation's right-click menu: only on one rebuilt from an
 /// imported job whose original is still in the program.
 pub(crate) fn compare_item(app: &SolveApp, id: &str) -> Option<(ui_kit::Item, RowAction)> {
@@ -2396,6 +2415,15 @@ fn program_view(
                     if crate::manufacture_toolpath_view::no_toolpath_line(app, ui, &oid, &why) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }
+                });
+            } else if let Some(waits) = waits_for(s, op) {
+                let (words, about) = match waits {
+                    WaitsFor::Compare => (tr!("ui.cam.waits_for_compare"), tr!("ui.cam.waits_for_compare.about")),
+                    WaitsFor::You => (tr!("ui.cam.waits_for_you"), tr!("ui.cam.waits_for_you.about")),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(under);
+                    ui_kit::text(ui, words, ui_kit::Text::Note(&format!("cam_waits_{oid}"))).on_hover_text(about);
                 });
             }
         }

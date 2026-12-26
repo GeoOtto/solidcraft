@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam.waits_for_compare": "Off until compared",
+    "ui.cam.waits_for_compare.about": "Its original imported toolpath cuts meanwhile. Right-click, Compare With Original: this one takes its place when the two match.",
+    "ui.cam.waits_for_you": "Off until you switch it on",
+    "ui.cam.waits_for_you.about": "A tilted toolpath can't be compared with its original yet, which cuts meanwhile. Look at both, then switch this one on: the original goes off."
+  },
+  "ar": {
+    "ui.cam.waits_for_compare": "متوقف حتى تتم المقارنة",
+    "ui.cam.waits_for_compare.about": "يقطع مسار الأداة الأصلي المستورد في هذه الأثناء. انقر بالزر الأيمن واختر المقارنة مع الأصل: يحل هذا محله عندما يتطابقان.",
+    "ui.cam.waits_for_you": "متوقف حتى تشغّله",
+    "ui.cam.waits_for_you.about": "لا يمكن بعد مقارنة مسار أداة مائل بأصله، وهو الذي يقطع في هذه الأثناء. انظر إلى الاثنين ثم شغّل هذا: يتوقف الأصل."
+  },
+  "de": {
+    "ui.cam.waits_for_compare": "Aus bis zum Vergleich",
+    "ui.cam.waits_for_compare.about": "Solange schneidet der importierte Original-Werkzeugweg. Rechtsklick, mit dem Original vergleichen: Stimmen beide überein, tritt dieser an seine Stelle.",
+    "ui.cam.waits_for_you": "Aus, bis Sie ihn einschalten",
+    "ui.cam.waits_for_you.about": "Ein gekippter Werkzeugweg lässt sich noch nicht mit seinem Original vergleichen, das solange schneidet. Beide ansehen, dann diesen einschalten: Das Original geht aus."
+  },
+  "he": {
+    "ui.cam.waits_for_compare": "כבוי עד להשוואה",
+    "ui.cam.waits_for_compare.about": "בינתיים חותך מסלול הכלי המקורי שיובא. לחיצה ימנית והשוואה למקור: כשהשניים תואמים, מסלול זה מחליף אותו.",
+    "ui.cam.waits_for_you": "כבוי עד שתפעילו אותו",
+    "ui.cam.waits_for_you.about": "עדיין אי אפשר להשוות מסלול כלי מוטה למקור שלו, שחותך בינתיים. הסתכלו על שניהם ואז הפעילו את זה: המקור יכבה."
+  },
+  "ja": {
+    "ui.cam.waits_for_compare": "比較するまでオフ",
+    "ui.cam.waits_for_compare.about": "その間は取り込んだ元のツールパスが加工します。右クリックして「元と比較」を選ぶと、一致したときにこちらに入れ替わります。",
+    "ui.cam.waits_for_you": "オンにするまでオフ",
+    "ui.cam.waits_for_you.about": "傾いたツールパスはまだ元と比較できず、その間は元が加工します。両方を確認してからこちらをオンにすると、元はオフになります。"
+  },
+  "ko": {
+    "ui.cam.waits_for_compare": "비교할 때까지 꺼짐",
+    "ui.cam.waits_for_compare.about": "그동안 가져온 원본 공구 경로가 가공합니다. 오른쪽 클릭 후 원본과 비교를 선택하면 둘이 일치할 때 이 경로가 대신합니다.",
+    "ui.cam.waits_for_you": "직접 켤 때까지 꺼짐",
+    "ui.cam.waits_for_you.about": "기울어진 공구 경로는 아직 원본과 비교할 수 없으며, 그동안 원본이 가공합니다. 둘 다 확인한 뒤 이 경로를 켜면 원본이 꺼집니다."
+  },
+  "vi": {
+    "ui.cam.waits_for_compare": "Tắt cho đến khi so sánh",
+    "ui.cam.waits_for_compare.about": "Trong lúc đó đường chạy dao gốc đã nhập sẽ cắt. Nhấp chuột phải, So sánh với bản gốc: khi hai bên khớp, đường này sẽ thay thế.",
+    "ui.cam.waits_for_you": "Tắt cho đến khi bạn bật",
+    "ui.cam.waits_for_you.about": "Chưa thể so sánh đường chạy dao nghiêng với bản gốc, bản gốc sẽ cắt trong lúc đó. Hãy xem cả hai rồi bật đường này: bản gốc sẽ tắt."
+  },
+  "zh": {
+    "ui.cam.waits_for_compare": "比较前保持关闭",
+    "ui.cam.waits_for_compare.about": "在此期间由导入的原始刀路加工。右键单击并选择“与原件比较”：两者一致时，此刀路将取代它。",
+    "ui.cam.waits_for_you": "在您开启前保持关闭",
+    "ui.cam.waits_for_you.about": "倾斜刀路尚无法与其原件比较，在此期间由原件加工。请查看两者后开启此刀路：原件将关闭。"
+  }
+}

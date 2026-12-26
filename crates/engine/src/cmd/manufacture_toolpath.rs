@@ -6907,9 +6907,22 @@ fn with_original_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> A
             held.findings.push(Finding { at, kind: FindingKind::ImportOriginalActive { original: o.name.clone() } });
             Arc::new(held)
         }
+        Some(o) if op.suppressed && !o.suppressed && op.imported.as_ref().is_some_and(|i| i.waits) => {
+            let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+            let mut held = (*toolpath).clone();
+            let tilted = matches!(op.kind, OperationKind::Positional { .. });
+            held.findings.push(Finding { at, kind: FindingKind::note(if tilted { WAITS_TILTED_NOTE } else { WAITS_NOTE }, &[]) });
+            Arc::new(held)
+        }
         _ => toolpath,
     }
 }
+
+/// Why a rebuilt operation came in switched off.
+const WAITS_NOTE: &str =
+    "Off until it's compared: its original imported toolpath cuts meanwhile. Compare With Original switches it on when the two match";
+const WAITS_TILTED_NOTE: &str =
+    "Off until you switch it on: a tilted toolpath can't be compared with its original yet, which cuts meanwhile. Look at both, then switch this one on";
 
 /// A strategy's refusal of heights it can't cut between, in the words on the operation's form
 /// (the strategies name the parameter and its value, which reads as nonsense in the shop).

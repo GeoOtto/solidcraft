@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
     HeightFrom, HeightLevels, HeightRef, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule,
-    Strategy,
+    Strategy, UnresolvedHeight,
 };
 
 use super::CommandSpec;
@@ -169,11 +169,16 @@ fn set_heights(p: &mut Passes, h: &Heights) {
     p.retract_height = now.retract;
 }
 
-fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRefs, last: ResolvedHeights, fixtures: FixtureLevel<'_>) -> Heights {
-    let frame = match Frame::of_operation(&setup.wcs, op) {
-        Ok(frame) => frame,
-        Err(why) => return Heights { now: last, lost: vec![Unresolved { height: "top", why, from_fixture: false }] },
-    };
+/// What `refs` give now, and those that can't be found. `Err`: the operation's plane can't be read.
+fn read_refs(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    refs: &HeightRefs,
+    last: ResolvedHeights,
+    fixtures: FixtureLevel<'_>,
+) -> std::result::Result<(ResolvedHeights, Vec<UnresolvedHeight>), String> {
+    let frame = Frame::of_operation(&setup.wcs, op)?;
     let froms = [&refs.top.from, &refs.bottom.from, &refs.clearance.from, &refs.retract.from];
     let needs = |f: fn(&HeightFrom) -> bool| froms.iter().any(|from| f(from));
     let model = if needs(|f| matches!(f, HeightFrom::ModelTop | HeightFrom::ModelBottom)) { span_of(st, &setup.part_bodies, &frame) } else { None };
@@ -191,7 +196,36 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
         fixture: fixtures,
         face: &face,
     };
-    let (mut now, gone) = refs.resolve(&levels, last);
+    Ok(refs.resolve(&levels, last))
+}
+
+/// The references that give `last` measured from `from` (top, bottom, clearance, retract), and
+/// which of them can't be measured here: those stay the number they are.
+pub(super) fn measured_from(st: &ModelState, setup: &Setup, op: &Operation, from: [HeightFrom; 4], last: ResolvedHeights) -> HeightRefs {
+    let at = |from: HeightFrom, offset: f64| HeightRef { from, offset, follows: false, lost_over_top: None };
+    let [top, bottom, clearance, retract] = from;
+    // From the top itself the offset needs no level of the part, and is taken from its number.
+    let zero = |from: &HeightFrom| at(if *from == HeightFrom::Top { HeightFrom::Absolute } else { from.clone() }, 0.0);
+    let probe = HeightRefs { top: zero(&top), bottom: zero(&bottom), clearance: zero(&clearance), retract: zero(&retract) };
+    let read = read_refs(st, setup, op, &probe, last, NO_FIXTURES);
+    let refer = |name: &str, from: HeightFrom, z: f64, level: fn(&ResolvedHeights) -> f64| match (&read, from) {
+        (_, HeightFrom::Top) if name != "top" => at(HeightFrom::Top, z - last.top),
+        (Ok((now, lost)), from) if from != HeightFrom::Top && !lost.iter().any(|u| u.height == name) => at(from, z - level(now)),
+        _ => at(HeightFrom::Absolute, z),
+    };
+    HeightRefs {
+        top: refer("top", top, last.top, |h| h.top),
+        bottom: refer("bottom", bottom, last.bottom, |h| h.bottom),
+        clearance: refer("clearance", clearance, last.clearance, |h| h.clearance),
+        retract: refer("retract", retract, last.retract, |h| h.retract),
+    }
+}
+
+fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRefs, last: ResolvedHeights, fixtures: FixtureLevel<'_>) -> Heights {
+    let (mut now, gone) = match read_refs(st, setup, op, refs, last, fixtures) {
+        Ok(read) => read,
+        Err(why) => return Heights { now: last, lost: vec![Unresolved { height: "top", why, from_fixture: false }] },
+    };
     let mut lost: Vec<Unresolved> = gone
         .into_iter()
         .map(|u| Unresolved {

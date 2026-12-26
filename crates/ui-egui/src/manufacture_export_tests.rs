@@ -130,6 +130,20 @@ fn a_line_about_a_toolpath_left_out_is_shown_once() {
     assert_eq!((left_out, notes), (vec![left.to_string()], vec!["n".to_string(), "w".to_string()]));
 }
 
+/// A row says why its toolpath is off only while its original cuts in its place.
+#[test]
+fn a_row_says_it_is_off_until_compared() {
+    use crate::manufacture_window::{WaitsFor, waits_for};
+    let row = |kind: &str, off: bool, waits: bool, original_off: bool| {
+        let op = json!({"id": "a", "suppressed": off, "kind": {"kind": kind}, "imported": {"waits": waits, "original": "b"}});
+        let setup = json!({"operations": [op, {"id": "b", "suppressed": original_off}]});
+        waits_for(&setup, &setup["operations"][0])
+    };
+    assert_eq!(row("three_axis", true, true, false), Some(WaitsFor::Compare));
+    assert_eq!(row("positional", true, true, false), Some(WaitsFor::You));
+    assert_eq!([row("three_axis", false, true, false), row("three_axis", true, false, false), row("three_axis", true, true, true)], [None; 3]);
+}
+
 /// Compare With Original is in the right-click menu of a toolpath made again from an export, and
 /// of no other; it is worked out beside the window, and what it finds shows without a Generate.
 #[test]

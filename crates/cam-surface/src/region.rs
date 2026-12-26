@@ -18,7 +18,7 @@ pub fn area2(lp: &[[f64; 2]]) -> f64 {
 }
 
 /// Whether `p` is inside the loop (even-odd).
-fn inside(lp: &[[f64; 2]], p: [f64; 2]) -> bool {
+pub fn inside(lp: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut odd = false;
     for k in 0..lp.len() {
         let (c, d) = (lp[k], lp[(k + 1) % lp.len()]);

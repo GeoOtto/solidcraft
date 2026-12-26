@@ -450,12 +450,14 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                         }
                     } else {
                         let mut live = live;
-                        live.suppressed = op.suppressed;
+                        let waits = live.imported.as_ref().is_some_and(|i| i.waits);
+                        live.suppressed = op.suppressed || waits;
                         op.name = original_name(&op.name);
                         if let Some(l) = locked::locked_of_mut(&mut op.kind) {
                             l.why.clear();
                         }
-                        op.suppressed = true;
+                        // Only one of the two is ever on.
+                        op.suppressed |= !waits;
                         made_operations.push(live.id.clone());
                         rebuilt_operations.push(live.id.clone());
                         program.setups[at].operations.push(live);
@@ -602,6 +604,7 @@ fn rebuilt_op(
             original: Some(locked.id.clone()),
             gaps: made.gaps.into_iter().take(model::ImportedFrom::MAX_GAPS).collect(),
             compared: None,
+            waits: made.waits,
         }),
     };
     mfg::check_operation(&mut live)?;
