@@ -816,3 +816,19 @@ fn a_chain_never_runs_up_a_seam() {
     assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, true), Chain::one(top));
     assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, false), ring);
 }
+
+/// The faces a dragged height snaps to: the plate's top (20) and the blind hole's floor (10) in
+/// the WCS, its bottom face facing away; on the right side's plane, that face (0) and the side
+/// hole's floor 8 in (-8).
+#[test]
+fn a_dragged_height_snaps_to_the_floors_and_tops_the_tool_faces() {
+    let (s, setup) = plate();
+    let st = s.world_state().unwrap();
+    let near = |got: Vec<f64>, want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+    let wcs = facing_heights(&st, &s, &setup, None);
+    assert!(near(wcs.clone(), &[10.0, 20.0]), "{wcs:?}");
+    let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = facing_heights(&st, &s, &setup, Some(&plane));
+    assert!(near(side.clone(), &[-8.0, 0.0]), "{side:?}");
+    assert!(facing_heights(&st, &s, "no such setup", None).is_empty());
+}
