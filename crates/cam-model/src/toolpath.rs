@@ -128,8 +128,7 @@ pub enum FindingKind {
     /// Decided 2026-12-23 (Verify Vera).
     ProbeEmptyFixture,
     /// A probe's tip passes `gap` mm over a fixture (`fixture`, the body) while it measures: less
-    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
-    /// 2026-12-25 (.003 in over the jaws, with nothing said).
+    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red.
     ProbeNearFixture { fixture: String, gap: f64 },
     /// The probe may come down on metal, or the zero it sets may be off, for what the toolpaths
     /// before it cut or left: `why` one plain sentence written like a [`FindingKind::Note`]'s, its
