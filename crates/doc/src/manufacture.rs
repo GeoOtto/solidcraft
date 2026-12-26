@@ -729,7 +729,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _ } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
             if let Some(f) = fine_stepdown {
                 positive_length("fine_stepdown", *f)?;
@@ -2325,6 +2325,7 @@ mod tests {
             rest: true,
             fine_stepdown: None,
             flats: false,
+            new_passes: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -2337,6 +2338,7 @@ mod tests {
             rest: true,
             fine_stepdown: Some(f),
             flats: true,
+            new_passes: false,
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");

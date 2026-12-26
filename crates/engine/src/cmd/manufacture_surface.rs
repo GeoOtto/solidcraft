@@ -528,7 +528,7 @@ fn make_3d(
     clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, new_passes, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             // Picked faces and those of a surface group too, each with its own group's stock.
@@ -590,6 +590,7 @@ fn make_3d(
                 floors,
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
+                steered: *new_passes,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
