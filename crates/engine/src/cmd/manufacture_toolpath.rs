@@ -6673,6 +6673,7 @@ fn under_short_walls(
     stop: Option<&AtomicBool>,
 ) -> std::result::Result<Vec<Finding>, String> {
     use solidcraft_cam_toolpath::probe::{WALL_MARGIN, past_the_foot, tool_bands};
+    use solidcraft_math::prelude::*;
     /// The squares (mm) the stock's section is read in.
     const SQUARE: f64 = 0.1;
     /// The widest ring (mm; .020 in) under the wall's edge that may go unread (Verify Vera).
@@ -6766,7 +6767,7 @@ fn under_short_walls(
         covering.push(i.0);
         said.push(red(i.0, text, Vec::new()));
     }
-    for p in past.iter().filter(|p| !covering.iter().any(|c| (c[0] - p.center.x).hypot(c[1] - p.center.y) < 1e-3)) {
+    for p in past.iter().filter(|p| !covering.iter().any(|c| (c[0] - p.center.x).det_hypot(c[1] - p.center.y) < 1e-3)) {
         let text = match stands(p) {
             Some(false) => continue,
             Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
