@@ -695,6 +695,7 @@ fn check_inner(
                     truncated: false,
                     min_clearance: Vec::new(),
                     cells_searched: 0,
+                    looks_ended: 0,
                     cancelled: false,
                     left_out: Vec::new(),
                     unsure: None,
@@ -719,6 +720,14 @@ fn check_inner(
                 if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
+            if r.looks_ended > 0 || !r.left_out.is_empty() {
+                log::info!(
+                    "part check: {}: {} move(s) not checked in full, {} pose(s) where the look for a gouge just past the tolerance was ended",
+                    op.name,
+                    r.left_out.len(),
+                    r.looks_ended
+                );
+            }
             // What made it search rather than clear the tool in one look (part 9's drill in its own
             // hole, 2026-12-24: 449 s).
             let (tools, why) = solidcraft_cam_part::take_not_cleared();

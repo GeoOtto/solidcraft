@@ -742,6 +742,32 @@ fn a_flat_face_without_triangles_is_filled_and_reads_as_with_the_meshers_own() {
     }
 }
 
+/// A hole whose wall has no triangles either leaves nothing of the mesh round its edge, and what it
+/// holds is less than a long outline may be off: the flat round it is left bare, not closed over it.
+#[test]
+fn a_flat_face_is_not_filled_over_a_small_hole_whose_wall_is_bare_too() {
+    let plate = box_solid(Vec3::ZERO, Vec3::new(300.0, 200.0, 20.0)).unwrap();
+    let drill = cylinder(Vec3::new(140.0, 90.0, -5.0), Vec3::Z, 1.5, 30.0).unwrap();
+    let body = through_step(&solidcraft_kernel::boolean(&plate, &drill, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap(), "0.01");
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let known = part();
+    let bounds = &known.members[0].bounds;
+    let is_flat = |f: &usize| matches!(bounds[*f].surface, crate::bound::SurfaceBound::Plane { .. });
+    let wall: Vec<usize> = (0..bounds.len()).filter(|f| !is_flat(f)).collect();
+    let top = (0..bounds.len()).find(|&f| is_flat(&f) && bounds[f].lo.z > 19.0).unwrap();
+    assert!(!wall.is_empty());
+    let filled = |left: &[usize]| crate::FacetSolid::with_filled_faces(part(), 0.00125, 0.01, left).unwrap();
+    // The wall there, the top is filled round it.
+    assert_eq!(filled(&[top]).took().filled, 1);
+    let both = filled(&[wall.clone(), vec![top]].concat());
+    assert_eq!((both.took().filled, both.bare_faces()), (0, wall.len() + 1));
+    // Air in the hole, metal beside it.
+    for (x, inside) in [(140.0, false), (143.0, true)] {
+        let d = both.signed_distance(Vec3::new(x, 90.0, 19.5)).unwrap();
+        assert_eq!(d < 0.0, inside, "{d} at X{x}");
+    }
+}
+
 /// A corner-radius tool a hair into a floor and a wall all along a pass: no piece of it says that
 /// the rest is no deeper, so each pose was searched to the last cell allowed, and the check of a long
 /// contour never finished (2026-12-26). The whole tool, a little smaller, says it at once.

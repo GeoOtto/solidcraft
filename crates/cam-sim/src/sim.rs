@@ -937,6 +937,11 @@ pub struct PartReport {
     pub min_clearance: Vec<Option<f64>>,
     /// How many surface cells (and whole flat discs) were measured: the work the check took.
     pub cells_searched: u64,
+    /// At how many poses the look for a gouge just past the tolerance was ended by its share of the
+    /// work: nothing deeper than the tolerance was found there, and the tool as a whole is only
+    /// shown to be no more than `resolution` deeper than what was.
+    #[serde(default)]
+    pub looks_ended: u64,
     /// The check was stopped by its `cancel` ([`check_part_cancellable`]) before the end: the
     /// events found so far are listed, but the moves after them were not checked, so a cancelled
     /// report must be shown as not checked, never as clear.
@@ -1301,6 +1306,15 @@ const BATCH: usize = 32;
 /// And once only the deepest place is looked for.
 const BATCH_DOWN: usize = 4;
 
+/// What a piece may still spend on looking for something deep enough to tell of.
+#[derive(Clone, Copy, Default)]
+struct Hunt {
+    /// How many cells more ([`CELLS_TO_FIND`]).
+    more: usize,
+    /// How many poses it ran out on ([`PartReport::looks_ended`]).
+    ended: u64,
+}
+
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -1315,7 +1329,7 @@ const BATCH_DOWN: usize = 4;
 /// little more than that depth, says it at once.
 ///
 /// The cells searched are counted in `cells`. Those that only go on looking for something deep
-/// enough to tell of are taken from `more`. Past `most` work asked of the obstacle the search
+/// enough to tell of are taken from `hunt`. Past `most` work asked of the obstacle the search
 /// gives up.
 fn least_distance(
     obstacle: &dyn Obstacle,
@@ -1327,7 +1341,7 @@ fn least_distance(
     touch: f64,
     limit: f64,
     floor: &dyn Fn(bool, &mut u64) -> Option<f64>,
-    (cells, more, most): (&mut u64, &mut usize, u64),
+    (cells, hunt, most): (&mut u64, &mut Hunt, u64),
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, SimError> {
     let mut best = limit;
@@ -1367,8 +1381,8 @@ fn least_distance(
     let mut deepest: Option<(usize, [f64; 2], [f64; 2])> = None;
     // How far it is from there, also where that is further than `limit`.
     let mut nearest = f64::INFINITY;
-    // What `more` was, given back by a search that came to its end: only those cut short use it up.
-    let had = *more;
+    // What was left of `hunt`, given back by a search that came to its end: only those cut short use it up.
+    let had = hunt.more;
     // And the least once followed down from there.
     let mut followed = f64::INFINITY;
     let before = work::done();
@@ -1393,7 +1407,7 @@ fn least_distance(
             if near_enough(best, least) {
                 // Down from the deepest place found first: what is deep enough is mostly beside it.
                 if best >= -touch
-                    && (followed.is_infinite() || *more == 0)
+                    && (followed.is_infinite() || hunt.more == 0)
                     && let Some((k, at, half)) = deepest.filter(|_| nearest < followed - tol / 8.0)
                     && let Some(surface) = surfaces.get(k)
                 {
@@ -1403,10 +1417,14 @@ fn least_distance(
                         best = best.min(followed);
                     }
                 }
-                if best < -touch || *more == 0 {
+                if best < -touch {
                     break;
                 }
-                *more = more.saturating_sub(BATCH);
+                if hunt.more == 0 {
+                    hunt.ended += u64::from(least < -touch);
+                    break;
+                }
+                hunt.more = hunt.more.saturating_sub(BATCH);
             }
             batch.clear();
             while batch.len() < if least > f64::MIN && !near_enough(best, least) { BATCH_DOWN } else { BATCH } {
@@ -1418,7 +1436,7 @@ fn least_distance(
                 batch.push(cell);
             }
             if batch.is_empty() {
-                *more = had;
+                hunt.more = had;
                 break;
             }
             // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
@@ -2011,8 +2029,7 @@ struct Found {
     settled: BTreeMap<(usize, (u8, u8)), Allowed>,
     /// Per move and kind of hit, that asking how deep a pose can be at the most told nothing of use.
     no_help: BTreeSet<(usize, (u8, u8))>,
-    /// How many cells more it may open to find something to tell of ([`CELLS_TO_FIND`]).
-    more: usize,
+    hunt: Hunt,
 }
 
 impl PartPlan {
@@ -2505,6 +2522,7 @@ impl PartPlan {
             let _in = doubt::taken_as_in();
             let more = self.check_as_read(&again, seen, fixtures, cancel);
             found.cells = found.cells.saturating_add(more.cells);
+            found.hunt.ended = found.hunt.ended.saturating_add(more.hunt.ended);
             found.cancelled = more.cancelled;
             found.unsure = more.events;
             found.work = found.work.saturating_add(more.work);
@@ -2531,7 +2549,7 @@ impl PartPlan {
     ) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
-        let mut found = Found { more: CELLS_TO_FIND, ..Found::default() };
+        let mut found = Found { hunt: Hunt { more: CELLS_TO_FIND, ended: 0 }, ..Found::default() };
         let mut posed = 0usize;
         let mut ahead = [Ahead { next: 0, ask: STRETCH_FIRST, wait: STRETCH_LEAST }; PARTS.len()];
         let mut done = 0usize;
@@ -2569,7 +2587,7 @@ impl PartPlan {
                     return found;
                 }
                 posed += 1;
-                found.more = found.more.saturating_add(CELLS_A_POSE);
+                found.hunt.more = found.hunt.more.saturating_add(CELLS_A_POSE);
                 let pose = span.at(i as f64 / n as f64);
                 let frame = Frame::new(pose.tip, pose.axis);
                 let doubts = doubt::read_as_clear();
@@ -2651,6 +2669,7 @@ impl PartPlan {
                         } else if near {
                             let grown = grow.then_some((r, a));
                             let shown = Cell::new(None);
+                            let asked = Cell::new(false);
                             let at = (pose.move_index, kind.key());
                             // Not again on a move where it was of no help, but in a long search.
                             let no_help = found.no_help.contains(&at);
@@ -2658,12 +2677,13 @@ impl PartPlan {
                                 if no_help && !again {
                                     return None;
                                 }
+                                asked.set(true);
                                 shown.set(self.no_deeper(obstacle, &frame, *part_kind, grown, touch, cells));
                                 Some(shown.get().map_or(f64::NEG_INFINITY, |a| -a.deep))
                             };
                             // Once the move has a hit, one deeper by less than is measured to says no more.
-                            let mut none = 0usize;
-                            let more = if known.is_none() { &mut found.more } else { &mut none };
+                            let mut none = Hunt::default();
+                            let hunt = if known.is_none() { &mut found.hunt } else { &mut none };
                             match least_distance(
                                 obstacle,
                                 surf,
@@ -2674,11 +2694,11 @@ impl PartPlan {
                                 touch,
                                 limit,
                                 &floor,
-                                (&mut found.cells, more, self.pose_work),
+                                (&mut found.cells, hunt, self.pose_work),
                                 cancel,
                             ) {
                                 Ok(Some(d)) => {
-                                    if shown.get().is_some_and(|most| -most.deep < d.min(-touch) - resolution) {
+                                    if asked.get() && shown.get().is_none_or(|most| -most.deep < d.min(-touch) - resolution) {
                                         found.no_help.insert(at);
                                     }
                                     // As deep as it can be, near enough.
@@ -2732,7 +2752,7 @@ impl PartPlan {
                             touch,
                             limit,
                             &floor,
-                            (&mut found.cells, &mut found.more, self.pose_work),
+                            (&mut found.cells, &mut found.hunt, self.pose_work),
                             cancel,
                         ) {
                             Ok(Some(d)) => d,
@@ -2830,10 +2850,11 @@ impl PartPlan {
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
         let mut unsure = Events::default();
-        let mut cells = 0u64;
+        let (mut cells, mut looks_ended) = (0u64, 0u64);
         let mut cancelled = false;
         for run in runs {
             cells = cells.saturating_add(run.cells);
+            looks_ended = looks_ended.saturating_add(run.hunt.ended);
             events.take(run.events);
             unsure.take(run.unsure);
             for (m, d) in run.clearance {
@@ -2863,7 +2884,7 @@ impl PartPlan {
         let unsure = deepest.map(|deepest| Unsure { places, deepest });
         let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out, unsure }
+        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, looks_ended, cancelled, left_out, unsure }
     }
 }
 
