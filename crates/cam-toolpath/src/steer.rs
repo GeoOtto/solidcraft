@@ -85,6 +85,8 @@ const GRAZE: f64 = 0.15;
 const AIM_WITHIN: f64 = 0.01;
 /// Stock this thick (mm, .0004 in) left on a wall is cut along it at the end.
 const WALL_STEP: f64 = 0.0102;
+/// A pass along a wall shorter than this (tool radii) that takes a thin hair is none of its own.
+const HAIR: f64 = 0.26;
 /// Rays a bite is looked at by, over the front half of the tool: a number four goes into.
 const RAYS: usize = 36;
 /// How much (radians) a pass may turn into the stock as it starts, from along the stock's edge.
@@ -1905,12 +1907,13 @@ const LEAD: usize = 8;
 
 /// The stretches of `area`'s edges along which more than [`WALL_STEP`] of stock is left once `cut`
 /// has run: where one pass began or ended beside the next. Each is a pass along the wall, climb.
+/// One with a bite over `most` (radians) anywhere is not given: the passes are not done there.
 fn steps_on_walls<K: Regions>(
     kernel: &K,
     area: &[Region2],
     material: &[Region2],
     cut: &[(Run, Vec<Seg2>)],
-    r: f64,
+    (r, most): (f64, f64),
     stop: Stop,
 ) -> Result<Vec<OnWall>, ToolpathError> {
     let exact = Exact::new(kernel, material, r, 0.0, cut.iter().map(|c| &c.1));
@@ -1927,42 +1930,94 @@ fn steps_on_walls<K: Regions>(
             parts.extend((0..n).map(|i| s.part(i as f64 / n as f64, (i + 1) as f64 / n as f64)));
             ends.extend((1..=n).map(|i| i == n));
         }
-        let on = solidcraft_cam_par::try_map(parts.len(), |i| {
+        let bites = solidcraft_cam_par::try_map(parts.len(), |i| {
             stop.check()?;
-            let Some(part) = parts.get(i) else { return Ok(false) };
+            let Some(part) = parts.get(i) else { return Ok(0.0) };
             let end = ends.get(i).copied().unwrap_or(false).then_some(1.0);
+            let mut worst = 0.0_f64;
             for t in [0.0, 0.5].into_iter().chain(end) {
-                if exact.bite(r, part.point_at(t), part.derivative(t), (usize::MAX, None), None)? > least {
-                    return Ok(true);
+                worst = worst.max(exact.bite(r, part.point_at(t), part.derivative(t), (usize::MAX, None), None)?);
+                if worst > least && most == f64::INFINITY {
+                    break;
                 }
             }
-            Ok(false)
+            Ok(worst)
         })?;
-        let pieces: Vec<(Seg2, bool)> = parts.into_iter().zip(on).collect();
+        let pieces: Vec<(Seg2, f64)> = parts.into_iter().zip(bites).collect();
         // From a piece with nothing, so that no stretch is cut in two at the loop's joint.
         let n = pieces.len();
-        let first = pieces.iter().position(|p| !p.1).unwrap_or(0);
-        let on = |i: usize| pieces[(first + i) % n].1;
+        let first = pieces.iter().position(|p| p.1 <= least).unwrap_or(0);
+        let on = |i: usize| pieces[(first + i) % n].1 > least;
         let mut run: Vec<Seg2> = Vec::new();
         // One that ends before piece `end`, `len` pieces long; those before it lead up to it.
         let done = |run: &mut Vec<Seg2>, end: usize| {
             let start = end - run.len();
+            if (start..end).any(|i| pieces[(first + i) % n].1 > most) {
+                run.clear();
+                return None;
+            }
             let before = (1..=LEAD.min(n - run.len())).map(|b| pieces[(first + start + n - b) % n].0).collect();
-            OnWall { segs: crate::adaptive::merge_runs(&std::mem::take(run), false), before }
+            Some(OnWall { segs: crate::adaptive::merge_runs(&std::mem::take(run), false), before })
         };
         for i in 0..n {
             // The piece before a stretch leads into it, the one after out, and short gaps are run over.
             if on(i) || (1..=3).any(|d| i + d < n && on(i + d)) && (!run.is_empty() || i + 1 < n && on(i + 1)) || (i > 0 && on(i - 1)) {
                 run.push(pieces[(first + i) % n].0);
             } else if !run.is_empty() {
-                out.push(done(&mut run, i));
+                out.extend(done(&mut run, i));
             }
         }
         if !run.is_empty() {
-            out.push(done(&mut run, n));
+            out.extend(done(&mut run, n));
         }
     }
     Ok(out)
+}
+
+/// Passes along the walls where `cut` left steps, added to it, the nearest to `at` first; with `most`
+/// only those the tool gets to over cut floor and whose bite is nowhere over it (radians), as the
+/// passes are not done yet. Gives those it can't get to.
+fn along_walls<K: Regions>(
+    kernel: &K,
+    area: &[Region2],
+    material: &[Region2],
+    level: &mut Level<'_, K>,
+    (cut, at): (&mut Vec<(Run, Vec<Seg2>)>, &mut Option<Vec2>),
+    most: Option<f64>,
+    stop: Stop,
+) -> Result<Vec<Vec<Seg2>>, ToolpathError> {
+    let near = 2.0 * level.sq.size;
+    let mut steps = steps_on_walls(kernel, area, material, cut, (level.r, most.unwrap_or(f64::INFINITY)), stop)?;
+    let begin = |s: &[Seg2]| s.first().map(|s| s.start());
+    let mut missed: Vec<Vec<Seg2>> = Vec::new();
+    while !steps.is_empty() {
+        stop.check()?;
+        let far = |s: &[Seg2]| begin(s).zip(*at).map_or(0.0, |(a, b)| a.dist(b));
+        let Some(i) = (0..steps.len()).min_by(|a, b| far(&steps[*a].segs).total_cmp(&far(&steps[*b].segs)).then(a.cmp(b))) else { break };
+        let OnWall { mut segs, before } = steps.remove(i);
+        let Some(mut from) = begin(&segs) else { continue };
+        // Over cut floor to a square beside it, and in from there. In a gap no wider than the tool
+        // no square is clear: from farther back along the same wall, then.
+        let mut way = level.over_to(*at, from, near)?;
+        for s in before {
+            if way.is_some() {
+                break;
+            }
+            from = s.start();
+            segs.insert(0, s);
+            way = level.over_to(*at, from, near)?;
+        }
+        let Some((mut link, lifted)) = way.filter(|w| most.is_none() || !w.1) else {
+            missed.push(segs);
+            continue;
+        };
+        link.push(from);
+        *at = segs.last().map(|s| s.end());
+        cut.push(level.linked(link, lifted));
+        level.mark_along(&segs);
+        cut.push((Run { link: false, lifted: false, down: None, points: Vec::new(), open: Vec::new() }, segs));
+    }
+    Ok(missed)
 }
 
 /// `segs` with a last line or arc shorter than [`CRUMB`] run on to that length, where there is room.
@@ -2135,6 +2190,8 @@ pub fn laid<K: Regions>(
     air: &[Region2],
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<Laid, ToolpathError> {
+    // The progress is this one's: the others are only looked at on a small level, so it stands at its
+    // end for no longer than they take beside it.
     let straight = || cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&[], false), progress);
     let middle = |one_pass: bool| -> Result<Option<Laid>, ToolpathError> {
         let r = cutter.radius;
@@ -2269,6 +2326,8 @@ fn cleared<K: Regions>(
     let mut vain: Vec<usize> = Vec::new();
     let mut hard = 0;
     let mut entered = vec![false; area.len()];
+    // Whether the walls have been looked along since the last pass.
+    let mut walls_done = false;
     // The pieces with no room to get into, and where each was tried.
     let mut shut: Vec<(usize, Vec2, f64)> = Vec::new();
     let helix = entry.ramp_angle.and(entry.helix_diameter).map(|d| (d - 2.0 * r) / 2.0);
@@ -2345,6 +2404,15 @@ fn cleared<K: Regions>(
         let begins: std::collections::HashSet<usize> = starts.iter().map(|s| s.0).collect();
         let aims: Vec<Vec2> = starts.iter().map(|s| level.sq.at(s.0)).collect();
         let near = at.and_then(|p| level.way(p, most, (&aims, 0.0), &|_, k| begins.contains(&k)));
+        // Before it lifts away from here, along the walls it gets to staying down: it need not come back.
+        if near.is_none() && at.is_some() && !early && !std::mem::replace(&mut walls_done, true) {
+            let before = cut.len();
+            along_walls(kernel, area, material, &mut level, (&mut cut, &mut at), Some(limit), stop)?;
+            if cut.len() > before {
+                level.refresh_all();
+                continue;
+            }
+        }
         let away = |k: usize| at.map_or(0.0, |p| p.dist(level.sq.at(k)));
         let k = match near.as_ref().and_then(|w| w.last()) {
             Some(k) => *k,
@@ -2374,7 +2442,10 @@ fn cleared<K: Regions>(
             holds[hard]
         };
         let points = level.pass(start, way, hold, stop, &told)?;
-        if points.len() < 3 || level.taken == before {
+        // A hair along a wall is left for the pass along it at the end.
+        let long: f64 = points.windows(2).map(|w| w[0].dist(w[1])).sum();
+        let thin = (level.taken - before) as f64 * size * size < long * (2.0 * size).min(0.5 * ae);
+        if points.len() < 3 || level.taken == before || thin && long < HAIR * r && level.marks.has(k, SIDE) {
             level.unmark(0);
             vain.push(k);
             continue;
@@ -2389,41 +2460,13 @@ fn cleared<K: Regions>(
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new(), open: Vec::new() }, segs));
         vain.clear();
         hard = 0;
+        walls_done = false;
     }
     if let (true, Some((_, p, helix_diameter))) = (cut.is_empty(), shut.first()) {
         return Err(ToolpathError::NoEntry { x: p.x, y: p.y, helix_diameter: *helix_diameter });
     }
     // Along the walls, where the passes left steps.
-    let mut steps = steps_on_walls(kernel, area, material, &cut, r, stop)?;
-    let begin = |s: &[Seg2]| s.first().map(|s| s.start());
-    let mut missed: Vec<Vec<Seg2>> = Vec::new();
-    while !steps.is_empty() {
-        stop.check()?;
-        let far = |s: &[Seg2]| begin(s).zip(at).map_or(0.0, |(a, b)| a.dist(b));
-        let Some(i) = (0..steps.len()).min_by(|a, b| far(&steps[*a].segs).total_cmp(&far(&steps[*b].segs)).then(a.cmp(b))) else { break };
-        let OnWall { mut segs, before } = steps.remove(i);
-        let Some(mut from) = begin(&segs) else { continue };
-        // Over cut floor to a square beside it, and in from there. In a gap no wider than the tool
-        // no square is clear: from farther back along the same wall, then.
-        let mut way = level.over_to(at, from, 2.0 * size)?;
-        for s in before {
-            if way.is_some() {
-                break;
-            }
-            from = s.start();
-            segs.insert(0, s);
-            way = level.over_to(at, from, 2.0 * size)?;
-        }
-        let Some((mut link, lifted)) = way else {
-            missed.push(segs);
-            continue;
-        };
-        link.push(from);
-        at = segs.last().map(|s| s.end());
-        cut.push(level.linked(link, lifted));
-        level.mark_along(&segs);
-        cut.push((Run { link: false, lifted: false, down: None, points: Vec::new(), open: Vec::new() }, segs));
-    }
+    let missed = along_walls(kernel, area, material, &mut level, (&mut cut, &mut at), None, stop)?;
     // What a link ran over at the area's edge is gone too.
     for (_, segs) in cut.iter().filter(|c| c.0.link) {
         level.mark_along(segs);

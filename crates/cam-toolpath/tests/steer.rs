@@ -299,6 +299,14 @@ fn cases() -> Vec<Case> {
             radius: 0.25,
             load: 0.05,
         },
+        Case {
+            // More than the longest link round: it lifts while the walls still have stock to cut on them.
+            name: "wide frame",
+            floor: vec![region(rect(0.0, 0.0, 5.0, 5.0), vec![rect(0.4, 0.4, 4.0, 4.3)])],
+            stock: vec![region(rect(-1.0, -1.0, 6.0, 6.0), vec![])],
+            radius: 0.125,
+            load: 0.0625,
+        },
         Case { name: "75% load", floor: vec![region(open, vec![])], stock: block(), radius: 0.25, load: 0.375 },
     ]
 }
@@ -416,9 +424,6 @@ fn arcs_close(name: &str, moves: &[Move]) {
     }
 }
 
-/// The new core on every small case turned by many angles: none may come out far worse than the
-/// rest, as the squares it is laid out in lie otherwise each time.
-/// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
 /// What the steered core makes of `case`, turned by `degrees`.
 fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
     let turn = |r: &[Region2]| r.iter().map(|g| turned(g, degrees.to_radians())).collect::<Vec<_>>();
@@ -528,6 +533,36 @@ fn a_level_comes_out_the_same_on_one_core() {
     }
 }
 
+/// Hairs that a pass leaves along a wall are cut in one go at the end, not one short pass each: at
+/// 9 degrees that took 42 passes and a third longer.
+#[test]
+fn hairs_along_a_wall_are_no_passes_of_their_own() {
+    let cases = cases();
+    let casting = cases.iter().find(|c| c.name == "uneven casting").unwrap();
+    for degrees in [0.0, 9.0, 13.0, 22.5] {
+        let (case, told, moves) = steered(casting, degrees);
+        let j = judge(&case, &moves, -0.25 * IN);
+        assert!(told.passes <= 22, "{} passes at {degrees} degrees", told.passes);
+        assert!(j.tiny <= 2, "{} moves under .010 in at {degrees} degrees", j.tiny);
+    }
+}
+
+/// Before it lifts away it runs only along walls whose passes are done, never along those with their
+/// stock still on them: 21 in over the load here, and it said it couldn't cut the rest of the level.
+#[test]
+fn walls_not_done_yet_are_not_run_along_before_a_lift() {
+    let cases = cases();
+    let frame = cases.iter().find(|c| c.name == "wide frame").unwrap();
+    for degrees in [0.0, 22.5] {
+        let (case, _, moves) = steered(frame, degrees);
+        let j = judge(&case, &moves, -0.25 * IN);
+        assert!(j.over < 0.4 && j.missed == 0.0 && j.lifts <= 3, "at {degrees}: {j:?}");
+    }
+}
+
+/// The new core on every small case turned by many angles: none may come out far worse than the
+/// rest, as the squares it is laid out in lie otherwise each time.
+/// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
 #[test]
 #[ignore = "a comparison to read, not a check"]
 fn at_every_angle() {
