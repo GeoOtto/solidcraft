@@ -145,7 +145,7 @@ fn accept_one(
     }
     let Some(mut size) = row.size.clone() else {
         let why = row.why.clone().unwrap_or_else(|| "the model has no size for it".into());
-        return as_note(s, record, i, None, None, why, alone);
+        return as_note(s, record, i, None, None, why, None, alone);
     };
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
@@ -173,6 +173,11 @@ fn accept_one(
         return Err(format!("the model is {model}, outside {of}: accept it by itself to keep it"));
     }
 
+    // The places its size is in, when there are more than the print calls out.
+    let called_out = super::print_faces::called_out(&size, Some(&cand));
+    let several = u32::try_from(stands.places).ok().filter(|n| *n > called_out);
+    let as_a_note = several.filter(|_| stands.spot.is_none());
+
     // The tolerance: typed, else the print's or the title block's.
     let (upper, lower, from) = match (ask.plus_mm, ask.minus_mm) {
         (Some(plus), Some(minus)) => (plus, -minus, ToleranceFrom::Typed),
@@ -180,7 +185,7 @@ fn accept_one(
             (Some(u), Some(l), Some(from)) => (u, l, from),
             _ => {
                 let why = "the print and its title block give no tolerance for it (type one to make it a dimension)".to_owned();
-                return as_note(s, record, i, Some(&cand), size.nominal, why, alone);
+                return as_note(s, record, i, Some(&cand), size.nominal, why, as_a_note, alone);
             }
         },
         _ => return Err("a typed tolerance needs both plus_mm and minus_mm".into()),
@@ -203,8 +208,7 @@ fn accept_one(
     let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here, at.along.map(<[f64; 3]>::from)).ok());
     let on_its_spot = there.is_some();
     // On one of several places and nothing said which: told, so a person looks.
-    let called_out = super::print_faces::called_out(&size, Some(&cand));
-    let mut one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > called_out);
+    let mut one_of = several.filter(|_| there.is_none());
     if stands.elsewhere {
         // The places found, and the one its line is drawn for.
         let places = one_of.unwrap_or(called_out).saturating_add(1);
@@ -216,7 +220,9 @@ fn accept_one(
             );
         }
     }
-    if let Some(places) = one_of.filter(|_| !alone) {
+    // One that goes on as a note is left with that said.
+    let dimension = !matches!(cand.what.as_str(), "chamfer" | "angle");
+    if let Some(places) = one_of.filter(|_| !alone && dimension) {
         let todo = if cand.what == "bolt_circle" {
             "nothing tells which: accept it by itself"
         } else if stands.laid {
@@ -232,7 +238,7 @@ fn accept_one(
     }
     let placed = match there.map_or_else(|| place(s, &size.kind, &cand, None), Ok) {
         Ok(placed) => placed,
-        Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
+        Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, one_of.or(as_a_note), alone),
     };
     // From here the plane and dimension are added: any failure puts the annotations and the
     // record's views back, so a row that is not accepted never leaves a dimension (PMI) behind.
@@ -243,7 +249,7 @@ fn accept_one(
         Err(why) => {
             s.doc_mut().annotations = saved_annotations;
             record.views = saved_views;
-            return as_note(s, record, i, Some(&cand), size.nominal, why, alone);
+            return as_note(s, record, i, Some(&cand), size.nominal, why, one_of.or(as_a_note), alone);
         }
     };
 
@@ -310,6 +316,7 @@ pub(super) const OKD: &str = "(OK'd)";
 /// Accepts row `i` as its own note, reworded as OK'd: the way through for a row that can't be a
 /// dimension yet. Only a row accepted by itself (Vera): "Accept all" leaves it waiting with its
 /// why, so a person sees each one kept as a note. Refused too when the note is gone from the model.
+/// `one_of`: how many places its size is in, when nothing tells which the print means.
 #[allow(clippy::too_many_arguments)]
 fn as_note(
     s: &mut Session,
@@ -318,11 +325,13 @@ fn as_note(
     cand: Option<&PrintCandidate>,
     print_mm: Option<f64>,
     why: String,
+    one_of: Option<u32>,
     alone: bool,
 ) -> std::result::Result<AcceptedRow, String> {
     if !alone {
         return Err(format!("{why}: accept it by itself to keep it as an OK'd note"));
     }
+    let places = if one_of.is_some() { "; its size is in more than one place on the part" } else { "" };
     let row = &record.rows[i];
     let id = row
         .note
@@ -337,7 +346,7 @@ fn as_note(
     let kept = &mut record.rows[i];
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Note { id });
-    kept.one_of = None;
+    kept.one_of = one_of;
     if let Some(cand) = cand {
         first_goes(kept, cand);
     }
@@ -351,8 +360,8 @@ fn as_note(
         tolerance_from,
         model_mm: cand.map_or(0.0, |c| c.size),
         print_mm,
-        one_of: None,
-        kept_as_note: Some(format!("kept as an OK'd note, not a dimension: {why}")),
+        one_of,
+        kept_as_note: Some(format!("kept as an OK'd note, not a dimension: {why}{places}")),
     })
 }
 
@@ -1104,13 +1113,14 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
 }
 
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
-/// tolerance (the print's or the title block's). One that would only stay a note is accepted by
+/// tolerance (the print's or the title block's), with none printed that its limits don't hold. One that would only stay a note is accepted by
 /// itself, so it is not counted either.
 pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     let fits = |z: &solidcraft_doc::manufacture_print::PrintSize| {
         z.status == "matched" && z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))
     };
-    !row.accepted && row.one_of.is_none() && !row.scan && !row.asks_count() && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+    let waits = row.one_of.is_some() || row.scan || row.asks_count() || row.tolerance_left().is_some();
+    !row.accepted && !waits && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
 }
 
 /// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.

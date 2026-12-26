@@ -1107,25 +1107,10 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
             c.countersink = Some([first_value, degrees]);
         }
     }
-    let gdt = joined.chars().any(|c| {
-        matches!(
-            c,
-            '\u{2316}'
-                | '\u{23E5}'
-                | '\u{2225}'
-                | '\u{27C2}'
-                | '\u{2220}'
-                | '\u{25CB}'
-                | '\u{232D}'
-                | '\u{23E4}'
-                | '\u{2313}'
-                | '\u{2312}'
-                | '\u{25CE}'
-                | '\u{232F}'
-                | '\u{2197}'
-                | '\u{2330}'
-        )
-    });
+    // A frame under a hole's or a round's own size is one more thing asked of it: the size is what
+    // is looked for on the model, and the frame is said beside it.
+    let frame_at = joined.find(is_frame_symbol);
+    let gdt = frame_at.is_some_and(|at| !gives_round_size(joined.get(..at).unwrap_or_default()));
     let hole_words = c.thru
         || c.depth.is_some()
         || c.counterbore.is_some()
@@ -1166,7 +1151,60 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
     } else {
         CalloutKind::Note
     };
+    if matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Dimension) {
+        c.tolerances_left.extend(within_said(joined.get(..frame_at.unwrap_or(joined.len())).unwrap_or_default()));
+        // The frame may run on to more lines; a counterbore or countersink under it is the hole's.
+        if let Some(first) = texts.iter().position(|t| t.contains(is_frame_symbol)) {
+            let on = texts.iter().enumerate().skip(first).filter(|(i, t)| t.contains(is_frame_symbol) || !cbore_line(t) && !csk_line(*i, t));
+            let frame = on.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" ");
+            let from = frame.find(is_frame_symbol).unwrap_or_default();
+            c.tolerances_left.extend(frame.get(from..).map(|f| f.trim().to_owned()));
+        }
+    }
     c
+}
+
+/// A geometric tolerance's own symbol, which starts its frame: position, flatness, perpendicularity.
+fn is_frame_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2316}'
+            | '\u{23E5}'
+            | '\u{2225}'
+            | '\u{27C2}'
+            | '\u{2220}'
+            | '\u{25CB}'
+            | '\u{232D}'
+            | '\u{23E4}'
+            | '\u{2313}'
+            | '\u{2312}'
+            | '\u{25CE}'
+            | '\u{232F}'
+            | '\u{2197}'
+            | '\u{2330}'
+    )
+}
+
+/// Whether what stands before a frame is a round's size: a number with a diameter sign, a thread, or
+/// a number with the words of a hole.
+fn gives_round_size(own: &str) -> bool {
+    let upper = own.to_uppercase();
+    let words = || own.split_whitespace();
+    let is_count = |w: &str| w.starts_with('(') || w.to_ascii_uppercase().strip_suffix('X').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+    let sized = words().any(|w| !is_count(w) && number(w.trim_start_matches(['\u{2300}', '\u{00D8}', '\u{00F8}'])).is_some());
+    let round = own.contains(['\u{2300}', '\u{00D8}', '\u{00F8}']) || ["HOLE", "THRU", "DEEP", "DIA"].iter().any(|w| upper.contains(w));
+    (sized && round) || words().any(is_thread)
+}
+
+/// A tolerance given in words: "INLINE W/IN .002 [.05]", with the word before that says of what.
+fn within_said(own: &str) -> Option<String> {
+    let words: Vec<&str> = own.split_whitespace().collect();
+    let at = words.iter().position(|w| matches!(w.to_ascii_uppercase().as_str(), "W/IN" | "WITHIN"))?;
+    let value = at + 1;
+    number(words.get(value)?)?;
+    let from = at.saturating_sub(usize::from(at > 0 && words.get(at - 1).is_some_and(|w| w.chars().all(char::is_alphabetic))));
+    let to = value + usize::from(words.get(value + 1).is_some_and(|w| w.starts_with('[')));
+    Some(words.get(from..=to)?.join(" "))
 }
 
 /// "THREE PLACE DECIMAL: .005", "TWO PL. DEC. ± .010", "FRACTIONAL ± 1/16", "ANGULAR ± .5°". A

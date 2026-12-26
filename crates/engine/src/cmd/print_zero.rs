@@ -87,7 +87,7 @@ fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
     for (level, spots) in record.ordinates.iter().filter_map(|line| level_of(&st, record, line)) {
         let here = On::of(&super::print_faces::Rims::of(&st), &level, &spots);
         match &mut on[level.axis] {
-            Some((was, _)) if (was.mm - level.mm).abs() > SAME_MM => differ_mm[level.axis] = Some([was.mm, level.mm]),
+            Some((was, _)) if (was.mm - level.mm).abs() > SAME_MM => differ_mm[level.axis] = Some([plain(was.mm), plain(level.mm)]),
             Some((_, was)) => was.join(here),
             none => *none = Some((level, here)),
         }
@@ -99,7 +99,7 @@ fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
     if !some && differ_mm.iter().all(Option::is_none) {
         return None;
     }
-    let zero_mm = on.each_ref().map(|z| z.as_ref().map(|(level, _)| level.mm));
+    let zero_mm = on.each_ref().map(|z| z.as_ref().map(|(level, _)| plain(level.mm)));
     let round_mm = on.each_ref().map(|z| z.as_ref().and_then(|(_, on)| on.round_mm));
     let mut bodies: Vec<String> = Vec::new();
     for body in on.into_iter().flatten().flat_map(|(_, on)| on.bodies) {
@@ -107,10 +107,15 @@ fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
             bodies.push(body);
         }
     }
-    let move_mm = zero_mm.map(|z| z.map_or(0.0, |z| -z));
+    let move_mm = zero_mm.map(|z| z.map_or(0.0, |z| plain(-z)));
     let at_origin = some && move_mm.iter().all(|m| m.abs() <= SAME_MM);
     let listed = PrintZeroListed { zero_mm, round_mm, differ_mm, at_origin, move_mm };
     Some(Found { listed, bodies })
+}
+
+/// The place as it is said: a face on the origin is at 0, never at -0.
+fn plain(mm: f64) -> f64 {
+    if mm.abs() < 1e-9 { 0.0 } else { mm }
 }
 
 /// What a row's level is on: its bodies, and the diameter it is the center of, none at a flat face.
