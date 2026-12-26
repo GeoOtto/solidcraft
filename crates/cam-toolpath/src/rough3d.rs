@@ -2372,6 +2372,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     }
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
+                    let moves = crate::joined::joined(self.kernel, moves, &area, crate::joined::straying(s.tolerance, s.ae), stop)?;
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
