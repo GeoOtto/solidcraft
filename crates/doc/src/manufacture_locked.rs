@@ -197,7 +197,7 @@ pub fn toolpath(
     if !l.why.is_empty() {
         // A brace would be read as the place of a length.
         let why = l.why.replace(['{', '}'], "");
-        findings.push(Finding { at, kind: FindingKind::note(format!("Can't be edited here, it came in as moves only: {why}"), &[]) });
+        findings.push(Finding { at, kind: FindingKind::note(format!("{}{why}", solidcraft_cam_model::LOCKED_WHY), &[]) });
     }
     Some(solidcraft_cam_model::Toolpath {
         operation: op.id.clone(),

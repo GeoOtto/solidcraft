@@ -1358,6 +1358,26 @@ fn a_rebuilt_drill_leaves_out_a_hole_its_original_never_drilled() {
     }
 }
 
+#[test]
+fn a_toolpath_not_rebuilt_because_its_setup_is_full_says_so() {
+    let (mut s, _) = crate::cmd::manufacture_toolpath::tests::plate();
+    let moves = json!([mv("rapid", [45.0, 20.0, 30.0], 0.0),
+        {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": [45.0, 20.0, 20.0], "axis": [0, 0, 1], "feed": 150.0}]);
+    // One place is left: enough for the imported toolpath, not for a rebuilt one beside it.
+    let before: Vec<String> = (1..solidcraft_doc::manufacture::MAX_OPERATIONS).map(|i| format!("o{i}")).collect();
+    let mut ops: Vec<_> = before.iter().map(|id| (id.as_str(), "dr", moves.clone(), Value::Null)).collect();
+    ops.push(("last", "dr", moves.clone(), drill_job(&[([45.0, 20.0, 20.0], 10.0)])));
+    let dir = plate_job(ops);
+    let file = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["operations"].as_array_mut().unwrap().last_mut().unwrap()["settings"] = json!({"locked_reason": "theirs"});
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert!(r["rebuilt"].as_array().is_none_or(Vec::is_empty), "{}", r["notes"]);
+    let last = s.doc.manufacture.setups.last().unwrap().operations.last().unwrap();
+    assert_eq!((last.name.as_str(), locked::locked_of(&last.kind).unwrap().why.as_str()), ("last name", "its setup is full"));
+}
+
 /// The drills the Fusion button sends go past the hole by their point, and more to break through.
 /// They came in editable and stopped at the hole's floor, short by that much (proshop-project #40).
 #[test]
