@@ -43,6 +43,7 @@ pub use crate::facets::{FacetSolid, Took};
 mod bound;
 mod facets;
 mod flat;
+mod side_counts;
 mod sides;
 #[cfg(test)]
 mod tests;
@@ -448,16 +449,21 @@ impl PartSolid {
     /// The kind and the size of face `face` of body `member`, for the log.
     pub(crate) fn face_words(&self, member: usize, face: usize) -> String {
         let Some(f) = self.members.get(member).and_then(|m| m.bounds.get(face)) else { return "a face".into() };
-        let kind = match &f.surface {
+        let size = f.hi - f.lo;
+        format!("{} {:.3} x {:.3} x {:.3} mm", self.face_kind(member, face), size.x, size.y, size.z)
+    }
+
+    /// The kind of face `face` of body `member`, for the log.
+    pub(crate) fn face_kind(&self, member: usize, face: usize) -> &'static str {
+        let Some(f) = self.members.get(member).and_then(|m| m.bounds.get(face)) else { return "a face" };
+        match &f.surface {
             SurfaceBound::Plane { .. } => "a plane",
             SurfaceBound::Revolved { profile: bound::Profile::Line { slope, .. }, .. } if *slope == 0.0 => "a cylinder",
             SurfaceBound::Revolved { profile: bound::Profile::Line { .. }, .. } => "a cone",
             SurfaceBound::Revolved { .. } => "a ball or a torus",
             SurfaceBound::Patches(_) => "a spline face",
             SurfaceBound::BoxOnly => "a face of another kind",
-        };
-        let size = f.hi - f.lo;
-        format!("{kind} {:.3} x {:.3} x {:.3} mm", size.x, size.y, size.z)
+        }
     }
 
     /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
@@ -853,6 +859,12 @@ impl PartSolid {
 }
 
 impl Obstacle for PartSolid {
+    fn words_at(&self, _p: Vec3) -> Option<String> {
+        let said = "the exact part, which has no triangles to ask".to_string();
+        let counted = self.sides_counted(&|_| Vec::new(), &|q| self.signed_distance(q).ok());
+        Some(counted.map_or_else(|| said.clone(), |c| format!("{said}; {c}")))
+    }
+
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
         self.corner_radius_where(tip, axis, radius, corner, depth, &|p| self.signed_distance(p).is_ok_and(|d| d < 0.0))
     }

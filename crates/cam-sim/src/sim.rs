@@ -1479,6 +1479,37 @@ pub fn check_part(
     check_part_cancellable(toolpath, tool, part, fixtures, options, &|| false)
 }
 
+/// The place on the flutes of `tool`, its tip at `tip` along unit `axis` and grown by the stock to
+/// leave in `options`, that is deepest in `part`, and the part's signed distance there: for the log
+/// beside a gouge. Looked for on a grid and then closer round the best of it, so another place may
+/// be a hair deeper. `None` for a tool or a part that cannot be measured.
+#[must_use]
+pub fn deepest_place(tool: &Tool, options: &PartCheckOptions, tip: [f64; 3], axis: [f64; 3], part: &dyn Obstacle) -> Option<(Vec3, f64)> {
+    const ALONG: u32 = 12;
+    const ROUND: u32 = 96;
+    let cutter = Cutter::from_tool(tool).ok()?;
+    let frame = Frame::new(Vec3::new(tip[0], tip[1], tip[2]), Vec3::new(axis[0], axis[1], axis[2]).normalized()?);
+    let mut best: Option<(Vec3, f64)> = None;
+    for surface in surfaces(&cutter, ToolPart::Flutes) {
+        let at =
+            |(s, t): (f64, f64)| surface_point(&surface, s.clamp(0.0, 1.0), t, options.radial_stock_to_leave, options.axial_stock_to_leave, &frame);
+        let (mut step_s, mut step_t) = (1.0 / f64::from(ALONG), std::f64::consts::TAU / f64::from(ROUND));
+        let mut grid: Vec<(f64, f64)> = (0..=ALONG).flat_map(|i| (0..ROUND).map(move |k| (f64::from(i) * step_s, f64::from(k) * step_t))).collect();
+        for _ in 0..4 {
+            let points: Vec<Vec3> = grid.iter().map(|&c| at(c)).collect();
+            let found = part.signed_distances(&points).ok()?;
+            let (i, d) = found.into_iter().enumerate().filter(|(_, d)| d.is_finite()).min_by(|a, b| a.1.total_cmp(&b.1))?;
+            let (&(s, t), &p) = (grid.get(i)?, points.get(i)?);
+            if best.is_none_or(|(_, b)| d < b) {
+                best = Some((p, d));
+            }
+            (step_s, step_t) = (step_s / 4.0, step_t / 4.0);
+            grid = (-4..=4).flat_map(|i| (-4..=4).map(move |k| (s + f64::from(i) * step_s, t + f64::from(k) * step_t))).collect();
+        }
+    }
+    best
+}
+
 /// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
 pub const CANCEL_EVERY_POSES: usize = 16;
 

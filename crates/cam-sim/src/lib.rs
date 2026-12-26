@@ -62,7 +62,7 @@ pub use process::{
 };
 pub use sim::{
     EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,
-    check_part_with_cuts, simulate,
+    check_part_with_cuts, deepest_place, simulate,
 };
 pub use solid::ClosedMesh;
 pub use stock::{Against, DexelStock, StockMesh};

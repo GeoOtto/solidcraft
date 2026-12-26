@@ -2999,6 +2999,95 @@ fn facets_by_a_cross_hole_that_clips_a_cones_tip_allow_for_what_they_stand_off()
     assert!(strayed > 0.003, "the chord alone was enough: {strayed}");
 }
 
+/// A block with a hole whose wall is a spline face, as files of free-form surfaces have them: the
+/// round grows by `wobble` mm to its middle and leans over by `lean` mm.
+fn block_with_a_spline_hole(wobble: f64, lean: f64) -> solidcraft_kernel::Body {
+    use solidcraft_math::{Loop2, Plane, PlaneGeom};
+    let hole = solidcraft_kernel::build::loft(&[
+        (Plane::XY.offset(-1.0), Loop2::circle(Vec2::ZERO, 10.0)),
+        (Plane::XY.offset(10.0), Loop2::circle(Vec2::new(lean, 0.0), 10.0 + wobble)),
+        (Plane::XY.offset(21.0), Loop2::circle(Vec2::ZERO, 10.0 + lean)),
+    ])
+    .unwrap();
+    let block = box_solid(Vec3::new(-30.0, -30.0, 0.0), Vec3::new(30.0, 30.0, 20.0)).unwrap();
+    solidcraft_kernel::boolean(&block, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+}
+
+/// Every triangle a part is measured on stands no further off its face than the check allows for
+/// there, on the kinds of faces files come with (Verify Vera, 2026-12-26: a false red, some faces
+/// thought to be drawn off their shape).
+#[test]
+fn no_triangle_stands_further_off_its_face_than_is_allowed_for() {
+    let mut parts = parts_of_every_face();
+    parts.push(("spline hole", block_with_a_spline_hole(0.4, 1.5)));
+    for (name, body) in parts {
+        let looser = |by: f64| {
+            with_record(&body, |r| {
+                for v in r.vertices.iter_mut().step_by(3) {
+                    v.tolerance = v.tolerance.max(by);
+                }
+            })
+        };
+        for (how, body) in [("made here", body.clone()), ("from a STEP", through_step(&body, "0.01")), ("a loose corner", looser(0.4))] {
+            let facets = match crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01) {
+                Ok(f) => f,
+                Err((_, why)) => panic!("{name} {how}: {why}"),
+            };
+            for (face, off, allowed) in facets.drawn_off(40, usize::MAX) {
+                println!("{name} {how}: {} drawn {off:.5} off, {allowed:.5} allowed", facets.exact().face_words(0, face));
+                assert!(off <= allowed, "{name} {how} face {face}: {off} of {allowed}");
+            }
+        }
+    }
+}
+
+/// The count is in the log once for a part, with no size of it.
+#[test]
+fn wrong_sides_are_counted_in_words_once_for_a_part() {
+    let block = || PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.75)).unwrap()]).unwrap();
+    let facets = crate::FacetSolid::from_part(block(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
+    let at = Vec3::new(3.0, 3.0, 9.0);
+    let first = facets.words_at(at).unwrap();
+    let counted = &first[first.find("wrong sides").unwrap()..];
+    println!("{counted}");
+    assert!(counted.contains("6 of its 6 faces; a plane away from its edges, 72 asked: the kernel metal in air 0/0/0, air in metal 0/0/0, nothing 0; the check"));
+    assert!(counted.ends_with("the check's triangles stand further off than allowed on 0 of 6 faces"));
+    assert!(!facets.words_at(at).unwrap().contains("wrong sides"), "once");
+    // A part with no triangles at all says which way it was told by too.
+    let exact = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.875)).unwrap()]).unwrap();
+    assert!(exact.words_at(at).unwrap().starts_with("the exact part, which has no triangles to ask; wrong sides"));
+}
+
+/// The points the log's count takes are on the side it says they are: on sound parts neither the
+/// kernel nor the check is wrong on one, on every kind of face, away from its edges and beside them.
+#[test]
+fn points_taken_off_each_face_are_on_their_known_side() {
+    let mut parts = parts_of_every_face();
+    parts.push(("spline hole", block_with_a_spline_hole(0.4, 1.5)));
+    for (name, body) in parts {
+        for (how, body) in [("made here", body.clone()), ("from a STEP", through_step(&body, "0.01"))] {
+            let facets = crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
+            let (faces, of, counts) = facets.exact().count_sides(0, &[], &|p| facets.signed_distance(p).ok()).unwrap();
+            assert_eq!(faces, of);
+            for beside in [false, true] {
+                assert!(counts.iter().any(|((_, b), (k, _))| *b == beside && k.asked > 0), "{name} {how}: nothing asked, beside {beside}");
+            }
+            // A check that has every side wrong is counted so, both ways.
+            let (.., turned) = facets.exact().count_sides(0, &[], &|p| facets.signed_distance(p).ok().map(|d| -d)).unwrap();
+            for (_, by_check) in turned.values() {
+                let all: usize = by_check.metal_in_air.iter().chain(&by_check.air_in_metal).sum();
+                assert_eq!(all, by_check.asked, "{name} {how}: {by_check:?}");
+            }
+            for ((kind, beside), said) in counts {
+                println!("{name} {how}: {kind}, beside {beside}: {said:?}");
+                for s in [said.0, said.1] {
+                    assert_eq!((s.metal_in_air, s.air_in_metal), ([0; 3], [0; 3]), "{name} {how}: {kind}, beside {beside}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
     // What is left of the cone is a sliver at the drill's wall, under a millimetre across: in a
