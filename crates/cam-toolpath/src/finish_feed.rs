@@ -5,10 +5,10 @@
 //! has taken yet (Sid, 2026-12-10: 195 rapids into the stock on a plate, up to 16 mm deep, the
 //! finishing running before the 3D Adaptive). A rapid into stock is a crash on the machine, so
 //! [`feed_into_stock`] changes rapids only, against the conservative in-process stock before the
-//! operation (Verify Vera: the only stock to decide from), read over the tool's widest radius
-//! at every height it passes:
+//! operation (Verify Vera: the only stock to decide from), read under each part of the tool, its
+//! shank and holder too, at that part's own height:
 //!
-//! - **Down:** a rapid stops `clearance` over the stock and the rest is fed. Where the start of a
+//! - **Down:** a rapid stops with the tool `clearance` over the stock and the rest is fed. Where the start of a
 //!   pass touches a wall's leftover, the tool comes down instead in a column clear of the stock,
 //!   on the pass's own path a little way on, or just off the start by `offset` (Verify Vera's
 //!   offset column), and feeds across onto the start; with no such column it feeds from over the
@@ -36,6 +36,11 @@ pub trait StockTops {
     /// `Some(top)` of the material within `r` of `(x, y)` (`Some(None)`: none there), `None` when
     /// it can't be told.
     fn top_near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>>;
+
+    /// The top of all of it, where that is known: nothing [`StockTops::top_near`] says is higher.
+    fn highest(&self) -> Option<f64> {
+        None
+    }
 
     /// Whether this is the stock left itself, not a stand-in for it ([`RawTop`], [`Unknown`]):
     /// only then are retracts read and stock cut through said.
@@ -85,14 +90,11 @@ const OFFSET_DIRECTIONS: usize = 16;
 /// The most points a sideways rapid is read at.
 const MAX_RAPID_SAMPLES: usize = 2000;
 
-/// The most times the reach is widened to the tool parts the stock found stands up to.
-const MAX_WIDEN: usize = 8;
-
 /// The tool as [`feed_into_stock`] reads it.
 pub struct FeedTool<'a> {
-    /// The tool's widest radius from its tip up to `h` above it (any `h >= 0`, infinite
-    /// included): the cutting radius at 0.
-    pub widest: &'a dyn Fn(f64) -> f64,
+    /// How high over the tip each part of the tool starts (its shank and holder too) and its
+    /// widest radius, the cutter first.
+    pub parts: &'a [(f64, f64)],
     /// Whether a feed move at one height from the first point to the second keeps off the part
     /// (an offset column's feed onto a pass's start).
     pub part_clear: &'a dyn Fn([f64; 3], [f64; 3]) -> bool,
@@ -110,24 +112,31 @@ pub struct Fed {
     pub through_length: f64,
 }
 
-/// The highest stock any part of the tool meets with its tip at `(x, y, z)` (`Some(None)`: none,
-/// `None`: can't tell), the reach widened to the tool's parts as high as that stock stands over
-/// the tip plus `over`, less `inside` (never under zero), plus `extra`.
-fn top_for(tops: &dyn StockTops, tool: &FeedTool<'_>, x: f64, y: f64, z: f64, over: f64, inside: f64, extra: f64) -> Option<Option<f64>> {
-    let reach = |h: f64| ((tool.widest)(h.max(0.0)) - inside).max(0.0) + extra;
-    let mut h = over;
-    let mut last = None;
-    for _ in 0..MAX_WIDEN {
-        let got = tops.top_near(x, y, reach(h))?;
-        let Some(top) = got else { return Some(None) };
-        let need = top - z + over;
-        if last == Some(top) || need <= h {
-            return Some(Some(top));
-        }
-        last = Some(top);
-        h = need;
+impl FeedTool<'_> {
+    /// The cutter's radius.
+    fn radius(&self) -> f64 {
+        self.parts.first().map_or(0.0, |p| p.1)
     }
-    tops.top_near(x, y, reach(f64::INFINITY))
+}
+
+/// How high the tip has to stand at `(x, y)` for the whole tool to be over the stock: the highest
+/// stock under each part of the tool (its radius less `inside`, never under zero, plus `extra`),
+/// less how high over the tip that part starts. `Some(None)`: over none, or no higher than `low`,
+/// which the caller stands over anyway. `None`: can't tell.
+fn tip_over(tops: &dyn StockTops, tool: &FeedTool<'_>, x: f64, y: f64, low: f64, inside: f64, extra: f64) -> Option<Option<f64>> {
+    let highest = tops.highest().unwrap_or(f64::INFINITY);
+    let mut need: Option<f64> = None;
+    for (k, &(lift, radius)) in tool.parts.iter().enumerate() {
+        // A part no wider than one under it, or that starts over all the stock, asks for nothing.
+        let hidden = tool.parts[..k].iter().any(|p| p.0 <= lift && p.1 >= radius);
+        if hidden || highest - lift <= need.unwrap_or(low) {
+            continue;
+        }
+        if let Some(top) = tops.top_near(x, y, (radius - inside).max(0.0) + extra)? {
+            need = Some(need.map_or(top - lift, |n| n.max(top - lift)));
+        }
+    }
+    Some(need)
 }
 
 fn flat_dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -137,7 +146,7 @@ fn flat_dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// Whether a move at `p`'s height across to `(q, p[2])` keeps its tip `SIDEWAYS_CLEAR` over the
 /// stock (read like a sideways rapid).
 fn across_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], q: [f64; 2]) -> bool {
-    let r = (tool.widest)(0.0);
+    let r = tool.radius();
     let flat = (q[0] - p[0]).det_hypot(q[1] - p[1]);
     let n = ((flat / r.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
     let half = 0.5 * flat / n as f64;
@@ -145,8 +154,8 @@ fn across_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], q: [f64;
     (0..=n).all(|j| {
         let t = j as f64 / n as f64;
         let (x, y) = (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
-        match top_for(tops, tool, x, y, p[2], SIDEWAYS_CLEAR, 0.0, extra) {
-            Some(Some(top)) => top + SIDEWAYS_CLEAR <= p[2],
+        match tip_over(tops, tool, x, y, p[2] - SIDEWAYS_CLEAR, 0.0, extra) {
+            Some(Some(need)) => need + SIDEWAYS_CLEAR <= p[2],
             Some(None) => true,
             None => false,
         }
@@ -155,8 +164,8 @@ fn across_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], q: [f64;
 
 /// Whether a column at `q` down to `z` is `clearance` clear of the stock over the tool.
 fn column_clear(tops: &dyn StockTops, tool: &FeedTool<'_>, q: [f64; 2], z: f64, clearance: f64) -> bool {
-    match top_for(tops, tool, q[0], q[1], z, clearance, 0.0, 0.0) {
-        Some(Some(top)) => top + clearance <= z,
+    match tip_over(tops, tool, q[0], q[1], z - clearance, 0.0, 0.0) {
+        Some(Some(need)) => need + clearance <= z,
         Some(None) => true,
         None => false,
     }
@@ -183,7 +192,7 @@ pub fn feed_into_stock(
     let mut out = Vec::with_capacity(src.len());
     let mut fed = Fed::default();
     let mut at: Option<[f64; 3]> = None;
-    let r = (tool.widest)(0.0);
+    let r = tool.radius();
     for (i, m) in src.iter().cloned().enumerate() {
         stop.check()?;
         if matches!(m.kind, MoveKind::Section { .. }) {
@@ -206,17 +215,17 @@ pub fn feed_into_stock(
             // pass itself just cut is not); a stand-in, over the whole tool (a pass may have fed
             // through stock nobody read, and ends buried in it).
             let (inside, over) = if tops.read() { (offset, offset.max(0.0)) } else { (0.0, 0.0) };
-            let top = match top_for(tops, tool, p[0], p[1], p[2], 0.0, inside, 0.0) {
-                Some(Some(top)) if top > p[2] + over => Some(top),
+            let need = match tip_over(tops, tool, p[0], p[1], p[2] + over, inside, 0.0) {
+                Some(Some(need)) if need > p[2] + over => Some(need),
                 Some(_) => None,
                 None => Some(f64::INFINITY),
             };
-            match top {
-                Some(top) => {
+            match need {
+                Some(need) => {
                     fed.changed += 1;
-                    let out_at = (top + clearance).min(to[2]);
+                    let out_at = (need + clearance).min(to[2]);
                     out.push(Move { kind: MoveKind::Linear, to: [to[0], to[1], out_at], feed: plunge_feed, role: MoveRole::Retract, ..m.clone() });
-                    if top.is_finite() && tops.read() {
+                    if tops.read() {
                         fed.through.get_or_insert(p);
                         fed.through_length += out_at - p[2];
                     }
@@ -230,8 +239,8 @@ pub fn feed_into_stock(
         }
         if flat <= 1e-9 {
             // Down: rapid to `clearance` over the stock over the whole tool, then the feed.
-            let floor = match top_for(tops, tool, to[0], to[1], to[2], clearance, 0.0, 0.0) {
-                Some(Some(top)) => top + clearance,
+            let floor = match tip_over(tops, tool, to[0], to[1], to[2] - clearance, 0.0, 0.0) {
+                Some(Some(need)) => need + clearance,
                 Some(None) => f64::NEG_INFINITY,
                 None => f64::INFINITY,
             };
@@ -258,10 +267,8 @@ pub fn feed_into_stock(
                 out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
             }
             // Fed down into stock over the tool's end (read as a retract reads it): said.
-            if tops.read()
-                && let Some(Some(top)) = top_for(tops, tool, to[0], to[1], to[2], 0.0, offset, 0.0)
-                && top > to[2] + offset.max(0.0)
-            {
+            let sunk = to[2] + offset.max(0.0);
+            if tops.read() && tip_over(tops, tool, to[0], to[1], sunk, offset, 0.0).is_none_or(|n| n.is_some_and(|need| need > sunk)) {
                 let start = floor.min(p[2]);
                 if start.is_finite() {
                     fed.through.get_or_insert([to[0], to[1], start]);
@@ -284,8 +291,8 @@ pub fn feed_into_stock(
             if !q[2].is_finite() {
                 return false;
             }
-            match top_for(tops, tool, q[0], q[1], q[2] - sink, SIDEWAYS_CLEAR, 0.0, extra) {
-                Some(Some(top)) => q[2] - sink < top + SIDEWAYS_CLEAR,
+            match tip_over(tops, tool, q[0], q[1], q[2] - sink - SIDEWAYS_CLEAR, 0.0, extra) {
+                Some(Some(need)) => q[2] - sink < need + SIDEWAYS_CLEAR,
                 Some(None) => false,
                 None => true,
             }
@@ -320,7 +327,7 @@ fn path_column(
     ahead: &[Move],
     clearance: f64,
 ) -> Option<([f64; 2], Vec<(MoveKind, [f64; 3])>)> {
-    let r = (tool.widest)(0.0);
+    let r = tool.radius();
     let z = to[2];
     let mut prev = [to[0], to[1]];
     let mut along = 0.0;

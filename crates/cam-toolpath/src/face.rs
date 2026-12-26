@@ -232,7 +232,7 @@ pub fn face(area: Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds, feeds: 
         if let Some(&(x, _, y)) = order.first() {
             let above = [x + out(x) * radius, y, z + radius];
             // Each level after the first steps down where the last one ended, past the area's
-            // end, and runs back the other way (Paul's 2-10865 look-alike, 2026-12-19: the
+            // end, and runs back the other way (a look-alike of the trial part: the
             // shop's facing zigzags down at one Y instead of rapiding back each step).
             if i > 0 {
                 path.line(above, feeds.plunge);
