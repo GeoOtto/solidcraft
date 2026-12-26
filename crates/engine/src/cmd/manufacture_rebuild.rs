@@ -18,7 +18,7 @@ use solidcraft_doc::manufacture::model::{
     DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
     ToolKind, Wcs, WorkOffset,
 };
-use solidcraft_kernel::{FaceSurface, Solidcore};
+use solidcraft_kernel::{BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
@@ -252,9 +252,9 @@ fn loop_near(l: &LoopShape, p: [f64; 2]) -> Option<(f64, f64)> {
     best
 }
 
-/// Cutting points of the original, in its frame, about `step` mm apart along each feed move.
-fn cutting_points(moves: &[Move], step: f64) -> Vec<P> {
-    const MAX_POINTS: usize = 50_000;
+/// Cutting points of the original, in its frame, about `step` mm apart along each feed move; it
+/// stops once it has more than `most`.
+fn cutting_points(moves: &[Move], step: f64, most: usize) -> Vec<P> {
     let mut out = Vec::new();
     let mut last: Option<P> = None;
     for m in moves {
@@ -285,7 +285,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<P> {
             }
         }
         last = Some(to);
-        if out.len() > MAX_POINTS {
+        if out.len() > most {
             break;
         }
     }
@@ -315,7 +315,7 @@ fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: 
     if loops.is_empty() || !(total > 0.0) {
         return Err("its picked edges don't close into level loops");
     }
-    let points = cutting_points(moves, (total / 512.0).max(0.05));
+    let points = cutting_points(moves, (total / 512.0).max(0.05), 50_000);
     let mut side: Option<Side> = None;
     for l in &loops {
         let mut bins = [false; SIDE_BINS];
@@ -476,10 +476,12 @@ fn through(cycle: DrillCycle, tool: &Tool, past: f64) -> (bool, f64) {
 /// Past the tool's own reach, how far a place may be from the original's cuts and still count as
 /// cut by it, in tool diameters: what its last pass or a corner leaves.
 const REACH_SLACK: f64 = 0.1;
-/// Places looked at across each side of the stock or of a pocket's floor, at most.
-const AREA_SAMPLES: f64 = 80.0;
+/// Places looked at over the stock or a pocket's floor, at most.
+const AREA_PLACES: f64 = 400_000.0;
 /// Points the original's cuts are read at, at most.
-const CUT_POINTS: f64 = 40_000.0;
+const CUT_POINTS: usize = 1_000_000;
+/// Past [`AREA_PLACES`] or [`CUT_POINTS`].
+const TOO_BIG: &str = "it is too big for its cutter to be held against its original everywhere";
 
 /// Where the original cut, seen along its tool axis, to hold the rebuilt cut against: what
 /// limited it in the other program (a picked area, a trimmed or partly cleared chain) is not
@@ -497,29 +499,28 @@ struct CutPlaces {
 impl CutPlaces {
     /// The feed moves of `moves`; with `floor`, only those running at that height, so that a way
     /// down or a higher pass never stands for the bottom's.
-    fn of(moves: &[Move], tool: &Tool, floor: Option<f64>) -> CutPlaces {
+    fn of(moves: &[Move], tool: &Tool, floor: Option<f64>) -> Result<CutPlaces, String> {
         let mut kept = Vec::with_capacity(moves.len());
         let mut last: Option<P> = None;
-        let mut total = 0.0;
         for m in moves {
             let at_floor = floor.is_none_or(|z| m.to[2] <= z + MATCH_TOL && last.is_some_and(|l| l[2] <= z + MATCH_TOL));
             let mut m = m.clone();
             if !at_floor {
                 m.kind = MoveKind::Rapid;
-            } else if let (Some(l), false) = (last, matches!(m.kind, MoveKind::Rapid)) {
-                total += len(sub(m.to, l));
             }
             last = Some(m.to);
             kept.push(m);
         }
-        // An arc is longer than its chord: at most a whole turn, so the count stays in bounds.
-        let step = (tool.diameter / 8.0).max(total / CUT_POINTS).max(MATCH_TOL);
-        let mut out =
-            CutPlaces { points: cutting_points(&kept, step), half_step: step / 2.0, squares: HashMap::new(), cell: tool.diameter.max(step) };
+        let step = (tool.diameter / 8.0).max(MATCH_TOL);
+        let points = cutting_points(&kept, step, CUT_POINTS);
+        if points.len() > CUT_POINTS {
+            return Err(TOO_BIG.into());
+        }
+        let mut out = CutPlaces { points, half_step: step / 2.0, squares: HashMap::new(), cell: tool.diameter.max(step) };
         for (i, p) in out.points.iter().enumerate() {
             out.squares.entry(out.square([p[0], p[1]])).or_default().push(i);
         }
-        out
+        Ok(out)
     }
 
     fn square(&self, p: [f64; 2]) -> (i64, i64) {
@@ -552,7 +553,7 @@ type OnLoop = ([f64; 2], [f64; 2], f64, f64);
 /// and to the right. `None` for a curve that can't be walked yet.
 fn along(seg: &Seg2, step: f64) -> Option<Vec<OnLoop>> {
     let length = seg_length(seg)?;
-    let n = ((length / step).ceil() as usize).clamp(1, 2_000);
+    let n = ((length / step).ceil() as usize).clamp(1, 20_000);
     let part = |i: usize| i as f64 / n as f64;
     match *seg {
         Seg2::Line { a, b } if length > 0.0 => {
@@ -605,8 +606,8 @@ fn faced_all_of(
         _ => None,
     };
     let places =
-        grid(lo, hi, tool.diameter / 4.0).filter(|q| round.is_none_or(|(c, r)| (q[0] - c[0]).det_powi(2) + (q[1] - c[1]).det_powi(2) <= r * r));
-    if !CutPlaces::of(moves, tool, Some(low)).reach_all(places, tool.diameter * (0.5 + REACH_SLACK)) {
+        grid(lo, hi, tool.diameter / 4.0)?.filter(|q| round.is_none_or(|(c, r)| (q[0] - c[0]).det_powi(2) + (q[1] - c[1]).det_powi(2) <= r * r));
+    if !CutPlaces::of(moves, tool, Some(low))?.reach_all(places, tool.diameter * (0.5 + REACH_SLACK)) {
         return Err("it faces only part of the stock (an area picked in the other program), and Millmold's Face would cut all of it, into what stands beside that area".into());
     }
     for name in setup.part_bodies.iter().chain(&setup.fixture_bodies) {
@@ -617,41 +618,37 @@ fn faced_all_of(
     Ok(())
 }
 
-/// Places at most `step` mm apart over a rectangle, its edges among them.
-fn grid(lo: [f64; 2], hi: [f64; 2], step: f64) -> impl Iterator<Item = [f64; 2]> {
-    let count = |i: usize| ((hi[i] - lo[i]) / step).ceil().clamp(1.0, AREA_SAMPLES) as usize;
+/// Places at most `step` mm apart over a rectangle, its edges among them; `Err` when that is more
+/// than [`AREA_PLACES`], since wider apart a strip could lie between two of them.
+fn grid(lo: [f64; 2], hi: [f64; 2], step: f64) -> Result<impl Iterator<Item = [f64; 2]>, String> {
+    let count = |i: usize| ((hi[i] - lo[i]) / step).ceil().max(1.0);
     let (nx, ny) = (count(0), count(1));
-    (0..=nx)
-        .flat_map(move |i| (0..=ny).map(move |j| (i as f64 / nx as f64, j as f64 / ny as f64)))
-        .map(move |(u, v)| [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v])
+    let places = (nx + 1.0) * (ny + 1.0);
+    if !places.is_finite() || places > AREA_PLACES {
+        return Err(TOO_BIG.into());
+    }
+    Ok((0..=nx as usize)
+        .flat_map(move |i| (0..=ny as usize).map(move |j| (i as f64 / nx, j as f64 / ny)))
+        .map(move |(u, v)| [lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * v]))
 }
 
 /// Whether some of body `name` is higher than `floor` (along the frame's Z) within the rectangle
-/// `lo` to `hi` of the frame: read off its exact section there, or where it starts above that, its
-/// box.
+/// `lo` to `hi` of the frame: what it has in common with all of the room above there, so a clamp
+/// that reaches in from beside it counts at whatever height it does.
 fn stands_over(st: &ModelState, name: &str, frame: &manufacture_toolpath::Frame, floor: f64, (lo, hi): ([f64; 2], [f64; 2])) -> Result<bool, String> {
     let unread = || format!("{name} can't be measured, so whether it stands above what is faced isn't known");
     let Some(b) = st.body(name) else { return Ok(false) };
     let as_wcs = Wcs { origin: frame.origin, x_axis: frame.x, z_axis: frame.z, offset: WorkOffset::Standard { number: 54 } };
     let (min, max) = super::manufacture::part_bounds_in("cam.job.import", st, &as_wcs, &[name.to_string()]).map_err(|_| unread())?;
     let at = floor + MATCH_TOL;
-    let over = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| a[i] < hi[i] - MATCH_TOL && b[i] > lo[i] + MATCH_TOL);
-    if max[2] <= at || !over([min[0], min[1]], [max[0], max[1]]) {
+    let (from, to): ([f64; 2], [f64; 2]) = (lo.map(|v| v + MATCH_TOL), hi.map(|v| v - MATCH_TOL));
+    if max[2] <= at || (0..2).any(|i| min[i] >= to[i] || max[i] <= from[i]) {
         return Ok(false);
     }
-    if min[2] >= at {
-        return Ok(true);
-    }
-    let regions = resolve::section_regions(&Solidcore, &b.body, &frame.plane_at(at)?).map_err(|_| unread())?;
-    for r in &regions {
-        let (mut from, mut to) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for seg in &r.outer.segs {
-            for (p, ..) in along(seg, tool_step(seg)).ok_or_else(unread)? {
-                from = std::array::from_fn(|i| from[i].min(p[i]));
-                to = std::array::from_fn(|i| to[i].max(p[i]));
-            }
-        }
-        if over(from, to) {
+    let room = [manufacture_toolpath::rectangle([from[0], from[1], at], [to[0], to[1], at])];
+    let above = solidcraft_kernel::extrude(&frame.plane_at(at)?, &room, 0.0, max[2] - at + 1.0).map_err(|_| unread())?;
+    for room in &above {
+        if solidcraft_kernel::boolean(&b.body, room, BoolOp::Intersect).map_err(|_| unread())?.is_some() {
             return Ok(true);
         }
     }
@@ -704,7 +701,7 @@ fn cleared_all_of(
                 }
             }
             // Beside every wall too, just off it: a strip left along one is narrower than the grid.
-            let mut places: Vec<[f64; 2]> = grid(lo, hi, tool.diameter / 4.0).collect();
+            let mut places: Vec<[f64; 2]> = grid(lo, hi, tool.diameter / 4.0)?.collect();
             for seg in std::iter::once(&region.outer).chain(&region.holes).flat_map(|l| &l.segs) {
                 for (p, n, ..) in along(seg, tool.diameter / 4.0).ok_or(unread)? {
                     places.extend([-3.0 * H, 3.0 * H].map(|by| [p[0] + n[0] * by, p[1] + n[1] * by]));
@@ -808,7 +805,9 @@ fn ran_along_all(
             // At the rebuilt tip's depth: not a way on or over above it, nor another edge's pass.
             let level = |p: &P| tip.is_none_or(|z| (z - slack..=z + MATCH_TOL).contains(&p[2]));
             // Square off a place in an inside corner another side of the loop is nearer.
-            let room = off + r / 4.0;
+            // Only just past the tool's middle: further on, a round wall little wider than the tool
+            // would be nearer too, all the way round it.
+            let room = off + SIDE_TOL;
             let square = [q[0] + n[0] * room, q[1] + n[1] * room];
             let mut corner = false;
             for l in &shapes {
@@ -1025,7 +1024,7 @@ pub(super) fn rebuild(
                 }
             };
             if !moves.is_empty() {
-                let cuts = CutPlaces::of(moves, tool, Some(low));
+                let cuts = CutPlaces::of(moves, tool, Some(low))?;
                 ran_along_all(st, setup, original, tool, &edges, &cuts, &Beside::Wall { side, stock: passes.radial_stock_to_leave })?;
             }
             defaults.push("leads");
@@ -1054,7 +1053,7 @@ pub(super) fn rebuild(
                 gaps.push(format!("{unmatched} of {} picked faces are not all on this model", r.faces.len()));
             }
             if !moves.is_empty() {
-                let cuts = CutPlaces::of(moves, tool, Some(low));
+                let cuts = CutPlaces::of(moves, tool, Some(low))?;
                 cleared_all_of(st, setup, original, tool, &on, &cuts, passes.radial_stock_to_leave.max(0.0))?;
             }
             defaults.push("leads");
@@ -1186,7 +1185,7 @@ fn chamfer(
     // Its edges may lie at different heights, so every feed move is read, each against the edge it
     // runs beside.
     if !moves.is_empty() {
-        let cuts = CutPlaces::of(moves, tool, None);
+        let cuts = CutPlaces::of(moves, tool, None)?;
         let chain = open_chain.then_some(r.edges.as_slice());
         ran_along_all(st, setup, original, tool, &edges, &cuts, &Beside::Edge { width, tip_offset, chain })?;
     }

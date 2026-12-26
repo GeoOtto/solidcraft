@@ -46,7 +46,8 @@ pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEP
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeKind};
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
+    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, SetupFinding, Side, Stock, Strategy, Tabs, Tool, Toolpath,
+    Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -2876,7 +2877,7 @@ fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
 }
 
 /// The rectangle over the X and Y of two corners.
-fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
+pub(super) fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
     let outer = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
     Region2 { outer, holes: Vec::new() }
 }
@@ -5615,9 +5616,12 @@ fn what_it_cuts(op: &Operation) -> Operation {
 }
 
 /// `setup` with only what its toolpaths depend on besides its operations: its name cuts nothing, so
-/// OP50 becoming OP50-1 (`cam.setup.next_part`), or any new name, leaves them all current.
-fn without_name(setup: &Setup) -> Setup {
-    Setup { name: String::new(), operations: Vec::new(), ..setup.clone() }
+/// OP50 becoming OP50-1 (`cam.setup.next_part`), or any new name, leaves them all current. The line
+/// that a piece came over without its change by hand holds another setup's name, and cuts nothing
+/// either.
+pub(super) fn without_name(setup: &Setup) -> Setup {
+    let findings = setup.findings.iter().filter(|f| !matches!(f, SetupFinding::PieceNotCopied { .. })).cloned().collect();
+    Setup { name: String::new(), operations: Vec::new(), findings, ..setup.clone() }
 }
 
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock;
@@ -6290,14 +6294,12 @@ pub(crate) fn kept_process(
 }
 
 /// What a stock of `made` is made from, as a [`KeptStock`] holds it: each setup whole but for its
-/// operations, and those simulated. `None` when a part of it cannot be written out.
+/// name and operations ([`without_name`]), and those simulated. `None` when a part of it cannot be written out.
 fn simulated_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec<CurrentRun<'_>>)]) -> Option<(Vec<String>, Vec<SimulatedRuns>)> {
     let mut setups = Vec::new();
     let mut runs = Vec::new();
     for (k, ops) in made {
-        let mut bare = mfg.setups.get(*k)?.clone();
-        bare.operations.clear();
-        setups.push(serde_json::to_string(&bare).ok()?);
+        setups.push(serde_json::to_string(&without_name(mfg.setups.get(*k)?)).ok()?);
         let run = ops.iter().map(|(t, tool, id)| Some(((*id).to_string(), serde_json::to_string(tool).ok()?, t.clone())));
         runs.push(run.collect::<Option<Vec<_>>>()?);
     }
