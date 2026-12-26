@@ -717,7 +717,7 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
             let drop = last.v() - line.v();
             let overlap = line.u0() <= last.u1() + 0.5 * s && line.u1() >= last.u0() - 0.5 * s;
             // Lined up on the left, on the right or on the centre: a note set right-aligned
-            // ("⌀ 10.0 DRILL THRU" over "(3) HOLES", measured on a shop print) starts its short
+            // ("⌀ 11.0 DRILL THRU" over "(3) HOLES") starts its short
             // line well right of the long one's start.
             // Only a line with no value of its own, so stacked dimensions stay apart.
             let aligned = || {
@@ -774,7 +774,7 @@ fn is_tolerance_note(text: &str) -> bool {
     ["DECIMAL", "PL. DEC", "PL DEC", "PLACE", "FRACTIONAL", "ANGULAR", "TOLERANCES", "DWL POSITION"].iter().any(|k| t.contains(k))
 }
 
-/// A number as written: ".177", "1.500", "69", "1/8", "1-1/2".
+/// A number as written: ".182", "1.500", "72", "1/8", "1-1/2".
 fn number(token: &str) -> Option<f64> {
     let t = token.trim_matches(|c: char| !(c.is_ascii_digit() || c == '.' || c == '/' || c == '-'));
     let t = t.trim_end_matches('.');
@@ -794,7 +794,7 @@ fn number(token: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// The decimal places a value is written with: ".177" 3, "1.50" 2, "69" 0.
+/// The decimal places a value is written with: ".182" 3, "1.50" 2, "72" 0.
 fn decimal_places(token: &str) -> Option<u8> {
     let digits = token.trim_matches(|c: char| !(c.is_ascii_digit() || c == '.')).trim_end_matches('.');
     let places = match digits.split_once('.') {

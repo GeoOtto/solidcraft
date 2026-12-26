@@ -322,29 +322,29 @@ fn steep_and_shallow_is_the_same_on_one_core_and_on_many() {
     assert_eq!(many, one);
 }
 
-/// A plate like George's 102936-61200039 (2026-12-08): holes, a through slot, a notch with
+/// A plate in made-up sizes to time on: holes, a through slot, a notch with
 /// rounded corners, side holes; 1/8 in ball, stepdown .05 in, stepover .06 in.
-fn george_plate() -> solidcraft_kernel::Body {
+fn bench_plate() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
     let up = Vec3::new(0.0, 0.0, 1.0);
-    let mut b = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -19.0), Vec3::new(100.0, 75.0, 0.0)));
-    let notch = ok(solidcraft_kernel::box_solid(Vec3::new(55.0, 40.0, -25.0), Vec3::new(110.0, 55.0, 5.0)));
+    let mut b = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -17.0), Vec3::new(104.0, 78.0, 0.0)));
+    let notch = ok(solidcraft_kernel::box_solid(Vec3::new(62.0, 44.0, -25.0), Vec3::new(110.0, 62.0, 5.0)));
     b = ok(solidcraft_kernel::ops::boolean(&b, &notch, BoolOp::Cut)).expect("notch");
-    for (x, y, r) in [(15.0, 60.0, 5.0), (20.0, 25.0, 3.0), (85.0, 25.0, 3.0)] {
+    for (x, y, r) in [(18.0, 57.0, 6.0), (14.0, 22.0, 3.5), (92.0, 18.0, 3.5)] {
         let h = ok(solidcraft_kernel::cylinder(Vec3::new(x, y, -25.0), up, r, 30.0));
         b = ok(solidcraft_kernel::ops::boolean(&b, &h, BoolOp::Cut)).expect("hole");
     }
-    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(35.0, 20.0, -25.0), Vec3::new(65.0, 30.0, 5.0)));
+    let slot = ok(solidcraft_kernel::box_solid(Vec3::new(31.0, 17.0, -25.0), Vec3::new(68.0, 29.0, 5.0)));
     b = ok(solidcraft_kernel::ops::boolean(&b, &slot, BoolOp::Cut)).expect("slot");
-    for x in [35.0, 65.0] {
-        let end = ok(solidcraft_kernel::cylinder(Vec3::new(x, 25.0, -25.0), up, 5.0, 30.0));
+    for x in [31.0, 68.0] {
+        let end = ok(solidcraft_kernel::cylinder(Vec3::new(x, 23.0, -25.0), up, 6.0, 30.0));
         b = ok(solidcraft_kernel::ops::boolean(&b, &end, BoolOp::Cut)).expect("slot end");
     }
-    for x in [15.0, 40.0, 65.0, 90.0] {
-        let h = ok(solidcraft_kernel::cylinder(Vec3::new(x, -5.0, -9.5), Vec3::new(0.0, 1.0, 0.0), 3.0, 20.0));
+    for x in [12.0, 36.0, 58.0, 88.0] {
+        let h = ok(solidcraft_kernel::cylinder(Vec3::new(x, -5.0, -8.5), Vec3::new(0.0, 1.0, 0.0), 2.5, 20.0));
         b = ok(solidcraft_kernel::ops::boolean(&b, &h, BoolOp::Cut)).expect("side hole");
     }
-    ok(solidcraft_kernel::fillet_radii(&b, &[(Vec3::new(55.0, 40.0, -9.5), 4.0), (Vec3::new(55.0, 55.0, -9.5), 4.0)]))
+    ok(solidcraft_kernel::fillet_radii(&b, &[(Vec3::new(62.0, 44.0, -8.5), 5.0), (Vec3::new(62.0, 62.0, -8.5), 5.0)]))
 }
 
 /// A holder that keeps the contours off a picked wall is named though every one of them is dropped
@@ -389,9 +389,9 @@ fn a_holder_that_keeps_every_contour_off_the_picked_walls_is_named() {
 }
 
 #[test]
-#[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
-fn george_plate_timing() {
-    let part = Part3d::read(&[george_plate().record()], &Frame::IDENTITY).unwrap();
+#[ignore = "timing: a plate, 1/8 in ball, coarse"]
+fn bench_plate_timing() {
+    let part = Part3d::read(&[bench_plate().record()], &Frame::IDENTITY).unwrap();
     let stack = if std::env::var("GP_HOLDER").is_ok() {
         // A real tool: a 6 mm shank above the flutes and a 40 / 63 mm holder above that.
         let mut t = tool(ToolKind::BallEndMill, 3.175, 3.175 / 2.0);
@@ -419,18 +419,18 @@ fn george_plate_timing() {
         overlap: 0.762,
         shallow_angle: 0.0,
         top: 0.0,
-        floor: std::env::var("GP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(-19.0),
+        floor: std::env::var("GP_FLOOR").ok().and_then(|v| v.parse().ok()).unwrap_or(-17.0),
         tolerance: 0.5 * tol,
         link_z: 10.0,
         smoothing: Some(0.5 * tol),
         ..settings()
     };
-    let region = vec![vec![[-2.0, -2.0], [102.0, -2.0], [102.0, 77.0], [-2.0, 77.0]]];
+    let region = vec![vec![[-2.0, -2.0], [106.0, -2.0], [106.0, 80.0], [-2.0, 80.0]]];
     let t0 = std::time::Instant::now();
     let facets;
     let surface: &dyn solidcraft_cam_surface::search::Surface = match std::env::var("GP_FACETS").ok().and_then(|v| v.parse::<f64>().ok()) {
         Some(chord) => {
-            facets = facets_of(&george_plate(), chord);
+            facets = facets_of(&bench_plate(), chord);
             eprintln!("facets: {} at chord {chord}, made in {:.3} s", facets.len(), t0.elapsed().as_secs_f64());
             &facets
         }
@@ -488,7 +488,7 @@ fn george_plate_timing() {
 #[ignore = "speed bench (scratch)"]
 fn speed_bench() {
     use solidcraft_cam_surface::search::{check_move, drop, fits};
-    let body = george_plate();
+    let body = bench_plate();
     let rec = body.record();
     let mut kinds = std::collections::BTreeMap::new();
     for f in &rec.faces {
@@ -507,7 +507,7 @@ fn speed_bench() {
         for j in 0..75 {
             let (x, y) = (i as f64 + 0.3, j as f64 + 0.3);
             let d = drop(&part, &stack, x, y, tol, Stop::NEVER).unwrap();
-            zs.push(d.z.unwrap_or(-19.0));
+            zs.push(d.z.unwrap_or(-17.0));
             n += 1;
         }
     }
@@ -560,7 +560,7 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surfa
 #[ignore = "speed bench (scratch)"]
 fn facets_bench() {
     use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
-    let body = george_plate();
+    let body = bench_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
     for (name, stack) in [
         ("ball 3.175", ball(3.175)),
@@ -671,7 +671,7 @@ fn facets_bench() {
 #[test]
 fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
     use solidcraft_cam_surface::search::drop;
-    let body = george_plate();
+    let body = bench_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
     let bound = 0.0025;
     let facets = facets_of(&body, bound);

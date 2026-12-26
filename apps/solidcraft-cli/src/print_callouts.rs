@@ -293,8 +293,8 @@ mod tests {
 
     #[test]
     fn a_prints_name_gives_its_part_and_revision() {
-        assert_eq!(part_from_file("2-15634_Rev_C.pdf"), ("2-15634".to_owned(), Some("C".to_owned())));
-        assert_eq!(part_from_file("104082-4772-0033_REV_02.PDF"), ("104082-4772-0033".to_owned(), Some("02".to_owned())));
+        assert_eq!(part_from_file("7-12345_Rev_C.pdf"), ("7-12345".to_owned(), Some("C".to_owned())));
+        assert_eq!(part_from_file("123456-1001-0001_REV_02.PDF"), ("123456-1001-0001".to_owned(), Some("02".to_owned())));
         assert_eq!(part_from_file("plate.pdf"), ("plate".to_owned(), None));
         assert_eq!(part_from_file("_Rev_A.pdf"), ("_Rev_A".to_owned(), None));
     }

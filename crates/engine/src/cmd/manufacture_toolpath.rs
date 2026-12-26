@@ -1765,7 +1765,7 @@ fn metal(strip: &[Region2], solid: &[Region2]) -> std::result::Result<f64, Strin
 const OPEN_PROBE: f64 = 1e-3;
 
 /// The straight sides of `regions`' outer loops (a contour's floors at height `z`) where no wall
-/// of `bodies` rises from the floor: the part's open edge (Paul's 2-10865 look-alike, 2026-12-19:
+/// of `bodies` rises from the floor: the part's open edge (a look-alike of the trial part:
 /// a slot across the part, contoured by its walls' floor edges, ran round the floor's open ends
 /// and cut only ±.125 of the slot). A side is open when the bodies' exact section just above the
 /// floor meets nothing in a thin strip just outside the whole side (Verify Vera on #541: no
@@ -1998,7 +1998,7 @@ const OPEN_RADIUS: f64 = 0.95;
 /// radius a quarter millimetre down for any hole under about Ø16) or a cross bore narrower than
 /// the hole has the part at one of the four at once: 0, blind. A point that can't be read, or
 /// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
-/// 2026-12-21, after Paul's 2-10865 check.
+/// 2026-12-21, after the trial part's check.
 ///
 /// Levels under the body's own box are air without asking: a through hole ends there after its
 /// first, and reading a hundred levels of each hole of a plate of 200 took minutes.
@@ -2505,7 +2505,7 @@ fn touched_wall(frame: &Frame, b: &ModelBody, face: usize, center: Vec2, radius:
 /// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
 /// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
 /// a plane within the tolerance of an edge's height as a section that does not close: the
-/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// comparison plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
 /// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
 /// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
 fn section_clearance(b: &ModelBody) -> f64 {
@@ -2581,7 +2581,7 @@ fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::
         }
     }
     // The height and the frame go to the log, so a refusal on a part that can't leave the shop can
-    // be found from it (the MD995101S plate, 2026-12-22); the panel says it in shop words.
+    // be found from it (a comparison plate); the panel says it in shop words.
     if let Some((z, e)) = first {
         let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
         log::warn!(
@@ -2714,7 +2714,7 @@ fn prisms_read(
     // Levels closer than THIN_SLAB are one level (a face box read a hair loose, a STEP's noise):
     // a slab that thin would put its end sections within `resolve::ON_PLANE` of a flat face, which
     // the kernel then takes whole beside the side faces' own section curves and refuses as a
-    // section that does not close (the MD995101S plate's probes and inside contours, 2026-12-22).
+    // section that does not close (a comparison plate's probes and inside contours).
     // The highest level is kept, so the stack still reaches the body's top.
     let mut kept: Vec<f64> = Vec::with_capacity(levels.len());
     for z in levels {
@@ -3389,7 +3389,7 @@ fn geometry(
                 });
             }
             // From outside also keeps off the whole part, not only the picks: below a picked top
-            // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
+            // face the part can reach further out (a look-alike of the trial part: the
             // floor under a slot across the top was cleared 0.95 mm into the part). Each part
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
@@ -6258,7 +6258,7 @@ pub(crate) fn kept_process(
         kept.push(e);
         Some(found)
     });
-    // Said in the timing log (Bill's 102936: Simulate's stock check had no line of its own).
+    // Said in the timing log (the big plate: Simulate's stock check had no line of its own).
     let (all, moves): (usize, usize) = made.iter().flat_map(|(_, ops)| ops.iter()).fold((0, 0), |(n, m), (t, _, _)| (n + 1, m + t.moves.len()));
     let from_kept = prior.as_ref().map_or(0, |(ran, _)| *ran);
     let prior = prior.map(|(_, ends)| ends);
@@ -7012,7 +7012,7 @@ pub fn let_go_of(stops: &[AtomicBool]) {
 fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     // One thread makes an operation's toolpath at a time: another asking for it meanwhile (the
     // in-process stock view and Generate both start on opening a file, Bill 2026-12-19: every
-    // toolpath of 102936 was made twice at once) waits and takes the toolpath it keeps.
+    // toolpath of the big plate was made twice at once) waits and takes the toolpath it keeps.
     let _making = loop {
         if let Some((t, stats)) = cached(s, st, op_id) {
             stop.report(1.0);
@@ -8164,7 +8164,7 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
 /// is `whole` across the top and `whole / tan(half its tip angle)` down the wall; a stepped one
 /// (any other tool) is 45°, and an edge round is a round of radius `whole`. The part check
 /// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
-/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// coordinator, 2026-12-22). `None` for any other operation; `Some(Err)` says why a
 /// chamfer's could not be read (the part is then checked as modelled, as before).
 pub(crate) fn asked_chamfer(
     st: &ModelState,
@@ -8738,13 +8738,13 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let ops = operations_asked(s, &r)?;
     let st = s.world_state()?;
     // Run for a control request off the window's thread, its Cancel (`control.cancel`, the chip's
-    // Stop) stops the work between pieces, as the window's own Stop does (P-4142: a 37 minute
+    // Stop) stops the work between pieces, as the window's own Stop does (a 37 minute
     // generate could not be stopped).
     let watch = solidcraft_doc::progress::current();
     let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
     let made = make_all(s, &st, &ops, None, flags, &|_, _| {});
     // Stopped, it says so and names what it did not make: never a plain answer with some left out
-    // (Verify Vera on the P-4142 fix). What it made is kept all the same.
+    // (Verify Vera on that fix). What it made is kept all the same.
     if !made.stopped.is_empty() {
         return Err(bad(CMD, format!("stopped: {}", stopped_note(s, &made.stopped))));
     }
@@ -8857,7 +8857,7 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
 /// The operations live toolpath updates make: every live operation whose toolpath is not
 /// current, those never generated in this session included. A design opened from a file keeps no
 /// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
-/// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
+/// toolpaths (George, 2026-12-10: the big plate's job opened with none drawn and its Simulate waited
 /// on making them).
 /// One let go of only to make room is not among them ([`Has::LetGo`]).
 pub fn operations_without_toolpath(s: &Session) -> Vec<String> {

@@ -827,14 +827,14 @@ fn a_chamfer_with_comp_at_two_heights_or_on_a_modelled_chamfer_leads_each_loop()
 
 #[test]
 fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
-    // The plate outside and a 19 mm hole picked as an opening, with a .25 90° chamfer mill (d =
+    // The plate outside and a 22 mm hole picked as an opening, with a .25 90° chamfer mill (d =
     // 1.016). Wear: one span round the outline and one inside the hole, each in and out on a
     // 2.54 straight (the shop's arc, D/4, is no bigger than the tool, so it is dropped).
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
     t.diameter = 6.35;
-    let plate = vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
+    let plate = vec![region(rect(-41.0, -30.0, 41.0, 30.0), vec![])];
     let chamfer = Strategy::Chamfer2d {
         edges: vec![],
         width: 0.254,
@@ -846,9 +846,9 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
         open_chain: false,
     };
     let geo =
-        |r: f64| Geometry { regions: plate.clone(), openings: vec![region(circle(v(-27.0, 0.0), r), vec![])], top: Some(0.0), ..Default::default() };
+        |r: f64| Geometry { regions: plate.clone(), openings: vec![region(circle(v(-18.0, 4.0), r), vec![])], top: Some(0.0), ..Default::default() };
     let z = -(0.254 + 1.016);
-    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo(9.5)).unwrap();
+    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Wear), &t, &geo(11.0)).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
     let spans = span_leads(&tp.moves);
     assert_eq!(spans.len(), 2);
@@ -857,8 +857,8 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
         assert!((at - z).abs() < 1e-9);
     }
     // The hole's lead starts inside it, on the tool centre's side, never closer to the wall.
-    let hole = spans.iter().find(|s| s.0.1.dist(v(-27.0, 0.0)) < 9.5).unwrap();
-    assert!((hole.0.1.dist(v(-27.0, 0.0)) - (9.5 - 1.016)).abs() < 1e-6 && (hole.0.0.dist(v(-27.0, 0.0)) - (9.5 - 1.016 - 2.54)).abs() < 1e-6);
+    let hole = spans.iter().find(|s| s.0.1.dist(v(-18.0, 4.0)) < 11.0).unwrap();
+    assert!((hole.0.1.dist(v(-18.0, 4.0)) - (11.0 - 1.016)).abs() < 1e-6 && (hole.0.0.dist(v(-18.0, 4.0)) - (11.0 - 1.016 - 2.54)).abs() < 1e-6);
     for s in solidcraft_cam_model::compensation_spans(&tp.moves).unwrap() {
         assert!(tp.moves[s.lead_in..=s.lead_out].iter().all(|m| (m.to[2] - z).abs() < 1e-12 || m.kind.is_marker()));
     }
@@ -869,8 +869,8 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("No room")), "{:?}", tp.findings);
     // Control: the chamfer's centre isn't a tool radius off the edge, so no comp, one note, and
     // the same moves as Computer.
-    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Control), &t, &geo(9.5)).unwrap();
-    let plain = generate(&K, &setup(), &op(chamfer), &t, &geo(9.5)).unwrap();
+    let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), Compensation::Control), &t, &geo(11.0)).unwrap();
+    let plain = generate(&K, &setup(), &op(chamfer), &t, &geo(11.0)).unwrap();
     assert_eq!(tp.moves, plain.moves);
     assert!(tp.control_profile.is_none());
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
@@ -897,8 +897,8 @@ fn a_chamfer_leads_on_and_off_each_loop_and_goes_straight_down_only_where_there_
             open_chain: false,
         };
         let geo = Geometry {
-            regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
-            openings: vec![region(circle(v(-27.0, 0.0), hole), vec![])],
+            regions: vec![region(rect(-41.0, -30.0, 41.0, 30.0), vec![])],
+            openings: vec![region(circle(v(-18.0, 4.0), hole), vec![])],
             top: Some(0.0),
             own_part: clamp.map(|c| OwnSection { name: "Part".into(), regions: vec![c], bottom: -10.0, top: 5.0, over: None }).into_iter().collect(),
             ..Default::default()
@@ -911,36 +911,36 @@ fn a_chamfer_leads_on_and_off_each_loop_and_goes_straight_down_only_where_there_
         let down = |w: &&[Move]| w[0].to[2] > z + 1.0 && (w[1].to[2] - z).abs() < 1e-9;
         tp.moves.windows(2).filter(down).map(|w| v(w[1].to[0], w[1].to[1])).collect()
     };
-    let off_the_plate = |p: Vec2| (p.x.abs() - 47.0).max(0.0).hypot((p.y.abs() - 25.5).max(0.0));
-    let in_the_hole = |p: Vec2| p.dist(v(-27.0, 0.0));
-    let led = make(Some(leads), 9.5, None);
+    let off_the_plate = |p: Vec2| (p.x.abs() - 41.0).max(0.0).hypot((p.y.abs() - 30.0).max(0.0));
+    let in_the_hole = |p: Vec2| p.dist(v(-18.0, 4.0));
+    let led = make(Some(leads), 11.0, None);
     assert!(led.findings.is_empty(), "{:?}", led.findings);
     let at = downs(&led);
     assert_eq!(at.len(), 2, "{at:?}");
     // The arc's own radius farther off the edge than the cut (1.016 off it), a quarter turn on.
     assert!(at.iter().any(|p| off_the_plate(*p) > 1.016 + leads.radius - 1e-6), "{at:?}");
-    assert!(at.iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - leads.radius), "{at:?}");
+    assert!(at.iter().any(|p| in_the_hole(*p) < 11.0 - 1.016 - leads.radius), "{at:?}");
     for role in [MoveRole::LeadIn, MoveRole::LeadOut] {
         assert_eq!(led.moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. })).count(), 2, "{role:?}");
     }
     // Nothing the leads add comes nearer an edge than the cut itself.
     for q in cut_points_at(&led.moves, z, 0.05) {
-        let clear = if in_the_hole(q) < 12.0 { in_the_hole(q) <= 9.5 - 1.016 + 1e-6 } else { off_the_plate(q) >= 1.016 - 1e-6 };
+        let clear = if in_the_hole(q) < 13.5 { in_the_hole(q) <= 11.0 - 1.016 + 1e-6 } else { off_the_plate(q) >= 1.016 - 1e-6 };
         assert!(clear, "{q:?}");
     }
     // Saved with no leads: straight down on the cut, as before.
-    let plain = make(None, 9.5, None);
-    assert!(downs(&plain).iter().all(|p| (off_the_plate(*p) - 1.016).abs() < 1e-6 || (in_the_hole(*p) - (9.5 - 1.016)).abs() < 1e-6));
+    let plain = make(None, 11.0, None);
+    assert!(downs(&plain).iter().all(|p| (off_the_plate(*p) - 1.016).abs() < 1e-6 || (in_the_hole(*p) - (11.0 - 1.016)).abs() < 1e-6));
     // A 3 mm hole has room only for a smaller arc: it is still led on, inside the hole.
     let small = make(Some(leads), 1.5, None);
     assert!(small.findings.is_empty() && downs(&small).len() == 2, "{:?}", small.findings);
     assert!(cut_points_at(&small.moves, z, 0.05).iter().all(|q| in_the_hole(*q) <= 1.5 - 1.016 + 1e-6 || off_the_plate(*q) >= 1.016 - 1e-6));
     // A wall standing over one end: the loop is cut where it is clear of it, straight down, and the
     // hole still leads on.
-    let walled = make(Some(leads), 9.5, Some(region(rect(44.0, -30.0, 60.0, 30.0), vec![])));
+    let walled = make(Some(leads), 11.0, Some(region(rect(38.0, -35.0, 60.0, 35.0), vec![])));
     assert!(walled.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", walled.findings);
-    assert!(cut_points_at(&walled.moves, z, 0.05).iter().all(|q| q.x <= 44.0));
-    assert!(downs(&walled).iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - 0.5));
+    assert!(cut_points_at(&walled.moves, z, 0.05).iter().all(|q| q.x <= 38.0));
+    assert!(downs(&walled).iter().any(|p| in_the_hole(*p) < 11.0 - 1.016 - 0.5));
 }
 
 #[test]
@@ -2220,13 +2220,13 @@ fn passes_meeting_in_an_open_slot_are_slowed_for_the_stock_the_other_side_left()
 /// blend plan: a square pocket's corners).
 #[test]
 fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
-    // 2026-12-22 (MD995101S beside Fusion): a 3.7 x 2.0 in face open all round, a 3/8 end mill
-    // at a .015 in load, from outside the stock. The rounder fronts stalled two thirds of the
+    // A comparison part beside Fusion: a plate's face open all round (made-up sizes), a 3/8 end
+    // mill at a .015 in load, from outside the stock. The rounder fronts stalled two thirds of the
     // way in and the middle was left uncut (named unreached); they now go on in plain fronts.
     let inch = 25.4;
     let r = 0.1875 * inch;
     let ae = 0.015 * inch;
-    let (w, h, gap) = (3.7 * inch, 2.0 * inch, 0.25 * inch);
+    let (w, h, gap) = (3.3 * inch, 2.3 * inch, 0.25 * inch);
     let feeds =
         Feeds { spindle_rpm: 2546.0, cutting: 1901.6, plunge: 1901.6, ramp: 1901.6, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5, both_ways: false };
     let floor = vec![region(rect(-r - gap, -r - gap, w + r + gap, h + r + gap), vec![])];
@@ -3642,7 +3642,7 @@ fn facing_rows_cover_the_area_and_run_past_it() {
 
 #[test]
 fn facing_steps_down_where_each_level_ends_and_runs_back() {
-    // Paul's 2-10865 look-alike (2026-12-19): ten .010 steps on a face one row wide. The shop
+    // A look-alike of the trial part: ten .010 steps on a face one row wide. The shop
     // zigzags down at the row's ends; we used to rapid back and come down at the start each step.
     let p = passes(0.0, -2.5, 0.25, 30.0);
     let moves = face::face(([0.0, 0.0], [100.0, 20.0]), Cutter { radius: 25.0, centre_cutting: None, corner: 0.0 }, &p, straight(), &feeds()).unwrap();
@@ -3747,8 +3747,8 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
 #[test]
 fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
     let geo = Geometry {
-        regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
-        openings: vec![region(circle(v(-27.0, 0.0), 9.5), vec![])],
+        regions: vec![region(rect(-41.0, -30.0, 41.0, 30.0), vec![])],
+        openings: vec![region(circle(v(-18.0, 4.0), 11.0), vec![])],
         top: Some(0.0),
         ..Default::default()
     };
@@ -3781,21 +3781,21 @@ fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
         assert!(tp.findings.is_empty(), "{:?}", tp.findings);
         let at = cut_points_at(&tp.moves, -0.8, 0.05);
         let reach = flat.unwrap_or(0.0) / 2.0 + 0.8;
-        let outside = at.iter().map(|q| v((q.x.abs() - 47.0).max(0.0), (q.y.abs() - 25.5).max(0.0)).length()).filter(|d| *d > 0.0);
+        let outside = at.iter().map(|q| v((q.x.abs() - 41.0).max(0.0), (q.y.abs() - 30.0).max(0.0)).length()).filter(|d| *d > 0.0);
         let nearest = outside.fold(f64::INFINITY, f64::min);
         assert!((reach - nearest - 0.5).abs() < 1e-6, "{flat:?}: {} wide outside", reach - nearest);
-        let hole = at.iter().map(|q| q.dist(v(-27.0, 0.0))).filter(|d| *d < 9.5).fold(0.0, f64::max);
-        assert!((hole + reach - 9.5 - 0.5).abs() < 1e-6, "{flat:?}: {} wide in the hole", hole + reach - 9.5);
+        let hole = at.iter().map(|q| q.dist(v(-18.0, 4.0))).filter(|d| *d < 11.0).fold(0.0, f64::max);
+        assert!((hole + reach - 11.0 - 0.5).abs() < 1e-6, "{flat:?}: {} wide in the hole", hole + reach - 11.0);
     }
     // A hole of radius 0.6 takes the sharp tip (0.3 off its edge) and not the flat one (0.7): that
     // hole is named, and the plate's own edge is still cut.
-    let small = Geometry { openings: vec![region(circle(v(-27.0, 0.0), 0.6), vec![])], ..geo };
+    let small = Geometry { openings: vec![region(circle(v(-18.0, 4.0), 0.6), vec![])], ..geo };
     assert!(make(None, led, &small).findings.is_empty());
     let tp = make(Some(0.8), led, &small);
     let narrow = |f: &&Finding| matches!(f.kind, FindingKind::TooNarrow { needs } if (needs - 1.4).abs() < 1e-9);
     let named: Vec<&Finding> = tp.findings.iter().filter(narrow).collect();
-    assert!(named.len() == 1 && v(named[0].at[0], named[0].at[1]).dist(v(-27.0, 0.0)) < 1.0, "{:?}", tp.findings);
-    assert!(cut_points_at(&tp.moves, -0.8, 0.05).iter().all(|q| q.x.abs() > 47.0 || q.y.abs() > 25.5));
+    assert!(named.len() == 1 && v(named[0].at[0], named[0].at[1]).dist(v(-18.0, 4.0)) < 1.0, "{:?}", tp.findings);
+    assert!(cut_points_at(&tp.moves, -0.8, 0.05).iter().all(|q| q.x.abs() > 41.0 || q.y.abs() > 30.0));
 }
 
 #[test]
@@ -4416,7 +4416,7 @@ fn holes_are_drilled_nearest_first_with_one_cycle_each() {
 /// A hole that runs on into air below (a countersink or counterbore from the other side) is
 /// drilled past its floor without the blind-hole note while the extra depth stays in that air;
 /// deeper than the air, the note says how deep the opening is (Verify Vera, 2026-12-21, after
-/// Paul's 2-10865 check). The numbers ride in `lengths`, filled where the note is read.
+/// the trial part's check). The numbers ride in `lengths`, filled where the note is read.
 #[test]
 fn a_deeper_cycle_into_an_opening_below_is_noted_only_past_the_opening() {
     let hole = |open_depth: f64| Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: Some(6.0), open_depth, standing: None };
@@ -5795,7 +5795,7 @@ fn generate_with_the_stock_left_cuts_a_rest_pocket_or_adaptive_only_near_it() {
 
 #[test]
 fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock() {
-    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part, 30 wide, contoured by its
+    // A look-alike of the trial part: a slot across the part, 30 wide, contoured by its
     // walls. Its floor runs y 0 to 40 and is open at both ends; the stock reaches y 0 to 50. The
     // passes run each wall off both ends, out past the stock, never round the floor's ends.
     use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
@@ -6257,33 +6257,33 @@ fn far_tall_and_crowded_tabs_are_named_and_a_left_out_tab_is_cut_by_no_pass() {
 
 #[test]
 fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
-    // MD995101S: the plate's outline and its 19 mm hole picked as separate edges, with the shop's
-    // .25 90° chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
-    // opening (material outside): the tool runs inside it on the circle of radius 9.5 - 1.016,
+    // A plate's outline and its 22 mm hole (made-up sizes) picked as separate edges, with a .25 90°
+    // chamfer mill (width 0.254, tip offset 1.016, so d = 1.016). The hole comes as an
+    // opening (material outside): the tool runs inside it on the circle of radius 11 - 1.016,
     // counter-clockwise (climb), and the outline is still chamfered from outside. A hole
     // narrower than 2d across is a finding and the outline is still cut.
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
     t.diameter = 6.35;
-    let plate = [region(rect(-47.0, -25.5, 47.0, 25.5), vec![])];
-    let hole = [region(circle(v(-27.0, 0.0), 9.5), vec![])];
+    let plate = [region(rect(-41.0, -30.0, 41.0, 30.0), vec![])];
+    let hole = [region(circle(v(-18.0, 4.0), 11.0), vec![])];
     let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
     let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &hole, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
     assert!(found.is_empty(), "{found:?}");
     let z = -(0.254 + 1.016);
     let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).collect();
-    let on_hole: Vec<&&Move> = low.iter().filter(|m| (v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) - (9.5 - 1.016)).abs() < 1e-6).collect();
+    let on_hole: Vec<&&Move> = low.iter().filter(|m| (v(m.to[0], m.to[1]).dist(v(-18.0, 4.0)) - (11.0 - 1.016)).abs() < 1e-6).collect();
     assert!(!on_hole.is_empty(), "no pass inside the hole");
     assert!(on_hole.iter().all(|m| match m.kind {
         MoveKind::Arc { ccw, .. } => ccw,
         _ => true,
     }));
-    assert!(low.iter().any(|m| (m.to[0] - (47.0 + 1.016)).abs() < 1e-6 || (m.to[1] - (25.5 + 1.016)).abs() < 1e-6), "outline not cut");
-    let tiny = [region(circle(v(-27.0, 0.0), 0.8), vec![])];
+    assert!(low.iter().any(|m| (m.to[0] - (41.0 + 1.016)).abs() < 1e-6 || (m.to[1] - (30.0 + 1.016)).abs() < 1e-6), "outline not cut");
+    let tiny = [region(circle(v(-18.0, 4.0), 0.8), vec![])];
     let (moves, found) = chamfer::chamfer_with_openings(&K, &plate, &tiny, &t, 0.254, 1.016, heights, &feeds(), Stop::NEVER).unwrap();
     assert!(matches!(found.as_slice(), [f] if matches!(f.kind, FindingKind::TooNarrow { .. })), "{found:?}");
-    assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
+    assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-18.0, 4.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
     let op = op(Strategy::Chamfer2d {
@@ -7971,32 +7971,32 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     assert_eq!((cycles(&clear).len(), into(&clear).len(), close(&clear)), (1, 0, 0), "{:?}", clear.findings);
 }
 
-/// George's bar of 2026-12-24: holes .125 in from the sides, a .1875 drill, jaws tight on both
-/// sides and parallels .125 thick with their tops at the bottom. The drill runs .031 from a jaw
+/// Holes .150 in from the sides (made-up sizes), a .220 drill, jaws tight on both sides and
+/// parallels .100 thick with their tops at the bottom. The drill runs .040 from a jaw
 /// inside the part all the way down: every hole is drilled and nothing is said.
 #[test]
 fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
     const IN: f64 = 25.4;
     let across = |name: &'static str, y: [f64; 2], z: [f64; 2]| (name, [-IN, y[0] * IN, z[0] * IN], [4.0 * IN, y[1] * IN, z[1] * IN]);
     let vise = vec![
-        across("fixed jaw", [-1.0, 0.0], [-2.0, -0.125]),
-        across("moving jaw", [1.0, 2.0], [-2.0, -0.125]),
-        across("parallel", [0.0, 0.125], [-1.5, -0.5]),
-        across("parallel", [0.875, 1.0], [-1.5, -0.5]),
+        across("fixed jaw", [-1.0, 0.0], [-2.0, -0.15]),
+        across("moving jaw", [1.2, 2.2], [-2.0, -0.15]),
+        across("parallel", [0.0, 0.1], [-1.6, -0.6]),
+        across("parallel", [1.1, 1.2], [-1.6, -0.6]),
     ];
-    let holes = [(0.5, 0.125), (1.0, 0.875), (1.5, 0.125)];
+    let holes = [(0.4, 0.15), (1.1, 1.05), (1.9, 0.15)];
     let hole = |(x, y): (f64, f64)| Hole {
         at: v(x * IN, y * IN),
         top: 0.0,
-        depth: 0.5 * IN,
-        diameter: Some(0.1875 * IN),
+        depth: 0.6 * IN,
+        diameter: Some(0.22 * IN),
         open_depth: drill::OPEN_ALL,
         standing: None,
     };
     let mut t = tool();
     t.kind = ToolKind::Drill;
     t.tip_angle = Some(118.0_f64.to_radians());
-    (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (0.1875 * IN, 0.1875 * IN, 2.0 * IN, 2.5 * IN);
+    (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (0.22 * IN, 0.22 * IN, 2.0 * IN, 2.5 * IN);
     t.holder = Some(solidcraft_cam_model::Holder {
         description: "collet".into(),
         product_id: None,
@@ -8040,7 +8040,7 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
     );
     // A clamp standing .050 off the drill over the part is still named, once, and the hole drilled.
     let mut clamped = vise;
-    clamped.push(("clamp", [0.0, 0.26875 * IN, 0.0], [IN, 0.5 * IN, 0.5 * IN]));
+    clamped.push(("clamp", [0.0, 0.31 * IN, 0.0], [IN, 0.5 * IN, 0.5 * IN]));
     let beside = run(clamped, 0.0);
     assert_eq!(cycles(&beside), 3);
     let found = about(&beside);
@@ -8585,7 +8585,7 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
 
 #[test]
 fn adaptive_from_outside_keeps_off_the_part_below_its_picked_faces() {
-    // Paul's 2-10865 look-alike (2026-12-19): a slot across the part's top splits the picked top
+    // A look-alike of the trial part: a slot across the part's top splits the picked top
     // in two (x 30..45 and 55..70); below the slot floor the part is whole (x 30..70). The part's
     // own prisms (the engine reads them) are kept as well as the picks: no cut at the bottom
     // level comes within the tool's radius of the whole part, and with the prisms left out
@@ -8659,7 +8659,7 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
 
 #[test]
 fn an_adaptive_load_past_the_most_is_cut_at_the_most_and_said() {
-    // P-4142's benchmark (2026-12-22): a 2D adaptive whose optimal load is more than its tool's
+    // A comparison part: a 2D adaptive whose optimal load is more than its tool's
     // radius refused "the radial width of cut is not usable". Now one up to 1.6 of the radius is cut
     // as typed, and one past that is cut at that and said (George's go-through rule).
     let t = tool();

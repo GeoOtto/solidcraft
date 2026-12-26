@@ -828,28 +828,28 @@ fn sizes_outside_the_limits_are_kept_apart_and_a_repeated_size_shows_once() {
     let len = |mm: f64| format!("{mm:.3}");
     let sizes = |all: &[f64]| all.iter().map(|mm| json!({"model_mm": mm, "faces": []})).collect::<Vec<_>>();
     let row = |all: &[f64]| {
-        json!({"state": "waiting", "status": "several", "kind": "linear", "print_mm": 34.29, "upper_mm": 0.13, "lower_mm": -0.13,
+        json!({"state": "waiting", "status": "several", "kind": "linear", "print_mm": 36.83, "upper_mm": 0.13, "lower_mm": -0.13,
                "tolerance_from": "title_block", "sizes": sizes(all)})
     };
-    let two = row(&[34.5, 34.295, 34.295, 34.2, 34.02]);
+    let two = row(&[37.04, 36.835, 36.835, 36.74, 36.56]);
     let (fits, outside) = list::sizes_of(&two, &len);
-    assert_eq!(fits, [(1, 34.295), (3, 34.2)]);
-    assert_eq!(outside, [(0, 34.5), (4, 34.02)]);
+    assert_eq!(fits, [(1, 36.835), (3, 36.74)]);
+    assert_eq!(outside, [(0, 37.04), (4, 36.56)]);
     assert_eq!(list::check_of(&two, false, &len), list::Check::Look);
     // What a line lights on the model is what it shows and accepts, not whichever size is first.
     assert_eq!(list::sizes_shown(&two, &len), [1, 3]);
-    assert_eq!(list::sizes_shown(&row(&[34.5, 34.295, 34.295]), &len), [1]);
-    assert_eq!(list::sizes_shown(&row(&[34.5, 34.02]), &len), [0, 1], "none fits: the ones it says are outside");
+    assert_eq!(list::sizes_shown(&row(&[37.04, 36.835, 36.835]), &len), [1]);
+    assert_eq!(list::sizes_shown(&row(&[37.04, 36.56]), &len), [0, 1], "none fits: the ones it says are outside");
     let limits = |lower: Value, upper: Value| {
-        let mut row = row(&[34.295]);
+        let mut row = row(&[36.835]);
         (row["lower_mm"], row["upper_mm"]) = (lower, upper);
         list::limits_text(&row, &len)
     };
-    assert_eq!(limits(Value::Null, json!(0.13)).as_deref(), Some("At most 34.420"));
-    assert_eq!(limits(json!(-0.13), Value::Null).as_deref(), Some("At least 34.160"));
+    assert_eq!(limits(Value::Null, json!(0.13)).as_deref(), Some("At most 36.960"));
+    assert_eq!(limits(json!(-0.13), Value::Null).as_deref(), Some("At least 36.700"));
     assert_eq!(limits(Value::Null, Value::Null), None);
-    assert_eq!(list::check_of(&row(&[34.5, 34.295, 34.295]), false, &len), list::Check::Accept(Some(1)));
-    let mut bare = row(&[34.295]);
+    assert_eq!(list::check_of(&row(&[37.04, 36.835, 36.835]), false, &len), list::Check::Accept(Some(1)));
+    let mut bare = row(&[36.835]);
     bare["tolerance_from"] = Value::Null;
     assert_eq!(list::check_of(&bare, false, &len), list::Check::Look, "no tolerance: a person types one or accepts it as a note");
     assert_eq!(list::check_of(&bare, true, &len), list::Check::Accept(Some(0)));

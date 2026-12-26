@@ -407,7 +407,7 @@ fn strategies_not_built_yet_give_an_empty_toolpath_that_says_so_and_2d_ones_are_
     assert!(made(&s, &face).unwrap().is_none());
 }
 
-/// Faces picked to machine are machined alone (Paul's 2-10865 look-alike, 2026-12-19: a 3D
+/// Faces picked to machine are machined alone (Paul's look-alike, 2026-12-19: a 3D
 /// Contour on the countersinks' cones contoured the whole part): the boundary is their outline,
 /// a tool width (Adaptive's room) round it.
 #[test]
@@ -671,7 +671,7 @@ fn blend_between_two_picked_edges_runs_from_one_to_the_other() {
     assert!((a - d).abs() < 0.03 && (b - c).abs() < 0.03, "{across:?}");
 }
 
-/// An operation that cuts nothing always says why (George's go-through rule; Paul's 2-10865
+/// An operation that cuts nothing always says why (George's go-through rule; Paul's trial part
 /// stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed wrong gave no moves
 /// and no finding): heights that miss the picked faces, or the whole part, are named red.
 #[test]
@@ -1132,7 +1132,7 @@ fn finishing_rides_over_a_capped_hole_instead_of_dropping_in() {
 }
 
 /// A hole the stock still fills is passed over, and cut as the part shows it once it is drilled
-/// (part 7312-07, 2026-12-23): a 14 mm hole through a 40 mm plate, a 10 mm tool. A command that
+/// (2026-12-23): a 14 mm hole through a 40 mm plate, a 10 mm tool. A command that
 /// leaves the option out has it on, one that says no goes down the hole, and a round pocket too
 /// shallow for a hole is cut either way.
 #[test]
@@ -1391,7 +1391,7 @@ fn finishing_plunges_feed_from_above_the_stock_left_not_rapid_into_it() {
     assert!(low < 21.0, "after the roughing the rapids still stop at {low}");
     // The contours on the boss's sides start touching the boss: its wall (and the conservative
     // copy's skin on it) is not stock to feed down through, so a plunge to a contour well below
-    // the boss's top (20) is not fed from over it (Bill, 2026-12-10: 102936 S&S +15 min).
+    // the boss's top (20) is not fed from over it (Bill, 2026-12-10: a plate's S&S +15 min).
     let mut at: Option<[f64; 3]> = None;
     let mut stop: Option<f64> = None;
     let mut checked = 0;
@@ -1515,7 +1515,7 @@ fn a_low_hop_beside_a_deep_step_goes_up_to_reach_a_clear_way_down() {
     assert_eq!(moves.len(), 4, "{moves:?}");
 }
 
-/// Bill (2026-12-18, 102936): a pass start beside a wall's leftover, clear of it as read inside
+/// Bill (2026-12-18): a pass start beside a wall's leftover, clear of it as read inside
 /// the leftover band but not over the whole disc, is not rapided down beside it: the tool comes
 /// down in a column on the pass's own path a little way on, clear of the whole disc, and feeds
 /// back along the path to the start (it never leaves the path, so it can't meet the part). With
@@ -1892,7 +1892,7 @@ fn adaptive_roughing_on_a_picked_pocket_floor_clears_the_pocket() {
 /// (the trunnion at 90 degrees) with a 1/4 ball. The stock the roughing left is read in that view:
 /// each way down feeds only the last bit over it. The read was refused at exactly 90 degrees, so
 /// all of them fed from in front of the raw block: 12.7 in of straight down on this part, and
-/// hours on P-4142 (2026-12-23). No rapid goes into the stock the roughing left.
+/// hours on one part (2026-12-23). No rapid goes into the stock the roughing left.
 #[test]
 fn a_finish_from_the_side_reads_the_stock_the_roughing_left() {
     const IN: f64 = 25.4;
@@ -2030,7 +2030,7 @@ fn a_cone_named_by_one_half_face_is_cut_all_the_way_round() {
 }
 
 /// The bottom a Flow starts with (`cam.geometry.measure` with `tip_radius`) lets the ball touch the
-/// whole of a countersink's cone, whichever half face is asked about (roadblock on 2-10865,
+/// whole of a countersink's cone, whichever half face is asked about (roadblock on a real part,
 /// 2026-12-25: the cone's own bottom edge left .009 there, with nothing said).
 #[test]
 fn a_ball_finishes_a_countersink_from_the_measured_tip_height() {

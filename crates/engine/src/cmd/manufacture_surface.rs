@@ -51,7 +51,7 @@ const MAX_SAMPLE: f64 = 50.0;
 pub(crate) const PLUNGE_FROM: f64 = 2.54;
 
 /// Above a 3D finishing pass's start, or above the stock read over it, how high the plunge feed
-/// starts (mm): 0.02 in. A finish comes down thousands of times (P-4142, 2026-12-23: over 12,000),
+/// starts (mm): 0.02 in. A finish comes down thousands of times (2026-12-23: over 12,000 on one part),
 /// so the last tenth of an inch at the plunge feed was most of its time.
 pub(crate) const FINISH_FROM: f64 = 0.508;
 
@@ -280,13 +280,13 @@ fn make_3d(
         Strategy::Parallel3d { cap_openings, .. } | Strategy::SteepShallow3d { cap_openings, .. } => *cap_openings,
         _ => None,
     };
-    // Holes the stock still fills (part 7312-07, 2026-12-23): covered until they are drilled.
+    // Holes the stock still fills (2026-12-23): covered until they are drilled.
     let undrilled = match strategy {
         Strategy::Parallel3d { cover_undrilled: true, .. } | Strategy::SteepShallow3d { cover_undrilled: true, .. } => filled,
         _ => None,
     };
     let mut with_caps = surfaces.clone();
-    // Faces picked to machine (Fusion's machining surfaces; a countersink's cone, Paul's 2-10865
+    // Faces picked to machine (Fusion's machining surfaces; a countersink's cone, Paul's trial part
     // look-alike, 2026-12-19): a group of their own at the operation's stock, so they can be told
     // from the rest. The rest of the part is still read, so the tool never cuts into it.
     // A face already in a surface group keeps that group's role, and is not machined on its own.
@@ -835,7 +835,7 @@ fn make_3d(
     clock.lap("fixture keep-out");
     clock.report();
     // Nothing cut and nothing said why (George's go-through rule: an empty operation always says
-    // why, Paul's 2-10865 stand-in, 2026-12-21: a 3D Contour on countersinks under a stock placed
+    // why, Paul's stand-in part, 2026-12-21: a 3D Contour on countersinks under a stock placed
     // wrong gave no moves and no finding): a red NotMade naming what stands in the way.
     let cuts = moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid));
     let said = findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
@@ -1845,7 +1845,7 @@ impl StockTops<'_> {
             // The conservative copy shows a wall the finishing tool touches (the part's own, or
             // one roughed to it) closer than it is: by its wall skin, and by what the roughing's
             // fitted outline leaves (up to ~3 roughing tolerances). Read inside both, or every
-            // pass that starts on a wall feeds down from the wall's top (Bill, 2026-12-10: 102936
+            // pass that starts on a wall feeds down from the wall's top (Bill, 2026-12-10: a plate's
             // Steep and shallow, all 1,524 plunges fed from the stock's top, 25 min).
             StockTops::Left(s) => s.top_over(x, y, (reach.whole() - s.wall_skin() - WALL_LEFT).max(0.0), reach.over_raw),
             StockTops::Round { left, corner } => {
@@ -2027,13 +2027,13 @@ pub(crate) fn comes_down_through(moves: &[Move], tops: &StockTops<'_>, radius: f
 /// Finishing passes (Parallel, Steep and shallow, 3D Contour) are planned against the part
 /// alone: each comes down at a rapid to [`PLUNGE_FROM`] over its first point, which can be deep
 /// inside stock no roughing has taken yet (Sid, 2026-12-10: 195 rapids into the stock on
-/// 102936, up to 16 mm deep, the finishing running before the 3D Adaptive). A rapid into stock
+/// a plate, up to 16 mm deep, the finishing running before the 3D Adaptive). A rapid into stock
 /// is a crash on the machine, so here each rapid down stops `clearance` above the stock within
 /// `radius` of it and the rest is fed at `plunge_feed` (the first move counts as coming straight
 /// down from above); a rapid sideways or slanted whose tip comes within [`SIDEWAYS_CLEAR`] of the
 /// stock anywhere along it goes up and over the stock instead ([`over_low_stock`]), or, where
 /// that takes longer and the tip only skims it, is fed whole at `feed` (the cutting feed; fed at
-/// the plunge feed, P-4142's Steep and shallow spent 1,937 of 2,847 in on them, 2026-12-23).
+/// the plunge feed, one part's Steep and shallow spent 1,937 of 2,847 in on them, 2026-12-23).
 /// Once the kernel's stop over this thread is stopped the moves left are dropped: the caller asks
 /// for the stop too, and keeps no toolpath.
 pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64) -> Fed {
@@ -2074,7 +2074,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             let floor = floor_over(tops.near(to[0], to[1], down), clearance);
             // Clear of the stock read inside the wall's leftover, but the whole disc meets it
             // (a pass starting on a sloped wall, 0.25 mm of roughing left on it: Bill,
-            // 2026-12-18, a thousand rapids skimming it on 102936): come down instead in a
+            // 2026-12-18, a thousand rapids skimming it on a plate): come down instead in a
             // column clear over the whole disc, and feed across onto the start (Verify Vera's
             // offset column). The column stands on the pass's own path a little way on, and the
             // feed goes back along that path at this height: the pass goes there lower down, so

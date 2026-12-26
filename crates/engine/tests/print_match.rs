@@ -362,30 +362,30 @@ fn a_row_read_from_a_scan_waits_for_a_person() {
     );
 }
 
-/// A plain "4.8" from a face to a hole whose drill is 4.9: the nearer position wins, the round
-/// size is named, and the feature list asks a person (104082's M3 hole).
+/// A plain "6.2" from a face to a hole whose drill is 6.3: the nearer position wins, the round
+/// size is named, and the feature list asks a person.
 #[test]
 fn a_plain_length_nearer_a_hole_position_than_its_drill_is_the_position() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
-    run(&mut s, "solid.cylinder", json!({"radius": 2.45, "height": 20, "base": [4.8, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
-    let callout = json!({"number": 1, "page": 1, "kind": "dimension", "value": 4.8, "places": 1, "deviations": [0.3, -0.3], "lines": ["4.8"]});
+    run(&mut s, "solid.cylinder", json!({"radius": 3.15, "height": 20, "base": [6.2, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let callout = json!({"number": 1, "page": 1, "kind": "dimension", "value": 6.2, "places": 1, "deviations": [0.3, -0.3], "lines": ["6.2"]});
     let reply = run(&mut s, "print.match", json!({"callouts": [callout.clone()], "units": "mm"}));
     let r = row(&reply, 1);
     assert_eq!(r["status"], "matched", "{r}");
     assert_eq!(r["candidates"][0]["what"], "hole_to_face", "{r}");
-    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 6.2).abs() < 1e-6, "{r}");
     assert!(r["notes"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.starts_with("also a round size (")))), "{r}");
 
     let reply =
         run(&mut s, "print.features", json!({"callouts": [callout], "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "mm"}));
     let f = &reply["list"]["features"][0];
     assert_eq!((f["kind"].as_str(), f["status"].as_str()), (Some("linear"), Some("needs_review")), "{f}");
-    assert!((f["model_value"].as_f64().unwrap() - 4.8).abs() < 1e-6, "{f}");
+    assert!((f["model_value"].as_f64().unwrap() - 6.2).abs() < 1e-6, "{f}");
 }
 
 /// A pin's length to where its end taper starts: no flat face is there, only the taper's round
-/// edge (100767's 81.7 to the start of its cone).
+/// edge.
 #[test]
 fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
     let mut s = Session::default();
@@ -1545,7 +1545,7 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
 
 /// A size the part has from a round's center and from a flat face too, on a print no view of which
 /// tells which: it waits for a person, and accepted by itself it says it could be another place. It
-/// went on as if the round's was the only one (a real print, 2026-12-25).
+/// went on as if the round's was the only one (2026-12-25).
 #[test]
 fn a_size_from_a_center_and_from_a_face_waits_to_be_told_which() {
     let mut s = Session::default();
@@ -2739,7 +2739,7 @@ fn the_feature_list_is_saved_from_the_model_with_the_op_that_checks_each_row() {
 
 /// A metric print's "30.00" with sizes 30.004 and 30.06 on the model, both inside its ±.13: the
 /// one that reads as written (rounds to 30.00) is the match, not a pick between them; a hole
-/// note's count line set right-aligned is part of the note (George's 102936-1007-0010).
+/// note's count line set right-aligned is part of the note.
 #[test]
 fn the_size_that_reads_as_written_is_the_match() {
     let mut s = Session::default();
@@ -2927,8 +2927,8 @@ fn a_long_print_lays_no_more_views_than_are_kept() {
     assert_eq!((off["removed"].as_u64(), s.doc.canvases.len()), (Some(most as u64), canvases));
 }
 
-/// A print that never says its unit is read in the one the model's sizes fit (George's metric
-/// finger, 2026-12-23: read in inches, every callout was "not found on the model").
+/// A print that never says its unit is read in the one the model's sizes fit (2026-12-23:
+/// read in inches, every callout was "not found on the model").
 #[test]
 fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
     let mut s = drilled_block();
@@ -2949,7 +2949,7 @@ fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
     // What the print says itself is never overruled.
     let reply = run(&mut s, "print.match", json!({"callouts": metric(&["ALL DIMENSIONS IN INCHES"])}));
     assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("note")), "{reply}");
-    // The words George's print has, and no others.
+    // These words, and no others.
     let reply = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "note", "lines": ["METRIC LIMITS"]}]}));
     assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("note")), "{reply}");
     // One or two sizes can fit by chance: still inches.
@@ -3086,8 +3086,7 @@ fn reach(s: &Session) -> Vec<(String, [f64; 4])> {
 }
 
 /// Sizes counted from a bore's center, each on one straight line to the hole it is for: a 0 is as
-/// often on a bore as on a face, and the same size is on both sides of it (tags 6, 14, 15, 19, 20
-/// and 22 of a real print, 2026-12-25).
+/// often on a bore as on a face, and the same size is on both sides of it (2026-12-25).
 #[test]
 fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
     const IN: f64 = 25.4;
@@ -3644,24 +3643,24 @@ fn a_zero_on_a_bore_moves_its_own_part_and_names_the_bore() {
 
 /// The accepted dimensions measure the same after the part goes to the print's zero, also where a
 /// model edge has no name and is found again by its place alone: half a part's width along, another
-/// hole or side stands at the old place (George's .5625 dimension with limits .193/.183). A
+/// hole or side stands at the old place. A
 /// dimension that did end up outside its own limits is told, to be drawn as failing.
 #[test]
 fn dimensions_keep_their_ends_when_the_part_moves() {
     let accepted = || {
         let mut s = Session::default();
-        run(&mut s, "solid.box", json!({"length": 19.05, "width": 15.9, "height": 12.7, "corner": [-9.525, -7.95, 0]}));
-        for (x, y, r) in [(-4.7625, -4.775, 1.5), (4.7625, 4.05, 1.5), (0.0, 0.0, 1.0)] {
-            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 12.7, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        run(&mut s, "solid.box", json!({"length": 20, "width": 16, "height": 12, "corner": [-10, -8, 0]}));
+        for (x, y, r) in [(-5.0, -4.0, 1.5), (5.0, 4.5, 1.5), (0.0, 0.0, 1.0)] {
+            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 12, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
         }
-        // Along: .188, .375, .563 and the width. Off center only up the page: a 0, .125 and .472.
+        // Along: .197, .394, .591 and the width. Off center only up the page: a 0, .157 and .492.
         let dims: [(&str, f64, f64); 6] = [
-            (".188", 112.0, 50.0),
-            (".563", 125.0, 50.0),
-            (".750", 140.0, 50.0),
+            (".197", 112.0, 50.0),
+            (".591", 125.0, 50.0),
+            (".787", 140.0, 50.0),
             (".000", 40.0, 100.0),
-            (".125", 40.0, 112.0),
-            (".472", 40.0, 125.0),
+            (".157", 40.0, 112.0),
+            (".492", 40.0, 125.0),
         ];
         let plane = put_ordinates(&mut s, &dims);
         for number in 1..=5 {
@@ -3688,7 +3687,7 @@ fn dimensions_keep_their_ends_when_the_part_moves() {
     let (before, outside) = read(&s);
     assert!(before.len() == 5 && outside == 0, "{before:?} {outside}");
     // The part moved by hand leaves the nameless ends behind: told, not drawn as fine.
-    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["9.525 mm", "0 mm", "0 mm"]}));
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["10 mm", "0 mm", "0 mm"]}));
     assert!(read(&s).1 > 0, "{:?}", read(&s));
     // The print's own move, up the page, carries them.
     let (mut s, _) = accepted();
@@ -3746,7 +3745,7 @@ fn two_bores_called_out_with_a_frame_are_numbered_and_wait() {
 }
 
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
-/// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
+/// only what holds of its own set, not what is wrong with the other.
 #[test]
 fn a_callouts_notes_are_about_the_holes_it_matched() {
     let mut s = Session::default();

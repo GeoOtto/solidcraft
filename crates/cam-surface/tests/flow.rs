@@ -459,7 +459,7 @@ fn countersinks(at: &[f64]) -> (Facets, Part3d, Vec<FlowFace>) {
     (facets_of(&body), part, faces)
 }
 
-/// George's 2-10865 look-alike, 2026-12-25: a 3/16 ball with the bottom height at a countersink's own bottom edge left
+/// A 3/16 ball (2026-12-25) with the bottom height at a countersink's own bottom edge left
 /// .009 there and said nothing.
 #[test]
 fn a_countersink_is_finished_to_its_bottom_edge_or_what_is_left_is_said() {

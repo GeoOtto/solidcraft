@@ -4096,7 +4096,7 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                 None
             }
             // An edge of an opening stands for its whole closed loop: everything inside it is
-            // cleared (George's comparison parts, 2026-12-22: no floor to pick).
+            // cleared (2026-12-22: no floor to pick).
             (Sel::Edge { body, index, .. }, Geometry::Floors) => {
                 if openings.iter().any(|(b, edges)| b == body && edges.contains(index)) {
                     continue;
@@ -5624,7 +5624,7 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
 
 /// Whether a contour's picks leave open ends: a chain of edges that doesn't close, or an edge
 /// picked alone. One click takes a whole loop or chain, so a lone edge was picked as one on
-/// purpose and only it is cut (Fusion comparison part 7, 2026-12-22: one edge at each end of a
+/// purpose and only it is cut (2026-12-22: one edge at each end of a
 /// block; it used to mean its whole loop).
 pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
     rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))

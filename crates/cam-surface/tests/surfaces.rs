@@ -1747,7 +1747,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
     // arcs at each height and never the wall between them, and said nothing. +X was cut.
     use solidcraft_cam_model::MoveKind;
     use solidcraft_cam_surface::steep::{SteepShallow, contours};
-    let (lx, ly, h, r) = (152.4, 38.1, 12.7, 6.35);
+    let (lx, ly, h, r) = (137.0, 33.0, 13.0, 6.35);
     let bar = ok(solidcraft_kernel::box_solid(Vec3::new(-0.5 * lx, -0.5 * ly, 0.0), Vec3::new(0.5 * lx, 0.5 * ly, h)));
     let whole = Part3d::read(&[bar.record()], &Frame::IDENTITY).unwrap();
     let stack = Stack::of(&tool(ToolKind::FlatEndMill, 2.0 * r, 0.0), 0.0).unwrap();
