@@ -13,8 +13,8 @@ fn full() -> String {
     r#"{
       "format": "solidcraft-job", "version": 1, "length_unit": "in",
       "written": "2026-12-09T08:00:00-05:00",
-      "work_order": {"number": "26-1238", "quantity": 40, "due": "2026-12-18", "leave_by": "2026-12-16", "status": "Active",
-                     "link": "https://shop.example.com/workorders/26-1238"},
+      "work_order": {"number": "99-0003", "quantity": 40, "due": "2026-12-18", "leave_by": "2026-12-16", "status": "Active",
+                     "link": "https://shop.example.com/workorders/99-0003"},
       "part": {"number": "1234-501", "rev": "A", "name": "Cover plate"},
       "stock": [{"material": "Aluminum", "grade": "6061-T6", "shape": "plate", "size": {"x": 4.25, "y": 2.5, "z": 0.75},
                  "inventory_id": "MAT-45", "note": "saw cut 4.25", "ops": [50, 50, 60]},
@@ -36,7 +36,7 @@ fn head(rest: &str) -> String {
 #[test]
 fn a_full_file_reads_every_key_in_mm() {
     let f = from_json(&full()).unwrap();
-    assert_eq!(f.work_order.as_deref(), Some("26-1238"));
+    assert_eq!(f.work_order.as_deref(), Some("99-0003"));
     assert_eq!(f.quantity, Some(40));
     assert_eq!((f.due.as_deref(), f.leave_by.as_deref(), f.status.as_deref()), (Some("2026-12-18"), Some("2026-12-16"), Some("Active")));
     assert_eq!((f.part_number.as_deref(), f.revision.as_deref(), f.part_name.as_deref()), (Some("1234-501"), Some("A"), Some("Cover plate")));
@@ -195,7 +195,7 @@ fn the_file_adds_to_the_flags_and_must_agree_with_them() {
     // Agreeing flags, in another case and with the folder's separators turned: loaded.
     let (job, rest) = flags(&[
         "--work-order",
-        " 26-1238 ",
+        " 99-0003 ",
         "--part=1234-501",
         "--rev",
         "a",
@@ -207,17 +207,17 @@ fn the_file_adds_to_the_flags_and_must_agree_with_them() {
     ])
     .unwrap();
     assert_eq!(rest, vec!["part.step".to_string()]);
-    assert_eq!(job.work_order.as_deref(), Some("26-1238"), "the flag's own value is kept");
+    assert_eq!(job.work_order.as_deref(), Some("99-0003"), "the flag's own value is kept");
     assert_eq!(job.quantity, Some(40));
     assert_eq!(job.part_name.as_deref(), Some("Cover plate"));
-    assert_eq!(job.link.as_deref(), Some("https://shop.example.com/workorders/26-1238"));
+    assert_eq!(job.link.as_deref(), Some("https://shop.example.com/workorders/99-0003"));
     assert_eq!(job.machines, vec![PlannedMachine { op: Some(50), resource: "VM-05".into() }]);
     assert_eq!(job.op_names, vec![PlannedOp { op: 10, name: "Plan".into() }, PlannedOp { op: 50, name: "Mill top".into() }]);
     assert_eq!(job.stock.len(), 2);
     assert!(job.notes.is_empty(), "{:?}", job.notes);
     // Each disagreeing flag refuses the whole job and names both values.
     for (args, both) in [
-        (vec!["--work-order", "26-1239"], ["26-1239", "26-1238"]),
+        (vec!["--work-order", "99-0004"], ["99-0004", "99-0003"]),
         (vec!["--part", "1234-502"], ["1234-502", "1234-501"]),
         (vec!["--rev", "B"], ["B", "A"]),
         (vec!["--sheet-folder", "K:\\Other\\G-Code"], ["K:\\\\Other\\\\G-Code", "G-Code"]),

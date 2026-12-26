@@ -444,7 +444,7 @@ pub enum Strategy {
     /// `radial_passes` cuts only that many rings inside a round hole, counted in from the wall
     /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
     /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
-    /// 2026-12-23 (integrator, comparison part 7).
+    /// 2026-12-23.
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {

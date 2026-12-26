@@ -20,7 +20,7 @@ fn parts(text: &str) -> (String, String, Option<u32>, String, Option<(char, u32)
 #[test]
 fn names_in_the_standard() {
     assert_eq!(parts("1234-501.a_OP50-2B"), ("1234-501.a".into(), "50".into(), Some(2), "B".into(), None));
-    assert_eq!(parts("00STD-4800-0004_OP50-1A"), ("00STD-4800-0004".into(), "50".into(), Some(1), "A".into(), None));
+    assert_eq!(parts("00ABC-4321-0004_OP50-1A"), ("00ABC-4321-0004".into(), "50".into(), Some(1), "A".into(), None));
     assert_eq!(parts("x_OP50-1AR3"), ("x".into(), "50".into(), Some(1), "A".into(), Some(('R', 3))));
     // A trailing number makes the letter before it the try's: revision D, rough try 2.
     assert_eq!(parts("x_OP50-1DR2"), ("x".into(), "50".into(), Some(1), "D".into(), Some(('R', 2))));
@@ -28,9 +28,9 @@ fn names_in_the_standard() {
     assert_eq!(parts("x_OP50-0"), ("x".into(), "50".into(), Some(0), String::new(), None));
     assert_eq!(parts("x_OP50-1AA"), ("x".into(), "50".into(), Some(1), "AA".into(), None));
     // George's own name, written lower case: the try is kept and written upper case.
-    let n = name("00STD-4800-0004_OP50-1aT1");
+    let n = name("00ABC-4321-0004_OP50-1aT1");
     assert_eq!((n.rev.as_str(), n.try_mark), ("A", Some(('T', 1))));
-    assert_eq!(n.to_string(), "00STD-4800-0004_OP50-1AT1");
+    assert_eq!(n.to_string(), "00ABC-4321-0004_OP50-1AT1");
     // Leading zeros and a space after OP.
     assert_eq!(name("x_op 050-1A").to_string(), "x_OP50-1A");
     // Text after the name (a space or underscore) is not the ending.

@@ -47,7 +47,7 @@ pub fn part_for_name(sheet_folder: Option<&str>, part_number: Option<&str>) -> O
 
 /// `part` with an op's letter on it. A lettered op (`50.a`) is a separate piece of the part, so its
 /// letter goes on the part, in lower case, and the op stays a whole number: ProShop's `50.A` on
-/// `7501-201` is `7501-201.a_OP50-1A` (George, 2026-12-24, proshop-project #27). `None` when the
+/// `1234-501` is `1234-501.a_OP50-1A` (George, 2026-12-24, proshop-project #27). `None` when the
 /// part number already ends in a piece's letter: that name is left to the person.
 pub fn part_with_letter(part: &str, letter: &str) -> Option<String> {
     let part = part.trim();
@@ -57,7 +57,7 @@ pub fn part_with_letter(part: &str, letter: &str) -> Option<String> {
 }
 
 /// The Work Order's lettered op a setup is for, read from its name: the letter on the job's part
-/// (`7501-201.a_OP50-1A`) or on the op (`OP50.a`). `op` is the setup's op number when it has one
+/// (`1234-501.a_OP50-1A`) or on the op (`OP50.a`). `op` is the setup's op number when it has one
 /// set. `None` for a setup of a plain op, and for every setup of a job with no lettered ops.
 pub fn lettered_op<'a>(job: &'a JobContext, setup_name: &str, op: Option<u32>) -> Option<&'a JobOp> {
     if is_fixture_program(setup_name) {

@@ -15,8 +15,7 @@ use crate::ToolpathError;
 ///
 /// `open_depth` (mm): how deep the part's air runs on under the hole's floor across the hole
 /// (a countersink or counterbore from below, a bigger bore), 0 for a blind hole. A cycle that
-/// goes deeper than the floor by no more than this cuts only air there (Verify Vera, 2026-12-21,
-/// after Paul's 2-10865 check).
+/// goes deeper than the floor by no more than this cuts only air there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,

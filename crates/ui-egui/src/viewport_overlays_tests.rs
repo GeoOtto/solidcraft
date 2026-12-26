@@ -3418,7 +3418,7 @@ fn note_callouts_are_screen_facing_and_follow_the_anchor() {
     assert!(shot(&h).is_empty());
 }
 
-/// Notes anchored close together (a print's callouts on one part, George's 102936-1007-0010)
+/// Notes anchored close together (a print's callouts on one part)
 /// draw their boxes apart, each leader still to its own anchor.
 #[test]
 fn notes_close_together_never_draw_over_each_other() {

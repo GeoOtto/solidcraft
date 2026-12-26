@@ -29,9 +29,9 @@ fn job(args: &[&str]) -> solidcraft_cam_sheet::JobContext {
 fn open_work_order_answers_only_the_link_the_job_was_given() {
     let mut s = Session::default();
     assert!(refused(&mut s, "cam.job.work_order", json!({})).contains("Open in SolidCraft"));
-    s.cam_job = job(&["--part", "P-1", "--job-link", "https://shop.example.com/wo/26-1177"]);
+    s.cam_job = job(&["--part", "P-1", "--job-link", "https://shop.example.com/wo/99-0001"]);
     let v = run(&mut s, "cam.job.work_order", json!({}));
-    assert_eq!(v["url"], "https://shop.example.com/wo/26-1177");
+    assert_eq!(v["url"], "https://shop.example.com/wo/99-0001");
     assert_eq!(v["host"], "shop.example.com");
     // It takes nothing, so no caller can hand it an address to open.
     assert!(s.execute("cam.job.work_order", &json!({"url": "https://elsewhere.example"})).is_err());

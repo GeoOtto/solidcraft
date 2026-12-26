@@ -44,7 +44,7 @@ pub struct Manufacture {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prints: Vec<crate::manufacture_print::PrintRecord>,
     /// The short part name typed for a control that can't take the shop's whole program name (the
-    /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
+    /// Mazak: `12A3` in `12A3_OP50-1B`). `None`: the end of the part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_part: Option<String>,
 }

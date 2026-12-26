@@ -260,7 +260,7 @@ pub fn thread_mill(
     let mut findings = Vec::new();
     let mut said_feeds = Vec::new();
     // A mill whose record gives no teeth is cut as if it had one, which is safe but slow: said, so
-    // a count lost on the way in is seen (comparison part 5, 2026-12-22).
+    // a count lost on the way in is seen.
     if tool.thread_teeth.is_none()
         && let Some(h) = holes.first()
     {

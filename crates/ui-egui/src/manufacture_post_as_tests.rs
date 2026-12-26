@@ -45,12 +45,12 @@ fn a_try_stays_picked_for_its_setup_and_proven_is_posted_once() {
 fn a_short_part_name_typed_is_saved_by_the_post_and_a_wrong_one_stays_with_its_reason() {
     let mut h = Harness::new();
     let app = &mut h.app;
-    app.manufacture_actions.post_as.typed = Some("11D6 ".into());
+    app.manufacture_actions.post_as.typed = Some("12A3 ".into());
     posted(app, "a");
-    assert_eq!(app.session.doc.manufacture.short_part.as_deref(), Some("11D6"));
+    assert_eq!(app.session.doc.manufacture.short_part.as_deref(), Some("12A3"));
     assert!(app.manufacture_actions.post_as.typed.is_none());
     app.manufacture_actions.post_as.typed = Some("0 bad".into());
     posted(app, "a");
-    assert_eq!(app.session.doc.manufacture.short_part.as_deref(), Some("11D6"));
+    assert_eq!(app.session.doc.manufacture.short_part.as_deref(), Some("12A3"));
     assert!(app.manufacture_actions.post_as.refused.is_some());
 }

@@ -316,7 +316,7 @@ fn a_wound_c_rewinds_home_with_g28_and_reads_on() {
 fn engraved_text_and_probing_cycles_are_read_but_not_followed_and_said_so() {
     let moves = vec![
         rapid(p(2.0, 2.0, 0.1)),
-        super::engrave(super::text("MMT 2-18387"), p(2.0, 2.0, 0.0), 0.125, 45.0, 0.005, 0.1, false),
+        super::engrave(super::text("ACME 1234-501"), p(2.0, 2.0, 0.0), 0.125, 45.0, 0.005, 0.1, false),
         rapid(p(3.0, 3.0, 0.5)),
     ];
     let tp = path("Engrave", "em", 10_000.0, moves);

@@ -370,10 +370,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // The tool reaching only the thin layer the stock check keeps along cuts already made
         // (the eroded tool cleared everything, and every column it met is in a cut's skin):
         // that layer is the check's own extra material, so it is said in one plain note per
-        // operation, not a warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed
-        // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
+        // operation, not a warning (a Steep and Shallow otherwise
+        // lists a thousand such moves). Within the erosion but in stock no cut has touched, or
         // within the margin of the check's cells, "may touch" lines are folded into one line per
-        // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
+        // operation, each move still marked.
         let mut thin: Vec<usize> = Vec::new();
         let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
@@ -477,8 +477,7 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[usize], edge: f64, units: imp
 /// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
 /// layer, its depth how far it runs through that layer, not how far into the stock), else within
 /// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
-/// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
-/// Shallow rapids as a real depth).
+/// own extra material, whose depth would be read as a real one.
 pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
     let units = units.into();
     let uncut = lines.iter().any(|(_, u)| *u);
@@ -490,8 +489,7 @@ pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, ed
     first.may_touch = true;
     let rest: Vec<SimulationIssue> = lines.collect();
     // In stock no cut has reached, the figure is how far along the move the tool runs through the
-    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
-    // 2026-12-20: the detail line read "0.4099 in deep").
+    // layer, not a depth: the line carries none, so no panel shows it as "deep".
     let depth = (!uncut).then_some(deepest);
     if rest.is_empty() {
         if uncut {

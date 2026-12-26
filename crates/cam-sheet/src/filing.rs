@@ -17,7 +17,7 @@ pub const ARCHIVE_FOLDER: &str = "Archive G-code";
 pub const MAX_NAME_LEN: usize = 120;
 
 /// A program name read by the shop standard: `<part>_OP<op><stage><rev><try>`, for example
-/// `1234-501.a_OP50-2B` or `00STD-4800-0004_OP50-1AR3`.
+/// `1234-501.a_OP50-2B` or `00ABC-4321-0004_OP50-1AR3`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramName {
     /// The customer's part number as they write it, with their subitem style; a fixture

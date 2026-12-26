@@ -1,8 +1,8 @@
 # SolidCraft setup sheet file, version 1
 
 `cam.post` writes this file into a `Setup sheet` folder beside the posted program, named like the
-program: `102936-1007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
-or `OP50 26-1177.sheet.json` when the part is not known. It is data, not a layout: a shop's own
+program: `123456-5007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
+or `OP50 99-0001.sheet.json` when the part is not known. It is data, not a layout: a shop's own
 tooling turns it into the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
 are the definition.
 
@@ -144,7 +144,7 @@ Whatever opens SolidCraft for a Work Order passes the job on its command line, a
 app's start and into `cam.post` comes with the Manufacture workspace's commands.)
 
 ```text
-solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --machine OP50=VF-2SS --machine OP60=UMC-750 --sheet-folder "<folder>" "<part.step or design.sc>"
+solidcraft --work-order 99-0001 --part ACME-1234 --rev B --op 50 --machine OP50=VF-2SS --machine OP60=UMC-750 --sheet-folder "<folder>" "<part.step or design.sc>"
 ```
 
 `cam.post` writes each op's program into `OP<n>` inside `--sheet-folder` (the part's G-Code
@@ -170,7 +170,7 @@ its own sheet, whose first warning starts with `TRY R2`. The try of the same kin
 Posted as proven it is `<part>_OP50-1A` and its tries go to the archive; once A is there, a try is for B.
 
 The Mazak takes 16 characters in a program's name, so its files are `<short part>_OP50-1A.eia`: the
-short part name typed for the design (`11D6`), else the end of the part number (`7-0010_OP50-1AR1`).
+short part name typed for the design (`12A3`), else the end of the part number (`7-0010_OP50-1AR1`).
 The whole name is in the program's first comment line and in `program.comment`.
 
 Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.

@@ -402,7 +402,7 @@ pub(crate) mod tests {
     }
 
     /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
-    /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
+    /// (one tilted rest roughing held the window 37 minutes and could not be cancelled);
     /// what it made is the window's, and a Cancel stops it before anything more is made.
     #[test]
     fn a_control_generate_runs_beside_the_window_and_a_cancel_stops_it() {

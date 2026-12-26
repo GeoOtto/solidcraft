@@ -40,8 +40,8 @@
 //!   is cited.
 //! - **A pocket or bore** starts at its centre at the measuring height. One with less than
 //!   [`WALL_MARGIN`] across to spare round the ball is left out ([`ProbeLeftOut::TooNarrow`]).
-//!   The overtravel runs past the wall into the material, so it needs no room inside: the shop
-//!   probes a .5 in bore with a 6 mm ball and Q.4 (`G65 P9814 D0.5 Q0.4`, trial part 2-10865).
+//!   The overtravel runs past the wall into the material, so it needs no room inside: a
+//!   .6 in bore is probed with a 6 mm ball and Q.4 (`G65 P9814 D0.6 Q0.4`).
 //!
 //! Moves per cycle: a rapid at the clearance height over the start, a protected move
 //! (`ProbeMove`) down to it, the cycle (`MoveKind::Probe`), a protected move back up. Each is
@@ -57,7 +57,7 @@
 //! way to the overtravel, the farthest the probe can go (the plan's vise case). A bore's wall
 //! stands all round the ball and stops it, so in a bore every check goes only
 //! [`WALL_MARGIN`] past the touch: the jaws under a hole in a bar are farther out than its wall
-//! (trial part 2-10865: .500 in, Q.4, jaws 1.0 in apart).
+//! (.6 in, Q.4, jaws 1.2 in apart).
 
 use std::cell::RefCell;
 use std::collections::HashMap;

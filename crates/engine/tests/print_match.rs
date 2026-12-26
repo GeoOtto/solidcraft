@@ -2740,7 +2740,7 @@ fn the_feature_list_is_saved_from_the_model_with_the_op_that_checks_each_row() {
 
 /// A metric print's "30.00" with sizes 30.004 and 30.06 on the model, both inside its ±.13: the
 /// one that reads as written (rounds to 30.00) is the match, not a pick between them; a hole
-/// note's count line set right-aligned is part of the note (George's 102936-1007-0010).
+/// note's count line set right-aligned is part of the note.
 #[test]
 fn the_size_that_reads_as_written_is_the_match() {
     let mut s = Session::default();
@@ -3492,7 +3492,7 @@ fn two_bores_called_out_with_a_frame_are_numbered_and_wait() {
 }
 
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
-/// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
+/// only what holds of its own set, not what is wrong with the other.
 #[test]
 fn a_callouts_notes_are_about_the_holes_it_matched() {
     let mut s = Session::default();
