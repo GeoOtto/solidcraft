@@ -776,7 +776,7 @@ fn a_tool_too_short_to_go_past_the_end_still_bores_the_hole() {
     let long = |body_length: f64| Tool { body_length, corner_radius: 0.8, kind: ToolKind::BullNoseEndMill, ..mill(12.0) };
     let deep = p.top - p.bottom;
     let lowest = |tool: &Tool| {
-        let (moves, findings) = run(&[through.clone()], &spec(true), &p, tool);
+        let (moves, findings) = run(std::slice::from_ref(&through), &spec(true), &p, tool);
         let tight = findings.iter().find_map(|f| match &f.kind {
             FindingKind::Note { text, lengths } if text.contains("too short") => Some(lengths[0]),
             _ => None,

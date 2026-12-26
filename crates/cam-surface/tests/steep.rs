@@ -1711,7 +1711,7 @@ fn round_topped(bosses: &[[f64; 4]], round: f64) -> solidcraft_cam_surface::face
         };
         let mut rings = vec![at(0.0, 0.0)];
         rings.extend((0..=60).map(|k| {
-            let (sin, cos) = (f64::from(k) * 1.5f64).to_radians().sin_cos();
+            let (sin, cos) = (f64::from(k) * 1.5f64).to_radians().det_sin_cos();
             at(round * (cos - 1.0), h - round + round * sin)
         }));
         for w in rings.windows(2) {

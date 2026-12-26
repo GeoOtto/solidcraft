@@ -445,7 +445,7 @@ fn a_boss_cut_from_outside_in_a_pocket_cut_from_inside_keeps_its_passes_in_the_p
     // Verify Vera, 2026-12-26: a 60 x 40 pocket and a 10 round boss in it, roughed round with many
     // stepovers. The outer passes run far past the pocket's walls: nothing is cut there.
     use solidcraft_cam_toolpath::SideGroup;
-    let off = |p: [f64; 3], [x0, y0, x1, y1]: [f64; 4]| (x0 - p[0]).max(p[0] - x1).max(0.0).hypot((y0 - p[1]).max(p[1] - y1).max(0.0));
+    let off = |p: [f64; 3], [x0, y0, x1, y1]: [f64; 4]| (x0 - p[0]).max(p[0] - x1).max(0.0).det_hypot((y0 - p[1]).max(p[1] - y1).max(0.0));
     let boss = |x: f64| region(circle(v(x, 20.0), 5.0), vec![]);
     let make = |stepovers: u32, wall: Geometry, x: f64| {
         let strategy = Strategy::Contour2d {
@@ -468,7 +468,7 @@ fn a_boss_cut_from_outside_in_a_pocket_cut_from_inside_keeps_its_passes_in_the_p
     let low = |tp: &Toolpath| tp.moves.iter().filter(|m| m.to[2] < -4.9).map(|m| m.to).collect::<Vec<_>>();
     let in_pocket = |tp: &Toolpath| {
         let low = low(tp);
-        assert!(low.iter().any(|p| (p[0] - 15.0).hypot(p[1] - 20.0) < 10.1), "the boss is gone round: {:?}", tp.findings);
+        assert!(low.iter().any(|p| (p[0] - 15.0).det_hypot(p[1] - 20.0) < 10.1), "the boss is gone round: {:?}", tp.findings);
         for p in low {
             assert!(p[0] > 4.98 && p[0] < 55.02 && p[1] > 4.98 && p[1] < 35.02, "{p:?} is in the wall");
         }
