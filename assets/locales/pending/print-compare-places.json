@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "cmd.print_compare_places": "مقارنة مواضع الأبعاد"
+  },
+  "de": {
+    "cmd.print_compare_places": "Zeichnungsplätze vergleichen"
+  },
+  "en": {
+    "cmd.print_compare_places": "Compare Print Places"
+  },
+  "he": {
+    "cmd.print_compare_places": "השוואת מקומות השרטוט"
+  },
+  "ja": {
+    "cmd.print_compare_places": "図面の位置を比較"
+  },
+  "ko": {
+    "cmd.print_compare_places": "도면 위치 비교"
+  },
+  "vi": {
+    "cmd.print_compare_places": "So sánh vị trí bản vẽ"
+  },
+  "zh": {
+    "cmd.print_compare_places": "比较图纸位置"
+  }
+}
