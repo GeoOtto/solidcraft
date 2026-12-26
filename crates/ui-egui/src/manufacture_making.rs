@@ -13,6 +13,12 @@ use crate::SolveApp;
 use crate::manufacture_generate::{Generating, Now};
 use crate::manufacture_work::{Do, Doing, Ended, Event, Number, Then, WaitsFor, Who, Work};
 
+impl crate::manufacture_work::Made for MadeFrom {
+    fn same_values(&self, other: &Self) -> bool {
+        MadeFrom::same_values(self, other)
+    }
+}
+
 /// The work of every open design, by its session.
 #[derive(Default)]
 pub(crate) struct Making {

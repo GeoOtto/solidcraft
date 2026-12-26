@@ -297,6 +297,18 @@ fn what_a_toolpath_is_made_from_changes_with_its_own_values_and_the_model() {
     assert!(of(&s, &a) == was_a && of(&s, &b) != was_b);
     run(&mut s, "cam.operation.update", json!({"operation": b, "kind": pocket(16.0)}));
     assert_eq!(of(&s, &b), was_b);
+    // One that cuts what the ones before it left is another once they change, and its own values
+    // are what they were: a Stop on it holds.
+    let kind = |load: f64| json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "passes": passes(20.0, 15.0), "optimal_load": load, "rest": true});
+    let rest = add_op(&mut s, &setup, kind(3.0));
+    let was = of(&s, &rest).unwrap();
+    run(&mut s, "cam.operation.update", json!({"operation": b, "kind": pocket(17.0)}));
+    let now = of(&s, &rest).unwrap();
+    assert!(now != was && now.same_values(&was));
+    run(&mut s, "cam.operation.update", json!({"operation": b, "kind": pocket(16.0)}));
+    run(&mut s, "cam.operation.update", json!({"operation": rest, "kind": kind(4.0)}));
+    assert!(!of(&s, &rest).unwrap().same_values(&was));
+    run(&mut s, "cam.operation.delete", json!({"operation": rest}));
     // A body more in the design.
     run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5}));
     let with = of(&s, &a);

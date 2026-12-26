@@ -93,9 +93,18 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 let icon = st.player.as_ref().and_then(|_| player.operation(st.at)).map(|o| o.id.clone()).and_then(|id| icon_of(app, &id));
                 let made_up =
                     st.machine.is_some() && !st.hide_machine && app.session.doc.manufacture.setup(&key.2).is_some_and(|s| s.offset_place.is_none());
+                // What is drawn otherwise than the job.
+                let mut drawn_so = Vec::new();
+                if made_up {
+                    drawn_so.push(tr!("ui.cam.playback_machine_made_up").to_string());
+                }
+                if let Some(mm) = player.drawn_coarser() {
+                    let size = crate::length_input::shown(&app.session.doc, mm);
+                    drawn_so.push(tr!("ui.cam.playback_stock_coarse", size = &size).to_string());
+                }
                 in_the_open(ui, &st, &player);
                 let found = found.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice()));
-                other = controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, icon.unwrap_or("cam"), found, made_up);
+                other = controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, icon.unwrap_or("cam"), found, &drawn_so);
             } else {
                 // Until it plays, the time since Simulate was pressed counts up, so a long first read
                 // (toolpaths still generating, the stock being cut) is seen to be working.
@@ -151,14 +160,22 @@ fn in_the_open(ui: &mut egui::Ui, st: &State, player: &Player) {
 type Found<'a> = Option<(&'a [PlayMark], &'a [String])>;
 
 /// The bar's three rows. The other of the toolpaths and the program, when it was picked.
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, lines: &mut u8, icon: &str, found_by_it: Found<'_>, made_up: bool) -> Option<bool> {
+fn controls(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    player: &Player,
+    lines: &mut u8,
+    icon: &str,
+    found_by_it: Found<'_>,
+    drawn_so: &[String],
+) -> Option<bool> {
     let marks = found_by_it.map_or(&[][..], |(marks, _)| marks);
     let times: Vec<Option<f64>> = marks.iter().map(|m| player.time_of(&m.operation, m.move_index?)).collect();
     let found = head(ui, st, player, icon, found_by_it);
     ui_kit::Container::new(ui.ctx(), ui_kit::Surface::Popup)
         .menu(&found)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| list(ui, st, player, found_by_it, &times, made_up));
+        .show(|ui| list(ui, st, player, found_by_it, &times, drawn_so));
     if let Some(at) = strip(ui, player, st.at, marks, &times) {
         st.at = at.clamp(0.0, player.duration());
         // It waits where it is let go.
@@ -248,7 +265,7 @@ pub(super) fn summed(found: Found<'_>) -> (usize, usize, bool) {
 
 /// The list behind the first row's counts: what Simulate found, each going to its moment, what it
 /// did not look at, and what is drawn otherwise than the job.
-fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'_>, times: &[Option<f64>], made_up: bool) {
+fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'_>, times: &[Option<f64>], drawn_so: &[String]) {
     ui.set_width(Tokens::get().space_24 * 16.0);
     let high = ui_kit::row_height() * LIST_ROWS;
     egui::ScrollArea::vertical().id_salt("cam_playback_list").max_height(high).auto_shrink([false, true]).show(ui, |ui| {
@@ -258,8 +275,8 @@ fn list(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Found<'
             }
             Some((marks, left)) => found_rows(ui, st, player.duration(), marks, left, times),
         }
-        if made_up {
-            ui_kit::text(ui, tr!("ui.cam.playback_machine_made_up"), ui_kit::Text::Note("cam_playback_machine_made_up"));
+        for (k, line) in drawn_so.iter().enumerate() {
+            ui_kit::text(ui, line, ui_kit::Text::Note(&format!("cam_playback_drawn_{k}")));
         }
         for (k, note) in player.notes().iter().enumerate() {
             ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));

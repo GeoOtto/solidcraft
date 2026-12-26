@@ -4,6 +4,7 @@
     "ui.cam.playback_clear": "No gouges or collisions",
     "ui.cam.playback_clock": "{at} of {total}",
     "ui.cam.playback_program_lines": "Show the program lines",
+    "ui.cam.playback_stock_coarse": "The stock is drawn in steps of {size}: it has too much detail to draw finer.",
     "ui.cam.playback_unchecked": "Not all checked"
   },
   "ar": {
@@ -11,6 +12,7 @@
     "ui.cam.playback_clear": "لا حفر زائد ولا تصادم",
     "ui.cam.playback_clock": "{at} من {total}",
     "ui.cam.playback_program_lines": "إظهار أسطر البرنامج",
+    "ui.cam.playback_stock_coarse": "يُرسم الخام بخطوات قدرها {size}: تفاصيله أكثر من أن تُرسم بدقة أعلى.",
     "ui.cam.playback_unchecked": "لم يُفحص كل شيء"
   },
   "de": {
@@ -18,6 +20,7 @@
     "ui.cam.playback_clear": "Keine Konturverletzungen oder Kollisionen",
     "ui.cam.playback_clock": "{at} von {total}",
     "ui.cam.playback_program_lines": "Programmzeilen anzeigen",
+    "ui.cam.playback_stock_coarse": "Das Rohteil wird in Schritten von {size} gezeichnet: Es hat zu viele Einzelheiten für mehr.",
     "ui.cam.playback_unchecked": "Nicht alles geprüft"
   },
   "he": {
@@ -25,6 +28,7 @@
     "ui.cam.playback_clear": "אין חיתוך יתר או התנגשויות",
     "ui.cam.playback_clock": "{at} מתוך {total}",
     "ui.cam.playback_program_lines": "הצג את שורות התוכנית",
+    "ui.cam.playback_stock_coarse": "חומר הגלם מצויר בצעדים של {size}: יש בו יותר מדי פרטים לציור עדין יותר.",
     "ui.cam.playback_unchecked": "לא הכול נבדק"
   },
   "ja": {
@@ -32,6 +36,7 @@
     "ui.cam.playback_clear": "食い込みや衝突なし",
     "ui.cam.playback_clock": "{at} / {total}",
     "ui.cam.playback_program_lines": "プログラムの行を表示",
+    "ui.cam.playback_stock_coarse": "素材は {size} 刻みで描かれています。細部が多く、これより細かく描けません。",
     "ui.cam.playback_unchecked": "未確認あり"
   },
   "ko": {
@@ -39,6 +44,7 @@
     "ui.cam.playback_clear": "과절삭이나 충돌 없음",
     "ui.cam.playback_clock": "{at} / {total}",
     "ui.cam.playback_program_lines": "프로그램 줄 표시",
+    "ui.cam.playback_stock_coarse": "소재를 {size} 간격으로 그립니다. 세부가 너무 많아 더 곱게 그릴 수 없습니다.",
     "ui.cam.playback_unchecked": "일부 미확인"
   },
   "vi": {
@@ -46,6 +52,7 @@
     "ui.cam.playback_clear": "Không có cắt lẹm hay va chạm",
     "ui.cam.playback_clock": "{at} trên {total}",
     "ui.cam.playback_program_lines": "Hiện các dòng chương trình",
+    "ui.cam.playback_stock_coarse": "Phôi được vẽ theo bước {size}: có quá nhiều chi tiết để vẽ mịn hơn.",
     "ui.cam.playback_unchecked": "Chưa kiểm tra hết"
   },
   "zh": {
@@ -53,6 +60,7 @@
     "ui.cam.playback_clear": "没有过切或碰撞",
     "ui.cam.playback_clock": "{at} / {total}",
     "ui.cam.playback_program_lines": "显示程序行",
+    "ui.cam.playback_stock_coarse": "毛坯以 {size} 的步距绘制：细节过多，无法画得更细。",
     "ui.cam.playback_unchecked": "未全部检查"
   }
 }

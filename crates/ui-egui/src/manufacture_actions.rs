@@ -40,6 +40,8 @@ use crate::{SolveApp, tr, ui_kit};
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) last: Option<Outcome>,
+    /// The open design (its session) `last` is of: opened again, its setups have the same ids.
+    pub(crate) last_in: u64,
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
@@ -773,6 +775,9 @@ fn post_answered(state: &mut State, setup: &str, program: Option<&(String, Strin
 fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
     if app.manufacture_actions.running.is_some() {
         return;
+    }
+    if app.manufacture_actions.last_in != app.session.uid {
+        (app.manufacture_actions.last, app.manufacture_actions.last_in) = (None, app.session.uid);
     }
     match spawn(app, setup, command, &params, false) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
@@ -1571,7 +1576,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, p
     // One line for each answer and one for all the problems: the list itself is in a pop-up. A
     // long one here ran off the panel and hid everything under it (George, 2026-12-22 and 23).
     check_lines(app, ui, setup);
-    let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
+    let last = last_of(app, setup);
     // The saved program shown: the picked one, else the one just posted. Its row says when it was
     // posted and under what name, so a line with its path is not needed too.
     let posted = app.manufacture_actions.posted.as_deref().filter(|_| last.is_some());
@@ -1637,6 +1642,12 @@ pub(crate) fn play_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, op
         let now = ctx.input(|i| i.time);
         ctx.data_mut(|d| d.insert_temp(since_id(), now));
     }
+}
+
+/// What the last press of either button gave for `setup` of the shown design.
+fn last_of<'a>(app: &'a SolveApp, setup: &str) -> Option<&'a Outcome> {
+    let state = &app.manufacture_actions;
+    state.last.as_ref().filter(|o| state.last_in == app.session.uid && o.setup == setup)
 }
 
 /// The background check's lines for `setup` (its switch is under the panel's view button): running (with Stop), what it found,
@@ -1781,7 +1792,7 @@ fn found<'a>(app: &'a SolveApp, setup: &str) -> [Found<'a>; 2] {
     let every = app.preferences.cam_check_every_operation;
     let so_far = || c.last_of(setup).filter(|d| d.so_far && still_holds(d, setup, revision(app, setup), c.now_of(setup), every)).map(|d| &d.outcome);
     let checked = checked_now(app, setup).or_else(so_far);
-    let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
+    let last = last_of(app, setup);
     [checked.map(|o| Found::new(o, None)), last.map(|o| Found::new(o, checked))].map(Option::unwrap_or_default)
 }
 

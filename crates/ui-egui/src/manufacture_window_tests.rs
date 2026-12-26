@@ -807,6 +807,15 @@ fn a_toolpath_name_cut_short_reads_whole_on_hover() {
     assert_eq!(tips(900.0), 1, "it fits: the row alone, no tip");
 }
 
+/// Bill on small-52: a toolpath's second line said "pocket2d".
+#[test]
+fn a_toolpaths_kind_is_said_as_its_button_on_the_ribbon_says_it() {
+    crate::i18n::install();
+    for (tag, words) in [("pocket2d", "2D Pocket"), ("adaptive3d", "3D Adaptive"), ("steep_shallow3d", "Steep and Shallow"), ("manual_nc", "Manual NC")] {
+        assert_eq!(kind_words(&json!({"kind": {"kind": "three_axis", "strategy": tag}})), words);
+    }
+}
+
 /// Bill's 30 in plate on small-20: a red 9 stood for 1 problem and 8 warnings, and names were cut
 /// to "Roug..." for numbers that were not there.
 #[test]

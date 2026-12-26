@@ -10,7 +10,7 @@
 //! its own; the pose and the tool's outline are cheap.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
@@ -169,7 +169,18 @@ impl PlaybackJob {
             notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
             played_machine(mfg, &placed, &ops, &mut notes)
         });
-        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine, roles, program })
+        Ok(Player {
+            current: RwLock::new(Arc::new(playback)),
+            job: Mutex::new(self),
+            ops,
+            skipped,
+            notes,
+            tenon,
+            machine,
+            roles,
+            program,
+            thin: AtomicUsize::new(1),
+        })
     }
 
     /// The setup's program, posted in memory and read back; `None`, and why in `notes`, when none
@@ -192,7 +203,12 @@ impl PlaybackJob {
     /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
     /// the notes of reading the setup, its blank's tenon and each played toolpath's moves' roles.
     /// The operations read from `program` play its moves.
-    fn plan(&self, cell: Option<f64>, program: Option<&ProgramRuns>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>, Roles), String> {
+    fn plan(
+        &self,
+        cell: Option<f64>,
+        program: Option<&ProgramRuns>,
+        stop: &AtomicBool,
+    ) -> Result<(Playback, Vec<String>, Option<DrawnTenon>, Roles), String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
@@ -337,7 +353,13 @@ pub struct Player {
     roles: Roles,
     /// The posted program, when it is what is played.
     program: Option<Arc<ProgramRuns>>,
+    /// How many of the playback's cells one of the drawn stock takes, once a moment had too much
+    /// detail: the moments after it are drawn alike.
+    thin: AtomicUsize,
 }
+
+/// The most cells of the playback one of the drawn stock takes.
+const MOST_THIN: usize = 27;
 
 impl Player {
     fn playback(&self) -> Arc<Playback> {
@@ -374,6 +396,13 @@ impl Player {
             }
         }
         Err("the in-process stock has too much detail to play".into())
+    }
+
+    /// How coarse the stock is drawn, mm, when its detail was too much to draw as it is worked out.
+    #[must_use]
+    pub fn drawn_coarser(&self) -> Option<f64> {
+        let by = self.thin.load(Ordering::Relaxed);
+        (by > 1).then(|| self.playback().cell() * by as f64)
     }
 
     /// The setup's length on the display clock, seconds.
@@ -508,8 +537,9 @@ impl Player {
         Some(machine_at(&m.machine, &m.wcs, m.offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
-    /// The stock as cut up to `t`, ready to draw; `stop` is asked while
-    /// cutting. Slow: for a thread of its own.
+    /// The stock as cut up to `t`, ready to draw; `stop` is asked while cutting. One with too much
+    /// detail to draw is drawn coarser ([`ShownStock::cell`] says how), and so is what is asked for
+    /// after it. Slow: for a thread of its own.
     ///
     /// # Errors
     /// Stopped ([`STOPPED`]), or a stock that at this moment has too much detail to draw.
@@ -520,11 +550,25 @@ impl Player {
         let stock = played.stock;
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
         let drawn = drawn(self.tenon, &stock);
-        let picture = drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
-        let struck = played.untouched.map(|u| picture.facing(&stock.dexels, &u)).unwrap_or_default();
+        let (picture, by) = loop {
+            let by = self.thin.load(Ordering::Relaxed);
+            let made =
+                if by > 1 { drawn.dexels.thinned(by).picture(MAX_PLAYED_TRIANGLES * 2) } else { drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2) };
+            match made {
+                Err(SimError::TooMuchWork(_)) if by < MOST_THIN => _ = self.thin.fetch_max(by * 3, Ordering::Relaxed),
+                made => break (made.map_err(|e| e.to_string())?, by),
+            }
+        };
+        let struck = played
+            .untouched
+            .map(|u| match by {
+                1 => picture.facing(&stock.dexels, &u),
+                by => picture.facing(&stock.dexels.thinned(by), &u.thinned(by)),
+            })
+            .unwrap_or_default();
         let picture = picture.moved(&drawn.frame);
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(ShownStock { struck: struck.into(), ..shown(&operation, picture, playback.cell(), Vec::new()) })
+        Ok(ShownStock { struck: struck.into(), ..shown(&operation, picture, playback.cell() * by as f64, Vec::new()) })
     }
 }
 

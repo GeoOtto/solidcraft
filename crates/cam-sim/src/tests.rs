@@ -6467,6 +6467,32 @@ fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
     assert!(gone.picture(1000).is_err());
 }
 
+/// Bill on small-52: a finely cut stock stopped following the tool in Simulate, being too much to
+/// draw. Drawn coarser it is the same stock, within one of the coarse columns.
+#[test]
+fn a_stock_too_fine_to_draw_is_drawn_coarser_in_the_same_place() {
+    let mut s = DexelStock::boxed([0.0; 3], [31.0, 20.0, 10.0], 0.1).unwrap();
+    let ball = Cutter::from_tool(&flat(3.0)).unwrap();
+    for k in 0..15 {
+        s.cut_pose(&ball, Vec3::new(2.0 * f64::from(k), 5.0, 5.0 + 0.2 * f64::from(k)), Vec3::Z);
+    }
+    let fine = s.picture(1_000_000).unwrap().triangles.len();
+    assert!(matches!(s.picture(fine / 2), Err(SimError::TooMuchWork(_))));
+    let thin = s.thinned(3);
+    assert!(thin.picture(fine / 2).is_ok() && (thin.cell() - 0.3).abs() < 1e-12);
+    let (a, b) = (s.bounds().unwrap(), thin.bounds().unwrap());
+    assert!([a.0.x - b.0.x, b.1.x - a.1.x, a.0.y - b.0.y, b.1.y - a.1.y].iter().all(|d| (-1e-9..0.15).contains(d)), "{a:?} {b:?}");
+    // Each coarse column is the one at its middle, or the nearest there is.
+    let (nx, ny) = thin.dims();
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        let ((x, y), (x0, y0), (mx, my)) = (thin.center(i, j), s.center(0, 0), s.dims());
+        let near = |v: f64, o: f64, n: usize| (((v - o) / s.cell()).round().max(0.0) as usize).min(n - 1);
+        assert_eq!(thin.column(i, j), s.column(near(x, x0, mx), near(y, y0, my)));
+    }
+    assert_eq!(s.thinned(1), s);
+    assert!(s.thinned(usize::MAX).dims() == (1, 1));
+}
+
 /// A box less a box, as a finished solid.
 struct Dented(BoxSolid, BoxSolid);
 

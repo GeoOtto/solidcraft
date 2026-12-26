@@ -37,7 +37,7 @@ pub(crate) enum Doing<K> {
     Waiting(WaitsFor),
     /// How far along it is, 0 to 1.
     Making(f64),
-    /// A person stopped it: nothing makes it by itself while it is `of` these values.
+    /// A person stopped it: nothing makes it by itself while its own values are those `of` it then.
     Stopped {
         of: K,
     },
@@ -142,13 +142,20 @@ pub(crate) struct Work<K> {
     next: u64,
 }
 
+/// What a toolpath is made from.
+pub(crate) trait Made: Clone + PartialEq {
+    /// Whether the toolpath's own values are the same in both, whatever it reads of others. A Stop
+    /// holds for these: another toolpath's edit doesn't start one a person stopped.
+    fn same_values(&self, other: &Self) -> bool;
+}
+
 impl<K> Default for Work<K> {
     fn default() -> Self {
         Work { doing: BTreeMap::new(), asks: Vec::new(), jobs: Vec::new(), then: None, next: 0 }
     }
 }
 
-impl<K: Clone + PartialEq> Work<K> {
+impl<K: Made> Work<K> {
     /// What is being done about `operation`'s toolpath; `None`: nothing.
     pub(crate) fn of(&self, operation: &str) -> Option<&Doing<K>> {
         self.doing.get(operation)
@@ -302,7 +309,8 @@ impl<K: Clone + PartialEq> Work<K> {
             Who::Live => {
                 // Not what a person stopped, nor what can't be made, while nothing has changed.
                 toolpaths.retain(|(o, k)| match self.doing.get(o) {
-                    Some(Doing::Stopped { of } | Doing::Failed { of, .. }) => of != k,
+                    Some(Doing::Stopped { of }) => !of.same_values(k),
+                    Some(Doing::Failed { of, .. }) => of != k,
                     _ => true,
                 });
                 // A person waits for these already.
@@ -395,7 +403,8 @@ impl<K: Clone + PartialEq> Work<K> {
         }
         self.doing.retain(|operation, d| match (is(operation), d) {
             (None, _) => false,
-            (Some(k), Doing::Stopped { of } | Doing::Failed { of, .. }) => of == k,
+            (Some(k), Doing::Stopped { of }) => of.same_values(k),
+            (Some(k), Doing::Failed { of, .. }) => of == k,
             (Some(_), _) => true,
         });
         if let Some(then) = &mut self.then {
@@ -436,6 +445,13 @@ impl<K: Clone + PartialEq> Work<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its tens are the toolpath's own values, its ones what it reads of others.
+    impl Made for u8 {
+        fn same_values(&self, other: &Self) -> bool {
+            self / 10 == other / 10
+        }
+    }
 
     fn list(of: &[(&str, u8)]) -> Vec<(String, u8)> {
         of.iter().map(|(o, k)| (o.to_string(), *k)).collect()
@@ -482,11 +498,24 @@ mod tests {
         }
         assert!(w.step(asked(Who::Live, &[("a", 1), ("b", 1), ("c", 1)])).is_empty(), "not made by itself");
         // b's values change: that one is due again.
-        let _ = w.step(Event::Design { now: list(&[("a", 1), ("b", 2), ("c", 1)]) });
-        let (_, ops) = started(&w.step(asked(Who::Live, &[("a", 1), ("b", 2), ("c", 1)])));
+        let _ = w.step(Event::Design { now: list(&[("a", 1), ("b", 12), ("c", 1)]) });
+        let (_, ops) = started(&w.step(asked(Who::Live, &[("a", 1), ("b", 12), ("c", 1)])));
         assert_eq!(ops, ["b"]);
         let (_, ops) = started(&w.step(asked(Who::Person, &[("a", 1)])));
         assert_eq!(ops, ["a"], "asked for: made");
+    }
+
+    /// Bill on small-52: with two toolpaths stopped, an edit to the pocket before them started both.
+    #[test]
+    fn a_stop_holds_through_an_edit_to_a_toolpath_it_reads() {
+        let mut w = Work::default();
+        let _ = w.step(asked(Who::Person, &[("b", 1), ("c", 1)]));
+        let _ = w.step(Event::StopPressed);
+        let now = [("a", 12), ("b", 2), ("c", 2)];
+        let _ = w.step(Event::Design { now: list(&now) });
+        assert_eq!(w.stopped().collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!(started(&w.step(asked(Who::Live, &now))).1, ["a"], "the one that was edited");
+        assert_eq!(started(&w.step(Event::StopPressed).into_iter().chain(w.step(asked(Who::Person, &now))).collect::<Vec<_>>()).1, ["a", "b", "c"]);
     }
 
     #[test]

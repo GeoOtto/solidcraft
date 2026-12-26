@@ -341,6 +341,7 @@ pub(super) fn make_room(store: &mut Vec<Entry>, session: u64, op_id: &str, draft
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MadeFrom {
     key: Option<(u64, String)>,
+    own: Option<u64>,
     edits: Option<u64>,
     model: u64,
     off: bool,
@@ -350,6 +351,12 @@ impl MadeFrom {
     /// Whether the toolpath is suppressed.
     pub fn off(&self) -> bool {
         self.off
+    }
+
+    /// Whether the toolpath's own values, its tool, its setup, its hand edits and the model are the
+    /// same in both, whatever it reads of other toolpaths.
+    pub fn same_values(&self, other: &Self) -> bool {
+        self.own.is_some() && (self.own, self.edits, self.model, self.off) == (other.own, other.edits, other.model, other.off)
     }
 }
 
@@ -370,7 +377,8 @@ pub fn made_from(s: &Session) -> Arc<MadeFromAll> {
     }
     let model = model_number(s);
     let ops = s.doc.manufacture.setups.iter().flat_map(|su| &su.operations);
-    let one = |o: &Operation| MadeFrom { key: key_kept(s, &o.id, &files), edits: edits_of(s, &o.id), model, off: o.suppressed };
+    let one =
+        |o: &Operation| MadeFrom { key: key_kept(s, &o.id, &files), own: own_values(s, &o.id), edits: edits_of(s, &o.id), model, off: o.suppressed };
     let all: Arc<MadeFromAll> = Arc::new(ops.map(|o| (o.id.clone(), one(o))).collect());
     let mut last = last();
     last.retain(|(uid, ..)| *uid != s.uid);

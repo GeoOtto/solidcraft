@@ -297,6 +297,16 @@ impl DexelStock {
         self.columns.get(j * self.nx + i).map_or(&[], |c| &**c)
     }
 
+    /// A stock of `dims` columns `by` cells wide, its first centred `at` cells from this one's, each
+    /// holding what this one's column `from` holds.
+    pub(crate) fn sampled(&self, dims: (usize, usize), at: (f64, f64), by: usize, from: impl Fn(usize, usize) -> (usize, usize)) -> DexelStock {
+        let (nx, ny) = dims;
+        let column = |(i, j): (usize, usize)| self.columns.get(j * self.nx + i).cloned().unwrap_or_default();
+        let columns = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| column(from(i, j))).collect();
+        let (x0, y0) = (self.x0 + at.0 * self.cell, self.y0 + at.1 * self.cell);
+        DexelStock { x0, y0, cell: self.cell * by as f64, nx, ny, columns, top: self.top }
+    }
+
     /// Rounds every height to a multiple of `step`, outward, so material is only added, and joins
     /// the pieces of a column with nothing left between them. A height within a millionth of a
     /// step of a multiple is that multiple.

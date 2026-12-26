@@ -1117,9 +1117,13 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
     // Nothing of the list is drawn in the panel: only the count.
     let mut h = crate::scenario::Harness::new();
-    h.app.manufacture_actions.last = Some(o);
+    (h.app.manufacture_actions.last, h.app.manufacture_actions.last_in) = (Some(o), h.app.session.uid);
     let found = found_lines(&h.app, "s");
     assert_eq!(found.len(), 51);
+    // The design opened again from its file has the same setups, and nothing of that post.
+    h.app.manufacture_actions.last_in += 1;
+    assert!(found_lines(&h.app, "s").is_empty() && last_of(&h.app, "s").is_none());
+    h.app.manufacture_actions.last_in -= 1;
     assert!(found_lines(&h.app, "other").is_empty());
     let (words, red) = crate::manufacture_warnings::summary(found_counts(&h.app, "s")).unwrap();
     assert!(red && words.contains("31") && words.contains("20"), "{words}");
