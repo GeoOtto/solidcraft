@@ -1011,7 +1011,8 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let (off, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
     assert!(gouges(&off) > 0, "the tap is suppressed: {off:?}");
     suppress(&mut s, false);
-    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -1.0]);
+    // The tap stops a pitch, 1 mm, above the floor, so this is 1 mm past it.
+    let (made, deeper) = as_made_and_shifted(&mut s, &setup, &tapped, [0.0, 0.0, -2.0]);
     assert!(made.hits.is_empty() && made.partly.is_empty() && made.unchecked.is_empty(), "{made:?}");
     assert!(gouges(&deeper) > 0, "a millimetre past the floor: {deeper:?}");
     let (_, beside) = as_made_and_shifted(&mut s, &setup, &tapped, [-10.0, 0.0, 0.0]);
