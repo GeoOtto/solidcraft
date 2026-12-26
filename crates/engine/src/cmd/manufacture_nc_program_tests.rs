@@ -185,7 +185,16 @@ fn a_program_posted_over_its_last_file_keeps_the_earlier_one() {
         files.unwrap_or_else(|_| Vec::<String>::new()).contains(&was)
     };
     assert!(!archived());
-    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path, "keep_earlier": true}));
+    // With nowhere to put it the program there stays, and nothing half done lies beside it.
+    let again = json!({"setup": setup, "path": path, "keep_earlier": true});
+    let archive = gcode.join("Archive G-code");
+    std::fs::write(&archive, "a file where the folder goes").unwrap();
+    let names = || std::fs::read_dir(&gcode).unwrap().map(|f| f.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+    let before = names();
+    refused(&mut s, "cam.post", again.clone());
+    assert_eq!((std::fs::read_to_string(&path).unwrap(), names()), (was.clone(), before));
+    std::fs::remove_file(&archive).unwrap();
+    let r = run(&mut s, "cam.post", again);
     assert!(archived() && std::fs::read_to_string(&path).unwrap() != was, "{r}");
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
