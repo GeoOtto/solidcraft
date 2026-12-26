@@ -3,10 +3,10 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, PartRole, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
-use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
+use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_housing, vise_with_soft_jaws, write_vise};
 use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
 use super::*;
 
@@ -281,7 +281,7 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     let mut bare = vise(&hash);
     bare.seat = None;
     let mut st = setup(stock(), bare, plain());
-    let k = fixture_keepout_doubting(&st, &[], &[], (Some(dir.path()), None), &SAME_FRAME, Bodies::Stepped, &|| false);
+    let k = fixture_keepout_doubting(&st, &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
     assert_eq!(k.boxes.len(), 3, "still kept clear of");
     assert_eq!(k.doubted, [("vise".to_string(), PLACE_GUESSED.to_string())]);
     assert!(k.unchecked.is_empty(), "it was read: {:?}", k.unchecked);
@@ -301,15 +301,7 @@ fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
     let mut def = vise(&hash);
     def.slide = def.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
     let said = |def: &solidcraft_doc::manufacture::model::FixtureDef| {
-        let k = fixture_keepout_doubting(
-            &setup(stock(), def.clone(), plain()),
-            &[],
-            &[],
-            (Some(dir.path()), None),
-            &SAME_FRAME,
-            Bodies::Stepped,
-            &|| false,
-        );
+        let k = fixture_keepout_doubting(&setup(stock(), def.clone(), plain()), &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
         assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
         k.doubted
     };
@@ -338,7 +330,7 @@ fn a_jaw_in_the_stock_itself_is_said_and_one_in_the_box_around_it_is_not() {
     let casting = [("Casting".to_string(), solidcraft_kernel::box_solid(v(around.0), v(around.1)).unwrap())];
     let said = |stock: Stock, def: &solidcraft_doc::manufacture::model::FixtureDef, bodies: &[(String, Body)]| {
         let st = setup(stock, def.clone(), plain());
-        let k = fixture_keepout_doubting(&st, &[], bodies, (Some(dir.path()), Some(around)), &SAME_FRAME, Bodies::Stepped, &|| false);
+        let k = fixture_keepout_doubting(&st, &[], bodies, (Some(dir.path()), Some(around)), &SAME_FRAME, &|| false);
         assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
         k.doubted.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
     };
@@ -447,26 +439,7 @@ fn the_room_over_a_stepped_jaws_step_is_free() {
 #[test]
 fn the_open_bed_beside_a_vises_housing_is_free_and_a_nut_under_the_part_is_not() {
     let dir = folder();
-    let mut s = crate::Session::default();
-    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
-    let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
-        let size = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
-        run("solid.box", size);
-    };
-    // Bed at z 50 with the housing 28.5 over it behind the fixed jaw, and a nut standing 21.6 up
-    // between the jaws, from y 10.
-    block("Body", [-60.0, -90.0, 0.0], [120.0, 200.0, 50.0]);
-    block("Housing", [-60.0, -90.0, 50.0], [120.0, 60.0, 28.5]);
-    block("Fixed", [-60.0, -20.0, 50.0], [120.0, 20.0, 40.0]);
-    block("Moving", [-60.0, 50.0, 50.0], [120.0, 20.0, 40.0]);
-    block("Nut", [-25.0, 10.0, 0.0], [50.0, 30.0, 71.6]);
-    run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
-    let path = dir.path().join("vise.step");
-    run("file.export", json!({"path": path.to_string_lossy()}));
-    let mut def = vise(&sha256_hex(&std::fs::read(&path).unwrap()));
-    if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
-        part.bodies.push("Nut".into());
-    }
+    let def = vise_with_housing(dir.path());
     let mut st = setup(stock(), def, FixtureConfig { grip: Some(10.0), ..plain() });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);
@@ -481,9 +454,8 @@ fn the_open_bed_beside_a_vises_housing_is_free_and_a_nut_under_the_part_is_not()
     assert!(!metal(5.0, 0.1) && metal(5.0, -0.1), "open down to the bed: {base:?}");
     assert!(metal(15.0, 21.0) && !metal(15.0, 22.0), "the nut");
     assert!(metal(-50.0, 28.0) && !metal(-50.0, 29.0), "the housing");
-    // For a probe, and seen along a tilted work plane, the bed is one box up to the housing's top.
+    // Seen along a tilted work plane, the bed is one box up to the housing's top.
     let one = |k: FixtureKeepout| k.boxes.iter().filter(|b| b.piece == "Vise").count();
-    assert_eq!(one(fixture_keepout_as_cut(&st, &[], Some(dir.path()), None, &SAME_FRAME, (None, Bodies::Whole), &|| false)), 2);
     let side = wcs_to_work_plane([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]).unwrap();
     assert_eq!(one(fixture_keepout(&st, &[], Some(dir.path()), None, &side, &|| false)), 2);
     // A fixture of the design's own is read the same way.

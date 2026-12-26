@@ -210,22 +210,6 @@ fn jaw_of(u: &FixtureUse, body: &str) -> Option<&'static str> {
     }
 }
 
-/// How a fixture body that is no jaw is kept clear of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bodies {
-    /// Level by level, its open room free.
-    Stepped,
-    /// As one box up to its highest point: a probe is kept out of all of it.
-    Whole,
-}
-
-impl Bodies {
-    /// How the toolpath `op` keeps clear of them.
-    pub(crate) fn of(op: &Operation) -> Self {
-        if super::manufacture_toolpath::is_probing(op) { Self::Whole } else { Self::Stepped }
-    }
-}
-
 /// The fixtures of `setup` for an operation whose frame is `wcs_to_frame` from the setup's WCS
 /// ([`SAME_FRAME`] for a three-axis operation; for a work plane given in the WCS, the inverse of
 /// its frame's matrix). `design` are the design's fixture bodies (`Setup.fixture_bodies`), by
@@ -241,7 +225,7 @@ pub fn fixture_keepout(
     wcs_to_frame: &[[f64; 4]; 4],
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, (None, Bodies::Stepped), None, cancel)
+    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, None, cancel)
 }
 
 /// [`fixture_keepout`] for making a toolpath: also says in [`FixtureKeepout::doubted`] where the
@@ -253,10 +237,9 @@ pub(crate) fn fixture_keepout_doubting(
     stock: &[(String, Body)],
     (folder, stock_box): (Option<&Path>, Option<StockBox>),
     wcs_to_frame: &[[f64; 4]; 4],
-    shape: Bodies,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, (None, shape), Some(stock), cancel)
+    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, Some(stock), cancel)
 }
 
 /// [`fixture_keepout`] with the soft jaws as they are cut to `held` (what the setup's jaws hold),
@@ -268,7 +251,7 @@ pub fn fixture_keepout_as_cut(
     folder: Option<&Path>,
     stock_box: Option<StockBox>,
     wcs_to_frame: &[[f64; 4]; 4],
-    held: (Option<&Held>, Bodies),
+    held: Option<&Held>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
     keepout_of(setup, design, (folder, stock_box), wcs_to_frame, held, None, cancel)
@@ -279,7 +262,7 @@ fn keepout_of(
     design: &[(String, Body)],
     (folder, stock_box): (Option<&Path>, Option<StockBox>),
     wcs_to_frame: &[[f64; 4]; 4],
-    (held, shape): (Option<&Held>, Bodies),
+    held: Option<&Held>,
     stock: Option<&[(String, Body)]>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
@@ -287,7 +270,7 @@ fn keepout_of(
     // Looked at straight down. At an angle nothing of a body stands level, so it is one box.
     let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;
     let stepped = |moved: &Body, whole: Corners| {
-        if upright && shape == Bodies::Stepped { manufacture_fixture_steps::body_boxes(moved, whole) } else { vec![whole] }
+        if upright { manufacture_fixture_steps::body_boxes(moved, whole) } else { vec![whole] }
     };
     match solids_to_keep_off(setup, folder, stock_box, cancel) {
         Ok(solids) => {

@@ -5,7 +5,7 @@ use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, Frame, JawCut, Setup, SetupFinding, SoftJawNote, Stock};
 use solidcraft_math::prelude::*;
 
-use super::super::manufacture_fixture_keepout::{Bodies, FixtureKeepout, SAME_FRAME, fixture_keepout, fixture_keepout_as_cut};
+use super::super::manufacture_fixture_keepout::{FixtureKeepout, SAME_FRAME, fixture_keepout, fixture_keepout_as_cut};
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
 use super::*;
 use crate::Session;
@@ -124,7 +124,7 @@ fn the_check_sees_the_pocket_and_generate_the_blank() {
         let at = solidcraft_cam_toolpath::Vec2::new(x, y);
         k.section(low, 100.0, 0.01).iter().any(|(_, r)| solidcraft_math::Region2Geom::contains(r, at))
     };
-    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, (Some(&now), Bodies::Stepped), &|| false);
+    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&now), &|| false);
     let blank = fixture_keepout(&setup, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     // Jaw tops at -20, the pocket's floor at -30; the fixed jaw reaches in to y 5.
     for (what, x, y, low, as_cut, as_blank) in [
@@ -141,12 +141,8 @@ fn the_check_sees_the_pocket_and_generate_the_blank() {
     assert_eq!((cut.boxes.clone(), cut.top()), (blank.boxes.clone(), blank.top()));
     // Nothing held, or seen from the side: the whole blank.
     let side = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
-    assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &side, (Some(&now), Bodies::Stepped), &|| false).pockets.is_empty());
-    assert!(
-        fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, (Some(&Held::default()), Bodies::Stepped), &|| false)
-            .pockets
-            .is_empty()
-    );
+    assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &side, Some(&now), &|| false).pockets.is_empty());
+    assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&Held::default()), &|| false).pockets.is_empty());
 }
 
 /// A jaw with a step is a box per step, and the pocket is taken out of every one it goes through.
@@ -159,7 +155,7 @@ fn a_stepped_jaws_pocket_goes_through_all_its_boxes() {
     let hash = solids_tests::write_vise_less(dir.path(), &[("Fixed", fixed.0, fixed.1), ("Moving", moving.0, moving.1)]);
     let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
     let (s, setup) = held_in(&hash, "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
-    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, (Some(&held_now(&s, &setup)), Bodies::Stepped), &|| false);
+    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&held_now(&s, &setup)), &|| false);
     assert!(cut.unchecked.is_empty(), "{:?}", cut.unchecked);
     assert_eq!((cut.boxes.len(), cut.pockets.len()), (5, 4), "{:?}", cut.boxes);
     let inside = |x: f64, y: f64, low: f64| {

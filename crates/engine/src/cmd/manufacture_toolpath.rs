@@ -7371,7 +7371,7 @@ fn fixtures_of(
     op: &Operation,
     stop: Stop<'_>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
-    use super::manufacture_fixture_keepout::{Bodies, fixture_keepout_doubting, wcs_to_operation};
+    use super::manufacture_fixture_keepout::{fixture_keepout_doubting, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
         return None;
     }
@@ -7382,7 +7382,7 @@ fn fixtures_of(
     let stock = read(&setup.stock.bodies());
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout_doubting(setup, &design, &stock, (folder, stock_box), &to_frame, Bodies::of(op), &|| stopped(stop));
+    let keepout = fixture_keepout_doubting(setup, &design, &stock, (folder, stock_box), &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
@@ -7404,7 +7404,7 @@ pub(crate) fn library_fixture_hits(
     reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
-    use super::manufacture_fixture_keepout::{Bodies, fixture_keepout_as_cut, wcs_to_operation};
+    use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
     use super::manufacture_soft_jaws as soft_jaws;
     let to_frame = wcs_to_operation(op).ok_or_else(|| "the toolpath's work plane could not be read".to_string())?;
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
@@ -7414,7 +7414,7 @@ pub(crate) fn library_fixture_hits(
     // The design's fixture bodies are the part check's own, not asked about here: said as not read,
     // they would be said as not checked, which they are.
     let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
-    let mut keepout = fixture_keepout_as_cut(&library, &[], folder, fixture_stock_box(s, setup), &to_frame, (held.as_ref(), Bodies::of(op)), cancel);
+    let mut keepout = fixture_keepout_as_cut(&library, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
     let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
