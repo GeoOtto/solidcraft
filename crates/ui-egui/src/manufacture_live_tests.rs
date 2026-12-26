@@ -463,8 +463,7 @@ fn open_form_at_rest(h: &mut Harness) -> Operation {
     saved
 }
 
-/// The saved toolpaths wait while the open form's own is being made, then are made (Verify Vera,
-/// 2026-12-24): both at once are both slower.
+/// The saved toolpaths wait while the open form's own is being made, then are made: both at once are both slower.
 #[test]
 fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     use solidcraft_engine::cmd::manufacture_toolpath as mt;

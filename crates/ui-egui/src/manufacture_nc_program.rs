@@ -1,9 +1,8 @@
-//! A setup's saved NC programs in the Manufacture panel (George, 2026-12-26: "What happened to the
-//! nc program style posting"): each has a row under the setup's toolpaths that says when it was
+//! A setup's saved NC programs in the Manufacture panel:
+//! each has a row under the setup's toolpaths that says when it was
 //! posted and whether anything was changed since, a right-click menu, and a form with its name,
 //! number, machine, folder and toolpaths. The form opens at a setup's first post; after that Post
-//! writes the program again with the same choices, and a double-click opens the form (George's
-//! pick, 2026-12-26: "Post again right away").
+//! writes the program again with the same choices, and a double-click opens the form.
 
 use egui::{FontId, Rect, Sense, pos2, vec2};
 use serde_json::{Value, json};
@@ -252,7 +251,7 @@ pub(crate) fn detail(app: &SolveApp, ui: &mut egui::Ui, id: &str, timed: bool) {
 }
 
 /// A program being made at a setup's first post, or changed. Its boxes start with what it posts
-/// under now (George, 2026-12-17: nothing blank); one left as it was follows the setup and the
+/// under now; one left as it was follows the setup and the
 /// shop's standard.
 #[derive(Clone, Debug)]
 pub struct ProgramForm {

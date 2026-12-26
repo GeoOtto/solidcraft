@@ -1,5 +1,4 @@
-//! What a post is for, picked in an NC program's form or its menu (George, 2026-12-23: "do we have
-//! a way to do try posts when proving a program?"), and the short part name for a control that
+//! What a post is for, picked in an NC program's form or its menu, and the short part name for a control that
 //! can't take a long program name ("a machine that can't have a long name like the mazak"). The
 //! names, numbers and what goes to the archive are the engine's (`cam.post`'s `post_as`).
 

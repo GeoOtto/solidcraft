@@ -273,7 +273,7 @@ fn click(h: &mut Harness, id: &str) {
     h.frames(2);
 }
 
-/// George's pick, 2026-12-26: the simulation plays along the bottom of the view, and the panel
+/// The simulation plays along the bottom of the view, and the panel
 /// keeps its toolpaths, the one being cut lit.
 #[test]
 fn the_simulation_is_worked_from_the_bar_along_the_bottom_of_the_view() {
@@ -326,7 +326,7 @@ fn the_simulation_is_worked_from_the_bar_along_the_bottom_of_the_view() {
     assert_eq!((phase(&h.ctx).as_str(), bar::card_rect(&h.ctx)), ("closed", None));
 }
 
-/// George, 2026-12-25: "G-code when a Haas is picked", else the toolpaths. The lines of the program
+/// Opens on the G-code when a Haas is picked, else the toolpaths. The lines of the program
 /// show in the view and can be put away; what is picked by hand holds for the next Simulate.
 #[test]
 fn the_bar_switches_between_the_toolpaths_and_the_g_code() {

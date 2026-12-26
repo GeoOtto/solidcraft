@@ -1,5 +1,4 @@
-//! Simulate playing the posted program instead of the toolpaths (George, 2026-12-24: "Does our
-//! simulation simulate the gcode itself? ... It's more accurate"): the setup's program is posted
+//! Simulate playing the posted program instead of the toolpaths: the setup's program is posted
 //! in memory with its machine's own post, read back, and each operation's moves in it take the
 //! place of its toolpath's. Nothing is written to disk.
 //!

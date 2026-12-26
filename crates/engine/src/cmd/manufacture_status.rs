@@ -94,8 +94,8 @@ impl Statuses {
         &self.made
     }
 
-    /// The last one made of each that is out of date, drawn faded while its new one is made
-    /// (George, 2026-12-08: the old path marked out of date). One made for an open form's unsaved
+    /// The last one made of each that is out of date, drawn faded while its new one is made.
+    /// One made for an open form's unsaved
     /// values is never among them: it was not the saved operation's.
     pub fn faded(&self) -> &[ShownToolpath] {
         &self.faded

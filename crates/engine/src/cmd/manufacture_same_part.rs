@@ -56,8 +56,7 @@ type Carry = [Option<usize>; 3];
 
 /// Which faces, edges and corners the picks of a toolpath, and of the toolpaths and setups it
 /// reads, named when it was made. Names follow the design's features, so the same metal made
-/// another way can have them elsewhere, and making the toolpath again would then cut there
-/// (Verify Vera, 2026-12-25).
+/// another way can have them elsewhere, and making the toolpath again would then cut there.
 pub(super) struct Picks {
     /// Every text the operations and setups hold, whatever it is: a pick is "<body>::<name>" in
     /// one text (a geometry reference), or the name alone beside its body's (a zero's or a
@@ -257,7 +256,7 @@ mod tests {
 
     /// The same metal made another way can have a picked face's name on another face: that pick's
     /// toolpath is out of date, for making it again would cut there. So is one with no pick of its
-    /// own that reads the stock the first one leaves (Verify Vera, 2026-12-25).
+    /// own that reads the stock the first one leaves.
     #[test]
     fn a_picked_hole_whose_name_is_on_an_equal_one_leaves_what_reads_it_out_of_date() {
         let (mut s, setup) = two_holes("Part", false);

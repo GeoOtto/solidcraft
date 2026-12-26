@@ -1,6 +1,6 @@
 //! A toolpath's row in the main Manufacture panel: its picture and name, then its tool, its cut
-//! time and its marks in columns that line up from row to row. George picked both looks
-//! (2026-12-26, "I like both, can we make it an option"): one line each, or two with the tool, the
+//! time and its marks in columns that line up from row to row. Two looks to
+//! pick from: one line each, or two with the tool, the
 //! kind of toolpath and the time under the name.
 
 use egui::{FontId, Rect, Response, Sense, pos2, vec2};

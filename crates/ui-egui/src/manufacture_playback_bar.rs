@@ -1,6 +1,5 @@
-//! The simulation's controls along the bottom of the view, as under a video (George's pick,
-//! 2026-12-26: "Plays like a video under the part. Your toolpaths stay on the left, and the one
-//! being cut is lit"), with what Simulate found behind one press, and the program's lines at the
+//! The simulation's controls along the bottom of the view, as under a video,
+//! with what Simulate found behind one press, and the program's lines at the
 //! view's top right while the G-code is played.
 
 use egui::{Rect, Response, Sense, pos2, vec2};
@@ -99,8 +98,7 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
                 other = controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, icon.unwrap_or("cam"), found, made_up);
             } else {
                 // Until it plays, the time since Simulate was pressed counts up, so a long first read
-                // (toolpaths still generating, the stock being cut) is seen to be working (Bill's run
-                // on a big job, 2026-12-10: nine quiet seconds).
+                // (toolpaths still generating, the stock being cut) is seen to be working.
                 let words = if st.waiting.is_some() { tr!("ui.cam.playback_waiting_generate") } else { tr!("ui.cam.playback_getting_ready") };
                 let waited = clock((ui.input(|i| i.time) - st.opened).max(0.0));
                 ui_kit::text(ui, &format!("{words} {waited}"), ui_kit::Text::Note("cam_playback_getting_ready"));
@@ -325,7 +323,7 @@ fn strip(ui: &mut egui::Ui, player: &Player, at: f64, marks: &[PlayMark], found:
         // A hair's gap between blocks, so two toolpaths never read as one.
         let block = Rect::from_min_max(pos2(x(a), blocks_at.top()), pos2((x(b) - 1.0).max(x(a) + 1.0), blocks_at.bottom()));
         // The others in the same blue, lighter, every other one a shade apart: a near-black block
-        // read as "missing" (Bill's run, 2026-12-10).
+        // read as "missing".
         let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.accent, 1.0, if k % 2 == 0 { 120 } else { 80 }) };
         painter.rect_filled(block, t.radius_sm, colour);
         if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
@@ -420,8 +418,8 @@ fn choices(ui: &mut egui::Ui, st: &mut State, player: &Player, lines: &mut u8) -
     (picked && (plays == 1) != st.program).then_some(plays == 1)
 }
 
-/// Two or three choices side by side in one box, each with its picture in its own colours (George,
-/// 2026-12-26, of pictures in one ink: "you made less colorful"), the picked one blue. Whether
+/// Two or three choices side by side in one box, each with its picture in its own colours,
+/// the picked one blue. Whether
 /// another was picked.
 fn side_by_side(ui: &mut egui::Ui, picked: &mut usize, words: &[&str], icons: &[&str], targets: &[&str], tip: &str) -> bool {
     let t = Tokens::get();

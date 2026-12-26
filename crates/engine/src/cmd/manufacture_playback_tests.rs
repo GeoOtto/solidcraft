@@ -308,7 +308,7 @@ fn what_the_program_cannot_be_followed_in_is_played_from_its_toolpath_and_a_prob
     assert!((volume(&a) - volume(&b)).abs() < 1.0, "{} vs {}", volume(&a), volume(&b));
 }
 
-/// Verify Vera on #869: a toolpath is never played with another one's moves for having its name.
+/// A toolpath is never played with another one's moves for having its name.
 #[test]
 fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
     use solidcraft_kernel::FaceSurface;

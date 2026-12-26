@@ -50,7 +50,7 @@ fn wait_for_post(h: &mut Harness, id: &str, before: Option<&str>) {
     });
 }
 
-/// George's pick of 2026-12-26, "Post again right away": the form opens the first time, after that
+/// The form opens the first time, after that
 /// Post writes the program again with the same choices, and a double-click opens the form.
 #[test]
 fn post_opens_the_form_once_and_then_writes_the_program_again() {

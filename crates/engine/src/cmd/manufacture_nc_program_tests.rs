@@ -34,7 +34,6 @@ fn file_of(r: &Value) -> String {
     std::path::Path::new(r["program"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()
 }
 
-/// George, 2026-12-26: "What happened to the nc program style posting".
 #[test]
 fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
     let (mut s, setup, op) = session_with_setup("OP50");

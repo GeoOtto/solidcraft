@@ -15,7 +15,7 @@ fn told(programs: &[&[&str]], posted: &[(&str, &str)], one_run: bool) -> Vec<Str
     section_operations(&programs, &posted, one_run).iter().map(|p| p.iter().map(|(_, of)| word(of)).collect::<Vec<_>>().join(" ")).collect()
 }
 
-/// A toolpath is never tied to another one's lines (Verify Vera on #869): those of one name go by
+/// A toolpath is never tied to another one's lines: those of one name go by
 /// their order only where none is missing and the order is known.
 #[test]
 fn toolpaths_of_one_name_are_told_apart_only_where_their_order_is_certain() {

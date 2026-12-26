@@ -712,6 +712,7 @@ impl PartSolid {
     /// Sets in `told` the side of each of `points` too near a face for a cube of its own (`cubes`):
     /// that of two points further off that face, read off theirs. A tool finishing a wall has nearly
     /// all of its points there, and each would cost the kernel up to three asks on the whole body.
+    /// The two can be in one cube: then both agree by one answer, held by its three asks as any cube's is.
     #[allow(clippy::too_many_arguments)]
     fn by_further_cubes(
         &self,

@@ -1,5 +1,5 @@
 //! Simulation playback in the view: the tool moving along a setup's toolpaths over the stock as
-//! cut so far (George, 2026-12-07: he expects "simulation" to move). Its controls (play, steps, the
+//! cut so far. Its controls (play, steps, the
 //! setup's time, speed) stand along the bottom of the view ([`bar`]); the viewport draws the stock
 //! and the tool. The engine reads the setup (`manufacture_playback`) and cuts the
 //! stock on threads of their own; the tool's place is asked every frame, the stock a few times
@@ -319,7 +319,7 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on:
     let job = match begin_playback(&app.session, setup) {
         Ok(job) => {
             // Unless picked: the G-code with a Haas, the toolpaths with no machine or one whose
-            // programs can't be read back (George, 2026-12-25).
+            // programs can't be read back.
             st.program = st.picked.unwrap_or_else(|| job.has_program());
             if st.program { job.from_program() } else { job }
         }

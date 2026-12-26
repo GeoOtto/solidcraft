@@ -1130,8 +1130,7 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
 }
 
 /// The view button's list turns the toolpaths' second line on and off; it stays open for more than
-/// one, and the choice is a preference, so the next start has it (George, 2026-12-26: "I like
-/// both, can we make it an option").
+/// one, and the choice is a preference, so the next start has it.
 #[test]
 fn the_view_button_switches_between_one_line_and_two_for_each_toolpath() {
     let mut h = two_faces();

@@ -1,5 +1,5 @@
-//! The NC programs a design keeps under its setups (George, 2026-12-26: "What happened to the nc
-//! program style posting"): what a post goes by (`cam.program.*`), and whether anything in one was
+//! The NC programs a design keeps under its setups:
+//! what a post goes by (`cam.program.*`), and whether anything in one was
 //! changed since it was posted.
 
 use std::collections::HashMap;

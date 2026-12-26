@@ -1,5 +1,5 @@
 //! The worker that makes a Generate's toolpaths off the window's thread: a long 3D toolpath must
-//! never leave the window stuck (George's Fusion pain). It makes them from a copy of the session,
+//! never leave the window stuck. It makes them from a copy of the session,
 //! which shares the session's toolpaths, so they show once made. What is made, for whom and in what
 //! turn is the work list's ([`crate::manufacture_making`]).
 
@@ -675,7 +675,7 @@ pub(crate) mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        // Generate never refuses (George, 2026-12-08): it has an empty toolpath whose finding says why.
+        // Generate never refuses: it has an empty toolpath whose finding says why.
         assert_eq!(ask_and_finish(&mut h, &json!({"operation": bad})), None);
         let t = h.app.run("cam.toolpath", json!({"operation": bad})).unwrap();
         assert_eq!(t["toolpath"]["findings"][0]["kind"], json!("not_made"), "{t}");

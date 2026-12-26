@@ -6979,8 +6979,8 @@ fn address(stop: &AtomicBool) -> usize {
 
 /// The toolpaths that the worker told to stop by `stops` ([`GenerateJob::run_each`]) still holds
 /// are free to be made again, those it was making on the way to one it was asked for included: the
-/// next Generate doesn't wait for a worker that is minutes from hearing its stop (George,
-/// 2026-12-24). Whatever that worker makes after its stop is never kept.
+/// next Generate doesn't wait for a worker that is minutes from hearing its stop.
+/// Whatever that worker makes after its stop is never kept.
 pub fn let_go_of(stops: &[AtomicBool]) {
     let theirs: Vec<usize> = stops.iter().map(address).collect();
     let (list, woken) = &MAKING;

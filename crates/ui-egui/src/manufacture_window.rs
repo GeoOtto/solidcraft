@@ -1225,8 +1225,7 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
 }
 
 /// Simulate, Post, the In-process stock box and the view button, above the part of the panel that
-/// scrolls: always in sight and always in one place, however many toolpaths and red lines there are
-/// (George's laptop, 2026-12-23).
+/// scrolls: always in sight and always in one place, however many toolpaths and red lines there are.
 fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
     let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
@@ -1245,8 +1244,7 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut Manufa
         let side = ui_kit::row_height();
         let gap = ui.spacing().item_spacing.x;
         if shows {
-            // In its full words where they fit, else the one word (George, 2026-12-26: "Where is
-            // the in process stock button").
+            // In its full words where they fit, else the one word.
             let room = ui.available_width() - side - gap;
             let fits = |words: &str| ui_kit::icon_label_width(ui, words, Some("cam_stock"), false) + side <= room;
             if let Some(words) = [tr!("ui.cam.show_stock"), tr!("ui.cam.show_stock_short")].into_iter().find(|w| fits(w)) {
@@ -1261,8 +1259,7 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut Manufa
     }
 }
 
-/// The button at the end of the top row: what the panel and the view show, each with its check mark
-/// (George, 2026-12-26: less on the panel, and one line or two for each toolpath as he picks).
+/// The button at the end of the top row: what the panel and the view show, each with its check mark.
 fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow) {
     let side = ui_kit::row_height();
     let (left, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(side), side), egui::Sense::hover());
@@ -1280,7 +1277,7 @@ fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow)
     let items = [
         item("cam_two_lines", tr!("ui.cam.two_lines"), "list", two_lines, tr!("help.cam.two_lines")),
         item("cam_color_by_feed", tr!("ui.cam.color_by_feed"), "appearance", w.feed_colours, ""),
-        // The Browser beside the tree, for the prints and annotations (George, 2026-12-21).
+        // The Browser beside the tree, for the prints and annotations.
         item("cam_show_browser", tr!("ui.cam.show_browser"), "document_browser", browser, tr!("help.cam.show_browser")),
         ui_kit::Item::sep(),
         item("cam_live_toolpaths", tr!("ui.cam.live_toolpaths"), "cam_generate", w.live_on, tr!("help.cam.live_toolpaths")),

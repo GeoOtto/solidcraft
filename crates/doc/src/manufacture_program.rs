@@ -1,6 +1,6 @@
 //! A saved NC program: what of a setup is posted, under which name and number, for which machine
-//! and to where, and what came of it last time (George, 2026-12-05: "I really like Fusion's NC
-//! program for posting"). One is made the first time a setup is posted; a copy of it with fewer
+//! and to where, and what came of it last time. One is made the first time a setup is posted; a copy
+//! of it with fewer
 //! toolpaths ticked splits roughing from finishing.
 
 use serde::{Deserialize, Serialize};
