@@ -1,0 +1,11 @@
+[package]
+# Include the ignored inputs staged by scripts/package-inputs.py before cargo package/publish.
+include = ["**"]
+name = "solidcraft-feature-print-dims"
+description = "SolidCraft print dimensions: which place on the part each dimension of a print is for"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

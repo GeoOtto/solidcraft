@@ -822,6 +822,73 @@ pub struct PrintLaidRowsParams {
     pub plane: u64,
 }
 
+/// Each dimension of a print by today's matching and settled together with its view's others.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintSettled {
+    pub rows: Vec<PrintSettledRow>,
+    /// How many rows today's matching puts somewhere, and how many settling them together does.
+    pub today: usize,
+    pub together: usize,
+    /// How many rows there are for each `why`.
+    pub reasons: std::collections::BTreeMap<String, usize>,
+    /// Rows of different sizes that settling together puts at one place of one view.
+    pub sharing: Vec<Vec<u32>>,
+    /// The places the rows name.
+    pub places: Vec<PrintPlaceSaid>,
+}
+
+/// One dimension both ways.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintSettledRow {
+    /// The balloon number.
+    pub number: u32,
+    pub text: String,
+    /// The match's word: `matched`, `several` or `outside`.
+    pub status: String,
+    /// The places today's matching puts it at; none where it waits for a person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub today: Vec<u32>,
+    /// How many places the print calls out ("4X"), where that is more than one: `together` may have
+    /// fewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// The places it has settled together with the others; none where it waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<u32>,
+    /// Why it is there, or why it waits.
+    pub why: String,
+    /// What a person checks on it whatever its place is, so Accept all leaves it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// Where it waits: the places it could be for, a likely one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<u32>,
+    /// The dimensions it clashes with, its own number with them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<u32>,
+}
+
+/// A place on the part, mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlaceSaid {
+    pub number: u32,
+    /// `length` or `round`.
+    pub what: String,
+    /// The length, or the diameter.
+    pub size: f64,
+    /// The way a length goes, or a round's axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub along: Option<[f64; 3]>,
+    /// Where a length starts and ends along that way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<f64>,
+    /// The middle of a round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<[f64; 3]>,
+}
+
 /// Where the print's callouts landed over the part.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PrintLaidRows {

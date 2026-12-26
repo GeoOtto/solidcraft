@@ -7523,6 +7523,7 @@ dependencies = [
  "solidcraft-feature-holes",
  "solidcraft-feature-mesh-fit",
  "solidcraft-feature-plastic",
+ "solidcraft-feature-print-dims",
  "solidcraft-feature-route",
  "solidcraft-feature-shaft-spline",
  "solidcraft-feature-sheet-metal",
@@ -7714,6 +7715,10 @@ dependencies = [
  "solidcraft-math",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "solidcraft-feature-print-dims"
+version = "0.67.1"
 
 [[package]]
 name = "solidcraft-feature-route"

@@ -110,6 +110,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("feature-shaft-spline", Class::Layer(1)),
     ("feature-mesh-fit", Class::Layer(1)),
     ("feature-plastic", Class::Layer(1)),
+    // which place on the part each dimension of a customer's print is for, on plain data (no workspace dependencies)
+    ("feature-print-dims", Class::Layer(1)),
     // weld symbols and their drawing, on geom's shapes; spot, seam and projection weld bodies through the kernel adapter
     ("feature-weld", Class::Layer(1)),
     // CAM: 2.5D milling toolpath strategies on exact planar regions, through kernel-api
