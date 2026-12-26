@@ -793,7 +793,8 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
             || !field.applies(now.1)
             || form.mine.typed.contains(&field)
             || follows_cusp(form, field)
-            || field == F::SpotEdge && !form.breaks_edge()
+            // Its box was a chamfer's width under another tool: a width typed there is the person's.
+            || field == F::SpotEdge && (!form.breaks_edge() || form.hole_chamfer_size != form.chamfer_size_filled)
         {
             continue;
         }

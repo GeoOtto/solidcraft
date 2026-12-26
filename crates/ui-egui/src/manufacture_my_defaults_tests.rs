@@ -750,4 +750,11 @@ fn a_spots_edge_break_is_a_default_of_its_own() {
     assert!(form.breaks_edge());
     follow(doc, &mut form, &Saved::new());
     near(mm(doc, &form.hole_chamfer_size), 0.254);
+    // A width typed while the chamfer mill was the tool stays under the spot drill.
+    pick_tool(doc, &mut form, "mill");
+    form.hole_chamfer_size = length_input::shown(doc, 1.016);
+    pick_tool(doc, &mut form, "spot");
+    follow(doc, &mut form, &mine);
+    assert!(form.breaks_edge());
+    near(mm(doc, &form.hole_chamfer_size), 1.016);
 }

@@ -1994,10 +1994,10 @@ impl OperationForm {
     }
 
     /// The cycle of the tool just picked: a tap taps, since under any other cycle it is pulled out of
-    /// its thread without turning back (home PC, 2026-12-26), and chamfers no hole. Any other tool
-    /// after a tap drills; a cycle picked for it stays. A reamer or a boring bar feeds back out: the
-    /// drill cycle pulls it through the finished hole at rapid (Paul, 2026-12-26). A tool that only starts or chamfers holes gets
-    /// its depth from its point, by the chamfer it leaves: the hole's bottom is no depth for it.
+    /// its thread without turning back, and chamfers no hole. Any other tool after a tap drills; a
+    /// cycle picked for it stays. A reamer or a boring bar feeds back out: the drill cycle pulls it
+    /// through the finished hole at rapid. A tool that only starts or chamfers holes gets its depth
+    /// from its point, by the chamfer it leaves: the hole's bottom is no depth for it.
     fn cycle_by_tool(&mut self, doc: &Document, tool: &Tool) {
         if self.strategy != StrategyChoice::Drill {
             return;
