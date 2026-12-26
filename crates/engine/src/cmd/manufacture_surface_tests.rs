@@ -768,6 +768,37 @@ fn blend_carried_on_past_the_edge_never_cuts_into_a_second_body() {
     assert!(low < 15.0 - 2.5, "the passes carry on past the free side, to x = {low}");
 }
 
+/// Flow and Blend keep off a fixture as the other 3D finishing does: with a clamp 2 mm from the
+/// boss's high-X side, 10 above its top, no move below the clamp's top brings the tool within the
+/// avoid distance of it, the toolpath names it, and the free side is still cut.
+#[test]
+fn flow_and_blend_keep_off_a_fixture_beside_the_picked_face() {
+    let (mut s, setup) = boss();
+    let top = level_face(&s, 20.0);
+    let ops = ["flow3d", "blend3d"].map(|strategy| add_op(&mut s, &setup, blend(&top, json!({"strategy": strategy}))));
+    // Both ends of each move, those that are below the clamp's top (30): the 10 mm tool's middle.
+    let low_x = |s: &mut Session, op: &String| {
+        let made = run(s, "cam.operation.generate", json!({"operation": op}));
+        let moves: Vec<Move> = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"]["moves"].clone()).unwrap();
+        let ends = moves.windows(2).filter(|w| w[0].to[2].min(w[1].to[2]) < 30.0 - 0.02 && w[1].kind != MoveKind::Rapid);
+        (ends.flat_map(|w| [w[0].to[0], w[1].to[0]]).collect::<Vec<f64>>(), made["generated"][0]["findings"].to_string())
+    };
+    for op in &ops {
+        let (x, said) = low_x(&mut s, op);
+        assert!(x.iter().any(|x| *x > 24.0) && !said.contains("fixture_blocked"), "with no clamp the whole top is cut: {said}");
+    }
+    run(&mut s, "solid.box", json!({"length": 5, "width": 40, "height": 30, "corner": [27, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    // The tool's radius (5) and the .100" avoid distance (2.54) off the clamp's near side (27).
+    let limit = 27.0 - 5.0 - 2.54;
+    for op in &ops {
+        let (x, said) = low_x(&mut s, op);
+        assert!(x.iter().all(|x| *x <= limit + 0.02), "by the clamp: {x:?}");
+        assert!(x.iter().any(|x| *x < 16.0), "the free side is left: {x:?}");
+        assert!(said.contains("fixture_blocked") && said.contains("Clamp"), "{said}");
+    }
+}
+
 /// The picked faces stay the ones followed whatever else the setup reads and in whatever order its
 /// bodies are listed (Verify Vera on #755): a fixture whose name sorts before the part's, and a
 /// second part body listed out of name order, both low and well clear of the boss, change no move.
