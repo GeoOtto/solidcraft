@@ -1755,3 +1755,97 @@ fn a_height_on_a_round_top_edge_flatter_than_the_slope_names_no_lost_pass() {
         assert!(level_moves(&made.moves).iter().any(|(a, _)| a[2] > h - 1.0 && a[2] < h), "{kind:?}");
     }
 }
+
+/// The same part gives the same moves to the last bit however its mesh is listed, every time and
+/// on any core count: where two facets hold the tool equally high, which of them it touches (and so
+/// where a pass ends) went by which came first.
+#[test]
+fn a_mesh_listed_another_way_gives_the_same_moves() {
+    // Hills with sides up to some 60 degrees, and flatter ones on them.
+    let at = |i: usize, j: usize| {
+        let (x, y) = (0.5 * i as f64, 0.5 * j as f64);
+        [x, y, 5.0 + 4.0 * (0.4 * x).det_sin() * (0.4 * y).det_sin() + 0.6 * (1.1 * x).det_cos()]
+    };
+    let mut mesh = Vec::new();
+    for i in 0..40 {
+        for j in 0..40 {
+            mesh.extend([([at(i, j), at(i + 1, j), at(i + 1, j + 1)], 0usize), ([at(i, j), at(i + 1, j + 1), at(i, j + 1)], 0)]);
+        }
+    }
+    let another = |by: usize| {
+        // Every facet once: `by` shares no factor with their number.
+        let n = mesh.len();
+        let mut listed: Vec<_> = (0..n).map(|k| mesh[k * by % n]).collect();
+        listed.iter_mut().enumerate().for_each(|(k, (p, _))| p.rotate_left(k % 3));
+        listed
+    };
+    let lists = [mesh.clone(), mesh.iter().rev().copied().collect(), another(3001), another(17)];
+    let region = vec![vec![[-3.0, -3.0], [23.0, -3.0], [23.0, 23.0], [-3.0, 23.0]]];
+    for (d, stepdown, shallow) in [(3.0, 0.3, false), (6.0, 0.25, false), (3.0, 0.6, true)] {
+        let plan = if shallow { steep_shallow } else { contours };
+        let s = SteepShallow { slope: 30f64.to_radians(), top: 11.0, stepdown, stepover: 0.6, smoothing: Some(TOL), ..settings() };
+        let run = |list: &Vec<([[f64; 3]; 3], usize)>, cores| {
+            let part = solidcraft_cam_surface::facets::Facets::new(list.iter().copied(), 0.001).unwrap();
+            solidcraft_cam_par::with_threads(cores, || plan(&part, &ball(d), &region, &s, Stop::NEVER)).unwrap()
+        };
+        let first = run(&lists[0], 1);
+        assert!(first.moves.len() > 300, "{} moves", first.moves.len());
+        for (k, list) in lists.iter().enumerate() {
+            let again = run(list, 4);
+            assert_eq!(again.moves.len(), first.moves.len(), "ball {d}, listing {k}");
+            assert!(again == first, "ball {d}, listing {k}: other moves");
+        }
+    }
+}
+
+/// The stock left on a gentle strip between two walls, seen across it: the strip lies between two
+/// levels, so no pass touches it and only one that rolls over its edge takes the stock off. Left out
+/// with every other that rolls, .015 in stood there with nothing said.
+#[test]
+fn a_narrow_gentle_strip_between_two_walls_is_not_left_high() {
+    use solidcraft_cam_surface::search::Surface as _;
+    let (r, dz) = (1.5875, 0.508);
+    for (wall, gentle, wide, shift) in [(75.0, 25.0, 0.5, 0.17), (80.0, 27.0, 0.5, 0.34)] {
+        let run = 6.0 / f64::to_radians(wall).det_tan();
+        let up = 6.0 + wide * f64::to_radians(gentle).det_tan();
+        let line = [[-15.0, -shift], [0.0, -shift], [run, 6.0], [run + wide, up], [2.0 * run + wide, up + 6.0], [2.0 * run + wide + 15.0, up + 6.0]];
+        let mut mesh = Vec::new();
+        for w in line.windows(2) {
+            let [a, b] = [w[0], w[1]];
+            for y in [0.0, 10.0, 20.0, 30.0] {
+                let at = |p: [f64; 2], y: f64| [p[0], y, p[1]];
+                mesh.extend([([at(a, y), at(b, y), at(b, y + 10.0)], 0usize), ([at(a, y), at(b, y + 10.0), at(a, y + 10.0)], 0)]);
+            }
+        }
+        let part = solidcraft_cam_surface::facets::Facets::new(mesh, 0.001).unwrap();
+        let (stack, end) = (ball(2.0 * r), 2.0 * run + wide + 8.0);
+        let region = vec![vec![[-8.0, 5.0], [end, 5.0], [end, 35.0], [-8.0, 35.0]]];
+        let s = SteepShallow {
+            slope: 30f64.to_radians(),
+            top: up + 6.1,
+            floor: -shift,
+            stepdown: dz,
+            tolerance: 0.005,
+            smoothing: Some(0.005),
+            ..settings()
+        };
+        let made = contours(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+        // Where the passes cross the middle, and the lowest the ball can stand anywhere there.
+        let tips: Vec<[f64; 2]> = level_moves(&made.moves)
+            .iter()
+            .filter(|(a, b)| (a[1] - 20.0) * (b[1] - 20.0) <= 0.0 && a[1] != b[1])
+            .map(|(a, b)| [a[0] + (20.0 - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), a[2]])
+            .collect();
+        let rest: Vec<[f64; 2]> = (0..2000)
+            .map(|i| -8.0 + (end + 8.0) * i as f64 / 2000.0)
+            .map(|x| [x, part.drop(&stack, x, 20.0, 1e-4, Stop::NEVER).unwrap().z.unwrap()])
+            .collect();
+        let over = |tips: &[[f64; 2]], x: f64| {
+            let lowest = tips.iter().filter(|t| (x - t[0]).abs() < r).map(|t| t[1] + r - (r * r - (x - t[0]) * (x - t[0])).sqrt());
+            lowest.fold(f64::INFINITY, f64::min)
+        };
+        let left = (0..=50).map(|i| run + wide * f64::from(i) / 50.0).map(|x| over(&tips, x) - over(&rest, x)).fold(0.0, f64::max);
+        println!("{wall} over {gentle}: {} passes, {left:.3} left", tips.len());
+        assert!(left < 0.2, "{wall} over {gentle}: {left:.3} left on the strip");
+    }
+}

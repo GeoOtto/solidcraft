@@ -897,6 +897,27 @@ impl<'a> ByLevel<'a> {
         ByLevel { levels: by }
     }
 
+    /// The place nearest `q`, seen from above, on the passes of level `li`, no further than `near`.
+    fn nearest(&self, li: usize, q: [f64; 3], near: f64) -> Option<[f64; 3]> {
+        let mut best = (near, None);
+        for ([lo, hi], p) in self.levels.get(li).into_iter().flatten() {
+            if !(0..2).all(|k| q[k] >= lo[k] - best.0 && q[k] <= hi[k] + best.0) {
+                continue;
+            }
+            for w in p.windows(2) {
+                let d = [0, 1, 2].map(|c| w[1][c] - w[0][c]);
+                let l2 = d[0] * d[0] + d[1] * d[1];
+                let t = if l2 > 0.0 { (((q[0] - w[0][0]) * d[0] + (q[1] - w[0][1]) * d[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let to = [0, 1, 2].map(|c| w[0][c] + t * d[c]);
+                let far = (q[0] - to[0]).det_hypot(q[1] - to[1]);
+                if far <= best.0 {
+                    best = (far, Some(to));
+                }
+            }
+        }
+        best.1
+    }
+
     /// Whether a pass of level `li` runs within `near` of `q`, seen from above.
     fn near(&self, li: usize, q: [f64; 3], near: f64) -> bool {
         self.levels.get(li).into_iter().flatten().any(|([lo, hi], p)| {
@@ -940,6 +961,10 @@ const NOT_MADE: &str = "No pass was made here for {}, at Z {}, where the wall sh
 
 /// The flattest wall (from flat, radians: 30 degrees) whose next pass is looked for beside a place.
 const LEAST_WALL: f64 = std::f64::consts::FRAC_PI_6;
+
+/// The flattest face (from flat, radians: 20 degrees) looked for one level over a pass that rolls
+/// over its edge: the steep cells reach a little past the slope asked for.
+const LEAST_FACE: f64 = std::f64::consts::PI / 9.0;
 
 /// Shorter than this (mm) a missing stretch is not named: .05 in.
 const LEFT_OUT_NAMED: f64 = 1.27;
@@ -1502,13 +1527,44 @@ fn steep_passes(
     let piece_of = |k: usize| all.get(k).and_then(|&(li, pi)| proved_levels.get(li).and_then(|(_, proved)| proved.get(pi)));
     // A contact boundary (George, 2026-12-06): a contour's ends where the tool only rolls
     // over an edge (a sharp top rim) cut nothing; a contour that only rolls is left out.
-    // What goes was seen to roll all along, so none of it comes back, between two passes or not;
-    // where that can't be told it stays.
+    // What goes was seen to roll all along; where that can't be told it stays. One that
+    // rolls stays too where it takes stock off beside the edge that the passes round it leave high.
     let runs: Vec<Vec<Vec<[f64; 3]>>> = if let Some(r) = Roll::of(stack, s.tolerance) {
-        solidcraft_cam_par::try_map(all.len(), |k| match piece_of(k) {
-            Some(piece) => r.without_rolls(part, stack, piece, Stop::quiet(flag)),
-            None => Ok(Vec::new()),
-        })?
+        let looked = solidcraft_cam_par::try_map(all.len(), |k| match piece_of(k) {
+            Some(piece) => r.look_along(part, stack, piece, Stop::quiet(flag)),
+            None => Ok(Looked::default()),
+        })?;
+        let mut runs: Vec<Vec<Vec<[f64; 3]>>> = looked.iter().enumerate().map(|(k, l)| piece_of(k).map_or(Vec::new(), |p| r.without(p, l))).collect();
+        let far = dz / LEAST_FACE.det_tan() + 2.0 * s.tolerance;
+        // From the top down, each height with the passes back over it and those that touch a face under it.
+        let mut from = 0;
+        for level in all.chunk_by(|a, b| a.0 == b.0) {
+            let these = from..from + level.len();
+            from = these.end;
+            let Some(li) = level.first().map(|a| a.0).filter(|li| *li > 0) else { continue };
+            if !looked.get(these.clone()).is_some_and(|l| l.iter().any(|l| l.rolls.contains(&true))) {
+                continue;
+            }
+            let about = all.iter().zip(&runs).filter(|((l, _), _)| *l + 2 >= li && *l <= li + LEVELS_UNDER);
+            let kept = ByLevel::of(proved_levels.len(), about.flat_map(|((l, _), runs)| runs.iter().map(move |p| (*l, p))));
+            let back = solidcraft_cam_par::try_map(level.len(), |k| {
+                let (Some(piece), Some(l)) = (piece_of(these.start + k), looked.get(these.start + k)) else { return Ok(None) };
+                let mut l = l.clone();
+                let mut any = false;
+                for ((_, q, _), rolls) in l.places.iter().zip(l.rolls.iter_mut()).filter(|(_, r)| **r) {
+                    if r.takes_more(part, stack, *q, dz, li, &kept, far, Stop::quiet(flag))? {
+                        (*rolls, any) = (false, true);
+                    }
+                }
+                Ok(any.then(|| r.without(piece, &l)))
+            })?;
+            for (k, back) in back.into_iter().enumerate() {
+                if let (Some(back), Some(runs)) = (back, runs.get_mut(these.start + k)) {
+                    *runs = back;
+                }
+            }
+        }
+        runs
     } else {
         (0..all.len()).map(|k| piece_of(k).cloned().into_iter().collect()).collect()
     };
@@ -2584,6 +2640,11 @@ impl Roll {
     /// tool moves. Unsure answers say no (the point is kept).
     pub(crate) fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
         let Some(t) = self.edge_by_normal(part, stack, tip, stop)? else { return Ok(false) };
+        self.stays_as_touched(part, stack, tip, &t, stop)
+    }
+
+    /// Whether the touch `t` of the tool over `tip` stays put as the tool moves.
+    fn stays_as_touched(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], t: &Touching, stop: Stop) -> Result<bool, SurfaceError> {
         // A face's normal can be wrong (an imported file): the touch has to stay put too. The way
         // across the edge is the way to the touch, or with the touch under the tip, down the face.
         let level = |v: [f64; 3]| {
@@ -2611,7 +2672,14 @@ impl Roll {
     ) -> Result<Vec<[f64; 2]>, SurfaceError> {
         let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
             match resting(p, stop)? {
-                Some(z) => self.rolls(part, stack, [p[0], p[1], z], stop),
+                // By the touch alone: beside an edge between two faces that turn little, one of the two
+                // faces the tool nearly as a face would, and which of them is read says nothing.
+                Some(z) => {
+                    let tip = [p[0], p[1], z];
+                    let t = part.drop_touching(stack, p[0], p[1], self.touch_tol, stop)?;
+                    let on_flutes = t.drop.settled && t.drop.by == Part::Flutes && t.drop.z.is_some_and(|z| z - tip[2] <= 2.0 * self.tolerance);
+                    Ok(on_flutes && self.stays_as_touched(part, stack, tip, &t, stop)?)
+                }
                 None => Ok(false),
             }
         };
@@ -2808,7 +2876,13 @@ impl Roll {
     /// by the tool, not at its points alone: a long side has points at its two corners, and they
     /// say nothing of the wall between them. One rolling place is kept each side of a cut: there
     /// the tool still touches its own face's edge.
+    #[cfg(test)]
     fn without_rolls(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], stop: Stop) -> Result<Vec<Vec<[f64; 3]>>, SurfaceError> {
+        Ok(self.without(points, &self.look_along(part, stack, points, stop)?))
+    }
+
+    /// Where along the contour `points` the tool only rolls over an edge.
+    fn look_along(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], stop: Stop) -> Result<Looked, SurfaceError> {
         let closed = points.len() > 2 && points.first() == points.last();
         let radius = self.corner + self.flat;
         let long: f64 = points.windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])).sum();
@@ -2828,7 +2902,7 @@ impl Roll {
             }
             far += l;
         }
-        let Some(&end) = points.last() else { return Ok(Vec::new()) };
+        let Some(&end) = points.last() else { return Ok(Looked::default()) };
         places.push((points.len() as f64 - 1.0, end, far));
         let n = places.len();
         // Whether the tool rolls at place `k`, asked with the points before and after it.
@@ -2863,10 +2937,19 @@ impl Roll {
                 }
             }
         }
-        let rolls: Vec<bool> = rolls.into_iter().map(|r| r == Some(true)).collect();
+        Ok(Looked { places, rolls: rolls.into_iter().map(|r| r == Some(true)).collect() })
+    }
+
+    /// The contour `points` without the stretches that roll by `looked`, as [`Self::without_rolls`] says.
+    fn without(&self, points: &[[f64; 3]], looked: &Looked) -> Vec<Vec<[f64; 3]>> {
+        let Looked { places, rolls } = looked;
+        let Some(&(_, end, far)) = places.last() else { return Vec::new() };
         if rolls.iter().all(|r| *r) {
-            return Ok(Vec::new());
+            return Vec::new();
         }
+        let closed = points.len() > 2 && points.first() == points.last();
+        let radius = self.corner + self.flat;
+        let n = places.len();
         // How far it rolls from the first place and up to the last: on a loop that is one stretch.
         let far_at = |k: usize| places.get(k).map_or(0.0, |p| p.2);
         let head = far_at(rolls.iter().take_while(|r| **r).count().saturating_sub(1));
@@ -2896,7 +2979,7 @@ impl Roll {
             kept.push((start, n - 1));
         }
         if kept == [(0, n - 1)] {
-            return Ok(vec![points.to_vec()]);
+            return vec![points.to_vec()];
         }
         let run = |(a, b): (usize, usize)| -> Vec<[f64; 3]> {
             let (Some(a), Some(b)) = (places.get(a), places.get(b)) else { return Vec::new() };
@@ -2916,8 +2999,76 @@ impl Roll {
             *first = over.into_iter().chain(rest.into_iter().skip(1)).collect();
         }
         runs.retain(|r| r.len() >= 2);
-        Ok(runs)
+        runs
     }
+
+    /// Whether the pass that rolls over an edge at `tip`, on level `li`, takes stock off beside the
+    /// edge that the passes `kept` near it leave high: a narrow gentle face over the edge with a wall
+    /// over that can lie between two levels, and no other pass touches it. High is more than a pass a
+    /// stepdown `dz` under an edge leaves on an upright wall. With no pass over it on the same side
+    /// the edge is a top rim, and what is past it is not a contour's to cut.
+    #[allow(clippy::too_many_arguments)]
+    fn takes_more(
+        &self,
+        part: &dyn Surface,
+        stack: &Stack,
+        tip: [f64; 3],
+        dz: f64,
+        li: usize,
+        kept: &ByLevel,
+        far: f64,
+        stop: Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(over) = (1..=2).find_map(|up| kept.nearest(li.checked_sub(up)?, tip, far)) else { return Ok(false) };
+        let Some(q) = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?.at else { return Ok(true) };
+        // The tool's underside `h` from its middle, over its tip.
+        let under = |h: f64| {
+            let h = (h - self.flat).max(0.0);
+            (h < self.corner).then(|| self.corner - (self.corner * self.corner - h * h).max(0.0).sqrt())
+        };
+        let (dx, dy) = (q[0] - tip[0], q[1] - tip[1]);
+        let out = dx.det_hypot(dy);
+        let n = if out > 0.0 { [dx / out, dy / out] } else { [1.0, 0.0] };
+        let high = dz * dz / (2.0 * self.corner) + 2.0 * self.tolerance;
+        let left_high = (-ROLL_SAMPLES..=ROLL_SAMPLES).any(|k| {
+            let u = out + 0.5 * self.corner * f64::from(k) / f64::from(ROLL_SAMPLES);
+            let Some(z) = under(u.abs()) else { return false };
+            let at = [tip[0] + u * n[0], tip[1] + u * n[1], tip[2] + z];
+            (li.saturating_sub(2)..=li + LEVELS_UNDER).all(|l| {
+                let by = kept.nearest(l, at, self.corner + self.flat);
+                by.and_then(|c| Some(c[2] + under((at[0] - c[0]).det_hypot(at[1] - c[1]))?)).is_none_or(|left| left > at[2] + high)
+            })
+        });
+        if !left_high {
+            return Ok(false);
+        }
+        // Up one face the tool climbs less and less steeply, so on the way to the pass over it a tool
+        // that touches the face beside the edge there never hangs under the straight way. Over a strip
+        // no pass touches it does, with a wall to climb after. If it comes down, that one is another wall's.
+        let mut strip = false;
+        for t in [0.25, 0.5, 0.75] {
+            let at = [0, 1, 2].map(|c| tip[c] + t * (over[c] - tip[c]));
+            let Some(z) = part.drop(stack, at[0], at[1], self.touch_tol, stop)?.z else { return Ok(false) };
+            if z < tip[2] - 2.0 * self.tolerance {
+                return Ok(false);
+            }
+            strip = strip || z < at[2] - 2.0 * self.tolerance;
+        }
+        Ok(strip)
+    }
+}
+
+/// Places looked at under the tool, to either side of an edge it rolls over.
+const ROLL_SAMPLES: i32 = 8;
+/// Levels under a pass that rolls whose passes are looked at for what they leave beside its edge.
+const LEVELS_UNDER: usize = 8;
+
+/// A contour looked along for where the tool only rolls over an edge.
+#[derive(Clone, Default)]
+struct Looked {
+    /// How far along (point and share of the move after it), where, how far to it.
+    places: Vec<(f64, [f64; 3], f64)>,
+    rolls: Vec<bool>,
 }
 
 /// Places looked at along one contour at most for where the tool rolls.

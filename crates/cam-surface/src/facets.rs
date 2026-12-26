@@ -22,6 +22,8 @@
 //!
 //! The answers depend only on the facets, the tool and the point: the same on any thread.
 
+use std::cmp::Ordering;
+
 use crate::search::{Drop, Fit, MoveCheck};
 use crate::stack::{Part, Piece, Stack};
 use crate::{Box3, SurfaceError};
@@ -164,6 +166,24 @@ struct Grid {
     long_run_extent: Vec<Extent>,
     /// The same of every triangle.
     all: Extent,
+}
+
+/// `triangles` by their corners, each from its lowest one on (the same way round), without those
+/// with a corner that is not finite. Where two facets hold the tool equally high, the first is the
+/// one it touches, and a pass is trimmed by which way that one faces: in the order the mesh came
+/// in, the same part gave a toolpath a few moves longer when its mesh was listed another way.
+fn in_order(triangles: impl IntoIterator<Item = ([P3; 3], usize)>) -> Vec<([P3; 3], usize)> {
+    let corners = |a: &P3, b: &P3| a.iter().zip(b).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal);
+    let mut all: Vec<([P3; 3], usize)> = triangles
+        .into_iter()
+        .filter(|(p, _)| p.iter().flatten().all(|v| v.is_finite()))
+        .map(|([a, b, c], group)| {
+            let turns = [[a, b, c], [b, c, a], [c, a, b]];
+            (turns.into_iter().min_by(|p, q| corners(&p[0], &q[0])).unwrap_or([a, b, c]), group)
+        })
+        .collect();
+    all.sort_unstable_by(|(p, g), (q, h)| p.iter().zip(q).map(|(a, b)| corners(a, b)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal).then(g.cmp(h)));
+    all
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -614,16 +634,15 @@ impl Facets {
     /// which stand no further than `bound` (mm, not negative) from the true faces: every point of
     /// a true face is within `bound` of a facet. Triangles with no area or a corner that is not
     /// finite are left out.
+    ///
+    /// The order they come in, and which corner of each comes first, change no answer.
     pub fn new(triangles: impl IntoIterator<Item = ([P3; 3], usize)>, bound: f64) -> Result<Facets, SurfaceError> {
         if !(bound.is_finite() && bound >= 0.0) {
             return Err(SurfaceError::Parameter { name: "facet bound", value: bound });
         }
         let mut tris = Vec::new();
         let mut bounds: Option<Box3> = None;
-        for (p, group) in triangles {
-            if !p.iter().flatten().all(|v| v.is_finite()) {
-                continue;
-            }
+        for (p, group) in in_order(triangles) {
             let Some(n) = normal(&p) else { continue };
             let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][1].min(p[1][1]).min(p[2][1])];
             let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][1].max(p[1][1]).max(p[2][1])];
