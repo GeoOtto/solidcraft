@@ -110,6 +110,29 @@ fn listed(st: &mut State, setup: &str, revision: (u64, u64)) -> Option<Vec<PlayM
     marks_for(st, setup, revision).map(|m| m.list.clone())
 }
 
+/// A stock that can't be made says why, once for each moment, and the next one made takes it back.
+#[test]
+fn a_stock_that_cannot_be_drawn_says_why_and_is_not_asked_for_again() {
+    let mut st = State { at: 3.0, ..State::default() };
+    stock_in(&mut st, 3.0, Err("too much detail".into()));
+    assert_eq!(st.stuck, Some((3.0, "too much detail".into())));
+    assert!(tried(&st), "the same moment is not cut over and over while it stands still");
+    st.at = 4.0;
+    assert!(!tried(&st), "the next moment is");
+    let stock = ShownStock {
+        operation: "op1".into(),
+        positions: Arc::from([]),
+        triangles: Arc::from([]),
+        normals: Arc::from([]),
+        struck: Arc::from([]),
+        edges: Arc::from([]),
+        cell: 0.5,
+        notes: Vec::new(),
+    };
+    stock_in(&mut st, 4.0, Ok(stock));
+    assert!(st.stuck.is_none() && tried(&st));
+}
+
 #[test]
 fn marks_hold_for_their_setup_until_the_design_changes() {
     let mark = PlayMark { operation: "op1".into(), move_index: Some(4), again: false, red: true, text: "Gouge".into() };

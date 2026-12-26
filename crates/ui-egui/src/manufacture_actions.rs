@@ -42,6 +42,8 @@ pub(crate) struct State {
     pub(crate) check: Check,
     /// The setup whose check Simulate asked for, started once its playback is read.
     pub(crate) check_after: Option<String>,
+    /// What was being made when the panel last took its window out to draw it.
+    pub(crate) making: crate::manufacture_generate::MakingNow,
     /// What the next post is for, and the short part name being typed.
     pub(crate) post_as: crate::manufacture_post_as::State,
 }
@@ -769,7 +771,7 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
 
 /// The design as the window sees it now.
 fn revision(app: &SolveApp) -> Revision {
-    (app.session.uid, app.session.doc_revision())
+    (app.session.uid, app.session.work_revision())
 }
 
 /// The current toolpaths of `setup`'s operations, and whether every operation that is not
@@ -1278,7 +1280,9 @@ pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str
     crate::manufacture_playback_view::start(ctx, setup, operation);
     let at = revision(app);
     let c = &app.manufacture_actions.check;
-    let checked = c.done.as_ref().is_some_and(|d| is_current(d, setup, at, &c.now, app.preferences.cam_check_every_operation));
+    let every = app.preferences.cam_check_every_operation;
+    // One that was stopped or failed is not done: it starts again.
+    let checked = c.done.as_ref().is_some_and(|d| d.finished && is_current(d, setup, at, &c.now, every));
     let running = c.running.as_ref().is_some_and(|r| r.run.setup == setup && r.revision == at);
     if !checked && !running {
         // Started by `check_tick` once the playback is read, even with the switch off.

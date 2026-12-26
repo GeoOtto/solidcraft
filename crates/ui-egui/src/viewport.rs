@@ -13730,6 +13730,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Not the click that closes a menu lying over the view, nor one on the view's own controls.
     let probe_click = (resp.clicked() && inside && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
     crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
+    crate::manufacture_height_pick::view(app, ui.ctx(), &proj, probe_click);
     crate::manufacture_window::zero_click(app, &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
@@ -14049,6 +14050,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
     }
     obstacles.extend(readout);
     obstacles.extend(app.operations.rect);
+    obstacles.extend(crate::manufacture_rev_compare::card_rect(app, ui.ctx()));
     let view = window_message_rect(app, viewport);
     let mut free = crate::viewport_layout::free_rect(view, &obstacles).shrink(t.space_8);
     if ToastPlace::current(ui.ctx()) == ToastPlace::Corner {

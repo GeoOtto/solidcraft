@@ -51,6 +51,8 @@
     "ui.print_rows.says_read_again_tip": "This print was read before chamfers could be found on the model. Reading it again keeps what you already accepted or left off.",
     "ui.print_rows.says_same_size": "More than one thing on the model measures {size}. Press it if this is the right dim.",
     "ui.print_rows.show": "Show:",
+    "ui.print_rows.tolerance_left": "The print also gives {what}, which the limits here don't cover. Check it, then accept this one by itself.",
+    "ui.print_rows.tolerance_left_accepted": "The print also gives {what}, which the limits here don't cover.",
     "ui.print_rows.zero_differ": "Two rows of dimensions give {axis} a different zero, .000 at {a} and at {b}, so {axis} stays.",
     "ui.print_rows.zero_on_face": "{at} (a flat face)",
     "ui.print_rows.zero_on_round": "{at} (the center of the {dia} diameter)"
@@ -107,6 +109,8 @@
     "ui.print_rows.says_read_again_tip": "قُرئ هذا الرسم قبل أن يصبح العثور على الشطفات على النموذج ممكنًا. إعادة القراءة تحفظ ما قبلته أو استبعدته.",
     "ui.print_rows.says_same_size": "أكثر من شيء على النموذج مقاسه {size}. اضغط عليه إن كان هذا هو البُعد الصحيح.",
     "ui.print_rows.show": "إظهار:",
+    "ui.print_rows.tolerance_left": "يعطي الرسم أيضًا {what}، والحدود هنا لا تشمله. تحقق منه ثم اقبل هذا وحده.",
+    "ui.print_rows.tolerance_left_accepted": "يعطي الرسم أيضًا {what}، والحدود هنا لا تشمله.",
     "ui.print_rows.zero_differ": "صفّان من الأبعاد يعطيان {axis} صفرًا مختلفًا، .000 عند {a} وعند {b}، لذا يبقى {axis} في مكانه.",
     "ui.print_rows.zero_on_face": "{at} (وجه مستوٍ)",
     "ui.print_rows.zero_on_round": "{at} (مركز القطر {dia})"
@@ -163,6 +167,8 @@
     "ui.print_rows.says_read_again_tip": "השרטוט הזה נקרא לפני שהיה אפשר למצוא פאזות על המודל. קריאה חוזרת שומרת את מה שכבר אישרתם או השמטתם.",
     "ui.print_rows.says_same_size": "יותר מדבר אחד במודל מודד {size}. לחצו עליו אם זו המידה הנכונה.",
     "ui.print_rows.show": "הצגה:",
+    "ui.print_rows.tolerance_left": "השרטוט נותן גם {what}, שהגבולות כאן לא מכסים. בדקו אותו ואז אשרו את זה לבדו.",
+    "ui.print_rows.tolerance_left_accepted": "השרטוט נותן גם {what}, שהגבולות כאן לא מכסים.",
     "ui.print_rows.zero_differ": "שתי שורות מידות נותנות ל-{axis} אפס שונה, .000 ב-{a} וב-{b}, ולכן {axis} נשאר במקומו.",
     "ui.print_rows.zero_on_face": "{at} (פאה שטוחה)",
     "ui.print_rows.zero_on_round": "{at} (מרכז הקוטר {dia})"
@@ -219,6 +225,8 @@
     "ui.print_rows.says_read_again_tip": "この図面は、面取りをモデル上で探せるようになる前に読み取られました。読み直しても、承認または除外したものはそのままです。",
     "ui.print_rows.says_same_size": "モデル上で {size} になる箇所が複数あります。正しい寸法ならこれを押してください。",
     "ui.print_rows.show": "表示:",
+    "ui.print_rows.tolerance_left": "図面には {what} もありますが、ここの公差には含まれていません。確認してから、これだけを承認してください。",
+    "ui.print_rows.tolerance_left_accepted": "図面には {what} もありますが、ここの公差には含まれていません。",
     "ui.print_rows.zero_differ": "2 列の寸法で {axis} の原点が異なります（.000 が {a} と {b}）。そのため {axis} は動きません。",
     "ui.print_rows.zero_on_face": "{at}（平面）",
     "ui.print_rows.zero_on_round": "{at}（直径 {dia} の中心）"
@@ -275,6 +283,8 @@
     "ui.print_rows.says_read_again_tip": "Bản vẽ này được đọc trước khi có thể tìm vát mép trên mô hình. Đọc lại vẫn giữ nguyên những gì bạn đã chấp nhận hoặc bỏ qua.",
     "ui.print_rows.says_same_size": "Có nhiều chỗ trên mô hình đo được {size}. Nhấn vào đó nếu đây là kích thước đúng.",
     "ui.print_rows.show": "Hiện:",
+    "ui.print_rows.tolerance_left": "Bản vẽ còn ghi {what}, mà giới hạn ở đây không bao gồm. Hãy kiểm tra rồi duyệt riêng mục này.",
+    "ui.print_rows.tolerance_left_accepted": "Bản vẽ còn ghi {what}, mà giới hạn ở đây không bao gồm.",
     "ui.print_rows.zero_differ": "Hai hàng kích thước cho {axis} hai điểm 0 khác nhau, .000 tại {a} và tại {b}, nên {axis} giữ nguyên.",
     "ui.print_rows.zero_on_face": "{at} (một mặt phẳng)",
     "ui.print_rows.zero_on_round": "{at} (tâm của đường kính {dia})"
@@ -331,6 +341,8 @@
     "ui.print_rows.says_read_again_tip": "读取此图纸时还不能在模型上查找倒角。重新读取会保留您已接受或不采用的内容。",
     "ui.print_rows.says_same_size": "模型上有多处为 {size}。如果这是正确的尺寸，请按它。",
     "ui.print_rows.show": "显示:",
+    "ui.print_rows.tolerance_left": "图纸还给出了 {what}，此处的极限未包含它。请检查后单独接受这一项。",
+    "ui.print_rows.tolerance_left_accepted": "图纸还给出了 {what}，此处的极限未包含它。",
     "ui.print_rows.zero_differ": "两排尺寸给出的 {axis} 零点不同，.000 分别位于 {a} 和 {b}，因此 {axis} 保持不动。",
     "ui.print_rows.zero_on_face": "{at}（平面）",
     "ui.print_rows.zero_on_round": "{at}（直径 {dia} 的中心）"

@@ -711,7 +711,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
         // The strategy's own sentence for an operation that cut nothing, or not all of it.
-        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
+        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } | FindingKind::ProbeWarning { why, lengths } => {
             solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write)
         }
         FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),

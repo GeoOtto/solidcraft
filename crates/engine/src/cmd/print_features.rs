@@ -370,6 +370,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             places_list: Vec::new(),
             nominal_text: text.clone(),
             tolerance_text: None,
+            tolerance_left: (!c.tolerances_left.is_empty()).then(|| c.tolerances_left.join(", ")),
             nominal: nominal.map(|v| tidy(v * to_print)),
             places: c.places.map(u32::from),
             upper: upper.map(|v| tidy(v * to_print)),

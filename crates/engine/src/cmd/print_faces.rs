@@ -15,7 +15,8 @@
 //!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
 //!   `NEARSIDE` alone on the print leaves the other side out.
 //! - The same size at more than one place on the part is told apart by where its callout stands on
-//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given.
+//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given. One
+//!   that says how many it is for, and is for all of them (`4X`, `TYP`), goes on the nearest.
 //! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
 //!   a chamfer): the print's own picture shows it.
 //!
@@ -28,7 +29,9 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{
+    MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize, says_typical,
+};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
@@ -146,6 +149,8 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let alike = Alike::same(size, None);
     // Every round of that size: the callout's is told by its leader, or where it stands.
     let own = if round.is_some() { rounds_of(rims, size, &alike) } else { Vec::new() };
+    // One for all of them is right at any.
+    let any = says_typical(&row.text) || usize::try_from(size.count).is_ok_and(|n| n > 1 && n >= count_rounds(own.clone()));
     let view = sheet.toward();
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
@@ -156,7 +161,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(_), _) => place::round_place(&own, sheet, lines),
+            (Some(_), _) => place::round_place(&own, sheet, lines, any),
             (_, BOLT_CIRCLE) => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
@@ -177,12 +182,27 @@ pub(super) struct Told {
     pub lines: Vec<Vec3>,
     /// For a row counted from the print's zero, where that is.
     pub zero: place::Zero,
+    /// Where its view's sizes are counted from, for one only its own line says is.
+    pub by_line: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, &self.zero))
+        let from = |zero| place::span_from_zero(sheet, spans, &self.lines, zero);
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| from(&self.zero)).or_else(|| from(&self.by_line))
     }
+}
+
+/// What a row's length could be counted from, by where its own line stands on its view. Empty where
+/// that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<place::Counted> {
+    let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
+    let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let all = Spans::of(st, rims, size, &Alike::as_printed(row, None), &sheet);
+    if all.more { Vec::new() } else { place::counted_from(&sheet, &all.spans, lines) }
 }
 
 /// Which of a row's sizes its callout could be for.
@@ -223,6 +243,17 @@ impl Alike {
         // The nearest are listed first, so a full list whose last is farther off holds them all.
         let cut = size.candidates.len() >= MAX_ROW_CANDIDATES && off(last) <= half.max(off(first) + LIMIT_SLACK_MM) && allowed(last);
         Self { sizes, cut }
+    }
+
+    /// Every size the row could be for: where several fit the print's limits, all of those.
+    fn fitting(row: &PrintRow) -> Self {
+        let several = row.size.as_ref().filter(|z| z.status == "several" && !z.by_hand && !z.picked);
+        let Some(size) = several else { return Self::as_printed(row, None) };
+        let sizes = numbers(size, |c| limits_hold(c, size).unwrap_or(true));
+        // Rounds are looked at as rounds only where the first is one; a full list may lack some.
+        let kinds = |of: fn(&PrintCandidate) -> bool| size.candidates.iter().any(of);
+        let mixed = kinds(|c| radius_of(c).is_some()) && kinds(|c| radius_of(c).is_none());
+        Self { sizes, cut: mixed || size.candidates.len() >= MAX_ROW_CANDIDATES }
     }
 
     /// These, a list a size, the one the row is matched to first.
@@ -320,6 +351,159 @@ fn count_rounds(mut rims: Vec<place::Rim>) -> usize {
         rims = rest;
     }
     count
+}
+
+/// Where on the part a row's size is, and what its own lines on the print say of each.
+#[derive(Default)]
+pub(super) struct Could {
+    pub places: Vec<CouldBe>,
+    /// There may be more than these.
+    pub cut: bool,
+    /// Its place by today's rules, when the print's lines tell it: its number in `places`.
+    pub told: Option<usize>,
+}
+
+/// One place of [`Could`].
+pub(super) struct CouldBe {
+    pub stands: Stands,
+    /// The row's lines end there.
+    pub drawn: bool,
+    /// The row's own dimension line runs another way.
+    pub elsewhere: bool,
+    /// One end is what its view counts from, and its own line stands at the other.
+    pub counted: bool,
+}
+
+/// What tells one place from another.
+#[derive(Clone, Copy)]
+pub(super) enum Stands {
+    /// A length: the way it goes and where its ends are along that.
+    Length(Vec3, [f64; 2]),
+    /// A round: a point of its axis, the way of that, and its radius.
+    Round(place::Rim),
+}
+
+impl Stands {
+    pub(super) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Length(way, ends), Self::Length(also, stood)) => place::same_place(&(*way, *ends), &(*also, *stood)),
+            (Self::Round(a), Self::Round(b)) => {
+                (a.radius - b.radius).abs() <= SAME_MM && parallel(a.axis, b.axis) && place::on_line(a.center, b.center, b.axis)
+            }
+            _ => false,
+        }
+    }
+
+    /// How long or how big round it is, mm.
+    pub(super) fn size(&self) -> f64 {
+        match self {
+            Self::Length(_, [lo, hi]) => hi - lo,
+            Self::Round(rim) => rim.radius * 2.0,
+        }
+    }
+}
+
+/// Every place on the part a row's size could be, whichever view shows it. `on` is its callout's box
+/// over the part and what the print shows there. None for a size that is told no place this way (a
+/// chamfer, an angle, a bolt circle).
+pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<([[f64; 3]; 4], &Told)>) -> Option<Could> {
+    let size = row.size.as_ref()?;
+    let cand = size.candidates.first()?;
+    let round = radius_of(cand).is_some();
+    if !round && !is_linear(&cand.what) {
+        return None;
+    }
+    let mut alike = Alike::fitting(row);
+    // "2X" says which of the sizes is meant, when the part has only that one twice.
+    let said = usize::try_from(size.count).unwrap_or(0);
+    if said > 1
+        && !alike.cut
+        && places_with(st, rims, row, None) == said
+        && let Some(first) = alike.by_size(size).into_iter().next()
+        && places_with(st, rims, row, Some(0)) == said
+    {
+        alike = first;
+    }
+    let mut could = Could { cut: alike.cut, ..Could::default() };
+    let sheet = on.and_then(|(corners, _)| Sheet::of(corners.map(Vec3::from)));
+    let lines = on.map(|(_, told)| told.lines.as_slice()).unwrap_or_default();
+    if !round || maybe_length(row, &alike) {
+        // The drawn and counted ones are of its own view.
+        if let (Some(sheet), Some((_, told))) = (&sheet, on) {
+            let own = Spans::of(st, rims, size, &alike, sheet);
+            could.cut |= own.more;
+            // With places left out, another could stand where its lines end, so they tell nothing,
+            // and what the view counts from tells only with a line of its own at the other end: a
+            // place left out with both is the same one. Not with several sizes: the one left out
+            // may be the other size at that line. With sizes left out neither tells.
+            let counts = !alike.cut && (!own.more || alike.by_size(size).len() == 1);
+            let from = |zero: &place::Zero| {
+                let zero = place::Zero { at_line: zero.at_line || own.more, ..*zero };
+                place::span_from_zero(sheet, &own.spans, lines, &zero)
+            };
+            let drawn = place::drawn_span(sheet, &own.spans, lines).filter(|_| !own.more);
+            let counted = from(&told.zero).or_else(|| from(&told.by_line)).filter(|_| counts);
+            for span in &own.spans {
+                let is = |of: Option<&Span>| of.is_some_and(|of| std::ptr::eq(of, span));
+                could.add_length(span, is(drawn), is(counted), place::drawn_another_way(sheet, lines, span.along));
+            }
+            if let Some((way, ends)) = drawn.or(counted).filter(|_| !own.more).map(Span::stand) {
+                could.told = could.places.iter().position(|p| p.stands.is(&Stands::Length(way, ends)));
+            }
+        }
+        let mut turned = false;
+        for view in &Sheet::standard() {
+            let seen = Spans::of(st, rims, size, &alike, view);
+            could.cut |= seen.more;
+            for (span, of) in seen.spans.iter().zip(&seen.of) {
+                // Holes one distance from a round part's axis are one place.
+                if size.candidates.get(of.cand).is_some_and(|c| c.what == FROM_AXIS) && round_about(st, rims, of) {
+                    if turned || could.places.iter().any(|p| matches!(p.stands, Stands::Length(..))) {
+                        continue;
+                    }
+                    turned = true;
+                }
+                could.add_length(span, false, false, sheet.is_some_and(|sheet| place::drawn_another_way(&sheet, lines, span.along)));
+            }
+        }
+    }
+    if round {
+        let own = rounds_of(rims, size, &alike);
+        let pointed = sheet.as_ref().filter(|_| could.told.is_none() && !alike.cut).and_then(|sheet| place::rim_pointed_at(&own, sheet, lines));
+        for rim in own {
+            let stands = Stands::Round(rim);
+            if !could.places.iter().any(|p| p.stands.is(&stands)) {
+                could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false });
+            }
+        }
+        // A leader's end doesn't tell two sizes on one axis apart.
+        let on_it = |p: &CouldBe| matches!((&p.stands, pointed), (Stands::Round(r), Some(at)) if parallel(r.axis, at.axis) && place::on_line(r.center, at.center, at.axis));
+        let at: Vec<usize> = (0..could.places.len()).filter(|k| could.places.get(*k).is_some_and(on_it)).collect();
+        if let [k] = at[..] {
+            could.told = Some(k);
+            if let Some(p) = could.places.get_mut(k) {
+                p.drawn = true;
+            }
+        }
+    }
+    Some(could)
+}
+
+impl Could {
+    fn add_length(&mut self, span: &Span, drawn: bool, counted: bool, elsewhere: bool) {
+        let (way, ends) = span.stand();
+        let stands = Stands::Length(way, ends);
+        if let Some(p) = self.places.iter_mut().find(|p| p.stands.is(&stands)) {
+            p.drawn |= drawn;
+            p.counted |= counted;
+            return;
+        }
+        if self.places.len() >= MAX_SPANS {
+            self.cut = true;
+            return;
+        }
+        self.places.push(CouldBe { stands, drawn, elsewhere, counted });
+    }
 }
 
 /// The size and place a callout stands at.

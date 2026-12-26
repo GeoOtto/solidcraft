@@ -64,7 +64,7 @@ pub struct SetupForm {
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
     /// What the last setup leaves where the vise is placed on the finished part, read beside the
     /// window: the last setup's toolpaths can be long.
-    pub(crate) left_read: crate::manufacture_operation_form::PartRead<Vec<solidcraft_engine::doc::manufacture::model::SetupFinding>>,
+    pub(crate) left_read: crate::manufacture_operation_form::PartRead<solidcraft_engine::cmd::manufacture_stock_holding::LeftRead>,
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
     pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
@@ -913,7 +913,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // Stop is for the Generate waiting behind this one too, not just the one in hand.
         if job.take_press() {
             w.queued_generate = None;
-            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
+            w.stop_held = Some((app.session.uid, app.session.work_revision()));
         }
         if job.stopping() {
             // Looked at again soon, so one that doesn't hear the Stop is let go on time.
@@ -953,7 +953,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if w.generating.is_none()
         && let Some(params) = w.queued_generate.take()
     {
-        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
+        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
     }
     crate::frame_watch::step(app, "Manufacture files and Generate");
     let program = program(app);
@@ -980,7 +980,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // (Verify Vera): one a person asked for is never left out with nothing said.
             // One waiting behind another Generate stays until that one has started.
             let asks = !w.live_on;
-            let held = w.stop_held == Some((app.session.uid, app.session.doc_revision()));
+            let held = w.stop_held == Some((app.session.uid, app.session.work_revision()));
             if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
                 w.live_saved = crate::manufacture_live::Saved::default();
                 if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
@@ -999,7 +999,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                     w.live_generating = true;
                     // As live updates' own run of this revision: an edit stops it and starts
                     // over, a Stop pressed holds.
-                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
+                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.work_revision(), ctx.input(|i| i.time));
                 }
             }
             let waits = w.live.took_over.take();
@@ -1018,7 +1018,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.
-    let revision = app.session.doc_revision();
+    let revision = app.session.work_revision();
     // Nothing is made by itself while the fixture folder can't be reached: it would keep clear of
     // no vise and replace a toolpath that does (Verify Vera).
     use solidcraft_engine::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
@@ -1216,7 +1216,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A slow toolpath need not be waited for.
         Some(Then::Stop) => {
             w.live.stop();
-            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
+            w.stop_held = Some((app.session.uid, app.session.work_revision()));
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
@@ -1225,7 +1225,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         w.error = None;
     }
     let ctx = ui.ctx().clone();
-    apply(app, &ctx, &mut w, run);
+    apply(app, &ctx, &mut w, run, AskedBy::Form);
     app.manufacture = Some(w);
 }
 
@@ -1266,7 +1266,7 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufactur
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let Some(mut w) = app.manufacture.take() else { return };
+    let Some(mut w) = crate::manufacture_generate::take_window(app) else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;
@@ -1295,7 +1295,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         });
     });
     let ctx = ui.ctx().clone();
-    apply(app, &ctx, &mut w, run);
+    apply(app, &ctx, &mut w, run, AskedBy::List);
     app.manufacture = Some(w);
     if import {
         import_tools(app);
@@ -1310,8 +1310,42 @@ fn picked_id(w: &ManufactureWindow) -> Option<String> {
     }
 }
 
-/// Run a form's or the tree's command; on success the form closes and what it made is picked.
-fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
+/// Who asked for a command: the open form (its Save), or the toolpath list, a menu or a drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AskedBy {
+    Form,
+    List,
+}
+
+/// The open form after a command from the list: it stays, with what is typed in it, unless what it
+/// is about is gone. A toolpath dragged to another setup is edited there.
+fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form> {
+    let has = |setup: &str| doc.manufacture.setups.iter().any(|s| s.id == setup);
+    // The setup the form's toolpath is in now; a new one's is the one it was started in.
+    let now_in = |editing: Option<&str>, setup: &str| match editing {
+        Some(op) => doc.manufacture.setups.iter().find(|s| s.operations.iter().any(|o| o.id == op)).map(|s| s.id.clone()),
+        None => has(setup).then(|| setup.to_string()),
+    };
+    match form {
+        Form::Setup(f) => f.editing.as_deref().is_none_or(has).then_some(Form::Setup(f)),
+        Form::Operation(mut f) => {
+            f.setup = now_in(f.editing.as_deref(), &f.setup)?;
+            Some(Form::Operation(f))
+        }
+        Form::Manual(mut f) => {
+            f.setup = now_in(f.editing.as_deref(), &f.setup)?;
+            // The toolpath a new entry was to go before is gone, or in another setup: it goes last.
+            f.before = f.before.take().filter(|b| now_in(Some(b), "").as_ref() == Some(&f.setup));
+            Some(Form::Manual(f))
+        }
+        Form::SaveTemplate(f) => has(&f.setup).then_some(Form::SaveTemplate(f)),
+        Form::Fixtures(f) => Some(Form::Fixtures(f)),
+    }
+}
+
+/// Run a form's or the list's command and pick what it made. Only the form that asked closes: one
+/// that is open while the list suppresses, moves or deletes another toolpath keeps what is typed.
+fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>, by: AskedBy) {
     let Some((id, params)) = run else { return };
     w.note = None;
     // Generate is made off the window's thread (where a thread can start): its answer is taken
@@ -1358,7 +1392,10 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         Ok(v) => {
             w.error = None;
             w.note = kept_feeds(&app.session.doc, &v);
-            w.form = None;
+            w.form = match by {
+                AskedBy::Form => None,
+                AskedBy::List => w.form.take().and_then(|f| keep_form(&app.session.doc, f)),
+            };
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
             } else if let Some(setup) = v["setup"].as_str() {
@@ -1959,7 +1996,7 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
     use solidcraft_engine::cmd::manufacture_zero::ZeroCheck;
     use solidcraft_engine::doc::manufacture::model::SetupFinding;
     let id = egui::Id::unique("sc_cam_setup_warnings");
-    let now = (app.session.uid, app.session.doc_revision());
+    let now = (app.session.uid, app.session.work_revision());
     let last = ctx.data(|d| d.get_temp::<SetupWarnings>(id)).filter(|(was, _)| was.0 == now.0);
     if let Some((was, lines)) = &last
         && *was == now
@@ -2729,7 +2766,7 @@ fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
     use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
     f.place.zero_was.as_ref()?;
     let id = f.editing.clone()?;
-    let key = (app.session.uid, app.session.doc_revision(), id);
+    let key = (app.session.uid, app.session.work_revision(), id);
     if let Some((was, words)) = &f.zero_moved
         && *was == key
     {
@@ -2792,7 +2829,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
     // The bore follows a typed diameter and a dovetail blank's height its tenon, so both count too.
     // So does ProShop's answer, whenever the drive gives it.
-    let from = json!([app.session.doc_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
+    let from = json!([app.session.work_revision(), f.stock.kind, f.stock.diameter, f.stock.tenon_height, f.stock.proshop.key(), params]);
     if f.stock.filled.from.as_ref() == Some(&from) {
         return;
     }
@@ -2804,7 +2841,7 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
         extra.clone_from(&none);
     }
-    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
+    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.work_revision(), p]));
     if part_from.is_none() || f.stock.filled.part_from != part_from {
         f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
         f.stock.filled.part_from = part_from;
@@ -2929,7 +2966,8 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
     use solidcraft_engine::cmd::manufacture_stock_holding::begin_left_in_view;
     use solidcraft_engine::doc::manufacture::model::SetupFinding;
     let SetupForm { left_read, preview, workholding, .. } = f;
-    let made = preview.as_ref().filter(|(was, _)| workholding.last_stock && !was.is_null()).and_then(|(was, p)| Some((was, p.as_ref()?.made.clone()?)));
+    let made =
+        preview.as_ref().filter(|(was, _)| workholding.last_stock && !was.is_null()).and_then(|(was, p)| Some((was, p.as_ref()?.made.clone()?)));
     match made {
         Some((was, made)) => {
             let toolpaths = solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made().to_string();
@@ -2940,11 +2978,12 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
         }
         None => left_read.clear(),
     }
-    workholding.left_on = left_read.read.clone().unwrap_or_default();
+    workholding.left_on = left_read.read.as_ref().map(|left| left.findings.clone()).unwrap_or_default();
+    workholding.on_sides_left = left_read.read.as_ref().filter(|left| left.whole || left.narrower).map(|left| left.narrower.then_some(left.past));
     // Only an answer says so: a setup that doesn't read, or a read that failed, tells nothing of
     // the sides (Verify Vera, 2026-12-25).
     let on_sides = |f: &SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: false, .. });
-    workholding.sides_cut = left_read.read.as_ref().map(|left| !left.iter().any(on_sides));
+    workholding.sides_cut = left_read.read.as_ref().map(|left| !left.findings.iter().any(on_sides));
 }
 
 /// Works the drawn setup out again when the form's parameters changed.

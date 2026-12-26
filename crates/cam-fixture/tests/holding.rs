@@ -327,6 +327,9 @@ fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
     let on_part = ([3.175, 3.175, -6.985], [53.975, 28.575, 0.0]);
     assert_eq!(held(Opening::ToPart, QuarterTurn::R0), on_part, "its sides and bottom, the stock's top");
     assert_eq!(held(Opening::ToStock, QuarterTurn::R0), bar);
+    // On what is left past the part's sides: never wider than the bar, never inside the part.
+    let left = ([3.175, 2.413, -6.985], [57.15, 28.575, 0.0]);
+    assert_eq!(held(Opening::ToLeft { past: [-1.0, 0.762, 99.0, f64::NAN] }, QuarterTurn::R0), left);
     // One typed round the part is the part's; one saved before that stays where it was.
     assert_eq!(held(Opening::ValueOnPart { mm: 25.4 }, QuarterTurn::R90), on_part);
     assert_eq!(held(Opening::Value { mm: 25.4 }, QuarterTurn::R0), bar);

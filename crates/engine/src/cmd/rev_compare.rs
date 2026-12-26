@@ -103,7 +103,7 @@ fn read_together([old, new]: [&Body; 2], stop: &dyn Fn() -> bool) -> Option<Read
     let stopped = AtomicBool::new(stop());
     let heard = || stopped.load(Ordering::Relaxed);
     let read = |i: usize| {
-        let body = if i % 2 == 0 { old } else { new };
+        let body = if i.is_multiple_of(2) { old } else { new };
         let read = if i < 2 { (face_reads(body, &heard), None) } else { (None, (!heard()).then(|| FeatureMap::of(body))) };
         Ok::<_, std::convert::Infallible>(read)
     };
@@ -150,6 +150,7 @@ fn part(p: &Part) -> RevPart {
         Kind::Boss(diameter) => RevKind::Boss { diameter },
         Kind::Slot(width, length) => RevKind::Slot { width, length },
         Kind::Pocket(width, length) => RevKind::Pocket { width, length },
+        Kind::Pad(width, length) => RevKind::Pad { width, length },
         Kind::Round(radius) => RevKind::Round { radius },
         Kind::Cone => RevKind::Cone,
         Kind::Flat => RevKind::Flat,

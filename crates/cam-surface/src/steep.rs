@@ -37,6 +37,7 @@
 use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::band::{self, EdgeBand};
+use crate::flow::{cross, dot};
 use crate::parallel::{self, Parallel, Planned};
 
 use crate::path::{follow, widened};
@@ -2058,7 +2059,9 @@ fn shallow_passes(
         let Some(roll) = corner else { return Ok(run) };
         let rolls = |p: [f64; 2], stop: Stop| -> Result<bool, SurfaceError> {
             match resting(p, s.tolerance, stop)? {
-                Some(z) => roll.rolls(part, stack, [p[0], p[1], z], stop),
+                // The normal is enough: a dip spanned moves the loop by DIP_SHIFT of a stepover at
+                // most, so a wrong one leaves no loop out.
+                Some(z) => Ok(roll.edge_by_normal(part, stack, [p[0], p[1], z], stop)?.is_some()),
                 None => Ok(false),
             }
         };
@@ -2585,13 +2588,64 @@ impl Roll {
     }
 
     /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
-    /// face's normal where it touches is not the tool's own there. Unsure answers say no (the
-    /// point is kept).
+    /// face's normal where it touches is not the tool's own there, and the touch stays put as the
+    /// tool moves. Unsure answers say no (the point is kept).
     pub(crate) fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
+        let Some(t) = self.edge_by_normal(part, stack, tip, stop)? else { return Ok(false) };
+        // A face's normal can be wrong (an imported file): the touch has to stay put too. The way
+        // across the edge is the way to the touch, or with the touch under the tip, down the face.
+        let level = |v: [f64; 3]| {
+            let l = v[0].det_hypot(v[1]);
+            (l > 0.05).then(|| [v[0] / l, v[1] / l])
+        };
+        let across = t.at.zip(t.drop.z).and_then(|(q, z)| self.toward([tip[0], tip[1], z], q)).and_then(level).or(t.normal.and_then(level));
+        let Some([x, y]) = across else { return Ok(false) };
+        self.stays_on_edge(part, stack, tip, [x, y], 0.0, stop)
+    }
+
+    /// Where the tool let down at `tip` touches, if the face's normal there says it is on an edge.
+    /// The normal alone, which an imported file can have wrong: enough only where nothing is left
+    /// out for it.
+    fn edge_by_normal(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<Option<Touching>, SurfaceError> {
         // The tool lowered at the point: where it comes to rest, and on what. A tip below where
         // the tool rests touches with the tool's side (a contour on a wall): not a roll.
         let t = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
-        Ok(self.meets(tip, &t).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance))
+        let edge = self.meets(tip, &t).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance);
+        Ok(edge.then_some(t))
+    }
+
+    /// Takes back from `rolling` (the points of a pass on an edge by the face's normal) those where
+    /// the touch does not stay put, as [`Self::rolls`] asks. Each run is asked at its ends and every
+    /// half tool radius between, and a point goes only if the places asked either side of it both say
+    /// edge: a pass along a rim has far more points than it needs asking.
+    fn keep_unproved(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], rolling: &mut [bool], stop: Stop) -> Result<(), SurfaceError> {
+        let step = 0.5 * (self.corner + self.flat);
+        let mut last: Option<(usize, bool)> = None;
+        let mut far = 0.0;
+        for k in 0..rolling.len().min(points.len()) {
+            if !rolling[k] {
+                last = None;
+                continue;
+            }
+            if k > 0 {
+                far += (points[k][0] - points[k - 1][0]).det_hypot(points[k][1] - points[k - 1][1]);
+            }
+            let ends = rolling.get(k + 1).is_none_or(|next| !next);
+            // The next point past the step: this one is the last within it.
+            let next = points.get(k + 1).map_or(0.0, |q| (q[0] - points[k][0]).det_hypot(q[1] - points[k][1]));
+            if last.is_some() && !ends && far + next <= step {
+                continue;
+            }
+            let edge = self.rolls(part, stack, points[k], stop)?;
+            if let Some((from, before)) = last {
+                rolling[from + 1..k].fill(edge && before);
+            }
+            rolling[k] = edge;
+            // The run goes on by what the normal says, whatever was told here.
+            last = Some((k, edge));
+            far = 0.0;
+        }
+        Ok(())
     }
 
     /// What the tool, let down over `tip` to the touch `t`, rests on. `None`: it can't be told.
@@ -2658,28 +2712,76 @@ impl Roll {
         Ok(told)
     }
 
-    /// Whether the tool moved up against the part (`by`, along `n`) from `tip` touches it on an edge,
-    /// told by where it touches and not by a face's normal, which an imported file can have wrong:
-    /// moved a little further in or out, it still touches an edge in the same place, and a face
-    /// as much further along. Can't be told: no.
+    /// Whether the tool over `tip`, moved `by` along `n`, touches the part on an edge, told by where
+    /// it touches and not by a face's normal, which an imported file can have wrong. A small move
+    /// shows which way the touch goes: along the edge, if it is one. The tool is then turned about
+    /// the touch, either way round that line and round the one across it: on an edge the touch
+    /// stays put, on a face or a rounded edge it moves off. The facets of a rounded edge or a
+    /// hollow each hold it for a small turn, so it has to stay over more than that. Can't be told: no.
     fn stays_on_edge(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], n: [f64; 2], by: f64, stop: Stop) -> Result<bool, SurfaceError> {
-        // The touch is known along a face to `sure` (see [`Self::of`]).
         let fine = self.touch_tol / 16.0;
-        let sure = (2.0 * self.corner * fine).sqrt();
-        let move_by = 8.0 * sure;
-        let touch = |s: f64| -> Result<Option<(f64, f64)>, SurfaceError> {
-            let t = part.drop_touching(stack, tip[0] + s * n[0], tip[1] + s * n[1], fine, stop)?;
-            let known = t.drop.settled && t.drop.by == Part::Flutes;
-            Ok(t.at.filter(|_| known).map(|q| ((q[0] - tip[0]) * n[0] + (q[1] - tip[1]) * n[1], q[2])))
+        // Where it touches over a place, and the way there from the middle of the corner.
+        let touch = |[x, y]: [f64; 2]| -> Result<Option<([f64; 3], [f64; 3])>, SurfaceError> {
+            let t = part.drop_touching(stack, x, y, fine, stop)?;
+            let (Some(z), Some(q), true) = (t.drop.z, t.at, t.drop.settled && t.drop.by == Part::Flutes) else { return Ok(None) };
+            Ok(self.toward([x, y, z], q).map(|v| (q, v)))
         };
-        let Some(here) = touch(by)? else { return Ok(false) };
-        for s in [by + move_by, by - move_by] {
-            // Fallen past the wall, it touches something else that may lie in line.
-            if touch(s)?.is_some_and(|there| (there.0 - here.0).abs() <= 0.3 * move_by && (there.1 - here.1).abs() <= 0.25 * self.corner) {
-                return Ok(true);
+        let at = |s: f64| [tip[0] + s * n[0], tip[1] + s * n[1]];
+        let Some((q, v)) = touch(at(by))? else { return Ok(false) };
+        let one_long = |a: [f64; 3]| {
+            let l = dot(a, a).sqrt();
+            (l > 0.0).then(|| a.map(|x| x / l))
+        };
+        let small = EDGE_LOOKS[EDGE_LOOKS.len() - 1] * self.corner;
+        let mut line = None;
+        for s in [by + small, by - small] {
+            let Some((q2, v2)) = touch(at(s))? else { continue };
+            let moved = [0, 1, 2].map(|c| q2[c] - q[c]);
+            // At a corner point the touch doesn't move: any line will do.
+            let still = dot(moved, moved).sqrt() < EDGE_RADIUS * small;
+            line = one_long(if still { cross(v, v2) } else { cross(cross(v, moved), v) });
+            if line.is_some() {
+                break;
+            }
+        }
+        let Some(line) = line else { return Ok(false) };
+        for axis in [line, cross(v, line)] {
+            let square = cross(axis, v);
+            let mut turned = 0.0;
+            for side in [1.0, -1.0] {
+                // The furthest first: a look may go past the edge's end or fall past the wall.
+                for ask in EDGE_LOOKS {
+                    let to = [0, 1, 2].map(|c| v[c] * ask.det_cos() + side * square[c] * ask.det_sin());
+                    let level = to[0].det_hypot(to[1]);
+                    // Past level the tool's side would touch; straight down its flat does.
+                    if to[2] >= 0.0 || (self.flat > 0.0 && level < 1e-3) {
+                        continue;
+                    }
+                    let out = self.corner + if self.flat > 0.0 { self.flat / level } else { 0.0 };
+                    let Some((q2, _)) = touch([q[0] - out * to[0], q[1] - out * to[1]])? else { continue };
+                    let moved = [0, 1, 2].map(|c| q2[c] - q[c]);
+                    if dot(moved, moved).sqrt() <= EDGE_RADIUS * self.corner * ask {
+                        turned += ask;
+                        break;
+                    }
+                }
+                if turned >= EDGE_TURN {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
+    }
+
+    /// The way from the middle of the tool's corner to the touch `q`, one long, the tip at `tip`.
+    fn toward(&self, tip: [f64; 3], q: [f64; 3]) -> Option<[f64; 3]> {
+        let (dx, dy) = (q[0] - tip[0], q[1] - tip[1]);
+        let h = dx.det_hypot(dy);
+        let out = if h > self.flat && h > 0.0 { self.flat / h } else { 0.0 };
+        let c = if h > self.flat { [tip[0] + out * dx, tip[1] + out * dy] } else { [q[0], q[1]] };
+        let v = [q[0] - c[0], q[1] - c[1], q[2] - (tip[2] + self.corner)];
+        let len = dot(v, v).sqrt();
+        (len > 0.0).then(|| v.map(|x| x / len))
     }
 
     /// A level contour `points` without the stretches where the tool only rolls over an edge
@@ -2803,6 +2905,13 @@ impl Roll {
 
 /// Places looked at along one contour at most for where the tool rolls.
 const MAX_ROLL_LOOKS: f64 = 20_000.0;
+/// How far the tool is turned to either side to see whether the touch stays put, in radians.
+const EDGE_LOOKS: [f64; 4] = [0.3, 0.2, 0.1, 0.05];
+/// The least turn (14 degrees) over which the touch has to stay put to be told an edge: more than
+/// the facets either side of a line in a rounded edge or a hollow turn it.
+const EDGE_TURN: f64 = 0.249;
+/// The largest radius taken for a sharp edge, as a share of the tool's corner.
+const EDGE_RADIUS: f64 = 0.05;
 
 /// How far a face's normal may stand from the tool's own where it touches before the touch is
 /// called a roll over an edge (plus what the touch's reach allows).
@@ -2876,9 +2985,10 @@ fn touching_pieces(
         for k in 0..n {
             let asked = |m: usize| !steep[m];
             if (k > 0 && asked(k - 1)) || (k + 1 < n && asked(k)) {
-                rolling[k] = r.rolls(part, stack, pts[k], stop)?;
+                rolling[k] = r.edge_by_normal(part, stack, pts[k], stop)?.is_some();
             }
         }
+        r.keep_unproved(part, stack, pts, &mut rolling, stop)?;
     }
     // A move is cut unless it is steep or the tool only rolls along it: a move with one rolling
     // end keeps that point beside the kept stretch, so the edge itself is touched. Both ends
@@ -3285,6 +3395,91 @@ mod tests {
             let rim = part.drop(&stack, 0.0, -31.5, 1e-4, Stop::NEVER).unwrap().z.unwrap();
             assert!(!whole(&part, -31.5, rim), "the top rim, off {off}");
         }
+    }
+
+    /// The profile `side` (Y, Z) drawn out along X, each stretch of it a face.
+    fn drawn_out(side: &[[f64; 2]]) -> Vec<([[f64; 3]; 3], usize)> {
+        let pairs = side.windows(2).enumerate();
+        pairs
+            .flat_map(|(i, w)| {
+                let at = |p: [f64; 2], x: f64| [x, p[0], p[1]];
+                let (p, q, r, s) = (at(w[0], -60.0), at(w[0], 60.0), at(w[1], -60.0), at(w[1], 60.0));
+                [([p, r, q], i), ([q, r, s], i)]
+            })
+            .collect()
+    }
+
+    /// Wrong normals on a rounded edge, on a wall made of several faces that run into each other a
+    /// quarter of a millimetre apart, and on a gentle slope: each is cut (Verify Vera, 2026-12-25).
+    /// A sharp edge among them is still told.
+    #[test]
+    fn a_touch_that_moves_along_is_no_edge_whatever_the_normal_says() {
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.01).unwrap();
+        let bad =
+            |side: &[[f64; 2]], off: bool| BadNormals { part: crate::facets::Facets::new(drawn_out(side), 1e-3).unwrap(), off, known: f64::INFINITY };
+        // Whether the contour, and the shallow pass, at Y `y` are kept.
+        let kept = |part: &BadNormals, y: f64| {
+            let z = part.drop(&stack, 0.0, y, 1e-4, Stop::NEVER).unwrap().z.unwrap();
+            let pass = [[-20.0, y, z], [20.0, y, z]];
+            let contour = !roll.without_rolls(part, &stack, &pass, Stop::NEVER).unwrap().is_empty();
+            // The shallow pass has a point every .1, as one followed along a face may.
+            let points: Vec<[f64; 3]> = (0..=200).map(|i| [-10.0 + 0.1 * f64::from(i), y, z]).collect();
+            let mut rolling = vec![true; points.len()];
+            roll.keep_unproved(part, &stack, &points, &mut rolling, Stop::NEVER).unwrap();
+            assert!(rolling.iter().all(|r| *r == rolling[0]), "{rolling:?}");
+            (contour, !rolling[0])
+        };
+        // Up a wall `lean` degrees steep and round to a flat top at Z 0, by facets .0013 off.
+        let rounded = |r: f64, lean: f64| {
+            let n = (lean.to_radians() / (8.0 * 0.0013 / r).sqrt()).ceil() as usize;
+            let mut side = vec![];
+            for i in 0..=n {
+                let a = lean.to_radians() * (1.0 - i as f64 / n as f64);
+                side.push([-r * a.det_sin(), r * a.det_cos() - r]);
+            }
+            let (sin, cos) = (lean.to_radians().det_sin(), lean.to_radians().det_cos());
+            side.insert(0, [side[0][0] - 20.0 * cos, side[0][1] - 20.0 * sin]);
+            side.push([40.0, 0.0]);
+            side
+        };
+        for (r, lean) in [(1.5, 60.0), (1.5, 85.0), (1.0, 60.0), (0.6, 45.0), (3.0, 75.0)] {
+            for off in [false, true] {
+                let part = bad(&rounded(r, lean), off);
+                // Where the ball touches the middle of the round, and either side of it.
+                for share in [0.3, 0.5, 0.7] {
+                    let y = -(r + 6.0) * (share * lean.to_radians()).det_sin();
+                    assert_eq!(kept(&part, y), (true, true), "radius {r}, wall {lean}, share {share}, off {off}");
+                }
+            }
+        }
+        // Six faces from 27 to 83 degrees steep, .25 high each, and the last one on up.
+        let mut wall = vec![[-20.0, 0.0], [0.0, 0.0]];
+        for i in 0..6 {
+            let last = wall[wall.len() - 1];
+            let up = (27.0 + 11.2 * f64::from(i)).to_radians();
+            wall.push([last[0] + 0.25 / up.det_tan(), last[1] + 0.25]);
+        }
+        let top = wall[wall.len() - 1];
+        let mut tall = wall.clone();
+        tall.push([top[0] + 20.0 / 83f64.to_radians().det_tan(), top[1] + 20.0]);
+        let hollow = bad(&tall, true);
+        for k in 0..12 {
+            let y = -8.0 + 0.5 * f64::from(k);
+            assert_eq!(kept(&hollow, y), (true, true), "the hollow wall at Y {y}");
+        }
+        // The same faces the other way about, 83 degrees at the bottom: a rounded top, that meets
+        // the flat at a real edge of 27 degrees.
+        let round: Vec<[f64; 2]> = wall[1..].iter().rev().map(|p| [-p[0], -p[1]]).chain([[40.0, 0.0]]).collect();
+        let round = bad(&round, true);
+        for (y, cut) in [(-4.5, true), (-3.5, true), (-2.0, false)] {
+            assert_eq!(kept(&round, y), (cut, cut), "the rounded wall at Y {y}");
+        }
+        // A gentle slope, and the sharp edge at the top of it, 40 degrees.
+        let slope = bad(&[[-40.0, -40.0 * 40f64.to_radians().det_tan()], [0.0, 0.0], [40.0, 0.0]], true);
+        assert_eq!(kept(&slope, -12.0), (true, true), "the slope");
+        assert_eq!(kept(&slope, -2.0), (false, false), "its top edge");
     }
 
     /// Every stretch with no pass between two that cut is named with its length, the longest first;

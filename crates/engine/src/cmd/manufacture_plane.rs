@@ -211,6 +211,52 @@ pub fn facing_heights(st: &ModelState, s: &Session, setup: &str, plane: Option<&
     out
 }
 
+/// What a person clicks to say which way passes run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunsAlong {
+    Edge(usize),
+    Face(usize),
+}
+
+/// The way passes run to follow `pick` of `body`, as an angle from `plane`'s X (in `setup`; `None` =
+/// its WCS), radians over minus to plus a quarter turn: along a straight edge as seen down the
+/// tool axis; along a flat wall or a slope, level across it; along the axis of a round face lying
+/// down; along the longest straight edge of a face the tool faces. `None` when that gives no way:
+/// a curve, or what stands along the tool axis.
+pub fn pass_angle(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, pick: RunsAlong) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    let edges = b.edge_points();
+    // Where a straight edge goes, from end to end.
+    let straight = |points: &[Vec3]| {
+        let (a, e) = (arr(*points.first()?), arr(*points.last()?));
+        let along = sub(e, a);
+        let way = unit(along, TINY)?;
+        let off = |q: &Vec3| flatten(sub(arr(*q), a), way);
+        points.iter().all(|q| dot(off(q), off(q)) <= TINY * TINY).then_some(along)
+    };
+    let way = match pick {
+        RunsAlong::Edge(i) => straight(&edges.get(i)?.1)?,
+        RunsAlong::Face(i) => match true_shape::face_surface(&b.body, i)? {
+            FaceSurface::Plane { normal, .. } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => {
+                let own = edges.iter().filter(|(on, _)| on.iter().any(|x| *x as usize == i)).filter_map(|(_, points)| straight(points));
+                own.fold(None, |best: Option<[f64; 3]>, w| match best {
+                    Some(b) if dot(w, w) <= dot(b, b) * (1.0 + LEVEL_MM) => Some(b),
+                    _ => Some(w),
+                })?
+            }
+            FaceSurface::Plane { normal, .. } => cross(f.z, arr(normal.vec())),
+            FaceSurface::Cylinder { axis, .. } => arr(axis.vec()),
+            _ => return None,
+        },
+    };
+    let flat = unit(flatten(unit(way, TINY)?, f.z), TINY)?;
+    // Passes run both ways along a line: one angle for the two.
+    let (x, y) = (dot(flat, f.x), dot(flat, f.y));
+    let turn = if x.abs() < LEVEL { std::f64::consts::FRAC_PI_2 } else { (y / x).det_atan() };
+    Some(if turn.abs() < LEVEL { 0.0 } else { turn })
+}
+
 /// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
 /// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
 /// these as well as round walls.
@@ -1064,6 +1110,36 @@ pub fn hole_countersink(
         let cone = matches!(true_shape::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
         if cone { chamfer_at(b, &f, g).map(|(c, _)| c) } else { None }
     })
+}
+
+/// The round wall of the hole whose modelled countersink is at face `face`, or beside edge `edge`
+/// (its wide rim): from above the countersink is what there is to click. `None` when there is no
+/// countersink there, or it goes round a boss, or no round wall along the tool axis is under it.
+pub fn countersunk_wall(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: Option<usize>,
+    edge: Option<usize>,
+) -> Option<usize> {
+    let b = st.body(body)?;
+    let all = b.edge_points();
+    let beside = |e: usize| all.get(e).into_iter().flat_map(|(faces, _)| faces.iter().map(|g| *g as usize));
+    let cone = |g: &usize| matches!(true_shape::face_surface(&b.body, *g), Some(FaceSurface::Cone { .. }));
+    let sunk = face.into_iter().chain(edge.into_iter().flat_map(beside)).find(cone)?;
+    let (low, _) = chamfer_edges(st, s, setup, plane, body, sunk)?;
+    let wall = low.into_iter().flat_map(beside).find(|g| face_level(st, s, setup, plane, body, *g) == FaceLevel::Along)?;
+    let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, wall) else { return None };
+    // A hole's opens out over its wall; a boss's goes in.
+    let out = |p: &Vec3| {
+        let v = flatten(sub(arr(*p), arr(origin)), arr(axis.vec()));
+        dot(v, v).sqrt() - radius
+    };
+    let rims = b.body.topology().face_edge_loops(sunk).unwrap_or_default();
+    let widest = rims.iter().flatten().filter_map(|(e, _)| all.get(*e as usize)).flat_map(|(_, pts)| pts.iter().map(out)).fold(0.0, f64::max);
+    (widest > LEVEL_MM).then_some(wall)
 }
 
 /// [`chamfer_edges`] for a click on edge `edge`: the chamfer chain of a modelled chamfer face

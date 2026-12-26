@@ -1688,6 +1688,38 @@ impl<'a> StockLeft<'a> {
         answer
     }
 
+    /// Whether the view's X and Y lie along the stock's own.
+    pub(crate) fn is_square(&self) -> bool {
+        self.square
+    }
+
+    /// The heights the stock stands at over `(x, y)`, low to high: exact where nothing cut it, and
+    /// up to [`Remaining::floor_skin`] more than is there where something did. Not one of the
+    /// questions written down ([`StockLeft::asked`]): for a toolpath whose key holds every
+    /// operation the stock comes from.
+    pub(crate) fn upright(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
+        self.view.line(Vec3::new(x, y, 0.0), Vec3::Z)
+    }
+
+    /// Whether all that stands within `r` of `(x, y)` from `low` to `high` is foil, too thin to be
+    /// there: a face cut to the very height a hole from the other side ended at can leave a layer
+    /// as thick as the last digit of a number (Bill on small-45, 2026-12-25). `false` for a view
+    /// turned from the stock's own axes, where the columns can't be read one by one.
+    pub(crate) fn only_foil(&self, (x, y): (f64, f64), r: f64, (low, high): (f64, f64)) -> bool {
+        /// The thinnest layer (mm; .0004 in) that counts.
+        const FOIL: f64 = 0.01;
+        /// The most places asked for across.
+        const MOST: f64 = 2000.0;
+        let across = (4.0 * r / self.cell).ceil().max(2.0);
+        if !self.square || across.is_nan() || across > MOST {
+            return false;
+        }
+        let steps = across as usize;
+        let at = |i: usize| r * (2.0 * i as f64 / across - 1.0);
+        let foil = |(dx, dy): (f64, f64)| self.upright(x + dx, y + dy).iter().all(|&(a, b)| b.min(high) - a.max(low) <= FOIL);
+        (0..=steps).flat_map(|i| (0..=steps).map(move |j| (i, j))).map(|(i, j)| (at(i), at(j))).filter(|(dx, dy)| dx * dx + dy * dy <= r * r).all(foil)
+    }
+
     /// [`Remaining::section`], worked out.
     fn read_section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
         // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a

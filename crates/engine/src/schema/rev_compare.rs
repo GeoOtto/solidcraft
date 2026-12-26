@@ -140,6 +140,7 @@ pub enum RevKind {
     Boss { diameter: f64 },
     Slot { width: f64, length: f64 },
     Pocket { width: f64, length: f64 },
+    Pad { width: f64, length: f64 },
     Round { radius: f64 },
     Cone,
     Flat,

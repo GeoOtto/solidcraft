@@ -1,6 +1,8 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, DrillCycle, FlowLines, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand};
+use solidcraft_cam_model::{
+    Boundary3d, CutDirection, DrillCycle, FlowLines, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand,
+};
 
 const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
@@ -90,10 +92,9 @@ fn a_bore_and_a_trace_read_their_defaults_and_round_trip() {
     let Strategy::Bore { internal, pitch, finishing_passes, spring_pass, direction, .. } = &b else { panic!("{b:?}") };
     assert_eq!((*internal, *pitch, *finishing_passes, *spring_pass, *direction), (true, None, 1, false, CutDirection::Climb));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&b).unwrap()).unwrap(), b);
-    let t: Strategy = serde_json::from_str(&format!(
-        r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#
-    ))
-    .unwrap();
+    let t: Strategy =
+        serde_json::from_str(&format!(r#"{{"strategy":"trace","curves":["sketch1::line2"],{PASSES},"chamfer":{{"width":0.5,"tip_offset":0.2}}}}"#))
+            .unwrap();
     let Strategy::Trace { axial_offset, chamfer, .. } = &t else { panic!("{t:?}") };
     assert_eq!((*axial_offset, *chamfer), (0.0, Some(TraceChamfer { width: 0.5, tip_offset: 0.2 })));
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
@@ -232,7 +233,15 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
     assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
     let text = serde_json::to_string(&s).unwrap();
     assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
-    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5, to_stock_bottom: true, feed_height: Some(7.62) };
+    let s = Strategy::Drill {
+        holes: vec!["h1".into()],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: true,
+        break_through: 0.5,
+        to_stock_bottom: true,
+        feed_height: Some(7.62),
+    };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -356,7 +365,16 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), refs);
 
     let face = |f: &str| (f == "Part::f3").then_some(12.0);
-    let levels = HeightLevels { model_top: Some(20.0), model_bottom: Some(0.0), stock_top: Some(21.0), stock_bottom: Some(-1.0), face: &face };
+    let jaw = || F::FixtureFace { fixture: "vise-2".into(), body: "Fixed jaw".into(), face: "f5".into() };
+    let fixture = |from: &F| if *from == jaw() { Some(25.0) } else { Some(30.0) };
+    let levels = HeightLevels {
+        model_top: Some(20.0),
+        model_bottom: Some(0.0),
+        stock_top: Some(21.0),
+        stock_bottom: Some(-1.0),
+        fixture: &fixture,
+        face: &face,
+    };
     assert_eq!(refs.resolve(&levels), Ok(ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 }));
 
     // A face that is gone, or a level that isn't known, names the height it stops.
@@ -365,6 +383,20 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
     let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
     assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+
+    let over_vise =
+        HeightRefs { top: r(F::Absolute, 0.0), bottom: r(F::FixtureTop, 1.5), clearance: r(F::Absolute, 50.0), retract: r(F::Absolute, 40.0) };
+    assert_eq!(serde_json::to_value(&over_vise).unwrap()["bottom"]["from"], serde_json::json!({"kind": "fixture_top"}));
+    assert_eq!(over_vise.resolve(&no_stock).map(|h| h.bottom), Ok(31.5));
+    let on_jaw = HeightRefs { bottom: r(jaw(), 0.5), ..over_vise.clone() };
+    let json = serde_json::to_value(&on_jaw).unwrap();
+    let named = serde_json::json!({"kind": "fixture_face", "fixture": "vise-2", "body": "Fixed jaw", "face": "f5"});
+    assert_eq!(json["bottom"]["from"], named);
+    assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), on_jaw);
+    assert_eq!(on_jaw.resolve(&no_stock).map(|h| h.bottom), Ok(25.5));
+    let none = |_: &F| None;
+    let no_vise = HeightLevels { fixture: &none, ..no_stock };
+    assert_eq!(over_vise.resolve(&no_vise), Err(UnresolvedHeight { height: "bottom", from: F::FixtureTop }));
 }
 
 #[test]
@@ -394,7 +426,15 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None };
+        let s = Strategy::Drill {
+            holes: vec!["h1".into()],
+            cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 },
+            chamfer: Some(c),
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -542,7 +582,8 @@ fn a_flow_reads_its_defaults_and_round_trips() {
     assert_eq!((*along, *cusp, *tolerance, *direction), (FlowLines::Longer, None, 0.01016, CutDirection::Climb));
     assert!(surfaces.is_empty());
     let s: Strategy =
-        serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES},"along":"v","cusp":0.005,"direction":"both"}}"#)).unwrap();
+        serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES},"along":"v","cusp":0.005,"direction":"both"}}"#))
+            .unwrap();
     assert!(matches!(s, Strategy::Flow3d { along: FlowLines::V, cusp: Some(0.005), direction: CutDirection::Both, .. }), "{s:?}");
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
 }

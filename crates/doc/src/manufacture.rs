@@ -394,6 +394,9 @@ pub const MAX_FIXTURE_USE_ID: usize = 64;
 /// The longest id or name of the built fixture a use came in with, in characters.
 pub const MAX_GROUP_TEXT: usize = 500;
 
+/// The sides of the box a workholding is checked around when the stock's own size isn't known, mm.
+const STAND_IN: f64 = 1000.0;
+
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
 /// sets, the fixture and station it stands on, a place for one nothing stands on) found, each work
@@ -456,8 +459,10 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
     if workholding.is_empty() {
         return Ok(());
     }
+    // Wide enough that nothing meant for the real stock, such as the parallels under it, is refused
+    // for want of room; what doesn't fit the real one is said where it is placed.
     let stand_in = match stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -STAND_IN], [STAND_IN, STAND_IN, 0.0])),
         _ => None,
     };
     solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
@@ -868,9 +873,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, .. } => {
+        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, break_through, .. } => {
             refs("holes", holes)?;
             check_passes(passes)?;
+            if let Some(past) = break_through {
+                non_negative_length("break_through", *past)?;
+            }
             if passes.bottom >= passes.top {
                 return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
             }
@@ -2168,6 +2176,12 @@ mod tests {
         assert!(check_workholding(&[FixtureUse { group: Some(group("https://shop", "Two vises")), ..held(plain(), None).remove(0) }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
+        // Parallels under what an earlier setup leaves: its width isn't known, so they are not
+        // refused as too thick for it.
+        let parallels = Some(solidcraft_cam_model::Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None });
+        let left = Stock::FromSetup { setup: "setup-1".into(), cuts: Vec::new() };
+        assert!(check_workholding(&held(FixtureConfig { parallels, ..plain() }, None), &left).is_ok());
+        assert!(check_workholding(&held(FixtureConfig { grip: Some(5.0), parallels, ..plain() }, None), &left).is_err());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
         let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
         for bad in [
@@ -2357,6 +2371,7 @@ mod tests {
             finishing_passes,
             spring_pass: false,
             direction,
+            break_through: None,
         };
         assert!(check_strategy(&bore(None, 1, CutDirection::Climb, -10.0)).is_ok());
         assert!(check_strategy(&bore(Some(1.0), 3, CutDirection::Conventional, -10.0)).is_ok());
@@ -2377,6 +2392,13 @@ mod tests {
                 *radial_passes = count;
             }
             assert_eq!(check_strategy(&s).is_ok(), ok, "{count:?}");
+        }
+        for (past, ok) in [(0.0, true), (9.5, true), (-0.1, false), (f64::NAN, false)] {
+            let mut s = bore(None, 1, CutDirection::Climb, -10.0);
+            if let Strategy::Bore { break_through, .. } = &mut s {
+                *break_through = Some(past);
+            }
+            assert_eq!(check_strategy(&s).is_ok(), ok, "{past}");
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],

@@ -17,7 +17,7 @@ use solidcraft_geom::{Loop2Geom as _, Seg2Geom as _, Vec2Geom as _};
 use solidcraft_kernel::Solidcore;
 use solidcraft_kernel_api::regions::Regions as _;
 
-use super::manufacture_heights::resolved_operation;
+use super::manufacture_heights::{NO_FIXTURES, resolved_operation};
 use super::manufacture_toolpath::{Frame, edge_loops, floor_picks, open_sides, unsaved, wider_than_a_sliver};
 use crate::Session;
 
@@ -158,7 +158,7 @@ impl FinishAfterJob {
             return None;
         }
         let frame = Frame::of_operation(&self.setup.wcs, op).ok()?;
-        let (moved, lost) = resolved_operation(&self.st, &self.setup, op);
+        let (moved, lost) = resolved_operation(&self.st, &self.setup, op, NO_FIXTURES);
         if lost.is_some() {
             return None;
         }

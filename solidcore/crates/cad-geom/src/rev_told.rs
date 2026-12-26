@@ -103,7 +103,14 @@ pub(crate) fn told(
         (Kind::Hole(_), Kind::Hole(_)) => Some(round(a, x, b, y, same, true)),
         (Kind::Boss(_), Kind::Boss(_)) => Some(round(a, x, b, y, same, false)),
         (Kind::Slot(..) | Kind::Pocket(..), Kind::Slot(..) | Kind::Pocket(..)) => {
-            Some(hollow(a, x, b, y, same))
+            Some(hollow(a, x, b, y, [a.down(x), b.down(y)], same))
+        }
+        (Kind::Pad(..), Kind::Pad(..)) => {
+            let (p, q) = (a.pad(x)?, b.pad(y)?);
+            let ways = [Some(p.ways), Some(q.ways)];
+            let mut out = hollow(a, &p.walls, b, &q.walls, ways, same);
+            out.shape |= beside_walls(a, x, &p.walls, b, y, &q.walls, same);
+            Some(out)
         }
         _ => None,
     }
@@ -230,6 +237,7 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
     // How much longer each wall is, and where its ends went.
     let mut went: Vec<f64> = Vec::new();
     let mut longer: Vec<(f64, Vec3)> = Vec::new();
+    let mut stands: Vec<f64> = Vec::new();
     for (m, n) in p.iter().zip(&q) {
         if differ(m.2, n.2, same) {
             out.sizes.push([2.0 * m.2, 2.0 * n.2]);
@@ -245,6 +253,7 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
             out.depth = true;
         }
         went.extend(lo.iter().chain(&hi));
+        stands.extend(from.iter().flatten());
         let d = hi.unwrap_or(0.0) - lo.unwrap_or(0.0);
         if d.abs() > same {
             let end = hi.filter(|h| h.abs() > same).or(lo).unwrap_or(0.0);
@@ -260,7 +269,7 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
         longer.clear();
     }
     // A keyway may stop short of the hole's ends: every flat square to the axis, and every round
-    // across it, goes with one of the ends or stays.
+    // across it, stays, or goes with the ends when all of them went.
     let across = |s: &Side<'_>, faces: &[usize], rounds: &[Round], o: Vec3| -> Vec<[f64; 2]> {
         let open: Vec<usize> = faces
             .iter()
@@ -282,16 +291,33 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
     let sorts = |l: &[[f64; 2]]| l.iter().map(|e| [e[0]]).collect::<Vec<_>>();
     // One more or one fewer is another shape, not another depth.
     let sorted = !unlike(&sorts(&mine), &sorts(&left), same);
-    let all = mine.into_iter().all(|[kind, at]| {
+    let gone = went.iter().all(|d| d.abs() > same);
+    let mut stray: Vec<[f64; 2]> = Vec::new();
+    for [kind, at] in mine {
         let found = left.iter().position(|[k, to]| {
             let d = to - at;
+            let may = gone || stands.iter().any(|e| !differ(at, *e, same));
             !differ(kind, *k, same)
-                && (d.abs() <= same || went.iter().any(|e| !differ(d, *e, same)))
+                && (d.abs() <= same || may && went.iter().any(|e| !differ(d, *e, same)))
         });
-        found.map(|i| left.swap_remove(i)).is_some()
-    });
+        if found.map(|i| left.swap_remove(i)).is_none() {
+            stray.push([kind, at]);
+        }
+    }
     out.shape |= !sorted;
-    out.depth |= sorted && !all;
+    // Nothing but the one flat, a keyway's end say, went elsewhere in a hole that goes through.
+    let one = match (stray.as_slice(), left.as_slice()) {
+        ([[side, at]], [[_, to]])
+            if hole && *side < 2.0 && ends == [false; 2] && longer.is_empty() && !out.depth =>
+        {
+            Some((side * (at - to), way * (to - at)))
+        }
+        _ => None,
+    };
+    out.depth |= sorted && one.is_none() && !stray.is_empty();
+    if sorted && let Some(one) = one {
+        longer.push(one);
+    }
     match longer.as_slice() {
         [] => {}
         _ if !hole => out.shape = true,
@@ -467,10 +493,18 @@ pub(crate) fn spread(s: &Side<'_>, faces: &[usize], way: Vec3) -> [f64; 2] {
     [lo, hi]
 }
 
-/// Slots and pockets: a box of walls, corners and floors.
-fn hollow(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64) -> Told {
+/// Slots, pockets and pads: a box of walls, corners and floors. `ways` is the way down into each and
+/// the way across it ([`Side::down`]).
+fn hollow(
+    a: &Side<'_>,
+    x: &[usize],
+    b: &Side<'_>,
+    y: &[usize],
+    ways: [Option<(Vec3, Vec3)>; 2],
+    same: f64,
+) -> Told {
     let mut out = Told::default();
-    let (Some((down, wide)), Some((other, _))) = (a.down(x), b.down(y)) else {
+    let [Some((down, wide)), Some((other, _))] = ways else {
         out.shape = true;
         return out;
     };
@@ -566,6 +600,47 @@ fn hollow(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64) -> To
     out.shape |= rounds(a, x, b, y, (down, ways), (by, went), same);
     out.shape |= rest_of(a, x, b, y, same);
     out
+}
+
+/// Whether what goes with a pad's walls, such as a round or a chamfer at its foot, is not the
+/// other's.
+fn beside_walls(
+    a: &Side<'_>,
+    x: &[usize],
+    p: &[usize],
+    b: &Side<'_>,
+    y: &[usize],
+    q: &[usize],
+    same: f64,
+) -> bool {
+    let but = |all: &[usize], walls: &[usize]| -> Vec<usize> {
+        all.iter().copied().filter(|f| !walls.contains(f)).collect()
+    };
+    let (x, y) = (but(x, p), but(y, q));
+    // A flat by the way it faces and about how wide it is.
+    let flats = |s: &Side<'_>, faces: &[usize]| -> Vec<[f64; 4]> {
+        let faces = faces.iter().filter_map(|f| s.shape.faces.get(*f));
+        faces
+            .filter_map(|f| {
+                let Form::Plane { normal, .. } = f.form else {
+                    return None;
+                };
+                let edges = f.edges.iter().filter_map(|e| s.shape.edges.get(*e));
+                let round: f64 = edges
+                    .flat_map(|e| e.points.windows(2))
+                    .filter_map(|w| Some((*w.last()? - *w.first()?).len()))
+                    .sum();
+                let n = s.to.vector(normal);
+                Some([n.x, n.y, n.z, 2.0 * f.area / round.max(f64::MIN_POSITIVE)])
+            })
+            .collect()
+    };
+    let round = |s: &Side<'_>, faces: &[usize]| -> Vec<[f64; 1]> {
+        s.rounds(faces).iter().map(|r| [r.2]).collect()
+    };
+    unlike(&flats(a, &x), &flats(b, &y), same)
+        || unlike(&round(a, &x), &round(b, &y), same)
+        || rest_of(a, &x, b, &y, same)
 }
 
 /// The planes that are not floors.

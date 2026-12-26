@@ -575,6 +575,46 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// A number typed over the same number the form had put there is the person's: it stays when what
+/// filled it moves. A box left alone, or filled by a row itself, still follows.
+#[test]
+fn a_number_typed_over_the_same_number_stays() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    let filled = (form.stepdown.clone(), form.spindle_rpm.clone());
+    assert_eq!(filled.0, "3 mm");
+    // One frame of the rows for each keystroke: a digit rubbed out, and typed again.
+    let keys = |form: &mut OperationForm, stepdown: &str, rpm: &str| {
+        let was = form.followers();
+        (form.stepdown, form.spindle_rpm) = (stepdown.into(), rpm.into());
+        form.keep_typed(&was);
+    };
+    let mut typed = form.clone();
+    keys(&mut typed, "mm", "1");
+    keys(&mut typed, &filled.0, &filled.1);
+    keys(&mut form, &filled.0, &filled.1);
+    assert_eq!(typed.shop_filled[0], None, "the speed is the person's");
+    assert_eq!(form.shop_filled[0].as_ref(), Some(&filled.1), "left alone");
+    for (form, stepdown) in [(&mut typed, "3 mm"), (&mut form, "4 mm")] {
+        form.bottom = "17 mm".into();
+        form.drive_defaults(doc);
+        assert_eq!(form.stepdown, stepdown);
+    }
+    // Filled by a row while it is drawn, as a pick does: it goes on following.
+    let was = form.followers();
+    (form.top, form.filled.top) = ("20 mm".into(), Some("20 mm".into()));
+    form.keep_typed(&was);
+    assert_eq!(form.filled.top.as_deref(), Some("20 mm"));
+}
+
 /// A contour's own stepdown leaves no rib of the tool's corner on the wall, and the line under it
 /// gives each pass's depth. A ball's round end is over half its flutes, so a rib can stay and
 /// nothing is said of one; a typed stepdown has no line (Vera, 2026-12-25).
@@ -877,7 +917,9 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     };
     let said = form.auto_holes_said.clone();
     assert!(!shown(&mut app, &mut form, &said));
-    pick_height(&mut app, &mut form, HeightPick::Top);
+    form.pick_into = PickInto::Height(HeightPick::Top);
+    form.note = selected_height(&mut app, &form, HeightPick::Top).err();
+    form.pick_into = PickInto::Geometry;
     assert!(form.auto_holes, "the holes are still the form's own pick");
     assert!(shown(&mut app, &mut form, tr!("ui.cam_op_height_need_pick")));
     // Another drill: no hole its size, so the list follows it to empty; back again, back in.
@@ -2905,9 +2947,15 @@ fn a_bore_s_holes_each_go_to_their_own_bottom_until_one_is_typed() {
     edit.bottom.clear();
     edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.bottom, each);
-    // Another type of toolpath gets the height, not the words.
-    form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
-    assert_eq!(form.bottom, deep);
+    // Another type of toolpath gets the height, not the words, and keeps it as the form goes on,
+    // whether the holes stay picked or not.
+    for kind in [StrategyChoice::ThreadMill, StrategyChoice::Pocket] {
+        let mut form = form.clone();
+        form.switch_strategy(&app.session.doc, None, kind);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+    }
 }
 
 #[test]
@@ -3009,6 +3057,106 @@ fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
 }
 
+/// Theo's walk of a real plate, 2026-12-25: from above, a countersunk hole's wide rim and its
+/// countersink are what there is to click, and neither took the hole.
+#[test]
+fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 20]], "distance": 1.27, "body": "Part"}));
+    // A boss with its top edge chamfered stands for no hole by its rim.
+    run(&mut app, "solid.cylinder", json!({"radius": 3, "height": 4, "base": [8, 8, 20], "axis": [0, 0, 1], "operation": "join"}));
+    run(&mut app, "solid.chamfer", json!({"edges": [[11, 8, 24]], "distance": 0.5, "body": "Part"}));
+    let p = program(&mut app);
+    let round = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let cone = faces(&app)
+        .iter()
+        .position(|(_, s)| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - 20.0).abs() < 1e-6 && (apex.y - 15.0).abs() < 1e-6))
+        .expect("the countersink");
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore, StrategyChoice::ThreadMill] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.hole_chamfer = true;
+        click_edge(&mut app, round(20.0, 15.0, 4.0, 18.73));
+        live_pick(&mut app, &mut form, false);
+        let narrow = std::mem::take(&mut form.geometry);
+        assert_eq!(narrow.len(), 1, "{choice:?}: {:?}", form.note);
+        click_edge(&mut app, round(20.0, 15.0, 5.27, 20.0));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry, narrow, "{choice:?}: {:?}", form.note);
+        if choice == StrategyChoice::Drill {
+            assert_eq!(form.hole_chamfer_size, "1.27 mm");
+        }
+        // Clicked again, by its cone, it is taken out.
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": cone, "point": [25.0, 15.0, 19.5]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}: {:?}", form.geometry);
+        click_edge(&mut app, round(8.0, 8.0, 2.5, 24.0));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}, a boss's top: {:?}", form.geometry);
+    }
+}
+
+/// What a cone in a hole stands for goes by where it is: a chamfered step's is the small hole's under
+/// it and leaves the counterbore its own rim, a drill's point is nothing, and a countersink on the
+/// far side counts in the setup it faces (Vera, 2026-12-25).
+#[test]
+fn a_cone_in_a_hole_stands_for_the_wall_under_it_alone() {
+    let (mut app, first) = job();
+    let drill = |app: &mut SolveApp, x: f64, r: f64, from: f64| {
+        run(app, "solid.cylinder", json!({"radius": r, "height": 20.0 - from, "base": [x, 8, from], "operation": "cut", "targets": ["Part"]}));
+    };
+    drill(&mut app, 8.0, 1.5, 0.0);
+    drill(&mut app, 8.0, 3.5, 12.0);
+    run(&mut app, "solid.chamfer", json!({"edges": [[9.5, 8, 12]], "distance": 1, "body": "Part"}));
+    drill(&mut app, 32.0, 2.0, 10.0);
+    run(
+        &mut app,
+        "solid.cone",
+        json!({"radius": 2, "height": 1.2, "base": [32, 8, 10], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 0]], "distance": 1, "body": "Part"}));
+    let over = json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0},
+        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}});
+    let flipped = run(&mut app, "cam.setup.create", over)["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let cone = |app: &SolveApp, x: f64| {
+        let is = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - x).abs() < 1e-6);
+        json!({"type": "face", "body": "Part", "index": faces(app).iter().position(|(_, s)| is(s)).unwrap(), "point": [0.0, 0.0, 0.0]})
+    };
+    // The radius of each wall the form lists.
+    let walls = |app: &SolveApp, form: &OperationForm| -> Vec<f64> {
+        let st = app.session.world_state().unwrap();
+        let names = solidcraft_engine::doc::naming::face_names(st.body("Part").unwrap());
+        let radius = |(n, (_, s)): (&String, (Sel, Option<FaceSurface>))| match s {
+            Some(FaceSurface::Cylinder { radius, .. }) if form.geometry.contains(&format_geometry_ref("Part", n)) => {
+                Some((radius * 1e3).round() / 1e3)
+            }
+            _ => None,
+        };
+        names.iter().zip(faces(app)).filter_map(radius).collect()
+    };
+    let taken = |app: &mut SolveApp, setup: &str| {
+        let mut form = OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Drill);
+        live_pick(app, &mut form, false);
+        (form.geometry.len(), walls(app, &form))
+    };
+    let ring = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let click = |app: &mut SolveApp, item: Value| run(app, "select.set", json!({"items": [item]}));
+
+    let step = cone(&app, 8.0);
+    click(&mut app, step);
+    assert_eq!(taken(&mut app, &first), (1, vec![1.5]), "the step's cone");
+    click_edge(&mut app, ring(8.0, 8.0, 3.5, 12.0));
+    assert_eq!(taken(&mut app, &first), (1, vec![3.5]), "the counterbore's own rim");
+    let point = cone(&app, 32.0);
+    click(&mut app, point);
+    assert_eq!(taken(&mut app, &first).0, 0, "a drill's point");
+    let far = cone(&app, 20.0);
+    click(&mut app, far);
+    assert_eq!(taken(&mut app, &flipped), (1, vec![4.0]), "a countersink the turned setup faces");
+    click_edge(&mut app, ring(20.0, 15.0, 5.0, 0.0));
+    assert_eq!(taken(&mut app, &flipped), (1, vec![4.0]), "its wide rim");
+}
+
 #[test]
 fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     let (mut app, setup) = job();
@@ -3032,9 +3180,9 @@ fn the_form_gives_its_unsaved_operation_for_a_live_toolpath() {
     let (mut app, setup) = job();
     let p = program(&mut app);
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
-    let before = app.session.doc_revision();
+    let before = app.session.work_revision();
     let (s, op) = form.draft(&app.session.doc, &p).expect("a new face reads");
-    assert_eq!(app.session.doc_revision(), before, "drafting writes nothing");
+    assert_eq!(app.session.work_revision(), before, "drafting writes nothing");
     assert_eq!((s.as_str(), op.id.as_str(), op.tool.as_str()), (setup.as_str(), "draft", form.tool.as_str()));
     form.cutting_feed = "nonsense".into();
     assert!(form.draft(&app.session.doc, &p).is_none(), "a value that doesn't read gives no draft");
@@ -3095,6 +3243,60 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     crate::manufacture_toolpath_view::hide_while_picking(&ctx);
     assert!(crate::manufacture_toolpath_view::picking_on_model(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::drawn_toolpaths(&app, &ctx).is_empty());
+}
+
+/// "Pick on the model" at Pass angle: one click on an edge or a face says which way the passes run
+/// (George, 2026-12-25); one that gives no way leaves the angle and waits for another.
+#[test]
+fn the_pass_angle_is_picked_on_the_model() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
+    let was = form.parallel_angle.clone();
+    form.pick_into = PickInto::PassAngle;
+    // An edge standing up.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::PassAngle && form.parallel_angle == was);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_angle_need_pick")));
+    // One along Y.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::Geometry && form.note.is_none() && form.geometry.is_empty());
+    assert_eq!(form.parallel_angle, "90 deg");
+}
+
+/// A height cleared and left goes back to what the picks give; one being typed in stays as it is
+/// (George, 2026-12-25: an empty Bottom height while it waited for a click).
+#[test]
+fn a_height_left_blank_is_filled_again() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for kind in [StrategyChoice::Pocket, StrategyChoice::Adaptive3d, StrategyChoice::Face] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind);
+        form.take_heights(&app.session.doc, &json!({"items": [], "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.follow_values(&app.session.doc, false);
+        let was = (form.top.clone(), form.bottom.clone());
+        assert!(!was.0.is_empty() && !was.1.is_empty(), "{kind:?}: {was:?}");
+        (form.top, form.bottom) = Default::default();
+        form.follow_values(&app.session.doc, true);
+        assert!(form.top.is_empty() && form.bottom.is_empty(), "{kind:?}: someone is typing");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!((form.top.clone(), form.bottom.clone()), was, "{kind:?}");
+        // A typed one is kept.
+        form.bottom = "3".into();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, "3", "{kind:?}");
+    }
+    // With its picks taken away, it is the part's bottom, not theirs.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    for (items, bottom) in [(json!([{"z_min": 12.0, "z_max": 20.0}]), 12.0), (json!([]), 0.0)] {
+        form.take_heights(&app.session.doc, &json!({"items": items, "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.bottom.clear();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, shown(bottom));
+    }
 }
 
 /// Every 3D finishing stepover shows the cusp height it leaves, and typing a height sets the

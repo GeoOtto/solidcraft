@@ -2168,13 +2168,56 @@ fn face_around<K: Regions>(
     }
     // Rows that only just leave the stock may still clear what the longer ones run into.
     let short = FaceEnds { extension: ends.extension.min(cutter.radius + face::RUN_OUT), arc_radius: 0.0 };
-    if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
-        let note = FindingKind::note(
+    let shortened = Finding {
+        at: [x0, y0, passes.top],
+        kind: FindingKind::note(
             "Passes end {} past the stock with no arc down or up: a fixture or another part body is just outside that",
             &[short.extension],
-        );
-        let found = [Finding { at: [x0, y0, passes.top], kind: note }].into_iter().chain(over_stock(area, outline, cutter, passes, short)).collect();
+        ),
+    };
+    if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
+        let found = [shortened].into_iter().chain(over_stock(area, outline, cutter, passes, short)).collect();
         return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
+    }
+    // Only jaws under the face, and nothing standing beside it: rows as deep as the tool touches
+    // nothing, with how close they run said, and in red where they stop over a jaw (George's card,
+    // 2026-12-26). Rings stopped over the jaws and plunged, which a face mill can't do.
+    let touching = keep.over_by(0.0);
+    // The ends that go the deepest: how many depths clear, and the longer of two alike.
+    let mut deepest: Option<(usize, FaceEnds)> = None;
+    for by in [ends, short] {
+        let sweep = sweep_of(by)?;
+        let mut clear = 0;
+        while let Some(&z) = levels.get(clear)
+            && !touching.reaches(kernel, &sweep, &[z])?
+        {
+            clear += 1;
+        }
+        if clear > deepest.map_or(0, |(n, _)| n) {
+            deepest = Some((clear, by));
+        }
+    }
+    if let Some((clear, by)) = deepest
+        && let Some(&last) = clear.checked_sub(1).and_then(|i| levels.get(i))
+    {
+        let sweep = sweep_of(by)?;
+        let mut found = Vec::new();
+        let mut cut = lifted.clone();
+        if let Some(&z) = levels.get(clear) {
+            cut.bottom = last - cut.axial_stock_to_leave;
+            if let Some(fixture) = touching.blocking(kernel, &sweep, z)? {
+                found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+            }
+        }
+        if let Some((name, gap)) = keep.runs_over(kernel, &sweep, last)? {
+            let (middle, reach) = (Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1)), 0.5 * (x1 - x0).hypot(y1 - y0));
+            let name = keep.piece(name, middle, reach, last - keep.kept_over()).replace(['{', '}'], "");
+            let text = format!("The tool runs {{}} over {name}, closer than the {{}} kept off fixtures, and does not touch it");
+            found.push(Finding { at: [x0, y0, last], kind: FindingKind::note(text, &[gap, keep.kept_over()]) });
+        }
+        found.extend((by != ends).then_some(shortened));
+        found.extend(over_stock(area, outline, cutter, passes, by));
+        return Ok((face::face(area, cutter, &cut, by, feeds)?, found));
     }
     let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;

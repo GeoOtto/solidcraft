@@ -14,6 +14,7 @@ use solidcraft_kernel::Body;
 
 use super::manufacture_ceiling::{part_top, raw_stock_top};
 use super::manufacture_fixture_keepout::{FixtureKeepout, SAME_FRAME, fixture_keepout, wcs_to_work_plane};
+use super::manufacture_height_levels::{HeightLevelsNow, height_levels};
 use super::manufacture_toolpath::{Frame, fixture_stock_box, stock_left_top};
 use crate::Session;
 use crate::schema::manufacture_toolpath::{ClearHeights, Highest, NotRead, StandsHighest, StockRead};
@@ -144,6 +145,13 @@ pub fn begin_clear_heights(s: &Session, ask: &ClearAsk) -> ClearJob {
 }
 
 impl ClearJob {
+    /// The levels its heights can be measured from: quicker than [`Self::run`], which may cut stock.
+    #[must_use]
+    pub fn levels(&self, stop: &AtomicBool) -> Option<HeightLevelsNow> {
+        let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        height_levels(&self.session, &self.ask.setup, self.ask.work_plane.as_ref(), &cancel)
+    }
+
     /// # Errors
     /// As [`clear_heights`].
     pub fn run(&self, stop: &AtomicBool) -> Result<ClearHeights, String> {

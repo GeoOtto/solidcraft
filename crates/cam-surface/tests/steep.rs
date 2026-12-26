@@ -1665,6 +1665,42 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
     }
 }
 
+/// Between a dome and a low post with a gap only just wider than the ball, a level just under the
+/// post's top only rolls over its rim. The dome's passes above and below ran close enough to be
+/// read as the post's own, and the pass was said to be missing (small-46, 2026-12-25).
+#[test]
+fn a_rim_the_tool_rolls_over_beside_a_dome_is_no_missing_pass() {
+    use solidcraft_kernel::BoolOp;
+    let i = 25.4;
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x * i, y * i, z * i);
+    let plate = ok(solidcraft_kernel::box_solid(at(0.0, 0.0, 0.0), at(8.0, 5.0, 0.5)));
+    let dome = ok(solidcraft_kernel::sphere(at(1.1, 2.3, 0.6), 0.55 * i));
+    let post = ok(solidcraft_kernel::cylinder(at(2.2, 2.3, 0.4), Vec3::new(0.0, 0.0, 1.0), 0.2 * i, 0.3 * i));
+    let both = ok(solidcraft_kernel::ops::boolean(&plate, &dome, BoolOp::Union)).unwrap();
+    let part = facets_of(&ok(solidcraft_kernel::ops::boolean(&both, &post, BoolOp::Union)).unwrap(), 0.0025);
+    let region = vec![vec![[0.0, 0.0], [8.0 * i, 0.0], [8.0 * i, 5.0 * i], [0.0, 5.0 * i]]];
+    let tolerance = 0.0004 * i;
+    let set = SteepShallow {
+        slope: 30f64.to_radians(),
+        stepdown: 0.05 * i,
+        stepover: 0.02 * i,
+        top: 0.994 * i,
+        floor: 0.5 * i,
+        tolerance,
+        smoothing: Some(tolerance),
+        link_z: 1.5 * i,
+        ..settings()
+    };
+    let plan = contours(&part, &ball(0.25 * i), &region, &set, Stop::NEVER).unwrap();
+    let rim = |m: &&Move| (m.to[0] - 2.2 * i).det_hypot(m.to[1] - 2.3 * i) < 0.36 * i && m.to[2] > 0.56 * i && m.to[2] < 0.7 * i;
+    assert_eq!(
+        plan.moves.iter().filter(rim).filter(|m| m.kind != MoveKind::Rapid && m.role != MoveRole::Link).count(),
+        0,
+        "the rim is only rolled over"
+    );
+    assert!(plan.findings.is_empty(), "{:?}", plan.findings);
+}
+
 /// Bosses side by side along X, each `[middle, x, y, h]`, on the floor Z 0, their top edges rounded `round`.
 fn round_topped(bosses: &[[f64; 4]], round: f64) -> solidcraft_cam_surface::facets::Facets {
     let mut faces = Vec::new();

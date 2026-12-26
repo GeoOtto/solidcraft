@@ -734,6 +734,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::JawsAbovePartBottom { fixture, .. }
         | SetupFinding::JawsOnPartSides { fixture, .. }
         | SetupFinding::StockLeftWhereHeld { fixture, .. }
+        | SetupFinding::JawsNotOnStockLeft { fixture }
         | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
@@ -884,6 +885,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             );
             (kind, format!("{fixture}: {placed}, but {left}"))
         }
+        SetupFinding::JawsNotOnStockLeft { fixture } => (
+            "jaws_not_on_stock_left",
+            format!("{fixture}: the jaws are not closed on the width the last setup leaves now. Edit this setup and press Save, and they close on it"),
+        ),
         SetupFinding::JawsAbovePartBottom { fixture, by } => (
             "jaws_above_part_bottom",
             format!("{fixture}: its jaws stand {} above the bottom of the finished part, where its sides get cut", length(*by, units, true)),
@@ -1118,6 +1123,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::LeftUncut { why, lengths } => {
             ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::ProbeWarning { why, lengths } => {
+            ("probe_warning", format!("Check {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())

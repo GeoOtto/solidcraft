@@ -22,6 +22,7 @@ use egui::{Color32, Rect};
 use serde_json::json;
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodies, rows_of};
+use solidcraft_engine::doc::ModelState;
 use solidcraft_engine::doc::appearance::Look;
 use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_engine::geom::{Mesh, MeshGeom as _, Vec3Geom as _};
@@ -81,6 +82,8 @@ enum Answer {
     None,
     Found(Box<RevCompared>),
     Failed(String),
+    /// Stopped by the person.
+    Stopped,
 }
 
 /// What a comparison was made of: the bodies' names, and their shapes.
@@ -129,6 +132,8 @@ struct Card {
     /// The two last compared, by name.
     pair: [String; 2],
     job: Option<Job>,
+    /// The bodies there were when a file was picked to come in: the one that then is new is the new rev.
+    coming: Option<Vec<String>>,
     answer: Answer,
     /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
     moved: bool,
@@ -217,6 +222,7 @@ pub fn start(app: &mut SolveApp) {
         read: None,
         pair: Default::default(),
         job: None,
+        coming: None,
         answer: Answer::None,
         moved: false,
         used: false,
@@ -239,7 +245,10 @@ fn close(app: &mut SolveApp, card: Card) {
 
 /// The bodies with exact faces, in the design's order.
 fn bodies(app: &SolveApp) -> Vec<String> {
-    let world = crate::open_meshing::shown_world(app);
+    exact_bodies(&crate::open_meshing::shown_world(app))
+}
+
+fn exact_bodies(world: &ModelState) -> Vec<String> {
     world.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect()
 }
 
@@ -275,6 +284,35 @@ fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
         ([a, b], _) => [Some(a.clone()), Some(b.clone())],
         (_, [a]) => [Some((*a).clone()), None],
         _ => [names.first().cloned(), None],
+    }
+}
+
+/// Pick the new rev's file and bring it in beside the old one; the ribbon stays where it is.
+fn bring_in(app: &mut SolveApp) {
+    app.pick_open_for(&["step", "stp"], |app, path| {
+        let Some(path) = path else { return };
+        let there = exact_bodies(&crate::open_meshing::session_world(&app.session));
+        CARD.with_borrow_mut(|c| {
+            if let Some(card) = c.as_mut().filter(|k| k.document == app.session.document_id) {
+                card.coming = Some(there);
+            }
+        });
+        app.insert_path_async(&path);
+    });
+}
+
+/// The body that came in with the picked file is the new rev. Of several, the person says which.
+/// Settled once the file is in, or was given up: a body made later is none of it.
+fn came_in(app: &SolveApp, card: &mut Card) {
+    let asked = app.import_options.is_some() || !app.import_options_waiting.is_empty();
+    if card.coming.is_none() || asked || !app.file_load.idle() {
+        return;
+    }
+    let there = card.coming.take().unwrap_or_default();
+    let world = crate::open_meshing::session_world(&app.session);
+    let mut new: Vec<String> = exact_bodies(&world).into_iter().filter(|n| !there.contains(n)).collect();
+    if let Some(name) = new.pop() {
+        card.picks[1] = new.is_empty().then_some(name);
     }
 }
 
@@ -601,22 +639,47 @@ pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, 
     if let Some(right) = crate::shell::left_panels(app).iter().map(|r| r.right()).reduce(f32::max) {
         bounds.min.x = bounds.min.x.max(right).min(bounds.max.x);
     }
-    ui_kit::comparison_badge(ui, bounds, &label, false);
     let t = solidcraft_theme::Tokens::get();
-    let mut taken: Vec<egui::Pos2> = Vec::new();
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(proj.rect));
+    let (mut taken, mut crowded): (Vec<egui::Pos2>, bool) = (Vec::new(), false);
     let (.., toward) = proj.cam.basis();
-    for tag in &s.tags {
+    // The row pointed at or clicked has its number first where they crowd.
+    let picked =
+        CARD.with_borrow(|c| c.as_ref().and_then(|k| k.hovered.or(k.lit)).and_then(|l| if let Lit::Row(i) = l { Some(i + 1) } else { None }));
+    let (first, rest): (Vec<&Tag>, Vec<&Tag>) = s.tags.iter().partition(|t| Some(t.number) == picked);
+    for tag in first.into_iter().chain(rest) {
         let [a, b] = tag.at[n];
         let near = if (b - a).dot(toward) > 0.0 { b } else { a };
-        let Some(mut at) = proj.to_screen(near).filter(|p| proj.rect.contains(*p)) else { continue };
-        // Two tags on one spot stand side by side.
-        while taken.iter().any(|p| p.distance(at) < 2.0 * TAG) {
-            at.x += 2.0 * TAG;
-        }
+        let Some(p) = proj.to_screen(near).filter(|p| proj.rect.contains(*p)) else { continue };
+        let Some(at) = tag_spot(p, &taken, proj.rect) else {
+            crowded = true;
+            continue;
+        };
         taken.push(at);
         painter.circle(at, TAG, t.panel, egui::Stroke::new(1.5, tag.tone.color()));
         painter.text(at, egui::Align2::CENTER_CENTER, tag.number.to_string(), egui::FontId::proportional(t.font_small), t.text);
     }
+    let label = if crowded { tr!("ui.rev_compare.numbers_left_off", view = &label).to_string() } else { label.to_string() };
+    ui_kit::comparison_badge(ui, bounds, &label, false);
+}
+
+/// Where a number for `at` goes in the view `rect`: there, else at the first free place beside it.
+/// `None` where neither is free: the face keeps its color, and zooming in makes room.
+fn tag_spot(at: egui::Pos2, taken: &[egui::Pos2], rect: Rect) -> Option<egui::Pos2> {
+    const BESIDE: [[f32; 2]; 9] = [[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]];
+    let inside = rect.shrink(TAG);
+    if !rect.contains(at) || !inside.is_positive() {
+        return None;
+    }
+    let step = 2.0 * TAG;
+    let at = inside.clamp(at);
+    let free = |p: &egui::Pos2| inside.contains(*p) && taken.iter().all(|q| q.distance(*p) >= step - 0.01);
+    BESIDE.iter().map(|[x, y]| at + egui::vec2(x * step, y * step)).find(free)
+}
+
+/// Where the card stands while it is open, for what keeps clear of it.
+pub(crate) fn card_rect(app: &SolveApp, ctx: &egui::Context) -> Option<Rect> {
+    open(app).then(|| ctx.memory(|m| m.area_rect(window_id()))).flatten()
 }
 
 /// The faces lit on the model: the lit row's, else the hovered row's.
@@ -670,6 +733,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     poll(app, &mut card, false);
+    came_in(app, &mut card);
     refresh(app, &mut card);
     let keep = crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, &mut card));
     if keep {
@@ -719,6 +783,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                         for (name, label) in names.iter().zip(&labels) {
                             if ui.selectable_label(pick.as_ref() == Some(name), label).clicked() {
                                 *pick = Some(name.clone());
+                                card.coming = None;
                             }
                         }
                     });
@@ -731,7 +796,12 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 }
             });
             if card.job.is_some() {
-                ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Note("rev_compare_running"));
+                ui.horizontal(|ui| {
+                    ui_kit::text(ui, tr!("ui.rev_compare.comparing"), ui_kit::Text::Inline);
+                    if ui_kit::button(ui, tr!("manufacture.output.stop"), ui_kit::Button::Small).clicked() {
+                        (card.job, card.answer) = (None, Answer::Stopped);
+                    }
+                });
                 return;
             }
             match &card.answer {
@@ -741,12 +811,20 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                 Answer::Failed(e) => {
                     ui_kit::text(ui, e, ui_kit::Text::Error("rev_compare_error"));
                 }
+                Answer::Stopped => {
+                    ui.horizontal(|ui| {
+                        ui_kit::text(ui, tr!("ui.rev_compare.stopped"), ui_kit::Text::Inline);
+                        if ui_kit::button(ui, tr!("ui.rev_compare.again"), ui_kit::Button::Small).clicked() {
+                            card.read = None;
+                        }
+                    });
+                }
                 Answer::Found(found) => answer(ui, found, card.used, &mut card.lit, &mut hovered, &mut ask, &len),
             }
         });
     card.hovered = hovered;
     match ask {
-        Some(Ask::BringIn) => app.start("file.insert_step"),
+        Some(Ask::BringIn) => bring_in(app),
         Some(Ask::Fit(n)) => {
             bring(app, card, n);
         }
@@ -831,11 +909,20 @@ fn list(ui: &mut egui::Ui, rows: &[RevChange], lit: &mut Option<Lit>, hovered: &
     });
 }
 
+/// What the two were lined up on, in words. A plate made thinner has every face in place or
+/// moved, but none the same all over: each ends a little differently.
+fn lined_up_words(same: usize) -> String {
+    if same == 0 {
+        return tr!("ui.rev_compare.lined_up_on_place").to_string();
+    }
+    tr!("ui.rev_compare.lined_up_on", count = &same.to_string()).to_string()
+}
+
 /// What the two were lined up on.
 fn notes(ui: &mut egui::Ui, p: &Placing, hovered: &mut Option<Lit>) {
     let same = p.matches.new.iter().filter(|m| m.state == State::Same).count();
-    let on = ui_kit::text(ui, &tr!("ui.rev_compare.lined_up_on", count = &same.to_string()), ui_kit::Text::Note("rev_compare_lined_up_on"));
-    if on.hovered() {
+    let on = ui_kit::text(ui, &lined_up_words(same), ui_kit::Text::Note("rev_compare_lined_up_on"));
+    if same > 0 && on.hovered() {
         *hovered = Some(Lit::Same);
     }
     let points = p.matches.new.iter().filter(|m| m.state == State::AtPoints).count();
@@ -851,6 +938,7 @@ fn name(kind: &RevKind, len: &dyn Fn(f64) -> String) -> String {
         RevKind::Boss { diameter } => tr!("ui.rev_compare.boss", size = &len(*diameter)).to_string(),
         RevKind::Slot { width, length } => tr!("ui.rev_compare.slot", width = &len(*width), length = &len(*length)).to_string(),
         RevKind::Pocket { width, length } => tr!("ui.rev_compare.pocket", width = &len(*width), length = &len(*length)).to_string(),
+        RevKind::Pad { width, length } => tr!("ui.rev_compare.pad", width = &len(*width), length = &len(*length)).to_string(),
         RevKind::Round { radius } => tr!("ui.rev_compare.round", size = &len(*radius)).to_string(),
         RevKind::Cone => tr!("ui.rev_compare.cone").to_string(),
         RevKind::Flat => tr!("ui.rev_compare.flat").to_string(),
@@ -880,6 +968,7 @@ fn short_name(kind: &RevKind) -> String {
         RevKind::Boss { .. } => tr!("ui.rev_compare.short_boss"),
         RevKind::Slot { .. } => tr!("ui.rev_compare.short_slot"),
         RevKind::Pocket { .. } => tr!("ui.rev_compare.short_pocket"),
+        RevKind::Pad { .. } => tr!("ui.rev_compare.short_pad"),
         RevKind::Round { .. } => tr!("ui.rev_compare.short_round"),
         RevKind::Cone => tr!("ui.rev_compare.cone"),
         RevKind::Flat => tr!("ui.rev_compare.flat"),

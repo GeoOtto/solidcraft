@@ -19,6 +19,9 @@
 //! - **A bore shorter than that** is touched halfway down its wall, with at least [`EDGE_ROOM`] of
 //!   wall over and under the touch. The tip may then pass the wall's foot, only with
 //!   [`WALL_MARGIN`] clear under it all the way down and round the cycle (Verify Vera, 2026-12-25).
+//! - **An outside wall of the stock shorter than that** (what is left of the bar's side after the
+//!   first setup cut the part out of it) is touched halfway down too, the ball hanging past its foot
+//!   beside it: a ledge there is a [`ProbeLeftOut::Collision`].
 //! - **A fixture under the ball** (the jaws that hold the bar) lifts a depth that is worked out
 //!   until the tip is [`FIXTURE_GAP`] over it, as far as the wall's top allows. A tip still closer
 //!   than that, or a typed [`Probe::depth`] that is, gets [`FindingKind::ProbeNearFixture`].
@@ -272,12 +275,14 @@ struct Wall {
     internal: bool,
     /// A round hole: its tip may pass the wall's foot.
     bore: bool,
+    /// Of the stock ([`Probe::on_stock`]): beside an outside wall of it the ball may too.
+    stock: bool,
 }
 
 /// How deep `wall` is measured, the ball's radius `r`: where `typed` puts the tip, else as the
 /// module's heights say. `None` for a wall too short for it.
 fn level(typed: Option<f64>, wall: Wall, r: f64) -> Option<Level> {
-    let Wall { top, bottom, internal, bore } = wall;
+    let Wall { top, bottom, internal, bore, stock } = wall;
     if let Some(depth) = typed {
         let equator = top - depth + r;
         let on_wall = equator <= top - EDGE_ROOM + CLEAR && equator >= bottom + EDGE_ROOM - CLEAR;
@@ -290,7 +295,8 @@ fn level(typed: Option<f64>, wall: Wall, r: f64) -> Option<Level> {
         return Some(Level { equator, top, bottom, room: false });
     }
     let middle = (top + bottom) / 2.0;
-    (bore && top - bottom >= 2.0 * EDGE_ROOM - CLEAR).then_some(Level { equator: middle, top, bottom, room: true })
+    let beside = stock && !internal;
+    ((bore || beside) && top - bottom >= 2.0 * EDGE_ROOM - CLEAR).then_some(Level { equator: middle, top, bottom, room: bore })
 }
 
 enum Step {
@@ -357,7 +363,8 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
 /// The cycles `settings` asks for, on `targets`.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
     let rc = settings.clearance;
-    let depth = |top: f64, bottom: f64, internal: bool, bore: bool| level(settings.depth, Wall { top, bottom, internal, bore }, r);
+    let stock = settings.on_stock();
+    let depth = |top: f64, bottom: f64, internal: bool, bore: bool| level(settings.depth, Wall { top, bottom, internal, bore, stock }, r);
     // Where a finding points for a wall that is too short.
     let equator_under = |top: f64| top - r - WALL_MARGIN;
     let mut steps = Vec::new();
@@ -431,7 +438,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 )));
             }
             for &axis in axes {
-                steps.push(pair(&sides(axis), axis, external, settings.depth, r, rc)?);
+                steps.push(pair(&sides(axis), axis, external, (settings.depth, stock), r, rc)?);
             }
         }
         ProbeKind::Bore | ProbeKind::Boss => {
@@ -474,7 +481,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             if targets.len() != 2 || xs.len() != 1 || ys.len() != 1 {
                 return Err(wrong("pick the corner's two walls: one square to X and one square to Y"));
             }
-            steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, settings.depth, r, rc)?);
+            steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, (settings.depth, stock), r, rc)?);
         }
         ProbeKind::AngleX | ProbeKind::AngleY => {
             let want = if settings.probe == ProbeKind::AngleX { ProbeAxis::X } else { ProbeAxis::Y };
@@ -537,7 +544,14 @@ pub fn top_of(f: &ProbeFeature) -> f64 {
 }
 
 /// A web (two walls facing away from each other) or a pocket (two facing each other) on `axis`.
-fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, typed: Option<f64>, r: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn pair(
+    walls: &[&ProbeTarget],
+    axis: ProbeAxis,
+    external: bool,
+    (typed, stock): (Option<f64>, bool),
+    r: f64,
+    rc: f64,
+) -> Result<Step, ToolpathError> {
     let mut w: Vec<(f64, f64, (f64, f64), f64, f64)> = walls
         .iter()
         .filter_map(|t| match t.feature {
@@ -568,7 +582,7 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, typed: Option<f
     let width = hi - lo;
     let top = top_lo.min(top_hi);
     let bottom = bottom_lo.max(bottom_hi);
-    let level = level(typed, Wall { top, bottom, internal: !external, bore: false }, r);
+    let level = level(typed, Wall { top, bottom, internal: !external, bore: false, stock }, r);
     let equator = level.map_or(top - r - WALL_MARGIN, |l| l.equator);
     let tip = equator - r;
     let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
@@ -593,7 +607,14 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, typed: Option<f
 /// both for an internal one. Each face is then touched that same distance along it from the
 /// corner (`ProbeCycle::expanded`), so each wall must run at least that far, and a
 /// [`WALL_MARGIN`] more, from the corner.
-fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, typed: Option<f64>, r: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn corner(
+    x_wall: &ProbeTarget,
+    y_wall: &ProbeTarget,
+    internal: bool,
+    (typed, stock): (Option<f64>, bool),
+    r: f64,
+    rc: f64,
+) -> Result<Step, ToolpathError> {
     let (
         ProbeFeature::Side { outward: ox, at: cx, along: x_along, bottom: x_bottom, top: x_top, .. },
         ProbeFeature::Side { outward: oy, at: cy, along: y_along, bottom: y_bottom, top: y_top, .. },
@@ -612,7 +633,7 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, typed: Opt
     let names = format!("{}, {}", x_wall.name, y_wall.name);
     let top = x_top.min(*y_top);
     let bottom = x_bottom.max(*y_bottom);
-    let level = level(typed, Wall { top, bottom, internal, bore: false }, r);
+    let level = level(typed, Wall { top, bottom, internal, bore: false, stock }, r);
     let equator = level.map_or(top - r - WALL_MARGIN, |l| l.equator);
     let tip = equator - r;
     let at = [cx, cy, equator];

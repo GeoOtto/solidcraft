@@ -593,10 +593,42 @@ impl<'a> KeepOut<'a> {
         }
     }
 
+    /// This keep-out with the tip only `axial` (mm) over what it runs over, instead of the distance
+    /// kept off; the sides keep theirs.
+    pub(crate) fn over_by(&self, axial: f64) -> KeepOut<'a> {
+        KeepOut { margin: self.margin, axial, ..self.touching() }
+    }
+
+    /// How far over the fixtures under tool centres `area` the tip runs at height `z` (mm, to
+    /// [`LESS_STEP`], never more than it is), when that is less than the distance kept off and
+    /// nothing stands higher there.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub(crate) fn runs_over<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64) -> Result<Option<(String, f64)>, ToolpathError> {
+        let Some(name) = self.blocking(kernel, area, z)? else { return Ok(None) };
+        if self.over_by(0.0).blocking(kernel, area, z)?.is_some() {
+            return Ok(None);
+        }
+        // Whole steps, by halves: `under` clears, `over` does not.
+        let (mut under, mut over) = (0_i32, (self.axial / LESS_STEP).min(1e6).ceil() as i32);
+        while over - under > 1 {
+            let mid = under + (over - under) / 2;
+            if self.over_by(f64::from(mid) * LESS_STEP).blocking(kernel, area, z)?.is_none() { under = mid } else { over = mid }
+        }
+        Ok(Some((name, f64::from(under) * LESS_STEP)))
+    }
+
     /// The distance kept off the sides of the fixtures (mm).
     #[must_use]
     pub fn kept_off(&self) -> f64 {
         self.margin
+    }
+
+    /// The distance kept over the fixtures the tool runs over (mm).
+    #[must_use]
+    pub(crate) fn kept_over(&self) -> f64 {
+        self.axial
     }
 
     /// This keep-out for each band of the tool by itself, with what part of the tool the band is.

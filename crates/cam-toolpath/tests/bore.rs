@@ -2,7 +2,7 @@
 //! entry, and what is skipped or refused. Expected values are worked in each comment from the
 //! plan (`cam-plan/Plan - Bore and Trace (2026-12-06).md`).
 
-use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::bore::{
     BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
@@ -83,7 +83,7 @@ fn spec(internal: bool) -> BoreSpec {
 }
 
 fn hole(diameter: f64, start: Option<f64>) -> BoreHole {
-    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }
+    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None, past_end: 0.0 }
 }
 
 fn dist(p: [f64; 3]) -> f64 {
@@ -300,7 +300,15 @@ fn a_drilled_hole_short_of_the_bottom_is_bored_from_solid() {
     let (moves, findings) = run(&[shallow], &spec(true), &passes(), &mill(10.0));
     let radii: Vec<f64> = rings(&moves).iter().map(|r| r.0).collect();
     assert!((radii[0] - 2.5).abs() < 1e-9, "{radii:?}");
-    assert!(findings.iter().any(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })));
+    // Only the 10 turns below the drill, and the flat one, are full width: down to -5 the ring is
+    // 1.5 past the drilled hole. It was said for all 16 (a casting's bores, 2026-12-25).
+    let over: Vec<_> = findings.iter().filter(|f| matches!(f.kind, FindingKind::EngagementOverLimit { .. })).collect();
+    let [Finding { at, kind: FindingKind::EngagementOverLimit { length, .. } }] = over[..] else { panic!("{findings:?}") };
+    assert!((length - 2.0 * std::f64::consts::PI * 2.5 * 11.0).abs() < 1e-9 && (at[2] + 5.0).abs() < 1e-12, "{length} {at:?}");
+    // A 4 mm drill leaves the ring 5.5 to cut above its foot too, over the 4: said all the way.
+    let (_, narrow) = run(&[BoreHole { start_bottom: Some(-5.0), ..hole(30.0, Some(4.0)) }], &spec(true), &passes(), &mill(10.0));
+    let all = |f: &Finding| matches!(f.kind, FindingKind::EngagementOverLimit { length, .. } if (length - 2.0 * std::f64::consts::PI * 2.5 * 16.0).abs() < 1e-9 && f.at[2] == 0.0);
+    assert!(narrow.iter().any(all), "{narrow:?}");
     let first_deep = moves.iter().position(|m| m.to[2] < -5.0 - 1e-9).expect("goes deep");
     // The first move below the drill's bottom is the first ring's helix, on its orbit.
     assert!((dist(moves[first_deep].to) - 2.5).abs() < 1e-9, "{:?}", moves[first_deep]);

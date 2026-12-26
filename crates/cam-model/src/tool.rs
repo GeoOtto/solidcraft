@@ -143,7 +143,18 @@ impl ToolDrift {
     }
 }
 
+/// How far past a through hole's end a bore goes beside the tool's corner radius (mm; .020 in).
+const BORE_PAST: f64 = 0.5;
+
 impl Tool {
+    /// How far past the end of a through hole a bore goes when nobody typed it, mm: the round end, so
+    /// the wall is cut to size all the way down, and [`BORE_PAST`] more.
+    #[must_use]
+    pub fn bore_break_through(&self) -> f64 {
+        let round = self.round_end();
+        BORE_PAST + if round.is_finite() { round.clamp(0.0, self.diameter.max(0.0) / 2.0) } else { 0.0 }
+    }
+
     /// The radius of the tool's end where it meets its side, mm: all of it on a ball end mill, whose
     /// record may leave the corner radius at 0.
     #[must_use]

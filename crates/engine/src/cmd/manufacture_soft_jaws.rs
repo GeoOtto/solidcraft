@@ -17,6 +17,7 @@ use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_piece::PieceNow;
 use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
+use super::manufacture_same_part::same_part;
 use crate::Session;
 
 /// Metal behind a pocket thinner than this is said, mm (1/8 in).
@@ -297,7 +298,7 @@ impl Asked {
     }
 
     fn same(&self, o: &Asked) -> bool {
-        let bodies = |a: &Held, b: &Held| a.bodies.len() == b.bodies.len() && a.bodies.iter().zip(&b.bodies).all(|((_, a), (_, b))| a.same_shape(b));
+        let bodies = |a: &Held, b: &Held| a.bodies.len() == b.bodies.len() && a.bodies.iter().zip(&b.bodies).all(|((_, a), (_, b))| same_part(a, b));
         self.fixture == o.fixture
             && self.blank == o.blank
             && self.stock == o.stock

@@ -861,7 +861,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
-                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
+                FindingKind::LeftUncut { why, lengths } | FindingKind::ProbeWarning { why, lengths } => {
+                    format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
                 // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
                 // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
                 // does not know").

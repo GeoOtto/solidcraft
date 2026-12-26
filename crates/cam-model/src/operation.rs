@@ -441,6 +441,10 @@ pub enum Strategy {
     /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
     /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
     /// 2026-12-23 (integrator, comparison part 7).
+    /// `break_through` is how far past the end of a hole that is open below it goes (mm), so the
+    /// tool's corner radius leaves no tight ring there: None = [`crate::Tool::bore_break_through`]. Each hole
+    /// is judged on its own; a blind one, a cone and a boss stop at their own end, and a typed bottom
+    /// (`HeightRef::follows` off) wins. Decided 2026-12-25 (integrator).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -458,6 +462,8 @@ pub enum Strategy {
         spring_pass: bool,
         #[serde(default)]
         direction: CutDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        break_through: Option<f64>,
     },
     /// The tool's centre along picked edges and curves (`<owner>::<name>` refs, as Scribe), joined
     /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.
@@ -1269,9 +1275,20 @@ pub enum HeightFrom {
     ModelBottom,
     StockTop,
     StockBottom,
+    /// The highest point of everything that holds the part in the setup: its workholding and its
+    /// fixture bodies, those the operation ignores too.
+    FixtureTop,
     /// A face picked on the part (`"<body>::<persistent name>"`): its highest point for a flat
     /// face, as `cam.geometry.measure` gives `z_max`.
     Face {
+        face: String,
+    },
+    /// A flat face picked on a library fixture of the setup, named as `ZeroPick::Fixture` names
+    /// one: the fixture by its `FixtureUse::use_id`, the body in its model and the face's
+    /// persistent name. A moving jaw's is where the jaw stands.
+    FixtureFace {
+        fixture: String,
+        body: String,
         face: String,
     },
 }
@@ -1283,6 +1300,8 @@ pub struct HeightLevels<'a> {
     pub model_bottom: Option<f64>,
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+    /// The level of [`HeightFrom::FixtureTop`] or of a [`HeightFrom::FixtureFace`].
+    pub fixture: &'a dyn Fn(&HeightFrom) -> Option<f64>,
     /// A picked face's level, by its reference.
     pub face: &'a dyn Fn(&str) -> Option<f64>,
 }
@@ -1317,6 +1336,7 @@ impl HeightRefs {
                 HeightFrom::ModelBottom => levels.model_bottom,
                 HeightFrom::StockTop => levels.stock_top,
                 HeightFrom::StockBottom => levels.stock_bottom,
+                from @ (HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }) => (levels.fixture)(from),
                 HeightFrom::Face { face } => (levels.face)(face),
             };
             match base {

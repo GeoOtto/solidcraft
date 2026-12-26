@@ -182,6 +182,88 @@ fn a_design_opened_in_its_place_has_one_view() {
     assert!(CARD.with_borrow(Option::is_none) && side(&h.app).is_none());
 }
 
+/// Press Bring in new rev, pick `path`, and wait until the file is in or given up.
+fn bring_file(h: &mut crate::scenario::Harness, path: &str) {
+    let picked = path.to_string();
+    h.app.services.pick_open = Some(Box::new(move |_| Box::pin(std::future::ready(Some(picked.clone())))));
+    bring_in(&mut h.app);
+    for _ in 0..500 {
+        h.frames(1);
+        if h.app.import_options.is_some() && crate::scenario::handle_at("import_options:ok").is_some() {
+            h.step(&json!({"click": {"handle": "import_options:ok"}})).unwrap();
+        }
+        if h.app.file_load.idle() && !h.app.file_picker_busy() && CARD.with_borrow(|c| c.as_ref().unwrap().coming.is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    settle(h);
+}
+
+/// The body a picked file brings in is the new rev and is compared at once, also when it is called
+/// the same as the old one and with other bodies in the design. The ribbon stays on its tab.
+#[test]
+fn a_new_rev_that_is_brought_in_is_compared() {
+    let mut h = harness();
+    plate(&mut h, "Part", [0.0; 3], 12.0, true);
+    let file = std::env::temp_dir().join(format!("rev_b_{}.step", std::process::id()));
+    let path = file.to_string_lossy().to_string();
+    h.app.run("file.export_step", json!({"path": path})).unwrap();
+    let mut h = harness();
+    plate(&mut h, "Part", [0.0; 3], 10.0, false);
+    for (name, x) in [("Pin", 300), ("Clamp", 400)] {
+        h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [x, 0, 0], "body_name": name})).unwrap();
+    }
+    h.app.ui.tab = "INSPECT".into();
+    start(&mut h.app);
+    h.frames(2);
+    CARD.with_borrow_mut(|c| c.as_mut().unwrap().picks = [Some("Part".into()), None]);
+    bring_file(&mut h, &path);
+    let _ = std::fs::remove_file(&file);
+    let new = CARD.with_borrow(|c| c.as_ref().unwrap().picks[1].clone()).unwrap();
+    assert!(!["Part", "Pin", "Clamp"].contains(&new.as_str()), "{new}");
+    let mut rows = listed();
+    rows.sort();
+    assert_eq!(rows, ["Hole 10.00 is now 12.00", "Hole 8.00 is new"]);
+    assert_eq!(h.app.ui.tab, "INSPECT");
+}
+
+/// A file that can't be read ends the wait: the next body that is drawn is not taken for the rev.
+#[test]
+fn a_new_rev_that_does_not_come_in_is_not_waited_for() {
+    let mut h = harness();
+    plate(&mut h, "Part", [0.0; 3], 10.0, false);
+    start(&mut h.app);
+    let file = std::env::temp_dir().join(format!("rev_bad_{}.step", std::process::id()));
+    std::fs::write(&file, "not a part").unwrap();
+    bring_file(&mut h, &file.to_string_lossy());
+    let _ = std::fs::remove_file(&file);
+    plate(&mut h, "Drawn", [0.0, 200.0, 0.0], 10.0, false);
+    settle(&mut h);
+    let (picks, coming) = CARD.with_borrow(|c| c.as_ref().map(|k| (k.picks.clone(), k.coming.is_some())).unwrap());
+    assert_eq!((picks, coming), ([Some("Part".to_owned()), None], false));
+}
+
+/// A comparison that is stopped says so and can be run again.
+#[test]
+fn a_stopped_comparison_runs_again_on_a_press() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    let mut card = CARD.take().unwrap();
+    refresh(&h.app, &mut card);
+    let told = card.job.as_ref().unwrap().stop.clone();
+    (card.job, card.answer) = (None, Answer::Stopped);
+    assert!(told.load(Ordering::Relaxed), "the work is told to stop");
+    CARD.set(Some(card));
+    settle(&mut h);
+    assert!(listed().is_empty() && CARD.with_borrow(|c| matches!(c.as_ref().unwrap().answer, Answer::Stopped)));
+    CARD.with_borrow_mut(|c| c.as_mut().unwrap().read = None);
+    settle(&mut h);
+    assert_eq!(listed(), ["Hole 10.00 is now 12.00"]);
+}
+
 #[test]
 fn a_rev_in_a_component_goes_by_the_name_of_its_file() {
     let mut h = harness();
@@ -232,6 +314,8 @@ fn rows_read_in_shop_words() {
     let flat = || part(RevKind::Flat);
     assert_eq!(row(RevWhat::Resized { from_mm: 25.4, to_mm: 28.575 }, hole(25.4), hole(28.575)), "Hole 1.0000 in is now 1.1250 in");
     assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pocket(), pocket()), "Pocket moved 0.1500 in +X");
+    let pad = || part(RevKind::Pad { width: 12.7, length: 19.05 });
+    assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pad(), pad()), "Pad moved 0.1500 in +X");
     assert_eq!(row(RevWhat::Moved { by: [3.81, -1.27, 0.001] }, hole(6.35), hole(6.35)), "Hole moved 0.1500 in +X, 0.0500 in -Y");
     // A floor that went down is lower, whichever way its metal lies.
     assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [0.0, 0.0, -1.27] }, flat(), flat()), "Face is 0.0500 in lower");
@@ -265,4 +349,49 @@ fn rows_read_in_shop_words() {
     assert_eq!(row(RevWhat::Moved { by: [0.0024, 0.0024, 0.0] }, hole(9.525), hole(9.525)), "Hole moved 0.0001 in");
     assert_eq!(row(RevWhat::New, None, hole(12.7)), "Hole 0.5000 in is new");
     assert_eq!(row(RevWhat::Gone, part(RevKind::Slot { width: 6.35, length: 25.4 }), None), "Slot 0.2500 in x 1.0000 in is gone");
+}
+
+/// However many numbers crowd one place, they stay in their own view and never lie on each other.
+#[test]
+fn numbers_stay_in_their_view() {
+    let view = Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 200.0));
+    let mut taken = Vec::new();
+    for i in 0..400u16 {
+        let at = egui::pos2(290.0 - f32::from(i % 20), 150.0 + f32::from(i / 20));
+        taken.extend(tag_spot(at, &taken, view));
+    }
+    assert!(taken.len() >= 6, "{}", taken.len());
+    for (i, p) in taken.iter().enumerate() {
+        assert!(view.shrink(TAG).contains(*p), "{p}");
+        assert!(taken.iter().skip(i + 1).all(|q| q.distance(*p) >= 2.0 * TAG - 0.02), "{p}");
+    }
+    assert_eq!(tag_spot(egui::pos2(301.0, 150.0), &[], view), None);
+    // Every place right beside a taken one is free, wherever that is.
+    for i in 0..200u16 {
+        let at = egui::pos2(130.0 + f32::from(i) * 0.37, 140.0 + f32::from(i) * 0.13);
+        assert_eq!(tag_spot(at, &[at], view), Some(at + egui::vec2(2.0 * TAG, 0.0)));
+    }
+}
+
+/// A message is shown clear of the card.
+#[test]
+fn a_message_stands_clear_of_the_card() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    settle(&mut h);
+    h.app.set_status("not a part".to_owned(), true);
+    h.frames(4);
+    let ctx = h.ctx.clone();
+    let card = card_rect(&h.app, &ctx).unwrap();
+    let note = crate::scenario::rect_of("toast").unwrap();
+    assert!(!card.intersects(note), "{note} behind {card}");
+}
+
+/// With no face the same all over, the line says so and gives no count of 0.
+#[test]
+fn no_face_the_same_is_said_in_words() {
+    assert_eq!(super::lined_up_words(3), "Lined up on 3 faces that are the same. Point here to see them.");
+    assert_eq!(super::lined_up_words(0), "No face is the same all over. Lined up on the ones still in the same place.");
 }

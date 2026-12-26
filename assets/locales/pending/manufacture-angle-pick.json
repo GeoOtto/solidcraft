@@ -1,0 +1,42 @@
+{
+  "ar": {
+    "ui.cam_op_angle_need_pick": "انقر حافة مستقيمة أو جدارًا أو وجهًا مستويًا: ما نقرته لا يعطي اتجاهًا.",
+    "ui.cam_op_angle_picking": "انقر حافة مستقيمة أو جدارًا أو وجهًا مستويًا فتسير التمريرات بمحاذاته. تُخفى مسارات الأداة حتى تنقر.",
+    "ui.cam_op_pick_next_angle": "النقرة التالية تحدد زاوية التمريرات."
+  },
+  "de": {
+    "ui.cam_op_angle_need_pick": "Eine gerade Kante, eine Wand oder eine ebene Fläche anklicken: diese gibt keine Richtung vor.",
+    "ui.cam_op_angle_picking": "Eine gerade Kante, eine Wand oder eine ebene Fläche anklicken, und die Bahnen laufen daran entlang. Werkzeugwege sind bis dahin ausgeblendet.",
+    "ui.cam_op_pick_next_angle": "Der nächste Klick setzt den Bahnwinkel."
+  },
+  "en": {
+    "ui.cam_op_angle_need_pick": "Click a straight edge, a wall or a flat face: that one gives no direction.",
+    "ui.cam_op_angle_picking": "Click a straight edge, a wall or a flat face, and the passes run along it. Toolpaths are hidden until you do.",
+    "ui.cam_op_pick_next_angle": "The next click sets the pass angle."
+  },
+  "he": {
+    "ui.cam_op_angle_need_pick": "לחצו על קצה ישר, על דופן או על פאה שטוחה: מה שנלחץ אינו נותן כיוון.",
+    "ui.cam_op_angle_picking": "לחצו על קצה ישר, על דופן או על פאה שטוחה, והמעברים ירוצו לאורכם. מסלולי הכלי מוסתרים עד הלחיצה.",
+    "ui.cam_op_pick_next_angle": "הלחיצה הבאה קובעת את זווית המעברים."
+  },
+  "ja": {
+    "ui.cam_op_angle_need_pick": "直線のエッジ、壁、または平らな面をクリックしてください。クリックしたものからは方向が決まりません。",
+    "ui.cam_op_angle_picking": "直線のエッジ、壁、または平らな面をクリックすると、パスがそれに沿います。クリックするまでツールパスは非表示です。",
+    "ui.cam_op_pick_next_angle": "次のクリックでパスの角度が決まります。"
+  },
+  "ko": {
+    "ui.cam_op_angle_need_pick": "직선 모서리, 벽 또는 평평한 면을 클릭하세요. 이것으로는 방향을 알 수 없습니다.",
+    "ui.cam_op_angle_picking": "직선 모서리, 벽 또는 평평한 면을 클릭하면 패스가 그 방향으로 지나갑니다. 그때까지 툴패스는 숨겨집니다.",
+    "ui.cam_op_pick_next_angle": "다음 클릭으로 패스 각도를 정합니다."
+  },
+  "vi": {
+    "ui.cam_op_angle_need_pick": "Nhấp vào một cạnh thẳng, một vách hoặc một mặt phẳng: thứ vừa nhấp không cho hướng nào.",
+    "ui.cam_op_angle_picking": "Nhấp vào một cạnh thẳng, một vách hoặc một mặt phẳng, các đường chạy sẽ đi dọc theo đó. Đường chạy dao được ẩn cho đến khi bạn nhấp.",
+    "ui.cam_op_pick_next_angle": "Lần nhấp tiếp theo đặt góc của các đường chạy."
+  },
+  "zh": {
+    "ui.cam_op_angle_need_pick": "请单击直边、侧壁或平面：所单击的对象无法给出方向。",
+    "ui.cam_op_angle_picking": "单击一条直边、一个侧壁或一个平面，走刀将沿其方向运行。单击之前刀路会隐藏。",
+    "ui.cam_op_pick_next_angle": "下一次单击将设置走刀角度。"
+  }
+}

@@ -376,6 +376,7 @@ fn bore_hears_stop() {
         internal: true,
         passes: Passes { stepdown: 0.002 * IN, ..passes() },
         pitch: None,
+        break_through: None,
         finishing_passes: 3,
         spring_pass: true,
         direction: Default::default(),
@@ -390,6 +391,7 @@ fn bore_hears_stop() {
         cone: None,
         full: true,
         bottom: None,
+        past_end: 0.0,
     };
     let holes = Geometry { bores: grid(70).into_iter().map(round).collect(), ..Geometry::default() };
     both("bore", bores.clone(), &mill(), &holes);
