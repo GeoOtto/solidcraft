@@ -3068,3 +3068,189 @@ fn a_rough_beside_a_flat_face_without_facets_leaves_the_exact_part_alone() {
         assert_eq!(want.0.is_empty(), off >= 0.0);
     }
 }
+
+/// A plate with a round pocket in its top and an island as high as the plate standing in the
+/// pocket, square or tilted; with the numbers of the plate's own top face and the island's.
+fn plate_with_an_island(tilt: f64) -> (solidcraft_kernel::Body, [usize; 2]) {
+    use solidcraft_kernel::{BoolOp, boolean};
+    let cut = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| boolean(a, b, BoolOp::Cut).unwrap().unwrap();
+    let ring =
+        cut(&cylinder(Vec3::new(20.0, 15.0, 10.0), Vec3::Z, 10.0, 15.0).unwrap(), &cylinder(Vec3::new(21.0, 15.0, 9.0), Vec3::Z, 4.0, 17.0).unwrap());
+    let body = cut(&box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0)).unwrap(), &ring);
+    let tops: Vec<(usize, usize)> = (0..body.face_count())
+        .filter(|&f| matches!(solidcraft_kernel::face_surface(&body, f), Some(solidcraft_kernel::FaceSurface::Plane { point, normal }) if normal.z > 0.9 && point.z > 19.0))
+        .map(|f| (body.record().faces[f].loops.len(), f))
+        .collect();
+    let of = |loops: usize| tops.iter().find(|t| t.0 == loops).unwrap().1;
+    let tops = [of(2), of(1)];
+    let body = if tilt == 0.0 {
+        body
+    } else {
+        solidcraft_kernel::transform(&body, Vec3::new(3.0, -5.0, 2.0), Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), tilt).unwrap()
+    };
+    (body, tops)
+}
+
+/// Face `face` of `record` (a change of `part`'s one body's) by its edges, if they say it all.
+fn flat_of(part: &PartSolid, record: &solidcraft_kernel::api::record::brep::Brep, face: usize) -> Option<crate::flat::Flat> {
+    let m = &part.members[0];
+    let crate::bound::SurfaceBound::Plane { origin, normal } = &m.bounds[face].surface else { panic!("a flat face") };
+    let lines = m.body.edge_polylines(crate::whole::EDGE_CHORD).unwrap();
+    crate::flat::Flat::new(record, m.tolerance, face, [*origin, normal.normalized().unwrap()], &m.bounds[face], &lines)
+}
+
+/// The edges say how near a point is to a flat face, never too far and never too near, over the
+/// face, over its hole, on the island in the hole and right over an edge, square and tilted.
+#[test]
+fn a_flat_face_is_as_near_as_its_edges_say() {
+    use solidcraft_kernel::api::record::brep::Loop;
+    for tilt in [0.0, 0.7] {
+        let (body, [top, island]) = plate_with_an_island(tilt);
+        let part = PartSolid::new(vec![body.clone()]).unwrap();
+        // The island as one more loop of the plate's own top: a face of two pieces.
+        let mut record = body.record().clone();
+        let moved = std::mem::take(&mut record.faces[island].loops);
+        let first = record.faces[top].loops.len();
+        for e in &mut record.edges {
+            for u in e.uses.iter_mut().filter(|u| u.face as usize == island) {
+                (u.face, u.r#loop) = (u32::try_from(top).unwrap(), u.r#loop + u32::try_from(first).unwrap());
+            }
+        }
+        record.faces[top].loops.extend(moved);
+        let flat = flat_of(&part, &record, top).expect("its outline is whole");
+        // The corners and the rims walked, for points right over them.
+        let rims: Vec<Vec3> = record.faces[top]
+            .loops
+            .iter()
+            .flat_map(|l| if let Loop::Edges { edges } = l { edges.clone() } else { Vec::new() })
+            .flat_map(|e| body.edge_polylines(1e-3).unwrap()[e.edge as usize].clone())
+            .collect();
+        let (lo, hi) = (part.members[0].bounds[top].lo, part.members[0].bounds[top].hi);
+        let mut dice = Dice(7);
+        let mut widest = 0.0_f64;
+        for i in 0..4000 {
+            let p = match i % 4 {
+                0 => rims[(dice.next() * rims.len() as f64) as usize],
+                1 => rims[(dice.next() * rims.len() as f64) as usize] + dice.unit() * dice.between(0.0, 4e-3),
+                _ => Vec3::new(dice.between(lo.x - 5.0, hi.x + 5.0), dice.between(lo.y - 5.0, hi.y + 5.0), dice.between(lo.z - 5.0, hi.z + 5.0)),
+            };
+            let p = if i % 2 == 0 { p } else { p + flat.normal() * dice.between(-6.0, 6.0) };
+            let near = flat.near(p);
+            let want = part.member_distance(0, &[top, island], p).unwrap();
+            assert!(near.least <= want + 1e-7 && want <= near.most + 1e-7, "tilted {tilt}, {p:?}: {near:?}, truly {want}");
+            widest = widest.max(near.most - near.least);
+        }
+        assert!(widest < 0.1, "tilted {tilt}: {widest} between the two");
+    }
+}
+
+/// A face whose edges do not say all of its outline is not known by them: with an edge missing a
+/// point over it would count as beside it, and a gouge there as clear.
+#[test]
+fn a_flat_face_with_an_edge_or_a_loop_missing_is_not_known_by_its_edges() {
+    use solidcraft_kernel::api::record::brep::Loop;
+    let (body, [top, _]) = plate_with_an_island(0.0);
+    let part = PartSolid::new(vec![body.clone()]).unwrap();
+    let here = |u: &solidcraft_kernel::api::record::brep::EdgeUseRef| u.face as usize == top;
+    assert!(flat_of(&part, body.record(), top).is_some());
+    let first_of = |l: &Loop| if let Loop::Edges { edges } = l { edges[0].edge as usize } else { panic!("an edge loop") };
+    let loops = &body.record().faces[top].loops;
+    let outer = usize::from(!matches!(&loops[0], Loop::Edges { edges } if edges.len() == 4));
+    let edge = first_of(&loops[outer]);
+    let without = |change: &dyn Fn(&mut solidcraft_kernel::api::record::brep::Brep)| {
+        let mut record = body.record().clone();
+        change(&mut record);
+        flat_of(&part, &record, top).is_some()
+    };
+    // An edge that no longer says it is the face's, or that the loop has lost.
+    assert!(!without(&|r| r.edges[edge].uses.retain(|u| !here(u))));
+    let lose = |r: &mut solidcraft_kernel::api::record::brep::Brep| {
+        let Loop::Edges { edges } = &mut r.faces[top].loops[outer] else { panic!("an edge loop") };
+        edges.remove(0);
+    };
+    assert!(!without(&lose));
+    assert!(!without(&|r| {
+        lose(r);
+        r.edges[edge].uses.retain(|u| !here(u));
+    }));
+    // A corner that is another one at the same place.
+    assert!(!without(&|r| {
+        let twin = r.vertices[r.edges[edge].vertices[0] as usize].clone();
+        r.edges[edge].vertices[0] = u32::try_from(r.vertices.len()).unwrap();
+        r.vertices.push(twin);
+    }));
+    // A loop gone from the face alone, and the outer one gone from its edges too.
+    for l in 0..loops.len() {
+        assert!(!without(&|r| drop(r.faces[top].loops.remove(l))), "loop {l}");
+    }
+    assert!(!without(&|r| {
+        r.faces[top].loops.remove(outer);
+        for e in &mut r.edges {
+            e.uses.retain(|u| !here(u) || u.r#loop as usize != outer);
+            e.uses.iter_mut().filter(|u| u.face as usize == top).for_each(|u| u.r#loop = 0);
+        }
+    }));
+}
+
+/// Where a flat face without facets is hardest to place a point by: over the middle of its hole,
+/// and beside a wall that goes down from it. The check never calls more room than there is, and
+/// just as little with the face known by its whole plane alone, as one whose edges say too little.
+#[test]
+fn a_flat_face_without_facets_reads_right_over_its_hole_and_beside_the_wall_under_it() {
+    // How far a point of the square plate is from it, less than nothing in it.
+    let truth = |p: Vec3| {
+        let (rim, isle) = ((p.x - 20.0).hypot(p.y - 15.0), (p.x - 21.0).hypot(p.y - 15.0));
+        let over = |d: f64, h: f64| d.max(0.0).hypot(h.max(0.0));
+        let beside = (-p.x).max(p.x - 40.0).max(0.0).hypot((-p.y).max(p.y - 30.0).max(0.0));
+        let in_box = p.x.min(40.0 - p.x).min(p.y).min(30.0 - p.y).min(p.z).min(20.0 - p.z);
+        let in_ring = rim < 10.0 && isle > 4.0 && p.z > 10.0;
+        if in_box > 0.0 && !in_ring {
+            // To the way out: the outside, or the pocket, open above.
+            return -in_box.min(over((rim - 10.0).max(4.0 - isle), 10.0 - p.z));
+        }
+        let tall = (p.z - 20.0).max(10.0 - p.z);
+        let frame = if beside > 0.0 { over(beside, tall) } else { over(10.0 - rim, tall) };
+        let floor = over(beside, (p.z - 10.0).max(-p.z));
+        frame.min(floor).min(over(isle - 4.0, tall))
+    };
+    let (axis, shift) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(3.0, -5.0, 2.0));
+    for tilt in [0.0, 0.7_f64] {
+        let (body, tops) = plate_with_an_island(tilt);
+        let placed = |p: Vec3| {
+            if tilt == 0.0 {
+                return p;
+            }
+            let (sin, cos) = (tilt.sin(), tilt.cos());
+            p * cos + axis.cross(p) * sin + axis * (axis.dot(p) * (1.0 - cos)) + shift
+        };
+        for bare in [&tops[..1], &tops[..]] {
+            let read = || crate::FacetSolid::with_bare_faces(PartSolid::new(vec![body.clone()]).unwrap(), 0.00125, 0.01, bare).unwrap();
+            let (known, plane) = (read(), read().without_flats());
+            assert!(bare.iter().all(|&f| known.exact().members[0].bounds[f].flat.get().is_some()));
+            let mut points = Vec::new();
+            // Over the hole and the island, at the face's own height and a little off it.
+            for x in [13.0, 13.5, 15.0, 21.0, 28.0] {
+                points.extend([-3.0, -0.2, -0.005, 0.0, 0.005, 0.2, 3.0].map(|z| Vec3::new(x, 15.0, 20.0 + z)));
+            }
+            // In and out of the pocket's wall, the island's and the plate's own side, down from the top.
+            for (x, out) in [(10.0, 1.0), (17.0, -1.0), (0.0, -1.0)] {
+                for off in [-0.2, -0.005, 0.0, 0.005, 0.2, 1.0] {
+                    points.extend([0.2, 0.0, -0.005, -0.2, -3.0].map(|z| Vec3::new(x + out * off, 15.0, 20.0 + z)));
+                }
+            }
+            for p in points {
+                let want = truth(p);
+                for (how, solid) in [("by its edges", &known), ("by its plane", &plane)] {
+                    let got = solid.signed_distance(placed(p)).unwrap();
+                    assert!(got <= want + 1e-6 || got < -0.01, "tilted {tilt}, {p:?} {how}: {got}, truly {want}");
+                    assert!(want >= -0.01 || got < -0.01 + 1e-6, "tilted {tilt}, {p:?} {how}: a gouge {want} deep reads {got}");
+                    let most = solid.most_at(placed(p));
+                    assert!(most >= want - 1e-6, "tilted {tilt}, {p:?} {how}: at most {most}, truly {want}");
+                }
+                // And no less room than there is, where the edges say it.
+                let got = known.signed_distance(placed(p)).unwrap();
+                assert!(want < 0.02 || got > want - 0.02, "tilted {tilt}, {p:?}: {got}, truly {want}");
+            }
+        }
+    }
+}

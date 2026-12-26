@@ -392,6 +392,15 @@ impl FacetSolid {
         FacetSolid::read(exact, chord, gate, false, left_out).map_err(|(_, why)| why)
     }
 
+    /// The same with no flat face known by its edges, as if none said all of its outline: for tests.
+    #[cfg(test)]
+    pub(crate) fn without_flats(mut self) -> FacetSolid {
+        for b in self.exact.members.iter_mut().flat_map(|m| &mut m.bounds) {
+            b.flat = std::sync::OnceLock::new();
+        }
+        self
+    }
+
     /// [`FacetSolid::for_stock`] of a one-body part as if the mesher had left out `left_out`: for
     /// tests.
     #[cfg(test)]
@@ -1953,7 +1962,7 @@ fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
 fn face_gap(m: &Member, b: &crate::FaceBound, p: Vec3, enough: f64) -> f64 {
     let need = Need::Rough(enough + m.tolerance);
     let surface = b.surface.lower_to(p, b.lo, b.hi, crate::SPLINE_TOLERANCE, GAP_SPLITS, need) - m.tolerance;
-    let surface = b.flat.get().map_or(surface, |flat| surface.max(flat.near(p).least));
+    let surface = b.flat.get().map_or(surface, |flat| surface.max(flat.near(p).least - m.tolerance));
     box_gap(p, b.lo, b.hi).max(surface)
 }
 

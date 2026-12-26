@@ -5,11 +5,12 @@
 //! points was left to the exact part (a Fusion job's Adaptive rough, 11 million points in an hour,
 //! 2026-12-25). Inside its edges a flat face is its plane, so the edges, walked, say how near it is.
 
+use solidcraft_kernel::api::record::brep::{Brep, Curve, Edge, EdgeUseRef, Loop, Surface};
 use solidcraft_math::{Vec3, Vec3Geom};
 
-use crate::Member;
 use crate::bound::SurfaceBound;
 use crate::whole::EDGE_CHORD;
+use crate::{FaceBound, Member};
 
 /// A place in the face's plane.
 type At = [f64; 2];
@@ -58,7 +59,8 @@ fn off_line(p: At, a: At, b: At) -> f64 {
 }
 
 impl Flat {
-    /// Every flat face of `faces` of `m`, by its number; one whose edges do not close is left out.
+    /// Every flat face of `faces` of `m`, by its number; one whose edges do not say all of its
+    /// outline is left out.
     pub(crate) fn of(m: &Member, faces: &[usize]) -> Vec<(usize, Flat)> {
         let flat: Vec<(usize, Vec3, Vec3)> = faces
             .iter()
@@ -71,64 +73,109 @@ impl Flat {
             return Vec::new();
         }
         let Ok(lines) = m.body.edge_polylines(EDGE_CHORD) else { return Vec::new() };
-        flat.into_iter().filter_map(|(f, origin, normal)| Some((f, Flat::new(m, f, origin, normal, &lines)?))).collect()
+        let face = |f: usize, origin, normal| Flat::new(m.body.record(), m.tolerance, f, [origin, normal], m.bounds.get(f)?, &lines);
+        flat.into_iter().filter_map(|(f, origin, normal)| Some((f, face(f, origin, normal)?))).collect()
     }
 
-    fn new(m: &Member, face: usize, origin: Vec3, normal: Vec3, lines: &[Vec<Vec3>]) -> Option<Flat> {
+    /// Face `face` of `record`, on the plane through `plane[0]` square to `plane[1]`; `lines` are
+    /// the record's edges, walked.
+    ///
+    /// `None` unless its loops say all of its outline: a point counts as over the face by the edges
+    /// between it and the far side, so one edge missing would turn that the wrong way round and
+    /// call a gouge clear. Each loop goes from corner to corner, by their numbers, back to its
+    /// start, and every edge that says it is the face's is in them. Should an edge and its loop
+    /// both have lost the outer one, the rest runs the other way round and holds less than
+    /// nothing. The edges reach the face's own box (`bound`), too, which was made another way;
+    /// that of a curved edge may be drawn round it well wide, so only straight ones are held to it.
+    pub(crate) fn new(record: &Brep, tolerance: f64, face: usize, plane: [Vec3; 2], bound: &FaceBound, lines: &[Vec<Vec3>]) -> Option<Flat> {
+        let [origin, normal] = plane;
         let least = if normal.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let u = normal.cross(least).normalized()?;
         let axes = [u, normal.cross(u), normal];
         let mut flat = Flat { origin, axes, runs: Vec::new() };
-        let record = m.body.record();
         if record.edges.len() != lines.len() {
             return None;
         }
-        for (edge, line) in record.edges.iter().zip(lines) {
-            // One both of whose sides are this face's bounds nothing of it.
-            let uses = edge.uses.iter().filter(|u| u.face as usize == face).count();
-            if uses == 0 {
-                continue;
-            }
-            let [first, .., last] = line.as_slice() else { return None };
-            // Its lines from corner to corner, so that every loop closes: a curve may end short of
-            // its corner by the corner's tolerance.
-            let mut ends = Vec::with_capacity(2);
-            for v in edge.vertices {
-                let v = record.vertices.get(v as usize)?;
-                ends.push((Vec3::new(v.point[0], v.point[1], v.point[2]), v.tolerance));
-            }
-            let [mut a, mut b] = <[(Vec3, f64); 2]>::try_from(ends).ok()?;
-            if first.dist(a.0) + last.dist(b.0) > first.dist(b.0) + last.dist(a.0) {
-                std::mem::swap(&mut a, &mut b);
-            }
-            let allowed = |t: f64| m.tolerance + edge.tolerance.max(t) + 2.0 * EDGE_CHORD;
-            let (at_a, at_b) = (allowed(a.1), allowed(b.1));
-            if !(first.dist(a.0) <= 2.0 * at_a && last.dist(b.0) <= 2.0 * at_b) {
-                return None;
-            }
-            let points: Vec<At> = std::iter::once(&a.0).chain(line).chain([&b.0]).map(|p| flat.at(*p).0).collect();
-            // A loose corner is said of its own edges, all along: the lines between are straight
-            // from one to the other.
-            let off = at_a.max(at_b);
-            if !points.iter().flatten().all(|x| x.is_finite()) || !off.is_finite() {
-                return None;
-            }
-            for i in (0..points.len() - 1).step_by(RUN) {
-                let some = points.get(i..(i + RUN + 1).min(points.len()))?.to_vec();
-                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-                for p in &some {
-                    for k in 0..2 {
-                        lo[k] = lo[k].min(p[k]);
-                        hi[k] = hi[k].max(p[k]);
-                    }
+        let here = |u: &&EdgeUseRef| u.face as usize == face;
+        let mut left = record.edges.iter().map(|e| e.uses.iter().filter(here).count()).sum::<usize>();
+        let (mut lo, mut hi) =
+            (Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+        let (mut loosest, mut straight, mut area) = (0.0_f64, true, 0.0);
+        let its = record.faces.get(face)?;
+        for (number, l) in its.loops.iter().enumerate() {
+            // A corner alone bounds nothing of a plane.
+            let Loop::Edges { edges } = l else { continue };
+            let corners = |k: usize| {
+                let e = edges.get(k)?;
+                let [start, end] = record.edges.get(e.edge as usize)?.vertices;
+                Some(if e.forward { [start, end] } else { [end, start] })
+            };
+            for (k, oriented) in edges.iter().enumerate() {
+                let edge = record.edges.get(oriented.edge as usize)?;
+                if corners(k)?[1] != corners((k + 1) % edges.len())?[0] {
+                    return None;
                 }
-                // Twice for one with the face on both sides, which leaves the count as it was.
-                for _ in 0..uses {
-                    flat.runs.push(Run { lo, hi, points: some.clone(), off });
+                if !edge.uses.iter().filter(here).any(|u| u.r#loop as usize == number && u.position as usize == k) {
+                    return None;
+                }
+                left = left.checked_sub(1)?;
+                let line = lines.get(oriented.edge as usize)?;
+                let (off, swept) = flat.walk(record, tolerance, edge, line)?;
+                loosest = loosest.max(off);
+                straight &= matches!(edge.curve, Curve::Line { .. });
+                area += if oriented.forward { swept } else { -swept };
+                for p in line {
+                    lo = lo.min(*p);
+                    hi = hi.max(*p);
                 }
             }
         }
-        (!flat.runs.is_empty()).then_some(flat)
+        let reached = |k: fn(Vec3) -> f64| k(lo) <= k(bound.lo) + loosest && k(hi) >= k(bound.hi) - loosest;
+        // The outer loop runs left about the surface's own normal, the others right.
+        let to = |a: [f64; 3], b: [f64; 3]| Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        let its_normal = match &its.surface {
+            Surface::Plane { u_axis, v_axis, .. } => to([0.0; 3], *u_axis).cross(to([0.0; 3], *v_axis)),
+            Surface::PlaneThrough { origin, u_point, v_point } => to(*origin, *u_point).cross(to(*origin, *v_point)),
+            _ => return None,
+        };
+        let holds = area * its_normal.dot(normal) > 0.0;
+        let whole = left == 0 && holds && (!straight || (reached(|v| v.x) && reached(|v| v.y) && reached(|v| v.z)));
+        whole.then_some(flat)
+    }
+
+    /// Takes up one use of `edge`, walked as `line`, and says how far the face may end from it and
+    /// twice what it sweeps about the plane's origin, turning left about [`Flat::normal`].
+    /// Its lines go from corner to corner, so that every loop closes: a curve may end short of its
+    /// corner by the corner's tolerance. One the face is on both sides of comes twice, which
+    /// leaves the count of a line across it as it was.
+    fn walk(&mut self, record: &Brep, tolerance: f64, edge: &Edge, line: &[Vec3]) -> Option<(f64, f64)> {
+        let [first, .., last] = line else { return None };
+        let corner = |v: u32| record.vertices.get(v as usize).map(|v| (Vec3::new(v.point[0], v.point[1], v.point[2]), v.tolerance));
+        let (a, b) = (corner(edge.vertices[0])?, corner(edge.vertices[1])?);
+        let allowed = |t: f64| tolerance + edge.tolerance.max(t) + 2.0 * EDGE_CHORD;
+        let (at_a, at_b) = (allowed(a.1), allowed(b.1));
+        if !(first.dist(a.0) <= 2.0 * at_a && last.dist(b.0) <= 2.0 * at_b) {
+            return None;
+        }
+        let points: Vec<At> = std::iter::once(&a.0).chain(line).chain([&b.0]).map(|p| self.at(*p).0).collect();
+        // A loose corner is said of its own edges, all along: the lines between are straight from
+        // one to the other.
+        let off = at_a.max(at_b);
+        if !points.iter().flatten().all(|x| x.is_finite()) || !off.is_finite() {
+            return None;
+        }
+        for i in (0..points.len() - 1).step_by(RUN) {
+            let some = points.get(i..(i + RUN + 1).min(points.len()))?.to_vec();
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+            for p in &some {
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            self.runs.push(Run { lo, hi, points: some, off });
+        }
+        Some((off, points.windows(2).map(|w| if let &[a, b] = w { a[0] * b[1] - a[1] * b[0] } else { 0.0 }).sum()))
     }
 
     /// Where `p` is over the plane, and how high.
