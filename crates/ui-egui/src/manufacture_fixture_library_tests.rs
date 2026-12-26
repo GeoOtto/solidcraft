@@ -277,3 +277,124 @@ fn a_jaw_version_from_its_own_file_is_named_told_its_grip_and_its_floor() {
     e.jaws[0].name = " ".into();
     assert_eq!(e.fixture(&h.app).unwrap_err(), tr!("ui.cam.fixlib_version_need_name"));
 }
+
+/// The library's list with a vise, a riser with a nickname and a fixture saved from both.
+fn listed(root: &Path) -> (Harness, String) {
+    let _ = std::fs::remove_dir_all(root);
+    std::fs::create_dir_all(root).unwrap();
+    let folder = root.to_string_lossy().to_string();
+    let part = |body: &str, role: &str| json!({"name": role, "bodies": [body], "role": role});
+    let made = |id: &str, name: &str, kind: &str, more: Value| {
+        let mut v = json!({"id": id, "name": name, "kind": kind, "source": "test", "model": {"path": "Shop vise.step", "sha256": ""}});
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    let frame = |z: f64| json!({"origin": [0, 0, z], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+    let vise = made(
+        "vise",
+        "PN-100",
+        "vise",
+        json!({
+            "parts": [part("Body", "base"), part("Fixed", "fixed_jaw"), part("Moving", "moving_jaw")],
+            "slide": {"axis": [0, 1, 0], "model_opening": 50.0, "open_max": 127.0},
+            "seat": {"frame": frame(50.0), "jaw_height": 40.0},
+        }),
+    );
+    let riser = made("riser", "PN-200", "plate", json!({"nickname": "Tall one", "parts": [part("Body", "base")], "stations": [frame(100.0)]}));
+    vise_model(root);
+    let mut h = Harness::new();
+    for f in [vise, riser] {
+        run(&mut h.app, "cam.fixtures.save", json!({"folder": folder, "fixture": f})).unwrap();
+    }
+    let saved = run(&mut h.app, "cam.fixtures.library", json!({"folder": folder})).unwrap();
+    let [vise, riser] = ["vise", "riser"].map(|id| saved["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap().clone());
+    let setup = json!({
+        "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
+        "workholding": [{"def": vise, "config": {"on": {"fixture": "riser", "station": 1}}}, {"def": riser, "config": {}}],
+    });
+    run(&mut h.app, "cam.fixtures.built.save", json!({"folder": folder, "setup": setup, "uses": ["vise", "riser"], "name": "Vise on it"})).unwrap();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = folder.clone();
+    h.app.start("cam.fixtures.library");
+    h.frames(3);
+    (h, folder)
+}
+
+fn press(h: &mut Harness, target: &str) {
+    h.step(&json!({"click": {"handle": target}})).unwrap_or_else(|e| panic!("{target}: {e}"));
+    h.frames(3);
+}
+
+#[test]
+fn the_list_shows_every_fixture_by_its_kind_as_pictures_or_lines() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-list-{}", std::process::id()));
+    let (mut h, _) = listed(&root);
+    let at = |key: &str| crate::scenario::rect_of(&format!("cam:fixture:{key}"));
+    let tall = |key: &str| at(key).map_or(0.0, |r| r.height());
+    for key in ["vise", "riser", "vise-on-it"] {
+        assert!(tall(key) > 80.0, "{key} is a picture tile: {:?}", at(key));
+    }
+    assert!(h.app.preferences.cam_fixture_pictures, "it opens on the pictures");
+    h.app.preferences.cam_fixture_pictures = false;
+    h.frames(2);
+    assert!(tall("vise") < 60.0, "one line each: {:?}", at("vise"));
+
+    // Folded, a kind's fixtures are gone from sight; found by nickname or number, never folded.
+    press(&mut h, "cam:fold:cam_fixlib_risers");
+    assert!(at("riser").is_none() && at("vise").is_some());
+    form_mut(&mut h.app).unwrap().find = "tall".into();
+    h.frames(2);
+    assert!(at("riser").is_some() && at("vise").is_none() && at("vise-on-it").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_dots_give_a_nickname_the_star_and_a_removal_asked_twice() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-dots-{}", std::process::id()));
+    let (mut h, _) = listed(&root);
+    let ask = |h: &mut Harness, id: &str, item: &str| {
+        let mut f = form_mut(&mut h.app).unwrap().clone();
+        let i = f.fixtures.iter().position(|(d, _, _)| d.id == id).unwrap();
+        let ctx = egui::Context::default();
+        picked_in_menu(&mut h.app, &ctx, &mut f, i, item);
+        *form_mut(&mut h.app).unwrap() = f;
+        h.frames(2);
+        i
+    };
+    let answer = |h: &mut Harness, i: usize, a: Answer| {
+        let mut f = form_mut(&mut h.app).unwrap().clone();
+        answer_given(&mut h.app, &mut f, i, a);
+        *form_mut(&mut h.app).unwrap() = f;
+        h.frames(2);
+    };
+    let i = ask(&mut h, "vise", "nickname");
+    assert_eq!(form(&h.app).unwrap().renaming, Some(("vise".into(), String::new())));
+    answer(&mut h, i, Answer::Nickname("Old faithful".into()));
+    ask(&mut h, "vise", "default");
+    let f = form(&h.app).unwrap();
+    assert!(!matches!(f.note, Some(Err(_))), "{:?}", f.note);
+    assert_eq!(f.fixtures.iter().find(|(d, _, _)| d.id == "vise").map(|(d, _, _)| d.called()), Some("Old faithful"));
+    assert_eq!(f.default_fixture.as_deref(), Some("vise"));
+    // The nickname goes on without the star going with it.
+    let i = ask(&mut h, "vise", "nickname");
+    answer(&mut h, i, Answer::Nickname(String::new()));
+    assert_eq!(form(&h.app).unwrap().default_fixture.as_deref(), Some("vise"));
+
+    let i = ask(&mut h, "riser", "remove");
+    let f = form(&h.app).unwrap();
+    assert_eq!((f.remove_ask.as_deref(), f.fixtures.len()), (Some("riser"), 2), "asked first");
+    answer(&mut h, i, Answer::Cancel);
+    assert_eq!(form(&h.app).unwrap().fixtures.len(), 2);
+    let i = ask(&mut h, "riser", "remove");
+    answer(&mut h, i, Answer::Remove);
+    let f = form(&h.app).unwrap();
+    assert_eq!(f.fixtures.iter().map(|(d, _, _)| d.id.as_str()).collect::<Vec<_>>(), ["vise"], "{:?}", f.note);
+    // The last one goes too, and its star with it.
+    let i = ask(&mut h, "vise", "remove");
+    answer(&mut h, i, Answer::Remove);
+    let f = form(&h.app).unwrap();
+    assert!(f.fixtures.is_empty() && f.default_fixture.is_none(), "{:?}", f.note);
+    let _ = std::fs::remove_dir_all(&root);
+}

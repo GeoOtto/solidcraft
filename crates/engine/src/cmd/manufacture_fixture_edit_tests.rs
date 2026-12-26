@@ -363,19 +363,16 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     assert!(kept.boxes.iter().any(|b| b.fixture == "vise") && !kept.unchecked.iter().any(|(f, _)| f == "vise"), "{kept:?}");
     let kept_off = solidcraft_doc::manufacture::model::kept_off_as_drawn;
     assert!(matches!(&kept.doubted[..], [(f, why)] if f == "vise" && kept_off(why) && why.contains("Use the library's copy")), "{:?}", kept.doubted);
-    // The default is not removed until another is; then the setup is unchecked.
+    // Removed, its star goes with it, and the setup is unchecked.
     let was = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["hashes"][0].clone();
     run(
         &mut s,
         "cam.fixtures.save",
         json!({"folder": path(&dir), "fixture": serde_json::to_value(&edited).unwrap(), "was": was, "make_default": true}),
     );
-    assert!(refused(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"})).contains("default"));
-    let lib = std::fs::read(dir.path().join(LIBRARY_FILE)).unwrap();
-    let mut l = solidcraft_cam_fixture::read(&lib).unwrap().library;
-    l.default_fixture = None;
-    std::fs::write(dir.path().join(LIBRARY_FILE), solidcraft_cam_fixture::write(&l).unwrap()).unwrap();
     run(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"}));
+    let left = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
+    assert!(left["default_fixture"].is_null() && left["fixtures"].as_array().is_some_and(Vec::is_empty), "{left}");
     let gone = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(gone.unchecked.iter().any(|u| u.reason.contains("removed from the fixture library")), "{:?}", gone.unchecked);
     let kept = crate::cmd::manufacture_fixture_keepout::fixture_keepout(&setup, &[], Some(dir.path()), None, &same, &|| false);

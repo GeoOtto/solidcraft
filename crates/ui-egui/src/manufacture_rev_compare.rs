@@ -781,9 +781,10 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     let current = names.iter().position(|n| Some(n) == pick.as_ref()).and_then(|n| labels.get(n)).cloned().unwrap_or_default();
                     ui_kit::bounded_dropdown_menu(ui, id, &current, t.form_card_width * 0.5, |ui| {
                         for (name, label) in names.iter().zip(&labels) {
-                            if ui.selectable_label(pick.as_ref() == Some(name), label).clicked() {
+                            if ui_kit::list_picker(ui, &format!("{id}:{name}"), label, pick.as_ref() == Some(name)).clicked() {
                                 *pick = Some(name.clone());
                                 card.coming = None;
+                                ui.close();
                             }
                         }
                     });

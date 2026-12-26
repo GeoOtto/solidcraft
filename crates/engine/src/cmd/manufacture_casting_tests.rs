@@ -363,6 +363,35 @@ fn a_bore_closes_from_its_wall_its_floor_and_its_chamfer() {
     closes(&[&round(0.5), &flat(2, 0.5), &chamfer], PI * 0.25 * 1.5 + ring, "Filled 1.000 in hole");
 }
 
+/// A model with a color on every face and none on the body: what a change adds wears the same color,
+/// so a plugged bore is not drawn dark like an open one.
+#[test]
+fn what_a_change_adds_wears_the_castings_color() {
+    let (mut s, copy) = casting();
+    let gray = solidcraft_doc::appearance::Look { name: "Cast iron".into(), color: [200, 200, 205], opacity: 1.0, pbr: None };
+    let st = s.model.state();
+    let b = st.body(&copy).unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let painted = names.iter().map(|n| solidcraft_doc::appearance::FaceLook {
+        body: b.definition_name().to_string(),
+        point: solidcraft_doc::naming::named_face_point(&st, Some(&copy), n).unwrap(),
+        look: gray.clone(),
+        name: Some(n.clone()),
+        strict_name: false,
+        certificate: None,
+    });
+    let painted: Vec<_> = painted.collect();
+    drop(st);
+    s.doc_mut().appearances.faces = painted;
+    let end = face(&s, &copy, flat(0, 6.0));
+    run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": 0.14 * IN}));
+    let st = s.model.state();
+    let b = st.body(&copy).unwrap();
+    for f in 0..b.body.face_count() {
+        assert_eq!(s.doc.model_face_look(b, f).as_ref(), Some(&gray), "{}", solidcraft_doc::naming::face_names(b)[f]);
+    }
+}
+
 #[test]
 fn an_outside_face_is_no_feature_and_the_refusal_is_in_shop_words() {
     let (mut s, copy) = featured();
@@ -377,8 +406,10 @@ fn an_outside_face_is_no_feature_and_the_refusal_is_in_shop_words() {
 fn a_bore_that_breaks_into_a_slot_is_plugged_and_says_so() {
     let (mut s, copy) = featured();
     let at = |x: f64, y: f64, z: f64| [x * IN, y * IN, z * IN];
+    assert!(super::still_the_part(&s, std::slice::from_ref(&copy)), "just copied");
     let bore = json!({"radius": "0.5 in", "height": "2 in", "base": at(4.0, 2.0, 0.0), "axis": [0, 0, 1], "operation": "cut", "targets": [copy]});
     run(&mut s, "solid.cylinder", bore);
+    assert!(!super::still_the_part(&s, std::slice::from_ref(&copy)) && !super::still_the_part(&s, &["Part".into()]));
     let before = volume(&s, &copy);
     let wall = |f: FaceSurface| matches!(f, FaceSurface::Cylinder { origin, radius, .. } if (radius - 0.5 * IN).abs() < 1e-6 && (origin.x - 4.0 * IN).abs() < 1e-6);
     let on = face(&s, &copy, wall);
@@ -390,6 +421,9 @@ fn a_bore_that_breaks_into_a_slot_is_plugged_and_says_so() {
     if done["name"] == json!("Plugged 1 in hole, not exact") {
         assert!(added >= whole - 1e-3 && added <= PI * 0.25 * 2.0 + 1e-2, "{added} of {whole}");
         assert!(done["notes"][0].as_str().unwrap().contains("not exact"), "{done}");
+        // It can be taken out again like any other change.
+        let listed = super::casting_changes(&s, std::slice::from_ref(&copy)).changes;
+        assert!(listed.iter().any(|c| c.name == done["name"]), "{listed:?}");
     } else {
         close(added, whole);
     }

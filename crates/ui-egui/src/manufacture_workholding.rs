@@ -135,10 +135,8 @@ pub struct WorkholdingFields {
     pub folder: String,
     /// The library has been read (on the form's first frame, and again when the folder changes).
     pub read: bool,
-    /// Puts the library's default fixture in on the first read. New setups leave it off (they start
-    /// with no fixture).
-    pub start_with_default: bool,
     pub library: Vec<FixtureDef>,
+    /// The one with the star, shown first.
     pub default_fixture: Option<String>,
     /// Why the library could not be read, or what it skipped.
     pub library_note: Option<String>,
@@ -577,8 +575,8 @@ pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder
     f.library.clear();
     f.default_fixture = None;
     f.library_note = None;
-    f.build.read(app, folder);
     if folder.trim().is_empty() {
+        f.build.saved.clear();
         return;
     }
     match app.session.execute("cam.fixtures.library", &json!({ "folder": folder })) {
@@ -600,6 +598,7 @@ pub(crate) fn read_library(app: &mut SolveApp, f: &mut WorkholdingFields, folder
         }
         Err(e) => f.library_note = Some(e.to_string()),
     }
+    f.build.read(app, folder, &f.library);
 }
 
 /// Fields for a new setup: no fixture until one is picked (George 2026-12-09: "I don't like the
@@ -722,7 +721,6 @@ pub fn show_design(ui: &mut egui::Ui, f: &mut WorkholdingFields, bodies: &[Strin
 /// Read the library on the form's first frame, and again when its folder (Preferences, or Choose)
 /// changes. With none in Preferences, the shop's own folder is read when this computer has it
 /// (the drive is asked on the form's first frame only; after that its cached answer is used).
-/// A new setup takes the default fixture from the first read.
 pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
     let folder = crate::manufacture_fixture_view::library_folder(app, !f.read);
     if f.read && f.folder == folder {
@@ -735,13 +733,6 @@ pub fn refresh(app: &mut SolveApp, f: &mut WorkholdingFields) {
         f.library_found = Some(tr!("ui.cam.fix_library_one_up", was = &was, now = &now, count = &count).to_string());
     }
     f.read = true;
-    if std::mem::take(&mut f.start_with_default)
-        && f.uses.is_empty()
-        && let Some(def) = f.default_fixture.as_ref().and_then(|d| f.library.iter().find(|x| &x.id == d))
-    {
-        let first = fresh_use(&app.session.doc, def, f);
-        f.uses.push(first);
-    }
 }
 
 pub(crate) fn list_param(doc: &Document, f: &WorkholdingFields) -> Result<Value, String> {
@@ -791,7 +782,7 @@ fn without_configs(def: &FixtureDef) -> FixtureDef {
 }
 
 /// Ask for the library folder with the host's dialog; the form reads it on its next frame.
-fn choose_folder(app: &mut SolveApp) {
+pub(crate) fn choose_folder(app: &mut SolveApp) {
     if app.services.pick_folder.is_none() {
         app.set_status(tr!("ui.cam.fix_no_picker").to_string(), true);
         return;
@@ -1042,7 +1033,7 @@ pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
 }
 
 /// The picture of a kind of fixture.
-fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
+pub(crate) fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
     match def.kind {
         FixtureKind::Vise | FixtureKind::Dovetail => art::vise,
         FixtureKind::Plate => art::riser,
@@ -1080,8 +1071,9 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     let mut holds = holds;
     ui.horizontal(|ui| {
         let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
-        kind_art(&u.def)(ui.painter(), at);
-        crate::manufacture_fixture_hover::show(ui, &art, folder, &u.def);
+        let what = crate::manufacture_fixture_hover::What::Library(&u.def);
+        crate::manufacture_fixture_hover::paint(ui, at, folder, what, kind_art(&u.def));
+        crate::manufacture_fixture_hover::show(ui, &art, folder, what, &u.def.name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();

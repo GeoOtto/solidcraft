@@ -53,6 +53,9 @@ macro_rules! unpaged_preferences {
             /// How solid the Manufacture view draws fixtures, percent (10 to 100; 100 solid). Set by
             /// the view's slider and its Solid / See-through button; kept for the next start.
             cam_fixture_opacity: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The fixture library list shows big pictures; off: one line a fixture. Set by the
+            /// buttons beside its search box and kept as left (George, 2026-12-26).
+            cam_fixture_pictures: bool = true;
             /// The see-through opacity the Solid button goes back to, percent (below 100).
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
             /// The Manufacture panel's Live toolpath updates, as last set there.

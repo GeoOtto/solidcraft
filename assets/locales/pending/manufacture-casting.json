@@ -55,7 +55,8 @@
     "ui.cam.casting_start_over_tip": "Take back every change, so the copy matches the part again.",
     "ui.cam.casting_working": "Working on the copy…",
     "ui.cam.finding.stock_change_broken": "{setup}'s stock: “{change}” no longer works, so the stock may be smaller than the casting. Open {setup}, remove that change and make it again.",
-    "ui.cam.stock_casting": "Casting or weldment"
+    "ui.cam.stock_casting": "Casting or weldment",
+    "ui.cam.stock_still_part": "This stock is still an exact copy of the part, so there is nothing to cut. Change it under Casting or weldment."
   },
   "ar": {
     "cmd.cam.stock.changes": "تغييرات خام الصب",
@@ -113,7 +114,8 @@
     "ui.cam.casting_start_over_tip": "يتراجع عن كل التغييرات لتطابق النسخة الجزء مجددًا.",
     "ui.cam.casting_working": "جارٍ العمل على النسخة…",
     "ui.cam.finding.stock_change_broken": "خام {setup}: لم يعد «{change}» يعمل، لذا قد يكون الخام أصغر من المسبوكة. افتح {setup} واحذف هذا التغيير وأعد إجراءه.",
-    "ui.cam.stock_casting": "صب أو تجميع ملحوم"
+    "ui.cam.stock_casting": "صب أو تجميع ملحوم",
+    "ui.cam.stock_still_part": "هذا الخام ما زال نسخة مطابقة تمامًا للجزء، فلا شيء يُقطع. غيّره ضمن صب أو تجميع ملحوم."
   },
   "de": {
     "cmd.cam.stock.changes": "Änderungen am Gussrohteil",
@@ -171,7 +173,8 @@
     "ui.cam.casting_start_over_tip": "Nimmt alle Änderungen zurück; die Kopie entspricht wieder dem Teil.",
     "ui.cam.casting_working": "Kopie wird bearbeitet…",
     "ui.cam.finding.stock_change_broken": "Rohteil von {setup}: „{change}“ funktioniert nicht mehr, das Rohteil ist daher möglicherweise kleiner als das Gussteil. {setup} öffnen, diese Änderung entfernen und neu machen.",
-    "ui.cam.stock_casting": "Guss- oder Schweißteil"
+    "ui.cam.stock_casting": "Guss- oder Schweißteil",
+    "ui.cam.stock_still_part": "Dieses Rohteil ist noch eine genaue Kopie des Teils, es gibt also nichts zu zerspanen. Ändern Sie es unter Guss- oder Schweißteil."
   },
   "he": {
     "cmd.cam.stock.changes": "שינויים בגלם היציקה",
@@ -229,7 +232,8 @@
     "ui.cam.casting_start_over_tip": "מבטל את כל השינויים, כך שהעותק שוב תואם לחלק.",
     "ui.cam.casting_working": "עובד על העותק…",
     "ui.cam.finding.stock_change_broken": "חומר הגלם של {setup}: „{change}” כבר לא עובד, ולכן ייתכן שחומר הגלם קטן מהיציקה. פתחו את {setup}, הסירו את השינוי ובצעו אותו מחדש.",
-    "ui.cam.stock_casting": "יציקה או ריתוך"
+    "ui.cam.stock_casting": "יציקה או ריתוך",
+    "ui.cam.stock_still_part": "חומר הגלם הזה הוא עדיין עותק מדויק של החלק, ולכן אין מה לחתוך. שנה אותו תחת יציקה או ריתוך."
   },
   "ja": {
     "cmd.cam.stock.changes": "鋳物素材の変更",
@@ -287,7 +291,8 @@
     "ui.cam.casting_start_over_tip": "すべての変更を取り消し、コピーを部品と同じに戻します。",
     "ui.cam.casting_working": "コピーを処理中…",
     "ui.cam.finding.stock_change_broken": "{setup} の素材: 「{change}」が機能しなくなったため、素材が鋳物より小さい可能性があります。{setup} を開き、この変更を削除してやり直してください。",
-    "ui.cam.stock_casting": "鋳物または溶接品"
+    "ui.cam.stock_casting": "鋳物または溶接品",
+    "ui.cam.stock_still_part": "この素材はまだ部品とまったく同じコピーなので、削るところがありません。鋳物または溶接品 で変更してください。"
   },
   "ko": {
     "cmd.cam.stock.changes": "주물 소재 변경 사항",
@@ -345,7 +350,8 @@
     "ui.cam.casting_start_over_tip": "모든 변경을 되돌려 복사본을 부품과 같게 합니다.",
     "ui.cam.casting_working": "복사본 작업 중…",
     "ui.cam.finding.stock_change_broken": "{setup}의 소재: “{change}”이(가) 더 이상 작동하지 않아 소재가 주물보다 작을 수 있습니다. {setup}을(를) 열어 이 변경을 삭제하고 다시 하세요.",
-    "ui.cam.stock_casting": "주물 또는 용접물"
+    "ui.cam.stock_casting": "주물 또는 용접물",
+    "ui.cam.stock_still_part": "이 소재는 아직 부품과 똑같은 복사본이라 깎을 것이 없습니다. 주물 또는 용접물에서 변경하세요."
   },
   "vi": {
     "cmd.cam.stock.changes": "Các thay đổi của phôi đúc",
@@ -403,7 +409,8 @@
     "ui.cam.casting_start_over_tip": "Hoàn lại mọi thay đổi để bản sao lại khớp với chi tiết.",
     "ui.cam.casting_working": "Đang xử lý bản sao…",
     "ui.cam.finding.stock_change_broken": "Phôi của {setup}: “{change}” không còn hiệu lực, nên phôi có thể nhỏ hơn vật đúc. Mở {setup}, xóa thay đổi đó và làm lại.",
-    "ui.cam.stock_casting": "Phôi đúc hoặc hàn"
+    "ui.cam.stock_casting": "Phôi đúc hoặc hàn",
+    "ui.cam.stock_still_part": "Phôi này vẫn là bản sao y hệt chi tiết nên không có gì để cắt. Hãy thay đổi nó trong Phôi đúc hoặc hàn."
   },
   "zh": {
     "cmd.cam.stock.changes": "铸件毛坯的更改",
@@ -461,6 +468,7 @@
     "ui.cam.casting_start_over_tip": "撤回所有更改,使副本恢复与零件一致。",
     "ui.cam.casting_working": "正在处理副本…",
     "ui.cam.finding.stock_change_broken": "{setup} 的毛坯：“{change}”不再有效，因此毛坯可能比铸件小。请打开 {setup}，删除此更改后重做。",
-    "ui.cam.stock_casting": "铸件或焊接件"
+    "ui.cam.stock_casting": "铸件或焊接件",
+    "ui.cam.stock_still_part": "此毛坯仍与零件完全相同,没有可切削的材料。请在铸件或焊接件中更改它。"
   }
 }

@@ -5,12 +5,10 @@
 //! Plan `Plan - Jaw versions of a vise (2026-12-09).md`.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::Serialize;
 use solidcraft_cam_fixture::place;
 use solidcraft_doc::manufacture::model::{FixtureDef, JawGrip, SetupFinding, Stock};
-use solidcraft_viewport::SceneMesh;
 
 use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture};
 use crate::Session;
@@ -96,14 +94,20 @@ fn names_fixture(f: &SetupFinding, id: &str) -> bool {
 }
 
 /// The key a picture of `def` with jaw set `set` fitted (`None`: the jaws the model shows) is
-/// kept under: it changes when either model file does.
+/// kept under: all that [`jaw_version_picture`] draws from. Two fixtures of one model file that
+/// show different bodies have different keys, and a change of the bodies changes the key.
 pub fn picture_key(def: &FixtureDef, set: Option<&str>) -> String {
-    let own = set.and_then(|n| def.jaw_sets.iter().find(|j| j.name == n)).and_then(|j| j.model.as_ref()).map_or("", |m| m.sha256.as_str());
-    format!("{}:{own}:{}", def.model.sha256, set.unwrap_or(""))
+    let bodies: Vec<_> = def.parts.iter().map(|p| &p.bodies).collect();
+    let fitted = set.map(|n| {
+        let jaws = def.jaw_sets.iter().find(|j| j.name == n);
+        (n, jaws.map(|j| (j.model.as_ref().map(|m| &m.sha256), &j.frame, &j.replaces, &j.fixed_bodies, &j.moving_bodies)))
+    });
+    format!("{}:{bodies:?}:{fitted:?}", def.model.sha256)
 }
 
 /// The picker card's picture: fixture `def` at its model opening with jaw set `set` fitted
-/// (`None`: the jaws the model shows), seen as the parts library pictures a design, as PNG.
+/// (`None`: the jaws the model shows), in its model's colors, seen as the parts library pictures a
+/// design, as PNG.
 /// `Ok(None)` when a model can't be read or nothing draws: the card then shows no picture (the
 /// placement says why elsewhere), never an error. Slow: call it off the window thread and keep
 /// it by [`picture_key`].
@@ -158,7 +162,7 @@ pub fn jaw_version_picture(folder: &Path, def: &FixtureDef, set: Option<&str>) -
         if triangles > super::manufacture_fixture_view::MAX_SHOWN_TRIANGLES {
             break;
         }
-        meshes.push(SceneMesh::solid(Arc::new(mesh), crate::view::colors::CAM_FIXTURE));
+        meshes.push(super::manufacture_fixture_view::Look::of(b).pictured(mesh));
     }
     if meshes.is_empty() {
         return Ok(None);

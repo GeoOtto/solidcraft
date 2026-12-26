@@ -21,7 +21,7 @@
     "ui.cam.fix_piece_add": "Add a piece",
     "ui.cam.fix_place_guessed": "Nothing on {name} holds the stock yet. Its place is a guess until a vise is on it or you type its place.",
     "ui.cam.fix_save_all": "Save as one fixture",
-    "ui.cam.fix_save_all_done": "{name} is saved. Pick it again under Saved fixture.",
+    "ui.cam.fix_save_all_done": "{name} is saved. Pick it again under Saved.",
     "ui.cam.fix_save_all_hint": "A name, such as Two vises on a riser",
     "ui.cam.fix_save_all_name": "Fixture name",
     "ui.cam.fix_save_all_new": "Save fixture",

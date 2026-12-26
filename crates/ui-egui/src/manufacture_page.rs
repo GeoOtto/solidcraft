@@ -40,7 +40,7 @@ pub(crate) fn tiles(ui: &mut egui::Ui, id: impl egui::AsIdSalt, most: usize, lis
             ui.push_id(n, |ui| {
                 ui.columns(across, |cells| {
                     for (i, (cell, shown)) in cells.iter_mut().zip(line).enumerate() {
-                        if tile(cell, shown) {
+                        if tile(cell, shown, false) {
                             pressed = Some(n * across + i);
                         }
                     }
@@ -51,11 +51,53 @@ pub(crate) fn tiles(ui: &mut egui::Ui, id: impl egui::AsIdSalt, most: usize, lis
     pressed
 }
 
-fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
+/// Picture buttons all on one line, smaller, however many there are (George, 2026-12-26: "the stock
+/// selections being in one line"); the place of the one pressed.
+pub(crate) fn tile_line(ui: &mut egui::Ui, id: impl egui::AsIdSalt, list: &[Tile<'_>]) -> Option<usize> {
+    let mut pressed = None;
+    ui.push_id(id, |ui| {
+        ui.spacing_mut().item_spacing.x = Tokens::get().space_4;
+        ui.columns(list.len().max(1), |cells| {
+            for (i, (cell, shown)) in cells.iter_mut().zip(list).enumerate() {
+                if tile(cell, shown, true) {
+                    pressed = Some(i);
+                }
+            }
+        });
+    });
+    pressed
+}
+
+/// The words under a picture `width` wide: on one line where they fit, else two smaller ones. On a
+/// `small` picture they shrink a little before they are broken.
+fn tile_words(ui: &egui::Ui, label: &str, width: f32, ink: egui::Color32, small: bool) -> std::sync::Arc<egui::Galley> {
+    let t = Tokens::get();
+    let least = t.font_small * 0.8;
+    let sizes = if small { [t.font_small, t.font_small * 0.9, least] } else { [t.font_label; 3] };
+    for size in sizes {
+        let plain = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(size), ink);
+        if plain.size().x <= width {
+            return plain;
+        }
+    }
+    // Two lines break between words, never inside one: the longest one sets the size.
+    let longest = |size: f32| {
+        label.split_whitespace().map(|w| ui.painter().layout_no_wrap(w.to_owned(), FontId::proportional(size), ink).size().x).fold(0.0, f32::max)
+    };
+    let size = if small { least * (width / longest(least).max(1.0)).clamp(0.75, 1.0) } else { t.font_small };
+    let mut job = egui::text::LayoutJob::simple(label.to_owned(), FontId::proportional(size), ink, width);
+    job.wrap.max_rows = 2;
+    if small {
+        job.halign = egui::Align::Center;
+    }
+    ui.painter().layout_job(job)
+}
+
+fn tile(ui: &mut egui::Ui, tile: &Tile<'_>, small: bool) -> bool {
     let on = tile.on;
     let t = Tokens::get();
-    let icon = t.space_24 + t.space_16;
-    let size = vec2(ui.available_width(), icon + t.font_small * 2.0 + t.space_12);
+    let icon = if small { t.space_16 * 2.0 } else { t.space_24 + t.space_16 };
+    let size = vec2(ui.available_width(), icon + t.font_small * 2.0 + if small { t.space_4 } else { t.space_12 });
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if on {
         t.selected_bg
@@ -66,23 +108,17 @@ fn tile(ui: &mut egui::Ui, tile: &Tile<'_>) -> bool {
     };
     let line = if on || response.has_focus() { t.form_primary } else { t.control_border };
     ui.painter().rect(rect, t.control_radius, fill, t.control_border_stroke(line), egui::StrokeKind::Inside);
-    let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + t.space_6 + icon / 2.0), vec2(icon, icon));
+    let above = if small { t.space_2 } else { t.space_6 };
+    let at = Rect::from_center_size(pos2(rect.center().x, rect.top() + above + icon / 2.0), vec2(icon, icon));
     match tile.art {
         Art::Icon(icon) => solidcraft_ui_kit::tint::icon(ui.painter(), at, icon, 1.0),
         Art::Drawn(draw) => draw(ui.painter(), at),
     }
     let words = Rect::from_min_max(pos2(rect.left() + t.space_2, at.bottom()), rect.right_bottom() - vec2(t.space_2, t.space_2));
     let ink = if on { t.selected_ink } else { t.form_ink };
-    // One line where it fits, else two smaller ones.
-    let plain = ui.painter().layout_no_wrap(tile.label.to_owned(), FontId::proportional(t.font_label), ink);
-    let label = if plain.size().x <= words.width() {
-        plain
-    } else {
-        let mut job = egui::text::LayoutJob::simple(tile.label.to_owned(), FontId::proportional(t.font_small), ink, words.width());
-        job.wrap.max_rows = 2;
-        ui.painter().layout_job(job)
-    };
-    let corner = words.center() - label.size() / 2.0;
+    let label = tile_words(ui, tile.label, words.width(), ink, small);
+    // By the drawn middle: words laid out about their own middle start left of it.
+    let corner = words.center() - label.rect.center().to_vec2();
     ui.painter().with_clip_rect(words.intersect(ui.clip_rect())).galley(corner, label, ink);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tile.label));
     crate::scenario::publish_target(&tile.target, rect);

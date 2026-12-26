@@ -81,7 +81,7 @@ fn a_fixture_is_added_to_a_new_library_with_its_model_hash() {
     assert_eq!(again["replaced"], true);
     assert_eq!(run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"].as_array().unwrap().len(), 1);
     assert!(!dir.path().join("library.json.saving").exists());
-    // The shop's default: a new setup starts with it.
+    // The shop's default: shown first.
     run(&mut s, "cam.fixtures.add", json!({"folder": path(&dir), "fixture": vise_json(), "make_default": true}));
     assert_eq!(run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["default_fixture"], "vise");
     // The library is not part of the design.

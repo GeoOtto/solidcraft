@@ -49,12 +49,20 @@ pub struct Look {
 }
 
 impl Look {
-    fn of(body: &solidcraft_kernel::Body) -> Self {
+    pub(super) fn of(body: &solidcraft_kernel::Body) -> Self {
         let rgb = |c: [f32; 3]| c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
         let mut faces: Vec<(u32, [u8; 3])> =
             body.paint().into_iter().flat_map(|p| &p.faces).filter_map(|f| Some((u32::try_from(f.face).ok()?, rgb(f.color)))).collect();
         faces.sort_by_key(|(f, _)| *f);
         Self { body: body.color().map(rgb), faces }
+    }
+
+    /// `mesh` in these colors for a picture, a fixture's own gray where the file gives none.
+    pub(super) fn pictured(self, mesh: solidcraft_geom::Mesh) -> solidcraft_viewport::SceneMesh {
+        let rgb = |[r, g, b]: [u8; 3]| solidcraft_viewport::Rgb(r, g, b);
+        let mut out = solidcraft_viewport::SceneMesh::solid(std::sync::Arc::new(mesh), self.body.map_or(crate::view::colors::CAM_FIXTURE, rgb));
+        out.face_colors = self.faces.into_iter().map(|(face, color)| (face, rgb(color), None)).collect();
+        out
     }
 
     /// The color of the mesh's face `face`; `None` where the file gives none.

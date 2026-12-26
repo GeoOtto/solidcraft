@@ -551,7 +551,8 @@ fn remove(_s: &mut Session, p: &Value) -> Result<Value> {
             same_as_listed(&r.id, library.fixtures.get(at), Some(was))?;
         }
         if library.default_fixture.as_deref() == Some(r.id.as_str()) {
-            return Err("this is the fixture new setups start with; make another one the default first".into());
+            // Its star goes with it: else a library's last fixture could never be removed.
+            library.default_fixture = None;
         }
         library.fixtures.remove(at);
         Ok(())

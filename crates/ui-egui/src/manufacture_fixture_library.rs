@@ -21,9 +21,14 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::gpu::GpuScene;
+use crate::manufacture_fixture_hover::{What, saved_pictures};
 use crate::manufacture_fixture_jaw_edit::{self as jaw_edit, Dims, JawEdit};
+use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
+use crate::manufacture_rows as rows;
+use crate::manufacture_setup_art as art;
 use crate::manufacture_window::Form;
 use crate::ui_kit;
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 
 /// The kinds a fixture can be, in the Kind row's order.
@@ -98,6 +103,23 @@ pub struct LibraryForm {
     pub remove_ask: Option<String>,
     pub new_kind: usize,
     pub edit: Option<Box<Edit>>,
+    /// The fixtures saved from several pieces.
+    pub saved: Vec<Saved>,
+    /// What the list is searched for.
+    pub find: String,
+    /// The fixture whose nickname is being typed, by its id, and what is typed.
+    pub renaming: Option<(String, String)>,
+}
+
+/// A fixture saved from several pieces, as the list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub id: String,
+    pub name: String,
+    /// What its picture is kept under ([`saved_pictures`]).
+    pub picture: u64,
+    /// How many pieces it is built of.
+    pub pieces: usize,
 }
 
 /// An engine refusal in the person's words: the command's name and parameter names taken off.
@@ -161,6 +183,7 @@ impl LibraryForm {
         self.folder = folder.to_string();
         self.read = true;
         self.fixtures.clear();
+        self.saved.clear();
         self.default_fixture = None;
         if folder.trim().is_empty() {
             return;
@@ -184,6 +207,19 @@ impl LibraryForm {
             }
             Err(e) => self.note = Some(Err(e)),
         }
+        // A library with none has no such folder: nothing to say.
+        let Ok(built) = run(app, "cam.fixtures.built", json!({ "folder": folder })) else { return };
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let picture = saved_pictures(self.fixtures.iter().map(|(def, _, _)| def), &built);
+        let fixtures = built["fixtures"].as_array().into_iter().flatten();
+        self.saved = fixtures
+            .map(|b| Saved {
+                id: text(&b["id"]),
+                name: text(&b["name"]),
+                picture,
+                pieces: b["pieces"].as_array().map_or(0, Vec::len),
+            })
+            .collect();
     }
 }
 
@@ -602,65 +638,269 @@ fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, e: &mut Edit, 
     open
 }
 
-/// The list rows.
+/// The list's groups, in its order: a word for the control channel and the kinds in it. The last
+/// has the fixtures saved from several pieces.
+const GROUPS: [(&str, &[FixtureKind]); 4] =
+    [("vises", &[FixtureKind::Vise, FixtureKind::Dovetail]), ("risers", &[FixtureKind::Plate]), ("other", &[FixtureKind::Custom]), ("saved", &[])];
+
+fn group_names() -> [&'static str; 4] {
+    [tr!("ui.cam.fixlib_group_vises"), tr!("ui.cam.fixlib_group_risers"), tr!("ui.cam.fixlib_group_other"), tr!("ui.cam.fixlib_group_saved")]
+}
+
+/// The kind's own drawing, for a fixture whose picture isn't there.
+fn stand_in(kind: FixtureKind) -> fn(&egui::Painter, egui::Rect) {
+    match kind {
+        FixtureKind::Vise | FixtureKind::Dovetail => art::vise,
+        FixtureKind::Plate => art::riser,
+        FixtureKind::Custom => art::clamp,
+    }
+}
+
+/// What a line has room for beside a fixture's number: how far a vise opens, a riser's joint points.
+fn detail(app: &SolveApp, def: &FixtureDef) -> String {
+    match (def.slide, def.stations.len()) {
+        (Some(s), _) if s.open_max > 0.0 => {
+            tr!("ui.cam.fixlib_opens", size = crate::manufacture_window::tenths(&app.session.doc, s.open_max).as_str())
+        }
+        (_, 0) => String::new(),
+        (_, n) => tr!("ui.cam.fixlib_joints", count = n.to_string().as_str()),
+    }
+}
+
+/// What a fixture's menu offers.
+fn menu(def: &FixtureDef, is_default: bool) -> Vec<ui_kit::Item> {
+    let mut items = vec![
+        ui_kit::Item::action("nickname", tr!("ui.cam.fixlib_rename"), "rename"),
+        ui_kit::Item::action("edit", tr!("ui.cam.fixlib_edit"), "edit"),
+    ];
+    if !is_default {
+        items.push(ui_kit::Item::action("default", tr!("ui.cam.fixlib_start_with"), "star"));
+    }
+    if link(def).is_some() {
+        items.push(ui_kit::Item::action("proshop", tr!("ui.cam.fixlib_link_open"), "web"));
+    }
+    items.push(ui_kit::Item::action("remove", tr!("ui.cam.fixlib_remove"), "delete"));
+    items
+}
+
+/// The fixture's ProShop page, when it has one a browser may open.
+fn link(def: &FixtureDef) -> Option<&str> {
+    def.proshop.as_deref().map(str::trim).filter(|l| l.starts_with("https://"))
+}
+
+/// What the rows under a fixture were answered with.
+enum Answer {
+    Nickname(String),
+    Remove,
+    Cancel,
+}
+
+/// Under a fixture's row: the nickname being typed, or whether to really remove it.
+fn answer_rows(ui: &mut egui::Ui, def: &FixtureDef, renaming: &mut Option<(String, String)>, removing: bool) -> Option<Answer> {
+    let mut answer = None;
+    if let Some((_, typed)) = renaming.as_mut().filter(|(id, _)| *id == def.id) {
+        let entered = ui_kit::focused_text_field(ui, typed, tr!("ui.cam.fixlib_nickname_hint"));
+        ui.horizontal(|ui| {
+            if ui_kit::icon_label_action(ui, tr!("ui.cam.fixlib_save"), Some("save"), true, true).clicked() || entered {
+                answer = Some(Answer::Nickname(typed.trim().to_string()));
+            }
+            if ui_kit::icon_label_action(ui, tr!("ui.cam.fixlib_cancel"), None, true, false).clicked() {
+                answer = Some(Answer::Cancel);
+            }
+        });
+    } else if removing {
+        ui_kit::text(ui, &tr!("ui.cam.fixlib_remove_ask", name = def.called()), ui_kit::Text::Note("cam_fixlib_remove_ask"));
+        ui.horizontal(|ui| {
+            if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_remove"), "delete", true, true).clicked() {
+                answer = Some(Answer::Remove);
+            }
+            if ui_kit::icon_label_action(ui, tr!("ui.cam.fixlib_cancel"), None, true, false).clicked() {
+                answer = Some(Answer::Cancel);
+            }
+        });
+    }
+    answer
+}
+
+/// The list: its search box, a band for each group, and a new fixture's button.
 fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
     if f.folder.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.fix_library_none"), ui_kit::Text::Note("cam_fixlib_none"));
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "folder", true, false).clicked() {
+            crate::manufacture_workholding::choose_folder(app);
+        }
         return;
     }
-    ui_kit::value_row(ui, tr!("ui.cam.fix_library"), &f.folder);
-    ui_kit::choice_row(ui, tr!("ui.cam.fixlib_kind"), "cam_fixlib_new_kind", &mut f.new_kind, &kind_names());
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_new"), "import", true, false).clicked() {
+    fixture_rows::find_row(ui, "cam_fixlib_find", &mut f.find, &mut app.preferences.cam_fixture_pictures);
+    let look = if app.preferences.cam_fixture_pictures { fixture_rows::Look::Pictures } else { fixture_rows::Look::Lines };
+    let finding = !f.find.trim().is_empty();
+    let mut asked = None;
+    let mut answered = None;
+    let mut any = false;
+    let mut renaming = f.renaming.take();
+    for ((key, kinds), title) in GROUPS.into_iter().zip(group_names()) {
+        let defs: Vec<(usize, &FixtureDef)> = f
+            .fixtures
+            .iter()
+            .enumerate()
+            .map(|(i, (def, _, _))| (i, def))
+            .filter(|(_, def)| kinds.contains(&def.kind) && crate::manufacture_fixture_build::found_by(def, &f.find))
+            .collect();
+        let typed = f.find.trim().to_lowercase();
+        let saved: Vec<&Saved> =
+            if kinds.is_empty() { f.saved.iter().filter(|s| s.name.to_lowercase().contains(&typed)).collect() } else { Vec::new() };
+        let count = defs.len() + saved.len();
+        if count == 0 {
+            continue;
+        }
+        any = true;
+        // Found ones always show, whatever was folded.
+        let id = egui::Id::unique("cam_fixlib_open").with(key);
+        let open = ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(id, || true));
+        let name = format!("cam_fixlib_{key}");
+        let count = count.to_string();
+        let band = rows::Band {
+            key: &name,
+            title,
+            detail: &count,
+            open: (!finding).then_some(open),
+            fold_help: tr!("ui.cam.fixlib_fold"),
+            picked: false,
+            end: 0.0,
+        };
+        let drawn = rows::band(ui, &band);
+        if !finding && (drawn.folded || drawn.row.clicked()) {
+            ui.data_mut(|d| d.insert_persisted(id, !open));
+        }
+        if !finding && !open {
+            continue;
+        }
+        let library = defs.iter().map(|(_, def)| {
+            let is_default = f.default_fixture.as_deref() == Some(def.id.as_str());
+            Fixture {
+                what: What::Library(def),
+                stand_in: stand_in(def.kind),
+                key: &def.id,
+                name: def.called(),
+                part: if def.called() == def.name { "" } else { &def.name },
+                detail: detail(app, def),
+                starred: is_default,
+                menu: menu(def, is_default),
+            }
+        });
+        let built = saved.iter().map(|s| Fixture {
+            what: What::Saved { id: &s.id, picture: s.picture },
+            stand_in: art::saved,
+            key: &s.id,
+            name: &s.name,
+            part: "",
+            detail: tr!("ui.cam.fixlib_pieces", count = s.pieces.to_string().as_str()),
+            starred: false,
+            menu: Vec::new(),
+        });
+        let list: Vec<Fixture<'_>> = library.chain(built).collect();
+        let pressed = fixture_rows::show(ui, (&f.folder, "cam:fixture"), look, &list, |ui, k| {
+            let Some((i, def)) = defs.get(k) else { return };
+            let removing = f.remove_ask.as_deref() == Some(def.id.as_str());
+            if let Some(a) = answer_rows(ui, def, &mut renaming, removing) {
+                answered = Some((*i, a));
+            }
+        });
+        match pressed {
+            Some(Asked::Open(k)) => asked = defs.get(k).map(|(i, _)| (*i, "edit".to_string())),
+            Some(Asked::Menu(k, item)) => asked = defs.get(k).map(|(i, _)| (*i, item)),
+            None => {}
+        }
+    }
+    f.renaming = renaming;
+    if !any {
+        let why = if finding { tr!("ui.cam.fixlib_not_found") } else { tr!("ui.cam.fix_library_empty") };
+        ui_kit::text(ui, why, ui_kit::Text::Note("cam_fixlib_empty"));
+    }
+    foot_row(app, ui, f);
+    if let Some((i, item)) = asked {
+        picked_in_menu(app, ui.ctx(), f, i, &item);
+    }
+    if let Some((i, answer)) = answered {
+        answer_given(app, f, i, answer);
+    }
+}
+
+/// Under the list: a new fixture from a STEP file, of the kind picked in the button's menu, and the
+/// library's folder.
+fn foot_row(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
+    ui.add_space(Tokens::get().space_8);
+    let new = ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_new"), "plus", true, false);
+    let kinds: Vec<ui_kit::Item> =
+        kind_names().into_iter().enumerate().map(|(k, name)| ui_kit::Item::action(&k.to_string(), name, "import")).collect();
+    if let Some(kind) = ui_kit::Menu::button_items(&new, &kinds).and_then(|item| item.id.parse().ok()) {
+        f.new_kind = kind;
         app.pick_file(tr!("ui.cam.fixlib_new"), &["step", "stp"], |app, path| {
             if let Some(path) = path {
                 new_from_model(app, &path);
             }
         });
     }
-    if f.fixtures.is_empty() {
-        ui_kit::text(ui, tr!("ui.cam.fix_library_empty"), ui_kit::Text::Note("cam_fixlib_empty"));
+    let folder = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "folder", true, false);
+    if folder.backing_on_hover_text(&f.folder).clicked() {
+        crate::manufacture_workholding::choose_folder(app);
     }
-    let names = kind_names();
-    let mut edit = None;
-    let mut remove = None;
-    for (i, (def, _, _)) in f.fixtures.iter().enumerate() {
-        ui.push_id(("cam_fixlib_row", i), |ui| {
-            let kind = KINDS.iter().position(|k| *k == def.kind).and_then(|k| names.get(k)).copied().unwrap_or_default();
+}
+
+/// Does what a fixture's menu, or a press on it, asked for.
+fn picked_in_menu(app: &mut SolveApp, ctx: &egui::Context, f: &mut LibraryForm, i: usize, item: &str) {
+    let Some((def, _, _)) = f.fixtures.get(i) else { return };
+    f.remove_ask = None;
+    f.renaming = None;
+    match item {
+        "edit" => start_edit(app, f, i),
+        "nickname" => f.renaming = Some((def.id.clone(), def.nickname.clone().unwrap_or_default())),
+        "default" => {
+            let def = def.clone();
+            save(app, f, i, &def, true);
+        }
+        "proshop" => {
+            if let Some(link) = link(def) {
+                ctx.open_url(egui::OpenUrl::new_tab(link));
+            }
+        }
+        "remove" => f.remove_ask = Some(def.id.clone()),
+        _ => {}
+    }
+}
+
+/// Does what the rows under fixture `i` were answered with.
+fn answer_given(app: &mut SolveApp, f: &mut LibraryForm, i: usize, answer: Answer) {
+    f.renaming = None;
+    f.remove_ask = None;
+    let Some((mut def, hash, _)) = f.fixtures.get(i).cloned() else { return };
+    match answer {
+        Answer::Cancel => {}
+        Answer::Nickname(typed) => {
+            def.nickname = (!typed.is_empty()).then_some(typed);
             let is_default = f.default_fixture.as_deref() == Some(def.id.as_str());
-            let what = if is_default { format!("{kind}, {}", tr!("ui.cam.fixlib_is_default")) } else { kind.to_string() };
-            ui_kit::value_row(ui, def.called(), &what);
-            if def.called() != def.name {
-                ui_kit::text(ui, &def.name, ui_kit::Text::Note("cam_fixlib_part"));
-            }
-            if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_edit"), "edit", true, false).clicked() {
-                edit = Some(i);
-            }
-            let asked = f.remove_ask.as_deref() == Some(def.id.as_str());
-            let label = if asked { tr!("ui.cam.fixlib_remove_sure") } else { tr!("ui.cam.fixlib_remove") };
-            if ui_kit::icon_label_button(ui, label, "delete", true, true).clicked() {
-                remove = Some((i, asked));
-            }
-        });
-    }
-    if let Some(i) = edit {
-        f.remove_ask = None;
-        start_edit(app, f, i);
-    }
-    if let Some((i, asked)) = remove
-        && let Some((def, hash, _)) = f.fixtures.get(i).cloned()
-    {
-        if asked {
-            f.remove_ask = None;
+            save(app, f, i, &def, is_default);
+        }
+        Answer::Remove => {
             f.note = Some(
                 run(app, "cam.fixtures.remove", json!({"folder": f.folder, "id": def.id, "was": hash}))
-                    .map(|_| format!("{} {}", tr!("ui.cam.fixlib_removed"), def.name)),
+                    .map(|_| format!("{} {}", tr!("ui.cam.fixlib_removed"), def.called())),
             );
             let folder = f.folder.clone();
             f.reload(app, &folder);
-        } else {
-            f.remove_ask = Some(def.id);
         }
     }
+}
+
+/// Saves `def` over fixture `i` of the library, and reads the library again.
+fn save(app: &mut SolveApp, f: &mut LibraryForm, i: usize, def: &FixtureDef, make_default: bool) {
+    let Some(was) = f.fixtures.get(i).map(|(_, hash, _)| hash.clone()) else { return };
+    f.note = Some(serde_json::to_value(def).map_err(|e| e.to_string()).and_then(|fixture| {
+        run(app, "cam.fixtures.save", json!({"folder": f.folder, "fixture": fixture, "was": was, "make_default": make_default}))
+            .map(|_| format!("{} {}", tr!("ui.cam.fixlib_saved"), def.called()))
+    }));
+    let folder = f.folder.clone();
+    f.reload(app, &folder);
 }
 
 /// Draw the panel. True while it stays open.
@@ -686,7 +926,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) -> bool 
         }
         return open;
     }
-    ui_kit::text(ui, tr!("ui.cam.fixlib_heading"), ui_kit::Text::Heading("cam_fixlib_heading"));
     match &f.note {
         Some(Ok(said)) => {
             ui_kit::text(ui, said, ui_kit::Text::Note("cam_fixlib_said"));

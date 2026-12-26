@@ -2909,8 +2909,11 @@ pub(crate) fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String 
 
 /// The line over a setup's Save: what Save would stop at, that nothing holds the stock, or that it
 /// is ready. With it, everything to look at, for the list Show opens.
-fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Checks, Vec<crate::manufacture_warnings::Line>) {
+pub(crate) fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Checks, Vec<crate::manufacture_warnings::Line>) {
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
+    if f.stock.nothing_to_cut() {
+        items.push(if f.stock.is_casting() { tr!("ui.cam.casting_none") } else { tr!("ui.cam.stock_still_part") }.to_string());
+    }
     if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
         items.extend(crate::manufacture_workholding::open_too_far(doc, &f.workholding, &drawn.open_too_far, &drawn.wide_reversed));
         items.extend(crate::manufacture_workholding::reversed_wrong(doc, &f.workholding, &drawn.reversed));
