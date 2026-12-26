@@ -791,7 +791,7 @@ fn without_configs(def: &FixtureDef) -> FixtureDef {
 }
 
 /// Ask for the library folder with the host's dialog; the form reads it on its next frame.
-fn choose_folder(app: &mut SolveApp) {
+pub(crate) fn choose_folder(app: &mut SolveApp) {
     if app.services.pick_folder.is_none() {
         app.set_status(tr!("ui.cam.fix_no_picker").to_string(), true);
         return;
@@ -1080,8 +1080,9 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     let mut holds = holds;
     ui.horizontal(|ui| {
         let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
-        kind_art(&u.def)(ui.painter(), at);
-        crate::manufacture_fixture_hover::show(ui, &art, folder, &u.def);
+        let what = crate::manufacture_fixture_hover::What::Library(&u.def);
+        crate::manufacture_fixture_hover::paint(ui, at, folder, what, kind_art(&u.def));
+        crate::manufacture_fixture_hover::show(ui, &art, folder, what, &u.def.name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();

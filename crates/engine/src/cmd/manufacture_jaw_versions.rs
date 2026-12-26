@@ -5,12 +5,10 @@
 //! Plan `Plan - Jaw versions of a vise (2026-12-09).md`.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use serde::Serialize;
 use solidcraft_cam_fixture::place;
 use solidcraft_doc::manufacture::model::{FixtureDef, JawGrip, SetupFinding, Stock};
-use solidcraft_viewport::SceneMesh;
 
 use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture};
 use crate::Session;
@@ -103,7 +101,8 @@ pub fn picture_key(def: &FixtureDef, set: Option<&str>) -> String {
 }
 
 /// The picker card's picture: fixture `def` at its model opening with jaw set `set` fitted
-/// (`None`: the jaws the model shows), seen as the parts library pictures a design, as PNG.
+/// (`None`: the jaws the model shows), in its model's colors, seen as the parts library pictures a
+/// design, as PNG.
 /// `Ok(None)` when a model can't be read or nothing draws: the card then shows no picture (the
 /// placement says why elsewhere), never an error. Slow: call it off the window thread and keep
 /// it by [`picture_key`].
@@ -158,7 +157,7 @@ pub fn jaw_version_picture(folder: &Path, def: &FixtureDef, set: Option<&str>) -
         if triangles > super::manufacture_fixture_view::MAX_SHOWN_TRIANGLES {
             break;
         }
-        meshes.push(SceneMesh::solid(Arc::new(mesh), crate::view::colors::CAM_FIXTURE));
+        meshes.push(super::manufacture_fixture_view::Look::of(b).pictured(mesh));
     }
     if meshes.is_empty() {
         return Ok(None);

@@ -18,6 +18,7 @@ use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_fixture_hover::What;
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
 use crate::manufacture_window::Form;
@@ -589,7 +590,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         for (k, d) in pieces {
             any = true;
             let button = piece_button(ui, &d.id, d.called());
-            crate::manufacture_fixture_hover::show(ui, &button, &f.folder, d);
+            crate::manufacture_fixture_hover::show(ui, &button, &f.folder, What::Library(d), &d.name);
             if button.clicked() {
                 picked = Some(k);
             }

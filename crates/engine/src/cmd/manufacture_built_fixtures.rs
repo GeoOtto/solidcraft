@@ -305,6 +305,14 @@ fn write_file(cmd: &str, file: &Path, before: Option<&[u8]>, text: &str, disk: &
     }
 }
 
+/// The pieces of built fixture `id` of the library `folder`, as [`built::expand`] gives them:
+/// files only, so a picture of it can be drawn beside the window's thread.
+pub(super) fn pieces(folder: &str, id: &str) -> Result<Vec<solidcraft_doc::manufacture::model::FixtureUse>> {
+    const CMD: &str = "cam.fixtures.built.expand";
+    let library = read_library(CMD, folder, true)?.imported.library;
+    Ok(built::expand(id, &shelf(CMD, folder)?.fixtures, &library, "picture").map_err(|e| bad(CMD, e))?.uses)
+}
+
 fn expand(_s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.fixtures.built.expand";
     let r: BuiltFixtureExpandParams = crate::schema::read(CMD, p)?;
