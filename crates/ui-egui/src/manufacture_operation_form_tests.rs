@@ -4393,6 +4393,44 @@ fn a_tap_says_when_its_feed_is_not_its_pitch() {
     assert_eq!(form.tap_feed_note(doc).as_deref(), Some(tr!("ui.cam_op_tap_no_pitch")));
 }
 
+/// Drill to says how deep the tool goes: the same as Generate cuts, with the point and Break through,
+/// read again when a value changes and not on every frame.
+#[test]
+fn drill_to_says_how_deep_the_tool_goes() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr6"), json!(9), json!("drill"), json!(118.0));
+    (drill["diameter"], drill["shaft_diameter"]) = (json!(6.0), json!(6.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    run(&mut app, "solid.cylinder", json!({"diameter": 6, "height": 30, "base": [21, 8, -5], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    refresh_drill_deep(&app, &mut form);
+    assert_eq!(form.drill_deep.read, None, "nothing picked");
+    let tool = app.session.doc.manufacture.tool("dr6").cloned().unwrap();
+    form.take_tool(&app.session.doc, &tool);
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    form.break_through = "0".into();
+    refresh_drill_deep(&app, &mut form);
+    let (least, most) = form.drill_deep.read.unwrap();
+    assert_eq!(least, most, "one hole");
+    form.break_through = "1.5 mm".into();
+    refresh_drill_deep(&app, &mut form);
+    let deeper = form.drill_deep.read.unwrap().1;
+    assert!((deeper - most - 1.5).abs() < 1e-9, "{most} {deeper}");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    let path = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+    let cycle = path["moves"].as_array().unwrap().iter().find(|m| m.to_string().contains("\"cycle\"")).unwrap();
+    assert!((find_depth(cycle) - deeper).abs() < 1e-6, "{cycle} {deeper}");
+    // A value that can't be read takes the old number away.
+    form.break_through = "x".into();
+    refresh_drill_deep(&app, &mut form);
+    assert_eq!(form.drill_deep.read, None);
+}
+
 /// A tap sets the Cycle to Tap by itself and picks the holes of its tap drill's size, not those of
 /// its own (home PC, 2026-12-26: an M6 tap stayed on Drill, G81, and took 15 clearance holes and
 /// neither M6 hole). Another tool puts the Cycle back.
