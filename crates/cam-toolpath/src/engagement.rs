@@ -497,6 +497,7 @@ pub(crate) fn uncut_area_of<K: Regions>(
         return Err(ToolpathError::Parameter { name: "radius looked round", value: disc });
     }
     let mut material = Material::new(kernel, floor, removed, swept, centre, tool)?;
+    material.places = places;
     if disc > tool {
         material.near = swept.iter().filter(|s| s.distance_to(centre) < tool + disc + 1e-9).collect();
     }
