@@ -113,6 +113,16 @@ fn a_count_is_for_that_many_places_and_a_cut_list_for_none() {
     assert_eq!(settle(&[four(&[1, 2, 3, 4, 5])]), [waits(&[1, 2, 3, 4, 5], Waits::Which)]);
     assert_eq!(settle(&[Dim { cut: true, ..four(&[1, 2, 3, 4]) }]), [waits(&[1, 2, 3, 4], Waits::Which)]);
     assert_eq!(settle(&[Dim { cut: true, ..dim(1, 10.0, &[place(1)]) }]), [waits(&[1], Waits::Which)]);
+    // Its leader ends at one of them: it is for the rest too, where the part has no more than that.
+    let led = |ids: &[u32]| {
+        let mut dim = four(ids);
+        dim.places.iter_mut().filter(|p| p.id == 2).for_each(|p| p.drawn = Drawn::Here);
+        dim
+    };
+    assert_eq!(settle(&[led(&[1, 2, 3, 4])]), [at(&[1, 2, 3, 4], Why::Drawn)]);
+    assert_eq!(settle(&[led(&[1, 2, 3, 4, 5])]), [at(&[2], Why::Drawn)]);
+    assert_eq!(settle(&[Dim { cut: true, ..led(&[1, 2, 3, 4]) }]), [at(&[2], Why::Drawn)]);
+    assert_eq!(settle(&[Dim { picked: Some(1), ..led(&[1, 2, 3, 4]) }]), [at(&[1], Why::Picked)]);
     // Cut or not, a line that ends at a place tells it.
     assert_eq!(settle(&[Dim { cut: true, ..dim(1, 10.0, &[drawn(1), place(2)]) }]), [at(&[1], Why::Drawn)]);
 }

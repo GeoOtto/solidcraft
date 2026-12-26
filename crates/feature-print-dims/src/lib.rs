@@ -157,14 +157,18 @@ pub fn settle(dims: &[Dim]) -> Vec<Answer> {
         if !clash.is_empty() {
             return waits(&could, Waits::Clash(clash.iter().copied().collect()));
         }
+        let everywhere: BTreeSet<u32> = dim.places.iter().map(|p| p.id).collect();
+        // No more places than it says it is for: it is for all of them.
+        let all = !dim.cut && everywhere.len() == could.len() && could.len() <= dim.count.max(1);
         if let Some(marks) = marks {
-            return Answer::At { places: marks.at.iter().copied().collect(), why: marks.why };
+            // A leader ends at one of its four holes, and it is for the other three as well.
+            let at = if all && marks.why != Why::Picked { &could } else { &marks.at };
+            return Answer::At { places: at.iter().copied().collect(), why: marks.why };
         }
         if could.is_empty() {
             return waits(&could, Waits::Nowhere);
         }
-        let everywhere: BTreeSet<u32> = dim.places.iter().map(|p| p.id).collect();
-        if !dim.cut && everywhere.len() == could.len() && could.len() <= dim.count.max(1) {
+        if all {
             let why = if could.len() == 1 { Why::Only } else { Why::All };
             return Answer::At { places: could.into_iter().collect(), why };
         }
