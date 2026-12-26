@@ -13,7 +13,7 @@ use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
 use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, tip, trim_number};
 use crate::manufacture_page as page;
-pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
+pub(crate) use crate::manufacture_page::{picture_choice, section, section_with_tip, watch};
 use crate::manufacture_shop_feeds::ShopField;
 use crate::ui_kit;
 
@@ -286,6 +286,18 @@ fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
         // The box being typed in keeps its words.
         form.links.surface_for = Some((form.spindle_rpm.clone(), size));
     }
+}
+
+/// What the chip load box is in: a tooth for mills, a turn for drills and the like. `None` where
+/// the tool has no size or no flutes to work it out from.
+pub(crate) fn chip_unit(doc: &Document, form: &OperationForm) -> Option<&'static str> {
+    let size = tool_size(doc, form).filter(|s| s.per_rev || s.flutes > 0)?;
+    Some(match (length_input::unit(doc) == "in", size.per_rev) {
+        (true, false) => tr!("ui.cam_op_unit_ipt"),
+        (true, true) => tr!("ui.cam_op_unit_ipr"),
+        (false, false) => tr!("ui.cam_op_unit_mm_tooth"),
+        (false, true) => tr!("ui.cam_op_unit_mm_rev"),
+    })
 }
 
 /// The chip load box was typed in: the feed follows it.

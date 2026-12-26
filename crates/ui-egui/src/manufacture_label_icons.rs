@@ -1,6 +1,5 @@
-//! The small pictures in front of the Manufacture forms' section headings and field labels
-//! (George, 2026-12-17: "when i say I want icons for everything i mean these too ... in all
-//! menues"). Words alone blend together for him; a picture reads at a glance.
+//! The small pictures in front of the Manufacture forms' section headings and field labels. Words
+//! alone blend together; a picture reads at a glance.
 //!
 //! One table, by message key, so the same label shows the same picture in every form and
 //! every language. A label the table does not know is drawn as before.
@@ -116,6 +115,11 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_axial_offset", "offset_face"),
     ("ui.cam_op_tip_offset", "offset_face"),
     ("ui.cam_op_spindle", "spin"),
+    ("ui.cam_op_section_passes", "pattern_rect"),
+    ("ui.cam_op_row_speed", "spin"),
+    ("ui.cam_op_row_feed", "drive"),
+    ("ui.cam_op_row_plunge", "presspull"),
+    ("ui.cam_op_row_leave", "offset_two_sides"),
     ("ui.cam_op_cutting_feed_unit", "drive"),
     ("ui.cam_op_plunge_feed_unit", "presspull"),
     ("ui.cam_op_probe_feed_unit", "cam_probe"),
@@ -308,7 +312,7 @@ const LABELS: &[(&str, &str)] = &[
 #[derive(Default)]
 struct Shown {
     /// The language it was built in (and whether labels are given back unchanged): built again
-    /// when that changes. Not one key's words: "Name" is the same in English and German (Vera).
+    /// when that changes. Not one key's words: "Name" is the same in English and German.
     first: String,
     /// Plain labels: words -> icon.
     words: HashMap<String, &'static str>,

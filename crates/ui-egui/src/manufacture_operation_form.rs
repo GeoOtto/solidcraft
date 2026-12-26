@@ -5624,7 +5624,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
         if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
             if !form.diameters.is_empty()
-                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| ui_kit::action_row(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
+                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
             {
                 press = Press::SameDiameter;
             }
@@ -5637,7 +5637,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 .rect
             });
             form.hole_boxes = Some(boxes);
-            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
+            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
                 press = Press::DiameterRange;
             }
         }
@@ -5650,6 +5650,12 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     }
 
     press
+}
+
+/// A button in the boxes' column, wider where its words need it.
+fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
+    let room = ui_kit::ContentWidth::button(ui, words) + solidcraft_theme::Tokens::get().space_8;
+    ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }
 
 /// Which side of the picked edges the tool runs on.
@@ -5786,13 +5792,7 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             let one_pass = one_pass_hint(doc, form);
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
         }
-        StrategyChoice::SteepShallow => {
-            if stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), "") {
-                form.wall_cusp_typed = false;
-            }
-            let rho = round_end(doc, p, form);
-            cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, Cusp::Walls);
-        }
+        StrategyChoice::SteepShallow => with_cusp(doc, p, ui, form, hot, Cusp::Walls),
         _ => {
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), "");
             if let Some(flutes) = form.held_under_flutes(doc) {
@@ -5822,13 +5822,7 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
                 tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats));
             }
         }
-        StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
-            if stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover")) {
-                form.cusp_typed = false;
-            }
-            let rho = round_end(doc, p, form);
-            cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, Cusp::Floors);
-        }
+        StrategyChoice::Parallel | StrategyChoice::SteepShallow => with_cusp(doc, p, ui, form, hot, Cusp::Floors),
         _ => {
             stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
             if form.strategy == StrategyChoice::Bore && form.internal && form.bore_count.read.is_none_or(|c| c.applies) {
@@ -5836,21 +5830,53 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             }
         }
     }
-    layout::pair(
-        ui,
-        &mut (form, hot),
-        |ui, (form, hot)| {
-            layout::watch(ui, hot, CutDim::WallStock, |ui| {
-                tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock))
+    tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_leave"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
+            let dim = if i == 0 { CutDim::WallStock } else { CutDim::FloorStock };
+            layout::watch(ui, hot, dim, |ui| {
+                if i == 0 {
+                    tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock))
+                } else {
+                    tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock))
+                }
             });
-        },
-        |ui, (form, hot)| {
-            layout::watch(ui, hot, CutDim::FloorStock, |ui| {
-                tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock))
-            });
-        },
-    );
+        })
+    });
     press
+}
+
+/// The stepdown of a wall or the stepover of a floor, with the ridge it leaves beside it where the
+/// tool has a round end.
+fn with_cusp(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, which: Cusp) {
+    let walls = matches!(which, Cusp::Walls);
+    let (label, help) =
+        if walls { (tr!("ui.cam_op_stepdown"), tr!("ui.cam_op_tip_stepdown")) } else { (tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover")) };
+    let rho = round_end(doc, p, form);
+    let spacing = |ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>| {
+        if walls && stepdown_row(doc, ui, form, hot, help, "") {
+            form.wall_cusp_typed = false;
+        }
+        if !walls && stepover_row(doc, ui, form, hot, label, help) {
+            form.cusp_typed = false;
+        }
+    };
+    if rho.is_none() {
+        // A flat end leaves no ridge to ask for.
+        if walls {
+            form.wall_cusp_typed = false;
+        } else {
+            form.cusp_typed = false;
+        }
+        spacing(ui, form, hot);
+        return;
+    }
+    tip(ui, help, |ui| {
+        ui_kit::boxes_row(ui, label, &["", tr!("ui.cam_op_unit_cusp")], |ui, i| match (i, walls) {
+            (0, _) => spacing(ui, form, hot),
+            (_, true) => cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, which),
+            (_, false) => cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, which),
+        })
+    });
 }
 
 /// The stepdown row; whether it was typed in or moved.
@@ -5898,31 +5924,43 @@ fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutD
 }
 
 /// A contour's roughing and finishing passes (the shop's own habits survey), two
-/// boxes to a line.
+/// boxes to a line with their unit in the box.
 fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Contour {
         return;
     }
-    layout::pair(
-        ui,
-        form,
-        |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
-            tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
-        },
-        |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
-            if form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
-                tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
-                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
-                });
-                if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
-                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
-                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
-                }
+    let (rough, finish) = (tr!("ui.cam_op_unit_rough"), tr!("ui.cam_op_unit_finish"));
+    tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_section_passes"), &[rough, finish], |ui, i| {
+            if i == 0 {
+                tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
+            } else {
+                tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
             }
-        },
-    );
+        })
+    });
+    let stepover = |ui: &mut egui::Ui, form: &mut OperationForm| {
+        tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
+    };
+    if form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
+        tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_stepover"), &[rough, finish], |ui, i| {
+                if i == 0 {
+                    stepover(ui, form);
+                } else {
+                    tip(ui, tr!("ui.cam_op_tip_finish_stepover"), |ui| {
+                        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
+                    });
+                }
+            })
+        });
+        if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
+            let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+            ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+        }
+    } else {
+        stepover(ui, form);
+    }
     crate::manufacture_contour_tabs::draw(ui, form);
 }
 
@@ -6200,25 +6238,46 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     }
     form.follow_speed(doc);
     layout::link_speeds(doc, form);
-    layout::pair(
-        ui,
-        form,
-        |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
-        },
-        |ui, form| layout::surface_row(doc, ui, form),
-    );
+    let inch = unit == "in";
+    let rpm = |ui: &mut egui::Ui, form: &mut OperationForm| {
+        tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
+    };
+    // With no size of tool there is no surface speed to show or type.
+    let surface = if inch { tr!("ui.cam_op_unit_sfm") } else { tr!("ui.cam_op_unit_m_min") };
+    if layout::tool_size(doc, form).is_some() {
+        tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_speed"), &[tr!("ui.cam_op_unit_rpm"), surface], |ui, i| {
+                if i == 0 { rpm(ui, form) } else { layout::surface_row(doc, ui, form) }
+            })
+        });
+    } else {
+        form.links.unread[0] = None;
+        tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_speed"), &[tr!("ui.cam_op_unit_rpm")], |ui, _| rpm(ui, form))
+        });
+    }
     form.follow_speed(doc);
     layout::link_speeds(doc, form);
-    layout::pair(
-        ui,
-        form,
-        |ui, form| {
-            let help = if form.feed_field() == ShopField::PlungeFeed { tr!("ui.cam_op_tip_drill_feed") } else { tr!("ui.cam_op_tip_cutting_feed") };
-            tip(ui, help, |ui| shop_row(doc, ui, form, form.feed_field(), &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), ""));
-        },
-        |ui, form| layout::chip_row(doc, ui, form),
-    );
+    let minute = if inch { tr!("ui.cam_op_unit_ipm") } else { tr!("ui.cam_op_unit_mm_min") };
+    let help = if form.feed_field() == ShopField::PlungeFeed { tr!("ui.cam_op_tip_drill_feed") } else { tr!("ui.cam_op_tip_cutting_feed") };
+    let feed = |ui: &mut egui::Ui, form: &mut OperationForm| {
+        tip(ui, help, |ui| shop_row(doc, ui, form, form.feed_field(), &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), ""));
+    };
+    if let Some(chip) = layout::chip_unit(doc, form) {
+        tip(ui, help, |ui| {
+            ui_kit::boxes_row(
+                ui,
+                tr!("ui.cam_op_row_feed"),
+                &[minute, chip],
+                |ui, i| {
+                    if i == 0 { feed(ui, form) } else { layout::chip_row(doc, ui, form) }
+                },
+            )
+        });
+    } else {
+        form.links.unread[1] = None;
+        tip(ui, help, |ui| ui_kit::boxes_row(ui, tr!("ui.cam_op_row_feed"), &[minute], |ui, _| feed(ui, form)));
+    }
     layout::link_speeds(doc, form);
     if form.strategy == StrategyChoice::Adaptive {
         // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
@@ -6240,15 +6299,19 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     if let Some(why) = form.tap_feed_note(doc) {
         ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
     }
-    layout::pair(ui, form, coolant_row, |ui, form| {
-        if form.feed_field() == ShopField::CuttingFeed {
-            tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
-                shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
-            });
-        } else if dwells(form) {
-            tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell));
-        }
-    });
+    if form.feed_field() == ShopField::CuttingFeed {
+        tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_plunge"), &[minute], |ui, _| {
+                tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
+                    shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
+                });
+            })
+        });
+    }
+    coolant_row(ui, form);
+    if dwells(form) {
+        tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell));
+    }
     if dwells(form) {
         shop_note(ui, &off_shop(doc, form), Rare::Dwell);
     }
@@ -6422,7 +6485,11 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     let labels: Vec<&str> = offered.iter().filter_map(|i| kinds.get(*i).copied()).collect();
     let mut at = offered.iter().position(|i| *i == form.probe_kind).unwrap_or(0);
     let help = if sizes { tr!("ui.cam_op_tip_probe_size_kind") } else { tr!("ui.cam_op_tip_probe_kind") };
-    tip(ui, help, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels));
+    // The longest kind sets the width, so the list doesn't jump from one to the next.
+    let room = ui_kit::ContentWidth::dropdown(ui, &labels) + solidcraft_theme::Tokens::get().space_24;
+    tip(ui, help, |ui| {
+        ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels))
+    });
     if let Some(i) = offered.get(at) {
         form.probe_kind = *i;
     }
