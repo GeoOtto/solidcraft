@@ -124,6 +124,18 @@ impl Obstacle for Stoppable<'_> {
         self.inner.box_bounds(min, max)
     }
 
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.inner.corner_radius_cut(tip, axis, radius, corner, depth)
+    }
+
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        self.inner.words_at(p)
+    }
+
+    fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
+        self.inner.holds_cylinder(base, axis, h0, h1, radius)
+    }
+
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         if let Err(e) = self.go() {
             return Some(Err(e));
@@ -214,6 +226,10 @@ fn clearance_of(bodies: Vec<Body>, frame: Frame, op: &Operation, tool: &Tool, t:
     // to give: the poses that were measured would read as the whole move's.
     if let Some(l) = report.left_out.first() {
         return Err(format!("this move could not be checked: {}", l.why));
+    }
+    // Nor has one where which side of the part the tool is on can't be told.
+    if report.unsure.is_some() {
+        return Err("this move could not be checked: the part can't tell which side of it the tool is on, right beside a corner its file states loosely".into());
     }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance

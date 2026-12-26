@@ -905,6 +905,8 @@ pub(crate) struct Runs {
     /// `runs`, `None` for one that could not be placed: the post still cuts it, so the order
     /// is worked out over every run (Verify Vera on #631).
     post: Vec<Option<usize>>,
+    /// What a length is said in.
+    units: solidcraft_cam_sheet::SheetUnits,
 }
 
 impl Runs {
@@ -917,9 +919,10 @@ impl Runs {
             format!("{vise} ({})", r.offset.name())
         };
         let mut runs = Vec::new();
+        let units = super::manufacture_output::sheet_units(s, None);
         let holder = all.first().map_or_else(|| su.wcs.offset.name(), |r| r.offset.name());
         if all.len() < 2 {
-            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new(), post: Vec::new() };
+            return Runs { runs, stock: None, holder, ids: Vec::new(), unplaced: Vec::new(), post: Vec::new(), units };
         }
         let mut ids = Vec::new();
         let mut unplaced = Vec::new();
@@ -946,7 +949,7 @@ impl Runs {
                 }
             }
         }
-        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced, post }
+        Runs { runs, stock: stock_box_wcs(s, su), holder, ids, unplaced, post, units }
     }
 
     /// The height (WCS Z) a move between vises goes over at, for drawing it: [`LINK_ABOVE`]
@@ -1043,7 +1046,7 @@ impl Runs {
                     asks.push((Some(format!("the stock in {other}")), Box::new(OwnedFramed { inner: solid, frame: into_box }), to_design));
                 }
             }
-            if !ask_all(op_id, t, tool, &options, &asks, &format!("in {name}"), cancel, out) {
+            if !ask_all(op_id, t, tool, &options, &asks, &format!("in {name}"), self.units, cancel, out) {
                 return false;
             }
         }
@@ -1062,6 +1065,7 @@ fn ask_all(
     options: &PartCheckOptions,
     asks: &[(Option<String>, Box<dyn Obstacle + Sync + '_>, Frame)],
     run: &str,
+    units: solidcraft_cam_sheet::SheetUnits,
     cancel: &dyn Fn() -> bool,
     out: &mut PartCheck,
 ) -> bool {
@@ -1198,7 +1202,7 @@ impl Runs {
                 }
             }
             let (a, b) = (&self.runs[r].0, &self.runs[q].0);
-            if !ask_all(op_id, &link, tool, &options, &asks, &format!("on the way from {a} to {b}"), cancel, out) {
+            if !ask_all(op_id, &link, tool, &options, &asks, &format!("on the way from {a} to {b}"), self.units, cancel, out) {
                 return false;
             }
         }

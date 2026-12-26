@@ -1872,6 +1872,7 @@ fn an_issue_at_a_move_carries_the_move_for_the_playback() {
         within_erosion: false,
         in_cut_skin: false,
         in_earlier_cut_skin: false,
+        went_in: false,
     };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
@@ -1981,7 +1982,7 @@ fn time_a_post_with_and_without_pictures() {
 fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let ev =
-        |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false };
+        |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
     let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
@@ -2010,6 +2011,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
             within_erosion: false,
             in_cut_skin: false,
             in_earlier_cut_skin: false,
+            went_in: false,
         };
         SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
     };
@@ -2033,6 +2035,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
         within_erosion: false,
         in_cut_skin: false,
         in_earlier_cut_skin: false,
+        went_in: false,
     };
     let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
     let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
@@ -2057,7 +2060,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false };
+        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -2094,6 +2097,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         within_erosion: false,
         in_cut_skin: false,
         in_earlier_cut_skin: false,
+        went_in: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, 0.1000 in deep", true));
@@ -2110,6 +2114,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         within_erosion: false,
         in_cut_skin: false,
         in_earlier_cut_skin: false,
+        went_in: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
     let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
@@ -2131,6 +2136,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 within_erosion: true,
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
+                went_in: false,
             };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
@@ -2156,6 +2162,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
         within_erosion: true,
         in_cut_skin: false,
         in_earlier_cut_skin: false,
+        went_in: false,
     };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
@@ -2174,6 +2181,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 within_erosion: false,
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
+                went_in: false,
             };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
@@ -2817,4 +2825,14 @@ fn a_spot_drill_past_its_point_and_sixty_tapped_holes() {
     let start = std::time::Instant::now();
     assert_eq!(said(m, su, None, &path[1..], units).red.len(), 1);
     println!("60 tapped holes on the cone: {:?}", start.elapsed());
+}
+
+/// A sharp end mill in the part's corner radius: the two radii are said, not just that it cuts in.
+#[test]
+fn a_corner_radius_bigger_than_the_tools_is_said_in_those_words() {
+    assert_eq!(
+        corner_words((0.508, 0.0), DisplayUnits::Inches),
+        "the part's corner radius here (0.0200 in) is bigger than the tool's (which is sharp), so the tool cuts into it"
+    );
+    assert!(corner_words((0.508, 0.254), DisplayUnits::Inches).contains("the tool's (0.0100 in), so"));
 }
