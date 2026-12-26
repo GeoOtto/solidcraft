@@ -32,6 +32,7 @@ use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture_print::{
     MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize, says_typical,
 };
+use solidcraft_geom::Vec3Geom as _;
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
@@ -383,6 +384,31 @@ pub(super) struct Could {
     pub cut: bool,
     /// Its place by today's rules, when the print's lines tell it: its number in `places`.
     pub told: Option<usize>,
+    /// Its own lines on its view, each from the middle of its words, in letters.
+    pub lines: Vec<OnSheet>,
+}
+
+/// Two points on a callout's view: across and up from the middle of its words, in the height of its
+/// letters.
+pub(super) type OnSheet = [[f64; 2]; 2];
+
+fn on_sheet(sheet: &Sheet, [p, q]: [Vec3; 2]) -> OnSheet {
+    let letter = sheet.wide.min(sheet.high).max(SAME_MM);
+    [p, q].map(|at| [sheet.right, sheet.up].map(|way| (at - sheet.middle).dot(way) / letter))
+}
+
+/// Where a length is on its callout's view, by the points of its ends nearest to the words, and
+/// whether one of its ends is where the view counts from.
+fn seen_on(sheet: &Sheet, span: &Span, zeros: [&place::Zero; 2]) -> Option<(OnSheet, bool)> {
+    let nearest = |end: &place::End| end.from.iter().copied().min_by(|p, q| p.dist(sheet.middle).total_cmp(&q.dist(sheet.middle)));
+    let ends = [nearest(&span.a)?, nearest(&span.b)?];
+    let way = <[f64; 3]>::from(span.along);
+    let axis = way.iter().position(|part| part.abs() > 1.0 - 1e-9);
+    let at_zero = |p: &Vec3| {
+        let from = axis.and_then(|k| Some((*<[f64; 3]>::from(*p).get(k)?, k)));
+        from.is_some_and(|(at, k)| zeros.iter().filter_map(|z| *z.at.get(k)?).any(|zero| (at - zero).abs() <= SAME_MM))
+    };
+    Some((on_sheet(sheet, ends), ends.iter().any(at_zero)))
 }
 
 /// One place of [`Could`].
@@ -396,6 +422,8 @@ pub(super) struct CouldBe {
     pub counted: bool,
     /// Only the new matching knows it: a cross hole beside a center line.
     pub beside: bool,
+    /// Where it is on its callout's own view, and whether that view counts from one of its ends.
+    pub seen: Option<(OnSheet, bool)>,
 }
 
 /// What tells one place from another.
@@ -470,8 +498,16 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
             for (span, of) in own.spans.iter().zip(&own.of) {
                 let is = |it: Option<&Span>| it.is_some_and(|it| std::ptr::eq(it, span));
                 let elsewhere = place::drawn_another_way(sheet, lines, span.along);
-                could.add_length(CouldBe { drawn: is(drawn), counted: is(counted), elsewhere, beside: of.beside, stands: stands(span) });
+                could.add_length(CouldBe {
+                    drawn: is(drawn),
+                    counted: is(counted),
+                    elsewhere,
+                    beside: of.beside,
+                    stands: stands(span),
+                    seen: seen_on(sheet, span, [&told.zero, &told.by_line]),
+                });
             }
+            could.lines = lines.as_chunks::<2>().0.iter().map(|ends| on_sheet(sheet, *ends)).collect();
             if let Some((way, ends)) = drawn.or(counted).filter(|_| !own.more).map(Span::stand) {
                 could.told = could.places.iter().position(|p| p.stands.is(&Stands::Length(way, ends)));
             }
@@ -489,20 +525,23 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
                     turned = true;
                 }
                 let elsewhere = sheet.is_some_and(|sheet| place::drawn_another_way(&sheet, lines, span.along));
-                could.add_length(CouldBe { drawn: false, counted: false, elsewhere, beside: of.beside, stands: stands(span) });
+                could.add_length(CouldBe { drawn: false, counted: false, elsewhere, beside: of.beside, stands: stands(span), seen: None });
             }
         }
     }
     if round {
         let own = rounds_of(rims, size, &alike);
-        let pointed = sheet.as_ref().filter(|_| could.told.is_none() && !alike.cut).and_then(|sheet| place::rim_pointed_at(&own, sheet, lines));
+        let pointed = sheet
+            .as_ref()
+            .filter(|_| could.told.is_none() && !alike.cut)
+            .and_then(|sheet| place::rim_pointed_at(&own, sheet, lines).or_else(|| place::rim_drawn_across(&own, sheet, lines)));
         for rim in own {
             let stands = Stands::Round(rim);
             if !could.places.iter().any(|p| p.stands.is(&stands)) {
-                could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false, beside: false });
+                could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false, beside: false, seen: None });
             }
         }
-        // A leader's end doesn't tell two sizes on one axis apart.
+        // Neither a leader's end nor a line across tells two sizes on one axis apart.
         let on_it = |p: &CouldBe| matches!((&p.stands, pointed), (Stands::Round(r), Some(at)) if parallel(r.axis, at.axis) && place::on_line(r.center, at.center, at.axis));
         let at: Vec<usize> = (0..could.places.len()).filter(|k| could.places.get(*k).is_some_and(on_it)).collect();
         if let [k] = at[..] {
