@@ -2371,11 +2371,14 @@ impl OperationForm {
             }
         }
         if self.strategy.geometry() == Geometry::Holes {
-            drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
+            // A tap's holes are its tap drill's size.
+            let taps = doc.manufacture.tool(&self.tool).filter(|t| t.kind == ToolKind::Tap && self.strategy == StrategyChoice::Drill);
+            let (least, most) = taps.and_then(tap_holes::tap_drill_range).map_or((d, None), |(least, most)| (least, Some(most)));
+            drive(&mut self.hole_from, &mut self.filled.hole_from, limit_text(doc, least, most.is_some()), typing);
             // A drill's holes are its own size; what is bored or thread milled is wider than the
             // tool, by any amount.
-            let most = self.widest_hole.filter(|(s, _)| *s == self.strategy).map_or(d, |(_, most)| most.max(d));
-            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(most), typing);
+            let widest = self.widest_hole.filter(|(s, _)| *s == self.strategy).map_or(d, |(_, most)| most.max(d));
+            drive(&mut self.hole_to, &mut self.filled.hole_to, limit_text(doc, most.unwrap_or(widest), most.is_some()), typing);
         }
         self.follow_groups(doc);
     }
@@ -5492,7 +5495,9 @@ fn sides_by_walls(app: &SolveApp, form: &mut OperationForm) {
         let Some(first) = picks().next() else { continue };
         match form.sides.get(first).copied() {
             Some(side) => form.sides.extend(picks().map(|pick| (pick.clone(), side))),
-            None => picks().for_each(|pick| drop(form.sides.remove(pick))),
+            None => picks().for_each(|pick| {
+                form.sides.remove(pick);
+            }),
         }
     }
     if form.contour_open_chain {
@@ -6578,9 +6583,7 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
     let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
-    // The ends of a tap's range are worked out: four places in inches, three in millimetres.
-    let step = if length_input::unit(&app.session.doc) == "in" { 25.4e-4 } else { 1e-3 };
-    let limit = |mm: f64| shown((mm / step).round() * step);
+    let limit = |mm: f64| limit_text(&app.session.doc, mm, true);
     let size = shown(tool.diameter);
     // No hole its size is a thing to see, and so is a tap's guess; holes found are told in the hover.
     if form.auto_holes {
@@ -6605,6 +6608,13 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
             _ => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
         });
     }
+}
+
+/// A hole size as a box or a line shows it. One `worked_out`, an end of a tap's range, has four places
+/// in inches and three in millimetres.
+fn limit_text(doc: &Document, mm: f64, worked_out: bool) -> String {
+    let step = if length_input::unit(doc) == "in" { 25.4e-4 } else { 1e-3 };
+    length_input::shown(doc, if worked_out { (mm / step).round() * step } else { mm })
 }
 
 /// What is said in sight of a tap's holes picked by their size and not by a thread marked in the
@@ -7032,7 +7042,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 
     // Speeds and feeds change on nearly every toolpath, so they are at the top, by the tool they
     // go with (George, 2026-12-23).
-    if layout::band(ui, "tool", tr!("ui.cam_op_section_tool"), "", warns(doc, form, "tool")) {
+    if layout::band(ui, "tool", tr!("ui.cam_op_section_tool"), "", || warns(doc, form, "tool")) {
         // Probes for probing, anything else for cutting.
         let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
         match crate::manufacture_tool_choice::row(ui, doc, p, form, strategy) {
@@ -7065,7 +7075,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             _ => tr!("ui.cam_op_section_cut"),
         };
         let picked = if form.strategy.geometry() == Geometry::Edges { picked_words(form) } else { String::new() };
-        if layout::band(ui, "cut", what, &picked, warns(doc, form, "cut")) {
+        if layout::band(ui, "cut", what, &picked, || warns(doc, form, "cut")) {
             take(draw_geometry(app, ui, p, form));
             draw_cut_rows(ui, form);
             if form.strategy == StrategyChoice::Adaptive {
@@ -7078,7 +7088,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     }
 
     if form.strategy.has_passes() {
-        let (open, drawing) = layout::depth_band(ui, &layout::follows(doc, form), warns(doc, form, "depth"));
+        let (open, drawing) = layout::depth_band(ui, &layout::follows(doc, form), || warns(doc, form, "depth"));
         if open {
             if drawing {
                 layout::depth_drawing(ui, form, doc);
@@ -7088,11 +7098,11 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 bore_through_row(ui, form);
             }
         }
-        if layout::band(ui, "passes", tr!("ui.cam_op_section_passes"), "", false) {
+        if layout::band(ui, "passes", tr!("ui.cam_op_section_passes"), "", || false) {
             draw_passes(doc, p, ui, form, hot);
         }
     } else if form.strategy == StrategyChoice::Drill {
-        let (open, drawing) = layout::depth_band(ui, "", warns(doc, form, "depth"));
+        let (open, drawing) = layout::depth_band(ui, "", || warns(doc, form, "depth"));
         if open {
             if drawing {
                 layout::depth_drawing(ui, form, doc);
@@ -7101,7 +7111,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
     } else {
         let how = if form.strategy.is_probe() { tr!("ui.cam_op_section_touch") } else { tr!("ui.cam_op_section_size") };
-        if layout::band(ui, "size", how, "", warns(doc, form, "size")) {
+        if layout::band(ui, "size", how, "", || warns(doc, form, "size")) {
             draw_strategy(app, ui, p, form);
         }
     }
@@ -7111,12 +7121,14 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 
 /// The line `key` of the form: closed it says what is in it, `summary`; true while it is open.
 fn fold_line(ui: &mut egui::Ui, key: &str, name: &str, summary: &str) -> bool {
-    fold_line_warned(ui, key, name, summary, false)
+    fold_line_warned(ui, key, name, summary, || false)
 }
 
 /// [`fold_line`] with a mark on it while it is closed, where something in it `warns`.
-fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, warns: bool) -> bool {
-    crate::manufacture_rows::fold(ui, &format!("cam_op_{key}"), crate::manufacture_label_icons::for_label(name), name, summary, warns)
+fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, warns: impl FnOnce() -> bool) -> bool {
+    let key = format!("cam_op_{key}");
+    let warns = crate::manufacture_rows::is_folded(ui.ctx(), &key) && warns();
+    crate::manufacture_rows::fold(ui, &key, crate::manufacture_label_icons::for_label(name), name, summary, warns)
 }
 
 /// Every line of the form opened, for the tests.
@@ -7246,7 +7258,7 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
         }
     }
     if !axis_here
-        && fold_line_warned(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"), warns(doc, form, "axis"))
+        && fold_line_warned(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"), || warns(doc, form, "axis"))
         && let Some(new) = orientation_rows(ui, form)
     {
         press = new;
@@ -7300,13 +7312,15 @@ fn lead_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
 fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     let heights = form.strategy.has_passes();
     let summary = match form.strategy {
+        // Not numbers to go by while the vise is read: they may still go up.
+        _ if [Height::Clearance, Height::Retract].iter().any(|h| form.still_reading(*h)) => tr!("ui.cam_op_height_reading").to_string(),
         _ if heights => format!("{}, {}", form.clearance.trim(), form.retract.trim()),
         StrategyChoice::Engrave => form.engrave_clearance.trim().to_string(),
         _ => form.fixture_clearance.trim().to_string(),
     };
     let name = if heights { tr!("ui.cam_op_line_clearance") } else { tr!("ui.cam_op_clearance") };
     let mut press = Press::None;
-    if fold_line_warned(ui, "clearance", name, &summary, warns(doc, form, "clearance")) {
+    if fold_line_warned(ui, "clearance", name, &summary, || warns(doc, form, "clearance")) {
         if heights && let Some(new) = clear_rows(doc, ui, form) {
             press = new;
         }
@@ -7456,7 +7470,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                         tr!("ui.cam_op_pick_remove"),
                         Some((&names, &mut at)),
                     );
-                    if at != was {
+                    // A press on the side it is on settles it too: a guessed one asks for a look.
+                    if line.chosen {
                         turned = Some((i, if form.contour_open_chain && at == 1 { 2 } else { at }));
                     }
                     line

@@ -4442,6 +4442,9 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     assert_eq!(take(&mut app, &mut form, "m12"), ("tap", vec![]));
     let none = tr!("ui.cam_op_no_hole_for_tap", size = "12 mm", from = "10.096 mm", to = "10.47 mm").to_string();
     assert_eq!(form.note, Some(none));
+    // The size boxes hold what it looked for, not the tap's own size (Bill, 2026-12-26).
+    form.follow_values(&app.session.doc, false);
+    assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("10.096 mm", "10.47 mm"));
     app.session.doc_mut().units = "in".into();
     assert_eq!(take(&mut app, &mut form, "dr6").0, "drill");
     take(&mut app, &mut form, "m12");

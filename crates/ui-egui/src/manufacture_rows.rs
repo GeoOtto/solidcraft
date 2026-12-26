@@ -153,9 +153,8 @@ fn pill_of(ui: &egui::Ui, left: egui::Pos2, text: &str, colour: Color32, ink: Co
 /// it is open, for the caller to draw what is in it.
 pub(crate) fn fold(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, warns: bool) -> bool {
     let id = egui::Id::unique("sc_cam_line_open").with(key);
-    let once = |d: &mut egui::util::IdTypeMap| d.get_temp::<OpenedOnce>(opened_once()).is_some_and(|o| o.0.contains(key));
-    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id) || once(d));
-    let row = line_warned(ui, key, icon, name, summary, open, warns);
+    let mut open = !is_folded(ui.ctx(), key);
+    let row = line(ui, key, icon, name, summary, open, warns);
     if row.clicked() {
         open = !open;
         ui.data_mut(|d| {
@@ -167,6 +166,18 @@ pub(crate) fn fold(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str,
         row.on_hover_text(tr!("ui.cam_op_folded_warns"));
     }
     open
+}
+
+/// Whether the [`fold`] `key` is closed.
+pub(crate) fn is_folded(ctx: &egui::Context, key: &str) -> bool {
+    let id = egui::Id::unique("sc_cam_line_open").with(key);
+    let once = |d: &mut egui::util::IdTypeMap| d.get_temp::<OpenedOnce>(opened_once()).is_some_and(|o| o.0.contains(key));
+    ctx.data_mut(|d| !(*d.get_persisted_mut_or_default::<bool>(id) || once(d)))
+}
+
+/// Whether the band of the [`section`] `key` is folded.
+pub(crate) fn is_section_folded(ctx: &egui::Context, key: &str) -> bool {
+    ctx.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(egui::Id::unique("sc_cam_band_folded").with(key)))
 }
 
 /// The folds open for the form in sight and no other.
@@ -189,13 +200,9 @@ pub(crate) fn fold_once_opened(ctx: &egui::Context) {
 }
 
 /// Something folded or finished on one line: its picture, its name, what it comes to, and an arrow
-/// at its end. A press opens it.
-pub(crate) fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool) -> Response {
-    line_warned(ui, key, icon, name, summary, open, false)
-}
-
-/// [`line`] with a mark by its arrow while it is closed and something in it `warns`.
-fn line_warned(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool, warns: bool) -> Response {
+/// at its end, with a mark by the arrow while it is closed and something in it `warns`. A press
+/// opens it.
+fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool, warns: bool) -> Response {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAND), Sense::hover());
     let row = ui.interact(rect, ui.scope_id().with(key), Sense::click());
@@ -239,7 +246,7 @@ pub(crate) struct Switch<'a> {
 /// `said` is the band's hover.
 pub(crate) fn section(ui: &mut egui::Ui, title: Band<'_>, icon: Option<&str>, said: &str, switch: Option<&Switch<'_>>) -> (bool, bool) {
     let id = egui::Id::unique("sc_cam_band_folded").with(title.key);
-    let mut folded = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id));
+    let mut folded = is_section_folded(ui.ctx(), title.key);
     let side = ui_kit::row_height() * 0.9;
     let end = if switch.is_some() { side + Tokens::get().space_4 } else { 0.0 };
     let drawn = band_with(ui, &Band { open: Some(!folded), end, ..title }, icon);
@@ -302,6 +309,8 @@ pub(crate) fn words_button(ui: &mut egui::Ui, shown: &str, name: &str, help: &st
 pub(crate) struct Picked {
     pub removed: bool,
     pub pointed: bool,
+    /// Its choice was pressed, also on what it was on.
+    pub chosen: bool,
 }
 
 /// Draws one [`Picked`] line; lit while the pointer is on it, as the thing is on the part.
@@ -336,6 +345,7 @@ pub(crate) fn picked_with(
         let spot = pill_of(ui, pos2(left, rect.center().y), &number.to_string(), t.control_fill, ink);
         left = spot.right() + t.space_8;
     }
+    let mut chosen = false;
     // Its choice takes half the line at most, so the words before it stay readable.
     let wide = if choice.is_some() { ((end.left() - left) * 0.68).min(ui_kit::row_height() * 7.0) } else { 0.0 };
     let line = words(ui, label, FontId::proportional(t.font_label), ink, end.left() - left - wide - t.space_4);
@@ -343,7 +353,7 @@ pub(crate) fn picked_with(
     if let Some((options, on)) = choice {
         let at = Rect::from_min_max(pos2(end.left() - wide, rect.top()), pos2(end.left(), rect.bottom()));
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_choice", number, label)).max_rect(at));
-        ui_kit::segmented(&mut ui, on, options, ui_kit::Segments::default());
+        chosen = ui_kit::segmented(&mut ui, on, options, ui_kit::Segments::default());
     }
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
     if said != label {
@@ -352,5 +362,5 @@ pub(crate) fn picked_with(
     // Children beside the line, not under it: they take no room of their own below it.
     let mut x = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_x", number, label)).max_rect(end));
     let bin = ui_kit::icon_button_colored(&mut x, end, "close", remove, None);
-    Picked { removed: bin.clicked(), pointed }
+    Picked { removed: bin.clicked(), pointed, chosen }
 }

@@ -1538,7 +1538,7 @@ fn editor_with(
     let inset = t.form_inset.round() as i8;
     // The box's unit, while the value leaves it room. A value in the form's own unit gives that up
     // first: "0.0155 wall" says more than "0.0155 in". Not while it is typed in.
-    let typed_in = ui.id().with("sc_box_typed_in");
+    let typed_in = ui.scope_id().with("sc_box_typed_in");
     let short = (!ui.data(|d| d.get_temp::<bool>(typed_in).unwrap_or_default()))
         .then(|| super::layout::without_own_unit(ui, value))
         .flatten()
@@ -1558,7 +1558,7 @@ fn editor_with(
     let short = short.filter(|_| shortened);
     let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
         let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
-        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), ui.visuals().text_color())
+        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), t.form_ink)
     };
     let after = reserve;
     let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + t.space_4);
