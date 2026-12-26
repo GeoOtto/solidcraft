@@ -465,6 +465,22 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
     }
 }
 
+/// A strip of stock along a wall, with hardly more room beside it than the tool needs, as over a vise's
+/// jaws: passes at the load run along it. It was taken in one, full width, as a narrow slot is.
+#[test]
+fn a_strip_along_a_wall_in_a_narrow_place_is_cut_at_the_load() {
+    for (thick, load) in [(0.05, 0.007), (0.04, 0.01)] {
+        let floor = vec![region(rect(-1.0, 0.0, 5.0, thick + 0.505), vec![])];
+        let case = Case { name: "strip", floor, stock: vec![region(rect(0.0, -1.0, 4.0, thick), vec![])], radius: 0.25, load };
+        for degrees in [0.0, 31.0] {
+            let (case, told, moves) = steered(&case, degrees);
+            let j = judge(&case, &moves, -0.25 * IN);
+            assert!(j.over < 0.3 && j.missed == 0.0 && j.lifts <= 2, "{thick} at a load of {load}, {degrees} degrees: {j:?}");
+            assert!(told.passes as f64 * load >= thick, "{} passes", told.passes);
+        }
+    }
+}
+
 /// A slot up to twice the tool's width is opened with one pass down it and no more, whatever its sides
 /// have left: over the load for its length alone, and said so once.
 #[test]
