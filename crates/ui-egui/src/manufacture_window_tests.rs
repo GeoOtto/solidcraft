@@ -1217,6 +1217,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
         left: Default::default(),
         every: true,
         finished: true,
+        stopped: false,
         so_far: false,
     };
     let check = &mut h.app.manufacture_actions.check;
