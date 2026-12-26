@@ -4371,7 +4371,7 @@ fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
     assert!(!text.contains("M01") && text.lines().filter(|l| l.starts_with("(T")).count() == 1, "{text}");
 }
 
-/// Lou, proshop-project #40: a toolpath out of date in the other program came in with no moves,
+/// A toolpath out of date in the other program came in with no moves,
 /// Millmold made it, and nothing in the program said so.
 #[test]
 fn an_operation_made_here_for_one_that_was_out_of_date_says_so_over_its_moves() {

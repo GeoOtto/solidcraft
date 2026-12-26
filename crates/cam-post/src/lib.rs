@@ -144,7 +144,7 @@ impl PostWarning {
 }
 
 /// The comment over an operation brought from another program whose own toolpath was out of date
-/// there, so what follows was made here (Lou, proshop-project #40: the program said nothing).
+/// there, so what follows was made here and nobody has seen it run.
 /// `None` for any other. Post's own list says it already, so it is no [`PostWarning`].
 pub(crate) fn made_here_comment(toolpath: &Toolpath, name: &str) -> Option<String> {
     let text = "its toolpath was out of date, this one was made new. Check it before it cuts";

@@ -705,6 +705,9 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     stale.as_object_mut().unwrap().remove("moves");
     stale["toolpath"] = json!("out_of_date");
     stale["optional"] = json!(true);
+    // As many gaps of its own as are kept: the line that it was out of date still stands.
+    let most = solidcraft_doc::manufacture::model::ImportedFrom::MAX_GAPS;
+    stale["rebuild"]["gaps"] = (0..most).map(|k| json!(format!("gap {k}"))).collect();
     job["operations"][1]["suppressed"] = json!(true);
     job["programs"] = json!([{"name": "1001", "number": 1001, "comment": "OP50", "operations": ["stale", "off"]}]);
     std::fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
@@ -728,7 +731,7 @@ fn setup_fields_come_over_and_an_out_of_date_operation_is_rebuilt_with_nothing_t
     assert_eq!(ops.len(), 3, "{r}");
     let i = ops[0].imported.as_ref().expect("rebuilt");
     assert!(i.original.is_none() && !ops[0].suppressed && locked::locked_of(&ops[0].kind).is_none());
-    assert!(i.gaps.iter().any(|g| g.contains("nothing to compare")), "{:?}", i.gaps);
+    assert!(i.gaps[0].contains("nothing to compare") && i.gaps.len() == most, "{:?}", i.gaps);
     let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes, .. }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
     assert_eq!((faces, passes.top, passes.bottom), (&vec![floor_face(&s)], 20.0, 15.0));
     // The suppressed one: its rebuilt operation stays off, its original off under it.
@@ -926,7 +929,7 @@ fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
 
 /// `part_placement` counts down the file's assembly, a copy inside a sub-assembly where the file has
 /// it: the design's own list counted it last, or two such copies the wrong way round, and the
-/// wrong one was the part with nothing said (Lou, proshop-project #40).
+/// wrong one was the part with nothing said.
 #[test]
 fn a_part_inside_a_sub_assembly_is_counted_where_the_file_has_it() {
     use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, api::record::Vec3, box_solid, step_export_products};

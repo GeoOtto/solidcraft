@@ -151,7 +151,7 @@ impl Placements {
         let mut by_solid: BTreeMap<String, Vec<String>> = BTreeMap::new();
         // In the model file's order, which the job counts in: down the assembly, each branch to its
         // end before the next. The design lists its bodies level by level, so a copy inside a
-        // sub-assembly came after one beside it that the file has later (Lou, proshop-project #40).
+        // sub-assembly came after one beside it that the file has later.
         // Opening the file makes its occurrences in its own order.
         let place_in: BTreeMap<u64, usize> = s.doc.occurrences.iter().enumerate().rev().map(|(i, o)| (o.id, i)).collect();
         let branch = |path: &[u64]| -> Vec<usize> { path.iter().map(|o| place_in.get(o).copied().unwrap_or(usize::MAX)).collect() };
@@ -527,9 +527,9 @@ fn out_of_date_op(
     live.suppressed = template.suppressed;
     if let Some(imported) = &mut live.imported {
         imported.original = None;
-        if imported.gaps.len() < model::ImportedFrom::MAX_GAPS {
-            imported.gaps.push(model::ImportedFrom::OUT_OF_DATE.into());
-        }
+        // First, so a full list never loses it: the posted program goes by it too.
+        imported.gaps.insert(0, model::ImportedFrom::OUT_OF_DATE.into());
+        imported.gaps.truncate(model::ImportedFrom::MAX_GAPS);
     }
     mfg::check_operation(&mut live)?;
     Ok((at, live))
