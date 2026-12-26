@@ -528,6 +528,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         left: LeftUnchecked::default(),
         every: false,
         finished: true,
+        stopped: false,
         so_far: false,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
@@ -620,6 +621,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         left: LeftUnchecked::default(),
         every: false,
         finished: true,
+        stopped: false,
         so_far: false,
     });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
@@ -853,6 +855,68 @@ fn a_background_check_stands_still_while_the_view_turns_or_something_is_typed() 
     assert!(!held(&mut h));
 }
 
+/// The check of a setup that isn't shown ends when a person waits for something: Simulate reading
+/// its playback, or a post. A check of the shown setup goes on, and then never stands still.
+#[test]
+fn another_setups_check_gives_way_to_simulate_and_post() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let start = |h: &mut crate::scenario::Harness, setup: &str| {
+        let (run, tx) = waiting("cam.simulate");
+        let started = Started { run, revision: revision(&h.app, setup), toolpaths: Vec::new(), every: false, beside: setup != "s" };
+        h.app.manufacture_actions.check.running = Some(started);
+        tx
+    };
+    let runs = |h: &mut crate::scenario::Harness, ctx: &egui::Context, shown: Option<&str>| {
+        check_tick(&mut h.app, ctx, shown, false);
+        h.app.manufacture_actions.check.running.is_some()
+    };
+    let ctx = egui::Context::default();
+    let _tx = start(&mut h, "other");
+    assert!(runs(&mut h, &ctx, None), "nobody waits for anything");
+    crate::manufacture_playback_view::start(&ctx, "s", None);
+    assert!(!crate::manufacture_playback_view::check_may_start(&ctx));
+    assert!(!runs(&mut h, &ctx, None), "the playback is being read");
+    let ctx = egui::Context::default();
+    let _tx = start(&mut h, "other");
+    assert!(runs(&mut h, &ctx, None));
+    let (post, _post) = waiting("cam.post");
+    h.app.manufacture_actions.running = Some(post);
+    assert!(!runs(&mut h, &ctx, None), "a post runs");
+    let _tx = start(&mut h, "s");
+    h.app.cam.yaw += 0.1;
+    assert!(runs(&mut h, &ctx, Some("s")));
+    let hold = h.app.manufacture_actions.check.running.as_ref().unwrap().run.hold.clone();
+    assert!(hold.lock().unwrap().is_none(), "the view turned, but the post may wait for it");
+}
+
+/// A setup whose check failed leaves the computer to the others' checks; one it was stopped on
+/// doesn't.
+#[test]
+fn the_other_setups_are_checked_after_a_check_that_failed_and_not_after_one_that_was_stopped() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app, "s");
+    let start = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false, beside: false });
+        tx
+    };
+    let others_may = |h: &mut crate::scenario::Harness| {
+        let c = &mut h.app.manufacture_actions.check;
+        c.all_made = true;
+        c.shown_is_done(Some("s"), true, at)
+    };
+    assert!(!others_may(&mut h), "the shown one is due");
+    start(&mut h).send(Err("lost".into())).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.is_some() && others_may(&mut h));
+    let _tx = start(&mut h);
+    check_stopped(&mut h.app, &ctx);
+    assert!(!others_may(&mut h));
+}
+
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is
 /// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
 #[test]
@@ -1053,9 +1117,13 @@ fn a_post_with_many_problems_leaves_one_red_line_and_lists_each_hit_once() {
     assert_eq!((lines[0].text.as_str(), lines[0].at), (worst, Some([1.0, 2.0, 3.0])), "the operation's line shows its worst hit's place");
     // Nothing of the list is drawn in the panel: only the count.
     let mut h = crate::scenario::Harness::new();
-    h.app.manufacture_actions.last = Some(o);
+    (h.app.manufacture_actions.last, h.app.manufacture_actions.last_in) = (Some(o), h.app.session.uid);
     let found = found_lines(&h.app, "s");
     assert_eq!(found.len(), 51);
+    // The design opened again from its file has the same setups, and nothing of that post.
+    h.app.manufacture_actions.last_in += 1;
+    assert!(found_lines(&h.app, "s").is_empty() && last_of(&h.app, "s").is_none());
+    h.app.manufacture_actions.last_in -= 1;
     assert!(found_lines(&h.app, "other").is_empty());
     let (words, red) = crate::manufacture_warnings::summary(found_counts(&h.app, "s")).unwrap();
     assert!(red && words.contains("31") && words.contains("20"), "{words}");

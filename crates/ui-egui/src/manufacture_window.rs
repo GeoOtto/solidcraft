@@ -559,7 +559,10 @@ fn kind_words(op: &Value) -> &'static str {
         "cam_manual_nc" => "cam.operation.manual_nc",
         _ => return "",
     };
-    solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().find(|(known, _, _)| *known == id).map_or("", |(id, label, _)| solidcraft_ui_text::tr_command(id, label))
+    solidcraft_engine::cmd::CAM_OPERATION_TYPES
+        .iter()
+        .find(|(known, _, _)| *known == id)
+        .map_or("", |(id, _, label)| solidcraft_ui_text::tr_command(id, label))
 }
 
 /// The icon of an operation, by its strategy (a 3+2 operation's own strategy); one the program
@@ -1618,7 +1621,8 @@ impl Marks {
     fn room(&self, ui: &egui::Ui) -> f32 {
         let red = match self.problems() {
             Some((n, _)) => Self::width(ui, n),
-            None if self.state_shows() => 4.0 * Self::DOT,
+            // From the row's end, as the dot is placed in `show`, and clear of what is before it.
+            None if self.state_shows() => 0.5 * rows::pill_width(ui, 1) + 2.0 * Self::DOT + Self::GAP,
             None => 0.0,
         };
         red + if self.own.other > 0 { Self::width(ui, self.own.other) } else { 0.0 }
@@ -2153,7 +2157,14 @@ fn program_view(
         };
         let (name, detail) = setup_words(program, s);
         let open = !w.folded.contains(&id);
-        let time_room = cut_time_room(ui, cut_time.as_ref());
+        // The time gives way to the work offset and the machine where the panel is narrow: it is on
+        // hover too.
+        let icon = Some("cam_setup");
+        let shown_time = cut_time.as_ref().filter(|time| {
+            let end = mark + cut_time_room(ui, Some(time)) + ui_kit::row_height();
+            rows::band_width(ui, &name, &detail, icon) + end <= ui.available_width()
+        });
+        let time_room = cut_time_room(ui, shown_time);
         let band = rows::Band {
             key: &id,
             title: &name,
@@ -2164,9 +2175,9 @@ fn program_view(
             end: mark + time_room + ui_kit::row_height(),
             warns: false,
         };
-        let drawn = rows::band_with(ui, &band, Some("cam_setup"));
+        let drawn = rows::band_with(ui, &band, icon);
         let row = drawn.row;
-        draw_cut_time(ui, row.rect, mark, &id, cut_time.as_ref());
+        draw_cut_time(ui, row.rect, mark, &id, shown_time);
         solidcraft_ui_registry::publish_handle(&format!("cam:{id}"), row.rect.center());
         solidcraft_ui_registry::publish_handle(&format!("cam:{id}:beside"), egui::pos2(row.rect.left() + 1.0, row.rect.center().y));
         // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.

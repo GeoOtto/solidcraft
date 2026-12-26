@@ -12,6 +12,10 @@ use crate::ui_kit;
 /// The room the marks column takes when they need less, points.
 pub(crate) const MARKS: f32 = 24.0;
 
+/// A panel narrower than this has no time column in rows of one line, points: the names need the
+/// room, and the time is on hover.
+const NARROW: f32 = 260.0;
+
 /// What a [`toolpath`] row says.
 pub(crate) struct Row<'a> {
     /// The toolpath's id: its handles for the control channel are `cam:{key}` and so on.
@@ -79,7 +83,7 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), label.clone(), ink).size().x;
     // From the end: the marks, the time, then the tool or the eye.
     let mut right = rect.right() - row.marks.max(MARKS);
-    if !row.two_lines {
+    if !row.two_lines && rect.width() >= NARROW {
         ui.painter().text(pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, row.time, label.clone(), ink);
         right -= wide("00:00").max(wide(row.time)) + t.space_4;
     }

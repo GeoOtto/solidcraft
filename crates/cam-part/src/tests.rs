@@ -3104,21 +3104,23 @@ fn no_triangle_stands_further_off_its_face_than_is_allowed_for() {
     }
 }
 
-/// The count is in the log once for a part, with no size of it.
+/// The count is in the log once for a part, with no size of it, and only where it is asked for.
 #[test]
 fn wrong_sides_are_counted_in_words_once_for_a_part() {
     let block = || PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.75)).unwrap()]).unwrap();
     let facets = crate::FacetSolid::from_part(block(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
     let at = Vec3::new(3.0, 3.0, 9.0);
-    let first = facets.words_at(at).unwrap();
+    assert!(!facets.words_at(at).unwrap().contains("wrong sides"), "not asked for");
+    let first = facets.words(at, true);
     let counted = &first[first.find("wrong sides").unwrap()..];
     println!("{counted}");
     assert!(counted.contains("6 of its 6 faces; a plane away from its edges, 72 asked: the kernel metal in air 0/0/0, air in metal 0/0/0, nothing 0; the check"));
     assert!(counted.ends_with("the check's triangles stand further off than allowed on 0 of 6 faces"));
-    assert!(!facets.words_at(at).unwrap().contains("wrong sides"), "once");
+    assert!(!facets.words(at, true).contains("wrong sides"), "once");
     // A part with no triangles at all says which way it was told by too.
     let exact = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.875)).unwrap()]).unwrap();
-    assert!(exact.words_at(at).unwrap().starts_with("the exact part, which has no triangles to ask; wrong sides"));
+    assert_eq!(exact.words_at(at).unwrap(), "the exact part, which has no triangles to ask");
+    assert!(exact.words(true).starts_with("the exact part, which has no triangles to ask; wrong sides"));
 }
 
 /// The points the log's count takes are on the side it says they are: on sound parts neither the

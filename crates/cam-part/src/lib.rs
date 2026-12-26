@@ -941,11 +941,18 @@ impl PartSolid {
     }
 }
 
+impl PartSolid {
+    /// Which way a side was told by, for the log, with the part's wrong sides counted once where `count` asks for it.
+    pub(crate) fn words(&self, count: bool) -> String {
+        let said = "the exact part, which has no triangles to ask".to_string();
+        let counted = count.then(|| self.sides_counted(&|_| Vec::new(), &|q| self.signed_distance(q).ok())).flatten();
+        counted.map_or_else(|| said.clone(), |c| format!("{said}; {c}"))
+    }
+}
+
 impl Obstacle for PartSolid {
     fn words_at(&self, _p: Vec3) -> Option<String> {
-        let said = "the exact part, which has no triangles to ask".to_string();
-        let counted = self.sides_counted(&|_| Vec::new(), &|q| self.signed_distance(q).ok());
-        Some(counted.map_or_else(|| said.clone(), |c| format!("{said}; {c}")))
+        Some(self.words(side_counts::wanted()))
     }
 
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {

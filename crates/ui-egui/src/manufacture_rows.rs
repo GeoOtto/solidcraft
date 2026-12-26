@@ -86,6 +86,16 @@ pub(crate) fn band_with(ui: &mut egui::Ui, band: &Band<'_>, icon: Option<&str>) 
     Banded { row, folded }
 }
 
+/// How wide a folding [`band_with`] is with its `title` and `detail` in full, without its end.
+pub(crate) fn band_width(ui: &egui::Ui, title: &str, detail: &str, icon: Option<&str>) -> f32 {
+    let t = Tokens::get();
+    let wide = |text: &str, font| ui.painter().layout_no_wrap(text.to_owned(), font, t.form_ink).size().x;
+    let arrow = ui_kit::row_height() * 0.8 + t.space_4;
+    let icon = icon.map_or(0.0, |_| ui_kit::row_height() * 0.7 + t.space_8);
+    let title = wide(title, ui_kit::type_face::semibold(t.font_button));
+    arrow + icon + title + if detail.is_empty() { 0.0 } else { t.space_8 + wide(detail, FontId::proportional(t.font_small)) }
+}
+
 /// The mark of something folded away that warns, its right edge in the middle of `right`; where it
 /// starts.
 fn warn_mark(ui: &egui::Ui, right: egui::Pos2) -> f32 {

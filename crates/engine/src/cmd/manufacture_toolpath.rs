@@ -5624,6 +5624,19 @@ pub(super) fn without_name(setup: &Setup) -> Setup {
     Setup { name: String::new(), operations: Vec::new(), findings, ..setup.clone() }
 }
 
+/// Operation `op_id`'s own values, its tool's and its setup's, as one number: nothing of the
+/// operations before it.
+fn own_values(s: &Session, op_id: &str) -> Option<u64> {
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(op_id)?;
+    let setup = mfg.setups.get(si)?;
+    let op = setup.operations.get(oi)?;
+    let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
+    let mut h = DefaultHasher::new();
+    serde_json::to_string(&(what_it_cuts(op), tool, without_name(setup))).ok()?.hash(&mut h);
+    Some(h.finish())
+}
+
 /// The key of operation `op_id`, with (`stock_ops`) or without the operations that make its stock;
 /// `files`: the fixture library's files as read.
 fn key_with(

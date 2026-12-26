@@ -117,6 +117,24 @@ impl DexelStock {
         let mesh = self.solid_mesh(max_triangles)?;
         Ok(Columns::of(self).picture(mesh))
     }
+
+    /// The stock on a grid `by` times as coarse (an odd number, or the next one), for a picture
+    /// only: each column stands for the `by` by `by` round it. Where the grid doesn't divide, the
+    /// outer columns reach past the stock by less than half of one.
+    #[must_use]
+    pub fn thinned(&self, by: usize) -> DexelStock {
+        let by = by | 1;
+        let along = |n: usize| {
+            let columns = n.div_ceil(by);
+            // How far the first column starts before the grid, so what is over is on both sides.
+            let before = columns.saturating_mul(by).saturating_sub(n) / 2;
+            let at = move |i: usize| (i.saturating_mul(by) + by / 2).saturating_sub(before).min(n.saturating_sub(1));
+            (columns, by as f64 / 2.0 - 0.5 - before as f64, at)
+        };
+        let (nx, ny) = self.dims();
+        let ((columns, x, from_x), (rows, y, from_y)) = (along(nx), along(ny));
+        self.sampled((columns, rows), (x, y), by, |i, j| (from_x(i), from_y(j)))
+    }
 }
 
 /// The surface round one corner of the staircase.

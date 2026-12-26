@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 
@@ -41,6 +41,13 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let slack = 2.0 * 80.0 * 6.0 * (end.cell + still.cell);
     assert!((volume(&end) - volume(&still)).abs() < slack, "{} vs {}", volume(&end), volume(&still));
     assert_eq!(end.operation, op);
+    // With too much detail to draw it is drawn coarser, and says how coarse.
+    assert_eq!(player.drawn_coarser(), None);
+    player.thin.store(3, Ordering::Relaxed);
+    let coarse = player.stock(player.duration(), &go).unwrap();
+    assert!((coarse.cell - 3.0 * end.cell).abs() < 1e-9 && player.drawn_coarser() == Some(coarse.cell));
+    assert!((volume(&coarse) - volume(&end)).abs() < 0.1 * volume(&end), "{} vs {}", volume(&coarse), volume(&end));
+    player.thin.store(1, Ordering::Relaxed);
     // Half way, some of the pocket is cut and some is not, and the stock never grows.
     let mid = player.stock(player.duration() / 2.0, &go).unwrap();
     assert!(volume(&mid) < volume(&start) - 1.0 && volume(&mid) > volume(&end) + 1.0, "{} {} {}", volume(&start), volume(&mid), volume(&end));
