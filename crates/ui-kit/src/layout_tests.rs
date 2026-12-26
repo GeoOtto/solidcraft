@@ -1321,7 +1321,7 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
 #[test]
 fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
     let ctx = crate::test_support::context();
-    let mut said = |width: f32, value: &str, one: bool| {
+    let said = |width: f32, value: &str, one: bool| {
         let (mut from, mut to) = (value.to_owned(), value.to_owned());
         let mut words = Vec::new();
         for _ in 0..3 {
@@ -1332,7 +1332,8 @@ fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
                 scope(ui, |ui| {
                     with_own_unit(ui, "in", |ui| {
                         if one {
-                            return drop(expr_row(ui, "Size", &mut from));
+                            expr_row(ui, "Size", &mut from);
+                            return;
                         }
                         boxes_row(ui, "Size", &["from", "to"], |ui, i| {
                             expr_row(ui, ["From", "To"][i], if i == 0 { &mut from } else { &mut to });
