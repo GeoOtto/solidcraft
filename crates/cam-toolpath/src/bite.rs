@@ -68,7 +68,7 @@ impl<'a, K: Regions> Standing<'a, K> {
                 }
                 (walls, [self.material, self.before].map(|of| of.iter().map(Places::new).collect()))
             });
-            engagement_in_grids(self.kernel, self.material, self.before, walls, &self.cut, places, p, self.r, s.derivative(t))
+            engagement_in_grids(self.kernel, self.material, self.before, &[walls], &self.cut, [&places[0], &places[1]], p, self.r, s.derivative(t))
         };
         let mut out: Vec<Stretch> = Vec::new();
         let mut along = 0.0;

@@ -63,6 +63,7 @@ pub mod resolve;
 pub mod rest;
 pub mod rough3d;
 pub mod slot;
+pub mod steer;
 mod tabs;
 pub mod thread;
 pub mod trace;

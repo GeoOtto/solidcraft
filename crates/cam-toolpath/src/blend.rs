@@ -99,13 +99,15 @@ impl Pass {
 /// crossing, and every floor point within `r` of a pass. `None` when that can't be had (the
 /// caller cuts the piece in offset rings).
 pub(crate) fn passes(piece: &Region2, r: f64, s: f64, round: f64, smooth: f64, circle: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
-    passes_between(piece, &Ends::islands(piece), r, s, round, smooth, circle, stop)
+    let ends = Ends::islands(piece);
+    let Some(grid) = Grid::new(piece, &ends, s, stop)? else { return Ok(None) };
+    passes_between(&grid, &ends, r, s, round, smooth, circle, stop)
 }
 
 /// [`passes`] from `ends`' loops at `f = 0` to those at `f = 1`.
 #[allow(clippy::too_many_arguments)]
 fn passes_between(
-    piece: &Region2,
+    grid: &Grid<'_>,
     ends: &Ends,
     r: f64,
     s: f64,
@@ -114,11 +116,12 @@ fn passes_between(
     circle: f64,
     stop: Stop,
 ) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    let piece = grid.piece;
     let (from, to) = (ends.loops(piece, false), ends.loops(piece, true));
     if from.is_empty() || to.is_empty() || !(s.is_finite() && s > 0.0 && r.is_finite() && r > 0.0) {
         return Ok(None);
     }
-    let Some(field) = Field::new(piece, ends, s, smooth, stop)? else { return Ok(None) };
+    let field = Field::new(grid, smooth, stop)?;
     let n0 = ((field.widest / s).ceil() as usize).max(1);
     if n0 > MAX_PASSES {
         return Ok(None);
@@ -146,9 +149,10 @@ fn passes_between(
             let big = round.max(circle * tb * field.widest);
             let mut tries = vec![big, 0.5 * big, 0.25 * big, round, 0.0];
             tries.dedup_by(|b, a| (*a - *b).abs() < 1e-9);
+            let set = level_set(&field, tb, stop)?;
             let mut got = None;
             for rho in tries.into_iter().filter(|&x| x <= big) {
-                if let Some(lb) = level(piece, &field, tb, rho, stop)?
+                if let Some(lb) = level(piece, &field, &set, rho, stop)?
                     && within(&field, la, &lb, s, h)
                     && within(&field, &lb, la, s, h)
                     && !loops_cross(&field, la, &lb, s)
@@ -206,9 +210,11 @@ pub(crate) fn blend_from_edge(
     let mut made = None;
     let sm = SMOOTH_ROUNDS * round;
     let circle = CIRCLE_SHARE;
+    let ends = Ends::islands(piece);
+    let Some(grid) = Grid::new(piece, &ends, s, stop)? else { return Ok(None) };
     'tries: for c in [circle, 0.0] {
         for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
-            made = passes(piece, r, s, rnd, smooth, c, stop)?;
+            made = passes_between(&grid, &ends, r, s, rnd, smooth, c, stop)?;
             if made.is_some() {
                 break 'tries;
             }
@@ -218,7 +224,7 @@ pub(crate) fn blend_from_edge(
     if !trim {
         return Ok(Some(made));
     }
-    let Some(field) = Field::new(piece, &Ends::islands(piece), s, 0.0, stop)? else { return Ok(None) };
+    let field = Field::new(&grid, 0.0, stop)?;
     trim_blend(&field, &mut made, 0, s, cut, stop)?;
     Ok(Some(made))
 }
@@ -231,9 +237,10 @@ pub(crate) fn blend_from_edge(
 /// last the walls.
 pub(crate) fn blend_band(piece: &Region2, ends: &Ends, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     let sm = SMOOTH_ROUNDS * round;
+    let Some(grid) = Grid::new(piece, ends, s, stop)? else { return Ok(None) };
     for c in [CIRCLE_SHARE, 0.0] {
         for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
-            if let Some(made) = passes_between(piece, ends, r, s, rnd, smooth, c, stop)? {
+            if let Some(made) = passes_between(&grid, ends, r, s, rnd, smooth, c, stop)? {
                 return Ok(Some(made));
             }
         }
@@ -401,26 +408,174 @@ fn fill_gaps(need: &mut [bool], most: f64) {
     }
 }
 
-/// `f` on a grid over the piece, and the widest wall-to-island gap seen.
-struct Field<'a> {
+/// One loop of a piece laid out so that how far a point is from it, and whether it is inside, are
+/// read off the few sides near the point. The answers are those of asking every side: on a level
+/// with a rough outline of 2,000 sides that asking was nearly all the planning (a job in
+/// a vise).
+struct NearLoop {
+    /// The sides and their boxes.
+    sides: Vec<(solidcraft_math::Aabb2, Seg2)>,
+    lo: Vec2,
+    /// The squares' width; each lists the sides whose boxes meet it.
+    size: f64,
+    nx: usize,
+    ny: usize,
+    squares: Vec<Vec<u32>>,
+    /// The loop as a polygon (as [`Loop2Geom::contains`] makes it), its sides listed in bands of `y`.
+    band: f64,
+    bands: Vec<Vec<[Vec2; 2]>>,
+    /// The polygon's lowest and highest `y`.
+    low: f64,
+    high: f64,
+}
+
+/// How far a side can stand out of its box ([`Seg2Geom::bounds`] takes a spline's from a polyline).
+const BOX_SLACK: f64 = 2e-3;
+
+/// Most squares or bands along one side of a [`NearLoop`].
+const NEAR_MOST: usize = 256;
+
+impl NearLoop {
+    fn new(lp: &Loop2) -> NearLoop {
+        let sides: Vec<(solidcraft_math::Aabb2, Seg2)> = lp.segs.iter().map(|s| (s.bounds(), *s)).collect();
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for (b, _) in &sides {
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        let (w, h) = ((hi.x - lo.x).max(0.0), (hi.y - lo.y).max(0.0));
+        // About as many squares as sides.
+        let size = (w * h / sides.len().max(1) as f64).sqrt().max(w.max(h) / (NEAR_MOST - 1) as f64);
+        let size = if size.is_finite() && size > 0.0 { size } else { 1.0 };
+        let along = |d: f64| ((d / size) as usize + 1).min(NEAR_MOST);
+        let (nx, ny) = (along(w), along(h));
+        let mut near = NearLoop {
+            sides,
+            lo,
+            size,
+            nx,
+            ny,
+            squares: vec![Vec::new(); nx * ny],
+            band: 1.0,
+            bands: Vec::new(),
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
+        };
+        for (k, (b, _)) in near.sides.iter().enumerate() {
+            let ((i0, j0), (i1, j1)) = (near.square(b.min), near.square(b.max));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    near.squares[j * nx + i].push(k as u32);
+                }
+            }
+        }
+        let ring = lp.polyline(INSIDE_TOL);
+        for p in ring.iter() {
+            (near.low, near.high) = (near.low.min(p.y), near.high.max(p.y));
+        }
+        let n = ring.len().clamp(1, 4 * NEAR_MOST);
+        let band = (near.high - near.low) / n as f64;
+        near.band = if band.is_finite() && band > 0.0 { band } else { 1.0 };
+        near.bands = vec![Vec::new(); n];
+        for (a, b) in ring.edges() {
+            for k in near.in_band(a.y.min(b.y))..=near.in_band(a.y.max(b.y)) {
+                near.bands[k].push([*a, *b]);
+            }
+        }
+        near
+    }
+
+    /// The square `p` is in, or the nearest one.
+    fn square(&self, p: Vec2) -> (usize, usize) {
+        let at = |v: f64, n: usize| ((v.max(0.0) / self.size) as usize).min(n - 1);
+        (at(p.x - self.lo.x, self.nx), at(p.y - self.lo.y, self.ny))
+    }
+
+    fn in_band(&self, y: f64) -> usize {
+        (((y - self.low).max(0.0) / self.band) as usize).min(self.bands.len().max(1) - 1)
+    }
+
+    /// How far `p` is from the loop's nearest side.
+    fn distance(&self, p: Vec2) -> f64 {
+        let (ci, cj) = self.square(p);
+        let mut best = f64::INFINITY;
+        for k in 0..self.nx.max(self.ny) {
+            // The squares `k` out: a side in none of those so far is at least `k - 1` widths off.
+            if best + BOX_SLACK < (k as f64 - 1.0) * self.size {
+                break;
+            }
+            let (i0, i1, j0, j1) = (ci.checked_sub(k), ci + k, cj.checked_sub(k), cj + k);
+            for j in j0.unwrap_or(0)..=j1.min(self.ny - 1) {
+                let whole = Some(j) == j0 || j == j1;
+                let ends = [i0, Some(i1).filter(|&i| i < self.nx && k > 0)];
+                let row = if whole { i0.unwrap_or(0)..i1.min(self.nx - 1) + 1 } else { 0..0 };
+                for i in row.chain(ends.into_iter().flatten().filter(|_| !whole)) {
+                    for &s in &self.squares[j * self.nx + i] {
+                        let (b, seg) = &self.sides[s as usize];
+                        let (dx, dy) = ((b.min.x - p.x).max(p.x - b.max.x).max(0.0), (b.min.y - p.y).max(p.y - b.max.y).max(0.0));
+                        let most = best + BOX_SLACK;
+                        if dx * dx + dy * dy <= most * most {
+                            best = best.min(seg.distance_to(p));
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Whether `p` is inside the loop ([`solidcraft_math::Ring::contains`], of the sides at its height).
+    fn contains(&self, p: Vec2) -> bool {
+        if !(p.y >= self.low && p.y <= self.high) {
+            return false;
+        }
+        let crosses = |&&[a, b]: &&[Vec2; 2]| (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+        self.bands.get(self.in_band(p.y)).is_some_and(|band| band.iter().filter(crosses).count() % 2 == 1)
+    }
+}
+
+/// `f` on a grid over the piece as it stands, and the widest wall-to-island gap seen.
+struct Grid<'a> {
     piece: &'a Region2,
-    /// The piece's loops as polygons for the inside tests (as [`Loop2Geom::contains`] makes them,
-    /// once).
-    outer_ring: solidcraft_math::Ring<Vec2>,
-    hole_rings: Vec<solidcraft_math::Ring<Vec2>>,
+    outer: NearLoop,
+    holes: Vec<NearLoop>,
     ends: Ends,
     origin: Vec2,
     cell: f64,
     nx: usize,
     ny: usize,
-    values: Vec<f64>,
+    raw: Vec<f64>,
     widest: f64,
-    /// The grid values were smoothed: `f` between nodes is read off the grid, not the exact sides.
-    smoothed: bool,
+    /// The nodes on the floor between wall and islands.
+    free: Vec<bool>,
+    /// How far each is from the nearer of wall and island (smoothing fades in over it).
+    clear: Vec<f64>,
+    /// The sides of the wall and the islands ([`level`]).
+    wall_sides: std::cell::OnceCell<Sides>,
 }
 
-impl<'a> Field<'a> {
-    fn new(piece: &'a Region2, ends: &Ends, s: f64, smooth: f64, stop: Stop) -> Result<Option<Field<'a>>, ToolpathError> {
+/// `f` over the piece, smoothed or not: the grid, once worked out, serves every try at the passes.
+struct Field<'a> {
+    grid: &'a Grid<'a>,
+    /// The grid's values smoothed: `f` between nodes is read off them, not the exact sides.
+    smoothed: Option<Vec<f64>>,
+    /// The least and the most of `f` at the corners of each block of [`BLOCK`] by [`BLOCK`] cells, row
+    /// by row: a level is looked for only in the blocks it runs through.
+    spans: Vec<(f64, f64)>,
+}
+
+/// The cells along a side of a block of [`Field::spans`].
+const BLOCK: usize = 16;
+
+impl<'a> std::ops::Deref for Field<'a> {
+    type Target = Grid<'a>;
+    fn deref(&self) -> &Grid<'a> {
+        self.grid
+    }
+}
+
+impl<'a> Grid<'a> {
+    fn new(piece: &'a Region2, ends: &Ends, s: f64, stop: Stop) -> Result<Option<Grid<'a>>, ToolpathError> {
         let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
         for seg in &piece.outer.segs {
             let b = seg.bounds();
@@ -438,20 +593,19 @@ impl<'a> Field<'a> {
             cell *= 1.5;
         }
         let origin = Vec2::new(lo.x - 2.0 * cell, lo.y - 2.0 * cell);
-        let outer_ring = piece.outer.polyline(INSIDE_TOL);
-        let hole_rings: Vec<_> = piece.holes.iter().map(|h| h.polyline(INSIDE_TOL)).collect();
+        let outer = NearLoop::new(&piece.outer);
+        let holes: Vec<NearLoop> = piece.holes.iter().map(NearLoop::new).collect();
         let (nx, ny) = ((w / cell).ceil() as usize + 5, (h / cell).ceil() as usize + 5);
-        let mut values = vec![0.0; nx * ny];
+        let mut raw = vec![0.0; nx * ny];
         let mut widest: f64 = 0.0;
         let mut free = vec![false; nx * ny];
-        // How far each free node is from the nearer of wall and island (smoothing fades in over it).
         let mut clear = vec![0.0; nx * ny];
         for j in 0..ny {
             stop.check()?;
             for i in 0..nx {
                 let p = Vec2::new(origin.x + i as f64 * cell, origin.y + j as f64 * cell);
-                let (v, gap) = value(piece, ends, &outer_ring, &hole_rings, p);
-                values[j * nx + i] = v;
+                let (v, gap) = value(ends, &outer, &holes, p);
+                raw[j * nx + i] = v;
                 if let Some(g) = gap {
                     widest = widest.max(g);
                     free[j * nx + i] = true;
@@ -462,21 +616,21 @@ impl<'a> Field<'a> {
         if widest <= 0.0 {
             return Ok(None);
         }
-        let smoothed = smooth > 0.0 && smooth.is_finite();
-        if smoothed {
-            let raw = values.clone();
-            smoothen(&mut values, &free, nx, ny, smooth / cell, stop)?;
-            // Next to the wall and the islands the levels follow them as before (the first pass
-            // within the stepover of the wall's corners, the last of the island's); the bends
-            // round off from a smoothing radius out.
-            for k in 0..values.len() {
-                if free[k] {
-                    let w = (clear[k] / (SMOOTH_FADE * smooth)).clamp(0.0, 1.0);
-                    values[k] = raw[k] + (values[k] - raw[k]) * w;
-                }
-            }
-        }
-        Ok(Some(Field { piece, outer_ring, hole_rings, ends: ends.clone(), origin, cell, nx, ny, values, widest, smoothed }))
+        Ok(Some(Grid {
+            piece,
+            outer,
+            holes,
+            ends: ends.clone(),
+            origin,
+            cell,
+            nx,
+            ny,
+            raw,
+            widest,
+            free,
+            clear,
+            wall_sides: std::cell::OnceCell::new(),
+        }))
     }
 
     /// The grid's width and height.
@@ -484,10 +638,41 @@ impl<'a> Field<'a> {
         Vec2::new((self.nx - 1) as f64 * self.cell, (self.ny - 1) as f64 * self.cell)
     }
 
+    fn node(&self, i: usize, j: usize) -> Vec2 {
+        Vec2::new(self.origin.x + i as f64 * self.cell, self.origin.y + j as f64 * self.cell)
+    }
+}
+
+impl<'a> Field<'a> {
+    fn new(grid: &'a Grid<'a>, smooth: f64, stop: Stop) -> Result<Field<'a>, ToolpathError> {
+        if !(smooth > 0.0 && smooth.is_finite()) {
+            return Ok(Field { grid, smoothed: None, spans: spans_of(&grid.raw, grid.nx, grid.ny) });
+        }
+        let mut values = grid.raw.clone();
+        smoothen(&mut values, &grid.free, grid.nx, grid.ny, smooth / grid.cell, stop)?;
+        // Next to the wall and the islands the levels follow them as before (the first pass
+        // within the stepover of the wall's corners, the last of the island's); the bends
+        // round off from a smoothing radius out.
+        for (((v, raw), clear), free) in values.iter_mut().zip(&grid.raw).zip(&grid.clear).zip(&grid.free) {
+            if *free {
+                let w = (clear / (SMOOTH_FADE * smooth)).clamp(0.0, 1.0);
+                *v = raw + (*v - raw) * w;
+            }
+        }
+        let spans = spans_of(&values, grid.nx, grid.ny);
+        Ok(Field { grid, smoothed: Some(values), spans })
+    }
+
+    /// Whether the level `t` can run through a cell of block column `bi` in cell row `j`.
+    fn may_hold(&self, bi: usize, j: usize, t: f64) -> bool {
+        let across = (self.nx - 1).div_ceil(BLOCK);
+        self.spans.get(j / BLOCK * across + bi).is_none_or(|(least, most)| *least <= t && *most > t)
+    }
+
     /// `f` at `p`.
     fn value(&self, p: Vec2) -> f64 {
-        if !self.smoothed {
-            return value(self.piece, &self.ends, &self.outer_ring, &self.hole_rings, p).0;
+        if self.smoothed.is_none() {
+            return value(&self.ends, &self.outer, &self.holes, p).0;
         }
         // Bilinear between the four nodes round `p`.
         let u = ((p.x - self.origin.x) / self.cell).clamp(0.0, (self.nx - 1) as f64);
@@ -500,12 +685,30 @@ impl<'a> Field<'a> {
     }
 
     fn at(&self, i: usize, j: usize) -> f64 {
-        self.values[j * self.nx + i]
+        self.smoothed.as_ref().unwrap_or(&self.raw)[j * self.nx + i]
     }
+}
 
-    fn node(&self, i: usize, j: usize) -> Vec2 {
-        Vec2::new(self.origin.x + i as f64 * self.cell, self.origin.y + j as f64 * self.cell)
+/// [`Field::spans`] of `values` on a grid of `nx` by `ny` nodes. A block with
+/// a value that is no number is always looked through.
+fn spans_of(values: &[f64], nx: usize, ny: usize) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    for j in (0..ny.saturating_sub(1)).step_by(BLOCK) {
+        for i in (0..nx.saturating_sub(1)).step_by(BLOCK) {
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for row in j..=(j + BLOCK).min(ny - 1) {
+                for v in values.get(row * nx + i..=row * nx + (i + BLOCK).min(nx - 1)).unwrap_or(&[]) {
+                    if v.is_nan() {
+                        (least, most) = (f64::NEG_INFINITY, f64::INFINITY);
+                    }
+                    least = least.min(*v);
+                    most = most.max(*v);
+                }
+            }
+            spans.push((least, most));
+        }
     }
+    spans
 }
 
 /// The blend's field is smoothed over this many corner-rounding radii ([`blend_from_edge`]):
@@ -559,18 +762,18 @@ fn smoothen(values: &mut [f64], free: &[bool], nx: usize, ny: usize, radius: f64
 
 /// `f` at `p` (below 0 outside the outer loop, above 1 inside an island, continuous across both)
 /// and, inside the piece, the wall-to-island gap `dO + dI` there.
-fn value(piece: &Region2, ends: &Ends, outer: &solidcraft_math::Ring<Vec2>, holes: &[solidcraft_math::Ring<Vec2>], p: Vec2) -> (f64, Option<f64>) {
+fn value(ends: &Ends, outer: &NearLoop, holes: &[NearLoop], p: Vec2) -> (f64, Option<f64>) {
     // Beyond a loop the run is to: above every level; beyond one it is from: below.
     let past = |to: bool, d: f64| if to { 1.0 + d } else { -d };
-    let d_out = piece.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    let d_out = outer.distance(p);
     if !outer.contains(p) {
         return (past(ends.to_outer, d_out), None);
     }
     let (mut d_from, mut d_to) = if ends.to_outer { (f64::INFINITY, d_out) } else { (d_out, f64::INFINITY) };
-    for (k, (hole, ring)) in piece.holes.iter().zip(holes).enumerate() {
+    for (k, hole) in holes.iter().enumerate() {
         let to = ends.to_holes.get(k).copied().unwrap_or(true);
-        let d = hole.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-        if ring.contains(p) {
+        let d = hole.distance(p);
+        if hole.contains(p) {
             return (past(to, d), None);
         }
         if to {
@@ -586,17 +789,17 @@ fn value(piece: &Region2, ends: &Ends, outer: &solidcraft_math::Ring<Vec2>, hole
     (d_from / gap, Some(gap))
 }
 
-/// The level set `f = t` (`0 < t < 1`) as loops, each proved inside the piece: no side of it
+/// The level set `set` ([`level_set`]) with its corners bent `round`, as loops, each proved inside the piece: no side of it
 /// crosses or touches the wall's loop or an island's, and a corner of it lies on the floor, so
 /// the whole loop does; every island lies inside the loops round the islands. `None` when a loop
 /// leaves the piece or an island is left out.
-fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Result<Option<Vec<Loop2>>, ToolpathError> {
+fn level(piece: &Region2, field: &Field, set: &[Loop2], round: f64, stop: Stop) -> Result<Option<Vec<Loop2>>, ToolpathError> {
     stop.check()?;
     let outer_ccw = piece.outer.is_ccw();
-    let mut loops = level_set(field, t, stop)?;
+    let mut loops = set.to_vec();
     if round > 0.0 {
         let mut out = Vec::new();
-        for lp in &loops {
+        for lp in set {
             match smoothed_loop(lp, round) {
                 Some(r) => out.extend(r),
                 None => return Ok(None),
@@ -607,7 +810,9 @@ fn level(piece: &Region2, field: &Field, t: f64, round: f64, stop: Stop) -> Resu
     if loops.is_empty() {
         return Ok(None);
     }
-    let walls = Sides::new(field, field.cell.max(1e-3) * 8.0, std::iter::once(&piece.outer).chain(piece.holes.iter()).map(|lp| (0, lp)));
+    let walls = field
+        .wall_sides
+        .get_or_init(|| Sides::new(field, field.cell.max(1e-3) * 8.0, std::iter::once(&piece.outer).chain(piece.holes.iter()).map(|lp| (0, lp))));
     let on_floor = |q: Vec2| piece.outer.contains(q) && !piece.holes.iter().any(|hole| hole.contains(q));
     for lp in &loops {
         let Some(first) = lp.segs.first() else { return Ok(None) };
@@ -692,7 +897,11 @@ struct Sides {
     size: f64,
     nx: usize,
     ny: usize,
-    buckets: Vec<Vec<(usize, Seg2)>>,
+    /// Per bucket, its last side in `sides`, counted from 1; 0 for none. A pass's loops fill few of
+    /// the buckets, and thousands of passes are asked about: an empty one costs nothing here.
+    last: Vec<u32>,
+    /// Each side with the one before it in its bucket, as in `last`.
+    sides: Vec<(u32, (usize, Seg2))>,
 }
 
 impl Sides {
@@ -700,7 +909,7 @@ impl Sides {
         let span = field.span();
         let (nx, ny) = (((span.x / size).ceil() as usize + 1).min(4096), ((span.y / size).ceil() as usize + 1).min(4096));
         let size = size.max(span.x / (nx - 1).max(1) as f64).max(span.y / (ny - 1).max(1) as f64);
-        let mut sides = Sides { origin: field.origin, size, nx, ny, buckets: vec![Vec::new(); nx * ny] };
+        let mut sides = Sides { origin: field.origin, size, nx, ny, last: vec![0; nx * ny], sides: Vec::new() };
         for (tag, lp) in loops {
             for seg in &lp.segs {
                 sides.push(tag, *seg);
@@ -715,7 +924,9 @@ impl Sides {
         let (i1, j1) = self.cell(b.max);
         for j in j0..=j1 {
             for i in i0..=i1 {
-                self.buckets[j * self.nx + i].push((tag, seg));
+                let Ok(at) = u32::try_from(self.sides.len() + 1) else { return };
+                let before = std::mem::replace(&mut self.last[j * self.nx + i], at);
+                self.sides.push((before, (tag, seg)));
             }
         }
     }
@@ -725,13 +936,23 @@ impl Sides {
         (at(p.x - self.origin.x, self.nx), at(p.y - self.origin.y, self.ny))
     }
 
+    /// The sides in bucket `k`.
+    fn bucket(&self, k: usize) -> impl Iterator<Item = &(usize, Seg2)> {
+        let mut at = self.last[k];
+        std::iter::from_fn(move || {
+            let (before, side) = self.sides.get((at as usize).checked_sub(1)?)?;
+            at = *before;
+            Some(side)
+        })
+    }
+
     /// The sides in `p`'s bucket and those next to it.
     fn around(&self, p: Vec2) -> impl Iterator<Item = &(usize, Seg2)> {
         let (ci, cj) = self.cell(p);
         let (nx, ny) = (self.nx, self.ny);
         (cj.saturating_sub(1)..=(cj + 1).min(ny - 1))
             .flat_map(move |y| (ci.saturating_sub(1)..=(ci + 1).min(nx - 1)).map(move |x| y * nx + x))
-            .flat_map(|k| self.buckets[k].iter())
+            .flat_map(|k| self.bucket(k))
     }
 
     /// The sides in every bucket the box of `p`-`q` meets, and those next to them.
@@ -741,13 +962,30 @@ impl Sides {
         let nx = self.nx;
         (j0.saturating_sub(1)..=(j1 + 1).min(self.ny - 1))
             .flat_map(move |y| (i0.saturating_sub(1)..=(i1 + 1).min(nx - 1)).map(move |x| y * nx + x))
-            .flat_map(|k| self.buckets[k].iter())
+            .flat_map(|k| self.bucket(k))
     }
 
     /// Whether a side lies within `d` (no more than the bucket size) of `p`.
     fn near(&self, p: Vec2, d: f64) -> bool {
         self.around(p).any(|(_, seg)| seg.distance_to(p) <= d)
     }
+
+    /// [`Self::near`], the side in `held` asked before the others and the one found kept there: for
+    /// points that come one beside another. How far that side is from `p`, when one lies within `d`:
+    /// every point nearer `p` than what that leaves of `d` has it within `d` too.
+    fn held_by<'a>(&'a self, p: Vec2, d: f64, held: &mut Option<&'a Seg2>) -> Option<f64> {
+        if let Some(far) = held.map(|seg| seg.distance_to(p)).filter(|far| *far <= d) {
+            return Some(far);
+        }
+        let found = self.around(p).map(|(_, seg)| (seg, seg.distance_to(p))).find(|(_, far)| *far <= d);
+        *held = found.map(|(seg, _)| seg);
+        found.map(|(_, far)| far)
+    }
+}
+
+/// How many of the points that come next, `step` apart in a row, are surely no farther than `room`.
+fn sure_steps(room: f64, step: f64) -> usize {
+    ((room - 1e-9) / step.max(1e-9)).max(0.0) as usize
 }
 
 /// Whether every point of `a` lies within `s` of `b`: samples along `a` at most `h` apart, each
@@ -755,9 +993,19 @@ impl Sides {
 fn within(field: &Field, a: &[Loop2], b: &[Loop2], s: f64, h: f64) -> bool {
     let sides = Sides::new(field, s, b.iter().map(|lp| (0, lp)));
     let need = s - 0.5 * h;
+    // A sample's nearest side is mostly the one before's: it is asked first.
+    let mut held: Option<&Seg2> = None;
     a.iter().flat_map(|lp| lp.segs.iter()).all(|seg| {
         let n = (seg.length() / h).ceil().max(1.0) as usize;
-        (0..=n).all(|i| sides.near(seg.point_at(i as f64 / n as f64), need))
+        let step = seg.length() / n as f64;
+        // Along any other kind of side the samples aren't evenly spaced: each is asked.
+        let even = matches!(seg, Seg2::Line { .. } | Seg2::Arc { .. });
+        let mut i = 0;
+        while i <= n {
+            let Some(far) = sides.held_by(seg.point_at(i as f64 / n as f64), need, &mut held) else { return false };
+            i += 1 + if even { sure_steps(need - far, step) } else { 0 };
+        }
+        true
     })
 }
 
@@ -788,7 +1036,8 @@ fn passes_cross(field: &Field, levels: &[(f64, Vec<Loop2>)], s: f64, stop: Stop)
     Ok(false)
 }
 
-/// The floor (mm², sampled) that no pass is proved to reach. Every point of the piece must lie
+/// The floor (mm², sampled) that no pass is proved to reach, counted up to just over
+/// [`LEFTOVER_AREA`]. Every point of the piece must lie
 /// within `r` of some pass (the wall's and the islands' loops included). Distance to a set of
 /// loops moves no faster than the point does, so a grid sample `q` within `r - h·√2/2` of a pass
 /// (`h` the spacing) proves every point of its cell within `r`. A sample outside the piece needs
@@ -802,19 +1051,31 @@ fn cover_left(field: &Field, passes: &[Pass], r: f64, stop: Stop) -> Result<f64,
         return Ok(f64::INFINITY);
     }
     let mut sides = Sides::new(field, r, std::iter::empty());
+    // The passes stand a stepover apart, so nearly every point has one much nearer than `r`: that is
+    // asked first, among far fewer sides.
+    let close = (8.0 * field.cell).min(0.5 * r);
+    let mut beside = Sides::new(field, close, std::iter::empty());
     for seg in passes.iter().flat_map(Pass::sides) {
         sides.push(0, *seg);
+        beside.push(0, *seg);
     }
     let mut missed = 0usize;
+    let mut held: Option<&Seg2> = None;
     for j in 0..ny {
         stop.check()?;
-        for i in 0..nx {
+        let mut i = 0;
+        while i < nx {
             let q = Vec2::new(lo.x + i as f64 * h, lo.y + j as f64 * h);
-            if !field.outer_ring.contains(q) || field.hole_rings.iter().any(|hole| hole.contains(q)) {
-                continue;
-            }
-            if !sides.near(q, need) {
+            i += 1;
+            let far = beside.held_by(q, close.min(need), &mut held).or_else(|| sides.held_by(q, need, &mut held));
+            if let Some(far) = far {
+                i += sure_steps(need - far, h);
+            } else if field.outer.contains(q) && !field.holes.iter().any(|hole| hole.contains(q)) {
                 missed += 1;
+                // Too much already: the caller asks no more than that.
+                if missed as f64 * h * h > LEFTOVER_AREA {
+                    return Ok(missed as f64 * h * h);
+                }
             }
         }
     }
@@ -836,7 +1097,7 @@ fn level_set(field: &Field, t: f64, stop: Stop) -> Result<Vec<Loop2>, ToolpathEr
     };
     for j in 0..ny - 1 {
         stop.check()?;
-        for i in 0..nx - 1 {
+        for i in (0..nx - 1).step_by(BLOCK).filter(|i| field.may_hold(i / BLOCK, j, t)).flat_map(|i| i..(i + BLOCK).min(nx - 1)) {
             // Corners counter-clockwise from (i, j), and the edges after each.
             let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
             let above: [bool; 4] = corners.map(|(a, b)| field.at(a, b) > t);
@@ -979,7 +1240,7 @@ fn thinned(pts: &[Vec2], tol: f64) -> Vec<Vec2> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A 94 x 54 tool-centre piece with a round island of radius 13 off its middle, as the pocket
@@ -988,6 +1249,84 @@ mod tests {
         let (a, b, c, d) = (Vec2::new(3.0, 3.0), Vec2::new(97.0, 3.0), Vec2::new(97.0, 57.0), Vec2::new(3.0, 57.0));
         let outer = Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] };
         Region2 { outer, holes: vec![Loop2::circle(Vec2::new(62.0, 28.0), 13.0).reversed()] }
+    }
+
+    /// A square ring whose edges have a bump every half mm, none the same (the stock's edge over a vise's
+    /// jaws), with one round side.
+    pub(crate) fn rough_piece() -> Region2 {
+        let mut seed = 7u32;
+        let mut rough = |half: f64| {
+            let n = (4.0 * half) as usize;
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| Vec2::new(x, y) * half);
+            let mut at: Vec<Vec2> = Vec::new();
+            for k in 0..4 {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                let out = Vec2::new((b - a).y, -(b - a).x) * (0.5 / half);
+                for i in 0..n {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let bump = if i == 0 { 0.0 } else { f64::from((seed >> 16) & 0xff) / 255.0 * 0.4 };
+                    at.push(a.lerp(b, i as f64 / n as f64) + out * bump);
+                }
+            }
+            Loop2 { segs: (0..at.len()).map(|i| Seg2::Line { a: at[i], b: at[(i + 1) % at.len()] }).collect() }
+        };
+        let mut outer = rough(20.0);
+        let (a, b) = (outer.segs[0].start(), outer.segs[0].end());
+        outer.segs[0] = Seg2::Arc { center: a.lerp(b, 0.5), radius: 0.5 * a.dist(b), start: (a - b).angle(), sweep: std::f64::consts::PI };
+        Region2 { outer, holes: vec![rough(9.0).reversed()] }
+    }
+
+    #[test]
+    fn a_point_is_as_far_from_a_rough_loop_as_from_the_nearest_of_all_its_sides() {
+        let piece = rough_piece();
+        let loops = [&piece.outer, &piece.holes[0]].map(|lp| (lp, NearLoop::new(lp)));
+        for i in 0..90 {
+            for j in 0..90 {
+                let p = Vec2::new(-24.0 + 0.5371 * f64::from(i), -24.0 + 0.5373 * f64::from(j));
+                for (lp, near) in &loops {
+                    let all = lp.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                    assert_eq!(near.distance(p), all, "{p:?}");
+                    assert_eq!(near.contains(p), lp.contains(p), "{p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_is_found_whole_though_most_of_the_floor_is_passed_over() {
+        let piece = rough_piece();
+        let ends = Ends::islands(&piece);
+        let grid = Grid::new(&piece, &ends, 0.8, Stop::NEVER).unwrap().unwrap();
+        for smooth in [0.0, 1.0] {
+            let field = Field::new(&grid, smooth, Stop::NEVER).unwrap();
+            let everywhere = Field { grid: &grid, smoothed: field.smoothed.clone(), spans: Vec::new() };
+            for t in [0.02, 0.3, 0.71, 0.98] {
+                let (quick, whole) = (level_set(&field, t, Stop::NEVER).unwrap(), level_set(&everywhere, t, Stop::NEVER).unwrap());
+                assert!(!whole.is_empty());
+                assert_eq!(quick, whole, "at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pass_left_out_is_found_missing_and_the_steps_over_sure_points_miss_none() {
+        let piece = rough_piece();
+        let ends = Ends::islands(&piece);
+        let grid = Grid::new(&piece, &ends, 0.8, Stop::NEVER).unwrap().unwrap();
+        let field = Field::new(&grid, 0.0, Stop::NEVER).unwrap();
+        let r = 1.0;
+        let at = |t: f64| Pass { loops: level_set(&field, t, Stop::NEVER).unwrap(), ..Pass::default() };
+        let all: Vec<Pass> = (0..=12).map(|k| at((0.01 + f64::from(k) / 12.0).min(0.99))).collect();
+        assert_eq!(cover_left(&field, &all, r, Stop::NEVER).unwrap(), 0.0);
+        let gap: Vec<Pass> = (0..=12).filter(|k| !(5..8).contains(k)).map(|k| at((0.01 + f64::from(k) / 12.0).min(0.99))).collect();
+        assert!(cover_left(&field, &gap, r, Stop::NEVER).unwrap() > LEFTOVER_AREA);
+        // Whether one level is within a distance of the next, against every side of it.
+        let (a, b) = (at(0.4).loops, at(0.5).loops);
+        let far = |q: Vec2| b.iter().flat_map(|lp| &lp.segs).map(|s| s.distance_to(q)).fold(f64::INFINITY, f64::min);
+        let widest = a.iter().flat_map(|lp| &lp.segs).flat_map(|s| (0..=20).map(|i| s.point_at(f64::from(i) / 20.0))).map(far).fold(0.0, f64::max);
+        let h = 0.05;
+        assert!(within(&field, &a, &b, widest + h, h));
+        assert!(!within(&field, &a, &b, widest - h, h));
     }
 
     #[test]

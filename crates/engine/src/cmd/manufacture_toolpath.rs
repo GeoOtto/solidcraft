@@ -7766,13 +7766,17 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))
 }
 
-/// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate
+/// Runs `job(0..n)` on the kernel's own threads, one for each core CAM work may take (adaptive clearing's separate
 /// pieces: `solidcraft_cam_toolpath::adaptive::use_spreader`). Each job writes its own answer, so
 /// the toolpath is the same on any number of cores.
 fn pieces_at_once(n: usize, job: &(dyn Fn(usize) + Sync)) {
     let items: Vec<usize> = (0..n).collect();
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    solidcraft_kernel::map_on_threads(&items, threads, |&i| job(i));
+    // The cores CAM work may take here (one is left for the window, and an operation made beside
+    // others has only its share).
+    let cores = solidcraft_cam_par::threads().max(1);
+    // A piece that spreads work of its own takes its share of them, not the whole machine.
+    let crew = solidcraft_cam_par::Crew::new(n, cores);
+    solidcraft_kernel::map_on_threads(&items, cores, |&i| crew.run(|| job(i)));
 }
 
 #[cfg(test)]
