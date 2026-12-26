@@ -1163,7 +1163,11 @@ fn heights_come_from_the_measured_geometry() {
                          "part_top": 20.0, "stock_top": 21.0, "stock_bottom": 0.0});
     let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
     pocket.take_heights(doc, &measure);
-    assert_eq!((pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()), ("20 mm", "8 mm", "25 mm"));
+    assert_eq!(
+        (pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()),
+        ("20 mm", "8 mm", "26 mm"),
+        "5 over the stock, which stands over the part"
+    );
     let mut face = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
     face.take_heights(doc, &measure);
     assert_eq!((face.top.as_str(), face.bottom.as_str()), ("21 mm", "20 mm"));
@@ -1188,7 +1192,7 @@ fn a_height_the_person_typed_stays_when_the_picks_change() {
     pocket.retract = "30 mm".into();
     pocket.take_heights(doc, &floors(8.0));
     assert_eq!((pocket.top.as_str(), pocket.retract.as_str()), ("19 mm", "30 mm"), "typed heights stay");
-    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "30 mm"), "the others follow the picks");
+    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "31 mm"), "the others follow the picks");
     // A typed bottom stays too.
     pocket.bottom = "5 mm".into();
     pocket.take_heights(doc, &floors(10.0));
@@ -3513,21 +3517,41 @@ fn a_cusp_height_or_its_step_can_be_typed_in_every_finishing_form() {
 }
 
 /// "Twice a typed depth didn't stick; typing slower did" (trial part run, 2026-12-25). A depth typed
-/// all at once with the Tab to the next box right behind it stays, whatever is read after it.
+/// all at once stays, with the Tab right behind it, a click in the next box, or a click on the part,
+/// which fills the heights in again while the box still has the keyboard.
 #[test]
-fn a_depth_typed_fast_with_the_next_box_entered_at_once_stays() {
+fn a_depth_typed_fast_stays_whatever_comes_right_behind_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Next {
+        Tab,
+        Box,
+        Part,
+    }
     let (mut app, setup) = job();
     run(&mut app, "document.units", json!({"units": "in"}));
     let p = program(&mut app);
     let doc = app.session.doc.clone();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(f, _)| f).collect();
+    let picks = |app: &SolveApp, choice| {
+        let st = app.session.world_state().unwrap();
+        let (sel, of) = match choice {
+            StrategyChoice::Contour => (level_edges(app, &setup), Geometry::Edges),
+            StrategyChoice::Bore => (all.clone(), Geometry::Holes),
+            _ => (vec![top(app)], Geometry::Floors),
+        };
+        refs_from_selection(&wcs(app, &st, &setup), &sel, of).refs
+    };
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
     let heights: StepAndCusp = |f| (&mut f.top, &mut f.bottom);
     let key = |key, modifiers| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
     for choice in [StrategyChoice::Contour, StrategyChoice::Pocket, StrategyChoice::Face, StrategyChoice::Bore, StrategyChoice::Adaptive] {
-        for bottom in [false, true] {
+        let refs = picks(&app, choice);
+        assert!(!refs.is_empty(), "{choice:?} has something to pick");
+        for (bottom, next) in [false, true].into_iter().flat_map(|b| [Next::Tab, Next::Box, Next::Part].map(|n| (b, n))) {
             let mut form = OperationForm::new(&doc, &p, &setup, choice);
             let ctx = egui::Context::default();
             let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+                solidcraft_ui_registry::clear_handles();
                 let (mut run, mut error) = (None, None);
                 let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                     show(&mut app, ui, &p, form, &mut run, &mut error);
@@ -3537,15 +3561,33 @@ fn a_depth_typed_fast_with_the_next_box_entered_at_once_stays() {
             frame(&mut form, vec![]);
             // Into the box, then everything in one frame, as a quick hand on a slow frame has it.
             type_over(&mut frame, &mut form, heights, bottom, ".1");
-            let mut all = key(egui::Key::A, egui::Modifiers::COMMAND).to_vec();
-            all.extend(".3125".chars().map(|c| egui::Event::Text(c.to_string())));
-            all.extend(key(egui::Key::Tab, egui::Modifiers::NONE));
-            frame(&mut form, all);
+            let mut typed = key(egui::Key::A, egui::Modifiers::COMMAND).to_vec();
+            typed.extend(".3125".chars().map(|c| egui::Event::Text(c.to_string())));
+            if next == Next::Tab {
+                typed.extend(key(egui::Key::Tab, egui::Modifiers::NONE));
+            }
+            frame(&mut form, typed);
+            match next {
+                Next::Tab => {}
+                // A frame of its own: the app holds a click behind typing back that long
+                // (`hold_click_after_typing`).
+                Next::Box => {
+                    let row = format!("dialog:control:{}", if bottom { tr!("ui.cam_op_top") } else { tr!("ui.cam_op_bottom") });
+                    let pos = solidcraft_ui_registry::rect_of(&row).expect("the other height is drawn").center();
+                    let button =
+                        |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                    frame(&mut form, vec![egui::Event::PointerMoved(pos), button(true), button(false)]);
+                    frame(&mut form, vec![egui::Event::Text("q".into())]);
+                    let (top, foot) = heights(&mut form);
+                    assert!(if bottom { top } else { foot }.contains('q'), "{choice:?}: the next box has the keyboard");
+                }
+                Next::Part => form.geometry.clone_from(&refs),
+            }
             // What the form fills in is worked out anew.
             form.measured = false;
             (0..4).for_each(|_| frame(&mut form, vec![]));
             let (top, foot) = heights(&mut form);
-            assert_eq!(if bottom { foot } else { top }, ".3125", "{choice:?}, bottom {bottom}");
+            assert_eq!(if bottom { foot } else { top }, ".3125", "{choice:?}, bottom {bottom}, then {next:?}");
         }
     }
 }

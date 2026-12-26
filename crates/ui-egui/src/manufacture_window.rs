@@ -1180,6 +1180,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, job.seconds(op));
             checks = Some(Checks { line, then: Then::Nothing, tone: ui_kit::StatusTone::Dim, cut_time: None });
         }
+        if f.save_waits() {
+            checks =
+                Some(Checks { line: tr!("ui.cam_op_save_waits").to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Dim, cut_time: None });
+        }
         // Between a typed value and its toolpath there is nothing to say, and the line keeps its
         // room: the form's rows moved under the pointer as it came and went (2026-12-23).
         let saved = f.editing.as_deref().filter(|_| w.live.shown().is_none());

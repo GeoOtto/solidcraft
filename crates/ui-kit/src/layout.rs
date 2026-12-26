@@ -519,6 +519,43 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
     })
 }
 
+/// What a [`listed_signed_row`]'s arrow opens.
+pub struct RowList<'a> {
+    /// The arrow's name and hover text.
+    pub tip: &'a str,
+    /// What the box reads while nobody types in it, for a value that comes from the list
+    /// ("Stock top", "+0.1", the second empty when it is right there). The value itself comes back as
+    /// the box takes the keyboard.
+    pub says: Option<(&'a str, &'a str)>,
+    /// Draws the list. It stays open for clicks inside, so it may hold a field: an entry that is
+    /// picked closes it with `ui.close()`.
+    pub add: &'a mut dyn FnMut(&mut Ui),
+}
+
+/// [`marked_signed_row`] whose box has an arrow in its right end that opens a list of what the value
+/// can come from, all on the one row. Published as `dialog:list:{row}`. Tokens: `marked_expr_row,
+/// input_fill, text_dim, form_ink, font_label, form_inset, control_radius; popup tokens`.
+pub fn listed_signed_row(ui: &mut Ui, label: &str, value: &mut String, list: RowList<'_>, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    scrub_row(ui, label, |ui, scrub| {
+        if let Some(scrub) = scrub {
+            super::fields::scrub(ui, scrub, value, false);
+        }
+        let t = Tokens::get();
+        let all = ui.max_rect();
+        let side = all.height().min(all.width());
+        let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
+        let right = if mark.is_some() { (end.left() - t.space_4).max(all.left()) } else { all.right() };
+        let field = egui::Rect::from_min_max(all.min, egui::pos2(right, all.bottom()));
+        let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::fields::listed_field(ui, value, list)).inner;
+        let row = handle_tag(ui).unwrap_or(label).to_owned();
+        let pressed = mark.is_some_and(|mark| {
+            solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+            ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner
+        });
+        (accepted, pressed)
+    })
+}
+
 /// Expression row with an empty-value hint and step arrows; `next` steps the text as
 /// [`super::stepped_field`] describes, and `step` names the amount the arrows add. Its label
 /// scrubs a literal value as `expr_row`'s does. Tokens: `row, stepped_field`.

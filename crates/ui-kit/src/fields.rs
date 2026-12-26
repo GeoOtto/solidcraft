@@ -221,6 +221,76 @@ pub fn hint_field(ui: &mut Ui, value: &mut String, hint: &str) -> bool {
     editor(ui, value, hint, true).0
 }
 
+/// The box of a [`super::listed_signed_row`]: an editor with an arrow in its right end that opens
+/// the list. Returns accepted Enter. Tokens: that row's.
+pub(crate) fn listed_field(ui: &mut Ui, value: &mut String, list: super::RowList<'_>) -> bool {
+    let t = Tokens::get();
+    let arrow = t.space_16 + t.space_4;
+    let (accepted, _, response) = editor_reserving(ui, value, "", true, arrow);
+    let rect = response.rect;
+    let at = egui::Rect::from_min_max(egui::pos2((rect.right() - arrow).max(rect.left()), rect.top()), rect.max);
+    if let Some(says) = list.says.filter(|_| !response.has_focus()) {
+        // Over the value, which stays what the box holds: a click on it types in the value.
+        let inside = rect.shrink(1.0);
+        ui.painter().rect_filled(inside, t.control_radius, t.input_fill());
+        let room = (at.left() - inside.left() - t.form_inset).max(0.0);
+        // What it is, then how far off: in a narrow box both get smaller, and then the name is cut
+        // short, not the number.
+        let lay = |size: f32| {
+            let font = egui::FontId::proportional(size);
+            let words = |text: &str, room: f32| {
+                let words = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()).color(t.form_ink));
+                words.into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(0.0), font.clone())
+            };
+            let off = words(says.1, f32::INFINITY);
+            let gap = if says.1.is_empty() { 0.0 } else { t.space_4 };
+            let whole = words(says.0, f32::INFINITY).size().x + gap + off.size().x;
+            (words(says.0, room - gap - off.size().x), gap, off, whole)
+        };
+        let mut laid = lay(t.font_label);
+        if laid.3 > room {
+            laid = lay(t.font_small);
+        }
+        let (name, gap, off, _) = laid;
+        let mut left = inside.left() + t.form_inset;
+        for (galley, after) in [(name, gap), (off, 0.0)] {
+            let width = galley.size().x;
+            ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, t.form_ink);
+            left += width + after;
+        }
+    }
+    let id = ui.make_persistent_id("row_list");
+    let button = ui.interact(at, id, egui::Sense::click());
+    let ink = if button.hovered() || button.has_focus() { t.form_ink } else { t.text_dim };
+    super::dropdown_indicator(ui.painter(), egui::Rect::from_center_size(at.center(), egui::Vec2::splat(t.space_12)), ink);
+    if button.has_focus() {
+        ui.painter().rect_stroke(at.shrink(1.0), t.control_radius, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    button.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), list.tip);
+        info.current_text_value = list.says.map(|(name, off)| format!("{name} {off}").trim_end().to_owned());
+        info
+    });
+    let row = label(ui).to_owned();
+    solidcraft_ui_registry::publish_target(&format!("dialog:list:{row}"), at);
+    let popup = crate::Container::new(ui.ctx(), crate::Surface::Popup).menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let open = popup.is_open();
+    popup.show(|ui| crate::scope(ui, list.add));
+    if open {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    } else {
+        button.backing_on_hover_text(list.tip);
+    }
+    accepted
+}
+
+/// One line of a [`super::RowList`]: the option at the left, what it comes to now at the right.
+/// Tokens: dropdown tokens.
+pub fn valued_option(ui: &mut Ui, selected: bool, option: &str, value: &str, width: f32) -> Response {
+    let line = egui::Button::selectable(selected, option).shortcut_text(value);
+    ui.add_sized(egui::vec2(width, ui.spacing().interact_size.y), line)
+}
+
 /// [`hint_field`] for a value the form checks before it runs: `flagged`, it is outlined in the
 /// warning colour (the caller says why in words under it, [`super::warning_caption`]). Returns
 /// accepted Enter and the editor's response. Tokens: `same as field, warning`.

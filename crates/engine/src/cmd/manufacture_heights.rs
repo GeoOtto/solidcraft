@@ -201,6 +201,11 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
         })
         .collect();
     raise_lost(&mut now, last, refs, &mut lost);
+    // A retract nobody typed is never over the clearance, which a person measured from something
+    // lower, or which came down with it: rapids run at the clearance already.
+    if refs.retract.from == HeightFrom::Absolute && refs.retract.follows && now.clearance >= now.top {
+        now.retract = now.retract.min(now.clearance);
+    }
     // The order rules typed heights meet (doc's `check_passes`).
     let wrong = if now.bottom > now.top {
         Some(("bottom", "it would be above the top"))
