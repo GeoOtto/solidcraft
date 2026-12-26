@@ -17,6 +17,8 @@ pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
 const LABEL_ICONS: &str = "sc_label_icons";
 const LABEL_ABOVE: &str = "sc_label_above";
+const LABEL_ELSEWHERE: &str = "sc_label_elsewhere";
+const BOX_UNIT: &str = "sc_box_unit";
 
 /// What [`with_label_icons`] keeps on the UI stack.
 #[derive(Clone, Copy)]
@@ -63,6 +65,62 @@ fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
 /// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
 pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
+}
+
+/// One row of the form with a box for each of `units`, side by side and as wide as each other:
+/// "Speed" with an rpm box and an SFM box. `add` draws each box with an ordinary row function,
+/// whose label is then not drawn but stays the box's name for the reader, the handles and the
+/// tests. The unit is dim in the box's right end, and gives way to a value that needs the room.
+/// Tokens: `row, space_6, font_small, form_dim`.
+pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
+    row(ui, text, |ui| {
+        let (all, gap) = (ui.max_rect(), Tokens::get().space_6);
+        let count = units.len().max(1) as f32;
+        let wide = ((all.width() - gap * (count - 1.0)) / count).max(0.0);
+        for (i, unit) in units.iter().enumerate() {
+            let left = all.left() + (wide + gap) * i as f32;
+            let at = egui::Rect::from_min_size(egui::pos2(left, all.top()), vec2(wide, all.height()));
+            let info = egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE).with_tag_value(BOX_UNIT, (*unit).to_owned());
+            ui.scope_builder(egui::UiBuilder::new().id_salt(i).max_rect(at).ui_stack_info(info), |ui| add(ui, i));
+        }
+    });
+}
+
+/// One row of the form with a tick square and, while it is ticked, the box it turns on. `tick` is
+/// what the square is called; `add` draws the box with an ordinary row function, whose label is
+/// then not drawn but stays the box's name. Whether the square was pressed.
+/// Tokens: `row, row_height, space_6`.
+pub fn tick_box_row(ui: &mut Ui, text: &str, tick: &str, on: &mut bool, add: impl FnOnce(&mut Ui)) -> bool {
+    row(ui, text, |ui| {
+        let (all, t) = (ui.max_rect(), Tokens::get());
+        let side = (all.height() * 0.6).round();
+        let square = egui::Rect::from_min_size(egui::pos2(all.left(), all.center().y - side / 2.0), vec2(side, side));
+        let pressed = super::checkbox_at(ui, square, tick, on).clicked();
+        if *on {
+            let at = egui::Rect::from_min_max(egui::pos2((square.right() + t.space_6).min(all.right()), all.top()), all.max);
+            let info = egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE);
+            ui.scope_builder(egui::UiBuilder::new().id_salt("tick_box").max_rect(at).ui_stack_info(info), add);
+        }
+        pressed
+    })
+}
+
+/// The rows `add` draws keep their boxes in one column, under each other, however many sections
+/// they are in: the column is as wide as the longest label, up to the usual limit, and a longer
+/// label is cut short with its words in the hover. Tokens: the enclosed rows' tokens.
+pub fn with_one_label_column<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag(FORM);
+    ui.scope_builder(egui::UiBuilder::new().id_salt(key).ui_stack_info(info), add).inner
+}
+
+/// Whether a row here is a box of a [`boxes_row`], which has the label.
+fn label_elsewhere(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(LABEL_ELSEWHERE))
+}
+
+/// The unit [`boxes_row`] gives the box drawn here.
+pub(super) fn box_unit(ui: &Ui) -> Option<&str> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str).filter(|unit| !unit.is_empty())
 }
 
 /// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or
@@ -361,7 +419,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
     let t = Tokens::get();
     let font = egui::FontId::proportional(t.font_label);
     let width = dimension(ui.available_width());
-    let label_width = label_column(ui, text, width);
+    let label_width = if label_elsewhere(ui) { 0.0 } else { label_column(ui, text, width) };
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let value_width = (width - label_width - gutter).max(0.0);
     let lines = ui.painter().layout(value.to_owned(), font, t.form_ink, value_width).size().y;
@@ -494,29 +552,46 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         if let Some(scrub) = scrub {
             super::fields::scrub(ui, scrub, value, positive);
         }
-        let t = Tokens::get();
-        let all = ui.max_rect();
-        // In a child of its own with a mark or without, so a mark that arrives while the box is
-        // being typed in leaves the cursor in it.
-        let Some(mark) = mark else {
-            return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
-        };
-        let side = all.height().min(all.width());
-        let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
-        let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
-        let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
-        let row = handle_tag(ui).unwrap_or(label).to_owned();
-        solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
-        if mark.button {
-            let pressed = ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner;
-            return (accepted, pressed);
+        if !label_elsewhere(ui) {
+            return marked_box(ui, label, value, hint, mark);
         }
-        let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
-        crate::icons::paint_ink(ui.painter(), end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
-        response.backing_on_hover_text(mark.tip);
-        (accepted, false)
+        // Boxes side by side have no room for a mark that only says something: its words are the
+        // box's. The box is as deep in the form with a mark, without and with a button, so it keeps
+        // the cursor when typing changes which it has.
+        let (note, button) = match mark {
+            Some(mark) if !mark.button => (Some(mark.tip), None),
+            mark => (None, mark),
+        };
+        let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+        let said = [note, help.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        with_row_label_tooltip(ui, &said, |ui| marked_box(ui, label, value, hint, button))
     })
+}
+
+/// The box of a [`marked_row`], with its mark in a place of its own at the right end.
+fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    let t = Tokens::get();
+    let all = ui.max_rect();
+    // In a child of its own with a mark or without, so a mark that arrives while the box is
+    // being typed in leaves the cursor in it.
+    let Some(mark) = mark else {
+        return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
+    };
+    let side = all.height().min(all.width());
+    let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
+    let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
+    let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
+    let row = handle_tag(ui).unwrap_or(label).to_owned();
+    solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+    if mark.button {
+        let pressed = ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner;
+        return (accepted, pressed);
+    }
+    let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
+    crate::icons::paint_ink(ui.painter(), end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
+    response.backing_on_hover_text(mark.tip);
+    (accepted, false)
 }
 
 /// What a [`listed_signed_row`]'s arrow opens.
@@ -648,7 +723,8 @@ fn row_with<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl 
 fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl FnOnce(&mut Ui, Option<&Response>) -> R) -> R {
     let t = Tokens::get();
     let width = dimension(ui.available_width());
-    let above = !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
+    let elsewhere = label_elsewhere(ui);
+    let above = !elsewhere && !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
     let label_height = if above { t.space_16 + t.space_4 } else { height };
     let row_size = vec2(width, if above { label_height + height } else { height });
     let (rect, _) = ui.allocate_exact_size(row_size, egui::Sense::hover());
@@ -658,7 +734,11 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     // indent and the indent stays in front of the translation. The `LABEL` tag keeps the original.
     let shown = indented_label(text);
     // Measuring takes the original text and prepares it the same way, so column and row agree.
-    let label_width = if above { width } else { label_column(ui, text, width) };
+    let label_width = match (elsewhere, above) {
+        (true, _) => 0.0,
+        (_, true) => width,
+        _ => label_column(ui, text, width),
+    };
     let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, label_height));
     let label_font = if above { t.font_small } else { t.font_label };
     let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(super::preferences_small::ROW_HELP)).cloned();

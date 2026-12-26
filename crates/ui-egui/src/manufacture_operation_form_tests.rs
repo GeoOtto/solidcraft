@@ -2712,31 +2712,35 @@ fn cutter_comp_waits_in_the_more_fold() {
         let Some(crate::manufacture_window::Form::Operation(form)) = &h.app.manufacture.as_ref().expect("window open").form else {
             panic!("{strategy:?}: the form is open");
         };
-        let said = crate::manufacture_operation_layout::more_line(form);
-        assert_eq!(said.contains(tr!("ui.cam_op_compensation_wear")), compensation == 1, "{strategy:?}: {said}");
-        assert_eq!(said.contains(row), compensation == 1, "{strategy:?}: Computer says nothing");
-        said
+        assert_eq!(form.compensation, compensation, "{strategy:?}");
     };
     let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
     assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
+    // The closed line says which it is; its box is on it once it is open.
+    let line = |h: &mut crate::scenario::Harness, word: &str| h.widget(&format!("{row} {word}")).is_some();
     for &strategy in &offered {
         put(&mut h, strategy, 0);
-        assert!(h.widget(row).is_none(), "{strategy:?}: the row is in the closed fold");
-        let said = put(&mut h, strategy, 1);
-        assert!(h.widget(row).is_none(), "{strategy:?}: the row is still in the closed fold");
-        assert!(h.widget(&said).is_some(), "{strategy:?}: Wear is said with the fold closed");
+        assert!(line(&mut h, tr!("ui.cam_op_compensation_computer")), "{strategy:?}: Computer is said on the line");
+        put(&mut h, strategy, 1);
+        assert!(line(&mut h, tr!("ui.cam_op_compensation_wear")), "{strategy:?}: Wear is said on the line");
+        assert!(!drawn(row), "{strategy:?}: the box waits on the closed line");
     }
-    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    super::open_lines(&h.ctx);
     for &strategy in &offered {
         put(&mut h, strategy, 1);
-        assert!(h.widget(row).is_some(), "{strategy:?}: the open fold has the row");
+        assert!(drawn(row), "{strategy:?}: the open line has the box");
     }
 }
 
+/// Whether the last frame drew the row `row` with its box. A closed line starts with the same words.
+fn drawn(row: &str) -> bool {
+    solidcraft_ui_registry::rect_of(&format!("dialog:control:{row}")).is_some_and(|r| r.is_positive())
+}
+
 /// Probe Geometry on one page: what to measure, what to do after and the size up front; the feed,
-/// the overtravel and the clearance in the closed More fold.
+/// the overtravel and the clearance on closed lines.
 #[test]
-fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
+fn probe_geometry_keeps_its_rare_rows_on_closed_lines() {
     let (app, setup) = job();
     let mut h = crate::scenario::Harness::new();
     *h.app = app;
@@ -2754,7 +2758,7 @@ fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
         assert!(h.widget(row).is_some(), "{row} is on the page");
     }
     for row in rare {
-        assert!(h.widget(row).is_none(), "{row} waits in the closed fold");
+        assert!(!drawn(row), "{row} waits on a closed line");
     }
     assert!(h.widget(tr!("ui.cam_op_probe_on")).is_none(), "a size is measured on the part");
     // How deep it goes is on the page too: Automatic, and a box that is never blank once typed.
@@ -2776,9 +2780,10 @@ fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
     }
     h.settle();
     assert_eq!(form(&mut h), crate::length_input::shown(&h.app.session.doc, 6.0757));
-    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    super::open_lines(&h.ctx);
+    h.settle();
     for row in rare {
-        assert!(h.widget(row).is_some(), "{row} is in the open fold");
+        assert!(drawn(row), "{row} is on the open line");
     }
 }
 
@@ -4502,7 +4507,7 @@ fn a_tap_picks_the_holes_marked_as_its_thread() {
 }
 
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
-/// value back; a box holding the shop's value has the mark instead, which does nothing.
+/// value back; a box holding the shop's value has none.
 #[test]
 fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
@@ -4538,7 +4543,7 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
         }
     };
     assert_eq!(press(&mut h), "7640");
-    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+    assert!(solidcraft_ui_registry::rect_of(&mark).is_none(), "the shop's own value has nothing to put back");
 }
 
 /// Save writes down the very operation its toolpath was made from, whichever numbers the shop's
@@ -5184,12 +5189,7 @@ fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
             out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
         };
         frame(&mut app, vec![]);
-        let nodes = frame(&mut app, vec![]);
-        let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
-        let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
-        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
-        frame(&mut app, vec![button(false), egui::Event::PointerGone]);
+        super::open_lines(&ctx);
         (0..4).for_each(|_| drop(frame(&mut app, vec![])));
         let mut places = Vec::new();
         for part in ["dialog:label:", "dialog:control:", "dialog:widget:"] {
@@ -5211,35 +5211,28 @@ fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
 }
 
 /// George, 2026-12-24, on a drill's form in a narrow panel: "text is overlapping here when the view
-/// is squished". Beside the picture the rows get two thirds of the panel; where that would cut a
-/// name short the picture goes over them instead. Every type, at every width a panel is dragged to.
+/// is squished". No name is cut short, in every type at every width a panel is dragged to.
 #[test]
-fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
+fn no_row_name_is_cut_short_in_a_narrow_panel() {
     use crate::manufacture_window::{Form, form_content, open};
     let (mut app, setup) = job();
     open(&mut app);
     let p = program(&mut app);
     let t = solidcraft_theme::Tokens::get();
-    let (mut cut, mut beside, mut over) = (Vec::new(), 0, 0);
+    let mut cut = Vec::new();
     for kind in StrategyChoice::ALL {
         for width in [300.0, 335.0, 350.0, 368.0, 390.0, 440.0, 520.0_f32] {
             let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = egui::Context::default();
+            super::open_lines(&ctx);
             for step in 0..3 {
                 solidcraft_ui_registry::clear_handles();
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
                 let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64), focused: true, ..Default::default() };
                 ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
             }
-            let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
-            // The rows beside the picture; over them, those the picture is just above.
-            let next_to = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
-            let mut any = false;
-            for (name, rect) in
-                solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && r.top() >= pic.top() - 1.0)
-            {
-                any |= next_to(rect);
+            for (name, rect) in solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive()) {
                 let words = name.trim_start_matches("dialog:label:").to_string();
                 let need = ctx
                     .fonts_mut(|f| {
@@ -5255,42 +5248,67 @@ fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
                     cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
                 }
             }
-            *(if any { &mut beside } else { &mut over }) += 1;
         }
     }
     assert!(cut.is_empty(), "cut short:\n{}", cut.join("\n"));
-    assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
 }
 
-/// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
+/// Pictures of every form in narrow panels, its lines closed and open, for a person to look at: set
+/// the folder to write them to. The 2D Contour has two loops picked.
 #[test]
 fn narrow_panel_evidence() {
     use crate::manufacture_window::{Form, form_content, open};
+    use StrategyChoice as S;
     let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
     let (mut app, setup) = job();
+    app.preferences.default_units = "in".into();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
     open(&mut app);
     let p = program(&mut app);
-    for (kind, lit) in [
-        (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
-        (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
-        (StrategyChoice::Face, tr!("ui.cam_op_top")),
-        (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
-    ] {
-        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+    let kinds = [
+        S::Probe,
+        S::ProbeGeometry,
+        S::Face,
+        S::Contour,
+        S::Pocket,
+        S::Drill,
+        S::Slot,
+        S::Chamfer,
+        S::Engrave,
+        S::Adaptive,
+        S::ThreadMill,
+        S::Bore,
+        S::Trace,
+        S::Adaptive3d,
+        S::Parallel,
+        S::Flow,
+        S::Blend,
+        S::SteepShallow,
+        S::Contour3d,
+    ];
+    for kind in kinds {
+        for (width, all) in [(300.0, false), (340.0, false), (340.0, true), (440.0_f32, false)] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
-            form.contour_tabs.on = true;
+            if kind == S::Contour {
+                form.contour_tabs.on = all;
+                for on in [&(|q: &Vec3| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && q.z > 19.9) as &dyn Fn(&Vec3) -> bool, &|q| {
+                    q.x < 1e-6 && q.z > 19.9
+                }] {
+                    click_edge(&mut app, on);
+                    live_pick(&mut app, &mut form, false);
+                    refresh_shown(&app, &mut form);
+                }
+            }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
-            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1300.0));
+            if all {
+                super::open_lines(&ctx);
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, if all { 1700.0 } else { 1100.0 }));
             let mut textures = Default::default();
             for step in 0..6 {
-                let mut events = Vec::new();
-                if let Some(at) = solidcraft_ui_registry::rect_of(&format!("dialog:label:{lit}")).filter(|_| step > 2) {
-                    events.push(egui::Event::PointerMoved(at.center()));
-                }
                 solidcraft_ui_registry::clear_handles();
-                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
                     ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
                     form_content(&mut app, ui);
@@ -5299,7 +5317,8 @@ fn narrow_panel_evidence() {
                 out.textures_delta.clear();
                 if step == 5 {
                     let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
-                    shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
+                    let open = if all { "-open" } else { "" };
+                    shot.save(dir.join(format!("{kind:?}-{width}{open}.png"))).unwrap();
                 }
             }
         }
@@ -5353,13 +5372,7 @@ fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
             };
             frame(&mut app, false, vec![]);
             if height > 1000.0 {
-                let nodes = frame(&mut app, false, vec![]);
-                let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
-                let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
-                let button =
-                    |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-                frame(&mut app, false, vec![egui::Event::PointerMoved(pos), button(true)]);
-                frame(&mut app, false, vec![button(false), egui::Event::PointerGone]);
+                super::open_lines(&ctx);
                 (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
             }
             let mut boxes: Vec<egui::Id> = Vec::new();
@@ -6074,17 +6087,55 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
         assert_eq!(SIDES[form.side], side, "{what}");
     }
     let mut form = new(&app);
-    (form.side, form.side_set) = (0, true);
     pick(&mut app, &mut form, &|q| pocket(q, 10.0));
+    form.put_side(0, 0);
+    form.side_set = true;
+    refresh_shown(&app, &mut form);
     assert_eq!(form.side, 0, "the person's own side stays");
-    // Through Open chain on and off too, with another loop picked after it.
+    // Through Open chain on and off too. A loop picked after it finds its own, unless they were On.
     for open in [true, false] {
         set_open_chain(&mut form, open);
         form.open_chain_set = true;
     }
-    form.clear_picks();
-    pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+    refresh_shown(&app, &mut form);
     assert_eq!(form.side, 0, "still theirs");
+    for (theirs, next) in [(0, 1), (2, 2)] {
+        form.side = theirs;
+        form.clear_picks();
+        pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+        assert_eq!(form.side, next, "{theirs}");
+    }
+
+    // Several loops are each on their own side (George, 2026-12-26: "The side selection should be
+    // per loop"): the pocket inside, the part's own outline outside.
+    let mut form = new(&app);
+    pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+    let more = |app: &mut SolveApp, form: &mut OperationForm, on: &dyn Fn(&Vec3) -> bool| {
+        click_edge(app, on);
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect::<Vec<usize>>()
+    };
+    assert_eq!(more(&mut app, &mut form, &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6), [1, 0]);
+    let long: Vec<f64> = form.shown.rows.iter().map(|r| (r.length.unwrap_or(0.0) * 1e6).round() / 1e6).collect();
+    assert!(long[0] > 0.0 && long[1] > long[0], "each line says how long its loop is: {long:?}");
+    // Turned by a person it stays, whatever is picked after it, and a new loop still finds its own.
+    form.put_side(0, 2);
+    form.side_set = true;
+    assert_eq!(more(&mut app, &mut form, &|q| boss(q, 23.0)), [2, 0, 0]);
+    set_open_chain(&mut form, true);
+    set_open_chain(&mut form, false);
+    let sides: Vec<usize> = form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect();
+    assert_eq!(sides, [2, 0, 0], "Open chain on and off again changes none");
+    // A loop taken out takes its side with it.
+    let gone: Vec<usize> = form.shown.rows[0].refs.clone();
+    let mut at = 0;
+    form.geometry.retain(|_| {
+        at += 1;
+        !gone.contains(&(at - 1))
+    });
+    refresh_shown(&app, &mut form);
+    assert!(form.sides.keys().all(|pick| form.geometry.contains(pick)), "{:?}", form.sides);
 }
 
 /// The same part's slot, 2026-12-25: from straight above the edge under the mouse is the wall's top

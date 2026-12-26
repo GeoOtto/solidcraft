@@ -1535,12 +1535,26 @@ fn editor_with(
 ) -> (bool, bool, Response) {
     let t = Tokens::get();
     let font = egui::FontId::monospace(t.font_label);
+    let inset = t.form_inset.round() as i8;
+    // The box's unit, while the value leaves it room.
+    let unit = super::layout::box_unit(ui).and_then(|unit| {
+        let unit = ui.painter().layout_no_wrap(unit.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
+        let shown = if value.is_empty() { hint } else { value.as_str() };
+        let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
+        let need = 2.0 * f32::from(inset) + words + t.space_4 + unit.size().x + reserve;
+        (need <= ui.available_width()).then_some(unit)
+    });
+    let after = reserve;
+    let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + t.space_4);
     let mut edit = text_input(egui::TextEdit::singleline(value)).hint_text(hint).font(font).background_color(t.input_fill()).clip_text(true);
     if reserve > 0.0 {
-        let inset = t.form_inset.round() as i8;
         edit = edit.margin(egui::Margin { left: inset, right: inset.saturating_add(reserve.round() as i8), top: 0, bottom: 0 });
     }
     let mut response = show(ui, edit);
+    if let Some(unit) = unit {
+        let at = egui::pos2(response.rect.right() - f32::from(inset) - after - unit.size().x, response.rect.center().y - unit.size().y / 2.0);
+        ui.painter().galley(at, unit, t.form_dim);
+    }
     if response.has_focus() {
         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("sc_focused_editor"), response.id));
     }

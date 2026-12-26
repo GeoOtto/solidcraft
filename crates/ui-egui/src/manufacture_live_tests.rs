@@ -340,9 +340,13 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
         Some(Form::Operation(f)) => f.area.expect("drawn"),
         _ => panic!("the form is open"),
     };
-    h.frame_with(vec![egui::Event::PointerMoved(area.center())]);
+    // Near its top: a long form goes on below the window.
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(area.center().x, area.top() + 40.0))]);
     h.frame_with(vec![enter(true)]);
     h.frame_with(vec![enter(false)]);
+    if let Some(why) = h.app.manufacture.as_ref().and_then(|w| w.error.clone()) {
+        panic!("not saved: {why}");
+    }
     wait(&mut h, "saved", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.form.is_none()));
     let new = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 2, "saved");
