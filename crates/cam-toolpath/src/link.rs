@@ -82,6 +82,8 @@ pub fn route_legs<K: Regions>(
         return Ok(Some(vec![b]));
     }
     let Some(verts) = vertices(region) else { return Ok(None) };
+    // A way round a rough outline asks for a clear leg tens of thousands of times.
+    let (within, ends) = (Ground::new(region), Ground::new(ends));
     // Nodes: 0 = a, 1 = b, then the polygon's vertices. A* on length, edges checked lazily.
     // Legs only: then a's and b's nearest points of `region` (2 and 3), the only nodes their
     // legs reach, so a link leaves the edge it starts on square to it.
@@ -133,7 +135,8 @@ pub fn route_legs<K: Regions>(
             if legs_only && leg && !(u == 0 && v == 2 || u == 3 && v == 1) {
                 continue;
             }
-            if !clear(kernel, if leg && !(legs_only && u == 0 && v == 1) { ends } else { region }, nodes[u], nodes[v])? {
+            let on = if leg && !(legs_only && u == 0 && v == 1) { &ends } else { &within };
+            if !on.clear(kernel, nodes[u], nodes[v])? {
                 continue;
             }
             g[v] = gv;
@@ -164,6 +167,64 @@ pub fn clear<K: Regions>(kernel: &K, region: &[Region2], a: Vec2, b: Vec2) -> Re
         }
     }
     Ok(false)
+}
+
+/// A region laid out to ask [`clear`] of many moves: its sides in runs of [`RUN`], each with the box
+/// round it, so a move is held against the sides of the runs it comes near alone.
+struct Ground<'a> {
+    runs: Vec<([Vec2; 2], Vec<Seg2>)>,
+    places: Vec<crate::place::Places<'a>>,
+}
+
+/// Sides in a run of a [`Ground`].
+const RUN: usize = 12;
+
+/// How far past a run's box (mm) a move still counts as near it: well over the rounding in a side's
+/// box and in where a move meets it.
+const RUN_SLACK: f64 = 1e-4;
+
+impl<'a> Ground<'a> {
+    fn new(region: &'a [Region2]) -> Ground<'a> {
+        let everywhere = [Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY), Vec2::new(f64::INFINITY, f64::INFINITY)];
+        let round = |run: &[Seg2]| {
+            // Any other kind of side counts as hit by every move ([`line_hits_seg`]).
+            if run.iter().any(|s| !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
+                return everywhere;
+            }
+            run.iter().map(|s| s.bounds()).fold([everywhere[1], everywhere[0]], |[lo, hi], b| {
+                [Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y)), Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y))]
+            })
+        };
+        let runs = region.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.chunks(RUN)).map(|run| (round(run), run.to_vec())).collect();
+        Ground { runs, places: region.iter().map(crate::place::Places::new).collect() }
+    }
+
+    /// [`clear`] in this region.
+    fn clear<K: Regions>(&self, kernel: &K, a: Vec2, b: Vec2) -> Result<bool, ToolpathError> {
+        let d = b - a;
+        if d.len() <= TOL {
+            return Ok(true);
+        }
+        let apart = |[lo, hi]: &[Vec2; 2]| {
+            let beside = a.x.min(b.x) > hi.x + RUN_SLACK
+                || a.x.max(b.x) < lo.x - RUN_SLACK
+                || a.y.min(b.y) > hi.y + RUN_SLACK
+                || a.y.max(b.y) < lo.y - RUN_SLACK;
+            // All of the box on one side of the move's line.
+            let (mid, half) = (lo.lerp(*hi, 0.5), (*hi - *lo) * 0.5 + Vec2::new(RUN_SLACK, RUN_SLACK));
+            beside || d.cross(mid - a).abs() > d.x.abs() * half.y + d.y.abs() * half.x
+        };
+        if self.runs.iter().any(|(round, run)| !apart(round) && run.iter().any(|s| line_hits_seg(a, b, s))) {
+            return Ok(false);
+        }
+        let mid = a.lerp(b, 0.5);
+        for r in &self.places {
+            if r.place(kernel, mid)? != RegionPlace::Outside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The route polygon's vertices (see the module doc), each moved [`TOL_LINK`] into the region,
@@ -295,5 +356,31 @@ impl PartialOrd for Entry {
 impl Ord for Entry {
     fn cmp(&self, other: &Self) -> Ordering {
         other.f.total_cmp(&self.f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use solidcraft_kernel::backend::Solidcore;
+
+    use super::*;
+
+    /// Straight moves of every length and way across a rough ring, corner to corner some of them.
+    #[test]
+    fn a_move_is_clear_in_a_region_laid_out_where_it_is_clear_of_every_side() {
+        let region = [crate::blend::tests::rough_piece()];
+        let ground = Ground::new(&region);
+        let corners: Vec<Vec2> = region.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter().map(|s| s.start())).collect();
+        let mut ends: Vec<Vec2> = corners.iter().step_by(11).copied().collect();
+        ends.extend((0..12).flat_map(|i| (0..12).map(move |j| Vec2::new(-22.0 + 4.01 * f64::from(i), -22.0 + 4.03 * f64::from(j)))));
+        let (mut open, mut shut) = (0, 0);
+        for (i, a) in ends.iter().enumerate() {
+            for b in ends.iter().skip(i) {
+                let whole = clear(&Solidcore, &region, *a, *b).unwrap();
+                assert_eq!(ground.clear(&Solidcore, *a, *b).unwrap(), whole, "{a:?} to {b:?}");
+                if whole { open += 1 } else { shut += 1 }
+            }
+        }
+        assert!(open > 500 && shut > 500, "{open} clear, {shut} not");
     }
 }
