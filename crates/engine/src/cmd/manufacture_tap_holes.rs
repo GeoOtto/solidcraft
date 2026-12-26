@@ -16,7 +16,8 @@ const MINOR_UNDER_MAJOR: f64 = 1.082_531_754_730_548;
 
 /// The widest drill the usual charts give is this many pitches under the major: .88 to .92 for #2
 /// to #8 screws, 1 for the metric ones. A form tap's (about .45) is a clearance hole's size for the
-/// next smaller screw, so those are picked by hand.
+/// next smaller screw, so those are picked by hand. Size alone can still take a clearance hole: a
+/// #6 screw's free fit is a #10-24's tap drill.
 const WIDEST_UNDER_MAJOR: f64 = 0.88;
 
 /// Models round a hole's size to about this, mm.
@@ -60,7 +61,7 @@ mod tests {
     use super::*;
 
     /// Every usual thread's tap drill, as the thread service gives it, and its inside diameter are in
-    /// the range; the clearance holes of the screw itself and of the next smaller one are not.
+    /// the range; the screw's own clearance holes are not, nor an M5's for an M6 tap.
     #[test]
     fn a_tap_drill_is_in_its_taps_range_and_a_clearance_hole_is_not() {
         let mut tap: Tool = serde_json::from_value(super::super::manufacture_toolpath::tests::end_mill("tap")).unwrap();

@@ -1,0 +1,58 @@
+{
+  "ar": {
+    "ui.cam_op_holes_added_small": "{count} منها أصغر من المثقاب {size}.",
+    "ui.cam_op_tool_flutes": "طول الحد {value}",
+    "ui.cam_op_tool_out": "بروز {value}",
+    "ui.cam_op_tool_pitch": "خطوة {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "de": {
+    "ui.cam_op_holes_added_small": "{count} davon sind kleiner als der Bohrer {size}.",
+    "ui.cam_op_tool_flutes": "Schneiden {value}",
+    "ui.cam_op_tool_out": "Auskragung {value}",
+    "ui.cam_op_tool_pitch": "Steigung {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "en": {
+    "ui.cam_op_holes_added_small": "{count} of them are smaller than the {size} drill.",
+    "ui.cam_op_tool_flutes": "flutes {value}",
+    "ui.cam_op_tool_out": "out {value}",
+    "ui.cam_op_tool_pitch": "pitch {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "he": {
+    "ui.cam_op_holes_added_small": "{count} מהם קטנים מהמקדח {size}.",
+    "ui.cam_op_tool_flutes": "להבים {value}",
+    "ui.cam_op_tool_out": "בליטה {value}",
+    "ui.cam_op_tool_pitch": "פסיעה {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "ja": {
+    "ui.cam_op_holes_added_small": "そのうち {count} 個は {size} のドリルより小さい穴です。",
+    "ui.cam_op_tool_flutes": "刃長 {value}",
+    "ui.cam_op_tool_out": "突出し {value}",
+    "ui.cam_op_tool_pitch": "ピッチ {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "ko": {
+    "ui.cam_op_holes_added_small": "그중 {count}개는 {size} 드릴보다 작습니다.",
+    "ui.cam_op_tool_flutes": "날 길이 {value}",
+    "ui.cam_op_tool_out": "돌출 {value}",
+    "ui.cam_op_tool_pitch": "피치 {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "vi": {
+    "ui.cam_op_holes_added_small": "{count} lỗ trong số đó nhỏ hơn mũi khoan {size}.",
+    "ui.cam_op_tool_flutes": "lưỡi {value}",
+    "ui.cam_op_tool_out": "nhô {value}",
+    "ui.cam_op_tool_pitch": "bước {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  },
+  "zh": {
+    "ui.cam_op_holes_added_small": "其中 {count} 个小于 {size} 钻头。",
+    "ui.cam_op_tool_flutes": "刃长 {value}",
+    "ui.cam_op_tool_out": "伸出 {value}",
+    "ui.cam_op_tool_pitch": "螺距 {value}",
+    "ui.cam_op_tool_tpi": "{count} TPI"
+  }
+}

@@ -4419,6 +4419,7 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     assert_eq!(take(&mut app, &mut form, "m6"), ("tap", vec![4.917, 5.0]));
     assert!(!form.hole_chamfer);
     assert_eq!(form.auto_holes_said, tr!("ui.cam_op_holes_for_tap", count = "2", size = "6 mm").to_string());
+    assert_eq!(form.note, Some(tr!("ui.cam_op_tap_holes_by_size", count = "2").to_string()), "a guess is said in sight");
     assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["cycle"]["cycle"], "tap");
     assert_eq!(take(&mut app, &mut form, "dr6"), ("drill", vec![6.0]));
     // A cycle picked by hand for a drill stays with the next drill.
@@ -4429,6 +4430,12 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     assert_eq!(take(&mut app, &mut form, "m12"), ("tap", vec![]));
     let none = tr!("ui.cam_op_no_hole_for_tap", size = "12 mm", from = "10.096 mm", to = "10.47 mm").to_string();
     assert_eq!(form.note, Some(none));
+    app.session.doc_mut().units = "in".into();
+    assert_eq!(take(&mut app, &mut form, "dr6").0, "drill");
+    take(&mut app, &mut form, "m12");
+    let said = form.note.clone().unwrap_or_default();
+    assert!(said.contains(".3975 in") && said.contains(".4122 in"), "{said}");
+    app.session.doc_mut().units = "mm".into();
 
     // Only the tap sets its cycle, and a tool that is not for holes says what it does.
     let doc = &app.session.doc;
@@ -4443,7 +4450,12 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     let mut says = |kind: ToolKind, chamfer: bool| {
         std::sync::Arc::make_mut(&mut doc.manufacture).tools.iter_mut().filter(|t| t.id == "dr6").for_each(|t| t.kind = kind);
         form.hole_chamfer = chamfer;
-        form.not_a_drill(&doc)
+        let line = form.not_a_drill(&doc);
+        form.break_through = "-1".into();
+        let short = form.not_a_drill(&doc);
+        form.break_through = "0".into();
+        assert_eq!(short, line.filter(|_| kind != ToolKind::SpotDrill), "stopped short of the bottom");
+        line
     };
     assert_eq!(says(ToolKind::Drill, false), None);
     assert_eq!(says(ToolKind::ThreadMill, false), Some(tr!("ui.cam_op_drill_thread_mill")));

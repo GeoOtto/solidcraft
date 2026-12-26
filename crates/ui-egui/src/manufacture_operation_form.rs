@@ -1966,7 +1966,11 @@ impl OperationForm {
         }
         match doc.manufacture.tool(&self.tool)?.kind {
             ToolKind::ThreadMill => Some(tr!("ui.cam_op_drill_thread_mill")),
-            ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink => (!self.hole_chamfer).then(|| tr!("ui.cam_op_drill_spot")),
+            ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink => {
+                // A minus here stops it short of the bottom: a depth somebody gave it.
+                let short = length_input::eval_or_zero(doc, &self.break_through, ValueKind::Length).is_ok_and(|mm| mm < 0.0);
+                (!self.hole_chamfer && !short).then(|| tr!("ui.cam_op_drill_spot"))
+            }
             ToolKind::FlatEndMill
             | ToolKind::BallEndMill
             | ToolKind::BullNoseEndMill
@@ -4440,6 +4444,37 @@ pub(crate) fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
 }
 
+/// What tells `tool` from another with the same number and code: a tap's or thread mill's pitch,
+/// how long its flutes are and how far it sticks out (`20 TPI, flutes .75, out 2`).
+pub(crate) fn tool_apart(doc: &Document, tool: &Tool) -> String {
+    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
+    let size = |mm: f64| code_length(doc, mm, metric);
+    let mut said = Vec::new();
+    if let Some(pitch) = tool.thread_pitch.filter(|p| *p > 0.0) {
+        let tpi = 25.4 / pitch;
+        let whole = (tpi - tpi.round()).abs() < 1e-3 && !metric;
+        said.push(match whole {
+            true => tr!("ui.cam_op_tool_tpi", count = &tpi.round().to_string()).to_string(),
+            false => tr!("ui.cam_op_tool_pitch", value = &size(pitch)).to_string(),
+        });
+    }
+    if tool.flute_length > 0.0 {
+        said.push(tr!("ui.cam_op_tool_flutes", value = &size(tool.flute_length)).to_string());
+    }
+    if tool.body_length > 0.0 {
+        said.push(tr!("ui.cam_op_tool_out", value = &size(tool.body_length)).to_string());
+    }
+    said.join(", ")
+}
+
+/// Whether `find` is `tool`'s own code, or its start up to a space: `dr 1` is a 1 in drill, not a
+/// .125 one.
+pub(crate) fn is_code(doc: &Document, tool: &Tool, find: &str) -> bool {
+    let find = find.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let code = tool_code(doc, tool).to_lowercase();
+    !find.is_empty() && code.strip_prefix(&find).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
 /// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
 pub(crate) fn enter_pressed(ui: &mut egui::Ui) -> bool {
     ui.input_mut(|i| {
@@ -5594,7 +5629,8 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
     if form.auto_holes {
         form.auto_holes_said = said_for_tool(form, taps, &size);
     }
-    form.note = Some(left_out);
+    let guessed = tool.and_then(|t| picked_by_size(app, form, t));
+    form.note = Some(guessed.map_or_else(|| left_out.clone(), |line| format!("{left_out} {line}")));
 }
 
 /// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
@@ -6388,10 +6424,13 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
     let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    // The ends of a tap's range are worked out: four places in inches, three in millimetres.
+    let step = if length_input::unit(&app.session.doc) == "in" { 25.4e-4 } else { 1e-3 };
+    let limit = |mm: f64| shown((mm / step).round() * step);
     let size = shown(tool.diameter);
-    // No hole its size is a thing to see; holes found are told in the hover.
+    // No hole its size is a thing to see, and so is a tap's guess; holes found are told in the hover.
     if form.auto_holes {
-        form.note = None;
+        form.note = picked_by_size(app, form, &tool);
         form.auto_holes_said = said_for_tool(form, taps, &size);
     } else {
         let tilted = sizes.and_then(|(least, most)| {
@@ -6401,17 +6440,28 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         });
         form.note = Some(match (tilted, sizes) {
             (Some(t), Some((least, most))) if taps => {
-                let size = format!("{}–{}", shown(least), shown(most));
+                let size = format!("{}–{}", limit(least), limit(most));
                 tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
             }
             (Some(t), _) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
             (None, None) => tr!("ui.cam_op_tap_holes_no_pitch").to_string(),
             (None, Some((least, most))) if taps => {
-                tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &shown(least), to = &shown(most)).to_string()
+                tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &limit(least), to = &limit(most)).to_string()
             }
             _ => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
         });
     }
+}
+
+/// What is said in sight of a tap's holes picked by their size and not by a thread marked in the
+/// design: a screw's clearance hole can be the next tap's drill size (a #6's free fit, #10-24).
+fn picked_by_size(app: &SolveApp, form: &OperationForm, tool: &Tool) -> Option<String> {
+    if tool.kind != ToolKind::Tap {
+        return None;
+    }
+    let st = app.session.world_state().ok()?;
+    let count = form.geometry.iter().filter(|r| tap_holes::marked_for(&st, r, tool).is_none()).count();
+    (count > 0).then(|| tr!("ui.cam_op_tap_holes_by_size", count = &count.to_string()).to_string())
 }
 
 /// What the picks' row says in its hover of the holes a new drilling picked by itself.
@@ -6499,8 +6549,19 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
         }
     }
     let added = form.geometry.len() - before;
-    form.note = Some(tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string());
+    let mut note = tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string();
     measure(app, form);
+    // A drill bigger than a hole opens it up: said, since a range typed too wide takes such holes.
+    let doc = &app.session.doc;
+    if let Some(tool) = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill) {
+        let least = tool.diameter - DRILL_FITS;
+        let small = form.geometry[before..].iter().filter(|r| form.diameters.iter().any(|(d, mm)| d == *r && *mm < least)).count();
+        if small > 0 {
+            let size = length_input::shown(doc, tool.diameter);
+            note = format!("{note} {}", tr!("ui.cam_op_holes_added_small", count = &small.to_string(), size = &size));
+        }
+    }
+    form.note = Some(note);
 }
 
 /// What a Tool orientation button asks of the work plane.

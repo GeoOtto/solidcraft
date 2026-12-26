@@ -29,11 +29,46 @@ fn the_shops_tools_are_offered_with_the_setups_machine_first() {
     let umc = crate::manufacture_tool_shelf::tests::machine("haas-umc-500");
     let ids = |machine: Option<&Machine>, find: &str| -> Vec<String> {
         let doc = Document::default();
-        offered(&shop, &job, machine, StrategyChoice::Contour, |t| list::finds(&doc, t, find)).iter().map(|(_, t)| t.tool.id.clone()).collect()
+        offered(&shop, &job, machine, StrategyChoice::Contour, |t| found(&doc, t, find)).iter().map(|(_, t)| t.tool.id.clone()).collect()
     };
     assert_eq!(ids(Some(&umc), ""), ["both", "in", "out", "far"]);
     assert_eq!(ids(None, ""), ["far", "both", "out", "in"]);
     assert_eq!(ids(Some(&umc), "far"), ["far"], "Find reaches the other machines' tools");
+}
+
+/// Six "T3 EM .75" and seven "T10 TAP .2362" stood alike in the list, and "DR 1" put every drill
+/// with a 1 in it before the 1 in ones (home PC, 2026-12-26).
+#[test]
+fn alike_tools_are_told_apart_and_a_code_typed_whole_comes_first() {
+    let made = |id: &str, kind: &str, inches: f64, flute: f64, pitch: Option<f64>| {
+        let mut t = tool(id, 3, kind);
+        (t["diameter"], t["flute_length"]) = (json!(inches * 25.4), json!(flute * 25.4));
+        t["thread_pitch"] = json!(pitch);
+        t
+    };
+    let shop = Shelf::of(
+        "500",
+        &[
+            made("small", "drill", 0.125, 1.0, None),
+            made("inch", "drill", 1.0, 4.0, None),
+            made("short", "tap", 0.25, 0.5, Some(25.4 / 20.0)),
+            made("fine", "tap", 0.25, 0.5, Some(25.4 / 28.0)),
+        ],
+    )
+    .tools;
+    let mut doc = Document::default();
+    doc.units = "in".into();
+    let look = |find: &str| {
+        let found = Found::look(&shop, find, &doc, &Manufacture::default(), None, StrategyChoice::Drill);
+        found.tools.into_iter().map(|(_, t)| t.tool).collect::<Vec<Tool>>()
+    };
+    assert_eq!(look("DR 1").first().map(|t| t.id.clone()).as_deref(), Some("inch"));
+    let taps = look("tap .25");
+    let mut alike = BTreeMap::new();
+    taps.iter().for_each(|t| *alike.entry(tool_label(&doc, t)).or_insert(0) += 1);
+    let said: Vec<String> = taps.iter().map(|t| told_apart(&doc, t, &alike)).collect();
+    assert_eq!(said, ["T3 TAP .25  20 TPI, flutes .5, out 1.5", "T3 TAP .25  28 TPI, flutes .5, out 1.5"]);
+    assert_eq!(told_apart(&doc, &taps[0], &BTreeMap::new()), "T3 TAP .25", "alone it needs no more");
 }
 
 /// The open list looks through the libraries again only when what it shows would change.
