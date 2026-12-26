@@ -4,7 +4,8 @@
 //! sides then miss each other by up to that. The kernel's region booleans close a gap up to about
 //! their own tolerance, but read a loop with one a few millionths of a millimetre wide back as
 //! "an edge not read exactly in the plane", and the whole operation was lost (George's bar,
-//! 2026-12-23: a 2D contour round flat, straight sides). Here every such corner is
+//! 2026-12-23: a 2D contour round flat, straight sides). A side drawn as a spline, as in a
+//! surface model stitched into a solid, is no different. Here every such corner is
 //! moved to where its two sides meet, before anything is made of the loop.
 
 use crate::Geometry;
@@ -89,7 +90,7 @@ pub(crate) fn geometry(g: &Geometry) -> Option<Geometry> {
 /// [`MOST_MOVED`] times the widest gap from where it ran.
 fn weld(lp: &Loop2, no_side: f64) -> Option<Loop2> {
     let line_or_arc = |s: &Seg2| matches!(s, Seg2::Line { .. } | Seg2::Arc { .. });
-    if lp.segs.len() < 2 || !lp.segs.iter().all(line_or_arc) {
+    if lp.segs.len() < 2 {
         return None;
     }
     let gaps = |segs: &[Seg2]| -> f64 { (0..segs.len()).map(|i| segs[i].end().dist(segs[(i + 1) % segs.len()].start())).fold(0.0, f64::max) };
@@ -112,6 +113,10 @@ fn weld(lp: &Loop2, no_side: f64) -> Option<Loop2> {
             let gap = p.dist(q);
             let mid = p.lerp(q, 0.5);
             let crossing = || {
+                // A free-form side meets its neighbour in the middle.
+                if !(line_or_arc(&a) && line_or_arc(&b)) {
+                    return None;
+                }
                 crate::grow::curves_meet(&a, &b)
                     .into_iter()
                     .min_by(|x, y| x.dist(mid).total_cmp(&y.dist(mid)))
@@ -130,7 +135,7 @@ fn weld(lp: &Loop2, no_side: f64) -> Option<Loop2> {
     (gaps(&segs) <= MET).then_some(Loop2 { segs })
 }
 
-/// `s`, a line or an arc, from `a` to `b`, each a hair from its own end. An arc goes through its
+/// `s` from `a` to `b`, each a hair from its own end. An arc goes through its
 /// old middle, its radius free by a hair (or as two halves): one keeping its radius would swing a half round's center
 /// many times the gap (.007 in for a .0004 in gap on a .500 slot's end: Verify Vera, 2026-12-23).
 /// An arc so flat that the gap hides its bend is its chord. `None` for a side that would vanish,
@@ -155,7 +160,26 @@ fn between(s: &Seg2, a: Vec2, b: Vec2, most: f64) -> Option<Vec<Seg2>> {
             };
             whole.or_else(halves).or_else(straight)
         }
-        _ => None,
+        _ => slid(s, a - s.start(), b - s.end()).map(|m| vec![m]).filter(near),
+    }
+}
+
+/// The free-form side `s` with its start moved by `da` and its end by `db`, everything between
+/// them by its share of both, so nothing on it moves further than an end does. `None` for a line
+/// or an arc.
+fn slid(s: &Seg2, da: Vec2, db: Vec2) -> Option<Seg2> {
+    let by = |i: usize, n: usize| da.lerp(db, i as f64 / n as f64);
+    match *s {
+        Seg2::Line { .. } | Seg2::Arc { .. } => None,
+        Seg2::Cubic { p0, p1, p2, p3 } => Some(Seg2::Cubic { p0: p0 + da, p1: p1 + by(1, 3), p2: p2 + by(2, 3), p3: p3 + db }),
+        Seg2::Conic { a, apex, b, w } => Some(Seg2::Conic { a: a + da, apex: apex + by(1, 2), b: b + db, w }),
+        Seg2::Bezier { n, mut p } => {
+            let last = usize::from(n).max(1);
+            for (i, q) in p.iter_mut().enumerate().take(last + 1) {
+                *q = *q + by(i, last);
+            }
+            Some(Seg2::Bezier { n, p })
+        }
     }
 }
 
@@ -196,7 +220,7 @@ mod tests {
                 match *s {
                     Seg2::Line { a, b } => Seg2::Line { a: a + by(0), b: b + by(1) },
                     Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: center + by(2), radius, start, sweep },
-                    other => other,
+                    other => slid(&other, by(0), by(1)).unwrap(),
                 }
             })
             .collect()
@@ -252,6 +276,12 @@ mod tests {
             closes_in_place("round with a flat", &[round, Seg2::Line { a: round.end(), b: round.start() }]);
         }
         let bend = Seg2::Arc { center: v(0.0, 0.0), radius: 500.0, start: 0.0, sweep: 0.05 };
+        // A slot whose ends are splines, as a surface model stitched into a solid draws them.
+        let bow = |a: Vec2, b: Vec2, out: f64| Seg2::Cubic { p0: a, p1: a + v(out, 0.0), p2: b + v(out, 0.0), p3: b };
+        closes_in_place(
+            "slot with spline ends",
+            &[slot[0], bow(v(40.0, -6.35), v(40.0, 6.35), 8.4), slot[2], bow(v(0.0, 6.35), v(0.0, -6.35), -8.4)],
+        );
         closes_in_place("flat bend", &[bend, Seg2::Line { a: bend.end(), b: v(400.0, 0.0) }, Seg2::Line { a: v(400.0, 0.0), b: bend.start() }]);
     }
 }

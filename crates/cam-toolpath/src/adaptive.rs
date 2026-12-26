@@ -287,13 +287,18 @@ fn plan_entering<K: Regions>(
         });
     }
     let l0 = offset_regions_until(kernel, regions, -(r + radial_stock), stop)?;
-    let mut plan = plan_centres(kernel, l0, cutter, ae, &helix_radii(helix, cutter, plunge), style, false, stop, &|_| {}, spreader(), None)?;
+    let mut plan =
+        plan_centres(kernel, l0, cutter, ae, Ways::of(&helix_radii(helix, cutter, plunge)), style, false, stop, &|_| {}, spreader(), None)?;
     plan.asked_helix = helix;
     Ok(plan)
 }
 
-/// The entry helix radii tried in turn: the one asked for, then each of [`HELIX_RADII`] smaller
-/// than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
+/// A set helix that doesn't fit is tried this much smaller (fractions of it), down to the largest of
+/// [`HELIX_RADII`]: a wide helix is quicker down than a narrow one at the same ramp angle.
+const SMALLER_HELIX: [f64; 6] = [0.95, 0.9, 0.8, 0.7, 0.6, 0.5];
+
+/// The entry helix radii tried in turn: the one asked for, then each of [`SMALLER_HELIX`] and
+/// [`HELIX_RADII`] smaller than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
 /// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
 /// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
 /// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
@@ -304,7 +309,10 @@ pub(crate) fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> V
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
     let mut radii: Vec<f64> = match helix {
         Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
-        Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
+        Some(h) => {
+            let between = SMALLER_HELIX.iter().map(|f| f * h).filter(|s| *s > HELIX_RADII[0] * cutter.radius);
+            std::iter::once(h).chain(between).chain(smaller.filter(|s| *s < h)).collect()
+        }
         None => smaller.collect(),
     };
     if plunge && cutter.centre_cutting != Some(false) {
@@ -374,7 +382,7 @@ fn plan_centres<K: Regions>(
     l0: Vec<Region2>,
     Cutter { radius: r, corner, .. }: Cutter,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     style: FrontStyle,
     lanes: bool,
     stop: Stop,
@@ -424,7 +432,7 @@ fn plan_centres<K: Regions>(
         }
     };
     let planned = |piece: Region2, at: &dyn Fn(f64), air: Option<&[Region2]>| {
-        let mut p = piece_plan(kernel, piece, r, ae, radii, style, lanes, stop, at, air)?;
+        let mut p = piece_plan(kernel, piece, r, ae, ways, style, lanes, stop, at, air)?;
         p.ridge = ridge_left(kernel, &p, r, corner, ae, stop)?;
         if let Some(at) = nearer_way_down(&p, r) {
             p.centre = at;
@@ -549,7 +557,7 @@ fn banded<K: Regions>(
     piece: &Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     stop: Stop,
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
@@ -629,7 +637,7 @@ fn banded<K: Regions>(
     // The open stock: the whole piece's fronts, as they would be cut with no band, each less
     // its stretches in the band. A front so crosses the band's edge and stops there, never runs
     // along it (along it the tool would have the band's uncut stock beside it).
-    let zp = piece_plan(kernel, piece.clone(), r, ae, radii, FrontStyle::Rounded, false, stop, reached, air)?;
+    let zp = piece_plan(kernel, piece.clone(), r, ae, ways, FrontStyle::Rounded, false, stop, reached, air)?;
     let mut fronts: Vec<Front> = Vec::with_capacity(zp.fronts.len());
     for f in zp.fronts {
         stop.check()?;
@@ -839,7 +847,7 @@ fn blended_fronts<K: Regions>(
 
 /// One way to plan a piece its own way ([`with_channels`], [`with_lane`]): `None` where the piece
 /// is not one for it.
-type Way<K> = fn(&K, &Region2, f64, f64, &[f64], Stop, &dyn Fn(f64), Option<&[Region2]>) -> Result<Option<Piece>, ToolpathError>;
+type Way<K> = fn(&K, &Region2, f64, f64, Ways<'_>, Stop, &dyn Fn(f64), Option<&[Region2]>) -> Result<Option<Piece>, ToolpathError>;
 
 /// The passes for `piece`. `lanes` lets a long corridor be cut along its length ([`with_lane`]):
 /// not for passes cut both ways, which have no way back to save (such lanes took a quarter to a
@@ -850,7 +858,7 @@ fn piece_plan<K: Regions>(
     piece: Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     style: FrontStyle,
     lanes: bool,
     stop: Stop,
@@ -860,7 +868,7 @@ fn piece_plan<K: Regions>(
     let mut planned = None;
     if style == FrontStyle::Sharp {
         for way in std::iter::once(with_channels::<K> as Way<K>).chain(lanes.then_some(with_lane::<K> as Way<K>)) {
-            match way(kernel, &piece, r, ae, radii, stop, reached, air) {
+            match way(kernel, &piece, r, ae, ways, stop, reached, air) {
                 Ok(Some(p)) => {
                     planned = Some(p);
                     break;
@@ -873,8 +881,8 @@ fn piece_plan<K: Regions>(
     let mut planned = match planned {
         Some(p) => p,
         None => {
-            let p = piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?;
-            if style == FrontStyle::Sharp { from_one_side(kernel, p, r, ae, radii, stop)? } else { p }
+            let p = piece_plan_whole(kernel, piece, r, ae, ways, style, stop, reached, air)?;
+            if style == FrontStyle::Sharp { from_one_side(kernel, p, r, ae, ways, stop)? } else { p }
         }
     };
     if style == FrontStyle::Sharp {
@@ -903,7 +911,7 @@ const ONE_SIDE_WORTH: f64 = 1.3;
 /// one that must be narrowest (round a small hole, each circle wider than the last), and the
 /// tool goes to and fro between them: a block faced off over a part with a hole cut before it
 /// took 167 in and 9 starts for 47 in of stock (George's part 9, 2026-12-24).
-fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, ways: Ways<'_>, stop: Stop) -> Result<Piece, ToolpathError> {
     let Some(seed) = planned.seed.as_deref().filter(|s| s.len() > 1) else { return Ok(planned) };
     let stock = area_of(&planned.region) - seed.iter().map(area_of).sum::<f64>();
     let length = way_length(&planned, r, ae);
@@ -913,7 +921,7 @@ fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii:
     let Some(widest) = seed.iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(planned) };
     let sound = |p: &Piece| p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none());
     let one =
-        match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
+        match piece_plan_whole(kernel, planned.region.clone(), r, ae, ways, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
             Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => {
                 Piece { open: seed.iter().filter(|s| !std::ptr::eq(*s, widest)).cloned().collect(), ..p }
             }
@@ -1300,7 +1308,7 @@ fn with_channels<K: Regions>(
     piece: &Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     stop: Stop,
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
@@ -1391,7 +1399,7 @@ fn with_channels<K: Regions>(
             }
         }
     }
-    let p = piece_plan_whole(kernel, main.clone(), r, ae, radii, FrontStyle::Sharp, stop, reached, air)?;
+    let p = piece_plan_whole(kernel, main.clone(), r, ae, ways, FrontStyle::Sharp, stop, reached, air)?;
     if p.unreached.is_some() || p.blended {
         return Ok(None);
     }
@@ -1538,7 +1546,7 @@ fn with_lane<K: Regions>(
     piece: &Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     stop: Stop,
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
@@ -1576,7 +1584,7 @@ fn with_lane<K: Regions>(
         fronts.push(Front { region: cleared.clone(), chains: vec![circle], width: ae, rounding: 0.0, links: None, post: None });
         at += ae;
     }
-    let p = piece_plan_whole(kernel, piece.clone(), r, ae, radii, FrontStyle::Sharp, stop, reached, Some(&cleared))?;
+    let p = piece_plan_whole(kernel, piece.clone(), r, ae, ways, FrontStyle::Sharp, stop, reached, Some(&cleared))?;
     if p.unreached.is_some() || p.seed.is_none() {
         return Ok(None);
     }
@@ -1834,15 +1842,15 @@ fn piece_plan_whole<K: Regions>(
     piece: Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     style: FrontStyle,
     stop: Stop,
     reached: &dyn Fn(f64),
     air: Option<&[Region2]>,
 ) -> Result<Piece, ToolpathError> {
     // Rounder fronts are a nicety: where the kernel refuses their shapes, today's fronts.
-    match piece_plan_rounding(kernel, piece.clone(), r, ae, radii, style, stop, reached, air, true) {
-        Err(ToolpathError::Kernel(_)) => piece_plan_rounding(kernel, piece, r, ae, radii, style, stop, reached, air, false),
+    match piece_plan_rounding(kernel, piece.clone(), r, ae, ways, style, stop, reached, air, true) {
+        Err(ToolpathError::Kernel(_)) => piece_plan_rounding(kernel, piece, r, ae, ways, style, stop, reached, air, false),
         other => other,
     }
 }
@@ -1854,7 +1862,7 @@ fn piece_plan_rounding<K: Regions>(
     piece: Region2,
     r: f64,
     ae: f64,
-    radii: &[f64],
+    ways: Ways<'_>,
     style: FrontStyle,
     stop: Stop,
     reached: &dyn Fn(f64),
@@ -1877,7 +1885,7 @@ fn piece_plan_rounding<K: Regions>(
     };
     let (centre, helix) = match seed.as_deref().and_then(|s| air_entry(s, r, stop).transpose()) {
         Some(at) => (at?, 0.0),
-        None => entry(&piece, r, radii, stop)?,
+        None => entry(&piece, r, ways, stop)?,
     };
     let seed = if helix == 0.0 { seed } else { None };
     let mut prev = match &seed {
@@ -1922,7 +1930,7 @@ fn piece_plan_rounding<K: Regions>(
     let band_it = seed.is_some() || !piece.holes.is_empty();
     let mut open_only = false;
     if style == FrontStyle::Blend && band_it && !BANDED_OFF.load(std::sync::atomic::Ordering::Relaxed) {
-        match banded(kernel, &piece, r, ae, radii, stop, reached, air, seed.as_deref())? {
+        match banded(kernel, &piece, r, ae, ways, stop, reached, air, seed.as_deref())? {
             Ok(p) => return Ok(p),
             // No wall: nothing near to blend toward, so fronts as for any open stock, with no
             // Note (blended whole, a plate faced from outside took half as long again).
@@ -3867,18 +3875,97 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
 /// An entry helix's centre and centre-path radius in `piece`: the centre deep inside the piece
 /// (see [`deepest_point`]) and the first of `radii` whose circle fits round it there, accepted
 /// exactly (the centre lies inside the piece, at least that radius from every boundary piece).
-pub(crate) fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+/// With [`Ways::standing`], where that place is on the stock and there is one in the piece clear of
+/// it, that one instead ([`clear_way_down`]).
+pub(crate) fn entry(piece: &Region2, r: f64, ways: Ways<'_>, stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
     let candidates = deepest_point(piece, r, stop)?;
+    let radii = ways.radii;
     for &h in radii {
         for &(c, depth) in &candidates {
             if depth > h {
-                return Ok((c, h));
+                let clear = ways.standing.map(|s| clear_way_down(piece, r, radii, s, c + Vec2::new(h, 0.0), stop)).transpose()?;
+                return Ok(clear.flatten().unwrap_or((c, h)));
             }
         }
     }
     let at = piece.outer.segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
     let h = radii.iter().copied().fold(f64::INFINITY, f64::min);
     Err(ToolpathError::NoEntry { x: at.x, y: at.y, helix_diameter: 2.0 * (h + r) })
+}
+
+/// The ways into a piece from above: the radii of the entry's circle, tried in turn, and for a tool
+/// that comes straight down the stock standing at this height, where it is known.
+#[derive(Clone, Copy)]
+pub(crate) struct Ways<'a> {
+    radii: &'a [f64],
+    standing: Option<&'a [Region2]>,
+}
+
+impl<'a> Ways<'a> {
+    pub(crate) fn of(radii: &'a [f64]) -> Self {
+        Self { radii, standing: None }
+    }
+}
+
+/// The most places [`clear_way_down`] looks at.
+const WAY_DOWN_GRID_MOST: f64 = 10_000.0;
+
+/// Where in `piece` a tool that would come straight down on the stock at `usual` can come down clear
+/// of all of `standing`: the entry's centre and radius, as [`entry`] gives them, the tool as far off
+/// the stock as it gets. A bore beside a ledge is such a place: the deepest point of the area round
+/// both can lie half over the ledge. `None`: `usual` is clear, or no such place is found.
+fn clear_way_down(
+    piece: &Region2,
+    r: f64,
+    radii: &[f64],
+    standing: &[Region2],
+    usual: Vec2,
+    stop: Stop,
+) -> Result<Option<(Vec2, f64)>, ToolpathError> {
+    let stock: Vec<crate::place::Places<'_>> = standing.iter().map(crate::place::Places::new).collect();
+    let on_stock = |p: Vec2| stock.iter().any(|s| s.around(p) != 0);
+    if !crate::landing::end_on(usual, r, &on_stock) {
+        return Ok(None);
+    }
+    let (segs, edges) = (boundary_segs(std::slice::from_ref(piece)), boundary_segs(standing));
+    let places = crate::place::Places::new(piece);
+    let least = radii.iter().copied().fold(f64::INFINITY, f64::min);
+    let Some([x0, y0, x1, y1]) = segs.iter().map(run_box).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]) else {
+        return Ok(None);
+    };
+    let (w, h) = (x1 - x0, y1 - y0);
+    if !(least.is_finite() && w.is_finite() && h.is_finite()) {
+        return Ok(None);
+    }
+    // The middles of the openings in the stock, where a bore the tool only just fits is clear, then a
+    // grid.
+    let middles = standing.iter().flat_map(|g| &g.holes).filter_map(|hole| {
+        let b = hole.segs.iter().map(run_box).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        Some(Vec2::new(0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3])))
+    });
+    let cell = (r / 4.0).max((w * h / WAY_DOWN_GRID_MOST).sqrt()).max(w.max(h) / WAY_DOWN_GRID_MOST);
+    let (nx, ny) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+    let grid = (0..nx).flat_map(|i| (0..ny).map(move |j| Vec2::new(x0 + (i as f64 + 0.5) * cell, y0 + (j as f64 + 0.5) * cell)));
+    let mut best: Option<(f64, Vec2, f64)> = None;
+    for at in middles.chain(grid) {
+        stop.check()?;
+        let centre = at - Vec2::new(least, 0.0);
+        if on_stock(at) || places.around(centre) == 0 || crate::landing::end_on(at, r, &on_stock) {
+            continue;
+        }
+        // Farther off than this is no safer.
+        let off = edges.iter().map(|s| s.distance_to(at)).fold(1.25 * r, f64::min);
+        if best.is_none_or(|(b, _, _)| off > b + TOL) {
+            let depth = depth_in(&places, &segs, centre);
+            if depth > least {
+                best = Some((off, centre, depth));
+            }
+        }
+    }
+    let Some((off, centre, depth)) = best else { return Ok(None) };
+    // The widest circle that fits there and still starts as far off the stock.
+    let fits = |h: f64| depth > h && h - least <= off - r && !crate::landing::end_on(centre + Vec2::new(h, 0.0), r, &on_stock);
+    Ok(Some((centre, radii.iter().copied().find(|&h| fits(h)).unwrap_or(least))))
 }
 
 /// How far past the air's edge the finish ring counts as in the air (see [`out_of_air`]): the
@@ -5601,7 +5688,9 @@ pub fn clear_level_kept<K: Regions>(
                 let began = slow_start();
                 let planning = |share: f64| progress(PLAN_SHARE * share);
                 let radii = helix_radii(helix, cutter, plunge);
-                let mut plan = plan_centres(kernel, t.to_vec(), cutter, ae, &radii, style, !feeds.both_ways, stop, &planning, spread, air)?;
+                // With no ramp the tool looks for a way down clear of the stock standing here.
+                let ways = Ways { radii: &radii, standing: material.filter(|_| plunge) };
+                let mut plan = plan_centres(kernel, t.to_vec(), cutter, ae, ways, style, !feeds.both_ways, stop, &planning, spread, air)?;
                 slow_end(began, "clearing: planning the passes");
                 plan.asked_helix = helix;
                 (plan, if material.is_some() { Vec::new() } else { grow(kernel, t, r, stop)? })
@@ -6171,9 +6260,10 @@ fn findings_of<K: Regions>(
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
     // A set helix that didn't fit was made smaller to fit (George's screenshot 2026-12-09: a
-    // whole area left uncut for want of room for the asked helix).
+    // whole area left uncut for want of room for the asked helix). One entered from the air beside
+    // the stock comes straight down there and needs none.
     if let Some(asked) = plan.asked_helix {
-        for piece in plan.pieces.iter().filter(|p| p.helix < asked - TOL) {
+        for piece in plan.pieces.iter().filter(|p| p.seed.is_none() && p.helix < asked - TOL) {
             out.push(Finding {
                 at: at3(piece.centre),
                 kind: FindingKind::note(
@@ -6435,7 +6525,7 @@ mod tests {
             let air = kernel.region_boolean(&centres, &stock, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
             let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
             let radii = helix_radii(None, cutter, true);
-            let made = plan_centres(&kernel, centres, cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
+            let made = plan_centres(&kernel, centres, cutter, ae, Ways::of(&radii), FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
             let first = made.unwrap().pieces.remove(0).fronts.remove(0);
             assert!((first.width - ae).abs() < 1e-9, "corner {corner}: the first pass is {} wide", first.width);
         }
@@ -6493,7 +6583,8 @@ mod tests {
             let air = kernel.region_boolean(&centres, &reach, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
             let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
             let radii = helix_radii(None, cutter, true);
-            let made = plan_centres(&kernel, centres, cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air)).unwrap();
+            let made = plan_centres(&kernel, centres, cutter, ae, Ways::of(&radii), FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air))
+                .unwrap();
             for piece in &made.pieces {
                 let again: f64 = piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum();
                 assert!(piece.unreached.is_none() && !piece.fronts.is_empty());
@@ -6539,8 +6630,19 @@ mod tests {
             let plan = |corner: f64| {
                 let cutter = Cutter { radius: r, centre_cutting: None, corner };
                 let radii = helix_radii(None, cutter, true);
-                let made =
-                    plan_centres(&kernel, vec![centres.clone()], cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
+                let made = plan_centres(
+                    &kernel,
+                    vec![centres.clone()],
+                    cutter,
+                    ae,
+                    Ways::of(&radii),
+                    FrontStyle::Sharp,
+                    true,
+                    Stop::NEVER,
+                    &|_| {},
+                    None,
+                    Some(&air),
+                );
                 made.unwrap().pieces.remove(0)
             };
             let flat = plan(0.0);
@@ -6576,8 +6678,19 @@ mod tests {
             for corner in [0.0, r] {
                 let cutter = Cutter { radius: r, centre_cutting: None, corner };
                 let radii = helix_radii(None, cutter, true);
-                let made =
-                    plan_centres(&kernel, vec![slotted.clone()], cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
+                let made = plan_centres(
+                    &kernel,
+                    vec![slotted.clone()],
+                    cutter,
+                    ae,
+                    Ways::of(&radii),
+                    FrontStyle::Sharp,
+                    true,
+                    Stop::NEVER,
+                    &|_| {},
+                    None,
+                    Some(&air),
+                );
                 let made = made.unwrap().pieces.remove(0);
                 assert!(made.unreached.is_none() && made.fronts.len() > made.closed_by + 1, "circles go up the channel");
                 let expected = corner > 0.0 && farthest(&made) > 0.53 * ae;
@@ -6859,8 +6972,8 @@ mod tests {
             assert!(c.dist(Vec2::new(50.0, 30.0)) > 20.0 + d - 1e-9 && d > 10.0, "{c:?} {d}");
         }
         // The helix radius: the first that fits; none fits a strip narrower than the smallest.
-        assert_eq!(entry(&strip, 1.0, &[3.0, 1.5], Stop::NEVER).unwrap().1, 1.5);
+        assert_eq!(entry(&strip, 1.0, Ways::of(&[3.0, 1.5]), Stop::NEVER).unwrap().1, 1.5);
         let narrow = Region2 { outer: rect(0.0, 0.0, 200.0, 2.0), holes: vec![] };
-        assert!(matches!(entry(&narrow, 1.0, &[3.0, 1.5], Stop::NEVER), Err(ToolpathError::NoEntry { .. })));
+        assert!(matches!(entry(&narrow, 1.0, Ways::of(&[3.0, 1.5]), Stop::NEVER), Err(ToolpathError::NoEntry { .. })));
     }
 }

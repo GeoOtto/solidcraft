@@ -1533,7 +1533,7 @@ pub(super) fn rebuild(
             if !moves.is_empty() {
                 faced_all_of(st, setup, original, tool, moves, (low, bottom + passes.axial_stock_to_leave), stock)?;
             }
-            Strategy::Face { passes, ends: None }
+            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default() }
         }
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
@@ -1589,6 +1589,7 @@ pub(super) fn rebuild(
                 entry: None,
                 open_chain,
                 sides,
+                full_passes: false,
             }
         }
         RebuildKind::Pocket2d | RebuildKind::Adaptive2d => {

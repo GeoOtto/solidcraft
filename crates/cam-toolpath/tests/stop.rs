@@ -265,7 +265,7 @@ fn of_regions() -> Geometry {
 #[test]
 fn face_hears_stop() {
     let small = Passes { stepover: 0.01 * IN, stepdown: 0.01 * IN, ..passes() };
-    both("face", Strategy::Face { passes: small, ends: None }, &mill(), &Geometry::default());
+    both("face", Strategy::Face { passes: small, ends: None, finish_depth: 0.0, direction: Default::default() }, &mill(), &Geometry::default());
 }
 
 #[test]
@@ -281,6 +281,7 @@ fn contour_hears_stop() {
         tabs: None,
         entry: None,
         sides: vec![],
+        full_passes: false,
     };
     both("contour outside", st(Side::Outside, 20), &mill(), &of_regions());
     both("contour inside", st(Side::Inside, 20), &mill(), &of_regions());

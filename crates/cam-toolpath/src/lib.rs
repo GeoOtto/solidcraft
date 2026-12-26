@@ -48,13 +48,17 @@ pub mod fixtures;
 pub mod floor_left;
 mod geom2;
 mod grow;
+mod heavy;
 mod joined;
+pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
 pub mod link;
+mod middle;
 pub mod offset;
 mod open_floor;
 pub mod outline;
+pub mod open_air;
 pub mod open_chain;
 mod place;
 pub mod pocket;
@@ -70,6 +74,7 @@ mod tabs;
 pub mod thread;
 pub mod trace;
 mod trim;
+mod turned;
 pub mod uncut;
 mod weld;
 
@@ -82,7 +87,7 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
+    Compensation, Coolant, CutDirection, FaceDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes,
     ProbeLeftOut, Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
@@ -126,6 +131,8 @@ pub struct Geometry {
     /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
     /// checked against.
     pub obstacles: Vec<probe::Obstacle>,
+    /// A body of the part could not be read, so `obstacles` doesn't have all of it.
+    pub part_unread: bool,
     /// The fixtures (a library one by use id, a body of the design by name) that are among a
     /// probing's `obstacles`: checked, so not named as unchecked.
     pub probe_checked: Vec<String>,
@@ -179,6 +186,9 @@ pub struct Geometry {
     /// For a 2D contour whose loops are not all cut on its `side`: the picks in groups, each cut on
     /// one side by itself, one after the other. The rest of this geometry is then empty.
     pub by_side: Vec<SideGroup>,
+    /// The stock, the part and the pieces beside them as boxes: outside them a way down goes at
+    /// rapid ([`open_air::open_beside`]). `None`: not known, and every way down there is fed.
+    pub metal: Option<open_air::Metal>,
 }
 
 /// Loops (or open runs) of a 2D contour cut on one side.
@@ -1021,9 +1031,16 @@ fn made<K: Regions>(
     let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
     let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
+    // Whether the tool may come down at rapid over a place outside the metal: by the setup's own
+    // fixtures, as none at all is not known.
+    let bands = fixtures::Column::of(tool).bands;
+    let beside = |at: Vec2, z: f64| match (&geometry.metal, workholding) {
+        (Some(metal), Some(fx)) if keeps_out => open_air::open_beside(at, z, &bands, metal, fx),
+        _ => Ok(false),
+    };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
-        Strategy::Face { passes, ends } => {
+        Strategy::Face { passes, ends, finish_depth, direction } => {
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
             let area = if !geometry.regions.is_empty() {
                 Some(face::regions_bounds(&geometry.regions)?)
@@ -1051,21 +1068,37 @@ fn made<K: Regions>(
                     .filter(|(_, hi)| hi[2] > passes.bottom)
                     .map(|(lo, hi)| ([lo[0], lo[1]], [hi[0], hi[1]])),
             };
-            let outline = around.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
-            match (area, fixtures) {
-                (Some(area), Some(fx)) => {
-                    let (moves, found) = face_around(kernel, area, outline, cutter, passes, ends, &feeds, fx, tool, stop)?;
-                    findings = found;
-                    moves
+            // With no face picked the area is the stock itself.
+            let metal = around.or(area.filter(|_| geometry.regions.is_empty()));
+            let outline = metal.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
+            let rows = |area: face::Rect, metal: Option<face::Rect>, outline: face::Rect, fixtures: Option<&dyn fixtures::Fixtures>| match fixtures {
+                Some(fx) => face_around(kernel, area, metal, cutter, passes, *finish_depth, ends, &feeds, fx, tool, stop),
+                None => {
+                    let moves = face::face_in(area, metal, cutter, passes, &face::levels(passes, *finish_depth)?, ends, &feeds)?;
+                    Ok((moves, over_stock(area, outline, cutter, passes, ends).into_iter().collect()))
                 }
-                (Some(area), None) => {
-                    let moves = face::face(area, cutter, passes, ends, &feeds)?;
-                    findings.extend(over_stock(area, outline, cutter, passes, ends));
+            };
+            match area {
+                Some(area) => {
+                    let along_x = || rows(area, metal, outline, fixtures);
+                    let along_y = || {
+                        let fixtures = fixtures.map(turned::Turned::new);
+                        let fixtures = fixtures.as_ref().map(|f| f as &dyn fixtures::Fixtures);
+                        let (mut moves, mut found) = rows(turned::rect(area), metal.map(turned::rect), turned::rect(outline), fixtures)?;
+                        turned::turned_back(&mut moves, &mut found);
+                        Ok::<_, ToolpathError>((moves, found))
+                    };
+                    let (moves, found) = match direction {
+                        FaceDirection::AlongX => along_x()?,
+                        FaceDirection::AlongY => along_y()?,
+                        FaceDirection::Automatic => face::quicker(along_x()?, along_y()),
+                    };
+                    findings.extend(found);
                     moves
                 }
                 // Carried stock holding nothing between the face's bottom and its top: nothing to
                 // face. Said as a finding at the face's bottom, never a silent empty toolpath (Ben, #158).
-                (None, _) => {
+                None => {
                     findings.push(Finding {
                         at: [0.0, 0.0, passes.bottom],
                         kind: FindingKind::note(
@@ -1080,7 +1113,7 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, .. }
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, full_passes, .. }
             if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
         {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
@@ -1091,7 +1124,7 @@ fn made<K: Regions>(
             comp_placed = true;
             let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
             let part: Vec<&probe::Obstacle> = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part).collect();
-            let run = open_chain::RunOut { stock, part: &part, floor: passes.bottom };
+            let run = open_chain::RunOut { stock, part: &part, whole_part: !geometry.part_unread, floor: passes.bottom };
             let mut moves = Vec::new();
             if !geometry.open_chains.is_empty() {
                 let (open, found) = open_chain::open_chain_passes(
@@ -1105,6 +1138,9 @@ fn made<K: Regions>(
                     flutes_of(tool),
                     &run,
                     keep.as_ref(),
+                    remaining,
+                    *full_passes,
+                    Some(&beside),
                     &feeds,
                     stop,
                 )?;
@@ -1173,6 +1209,7 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     comp.as_ref(),
                     remaining,
+                    *full_passes,
                     &feeds,
                     stop,
                 );
@@ -1194,7 +1231,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, full_passes, .. } => {
             let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
             comp_placed = true;
             let entry = entry.map(|p| {
@@ -1224,8 +1261,11 @@ fn made<K: Regions>(
                     + f64::from(*finish_passes) * finish_stepover.max(0.0)
                     + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0);
                 let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
-                let part: Vec<&probe::Obstacle> =
-                    geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL).collect();
+                let part: Vec<&probe::Obstacle> = geometry
+                    .obstacles
+                    .iter()
+                    .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + fixtures::PART_TOUCH)
+                    .collect();
                 let o = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach, &part, passes.bottom)?;
                 opened_notes = o.notes;
                 // Come in on a run-out, in the air past the stock, unless a start was picked
@@ -1253,6 +1293,7 @@ fn made<K: Regions>(
                 keep.as_ref(),
                 comp.as_ref(),
                 remaining,
+                *full_passes,
                 &feeds,
                 stop,
             )?;
@@ -1535,7 +1576,7 @@ fn made<K: Regions>(
                         geometry
                             .obstacles
                             .iter()
-                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL)
+                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + fixtures::PART_TOUCH)
                             .flat_map(|o| o.regions.iter().map(|r| Region2 { outer: r.outer.clone(), holes: Vec::new() })),
                     );
                     let floor = match part.is_empty() {
@@ -1904,7 +1945,7 @@ fn made<K: Regions>(
                         // Where it starts it already is, on the edge of the keep-out as often as not.
                         clip::clear_of(kernel, &[solidcraft_math::Seg2::Line { a: from + (to - from) * 0.05, b: to }], fence, stop)
                     };
-                    feet.keep_off(entry::rapids_down(&moves, &e, stop)?, &free, stop)?
+                    feet.keep_off(entry::rapids_down(&moves, &e, &beside, stop)?, &free, stop)?
                 }
                 None => moves,
             }
@@ -2201,6 +2242,15 @@ fn clear_around<K: Regions>(
     Ok((moves, findings))
 }
 
+/// What a face says when its tool comes down with stock under it: three of [`over_stock`], then its
+/// rings. Of its two ways the one that says none of these is taken ([`face::quicker`]).
+const DOWN_ON_STOCK: [&str; 4] = [
+    "The picked face is smaller than the stock: passes end {} short of the stock's edge, so the tool comes down on top of it unless it is already cut away there. A face mill can't do that",
+    "The picked face is smaller than the stock: passes end only {} past the stock, less than half the tool, so the tool comes down with its edge over it unless it is already cut away there",
+    "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do",
+    "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do",
+];
+
 /// A finding when a facing pass's ends stop less than half the cutter past `stock`, the outline of
 /// the metal standing over the face's bottom (a picked face can be smaller than it): the tool comes
 /// down onto each depth with its edge, or all of it, over the metal there.
@@ -2209,15 +2259,9 @@ fn over_stock(area: face::Rect, stock: face::Rect, cutter: Cutter, passes: &Pass
     let past = ends.extension + (stock.0[0] - x0).min(x1 - stock.1[0]);
     let smaller = past < ends.extension - geom2::TOL;
     let text = match (past < 0.0, smaller) {
-        (true, _) => {
-            "The picked face is smaller than the stock: passes end {} short of the stock's edge, so the tool comes down on top of it unless it is already cut away there. A face mill can't do that"
-        }
-        (false, true) => {
-            "The picked face is smaller than the stock: passes end only {} past the stock, less than half the tool, so the tool comes down with its edge over it unless it is already cut away there"
-        }
-        (false, false) => {
-            "Passes end {} past the stock, less than half the tool: the tool comes down with its edge over the stock, which a face mill can't do"
-        }
+        (true, _) => DOWN_ON_STOCK[0],
+        (false, true) => DOWN_ON_STOCK[1],
+        (false, false) => DOWN_ON_STOCK[2],
     };
     (past < cutter.radius - geom2::TOL).then(|| Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[past.abs()]) })
 }
@@ -2229,9 +2273,10 @@ fn over_stock(area: face::Rect, stock: face::Rect, cutter: Cutter, passes: &Pass
 fn face_around<K: Regions>(
     kernel: &K,
     area: face::Rect,
-    outline: face::Rect,
+    metal: Option<face::Rect>,
     cutter: Cutter,
     passes: &Passes,
+    finish: f64,
     ends: FaceEnds,
     feeds: &Feeds,
     fx: &dyn fixtures::Fixtures,
@@ -2239,6 +2284,7 @@ fn face_around<K: Regions>(
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let lifted = fixtures::KeepOut::lift(fx, passes);
+    let outline = metal.unwrap_or(area);
     let ([x0, y0], [x1, y1]) = area;
     let rect = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
         let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
@@ -2257,7 +2303,7 @@ fn face_around<K: Regions>(
         Ok(rect([sx0, sy0 - SWEPT_OPENING], [sx1, sy1 + SWEPT_OPENING]))
     };
     let sweep = sweep_of(ends)?;
-    let levels = depth_levels(&lifted)?;
+    let levels = face::levels(&lifted, finish)?;
     if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
         // nothing, with the fixture in the way named (Verify Vera, #209).
@@ -2271,10 +2317,16 @@ fn face_around<K: Regions>(
                 }
             }
         }
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, outline, cutter, passes, ends).into_iter().collect()));
+        return Ok((
+            face::face_in(area, metal, cutter, &lifted, &levels, ends, feeds)?,
+            over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
+        ));
     }
     if !keep.reaches(kernel, &sweep, &levels)? {
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, outline, cutter, passes, ends).into_iter().collect()));
+        return Ok((
+            face::face_in(area, metal, cutter, &lifted, &levels, ends, feeds)?,
+            over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
+        ));
     }
     // Rows that only just leave the stock may still clear what the longer ones run into.
     let short = FaceEnds { extension: ends.extension.min(cutter.radius + face::RUN_OUT), arc_radius: 0.0 };
@@ -2287,7 +2339,7 @@ fn face_around<K: Regions>(
     };
     if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
         let found = [shortened].into_iter().chain(over_stock(area, outline, cutter, passes, short)).collect();
-        return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &lifted, &levels, short, feeds)?, found));
     }
     // Only jaws under the face, and nothing standing beside it: rows as deep as the tool touches
     // nothing, with how close they run said, and in red where they stop over a jaw (George's card,
@@ -2313,16 +2365,14 @@ fn face_around<K: Regions>(
     {
         // Before it stops over what stands there: the way across that is clear at every depth.
         if clear < levels.len()
-            && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened.clone())?
+            && let Some(made) = face_beside(kernel, (area, metal), cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened.clone())?
             && !made.1.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
         {
             return Ok(made);
         }
         let sweep = sweep_of(by)?;
         let mut found = Vec::new();
-        let mut cut = lifted.clone();
         if let Some(&z) = levels.get(clear) {
-            cut.bottom = last - cut.axial_stock_to_leave;
             if let Some(fixture) = touching.blocking(kernel, &sweep, z)? {
                 found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
             }
@@ -2333,10 +2383,10 @@ fn face_around<K: Regions>(
         found.extend(close_over(kernel, &keep, &sweep, last)?);
         found.extend((by != ends).then_some(shortened));
         found.extend(over_stock(area, outline, cutter, passes, by));
-        return Ok((face::face(area, cutter, &cut, by, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &lifted, levels.get(..clear).unwrap_or(&levels), by, feeds)?, found));
     }
     if tool.kind == solidcraft_cam_model::ToolKind::FaceMill
-        && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
+        && let Some(made) = face_beside(kernel, (area, metal), cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
     {
         return Ok(made);
     }
@@ -2349,11 +2399,14 @@ fn face_around<K: Regions>(
             &[],
         ),
     });
+    if finish > 0.0 {
+        let text = "The finish depth of {} was not used: the rings go down in even depths";
+        findings.push(Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[finish]) });
+    }
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
     if let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)) {
-        let text = "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do";
-        findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
+        findings.push(Finding { at: m.to, kind: FindingKind::note(DOWN_ON_STOCK[3], &[]) });
     }
     Ok((moves, findings))
 }
@@ -2368,7 +2421,7 @@ fn face_around<K: Regions>(
 #[allow(clippy::too_many_arguments)]
 fn face_beside<K: Regions>(
     kernel: &K,
-    [area, outline]: [face::Rect; 2],
+    (area, metal): (face::Rect, Option<face::Rect>),
     cutter: Cutter,
     passes: &Passes,
     ends: [FaceEnds; 2],
@@ -2472,7 +2525,8 @@ fn face_beside<K: Regions>(
     let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
     let to = |p: [f64; 3]| if across { back(p) } else { p };
     let [low, high] = of([area.0, area.1]);
-    let mut moves = face::face_between((low, high), rows, passes, by, feeds)?;
+    let around = metal.map(|m| of([m.0, m.1])).map(|[low, high]| (low, high));
+    let mut moves = face::face_between((low, high), around, rows, cutter, passes, levels, by, feeds)?;
     for m in &mut moves {
         m.to = to(m.to);
         if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
@@ -2510,8 +2564,7 @@ fn face_beside<K: Regions>(
     if by != ends[0] {
         findings.push(shortened);
     }
-    let [stock_low, stock_high] = of([outline.0, outline.1]);
-    findings.extend(over_stock((low, high), (stock_low, stock_high), cutter, passes, by).map(|f| Finding { at: to(f.at), ..f }));
+    findings.extend(over_stock((low, high), around.unwrap_or((low, high)), cutter, passes, by).map(|f| Finding { at: to(f.at), ..f }));
     Ok(Some((moves, findings)))
 }
 
@@ -2564,7 +2617,7 @@ fn floors_run_off<K: Regions>(
     // What stands over the depth being cut (the tool's column passes through every height above
     // it), and the whole part for how far the stock stands past it.
     let part = |above: f64| -> Vec<Region2> {
-        let kept = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > above + geom2::TOL);
+        let kept = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > above + fixtures::PART_TOUCH);
         kept.flat_map(|o| o.regions.iter().cloned()).collect()
     };
     let standing = part(passes.bottom);
