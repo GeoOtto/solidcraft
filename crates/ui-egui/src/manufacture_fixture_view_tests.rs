@@ -90,12 +90,12 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     assert!(!opaque.tris.is_empty() && opaque.glass.is_empty(), "opaque at 100%");
     assert_ne!(scene_key(&h.app), shown_key, "the slider draws the scene again");
     h.app.preferences.cam_fixture_opacity = DEFAULT_OPACITY;
-    HIDDEN.store(true, Ordering::Release);
+    drawing().hidden.store(true, Ordering::Release);
     let mut hidden = GpuScene::default();
     add_to_scene(&h.app, &mut hidden);
     assert!(hidden.tris.is_empty() && hidden.glass.is_empty(), "the eye hides it");
     assert_ne!(scene_key(&h.app), shown_key, "hiding draws the scene again");
-    HIDDEN.store(false, Ordering::Release);
+    drawing().hidden.store(false, Ordering::Release);
     // The eye on its card in the open setup form hides that piece alone.
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
     let form = crate::manufacture_window::edit_setup_form(&h.app, &program, &program["setups"][0]);
@@ -103,7 +103,7 @@ fn a_picked_setup_draws_its_vise_once_the_thread_has_read_it() {
     let edited = shown_setup(&h.app).unwrap();
     for _ in 0..600 {
         let _ = answer(&h.app, &ctx, edited.clone(), library_folder(&h.app, false));
-        if !BUSY.load(Ordering::Acquire) {
+        if !drawing().busy.load(Ordering::Acquire) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
