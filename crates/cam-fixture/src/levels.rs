@@ -74,8 +74,13 @@ impl Face {
         part
     }
 
-    /// Whether the face's edges go as far as its box says it does. One left out would show here.
+    /// Whether the face's edges go as far as its box says it does, and no straight one further. One
+    /// left out, or a wrong box, would show here.
     fn edges_reach_all(&self) -> bool {
+        let inside = |p: &[f64; 3]| (0..3).all(|k| p[k] >= self.whole.0[k] - TOUCH && p[k] <= self.whole.1[k] + TOUCH);
+        if !self.edges.iter().all(|e| if let Edge::Straight { ends, .. } = e { ends.iter().all(inside) } else { true }) {
+            return false;
+        }
         let all = self.edges.iter().filter_map(|e| e.part(f64::NEG_INFINITY, f64::INFINITY)).reduce(|a, b| {
             let of = |f: fn(f64, f64) -> f64, a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| f(a[k], b[k]));
             (of(f64::min, a.0, b.0), of(f64::max, a.1, b.1))
@@ -164,10 +169,12 @@ fn cut_at(faces: &[Face], low: f64, high: f64, cuts: &[f64]) -> Vec<Corners> {
         under = here;
     }
     out.append(&mut under);
-    // The corners tell of metal the levels left out: one of the tail of a wedge, say.
-    let held = |p: &[f64; 3]| out.iter().any(|b| (0..3).all(|k| p[k] >= b.0[k] - TOUCH && p[k] <= b.1[k] + TOUCH));
-    let corners = faces.iter().flat_map(|f| &f.edges).filter_map(|e| if let Edge::Straight { ends, .. } = e { Some(ends) } else { None });
-    if !corners.flatten().all(held) {
+    // The edges' ends and middles, each at its own height, tell of metal the levels left out: the
+    // tail of a wedge, or an edge a hair off level that ends at a cut.
+    let held = |p: [f64; 3]| out.iter().any(|b| (0..3).all(|k| p[k] >= b.0[k] - TOUCH && p[k] <= b.1[k] + TOUCH));
+    let straight = |e: &Edge| if let Edge::Straight { ends, .. } = e { Some(*ends) } else { None };
+    let held_edge = |[a, b]: [[f64; 3]; 2]| held(a) && held(b) && held([0, 1, 2].map(|k| 0.5 * (a[k] + b[k])));
+    if !faces.iter().flat_map(|f| &f.edges).filter_map(straight).all(held_edge) {
         return Vec::new();
     }
     // A face too thin to count at any level lies over or under metal that a box holds. One that

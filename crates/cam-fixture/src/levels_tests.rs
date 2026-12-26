@@ -292,3 +292,33 @@ fn the_boxes_hold_all_the_metal_under_any_outline() {
     }
     assert!(freed > 1500, "the open room is mostly kept open: {freed}");
 }
+
+/// A step of any small height on the bed, wider than the housing over it: held, whichever level it
+/// is joined to.
+#[test]
+fn a_thin_step_wider_than_the_housing_is_held() {
+    for thin in [1e-4, 5e-3, 0.012, 0.0254, 0.06] {
+        let step = 60.0 + thin;
+        let (faces, levels) =
+            drawn(&[[0.0, 0.0], [300.0, 0.0], [300.0, 88.0], [250.0, 88.0], [250.0, step], [200.0, step], [200.0, 60.0], [0.0, 60.0]], 100.0);
+        let boxes = boxes_by_level(&faces, &levels);
+        for y in [200.1, 225.0, 249.9] {
+            assert!(inside(&boxes, [50.0, y, step - 1e-9]) || boxes.is_empty(), "{thin}: {boxes:?}");
+        }
+        assert!(!boxes.is_empty() && !inside(&boxes, [50.0, 100.0, 60.2]), "{thin}: {boxes:?}");
+    }
+}
+
+/// A bed a hair off level: its top still ends the bed, and its high end is held.
+#[test]
+fn a_bed_a_hair_off_level_is_held_to_its_high_end() {
+    for tilt in [1e-5, 4e-3, 0.02, 0.3] {
+        let side = [[0.0, 0.0], [300.0, 0.0], [300.0, 88.0], [250.0, 88.0], [250.0, 60.0], [0.0, 60.0 + tilt]];
+        let (faces, _) = drawn(&side, 100.0);
+        let boxes = boxes_by_level(&faces, &[60.0]);
+        for t in [0.0, 0.25, 0.5, 0.9] {
+            let top = 60.0 + tilt * (1.0 - t);
+            assert!(inside(&boxes, [50.0, 250.0 * t, top - 1e-9]) || boxes.is_empty(), "{tilt} {t}: {boxes:?}");
+        }
+    }
+}
