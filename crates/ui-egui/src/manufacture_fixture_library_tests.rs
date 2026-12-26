@@ -347,6 +347,20 @@ fn the_list_shows_every_fixture_by_its_kind_as_pictures_or_lines() {
     form_mut(&mut h.app).unwrap().find = "tall".into();
     h.frames(2);
     assert!(at("riser").is_some() && at("vise").is_none() && at("vise-on-it").is_none());
+
+    // The one with the star stands first among its kind, whichever was put in first.
+    let f = form_mut(&mut h.app).unwrap();
+    f.find.clear();
+    let mut second = f.fixtures.iter().find(|(d, _, _)| d.id == "vise").unwrap().clone();
+    second.0.id = "vise-2".into();
+    f.fixtures.push(second);
+    f.default_fixture = None;
+    h.frames(2);
+    let above = |a: &str, b: &str| at(a).unwrap().top() < at(b).unwrap().top();
+    assert!(above("vise", "vise-2"));
+    form_mut(&mut h.app).unwrap().default_fixture = Some("vise-2".into());
+    h.frames(2);
+    assert!(above("vise-2", "vise"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

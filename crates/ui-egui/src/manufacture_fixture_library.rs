@@ -213,12 +213,7 @@ impl LibraryForm {
         let picture = saved_pictures(self.fixtures.iter().map(|(def, _, _)| def), &built);
         let fixtures = built["fixtures"].as_array().into_iter().flatten();
         self.saved = fixtures
-            .map(|b| Saved {
-                id: text(&b["id"]),
-                name: text(&b["name"]),
-                picture,
-                pieces: b["pieces"].as_array().map_or(0, Vec::len),
-            })
+            .map(|b| Saved { id: text(&b["id"]), name: text(&b["name"]), picture, pieces: b["pieces"].as_array().map_or(0, Vec::len) })
             .collect();
     }
 }
@@ -739,13 +734,15 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
     let mut any = false;
     let mut renaming = f.renaming.take();
     for ((key, kinds), title) in GROUPS.into_iter().zip(group_names()) {
-        let defs: Vec<(usize, &FixtureDef)> = f
+        let mut defs: Vec<(usize, &FixtureDef)> = f
             .fixtures
             .iter()
             .enumerate()
             .map(|(i, (def, _, _))| (i, def))
             .filter(|(_, def)| kinds.contains(&def.kind) && crate::manufacture_fixture_build::found_by(def, &f.find))
             .collect();
+        // The one with the star first, as where a setup picks one.
+        defs.sort_by_key(|(_, def)| f.default_fixture.as_deref() != Some(def.id.as_str()));
         let typed = f.find.trim().to_lowercase();
         let saved: Vec<&Saved> =
             if kinds.is_empty() { f.saved.iter().filter(|s| s.name.to_lowercase().contains(&typed)).collect() } else { Vec::new() };
