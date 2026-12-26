@@ -3258,6 +3258,16 @@ fn a_face_close_over_the_jaws_is_cut_in_rows_to_its_depth() {
     assert!((low + 0.05 * IN).abs() < 1e-9, "{low}");
     assert!(into.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", into.findings);
     assert!(says(&into, "rings").is_none(), "{:?}", into.findings);
+    // Half a thou under it is touching too: no vise is placed that well.
+    let level = inch_face(3.0, None, Some(&jaws(0.0005)));
+    assert!(
+        level.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")),
+        "{:?}",
+        level.findings
+    );
+    assert!(level.moves.iter().all(|m| m.to[2] > floor + 0.01 * IN), "{:?}", level.findings);
+    let two = says(&inch_face(3.0, None, Some(&jaws(0.002))), "closer than").expect("two thou clears");
+    assert!(two[0] > 0.0, "{two:?}");
     // Jaws as high as the stock: no row clears them at any depth, so the face goes round them.
     assert!(says(&inch_face(3.0, None, Some(&jaws(-0.2))), "Faced in rings").is_some());
 }
