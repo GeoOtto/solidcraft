@@ -27,17 +27,98 @@ const THIN: f64 = 0.02;
 /// Two sides this close are the same side, mm.
 const SAME: f64 = 1e-6;
 
-/// The boxes of a solid with these `faces`' boxes, cut at the heights `levels`. As many levels
+/// A face of the solid: the box that holds all of it and, for a flat face whose every edge is
+/// known, its edges. The part of a flat face between two heights is spanned by the parts of its
+/// edges there (its section at either height runs from edge to edge), so an L-shaped side counts
+/// at each level only as far as it reaches there: a housing flush with the bed's side doesn't
+/// carry the bed up with it.
+#[derive(Clone, Debug)]
+pub struct Face {
+    pub whole: Corners,
+    /// No edges: the whole box counts at every level it reaches.
+    pub edges: Vec<Edge>,
+}
+
+/// An edge of a flat face, with how far off its curve it may run, mm.
+#[derive(Clone, Copy, Debug)]
+pub enum Edge {
+    /// A straight one, by its ends.
+    Straight { ends: [[f64; 3]; 2], tolerance: f64 },
+    /// Any other, by a box that holds it.
+    Within(Corners),
+}
+
+impl Face {
+    /// The box of what of the face lies between the heights `low` and `high`, reaching a hair past
+    /// them up and down. An edge that lies at one of them belongs to the level beyond it.
+    fn part(&self, low: f64, high: f64) -> Corners {
+        let mut all: Option<Corners> = None;
+        for e in &self.edges {
+            let Some(b) = e.part(low + PAST, high - PAST) else { continue };
+            let sum = all.get_or_insert(b);
+            for k in 0..3 {
+                (sum.0[k], sum.1[k]) = (sum.0[k].min(b.0[k]), sum.1[k].max(b.1[k]));
+            }
+        }
+        let mut part = self.whole;
+        if let Some(b) = all {
+            for k in 0..2 {
+                (part.0[k], part.1[k]) = (part.0[k].max(b.0[k]), part.1[k].min(b.1[k]));
+            }
+        }
+        // Edges that say nothing the whole box agrees with are no answer.
+        if (0..2).any(|k| part.0[k] > part.1[k]) {
+            part = self.whole;
+        }
+        (part.0[2], part.1[2]) = (part.0[2].max(low - PAST), part.1[2].min(high + PAST));
+        part
+    }
+
+    /// Whether the face's edges go as far as its box says it does. One left out would show here.
+    fn edges_reach_all(&self) -> bool {
+        let all = self.edges.iter().filter_map(|e| e.part(f64::NEG_INFINITY, f64::INFINITY)).reduce(|a, b| {
+            let of = |f: fn(f64, f64) -> f64, a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| f(a[k], b[k]));
+            (of(f64::min, a.0, b.0), of(f64::max, a.1, b.1))
+        });
+        all.is_some_and(|b| (0..3).all(|k| b.0[k] <= self.whole.0[k] + TOUCH && b.1[k] >= self.whole.1[k] - TOUCH))
+    }
+}
+
+impl Edge {
+    /// The box of what of the edge lies between two heights.
+    fn part(&self, low: f64, high: f64) -> Option<Corners> {
+        match self {
+            Self::Within(b) => (b.1[2] >= low && b.0[2] <= high).then_some(*b),
+            Self::Straight { ends, tolerance } => {
+                let (a, b) = if ends[0][2] <= ends[1][2] { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
+                let (low, high) = (low - tolerance, high + tolerance);
+                if b[2] < low || a[2] > high {
+                    return None;
+                }
+                let rise = b[2] - a[2];
+                // Where the edge is at height `z`; an edge near level counts from end to end.
+                let at = |z: f64| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * ((z - a[2]) / rise));
+                let from = if rise > PAST && a[2] < low { at(low) } else { a };
+                let to = if rise > PAST && b[2] > high { at(high) } else { b };
+                Some(([0, 1, 2].map(|k| from[k].min(to[k]) - tolerance), [0, 1, 2].map(|k| from[k].max(to[k]) + tolerance)))
+            }
+        }
+    }
+}
+
+/// The boxes of a solid with these `faces`, cut at the heights `levels`. As many levels
 /// are used, from the top down, as give no more than [`MOST_BOXES`]; what is under the last is one
 /// level. No boxes when the faces say nothing (none, too many,
 /// or one without a size), leave a height or a lip out, or the solid stands in more pieces than that.
-pub fn boxes_by_level(faces: &[Corners], levels: &[f64]) -> Vec<Corners> {
+pub fn boxes_by_level(faces: &[Face], levels: &[f64]) -> Vec<Corners> {
     let sound = |f: &Corners| (0..3).all(|k| f.0[k].is_finite() && f.1[k].is_finite() && f.0[k] <= f.1[k]);
-    if faces.is_empty() || faces.len() > MOST_FACES || !faces.iter().all(sound) {
+    if faces.is_empty() || faces.len() > MOST_FACES || !faces.iter().all(|f| sound(&f.whole)) {
         return Vec::new();
     }
-    let low = faces.iter().map(|f| f.0[2]).fold(f64::INFINITY, f64::min);
-    let high = faces.iter().map(|f| f.1[2]).fold(f64::NEG_INFINITY, f64::max);
+    let faces: Vec<Face> = faces.iter().map(|f| if f.edges_reach_all() { f.clone() } else { Face { whole: f.whole, edges: Vec::new() } }).collect();
+    let faces = &faces;
+    let low = faces.iter().map(|f| f.whole.0[2]).fold(f64::INFINITY, f64::min);
+    let high = faces.iter().map(|f| f.whole.1[2]).fold(f64::NEG_INFINITY, f64::max);
     let mut cuts: Vec<f64> = levels.iter().copied().filter(|z| *z > low + PAST && *z < high - PAST).collect();
     cuts.sort_by(|a, b| b.total_cmp(a));
     cuts.dedup_by(|below, above| *above - *below < THIN);
@@ -54,7 +135,7 @@ pub fn boxes_by_level(faces: &[Corners], levels: &[f64]) -> Vec<Corners> {
 }
 
 /// The boxes between the heights `cuts` (going down), from the bottom up.
-fn cut_at(faces: &[Corners], low: f64, high: f64, cuts: &[f64]) -> Vec<Corners> {
+fn cut_at(faces: &[Face], low: f64, high: f64, cuts: &[f64]) -> Vec<Corners> {
     let heights: Vec<f64> = std::iter::once(low).chain(cuts.iter().rev().copied()).chain([high]).collect();
     let mut out: Vec<Corners> = Vec::new();
     let mut under: Vec<Corners> = Vec::new();
@@ -83,10 +164,21 @@ fn cut_at(faces: &[Corners], low: f64, high: f64, cuts: &[f64]) -> Vec<Corners> 
         under = here;
     }
     out.append(&mut under);
+    // The corners tell of metal the levels left out: one of the tail of a wedge, say.
+    let held = |p: &[f64; 3]| out.iter().any(|b| (0..3).all(|k| p[k] >= b.0[k] - TOUCH && p[k] <= b.1[k] + TOUCH));
+    let corners = faces.iter().flat_map(|f| &f.edges).filter_map(|e| if let Edge::Straight { ends, .. } = e { Some(ends) } else { None });
+    if !corners.flatten().all(held) {
+        return Vec::new();
+    }
     // A face too thin to count at any level lies over or under metal that a box holds. One that
     // doesn't is metal of its own (a lip a hair thick): the boxes would leave it out.
     let counted = |f: &Corners| heights.windows(2).any(|h| reaches(f, h[0], h[1]));
-    if !faces.iter().filter(|f| !counted(f)).all(|f| out.iter().any(|b| (0..3).all(|k| f.0[k] >= b.0[k] - TOUCH && f.1[k] <= b.1[k] + TOUCH))) {
+    if !faces
+        .iter()
+        .map(|f| &f.whole)
+        .filter(|f| !counted(f))
+        .all(|f| out.iter().any(|b| (0..3).all(|k| f.0[k] >= b.0[k] - TOUCH && f.1[k] <= b.1[k] + TOUCH)))
+    {
         return Vec::new();
     }
     let all = out.clone();
@@ -104,12 +196,8 @@ fn cut_at(faces: &[Corners], low: f64, high: f64, cuts: &[f64]) -> Vec<Corners> 
 }
 
 /// The boxes of the groups of `faces` that touch between the heights `low` and `high`.
-fn groups(faces: &[Corners], low: f64, high: f64) -> Vec<Corners> {
-    let mut left: Vec<Corners> = faces
-        .iter()
-        .filter(|f| reaches(f, low, high))
-        .map(|f| ([f.0[0], f.0[1], f.0[2].max(low - PAST)], [f.1[0], f.1[1], f.1[2].min(high + PAST)]))
-        .collect();
+fn groups(faces: &[Face], low: f64, high: f64) -> Vec<Corners> {
+    let mut left: Vec<Corners> = faces.iter().filter(|f| reaches(&f.whole, low, high)).map(|f| f.part(low, high)).collect();
     let mut out = Vec::new();
     while let Some(first) = left.pop() {
         let mut whole = first;

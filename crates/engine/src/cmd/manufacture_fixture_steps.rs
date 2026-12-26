@@ -3,11 +3,12 @@
 //! away over the part. The jaw is read level by level instead, one box per piece of it between
 //! two flat steps. Each box is around the metal there, so together they still hold all of it.
 //! Every other body, a vise's bed with the housing behind its fixed jaw among them, is read off its
-//! faces' boxes alone ([`body_boxes`]): a vise has dozens, and most are screws.
+//! faces' boxes and edges alone ([`body_boxes`]): a vise has dozens, and most are screws.
 
 use std::sync::Mutex;
 
-use solidcraft_kernel::Body;
+use solidcraft_cam_fixture::levels::{Edge, Face, boxes_by_level};
+use solidcraft_kernel::{Body, EdgeCurveKind};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_math::{Vec3, Vec3Geom};
 
@@ -65,9 +66,8 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     }
     // A mesh, an open sheet and a body in several shells stay one box.
     let sound = !body.is_mesh() && body.shell_count() == 1 && body.is_manifold_solid().unwrap_or(false);
-    let boxes = sound.then(|| body.face_boxes()).flatten();
-    let faces: Vec<Corners> = boxes.unwrap_or_default().iter().map(|b| ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])).collect();
-    let mut boxes = solidcraft_cam_fixture::levels::boxes_by_level(&faces, &levels);
+    let faces = if sound { faces_of(body) } else { Vec::new() };
+    let mut boxes = boxes_by_level(&faces, &levels);
     // A face's box may be a hair larger than the face; none of it is past the body's own.
     for (low, high) in &mut boxes {
         for k in 0..3 {
@@ -80,6 +80,45 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     }
     keep(body, whole, &boxes);
     boxes
+}
+
+/// The faces of `body` with the edges of its flat ones; none where one can't be boxed.
+fn faces_of(body: &Body) -> Vec<Face> {
+    let Some(boxes) = body.face_boxes() else { return Vec::new() };
+    let mut faces: Vec<Face> =
+        boxes.iter().map(|b| Face { whole: ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]), edges: Vec::new() }).collect();
+    // A flat face with an edge that isn't told keeps its whole box.
+    let mut flat: Vec<bool> = (0..faces.len()).map(|i| body.planar_face(i).is_some()).collect();
+    for (i, (on, _)) in body.edge_faces_and_points().iter().enumerate() {
+        let on: Vec<usize> = on.iter().map(|f| *f as usize).filter(|f| flat.get(*f) == Some(&true)).collect();
+        if on.is_empty() {
+            continue;
+        }
+        let edge = body.edge_tolerance(i).and_then(|tolerance| edge_of(body, i, tolerance));
+        for f in on {
+            match edge {
+                Some(e) => faces[f].edges.push(e),
+                None => flat[f] = false,
+            }
+        }
+    }
+    for (face, flat) in faces.iter_mut().zip(flat) {
+        if !flat {
+            face.edges.clear();
+        }
+    }
+    faces
+}
+
+/// Edge `i` of `body` as [`faces_of`] tells it: straight, or an arc by its circle's box.
+fn edge_of(body: &Body, i: usize, tolerance: f64) -> Option<Edge> {
+    if let Some(line) = body.edge_line(i) {
+        let ends = [line.start, line.end].map(|p| [p.x, p.y, p.z]);
+        return Some(Edge::Straight { ends, tolerance });
+    }
+    let EdgeCurveKind::Circle { center, radius, .. } = body.edge_curve_kind(i) else { return None };
+    let (center, r) = ([center.x, center.y, center.z], radius + tolerance);
+    Some(Edge::Within((center.map(|c| c - r), center.map(|c| c + r))))
 }
 
 fn keep(body: &Body, whole: Corners, boxes: &[Corners]) {
