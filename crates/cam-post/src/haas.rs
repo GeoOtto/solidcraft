@@ -1490,6 +1490,9 @@ impl<'a> Haas<'a> {
         } else {
             self.w.comment(&self.shown_name(tp));
         }
+        if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
+            self.w.long_comment(&text);
+        }
         if plan.helix {
             self.w.comment(COMP_HELIX_FIRST_RUN);
         }
@@ -2210,6 +2213,9 @@ impl<'a> Haas<'a> {
             }
             self.retract_z();
             self.w.comment(&self.shown_name(tp));
+        }
+        if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
+            self.w.long_comment(&text);
         }
         // A second angle that turns C measures from the shop's own C: the first comes off before
         // the approach states C0., so the table is back where the shop's C puts it.

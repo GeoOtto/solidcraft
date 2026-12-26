@@ -460,6 +460,13 @@ pub fn comp_left_off(findings: &[Finding]) -> bool {
     findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if comp_notes::ALL.contains(&text.as_str())))
 }
 
+/// Whether this toolpath was made here because the other program's own was out of date and did not
+/// come over ([`crate::ImportedFrom::OUT_OF_DATE`]): nobody has seen these moves in that program.
+#[must_use]
+pub fn made_without_original(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| matches!(&f.kind, FindingKind::ImportGap { text } if text == crate::ImportedFrom::OUT_OF_DATE))
+}
+
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
 /// takes mm and gives the reader's units, with the unit). A `{}` with no length left reads "?",
 /// and lengths with no `{}` left are added at the end in brackets, so nothing is dropped.

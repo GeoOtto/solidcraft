@@ -63,7 +63,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
 | `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
 | `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. A STEP file keeps a solid once however often it is placed, so one name stands for every placement: in `fixture_bodies` all of them become fixtures, with a note; in `part_bodies` it is one of them, the first unless `part_placement` says which. |
-| `part_placement` | whole number from 1 | no | Which placement of the setup's part body this setup cuts, counted in the model file's order. Only with exactly one name in `part_bodies`; leave it out for the first; when there are several, a note then says that only the first is the setup's part. |
+| `part_placement` | whole number from 1 | no | Which placement of the setup's part body this setup cuts, counted in the model file's order: down the assembly tree, each sub-assembly to its end before what comes after it. Only with exactly one name in `part_bodies`; leave it out for the first; when there are several, a note then says that only the first is the setup's part. |
 | `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |
 
 ### Stock
