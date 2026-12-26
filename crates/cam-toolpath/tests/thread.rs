@@ -399,8 +399,8 @@ fn radial_passes_share_the_chip_and_a_spring_pass_repeats_the_last() {
 
 #[test]
 fn the_feed_at_the_other_place_is_named_once_a_size() {
-    // A 6-32 (major .138 in) with a .1007 in mill at 5 in/min, the numbers of George's comparison
-    // part: the center goes round at 5 x (.138 - .1007) / .138 = 1.351 in/min.
+    // A 6-32 (major .138 in) with a .1007 in mill at 5 in/min:
+    // the center goes round at 5 x (.138 - .1007) / .138 = 1.351 in/min.
     let (inch, major, tool) = (25.4, 0.138, 0.1007);
     let feeds = Feeds { cutting: 5.0 * inch, ..FEEDS };
     let six = |x: f64| ThreadHole { at: Vec2::new(x, 0.0), top: 0.0, depth: 0.3 * inch, diameter: 0.1065 * inch };
@@ -427,7 +427,7 @@ fn the_feed_at_the_other_place_is_named_once_a_size() {
     assert!(!o.is_empty() && o.iter().all(|o| (o.feed / inch - 5.0).abs() < 1e-9));
 }
 
-/// Comparison part 5's 6-32: the turns a pass takes go down with the teeth the tool has, and
+/// A comparison part's 6-32: the turns a pass takes go down with the teeth the tool has, and
 /// every groove height from the bottom turn to the top is still cut all the way round.
 #[test]
 fn a_three_tooth_mill_cuts_a_6_32_in_fewer_turns_to_full_depth() {

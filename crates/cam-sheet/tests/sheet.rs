@@ -422,7 +422,7 @@ fn a_setup_sheet_from_a_document() {
     setups[0].operations[2].compensation = Compensation::Wear;
     tools[1].manual_tool_change = true;
     let job = JobContext {
-        work_order: Some("26-1177".into()),
+        work_order: Some("99-0001".into()),
         part_number: Some("ACME-1234".into()),
         revision: Some("B".into()),
         op_number: None,
@@ -500,7 +500,7 @@ fn a_setup_sheet_from_a_document() {
     let text = to_json(&sheet).unwrap_or_default();
     assert_eq!(from_json(&text), Ok(sheet.clone()));
     assert!(text.contains("\"display_units\": \"in\""));
-    assert_eq!(file_name(&sheet), "OP50 ACME-1234 26-1177.sheet.json");
+    assert_eq!(file_name(&sheet), "OP50 ACME-1234 99-0001.sheet.json");
 }
 
 #[test]
@@ -868,7 +868,7 @@ fn job_options_are_taken_from_the_command_line() {
     let (job, rest) = take_job_args(args(&[
         "--sample",
         "--work-order",
-        "26-1177",
+        "99-0001",
         "--part=ACME 1234",
         "--rev",
         "B",
@@ -880,11 +880,11 @@ fn job_options_are_taken_from_the_command_line() {
     ]))
     .unwrap_or_default();
     assert_eq!(rest, ["--sample", "part.step"]);
-    assert_eq!(job.work_order.as_deref(), Some("26-1177"));
+    assert_eq!(job.work_order.as_deref(), Some("99-0001"));
     assert_eq!(job.part_number.as_deref(), Some("ACME 1234"));
     assert_eq!(job.op_number, Some(50));
     assert_eq!(job.sheet_folder.as_deref(), Some(r"K:\Jobs\ACME\OP50"));
-    assert_eq!(job.title().as_deref(), Some("WO 26-1177 · ACME 1234 rev B · OP50"));
+    assert_eq!(job.title().as_deref(), Some("WO 99-0001 · ACME 1234 rev B · OP50"));
 
     let (slashed, _) = take_job_args(args(&["--part", "1234/5678-A", "--op", "Op50"])).unwrap_or_default();
     assert_eq!(slashed.part_number.as_deref(), Some("1234/5678-A"), "customer part numbers may hold a slash");

@@ -328,8 +328,7 @@ fn poll(st: &mut State) {
             Poll::Failed => Some(Err(tr!("ui.cam.stock_crashed").to_string())),
         };
         // Taken only once there is an answer: a tuple would take the reader on the first frame
-        // while it still works, and the playback would wait on "Getting ready" for good (Bill's
-        // test on 102936, 2026-12-10).
+        // while it still works, and the playback would wait on "Getting ready" for good.
         if let Some(answer) = answer
             && let Some(b) = st.building.take()
         {

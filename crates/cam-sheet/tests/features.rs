@@ -51,7 +51,7 @@ fn list(features: Vec<Feature>) -> FeatureList {
     let mut l =
         FeatureList::new("SolidCraft test", PrintUnits::Inches, part(), PrintFile { file: "ACME-1234 B.pdf".into(), sha256: None, pages: Some(2) });
     l.created = Some("2026-12-06T15:30:00Z".into());
-    l.job = Some(JobContext { work_order: Some("26-1177".into()), ..Default::default() });
+    l.job = Some(JobContext { work_order: Some("99-0001".into()), ..Default::default() });
     l.features = features;
     l
 }

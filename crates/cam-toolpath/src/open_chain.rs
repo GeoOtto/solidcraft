@@ -236,8 +236,8 @@ pub fn edge_path<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> 
 
 /// `path` ([`edge_path`]'s) stopped short of an inside corner, where the outline turns toward the
 /// tool past a picked end: the centre stays `reach` (the tool's radius at the top face) off the next
-/// edge, where `d` off it alone cut a nick as wide as the chamfer in that edge (Fusion comparison
-/// part 9, 2026-12-24). An end is left as it is where stopping short takes more than `most` off it
+/// edge, where `d` off it alone cut a nick as wide as the chamfer in that edge.
+/// An end is left as it is where stopping short takes more than `most` off it
 /// (the outline hardly turns), or leaves nothing.
 pub fn off_next_edge(oc: &OpenChain, mut path: Vec<Seg2>, reach: f64, most: f64) -> Vec<Seg2> {
     let (Some(first), Some(last)) = (oc.chain.first(), oc.chain.last()) else { return path };

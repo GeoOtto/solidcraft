@@ -108,8 +108,8 @@ pub trait Fixtures {
 }
 
 /// The picked part body itself over a slab of heights, for a 2D contour or chamfer: following a
-/// picked loop all the way round can lead through the part (George's comparison parts 8 and 10,
-/// 2026-12-22: two floors either side of a round bar, each one's outline running under the bar
+/// picked loop all the way round can lead through the part
+/// (two floors either side of a round bar, each one's outline running under the bar
 /// between them; a chamfer on a pocket floor's open side, carried on round into the walls).
 /// Unlike an [`Obstacle`] this is never larger than the body: a wall that slopes or curves is
 /// given as sections at single heights (`bottom` = `top`), so a bull nose is not kept out of the
@@ -211,7 +211,7 @@ pub const PART_TOUCH: f64 = 0.01;
 pub const PART_CLEAR_OVER: f64 = 1.0;
 
 /// What one operation keeps out of: the setup's fixtures, when any are given, and its other
-/// part bodies (George's comparison part 3, 2026-12-22: a contour round a plate ran through the
+/// part bodies (a contour round a plate ran through the
 /// two corner bodies beside it).
 pub(crate) struct Surroundings<'a> {
     pub fixtures: Option<&'a dyn Fixtures>,

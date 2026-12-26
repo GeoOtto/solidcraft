@@ -13,7 +13,7 @@ fn args(v: &[&str]) -> Vec<String> {
 fn job_link_and_op_names_are_taken_and_checked() {
     let (job, rest) = take_job_args(args(&[
         "--job-link",
-        "https://shop.example.com/procnc/workorders/26-1177",
+        "https://shop.example.com/procnc/workorders/99-0001",
         "--op-name",
         "OP40=DT Dovetail",
         "--op-name=50=Mill",
@@ -21,7 +21,7 @@ fn job_link_and_op_names_are_taken_and_checked() {
     ]))
     .expect("taken");
     assert_eq!(rest, vec!["part.step".to_string()]);
-    assert_eq!(job.link.as_deref(), Some("https://shop.example.com/procnc/workorders/26-1177"));
+    assert_eq!(job.link.as_deref(), Some("https://shop.example.com/procnc/workorders/99-0001"));
     assert_eq!(job.link_host(), Some("shop.example.com"));
     assert_eq!(job.op_names.len(), 2);
     assert_eq!((job.op_names[0].op, job.op_names[0].name.as_str()), (40, "DT Dovetail"));

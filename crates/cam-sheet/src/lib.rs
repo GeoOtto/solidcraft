@@ -3,8 +3,7 @@
 //! `cam.post` writes, beside the program, one JSON file per post that says what the operator
 //! needs at the machine: the job, each setup with its op number, work offset, stock and Z range,
 //! the tools with their offsets, sizes and stick-out, the operations in order, and the times and
-//! distances. A shop's own tooling turns it into the sheet it files (Millennium Mold & Tool's
-//! ProShop helper does this); SolidCraft draws no sheet layout of its own here.
+//! distances. A shop's own tooling turns it into the sheet it files; SolidCraft draws no sheet layout of its own here.
 //!
 //! The format is ours, versioned by [`SHEET_FORMAT`] and [`SHEET_VERSION`], and described for
 //! readers outside Rust in `crates/cam-sheet/SCHEMA.md`. It copies no other CAM product's setup
@@ -1379,7 +1378,7 @@ pub(crate) fn windows_reserved(stem: &str) -> bool {
         || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.chars().last().is_some_and(|c| c.is_ascii_digit()))
 }
 
-/// The file name for a sheet: `OP50 ACME-1234 26-1177.sheet.json` from what is known, falling
+/// The file name for a sheet: `OP50 ACME-1234 99-0001.sheet.json` from what is known, falling
 /// back to the first setup's name, then `setup`. Characters Windows refuses in a name become `-`.
 pub fn file_name(sheet: &SetupSheet) -> String {
     let op = sheet.job.op_number.or_else(|| sheet.setups.first().and_then(|s| s.op_number));

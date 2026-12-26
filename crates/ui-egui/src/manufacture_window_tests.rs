@@ -756,9 +756,8 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
 }
 
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
-/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
-/// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
-/// cam-preview-sim-fix2, where the toolpaths come from live generation.
+/// check it starts finishes beside it, rather than
+/// sitting on "Getting the simulation ready" for good.
 #[test]
 fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     let mut h = Harness::new();

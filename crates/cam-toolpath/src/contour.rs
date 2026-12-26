@@ -1090,7 +1090,7 @@ fn cut_runs<K: Regions>(
 /// lead wanted or none fitting.
 ///
 /// A stretch that starts where the keep-out ends has no room behind it, and sliding left a lead's
-/// width of the wall standing right beside the part (George's comparison part 8, 2026-12-23). The
+/// width of the wall standing right beside the part. The
 /// lead-out's arc run backwards touches down at the same point from the open side; the tool stops
 /// there and goes on, as it stops at the stretch's other end.
 #[allow(clippy::too_many_arguments)]

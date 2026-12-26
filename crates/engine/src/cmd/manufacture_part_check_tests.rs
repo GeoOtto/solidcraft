@@ -522,8 +522,7 @@ fn chamfer_one_edge(rounded_corners: bool) {
     assert!(gouges(&check) > 0, "{check:?}");
 }
 
-/// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,
-/// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
+/// A 2D chamfer on sharp edges cuts the corner off on purpose: it is checked against the part less the
 /// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
 #[test]
 fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
@@ -599,8 +598,7 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
     assert!(gouges(&sharp) > 0);
 }
 
-/// A 0.010 in break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:
-/// comparison part 6 had 25 false gouges 0.0041 to 0.0051 in deep on one): on straight edges, on
+/// A 0.010 in break on sharp edges is no gouge anywhere round the part: on straight edges, on
 /// round and rounded inside corners, in a pocket's and a notch's sharp inside corners, and round
 /// a hole. The same moves 0.002 in deeper are one.
 #[test]
@@ -694,7 +692,7 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
         part_edge(&s, |p| (p.z - 19.5).abs() < 1e-9 && (cad_geom::det::hypot(p.x - 45.0, p.y - 20.0) - 3.0).abs() < 1e-6),
     ]
     .into();
-    // 0.254 mm (0.010 in) past the model, as on George's MD995101S.
+    // 0.254 mm (0.010 in) past the model.
     let width = 0.254;
     let op = run(
         &mut s,
@@ -754,8 +752,7 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
 }
 
 /// One long edge of a slot closed at one end, chamfered .005 in with the tip .05 in below: the
-/// tool stops short of the end wall, whose own edge it nicked .0018 in (Fusion comparison part 9's
-/// small hits at the ends of the picked edges, 2026-12-24).
+/// tool stops short of the end wall, whose own edge it must not nick.
 #[test]
 fn a_chamfer_ending_at_an_inside_corner_leaves_the_next_edge_sharp() {
     const INCH: f64 = 25.4;

@@ -63,7 +63,7 @@ fn a_size_without_a_unit_or_that_is_no_size_is_left_out_and_said() {
 #[test]
 fn the_work_orders_rows_count_for_that_work_order_only() {
     let mut v = file(json!([bar()]));
-    v["work_order"] = json!({"number": "26-1177", "stock": [{"shape": "round", "unit": "in", "diameter": 1, "length": 2, "sure": true}]});
+    v["work_order"] = json!({"number": "99-0001", "stock": [{"shape": "round", "unit": "in", "diameter": 1, "length": 2, "sure": true}]});
     let p = parsed(&v);
     let job = |part: Option<&str>, wo: Option<&str>| JobContext {
         part_number: part.map(str::to_string),
@@ -76,18 +76,18 @@ fn the_work_orders_rows_count_for_that_work_order_only() {
         assert_eq!(from == RowsFrom::WorkOrder, round);
         round
     };
-    assert!(round(&job(Some("test-1"), Some(" 26-1177 "))));
-    assert!(!round(&job(Some("TEST-1"), Some("26-1178"))));
+    assert!(round(&job(Some("test-1"), Some(" 99-0001 "))));
+    assert!(!round(&job(Some("TEST-1"), Some("99-0002"))));
     assert!(!round(&job(Some("TEST-1"), None)));
     assert!(!round(&job(None, None)));
     // Another part's file never fills this one, whatever the Work Order.
-    assert!(p.rows_for(&job(Some("TEST-2"), Some("26-1177"))).1.is_empty());
+    assert!(p.rows_for(&job(Some("TEST-2"), Some("99-0001"))).1.is_empty());
     // A file that names no part can be checked by nobody.
     let nameless = PartStock { part: String::new(), ..p.clone() };
     assert!(nameless.rows_for(&job(None, None)).1.is_empty());
     // A Work Order with no rows of its own says nothing about the stock.
     v["work_order"]["stock"] = json!([]);
-    assert_eq!(parsed(&v).rows_for(&job(Some("TEST-1"), Some("26-1177"))).1.len(), 1);
+    assert_eq!(parsed(&v).rows_for(&job(Some("TEST-1"), Some("99-0001"))).1.len(), 1);
 }
 
 #[test]

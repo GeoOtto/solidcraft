@@ -128,8 +128,7 @@ pub enum FindingKind {
     /// Decided 2026-12-23 (Verify Vera).
     ProbeEmptyFixture,
     /// A probe's tip passes `gap` mm over a fixture (`fixture`, the body) while it measures: less
-    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red. Decided
-    /// 2026-12-25 (George's trial part: .003 in over the jaws, with nothing said).
+    /// than it keeps on its own. A bar held a hair higher puts it on the jaw. Red.
     ProbeNearFixture { fixture: String, gap: f64 },
     /// The probe may come down on metal, or the zero it sets may be off, for what the toolpaths
     /// before it cut or left: `why` one plain sentence written like a [`FindingKind::Note`]'s, its
@@ -239,8 +238,8 @@ pub enum FindingKind {
     /// the hole's middle where the tool first touches it. Red.
     DrillsIntoFixture { fixture: String, depth: f64 },
     /// Cutting near `at` was left out because the tool would cut into `body`, another part body
-    /// of the setup than the ones the operation's picks are on (George's comparison part 3,
-    /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
+    /// of the setup than the ones the operation's picks are on
+    /// (a contour round a plate ran through the corner bodies beside it). `length` is
     /// the path left out at feed (mm), or 0 for a skipped hole or a floor piece. Red.
     PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has

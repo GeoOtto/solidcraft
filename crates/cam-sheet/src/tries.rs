@@ -211,7 +211,7 @@ pub struct Control<'a> {
     /// The part name the programmer typed for it (George, 2026-12-23: "I type a short part name
     /// per job"); without one the end of the part number stands in.
     pub short_part: Option<&'a str>,
-    /// The letter of a lettered op (`50.a`), kept after the typed name (`11D6.a_OP50-1A`), which
+    /// The letter of a lettered op (`50.a`), kept after the typed name (`12A3.a_OP50-1A`), which
     /// stands for every piece of the part.
     pub letter: Option<&'a str>,
 }
@@ -225,9 +225,9 @@ fn control_text(text: &str) -> String {
 }
 
 /// `name` as `control` takes it. With a short part name typed: that and the whole op, stage,
-/// revision and try, which are never cut (`11D6_OP50-1B`). Without one: the whole name when it
+/// revision and try, which are never cut (`12A3_OP50-1B`). Without one: the whole name when it
 /// fits, else the end of the part number (what tells sister parts apart) and the ending:
-/// `102936-1007-0010_OP50-1AR1` is `7-0010_OP50-1AR1`. `piece` numbers a further program of the
+/// `123456-5007-0010_OP50-1AR1` is `7-0010_OP50-1AR1`. `piece` numbers a further program of the
 /// same post, for a tool loaded by hand (`.2`). An ending longer than `max` is given as it is.
 pub fn control_name(name: &ProgramName, control: Control<'_>, piece: Option<usize>) -> String {
     let max = control.max;

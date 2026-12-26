@@ -131,7 +131,7 @@ fn an_i_cuts_three_strokes() {
 
 #[test]
 fn every_cut_is_at_depth_inside_the_box() {
-    let mut e = job(text("Part 4800-0004 Rev B @ #7 {OK} [x] <1|2> ~!?$^&*_=+:./`"));
+    let mut e = job(text("Part 4321-0004 Rev B @ #7 {OK} [x] <1|2> ~!?$^&*_=+:./`"));
     e.angle = 30f64.to_radians();
     e.height = 3.175;
     let moves = match engrave::engrave(&e, 380.0, 250.0) {

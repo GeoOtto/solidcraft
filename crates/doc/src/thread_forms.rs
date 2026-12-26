@@ -1253,7 +1253,7 @@ mod tests {
 
     const INCH: f64 = 25.4;
 
-    /// Shops, prints and Fusion write a number size with no `#` (comparison part 5, 2026-12-22).
+    /// Shops, prints and Fusion write a number size with no `#`.
     #[test]
     fn a_number_size_is_read_without_its_sign() {
         for (name, major) in [

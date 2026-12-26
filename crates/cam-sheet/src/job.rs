@@ -2,8 +2,8 @@
 //! the command line by whatever opened SolidCraft (the shop's "Open in SolidCraft" button):
 //!
 //! ```text
-//! solidcraft --work-order 26-1177 --part "ACME-1234" --rev B --op 50 --sheet-folder "K:\...\G-Code" \
-//!     --machine OP50=VF-2SS --op-name "OP40=DT Dovetail" --job-link "https://.../workorders/26-1177" part.step
+//! solidcraft --work-order 99-0001 --part "ACME-1234" --rev B --op 50 --sheet-folder "K:\...\G-Code" \
+//!     --machine OP50=VF-2SS --op-name "OP40=DT Dovetail" --job-link "https://.../workorders/99-0001" part.step
 //! ```
 //!
 //! Every value is checked as hostile input: a value with a control character or over its length
@@ -125,7 +125,7 @@ impl JobContext {
         *self == JobContext::default()
     }
 
-    /// A short line for a window title or status bar, such as `WO 26-1177 · ACME-1234 rev B · OP50`.
+    /// A short line for a window title or status bar, such as `WO 99-0001 · ACME-1234 rev B · OP50`.
     pub fn title(&self) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(wo) = &self.work_order {

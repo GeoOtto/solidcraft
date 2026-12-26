@@ -236,7 +236,7 @@ pub struct PostResult {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct JobSetParams {
-    /// The shop's Work Order, such as `26-1177`.
+    /// The shop's Work Order, such as `99-0001`.
     #[serde(default)]
     pub work_order: Option<String>,
     /// The part number.
@@ -258,7 +258,7 @@ pub struct JobSetParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ShortPartParams {
-    /// 1 to 8 letters, digits or `+ - _ .`, such as `11D6`. Left out or empty: cleared, and the end
+    /// 1 to 8 letters, digits or `+ - _ .`, such as `12A3`. Left out or empty: cleared, and the end
     /// of the part number is used.
     #[serde(default)]
     pub name: Option<String>,
@@ -281,6 +281,6 @@ pub struct Job {
     /// `{work_order, part_number, revision, op_number, sheet_folder}`, each `null` when not given.
     #[schemars(with = "Value")]
     pub job: Value,
-    /// A short line such as `WO 26-1177 · ACME-1234 rev B · OP50`; `null` when nothing was given.
+    /// A short line such as `WO 99-0001 · ACME-1234 rev B · OP50`; `null` when nothing was given.
     pub title: Option<String>,
 }

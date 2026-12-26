@@ -804,9 +804,8 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
-                // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
-                // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
-                // does not know").
+                // Work the toolpath left undone, in the words the setup sheet uses: a
+                // probe's left-out cycle is never "a finding this version does not know".
                 FindingKind::ProbeCycleLeftOut { cycle, feature, why } => {
                     let why = match why {
                         model::ProbeLeftOut::NoClearApproach => "no clear way to it",
@@ -1200,7 +1199,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
     let toolpaths: Vec<Toolpath> = shared.iter().map(|(_, t)| Toolpath::clone(t)).collect();
     // The files' stem: the shop's program name when the part and op are known, else the sheet's
-    // own name (`OP50 ACME-1234 26-1177`).
+    // own name (`OP50 ACME-1234 99-0001`).
     let program = s.doc.manufacture.clone();
     let limit = name_limit(&program, &setup, lettered.as_ref().and_then(|o| o.letter.as_deref()));
     let post_as = post_as_of(&r);

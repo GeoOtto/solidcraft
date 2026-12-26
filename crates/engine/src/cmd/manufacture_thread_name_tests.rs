@@ -48,7 +48,7 @@ fn read(op: &Operation) -> (Option<f64>, Vec<String>) {
     (major_diameter.map(|mm| mm / 25.4), said)
 }
 
-/// Comparison part 5 (2026-12-22): `6-32 UNC-3B` alone was cut to a major worked out from the
+/// A comparison part: `6-32 UNC-3B` alone was cut to a major worked out from the
 /// drilled hole, .1403, and nothing was said. Its major is .138.
 #[test]
 fn a_threads_name_gives_its_major_diameter() {

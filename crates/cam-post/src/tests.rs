@@ -767,7 +767,7 @@ fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
     // Haas G47: P0 and the text as a comment, X Y the start, I the baseline angle in degrees, J the
     // letter height, R the return plane and Z the depth (absolute, 0.005" below a face at Z0.),
     // F the engraving feed, E the plunge feed. The text keeps its case; no stroke is posted.
-    let moves = vec![rapid(p(2.0, 2.0, 0.1)), engrave(text("MMT 2-18387 rev A"), p(2.0, 2.0, 0.0), 0.125, 45.0, 0.005, 0.1, false)];
+    let moves = vec![rapid(p(2.0, 2.0, 0.1)), engrave(text("ACME 1234-501 rev A"), p(2.0, 2.0, 0.0), 0.125, 45.0, 0.005, 0.1, false)];
     let text = run(&vf2(), &[path("Engrave part number", "em", 10_000.0, moves)]);
     assert_block(
         &text,
@@ -777,7 +777,7 @@ fn engraved_text_posts_one_g47_p0_line_in_the_controls_own_font() {
             "(1/2 FLAT EM)",
             "G00 G90 G54 X2. Y2. S10000 M03",
             "G43 H1 Z0.1 M08",
-            "G47 P0 (MMT 2-18387 rev A) X2. Y2. I45. J0.125 R0.1 Z-0.005 F15. E10.",
+            "G47 P0 (ACME 1234-501 rev A) X2. Y2. I45. J0.125 R0.1 Z-0.005 F15. E10.",
             "G80",
             "M09",
         ],
@@ -1809,7 +1809,7 @@ fn engraving_the_control_cannot_cut_is_refused_with_its_reason() {
 #[test]
 fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged_while_probing() {
     use solidcraft_cam_model::{ProbeAxis, ProbeCycle};
-    // The shop's posted programs (trial part 2-10865, VF-2SS): the tool list gives each tool's
+    // The shop's programs: the tool list gives each tool's
     // lowest tip Z, a drill's tip angle, and the operation's name comes before M01 and M06; the
     // probe calls up the next tool after its G43, like every other tool.
     let mut t = probe_tools();
@@ -1819,7 +1819,7 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
         vec![
             rapid(p(0.0, -0.5, 2.0)),
             guarded(p(0.0, -0.5, 1.8)),
-            probe_at(p(0.0, -0.5, 1.8), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.25 * IN, z: 1.4 * IN }),
+            probe_at(p(0.0, -0.5, 1.8), ProbeCycle::Web { axis: ProbeAxis::X, width: 2.5 * IN, z: 1.4 * IN }),
             rapid(p(0.0, -0.5, 2.0)),
         ],
     );
@@ -1854,7 +1854,7 @@ fn the_shops_habits_tool_list_zmin_name_before_the_stop_and_the_next_tool_staged
         ],
     );
     assert_block(&text, &["G43 H24 Z2.", "T1", "G56", "G65 P9832"]);
-    assert_block(&text, &["G65 P9812 X2.25 Z1.4 Q0.4 R0.2 S3."]);
+    assert_block(&text, &["G65 P9812 X2.5 Z1.4 Q0.4 R0.2 S3."]);
     assert_block(&text, &["G00 G53 Z0.", "(FACE)", "M01", "T1 M06"]);
     assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 M06"]);
     // The program starts with the probe, so its last tool stages the probe for the next run
@@ -2017,7 +2017,7 @@ fn the_real_umcs_post_brake_codes_by_default() {
 
 #[test]
 fn every_haas_starts_from_the_shops_own_program_habits() {
-    // The shop's Haas programs (Fusion survey, 99 programs; trial part 2-10865 on the VF-2SS):
+    // The shop's Haas programs:
     // block numbers from N10 by 5, an optional stop before every tool change but the first, the
     // next tool called up after G43, and the table brought forward at the end.
     let machines: Vec<Machine> = solidcraft_cam_kinematics::haas_verticals()
@@ -2092,7 +2092,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
     }
 }
 
-/// The 2-10865 end-to-end trial: a toolpath names its operation by id (`op-8`), and the program
+/// A toolpath names its operation by id (`op-8`), and the program
 /// must call it by the operation's name, as the shop's programs do (`(Face1)`), and so must the
 /// left-out comment, while the warning keeps the id for the caller to name.
 #[test]
@@ -2111,7 +2111,7 @@ fn the_program_calls_each_operation_by_its_name() {
     assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("op-12")), "{warnings:?}");
 }
 
-/// Iggy, after the 2-10865 comparison: the shop's programs face at G187 P1. A facing operation
+/// The shop's programs face at G187 P1. A facing operation
 /// is smoothed at `face` throughout, its finishing passes included; other operations keep P2/P3.
 #[test]
 fn a_facing_operation_is_smoothed_at_the_face_level() {
@@ -2827,7 +2827,7 @@ fn a_caller_can_number_and_name_each_program_of_a_split_job() {
     let (m0, s0) = (vf2(), setup(54));
     let job = |names: Vec<(u32, String)>| PostJob {
         program_number: 5001,
-        comment: "00STD-4800-0004_OP50-1A".into(),
+        comment: "00ABC-4321-0004_OP50-1A".into(),
         machine: &m0,
         tools: &t,
         setups: vec![PostSetup { setup: &s0, toolpaths: &paths }],
@@ -2845,12 +2845,12 @@ fn a_caller_can_number_and_name_each_program_of_a_split_job() {
         ]
     );
     let names =
-        vec![(5001, "00STD-4800-0004_OP50-1A".to_string()), (5002, "00STD-4800-0004_OP50-2A".into()), (5003, "00STD-4800-0004_OP50-3A".into())];
+        vec![(5001, "00ABC-4321-0004_OP50-1A".to_string()), (5002, "00ABC-4321-0004_OP50-2A".into()), (5003, "00ABC-4321-0004_OP50-3A".into())];
     let programs = post_programs(&job(names)).unwrap_or_default();
     let summary: Vec<(u32, &str)> = programs.iter().map(|p| (p.number, p.name.as_str())).collect();
-    assert_eq!(summary, [(5001, "00STD-4800-0004_OP50-1A"), (5002, "00STD-4800-0004_OP50-2A"), (5003, "00STD-4800-0004_OP50-3A")]);
-    assert!(programs[0].text.starts_with("%\nO05001 (00STD-4800-0004_OP50-1A)\n"), "{}", programs[0].text);
-    assert!(programs[1].text.starts_with("%\nO05002 (00STD-4800-0004_OP50-2A)\n"), "{}", programs[1].text);
+    assert_eq!(summary, [(5001, "00ABC-4321-0004_OP50-1A"), (5002, "00ABC-4321-0004_OP50-2A"), (5003, "00ABC-4321-0004_OP50-3A")]);
+    assert!(programs[0].text.starts_with("%\nO05001 (00ABC-4321-0004_OP50-1A)\n"), "{}", programs[0].text);
+    assert!(programs[1].text.starts_with("%\nO05002 (00ABC-4321-0004_OP50-2A)\n"), "{}", programs[1].text);
 
     // One entry per program, and no number twice.
     assert_eq!(post_programs(&job(vec![(5001, "A".into())])), Err(PostError::ProgramNames { given: 1, pieces: 3 }));
@@ -4210,7 +4210,7 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     assert!(!text.contains(" - G5"), "{text}");
 }
 
-/// The 2-10865 line-by-line diff: the shop sets G187 once per operation, P2 on the adaptive and
+/// The shop sets G187 once per operation, P2 on the adaptive and
 /// P3 on the contours, the bore and the chamfer, and never changes it inside an operation; a
 /// contour that leaves stock roughs. The strategies' own "last depth is finishing" mark is
 /// overruled for those operations, and a facing operation keeps its face level.
@@ -4251,8 +4251,8 @@ fn smoothing_is_set_once_per_operation_by_what_the_operation_does() {
     assert_eq!(levels(operation("op", Compensation::Computer).kind), ["G187 P1"]);
 }
 
-/// The 2-10865 line-by-line diff: the shop drills a row of holes in one cycle, the next hole by
-/// its `X` alone (`G98 G81 X-0.75 ...`, `X0.75`, `G80`). A rapid between two holes of the same
+/// The shop drills a row of holes in one cycle, the next hole by
+/// its `X` alone (`G98 G81 X-1. ...`, `X1.`, `G80`). A rapid between two holes of the same
 /// cycle at the level the cycle returns to (G98) is that `X Y` block; any other rapid still
 /// cancels the cycle first.
 #[test]
@@ -4289,7 +4289,7 @@ fn a_rapid_between_holes_of_one_cycle_is_the_cycles_next_xy() {
     );
 }
 
-/// The 2-10865 diff: between the two webs the toolpath rose to the same clearance twice, and the
+/// Between two webs a toolpath rose to the same clearance twice, and the
 /// post wrote the same `G65 P9810` twice. A protected move to where the probe already is moves
 /// nothing and is not written.
 #[test]

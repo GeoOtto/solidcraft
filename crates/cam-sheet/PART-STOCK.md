@@ -15,7 +15,7 @@ A small JSON file the shop's ProShop tools leave on the shop's drive, so that a 
       "typed": "0.75 x 5.625 x 8.0", "stock_type": "Rectangular Bar", "material": "Steel", "grade": "1018", "spec": "",
       "parts_per_length": "", "row_note": "Item A" }
   ],
-  "work_order": { "number": "26-1177", "stock": [] }
+  "work_order": { "number": "99-0001", "stock": [] }
 }
 ```
 
