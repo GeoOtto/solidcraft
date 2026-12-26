@@ -19,6 +19,7 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_fixture_hover::What;
+use crate::manufacture_fixture_rows::{self as fixture_rows, Asked, Fixture};
 use crate::manufacture_page as page;
 use crate::manufacture_setup_art as art;
 use crate::manufacture_window::Form;
@@ -107,6 +108,9 @@ const GROUP: &str = "fx";
 /// What Add a piece offers, by its label.
 const KINDS: [&str; 5] =
     ["ui.cam.fix_kind_vise", "ui.cam.fix_kind_riser", "ui.cam.fix_kind_other", "ui.cam.fix_kind_new_plate", "ui.cam.fix_kind_saved"];
+/// What [`KINDS`] are called on their pictures, all on one line; the whole name is on hover.
+const SHORT: [&str; KINDS.len()] =
+    ["ui.cam.fix_kind_vise", "ui.cam.fix_short_riser", "ui.cam.fix_short_clamp", "ui.cam.fix_kind_new_plate", "ui.cam.fix_short_saved"];
 /// The one of [`KINDS`] that makes a plate, and the one that lists saved fixtures.
 const NEW_PLATE: usize = 3;
 const SAVED: usize = 4;
@@ -494,16 +498,6 @@ fn groups(f: &WorkholdingFields) -> Vec<String> {
     here.chain(gone).collect()
 }
 
-/// One piece of the list opened by a kind's picture; pressed, it goes in the setup.
-fn piece_button(ui: &mut egui::Ui, id: &str, name: &str) -> egui::Response {
-    let button = ui_kit::icon_label_button(ui, name, "plus", true, false);
-    crate::scenario::publish_target(&format!("cam:fix-piece:{id}"), button.rect);
-    button
-}
-
-/// From this many pieces on, a list has a box to find one by.
-const FIND_FROM: usize = 8;
-
 /// Whether `def` is one the person looks for by `typed`: in its nickname or its part number.
 pub(crate) fn found_by(def: &FixtureDef, typed: &str) -> bool {
     let typed = typed.trim().to_lowercase();
@@ -516,7 +510,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         return;
     }
     let draws: [fn(&egui::Painter, egui::Rect); KINDS.len()] = [art::vise, art::riser, art::clamp, art::new_plate, art::saved];
-    let labels = KINDS.map(solidcraft_ui_text::tr_by_id);
+    let labels = SHORT.map(solidcraft_ui_text::tr_by_id);
     // Joint points to click: said on the pictures' hover.
     let joints = f.uses.iter().any(|u| !u.def.stations.is_empty());
     let about = if joints {
@@ -524,19 +518,22 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     } else {
         tr!("ui.cam.fix_piece_add_tip").to_string()
     };
+    let about = KINDS.map(|kind| format!("{}\n{about}", solidcraft_ui_text::tr_by_id(kind)));
     let tiles: Vec<page::Tile<'_>> = draws
         .into_iter()
         .zip(&labels)
+        .zip(&about)
         .enumerate()
-        .map(|(k, (draw, label))| page::Tile {
+        .map(|(k, ((draw, label), about))| page::Tile {
             art: page::Art::Drawn(draw),
             label,
-            about: &about,
+            about,
             on: f.build.kind == k + 1,
             target: format!("cam:fix-add:{k}"),
         })
         .collect();
-    if let Some(k) = page::tiles(ui, "cam_fix_kinds", KINDS.len(), &tiles) {
+    if let Some(k) = page::tile_line(ui, "cam_fix_kinds", &tiles) {
+        f.build.find.clear();
         f.build.kind = if f.build.kind == k + 1 { 0 } else { k + 1 };
     }
     let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| f.called(u).to_string());
@@ -565,44 +562,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         show_notes(ui, f);
         return;
     }
-    let mut picked = None;
-    if kind == SAVED {
-        for (k, s) in f.build.saved.iter().enumerate() {
-            if piece_button(ui, &s.id, &s.name).clicked() {
-                picked = Some(k);
-            }
-        }
-        if f.build.saved.is_empty() {
-            ui_kit::text(ui, tr!("ui.cam.fix_saved_none"), ui_kit::Text::Note("cam_fix_saved_none"));
-        }
-    } else {
-        let mut any = false;
-        let all = f.library.iter().filter(|d| listed(d, kind)).count();
-        if all >= FIND_FROM {
-            ui_kit::text_row(ui, tr!("ui.cam.fix_find"), &mut f.build.find, tr!("ui.cam.fix_find_hint"));
-        } else {
-            f.build.find.clear();
-        }
-        // By what they are called, as they are looked for.
-        let mut pieces: Vec<(usize, &FixtureDef)> =
-            f.library.iter().enumerate().filter(|(_, d)| listed(d, kind) && found_by(d, &f.build.find)).collect();
-        pieces.sort_by_key(|(_, d)| d.nickname.is_none());
-        for (k, d) in pieces {
-            any = true;
-            let button = piece_button(ui, &d.id, d.called());
-            crate::manufacture_fixture_hover::show(ui, &button, &f.folder, What::Library(d), &d.name);
-            if button.clicked() {
-                picked = Some(k);
-            }
-            if d.called() != d.name {
-                ui_kit::text(ui, &d.name, ui_kit::Text::Note(&format!("cam_fix_part_{k}")));
-            }
-        }
-        any |= all > 0 && !f.build.find.is_empty();
-        if !any {
-            ui_kit::text(ui, tr!("ui.cam.fix_kind_none"), ui_kit::Text::Note("cam_fix_kind_none"));
-        }
-    }
+    let picked = pick_list(app, ui, f, kind);
     if let Some(k) = picked {
         // The list folds once a piece is in: what was built shows, and the next one is a press away.
         f.build.kind = 0;
@@ -614,6 +574,66 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         }
     }
     show_notes(ui, f);
+}
+
+/// The library's fixtures of kind `kind`, or the saved ones, by their pictures; the one pressed, by
+/// its place in its list.
+fn pick_list(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, kind: usize) -> Option<usize> {
+    let none = |ui: &mut egui::Ui, words: &str| ui_kit::text(ui, words, ui_kit::Text::Note("cam_fix_kind_none"));
+    if kind == SAVED && f.build.saved.is_empty() {
+        none(ui, tr!("ui.cam.fix_saved_none"));
+        return None;
+    }
+    if kind != SAVED && !f.library.iter().any(|d| listed(d, kind)) {
+        none(ui, tr!("ui.cam.fix_kind_none"));
+        return None;
+    }
+    fixture_rows::find_row(ui, "cam_fix_find", &mut f.build.find, &mut app.preferences.cam_fixture_pictures);
+    let mut places = Vec::new();
+    let mut list = Vec::new();
+    if kind == SAVED {
+        let typed = f.build.find.trim().to_lowercase();
+        for (k, s) in f.build.saved.iter().enumerate().filter(|(_, s)| s.name.to_lowercase().contains(&typed)) {
+            places.push(k);
+            list.push(Fixture {
+                what: What::Saved { id: &s.id, hash: &s.hash },
+                stand_in: art::saved,
+                key: &s.id,
+                name: &s.name,
+                part: "",
+                detail: String::new(),
+                starred: false,
+                menu: Vec::new(),
+            });
+        }
+    } else {
+        let mut pieces: Vec<(usize, &FixtureDef)> =
+            f.library.iter().enumerate().filter(|(_, d)| listed(d, kind) && found_by(d, &f.build.find)).collect();
+        // Those the shop gave a name first: that is what they are looked for by.
+        pieces.sort_by_key(|(_, d)| d.nickname.is_none());
+        for (k, d) in pieces {
+            places.push(k);
+            list.push(Fixture {
+                what: What::Library(d),
+                stand_in: crate::manufacture_workholding::kind_art(d),
+                key: &d.id,
+                name: d.called(),
+                part: if d.called() == d.name { "" } else { &d.name },
+                detail: String::new(),
+                starred: false,
+                menu: Vec::new(),
+            });
+        }
+    }
+    if list.is_empty() {
+        none(ui, tr!("ui.cam.fixlib_not_found"));
+        return None;
+    }
+    let look = if app.preferences.cam_fixture_pictures { fixture_rows::Look::SmallPictures } else { fixture_rows::Look::Lines };
+    match fixture_rows::show(ui, (&f.folder, "cam:fix-piece"), look, &list, |_, _| {}) {
+        Some(Asked::Open(k)) => places.get(k).copied(),
+        _ => None,
+    }
 }
 
 /// A plate with the shop's pull stud holes in its bottom, by its sizes: made for this design and

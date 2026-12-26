@@ -664,27 +664,6 @@ fn detail(app: &SolveApp, def: &FixtureDef) -> String {
     }
 }
 
-/// The search box, and the two buttons that say whether the list is pictures or lines.
-fn find_row(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
-    let t = Tokens::get();
-    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ui_kit::row_height().max(t.control_height)), egui::Sense::hover());
-    let switch = egui::Rect::from_min_max(egui::pos2(row.right() - 2.0 * row.height(), row.top()), row.max);
-    let find = egui::Rect::from_min_max(row.min, egui::pos2(switch.left() - t.space_8, row.bottom()));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(find), |ui| {
-        ui_kit::search_field(ui, egui::Id::unique("cam_fixlib_find"), &mut f.find, tr!("ui.cam.fix_find_hint"));
-    });
-    ui.scope_builder(egui::UiBuilder::new().max_rect(switch), |ui| {
-        let looks = [
-            ui_kit::IconSegment { key: "pictures", icon: "grid", tip: tr!("ui.cam.fixlib_as_pictures").to_string() },
-            ui_kit::IconSegment { key: "list", icon: "list", tip: tr!("ui.cam.fixlib_as_list").to_string() },
-        ];
-        let mut look = usize::from(!app.preferences.cam_fixture_pictures);
-        if ui_kit::segmented_icons(ui, &mut look, &looks, &[]) {
-            app.preferences.cam_fixture_pictures = look == 0;
-        }
-    });
-}
-
 /// What a fixture's menu offers.
 fn menu(def: &FixtureDef, is_default: bool) -> Vec<ui_kit::Item> {
     let mut items = vec![
@@ -749,8 +728,8 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
         }
         return;
     }
-    find_row(app, ui, f);
-    let big = app.preferences.cam_fixture_pictures;
+    fixture_rows::find_row(ui, "cam_fixlib_find", &mut f.find, &mut app.preferences.cam_fixture_pictures);
+    let look = if app.preferences.cam_fixture_pictures { fixture_rows::Look::Pictures } else { fixture_rows::Look::Lines };
     let finding = !f.find.trim().is_empty();
     let mut asked = None;
     let mut answered = None;
@@ -817,7 +796,7 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
             menu: Vec::new(),
         });
         let list: Vec<Fixture<'_>> = library.chain(built).collect();
-        let pressed = fixture_rows::show(ui, &f.folder, big, &list, |ui, k| {
+        let pressed = fixture_rows::show(ui, (&f.folder, "cam:fixture"), look, &list, |ui, k| {
             let Some((i, def)) = defs.get(k) else { return };
             let removing = f.remove_ask.as_deref() == Some(def.id.as_str());
             if let Some(a) = answer_rows(ui, def, &mut renaming, removing) {

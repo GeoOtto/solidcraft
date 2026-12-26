@@ -1,5 +1,8 @@
 {
   "en": {
+    "ui.cam.fix_short_clamp": "Clamp",
+    "ui.cam.fix_short_riser": "Riser",
+    "ui.cam.fix_short_saved": "Saved",
     "ui.cam.fixlib_as_list": "List",
     "ui.cam.fixlib_as_pictures": "Pictures",
     "ui.cam.fixlib_fold": "Show or hide these",
@@ -17,6 +20,9 @@
     "ui.cam.fixlib_start_with": "Start new setups with it"
   },
   "ar": {
+    "ui.cam.fix_short_clamp": "مشبك",
+    "ui.cam.fix_short_riser": "رافعة",
+    "ui.cam.fix_short_saved": "محفوظ",
     "ui.cam.fixlib_as_list": "قائمة",
     "ui.cam.fixlib_as_pictures": "صور",
     "ui.cam.fixlib_fold": "إظهار هذه أو إخفاؤها",
@@ -34,6 +40,9 @@
     "ui.cam.fixlib_start_with": "بدء الإعدادات الجديدة به"
   },
   "de": {
+    "ui.cam.fix_short_clamp": "Spanner",
+    "ui.cam.fix_short_riser": "Unterbau",
+    "ui.cam.fix_short_saved": "Gespeichert",
     "ui.cam.fixlib_as_list": "Liste",
     "ui.cam.fixlib_as_pictures": "Bilder",
     "ui.cam.fixlib_fold": "Diese ein- oder ausblenden",
@@ -51,6 +60,9 @@
     "ui.cam.fixlib_start_with": "Neue Aufspannungen damit beginnen"
   },
   "he": {
+    "ui.cam.fix_short_clamp": "מהדק",
+    "ui.cam.fix_short_riser": "מגביה",
+    "ui.cam.fix_short_saved": "שמור",
     "ui.cam.fixlib_as_list": "רשימה",
     "ui.cam.fixlib_as_pictures": "תמונות",
     "ui.cam.fixlib_fold": "הצגה או הסתרה",
@@ -68,6 +80,9 @@
     "ui.cam.fixlib_start_with": "התחלת מערכים חדשים איתו"
   },
   "ja": {
+    "ui.cam.fix_short_clamp": "クランプ",
+    "ui.cam.fix_short_riser": "ライザー",
+    "ui.cam.fix_short_saved": "保存済み",
     "ui.cam.fixlib_as_list": "リスト",
     "ui.cam.fixlib_as_pictures": "画像",
     "ui.cam.fixlib_fold": "表示/非表示",
@@ -85,6 +100,9 @@
     "ui.cam.fixlib_start_with": "新しいセットアップをこれで始める"
   },
   "ko": {
+    "ui.cam.fix_short_clamp": "클램프",
+    "ui.cam.fix_short_riser": "라이저",
+    "ui.cam.fix_short_saved": "저장됨",
     "ui.cam.fixlib_as_list": "목록",
     "ui.cam.fixlib_as_pictures": "그림",
     "ui.cam.fixlib_fold": "표시 또는 숨기기",
@@ -102,6 +120,9 @@
     "ui.cam.fixlib_start_with": "새 셋업을 이것으로 시작"
   },
   "vi": {
+    "ui.cam.fix_short_clamp": "Kẹp",
+    "ui.cam.fix_short_riser": "Đế nâng",
+    "ui.cam.fix_short_saved": "Đã lưu",
     "ui.cam.fixlib_as_list": "Danh sách",
     "ui.cam.fixlib_as_pictures": "Hình ảnh",
     "ui.cam.fixlib_fold": "Hiện hoặc ẩn",
@@ -119,6 +140,9 @@
     "ui.cam.fixlib_start_with": "Bắt đầu thiết lập mới với nó"
   },
   "zh": {
+    "ui.cam.fix_short_clamp": "压板",
+    "ui.cam.fix_short_riser": "垫高座",
+    "ui.cam.fix_short_saved": "已保存",
     "ui.cam.fixlib_as_list": "列表",
     "ui.cam.fixlib_as_pictures": "图片",
     "ui.cam.fixlib_fold": "显示或隐藏",

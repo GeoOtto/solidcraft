@@ -2005,6 +2005,43 @@ fn stock_pictures_and_zero_dots_set_what_they_show() {
     assert_eq!(f.place.origin, Origin::Model([0, 0, 2]));
 }
 
+/// The stock's shapes are on one line, and so are the fixtures' kinds, also in the panel as it
+/// opens; a kind pressed shows its fixtures as pictures, three across, or one to a line, and the
+/// one pressed goes in the setup (George, 2026-12-26: "Yes, build it").
+#[test]
+fn stock_shapes_and_fixture_kinds_are_on_one_line_and_fixtures_three_across() {
+    use crate::manufacture_fixture_build::tests::vise;
+    use solidcraft_engine::doc::manufacture::model::FixtureDef;
+    crate::i18n::install();
+    let (mut h, mut f) = new_setup_open();
+    f.workholding.folder = "/none".into();
+    f.workholding.library = (0..4).map(|k| FixtureDef { id: format!("v{k}"), name: format!("PN-{k}00"), ..vise() }).collect();
+    f.workholding.library[3].nickname = Some("Big blue".into());
+    let panel = Panel::new(236.0);
+    for _ in 0..3 {
+        panel.frame(&mut h.app, &mut f, Vec::new());
+    }
+    let rect = |target: &str| crate::scenario::rect_of(target).unwrap_or_else(|| panic!("{target} is shown"));
+    for line in [["cam:stock-shape:box", "cam:stock-shape:tube", "cam:stock-shape:other"], ["cam:fix-add:0", "cam:fix-add:2", "cam:fix-add:4"]] {
+        let [a, b, c] = line.map(rect);
+        assert!(a.top() == b.top() && b.top() == c.top() && a.right() < b.left() && b.right() < c.left(), "{line:?}: {a} {b} {c}");
+        assert!(a.height() < 62.0 && c.right() <= 236.0, "{line:?}: {a} {c}");
+    }
+    panel.press(&mut h.app, &mut f, "cam:fix-add:0");
+    // The one with a nickname first, then three across.
+    let [first, second, third, fourth] = ["v3", "v0", "v1", "v2"].map(|k| rect(&format!("cam:fix-piece:{k}")));
+    assert!(first.top() == third.top() && first.right() < second.left() && second.right() < third.left(), "{first} {second} {third}");
+    assert!(fourth.top() >= first.bottom(), "{fourth}");
+    h.app.preferences.cam_fixture_pictures = false;
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    assert!(rect("cam:fix-piece:v0").top() >= rect("cam:fix-piece:v3").bottom(), "one to a line");
+    f.workholding.build.find = "blue".into();
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    assert!(crate::scenario::rect_of("cam:fix-piece:v0").is_none());
+    panel.press(&mut h.app, &mut f, "cam:fix-piece:v3");
+    assert_eq!(f.workholding.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["v3"]);
+}
+
 /// With no fixture the form says so where the fixture goes and again over Save; a fixture picked
 /// clears both (George, 2026-12-23).
 #[test]

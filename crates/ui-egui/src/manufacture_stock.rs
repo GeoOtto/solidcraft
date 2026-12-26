@@ -957,7 +957,7 @@ fn pick_shape(ui: &mut egui::Ui, f: &mut StockFields) {
         .collect();
     let t = f.stock_type();
     let fixed = t.around().is_some() && !t.relative();
-    if let Some((s, ..)) = page::tiles(ui, "cam_stock_shape", 6, &tiles).and_then(|i| shown.get(i))
+    if let Some((s, ..)) = page::tile_line(ui, "cam_stock_shape", &tiles).and_then(|i| shown.get(i))
         && *s != now
     {
         f.kind = index_of(s.stock_type(fixed));

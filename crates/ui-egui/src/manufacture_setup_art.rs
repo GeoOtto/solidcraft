@@ -138,49 +138,112 @@ pub(crate) fn other(p: &Painter, at: Rect) {
     }
 }
 
-pub(crate) fn vise(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
-    pen.slab((4.0, 50.0), (27.0, 35.0), pen.metal(2));
-    pen.slab((7.0, 16.0), (11.0, 27.0), pen.metal(1));
-    pen.slab((37.0, 46.0), (11.0, 27.0), pen.metal(1));
-    pen.slab((16.0, 37.0), (7.0, 19.0), pen.stock());
+/// What a fixture's drawing is made of (George, 2026-12-26, on the drawing: "I like the new fixture
+/// pics too").
+#[derive(Clone, Copy)]
+enum Of {
+    Steel,
+    Dark,
+    Blue,
+    Hole,
 }
 
-/// A plate with the holes things stand on.
-pub(crate) fn riser(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
-    pen.plate(37.0, 24.0, 9.0);
-    for (x, y) in [(17.0, 16.0), (27.0, 11.0), (27.0, 21.0), (37.0, 16.0)] {
-        pen.oval(x, y, 3.0, 1.5, pen.t.panel);
+/// A block between two corners, x to the lower right, y to the lower left, z up, and its color.
+type Block = ([f32; 3], [f32; 3], Of);
+
+/// Draws blocks seen from a corner, each over the ones before it, as large as fits `at`.
+fn blocks(p: &Painter, at: Rect, list: &[Block]) {
+    let t = Tokens::get();
+    let flat = |[x, y, z]: [f32; 3]| vec2((x - y) * 0.866, (x + y) * 0.5 - z);
+    let mut around = Rect::NOTHING;
+    for (a, b, _) in list {
+        for corner in [*a, *b, [a[0], b[1], a[2]], [b[0], a[1], a[2]], [a[0], a[1], b[2]], [b[0], b[1], a[2]]] {
+            around.extend_with(flat(corner).to_pos2());
+        }
+    }
+    // A picture button's square is narrower than these: they run a little past its sides.
+    let scale = (at.width() * 1.25 / around.width()).min(at.height() / around.height());
+    let edge = Stroke::new(0.7, t.figure_black.gamma_multiply(0.75));
+    for (a, b, of) in list {
+        let own = match of {
+            Of::Steel => t.figure_white.lerp_to_gamma(t.figure_black, 0.28),
+            Of::Dark => t.figure_white.lerp_to_gamma(t.figure_black, 0.55),
+            Of::Blue => t.form_primary,
+            Of::Hole => t.figure_white.lerp_to_gamma(t.figure_black, 0.8),
+        }
+        .to_opaque();
+        let shades = [own.lerp_to_gamma(t.figure_white, 0.3), own.lerp_to_gamma(t.figure_black, 0.15), own.lerp_to_gamma(t.figure_black, 0.38)];
+        let ([x0, y0, z0], [x1, y1, z1]) = (*a, *b);
+        let top = [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+        let left = [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]];
+        let right = [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]];
+        let face = |points: [[f32; 3]; 4], fill: Color32, line: Stroke| {
+            let points = points.map(|q| at.center() + (flat(q) - around.center().to_vec2()) * scale).to_vec();
+            p.add(Shape::convex_polygon(points, fill, line));
+        };
+        if matches!(of, Of::Hole) {
+            face(top, own, Stroke::NONE);
+            continue;
+        }
+        for (points, fill) in [top, left, right].into_iter().zip(shades) {
+            face(points, fill, edge);
+        }
     }
 }
 
+/// A two-jaw vise with its bed's corner at `at`.
+fn vise_blocks([x, y, z]: [f32; 3], long: f32, wide: f32, high: f32) -> [Block; 5] {
+    let up = z + high;
+    let jaw = |from: f32, to: f32, tall: f32, of| ([x + long * from, y, up], [x + long * to, y + wide, up + tall], of);
+    [
+        ([x, y, z], [x + long, y + wide, up], Of::Blue),
+        jaw(0.12, 0.34, 2.4, Of::Steel),
+        jaw(0.34, 0.39, 2.8, Of::Dark),
+        jaw(0.61, 0.66, 2.8, Of::Dark),
+        jaw(0.66, 0.88, 2.4, Of::Steel),
+    ]
+}
+
+/// Holes in the top of a plate `high` up, `half` to each side of their middles.
+fn hole_blocks<'a>(along: &'a [f32], across: &'a [f32], high: f32, half: f32) -> impl Iterator<Item = Block> + 'a {
+    along.iter().flat_map(move |x| across.iter().map(move |y| ([x - half, y - half, high], [x + half, y + half, high], Of::Hole)))
+}
+
+pub(crate) fn vise(p: &Painter, at: Rect) {
+    blocks(p, at, &vise_blocks([0.0; 3], 15.0, 6.0, 3.0));
+}
+
+/// A riser with the holes things stand on.
+pub(crate) fn riser(p: &Painter, at: Rect) {
+    let mut list = vec![([0.0; 3], [18.0, 9.0, 5.0], Of::Steel)];
+    list.extend(hole_blocks(&[3.0, 7.0, 11.0, 15.0], &[2.5, 6.5], 5.0, 0.5));
+    blocks(p, at, &list);
+}
+
+/// A strap over a post on its foot.
 pub(crate) fn clamp(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
-    pen.slab((3.0, 51.0), (31.0, 36.0), pen.metal(2));
-    pen.slab((29.0, 47.0), (19.0, 31.0), pen.stock());
-    pen.face(&[(7.0, 12.0), (36.0, 12.0), (40.0, 19.0), (7.0, 19.0)], pen.metal(1));
-    pen.slab((7.0, 13.0), (19.0, 31.0), pen.metal(1));
-    pen.slab((20.0, 25.0), (4.0, 31.0), pen.metal(0));
+    let list =
+        [([0.0, 0.0, 0.0], [6.0, 3.0, 1.0], Of::Dark), ([1.0, 0.6, 1.0], [2.4, 2.4, 3.4], Of::Steel), ([0.0, 0.4, 3.4], [6.0, 2.6, 4.4], Of::Blue)];
+    blocks(p, at, &list);
 }
 
 pub(crate) fn new_plate(p: &Painter, at: Rect) {
+    let mut list = vec![([0.0; 3], [18.0, 10.0, 1.2], Of::Steel)];
+    list.extend(hole_blocks(&[2.0, 5.5, 9.0, 12.5, 16.0], &[2.0, 5.0, 8.0], 1.2, 0.45));
+    blocks(p, at, &list);
     let pen = Pen::new(p, at);
-    pen.plate(35.0, 24.0, 5.0);
     let plus = Stroke::new(2.0, pen.t.form_success);
-    pen.p.line_segment([pen.at(46.0, 1.0), pen.at(46.0, 13.0)], plus);
-    pen.p.line_segment([pen.at(40.0, 7.0), pen.at(52.0, 7.0)], plus);
+    pen.p.line_segment([pen.at(48.0, 0.0), pen.at(48.0, 12.0)], plus);
+    pen.p.line_segment([pen.at(42.0, 6.0), pen.at(54.0, 6.0)], plus);
 }
 
-/// Two vises on one plate, kept as one fixture.
+/// Two vises on one riser, kept as one fixture.
 pub(crate) fn saved(p: &Painter, at: Rect) {
-    let pen = Pen::new(p, at);
-    pen.slab((4.0, 50.0), (29.0, 36.0), pen.metal(2));
-    for x in [7.0, 30.0] {
-        pen.slab((x, x + 5.0), (15.0, 29.0), pen.metal(1));
-        pen.slab((x + 12.0, x + 17.0), (15.0, 29.0), pen.metal(1));
-        pen.slab((x + 5.0, x + 12.0), (11.0, 21.0), pen.stock());
+    let mut list = vec![([0.0; 3], [20.0, 8.0, 4.0], Of::Steel)];
+    for x in [1.0, 11.0] {
+        list.extend(vise_blocks([x, 1.0, 4.0], 8.0, 6.0, 2.2));
     }
+    blocks(p, at, &list);
 }
 
 pub(crate) fn jaws_plain(p: &Painter, at: Rect) {

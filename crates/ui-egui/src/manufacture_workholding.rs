@@ -1042,7 +1042,7 @@ pub(crate) fn follow_stock(doc: &Document, f: &mut WorkholdingFields) {
 }
 
 /// The picture of a kind of fixture.
-fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
+pub(crate) fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
     match def.kind {
         FixtureKind::Vise | FixtureKind::Dovetail => art::vise,
         FixtureKind::Plate => art::riser,

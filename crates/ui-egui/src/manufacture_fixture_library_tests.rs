@@ -352,7 +352,7 @@ fn the_list_shows_every_fixture_by_its_kind_as_pictures_or_lines() {
 fn the_dots_give_a_nickname_the_star_and_a_removal_asked_twice() {
     let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-dots-{}", std::process::id()));
     let (mut h, _) = listed(&root);
-    let mut ask = |h: &mut Harness, id: &str, item: &str| {
+    let ask = |h: &mut Harness, id: &str, item: &str| {
         let mut f = form_mut(&mut h.app).unwrap().clone();
         let i = f.fixtures.iter().position(|(d, _, _)| d.id == id).unwrap();
         let ctx = egui::Context::default();
