@@ -6769,3 +6769,72 @@ fn a_castings_own_pocket_is_uncut_stock_though_the_same_setup_faced_it() {
         assert!(met(&block, &deep, into(10.0)).iter().all(|e| *e == (true, true)), "cell {cell}: {:?}", met(&block, &deep, into(10.0)));
     }
 }
+
+/// A part whose side it cannot surely tell in the middle of its length near `z`: there its two ways to it disagree, and
+/// `in_solid` says whether one of them has a place that is clear of it in the solid.
+struct InDoubt {
+    inner: Prism,
+    z: (f64, f64),
+    in_solid: bool,
+    /// The furthest off its surface it tells such a place to be, on whichever side, mm.
+    most: f64,
+}
+
+impl Obstacle for InDoubt {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        let d = self.inner.signed_distance(p)?;
+        let unsure = p.z > self.z.0 && p.z < self.z.1 && p.x > 30.0 && p.x < 31.0;
+        Ok(if unsure { crate::doubt::read(crate::doubt::Doubt { off: d.abs().min(self.most), in_solid: self.in_solid || d < 0.0 }) } else { d })
+    }
+    // A little wide, so that the box alone does not clear a tool beside the wall.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let ((low, high), one) = (self.inner.bounds(), Vec3::new(1.0, 1.0, 1.0));
+        (low - one, high + one)
+    }
+}
+
+#[test]
+fn a_place_the_part_cannot_tell_the_side_of_is_neither_clear_nor_a_gouge() {
+    let options = PartCheckOptions::default();
+    let gouges_only = PartCheckOptions { clearance_limit: options.tolerance, ..options.clone() };
+    // The flutes of a 10 mm end mill run beside the block's y = 0 wall, by `y`.
+    let check = |y: f64, z: (f64, f64), in_solid: bool| {
+        // None of the tool's places is told further off than its side is from the wall, its middle
+        // too: a middle that is surely clear by more than the tool's radius clears all of it.
+        let part = InDoubt { inner: part_block(), z, in_solid, most: (y.abs() - 5.0).abs() };
+        [&options, &gouges_only].map(|o| {
+            let r = check_part(&wall_pass(y), &flat(10.0), Some(&part), None, o).unwrap();
+            assert_eq!(check_part_on_cores(&wall_pass(y), &flat(10.0), Some(&part), None, o, &|| false).unwrap(), r);
+            r
+        })
+    };
+    // Tall enough that no sure place under or over it clears the tool there too.
+    let (low, none) = ((11.0, 15.0), (0.0, 0.0));
+    for in_solid in [true, false] {
+        for r in check(-5.05, low, in_solid) {
+            // .05 clear by one way and .05 in by the other: no red, and not clear either.
+            assert_eq!(r.first_gouge(), None, "{:?}", r.events);
+            let unsure = r.unsure.expect("a place in doubt is said");
+            assert!((unsure.deepest.depth - 0.05).abs() < 0.012 && unsure.deepest.move_index == 2, "{unsure:?}");
+            assert_eq!(unsure.places, 1);
+        }
+    }
+    // Nothing in doubt, and a doubt of less than the tolerance, is clear.
+    for r in check(-5.05, none, true).into_iter().chain(check(-5.004, low, true)) {
+        assert_eq!((r.first_gouge(), &r.unsure), (None, &None), "{:?}", r.events);
+    }
+    // A real .127 (.005 in) all along the wall stays red with a part of it in doubt, and says all.
+    for r in check(-4.873, low, true) {
+        assert!(r.first_gouge().is_some_and(|g| (g.depth - 0.127).abs() < 0.012), "{:?}", r.events);
+        assert_eq!(r.unsure, None);
+    }
+    // Further in than .004 in past the tolerance by either way it is a gouge; with none saying it
+    // is in, it is only not known, however far.
+    for r in check(-5.2, low, true) {
+        assert!(r.first_gouge().is_some_and(|g| g.depth > 0.18), "{:?}", r.events);
+    }
+    for r in check(-5.2, low, false) {
+        assert_eq!(r.first_gouge(), None);
+        assert!(r.unsure.is_some_and(|u| (u.deepest.depth - 0.2).abs() < 0.012));
+    }
+}

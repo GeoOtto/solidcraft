@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cutter;
+pub mod doubt;
 pub mod facet_columns;
 mod head;
 pub mod kinematics;
@@ -61,7 +62,7 @@ pub use process::{
     snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
 pub use sim::{
-    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,
+    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unsure, check_part, check_part_cancellable, check_part_on_cores,
     check_part_with_cuts, deepest_place, simulate,
 };
 pub use solid::ClosedMesh;

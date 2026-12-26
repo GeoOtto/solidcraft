@@ -30,6 +30,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+use solidcraft_cam_sim::doubt;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -40,6 +41,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::bound::{Need, SurfaceBound, box_gap};
 pub use crate::facets::{FacetSolid, Took};
 
+mod beside;
 mod bound;
 mod facets;
 mod flat;
@@ -100,6 +102,10 @@ struct Member {
     /// Set where a face of it could not be made into facets: the kernel's word on a point's side
     /// is then held against a second one ([`sides`]).
     doubtful: Option<Doubt>,
+    /// Its corners and edges looser than the body, asked for once ([`Member::loose_at`]).
+    loose: OnceLock<Option<Vec<facets::Loose>>>,
+    /// The directions the faces said they face at a loose corner or edge, by the place.
+    said: Mutex<BTreeMap<[u64; 3], Vec<Vec3>>>,
 }
 
 /// What goes with holding the kernel's word on a point's side against a second one.
@@ -369,7 +375,7 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             let seams = seams_of(&body, &mut bounds, tolerance);
-            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: None });
+            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: None, loose: OnceLock::new(), said: Mutex::default() });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
@@ -469,15 +475,7 @@ impl PartSolid {
     /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
     /// when it cannot.
     pub(crate) fn member_distance(&self, member: usize, faces: &[usize], p: Vec3) -> Option<f64> {
-        self.member_nearest(member, faces, p).map(|(d, _)| d)
-    }
-
-    /// [`PartSolid::member_distance`], with the point of the faces that near.
-    fn member_nearest(&self, member: usize, faces: &[usize], p: Vec3) -> Option<(f64, Vec3)> {
-        let m = self.members.get(member)?;
-        let lease = self.lease().ok()?;
-        let near = lease.body(member, m).closest_to_point(faces, &[], [p.x, p.y, p.z]).ok()??;
-        near.distance.is_finite().then(|| (near.distance, Vec3::new(near.to[0], near.to[1], near.to[2])))
+        self.member_distances(member, faces, &[p]).pop().flatten()
     }
 
     /// [`PartSolid::member_distance`] of each of `points`, through one set-up of the solve.
@@ -487,17 +485,10 @@ impl PartSolid {
 
     /// [`PartSolid::member_distances`], with the points of the faces that near.
     pub(crate) fn member_nearests(&self, member: usize, faces: &[usize], points: &[Vec3]) -> Vec<Option<(f64, Vec3)>> {
-        let together = || -> Option<Vec<Option<(f64, Vec3)>>> {
-            let m = self.members.get(member)?;
-            let at: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
-            let near = self.lease().ok()?.body(member, m).closest_to_points(faces, &[], &at).ok()?;
-            (near.len() == points.len()).then(|| {
-                let said = |c: solidcraft_kernel::api::MembersClosest| (c.distance, Vec3::new(c.to[0], c.to[1], c.to[2]));
-                near.into_iter().map(|c| c.map(said).filter(|(d, _)| d.is_finite())).collect()
-            })
-        };
-        // One point the solve fails on fails them all: then each is asked alone.
-        together().unwrap_or_else(|| points.iter().map(|&p| self.member_nearest(member, faces, p)).collect())
+        match (self.members.get(member), self.lease()) {
+            (Some(m), Ok(lease)) => nearests(lease.body(member, m), faces, points),
+            _ => vec![None; points.len()],
+        }
     }
 
     /// The part as if its bodies were modelled to `mm` (an imported STEP's tolerance), its
@@ -533,17 +524,74 @@ impl PartSolid {
         self.members.iter().flat_map(|m| &m.bounds).filter(|f| f.surface.box_only()).count()
     }
 
-    /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
-    /// (never shallower) inside.
-    fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
-        if m.doubtful.is_some() {
-            let told = self.sides_of(m, body, &[p])?;
-            let &(class, bound) = told.first().ok_or_else(|| ObstacleError::Failed("no side told".into()))?;
-            return self.located(m, body, p, class, bound);
+    /// What one body says of each of `points`: exact sign, a lower bound outside, a solve's depth
+    /// (never shallower) inside; and in doubt where the faces beside a point do not say the same
+    /// side as the kernel ([`beside`]).
+    fn exact(&self, m: &Member, body: &Body, points: &[Vec3]) -> Result<Vec<Told>, ObstacleError> {
+        let classes = self.sides_of(m, body, points)?;
+        let mesh = m.body.is_mesh();
+        let near = if mesh { nearests(body, &m.faces, points) } else { m.nearests(body, points) };
+        let mut told = Vec::with_capacity(points.len());
+        let (mut held, mut feet) = (Vec::new(), Vec::new());
+        for (i, ((&p, (class, bound)), near)) in points.iter().zip(classes).zip(near).enumerate() {
+            let inside = class == PointClass::Inside;
+            let off = |near: Option<(f64, Vec3)>| near.ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")));
+            told.push(Told::sure(match class {
+                PointClass::OnBoundary => 0.0,
+                PointClass::Outside => bound.unwrap_or_else(|| self.beyond(m, p)),
+                PointClass::Inside => -off(near)?.0,
+            }));
+            // A mesh has no faces to ask.
+            if mesh {
+                continue;
+            }
+            let (d, foot) = off(near)?;
+            // On the surface either side will do, but the kernel says it of all that is within how
+            // loose an edge or a corner is stated: further off than the body's own, that is no side.
+            let on = class == PointClass::OnBoundary;
+            if d > if on { m.tolerance.max(ON_THE_SURFACE) } else { ON_THE_SURFACE } {
+                let loosely = m.loose_at(foot);
+                held.push((i, (!on).then_some(inside), d, p - foot, loosely));
+                feet.push((foot, m.holding(foot, loosely)));
+            }
         }
-        SIDES.fetch_add(1, Ordering::Relaxed);
-        let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
-        self.located(m, body, p, class, None)
+        // Many of a tool's points have one loose corner nearest: what its faces say is kept.
+        let kept: Vec<Option<Vec<Vec3>>> = held.iter().zip(&feet).map(|(h, f)| m.said_at(f.0).filter(|_| h.4 > 0.0)).collect();
+        let asked: Vec<(Vec3, Vec<usize>)> = feet.iter().zip(&kept).filter(|(_, k)| k.is_none()).map(|(f, _)| f.clone()).collect();
+        let mut asked = beside::outward(body, &asked).into_iter();
+        for ((i, kernel, off, way, loosely), (kept, (foot, faces))) in held.into_iter().zip(kept.into_iter().zip(feet)) {
+            let whole = kept.is_some();
+            let mut outward = kept.or_else(|| asked.next()).unwrap_or_default();
+            // A face may not tell its direction right on its edge, and none does at a corner that
+            // stands off it: asked a hair in from there.
+            let hair_in = |outward: &mut Vec<Vec3>, loosely: f64, faces: &[usize]| {
+                let in_from_edge = m.a_hair_in(body, foot, loosely, faces, outward);
+                outward.extend(beside::outward(body, &in_from_edge).into_iter().flatten());
+            };
+            if loosely > 0.0 && !whole {
+                if let Some(said) = m.said_at(foot) {
+                    outward = said;
+                } else {
+                    hair_in(&mut outward, loosely, &faces);
+                    m.keep_said(foot, &outward);
+                }
+            }
+            let mut said = beside::inside(way, &outward, loosely);
+            if loosely <= 0.0 && (said.is_none() || said != kernel) {
+                // Faces read from a file end where its edge runs to a corner off its place, each
+                // short of or past the other by as much as that edge is loose there.
+                let loosely = m.loose_near(foot);
+                hair_in(&mut outward, loosely, &m.holding(foot, loosely));
+                said = beside::inside(way, &outward, loosely);
+            }
+            // Said on the surface by the one and in the air by the other, it is no deeper than that.
+            let agreed = said.is_some() && (said == kernel || (kernel.is_none() && said == Some(false)));
+            if let Some(t) = told.get_mut(i).filter(|_| !agreed) {
+                let in_solid = kernel == Some(true) || said == Some(true);
+                *t = Told { sure: f64::INFINITY, doubt: Some(doubt::Doubt { off, in_solid }) };
+            }
+        }
+        Ok(told)
     }
 
     /// The side each of `points` lies on, and what [`PartSolid::beyond`] says of it where that was
@@ -689,10 +737,10 @@ impl PartSolid {
         Ok(Lease { part: self, spare: Some(spare), owns_primary: false, began })
     }
 
-    /// [`Obstacle::signed_distances`] on this thread, with one lease of the bodies.
-    fn signed_distances_here(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+    /// What the bodies say of each of `points`, on this thread, with one lease of them.
+    fn told_here(&self, points: &[Vec3]) -> Result<Vec<Told>, ObstacleError> {
         let lease = self.lease()?;
-        let mut best = vec![f64::INFINITY; points.len()];
+        let mut best = vec![Told::sure(f64::INFINITY); points.len()];
         for (k, m) in self.members.iter().enumerate() {
             let body = lease.body(k, m);
             // The points this body's box could still bring nearer, and of those the ones near
@@ -700,11 +748,11 @@ impl PartSolid {
             let mut exact: Vec<usize> = Vec::new();
             for (i, (p, b)) in points.iter().zip(best.iter_mut()).enumerate() {
                 let gap = box_gap(*p, m.lo, m.hi);
-                if gap >= *b {
+                if gap >= b.sure {
                     continue;
                 }
                 if gap > self.exact_within {
-                    *b = gap;
+                    b.sure = gap;
                 } else {
                     exact.push(i);
                 }
@@ -713,41 +761,13 @@ impl PartSolid {
                 continue;
             }
             let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
-            let classes = self.sides_of(m, body, &at)?;
-            // Inside points need the kernel's nearest point; asked together, one shape of the
-            // faces and one set of the body's search objects serve them all.
-            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| c.0 == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
-            let mut nearest = if inside.is_empty() {
-                Vec::new()
-            } else {
-                body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
-            }
-            .into_iter();
-            for ((&i, &p), (class, bound)) in exact.iter().zip(&at).zip(classes) {
-                let d = if class == PointClass::Inside {
-                    inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
-                } else {
-                    self.located(m, body, p, class, bound)?
-                };
+            for (&i, t) in exact.iter().zip(self.exact(m, body, &at)?) {
                 if let Some(b) = best.get_mut(i) {
-                    *b = b.min(d);
+                    *b = b.and(t);
                 }
             }
         }
         Ok(best)
-    }
-
-    /// The signed distance of `p` once the kernel has said where it lies, `bound` being
-    /// [`PartSolid::beyond`] there where it is known.
-    fn located(&self, m: &Member, body: &Body, p: Vec3, class: PointClass, bound: Option<f64>) -> Result<f64, ObstacleError> {
-        if class == PointClass::OnBoundary {
-            return Ok(0.0);
-        }
-        if class == PointClass::Outside {
-            return Ok(bound.unwrap_or_else(|| self.beyond(m, p)));
-        }
-        let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
-        inside_depth(p, near.map(|c| c.distance))
     }
 
     /// The least any of the body's faces can be from `p`, by their surfaces and by its box.
@@ -873,18 +893,7 @@ impl Obstacle for PartSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let lease = self.lease()?;
-        let mut best = f64::INFINITY;
-        for (k, m) in self.members.iter().enumerate() {
-            let gap = box_gap(p, m.lo, m.hi);
-            // Not nearer than the best so far, or far enough that its box will do.
-            if gap >= best {
-                continue;
-            }
-            let d = if gap > self.exact_within { gap } else { self.exact(m, lease.body(k, m), p)? };
-            best = best.min(d);
-        }
-        Ok(best)
+        self.told_here(&[p])?.first().map(|t| t.read()).ok_or_else(|| ObstacleError::Failed("no side told".into()))
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
@@ -899,11 +908,11 @@ impl Obstacle for PartSolid {
             let parts = solidcraft_cam_par::try_map(pieces, |k| {
                 let from = (k * size).min(points.len());
                 let to = ((k + 1) * size).min(points.len());
-                points.get(from..to).map_or_else(|| Ok(Vec::new()), |chunk| self.signed_distances_here(chunk))
+                points.get(from..to).map_or_else(|| Ok(Vec::new()), |chunk| self.told_here(chunk))
             })?;
-            return Ok(parts.into_iter().flatten().collect());
+            return Ok(parts.iter().flatten().map(Told::read).collect());
         }
-        self.signed_distances_here(points)
+        Ok(self.told_here(points)?.iter().map(Told::read).collect())
     }
 
     fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
@@ -1134,14 +1143,163 @@ impl Drop for Lease<'_> {
     }
 }
 
-/// The signed distance of `p`, inside, from the kernel's distance to the nearest point of the
-/// faces.
-fn inside_depth(p: Vec3, distance: Option<f64>) -> Result<f64, ObstacleError> {
-    let d = distance.ok_or_else(|| ObstacleError::Failed(format!("the kernel found no nearest point to {p:?}")))?;
-    if !(d.is_finite() && d >= 0.0) {
-        return Err(ObstacleError::Failed(format!("the kernel's distance {d} at {p:?}")));
+/// A distance no more than this is on the surface: a solve's own error, mm.
+const ON_THE_SURFACE: f64 = 1e-5;
+
+/// How far in from a face's edge its direction is asked where the edge itself has none, mm.
+const HAIR: f64 = 0.01;
+
+/// How many places' [`Member::said`] are kept: a body's loose corners, and some of its loose edges.
+const SAID: usize = 4096;
+
+/// A place, for looking it up exactly.
+fn bits(p: Vec3) -> [u64; 3] {
+    [p.x, p.y, p.z].map(f64::to_bits)
+}
+
+/// What the part says of a point before it is read for the check asking ([`doubt`]).
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    /// The signed distance to the bodies whose side of the point is sure.
+    sure: f64,
+    /// The one furthest in, of those that leave it in doubt.
+    doubt: Option<doubt::Doubt>,
+}
+
+impl Told {
+    fn sure(sure: f64) -> Told {
+        Told { sure, doubt: None }
     }
-    Ok(-d)
+
+    /// Both bodies together.
+    fn and(self, other: Told) -> Told {
+        let doubt = match (self.doubt, other.doubt) {
+            (Some(a), Some(b)) => Some(doubt::Doubt { off: a.off.max(b.off), in_solid: a.in_solid || b.in_solid }),
+            (a, b) => a.or(b),
+        };
+        Told { sure: self.sure.min(other.sure), doubt }
+    }
+
+    fn read(&self) -> f64 {
+        self.doubt.map_or(self.sure, |d| self.sure.min(doubt::read(d)))
+    }
+}
+
+/// How much further off than the nearest face's box a face's own may be to be asked with it, mm.
+const ASKED_WITH: f64 = 1.0;
+
+impl Member {
+    /// The nearest place of the whole body to each of `points` and how far it is; `None` where the
+    /// kernel finds none. Only the faces whose boxes say they could be nearest are asked, which
+    /// on a part of many faces are a few.
+    fn nearests(&self, body: &Body, points: &[Vec3]) -> Vec<Option<(f64, Vec3)>> {
+        let within = |p: Vec3, reach: f64| -> Vec<usize> {
+            self.bounds.iter().enumerate().filter(|(_, f)| box_gap(p, f.lo, f.hi) <= reach).map(|(i, _)| i).collect()
+        };
+        let mut out = vec![None; points.len()];
+        // Points beside the same faces are solved together.
+        let mut beside: BTreeMap<Vec<usize>, Vec<(usize, Vec3)>> = BTreeMap::new();
+        for (i, &p) in points.iter().enumerate() {
+            let least = self.bounds.iter().map(|f| box_gap(p, f.lo, f.hi)).fold(f64::INFINITY, f64::min);
+            beside.entry(within(p, least + ASKED_WITH)).or_default().push((i, p));
+        }
+        for further in [true, false] {
+            let mut again: BTreeMap<Vec<usize>, Vec<(usize, Vec3)>> = BTreeMap::new();
+            for (faces, asked) in std::mem::take(&mut beside) {
+                let at: Vec<Vec3> = asked.iter().map(|a| a.1).collect();
+                for ((i, p), near) in asked.into_iter().zip(nearests(body, &faces, &at)) {
+                    // Another face's box as near as that: asked too.
+                    let all = if further { within(p, near.map_or(f64::INFINITY, |n: (f64, Vec3)| n.0)) } else { Vec::new() };
+                    if all.len() > faces.len() {
+                        again.entry(all).or_default().push((i, p));
+                    } else if let Some(o) = out.get_mut(i) {
+                        *o = near;
+                    }
+                }
+            }
+            beside = again;
+        }
+        out
+    }
+
+    /// How far off its stated place `foot`, a place on the body, may be: the tolerance of the
+    /// corner or edge looser than the body that it is on, 0 where it is on none. A corner the
+    /// kernel doesn't place leaves that unknown, so any distance.
+    fn loose_at(&self, foot: Vec3) -> f64 {
+        self.loosest(|l| l.at(foot, 0.0))
+    }
+
+    /// The most a corner or an edge is loose by that `foot` is no further from than twice that: a corner
+    /// may stand off each of its faces by it.
+    fn loose_near(&self, foot: Vec3) -> f64 {
+        self.loosest(|l| l.at(foot, 2.0))
+    }
+
+    /// The most `of` says of the body's loose corners and edges.
+    fn loosest(&self, of: impl Fn(&facets::Loose) -> Option<f64>) -> f64 {
+        let loose = self.loose.get_or_init(|| facets::loose_lines(&self.body, self.tolerance).ok());
+        loose.as_ref().map_or(f64::INFINITY, |loose| loose.iter().filter_map(of).fold(0.0, f64::max))
+    }
+
+    /// What the faces at `foot` said of their directions, where it is kept.
+    fn said_at(&self, foot: Vec3) -> Option<Vec<Vec3>> {
+        self.said.lock().ok()?.get(&bits(foot)).cloned()
+    }
+
+    /// Keeps what the faces at `foot` said, for the first [`SAID`] such places.
+    fn keep_said(&self, foot: Vec3, outward: &[Vec3]) {
+        if let Ok(mut said) = self.said.lock()
+            && said.len() < SAID
+        {
+            said.insert(bits(foot), outward.to_vec());
+        }
+    }
+
+    /// Places of each of `faces` that holds `foot` (stated to `loosely`), [`HAIR`] and more from
+    /// there: toward the face's middle, and up and down the directions `known` of the faces there, one of which goes into it.
+    fn a_hair_in(&self, body: &Body, foot: Vec3, loosely: f64, faces: &[usize], known: &[Vec3]) -> Vec<(Vec3, Vec<usize>)> {
+        // A corner off its faces is on each of them only as its end: past how loose it is.
+        let hair = HAIR + 4.0 * if loosely.is_finite() { loosely } else { 0.0 };
+        let mut out = Vec::new();
+        for &f in faces {
+            let Some(b) = self.bounds.get(f) else { continue };
+            let ways = ((b.lo + b.hi) * 0.5 - foot).normalized().into_iter().chain(known.iter().flat_map(|&n| [-n, n]));
+            let from: Vec<Vec3> = std::iter::once(foot).chain(ways.map(|way| foot + way * hair)).collect();
+            let mut on = nearests(body, &[f], &from).into_iter();
+            if !on.next().flatten().is_some_and(|n| n.0 <= self.meets(loosely)) {
+                continue;
+            }
+            let places = on.flatten().map(|n| n.1);
+            out.extend(places.filter(|q| q.dist(foot) > 0.5 * HAIR).map(|q| (q, vec![f])));
+        }
+        out
+    }
+
+    /// How far off a place stated to `loosely` the faces that meet there may be: each stands off the
+    /// corner by as much.
+    fn meets(&self, loosely: f64) -> f64 {
+        let own = self.tolerance.max(ON_THE_SURFACE);
+        if loosely.is_finite() { own.max(2.0 * loosely) } else { own }
+    }
+
+    /// The faces that may hold `foot`, a place on the body stated to `loosely`: those whose box does.
+    fn holding(&self, foot: Vec3, loosely: f64) -> Vec<usize> {
+        let meet = self.meets(loosely);
+        self.bounds.iter().enumerate().filter(|(_, f)| box_gap(foot, f.lo, f.hi) <= meet).map(|(i, _)| i).collect()
+    }
+}
+
+/// How near each of `points` is to the nearest of `faces` of `body`, and that face's place there;
+/// `None` where the kernel finds none.
+fn nearests(body: &Body, faces: &[usize], points: &[Vec3]) -> Vec<Option<(f64, Vec3)>> {
+    let said = |c: solidcraft_kernel::api::MembersClosest| (c.distance, Vec3::new(c.to[0], c.to[1], c.to[2]));
+    let found = |d: &(f64, Vec3)| d.0.is_finite() && d.0 >= 0.0;
+    let at: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    match body.closest_to_points(faces, &[], &at) {
+        Ok(near) if near.len() == points.len() => near.into_iter().map(|c| c.map(said).filter(found)).collect(),
+        // One point the solve fails on fails them all: then each is asked alone.
+        _ => at.iter().map(|&p| body.closest_to_point(faces, &[], p).ok().flatten().map(said).filter(found)).collect(),
+    }
 }
 
 /// How far box `a` reaches into box `b` at most, for boxes that touch or overlap: the least over

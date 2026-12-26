@@ -306,6 +306,15 @@ impl Loose {
         off_segment(p, self.line[0], self.line[1]).0 <= self.reach()
     }
 
+    /// Its tolerance at `foot`, a place on the body, where that is on it, or no further from it than
+    /// `share` of that tolerance.
+    pub(crate) fn at(&self, foot: Vec3, share: f64) -> Option<f64> {
+        let ([a, b], [ta, tb]) = (self.line, self.at);
+        let (off, along) = off_segment(foot, a, b);
+        let t = ta + (tb - ta) * along;
+        (off <= share * t + 2.0 * EDGE_CHORD).then_some(t)
+    }
+
     /// How far from it a node of the mesh on it may be.
     fn reach(&self) -> f64 {
         self.widest() + 2.0 * EDGE_CHORD
@@ -1952,7 +1961,7 @@ impl Facets {
 /// holds an edge's nodes to the faces within the edge's tolerance, and its end nodes and what it
 /// leaves out past a corner within the vertex's; a straight edge's nodes lie on the line between
 /// its two vertices, so they stand off by the share of each vertex's they are nearer to.
-fn loose_lines(body: &Body, tolerance: f64) -> Result<Vec<Loose>, String> {
+pub(crate) fn loose_lines(body: &Body, tolerance: f64) -> Result<Vec<Loose>, String> {
     let mut found = Vec::new();
     let mut corners = Vec::with_capacity(body.vertex_count());
     for v in 0..body.vertex_count() {

@@ -780,6 +780,7 @@ fn check_inner(
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
                         found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
                         failed.extend(r.truncated.then(many));
+                        failed.extend(r.unsure.map(|u| unsure_words(&u, super::manufacture_output::sheet_units(s, None))));
                     }
                     Err(e) => failed.push(e.to_string()),
                 }
@@ -890,6 +891,8 @@ fn check_inner(
                 }
                 // Moves the check could not follow or measure: said, never read as clear.
                 mine.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
+                // Nor where the part's own faces and its solid don't agree on which side the tool is.
+                mine.partly.extend(report.unsure.map(|u| (op_id.clone(), unsure_words(&u, super::manufacture_output::sheet_units(s, None)))));
             }
             Err(e) => mine.unchecked.push((op_id.clone(), e.to_string())),
         }
@@ -1063,6 +1066,18 @@ pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Ve
         out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
     }
     out
+}
+
+/// The one line for the places where the part or a fixture could not say on which side of it the
+/// tool is: how far in it may be there at most, on how many moves, and the move of the deepest.
+fn unsure_words(unsure: &solidcraft_cam_sim::Unsure, units: solidcraft_cam_sheet::SheetUnits) -> String {
+    let n = unsure.places;
+    format!(
+        "it couldn't be checked closer than {} on {n} move{}, the most on move {}",
+        super::manufacture_output::length_words(unsure.deepest.depth, units),
+        if n == 1 { "" } else { "s" },
+        unsure.deepest.move_index + 1
+    )
 }
 
 #[cfg(test)]

@@ -3343,3 +3343,168 @@ fn a_flat_face_without_facets_reads_right_over_its_hole_and_beside_the_wall_unde
         }
     }
 }
+
+/// Runs a tool from `from` to `to` over `body`, with its facets as the check reads them, on one
+/// core and on several, and on the exact part: how deep each says the feed gouges, `None` for clean,
+/// and how deep it leaves unsure.
+fn gouge_of(body: &solidcraft_kernel::Body, d: f64, from: [f64; 3], to: [f64; 3], alone: bool) -> Vec<(Option<f64>, Option<f64>)> {
+    let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
+    let t = Toolpath { moves: vec![m(MoveKind::Rapid, from, 0.0), m(MoveKind::Linear, to, 500.0)], ..wall_pass(0.0) };
+    let base = PartCheckOptions::default();
+    let options = PartCheckOptions { clearance_limit: base.tolerance, ..base };
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let facets = crate::FacetSolid::from_part(part(), options.tolerance / 8.0, options.tolerance).unwrap();
+    let mut out = Vec::new();
+    let on_cores = |part: &(dyn Obstacle + Sync)| solidcraft_cam_sim::check_part_on_cores(&t, &flat(d), Some(part), None, &options, &|| false);
+    let on_one = check_part(&t, &flat(d), Some(&facets), None, &options);
+    let mut reports = vec![on_cores(&facets), on_one];
+    if alone {
+        reports.push(on_cores(&part()));
+    }
+    for report in reports {
+        let report = report.unwrap();
+        assert!(report.left_out.is_empty(), "{from:?} to {to:?}: {:?}", report.left_out);
+        out.push((report.first_gouge().map(|e| e.depth), report.unsure.map(|u| u.deepest.depth)));
+    }
+    out
+}
+
+/// .005 in, mm.
+const FIVE: f64 = 0.127;
+
+/// A pass at `y`, `z` along X from `x0` to `x1` is clean, and with the tool moved by each of `into`
+/// it gouges. Neither leaves more than `unsure` unsure, nor reads it deeper than
+/// it is by more than the part's edges, stated to `loosely`, stand off its faces.
+fn clean_then_red(name: &str, body: &solidcraft_kernel::Body, d: f64, [x0, x1, y, z]: [f64; 4], into: &[[f64; 2]], unsure: f64, loosely: f64, alone: bool) {
+    let known = |all: &[(Option<f64>, Option<f64>)]| all.iter().all(|(_, u)| u.is_none_or(|u| u < unsure));
+    let clean = gouge_of(body, d, [x0, y, z], [x1, y, z], alone);
+    assert!(clean.iter().all(|r| r.0.is_none()) && known(&clean), "{name}: a clear pass is red or unsure, {clean:?}");
+    for [dy, dz] in into {
+        let red = gouge_of(body, d, [x0, y + dy, z + dz], [x1, y + dy, z + dz], alone);
+        // Into a corner both ways at once, a square corner of the tool is as deep as the two together.
+        let ok = |d: &Option<f64>| d.is_some_and(|d| d > 0.1 && d < dy.hypot(*dz) + 0.02 + 2.7 * loosely);
+        assert!(red.iter().all(|r| ok(&r.0)) && known(&red), "{name}: .005 in by {dy} {dz} reads {red:?}");
+    }
+}
+
+/// A block with a floor at Z10 and a wall at Y15 over it: a sharp inside corner along X.
+fn block_with_an_inside_corner() -> solidcraft_kernel::Body {
+    let block = box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0)).unwrap();
+    let step = box_solid(Vec3::new(-1.0, -1.0, 10.0), Vec3::new(41.0, 15.0, 21.0)).unwrap();
+    solidcraft_kernel::boolean(&block, &step, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+}
+
+/// Verify Vera's looks of 2026-12-26 for telling a point's side by the nearest face: right in a
+/// sharp inside corner, at a thin fin's edge and at a loose corner out of a STEP file a real
+/// .005 in gouge stays red, and a clear pass stays clean.
+#[test]
+fn a_gouge_in_a_sharp_inside_corner_stays_red_and_a_clear_pass_there_clean() {
+    let body = block_with_an_inside_corner();
+    for (name, body) in [("made here", body.clone()), ("from STEP", through_step(&body, "0.01"))] {
+        clean_then_red(name, &body, 6.0, [5.0, 12.0, 12.0, 10.0], &[[FIVE, 0.0], [0.0, -FIVE], [FIVE, -FIVE]], 0.0, 0.0, true);
+    }
+}
+
+#[test]
+fn a_gouge_in_a_thin_fin_stays_red_and_a_clear_pass_beside_it_clean() {
+    // .012 in thick, .20 in high, along X.
+    let base = box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 10.0)).unwrap();
+    let fin = box_solid(Vec3::new(0.0, 15.0, 9.0), Vec3::new(40.0, 15.3, 15.0)).unwrap();
+    let body = solidcraft_kernel::boolean(&base, &fin, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    for (name, body) in [("made here", body.clone()), ("from STEP", through_step(&body, "0.01"))] {
+        // Along its side, then over its top edge.
+        clean_then_red(name, &body, 6.0, [5.0, 12.0, 12.0, 10.0], &[[FIVE, 0.0]], 0.0, 0.0, true);
+        clean_then_red(name, &body, 6.0, [5.0, 12.0, 15.1, 15.0], &[[0.0, -FIVE]], 0.0, 0.0, true);
+    }
+}
+
+/// [`block_with_an_inside_corner`] with its corner `at`, on X40 at the wall's top or its foot, stated
+/// `loosely` and standing nearly half that off its three faces, which stay where they are: into the
+/// metal at the top and into the air at the foot.
+fn with_a_loose_corner(at: [f64; 3], loosely: f64) -> solidcraft_kernel::Body {
+    let off = loosely * if at[2] > 15.0 { -0.46 } else { 0.46 };
+    with_record(&block_with_an_inside_corner(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == at).unwrap();
+        v.point = [at[0] - off, at[1] + off, at[2] - off];
+        v.tolerance = loosely;
+    })
+}
+
+/// The corner at the wall's top and the one at its foot.
+const CORNERS: [[f64; 3]; 2] = [[40.0, 15.0, 20.0], [40.0, 15.0, 10.0]];
+
+#[test]
+fn a_gouge_along_the_line_of_a_loose_corner_stays_red_and_a_clear_pass_there_clean() {
+    // Right at the corner, and an inch and more from it: the kernel's line runs along X, and all
+    // along the part it was led astray by the corner, up to .035 in to either side.
+    for (loosely, clear) in [(0.03, 0.0), (0.87, 0.1)] {
+        for at in CORNERS {
+            let loose = with_a_loose_corner(at, loosely);
+            for (name, body) in [("made here", loose.clone()), ("from STEP", through_step(&loose, "0.01"))] {
+                for x in [[38.0, 44.0], [8.0, 12.0]] {
+                    let name = format!("{name}, {loosely} loose at {at:?}, at X{x:?}");
+                    // Beside the corner itself no more is known than how loose it is.
+                    // The part with no facets takes most of a minute a pass there: asked once.
+                    let alone = name.starts_with("from STEP") && loosely < 0.1 && at == CORNERS[1] && x[0] < 30.0;
+                    let unsure = if x[0] > 30.0 { 2.7 * loosely } else { 0.0 };
+                    // A file's edges run to the corner where it states it: a tool that is clear of
+                    // the part there is further off than it is loose.
+                    let clear = if x[0] > 30.0 && loosely > 0.1 { loosely + clear } else { clear };
+                    clean_then_red(&name, &body, 6.0, [x[0], x[1], 12.0 - clear, 10.0 + clear], &[[FIVE + clear, 0.0], [0.0, -FIVE - clear]], unsure, loosely, alone);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn points_along_the_line_of_a_loose_corner_are_told_on_their_own_side() {
+    let sound = PartSolid::new(vec![block_with_an_inside_corner()]).unwrap();
+    for loosely in [0.03, 0.87] {
+        for at in CORNERS {
+            let made = with_a_loose_corner(at, loosely);
+            for (name, body) in [("made here", made.clone()), ("from STEP", through_step(&made, "0.01"))] {
+                let part = PartSolid::new(vec![body]).unwrap();
+                let ends = if name == "from STEP" { 0.5 * loosely } else { 0.0 };
+                let mut asked = Vec::new();
+                for away in [1.0, 5.0, 20.0, 35.0] {
+                    for (j, l) in (0..14).flat_map(|j| (0..14).map(move |l| (j, l))) {
+                        let g = |i: i32| (f64::from(i) + 0.37 - 7.0) / 7.0 * loosely * 2.0;
+                        asked.push(Vec3::new(at[0] - away, at[1] + g(j), at[2] + g(l)));
+                    }
+                }
+                for (p, told) in asked.iter().zip(part.told_here(&asked).unwrap()) {
+                    let truly = sound.signed_distance(*p).unwrap();
+                    let said = format!("{name}, {loosely} loose at {at:?}: {p:?} is told {told:?}, truly {truly}");
+                    match told.doubt {
+                        // Only as far off as the corner is loose. The kernel's own answer can be
+                        // wrong all along that line: then it is in doubt, never told as sure.
+                        Some(d) => assert!(d.off < 2.7 * loosely, "{said}"),
+                        // Within the body's own tolerance either side is the surface, and a face read
+                        // from a file ends at its edge, up to half as far off as the corner is loose.
+                        None => assert!(truly.abs() < 0.0105 + ends || (told.sure < 0.0) == (truly < 0.0), "{said}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn points_about_a_loose_corner_are_told_further_off_than_it_is_loose() {
+    // A tool goes by: faces read from a file end short of or past each other at the corner, and
+    // along the edges that run to it.
+    let body = through_step(&with_a_loose_corner(CORNERS[0], 0.03), "0.01");
+    let part = PartSolid::new(vec![body]).unwrap();
+    let mut asked = Vec::new();
+    for (x, z) in (0..45).flat_map(|x| (0..8).map(move |z| (x, z))) {
+        for a in (0..18).map(|a| f64::from(a) * 0.35) {
+            let r = [3.0, 2.0, 1.0][(x + z) as usize % 3];
+            asked.push(Vec3::new(35.0 + f64::from(x) * 0.21 + r * a.cos(), 12.0 + r * a.sin(), 10.0 + f64::from(z) * 2.7));
+        }
+    }
+    asked.push(Vec3::new(40.03094453300079, 14.954423259036624, 20.8));
+    for (p, told) in asked.iter().zip(part.told_here(&asked).unwrap()) {
+        assert!(told.doubt.is_none_or(|d| d.off < 0.06), "{p:?} is told {told:?}");
+    }
+}
