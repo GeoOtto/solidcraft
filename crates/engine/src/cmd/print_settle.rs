@@ -149,10 +149,12 @@ fn goes_today(row: &PrintRow, could: &Could, ids: &[Option<u32>]) -> Vec<u32> {
     if row.size.as_ref().is_some_and(|z| z.status == "several" && !z.picked) {
         return Vec::new();
     }
-    if let Some(told) = could.told {
+    let known = |k: usize| could.places.get(k).is_some_and(|p| !p.beside);
+    if let Some(told) = could.told.filter(|k| known(*k)) {
         return ids.get(told).copied().flatten().into_iter().collect();
     }
-    let elsewhere = !could.places.is_empty() && could.places.iter().all(|p| p.elsewhere);
+    let ids: Vec<Option<u32>> = ids.iter().enumerate().filter(|(k, _)| known(*k)).map(|(_, id)| *id).collect();
+    let elsewhere = !ids.is_empty() && could.places.iter().filter(|p| !p.beside).all(|p| p.elsewhere);
     let count = row.size.as_ref().map_or(1, |z| called_out(z, z.candidates.first()));
     if elsewhere || could.cut || u32::try_from(ids.len()).is_ok_and(|n| n > count) {
         return Vec::new();

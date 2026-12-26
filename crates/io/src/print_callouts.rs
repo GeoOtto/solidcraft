@@ -724,7 +724,7 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
                 (line.u1() - last.u1()).abs() <= ALIGNED_EMS * s || ((line.u0() + line.u1()) - (last.u0() + last.u1())).abs() <= 2.0 * ALIGNED_EMS * s
             };
             // A view's title and its scale go together, and with nothing else.
-            if title != is_view_title(&last.text()) {
+            if title != is_view_title(&last.text()) || keyway_of_its_own(&last.text(), &text) {
                 return false;
             }
             let near_left = (title && aligned()) || (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
@@ -738,6 +738,18 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
         }
     }
     out
+}
+
+/// A keyway's size right under a plain one: two dimensions, though the second has a word. Read as
+/// one, the keyway's width had no row and the size over it had a keyway's name (12-26).
+fn keyway_of_its_own(upper: &str, lower: &str) -> bool {
+    let size = |t: &str| t.split_whitespace().next().and_then(number);
+    let (Some(x), Some(y)) = (size(upper), size(lower)) else { return false };
+    let named = lower.to_ascii_uppercase().replace('\u{2019}', "'");
+    // The two limits of one width stay together.
+    (x - y).abs() > LIMIT_SHARE * x.max(y)
+        && !upper.chars().any(char::is_alphabetic)
+        && ["K'WAY", "KEYWAY", "KEY WAY", "KEYSEAT"].iter().any(|word| named.contains(word))
 }
 
 /// A limit dimension: a value right over another of the same places, nearly equal.

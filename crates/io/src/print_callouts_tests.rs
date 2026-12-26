@@ -622,6 +622,28 @@ fn stacked_tolerances_as_real_prints_draw_them() {
     assert_eq!((c[0].value, c[0].deviations, c[0].bracketed), (Some(49.9), Some([0.0, -0.03]), Some(1.965)), "{c:#?}");
 }
 
+/// A keyway's width under a plain size, both in two units and the width with its tolerances.
+#[test]
+fn a_keyways_size_under_a_plain_one_is_a_callout_of_its_own() {
+    let c = read(vec![
+        span("101.60 [4.000]", 100.0, 100.0, 3.0, 0.0),
+        span("12.70", 100.8, 94.0, 3.0, 0.0),
+        span("+.05", 108.6, 95.4, 2.0, 0.0),
+        span("-.00", 108.6, 93.2, 2.0, 0.0),
+        span("[.500] K'WAY", 114.0, 94.0, 3.0, 0.0),
+    ]);
+    let read_as: Vec<_> = c.iter().map(|c| (c.lines.join("/"), c.value, c.bracketed, c.deviations)).collect();
+    let want =
+        [("101.60 [4.000]".to_owned(), Some(101.6), Some(4.0), None), ("12.70 [.500] K'WAY".to_owned(), Some(12.7), Some(0.5), Some([0.05, 0.0]))];
+    assert_eq!(read_as, want);
+    // A depth under a hole's size is still the hole's, and so is a keyway a bore's note goes on with;
+    // the two limits of a keyway's width are one size.
+    for (over, under) in [("69.00 [2.717]", "12.00 [.472] DEEP"), ("BORE 25.40", "6.35 K'WAY"), (".377", ".375 KEYWAY")] {
+        let c = read(vec![span(over, 100.0, 100.0, 3.0, 0.0), span(under, 100.0, 95.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{c:#?}");
+    }
+}
+
 /// A routing list and a stock list on the sheet are not balloons; general notes are.
 #[test]
 fn routing_and_stock_lists_are_sheet_text() {

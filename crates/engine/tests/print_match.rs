@@ -3269,6 +3269,44 @@ fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
     }
 }
 
+/// A cross hole beside a bore's center line, the way a hole square to the big bore was on a real
+/// print (12-26): its size from that line is a place of the row's, on whichever side the hole is.
+/// Today's matching never measures one, and goes on as it did.
+#[test]
+fn a_cross_hole_beside_a_center_line_is_among_the_places_it_could_be() {
+    const IN: f64 = 25.4;
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 3.0 * IN, "height": 2.0 * IN}));
+    let bore = json!({"radius": 0.7 * IN, "height": 8.0 * IN, "base": [0.0, 1.5 * IN, IN], "axis": [1, 0, 0], "operation": "cut"});
+    run(&mut s, "solid.cylinder", bore);
+    let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 3.0 * 72.0);
+    // One each side of the center line, and one as far from the edge, which is what today's finds.
+    for (at, up) in [(2.0, 1.9), (5.0, 1.1), (7.0, 0.4)] {
+        let hole = json!({"radius": 0.1 * IN, "height": 2.0 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"});
+        run(&mut s, "solid.cylinder", hole);
+        drawn += &circle([x(at), y(up)], 7.2);
+    }
+    let words = [((x(3.0)) as f32, (y(1.7) - 3.5) as f32, ".400")];
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99992_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
+    let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"] == ".400").unwrap_or_else(|| panic!("no .400: {settled}"));
+    let mut across: Vec<[f64; 2]> = settled["places"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| row["left"].as_array().unwrap().contains(&p["number"]) && p["along"][1].as_f64().is_some_and(|v| v.abs() > 0.99))
+        .map(|p| ["from", "to"].map(|end| (p[end].as_f64().unwrap() / IN * 1e4).round() / 1e4))
+        .collect();
+    across.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(across.contains(&[1.1, 1.5]) && across.contains(&[1.5, 1.9]) && across.contains(&[0.0, 0.4]), "{across:?}: {settled}");
+}
+
 /// A size on two places of the part, accepted where its line puts it, is still there with the print's
 /// views off the part, when nothing else tells which of the two it is for.
 #[test]
