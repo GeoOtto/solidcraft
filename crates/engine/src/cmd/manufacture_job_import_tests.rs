@@ -299,9 +299,9 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
     assert!(gaps.contains("cycle"), "the cycle took Millmold's default: {gaps}");
 }
 
-/// What held a toolpath to part of the job in the other program is not always in the export. On a
-/// real part (2026-12-25) a face held to a small picked area was rebuilt over the whole stock and
-/// would have cut into the part. The original's own moves show it: such a toolpath stays locked.
+/// What held a toolpath to part of the job in the other program is not always in the export. A
+/// face held to a small picked area was rebuilt over the whole stock and would have cut into the
+/// part. The original's own moves show it: such a toolpath stays locked.
 #[test]
 fn a_toolpath_held_to_part_of_its_picks_in_the_other_program_stays_locked_and_says_why() {
     use crate::cmd::manufacture_toolpath::tests::plate;
@@ -470,15 +470,34 @@ fn a_rebuilt_face_stays_locked_with_something_standing_above_it() {
     for (x, why) in [(50.0, Some("Clamp stands above what it faces")), (70.0, None)] {
         let (mut s, _) = plate();
         run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 8, "corner": [x, 10, 20], "operation": "new", "body_name": "Clamp"}));
-        let dir = plate_job(vec![("clamped", "em", lower(0.0), face(20.0))]);
-        let file = dir.path().join("job.json");
-        let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        clamped(&mut s, lower(0.0), face(20.0), why);
+    }
+    // A strap clamp, its heel beside the stock: only its strap, higher up, reaches in over it.
+    for (from, why) in [(50.0, Some("Clamp stands above what it faces")), (64.0, None)] {
+        let (mut s, _) = plate();
+        run(&mut s, "solid.box", json!({"length": 8, "width": 10, "height": 36, "corner": [70, 10, 0], "operation": "new", "body_name": "Clamp"}));
+        let strap = json!({"length": 78.0 - from, "width": 10, "height": 6, "corner": [from, 10, 30], "operation": "join", "targets": ["Clamp"]});
+        run(&mut s, "solid.box", strap);
+        clamped(&mut s, lower(0.0), face(20.0), why);
+    }
+}
+
+/// One face, `block`, in a setup held by the body "Clamp".
+fn clamped(s: &mut Session, moves: Value, block: Value, why: Option<&str>) {
+    let dir = plate_job(vec![("clamped", "em", moves, block)]);
+    edit_job(&dir, |job| {
         job["bodies"] = json!([{"name": "Part", "role": "part"}, {"name": "Clamp", "role": "fixture"}]);
         job["setups"][0]["part_bodies"] = json!(["Part"]);
         job["setups"][0]["fixture_bodies"] = json!(["Clamp"]);
-        std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
-        brought_in(&mut s, dir.path(), &[("clamped".into(), why.map(str::to_string))]);
-    }
+    });
+    brought_in(s, dir.path(), &[("clamped".into(), why.map(str::to_string))]);
+}
+
+fn edit_job(dir: &tempfile::TempDir, change: impl FnOnce(&mut Value)) {
+    let file = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    change(&mut job);
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
 }
 
 /// The whole of a picked floor is held to the original, not only the points the job gives on it.
@@ -496,6 +515,93 @@ fn a_rebuilt_pocket_stays_locked_when_a_strip_of_its_floor_was_never_cut() {
             ("strip", "em", round(15.0, 15.0, 22.0, 25.0, 15.0), block(), Some("only part of its picked floor")),
         ],
     );
+}
+
+/// `lists` of moves as one.
+fn joined(lists: &[Value]) -> Value {
+    Value::Array(lists.iter().flat_map(|l| l.as_array().cloned().unwrap()).collect())
+}
+
+/// An island's walls are held to the original as the pocket's own are.
+#[test]
+fn a_rebuilt_pocket_with_an_island_stays_locked_when_a_strip_beside_the_island_was_never_cut() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    run(&mut s, "solid.box", json!({"length": 30, "width": 30, "height": 5, "corner": [10, 5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 5, "corner": [23, 18, 15], "operation": "join", "targets": ["Part"]}));
+    let block = || json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[15, 10, 15]]}]}});
+    let outer = || round(15.0, 10.0, 35.0, 30.0, 15.0);
+    // The tool's middle round the island, `off` its sides.
+    let around = |off: f64| round(23.0 - off, 18.0 - off, 27.0 + off, 22.0 + off, 15.0);
+    editable_of(
+        &mut s,
+        vec![
+            ("all", "em", joined(&[outer(), around(5.0)]), block(), None),
+            ("nearly", "em", joined(&[outer(), around(5.5)]), block(), None),
+            ("beside it", "em", joined(&[outer(), around(7.0)]), block(), Some("only part of its picked floor")),
+            ("not round it", "em", outer(), block(), Some("only part of its picked floor")),
+        ],
+    );
+}
+
+/// A big floor is looked at as closely as a small one, or not at all.
+#[test]
+fn a_strip_left_in_a_big_pocket_is_found_and_one_too_big_to_look_at_stays_locked() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 520, "width": 520, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 500, "width": 500, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"]}));
+    // Passes along X with a 1/4 in tool, none with its middle in `skipped`.
+    let passes = |skipped: std::ops::Range<f64>| {
+        let mut moves = vec![mv("rapid", [13.175, 13.175, 30.0], 0.0)];
+        for i in 0..=200 {
+            let y = 13.175 + (506.825 - 13.175) * f64::from(i) / 200.0;
+            if !skipped.contains(&y) {
+                let (from, to) = if i % 2 == 0 { (13.175, 506.825) } else { (506.825, 13.175) };
+                moves.push(mv("linear", [from, y, 15.0], 600.0));
+                moves.push(mv("linear", [to, y, 15.0], 600.0));
+            }
+        }
+        Value::Array(moves)
+    };
+    let block = || json!({"kind": "pocket2d", "top": 20, "bottom": 15, "picks": {"faces": [{"samples": [[20, 20, 15]]}]}});
+    let jobs = vec![
+        ("whole", "quarter", passes(0.0..0.0), block(), None),
+        // Its passes 9 mm apart or more there, over 2.6 of it left between them.
+        ("strip", "quarter", passes(255.0..264.0), block(), Some("only part of its picked floor")),
+        ("small tool", "small", passes(0.0..0.0), block(), Some("too big for its cutter")),
+    ];
+    let expected: Vec<(String, Option<String>)> = jobs.iter().map(|j| (j.0.to_string(), j.4.map(str::to_string))).collect();
+    let dir = plate_job(jobs.into_iter().map(|(name, tool, moves, block, _)| (name, tool, moves, block)).collect());
+    edit_job(&dir, |job| {
+        let tools = job["tools"].as_array_mut().unwrap();
+        tools.extend([tool("quarter", 4, 6.35), tool("small", 5, 2.0)]);
+    });
+    brought_in(&mut s, dir.path(), &expected);
+}
+
+/// In a round pocket little wider than the tool no place is an inside corner.
+#[test]
+fn a_rebuilt_contour_in_a_tight_round_pocket_is_held_to_its_wall() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5.9, "height": 5, "base": [45, 20, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let half = |from: f64, to: f64| json!({"kind": "arc", "from": [from, 20, 20], "to": [to, 20, 20], "center": [45, 20, 20], "normal": [0, 0, 1]});
+    let block = || json!({"kind": "contour2d", "top": 20, "bottom": 15, "side": "inside", "picks": {"edges": [half(50.9, 39.1), half(39.1, 50.9)]}});
+    // The tool's middle once round a circle of radius `r`.
+    let around = |r: f64| {
+        let at = |i: i32| {
+            let a = std::f64::consts::TAU * f64::from(i) / 48.0;
+            [45.0 + r * a.cos(), 20.0 + r * a.sin(), 15.0]
+        };
+        let mut moves = vec![mv("rapid", [45.0 + r, 20.0, 30.0], 0.0)];
+        moves.extend((0..=48).map(|i| mv("linear", at(i), 600.0)));
+        Value::Array(moves)
+    };
+    editable_of(&mut s, vec![("near", "em", around(0.9), block(), None), ("thick", "em", around(0.6), block(), Some("stays further"))]);
 }
 
 /// The same holds in a tilted work plane: here the tool looks along X at the plate's end.
@@ -532,12 +638,11 @@ fn a_tilted_face_and_contour_are_held_to_their_originals_in_their_own_plane() {
     ];
     let expected: Vec<(String, Option<String>)> = jobs.iter().map(|j| (j.0.to_string(), j.4.map(str::to_string))).collect();
     let dir = plate_job(jobs.into_iter().map(|(name, tool, moves, block, _)| (name, tool, moves, block)).collect());
-    let file = dir.path().join("job.json");
-    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for o in job["operations"].as_array_mut().unwrap() {
-        o["work_plane"] = plane.clone();
-    }
-    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+    edit_job(&dir, |job| {
+        for o in job["operations"].as_array_mut().unwrap() {
+            o["work_plane"] = plane.clone();
+        }
+    });
     brought_in(&mut s, dir.path(), &expected);
 }
 
