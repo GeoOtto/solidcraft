@@ -13,6 +13,7 @@ use solidcraft_cam_kinematics::{KinematicsError, TableTable, WorkOffset};
 use solidcraft_doc::manufacture::model::{Machine, Setup};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::query::Query as BodyQuery;
 use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
@@ -499,12 +500,19 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
 /// climb. Seam edges (one face on both sides) are never taken. [`Chain::one`] when nothing
 /// joins it.
 pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
-    let lp = edge_loop(st, s, setup, plane, body, edge);
-    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let Some(b) = st.body(body) else { return Chain::one(edge) };
+    chain_by(&BodyQuery::of(&b.body), st, s, setup, plane, b, edge, level)
+}
+
+/// [`edge_chain`] on the queries of the body, made once for all the edges asked about: making them
+/// reads every face.
+#[allow(clippy::too_many_arguments)]
+fn chain_by(q: &BodyQuery<'_>, st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, b: &ModelBody, edge: usize, level: bool) -> Chain {
+    let lp = edge_loop(st, s, setup, plane, &b.name, edge);
+    let Some(su) = s.doc.manufacture.setup(setup) else { return Chain::one(edge) };
     let all = b.edge_points();
-    let q = solidcraft_kernel::query::Query::of(&b.body);
     if lp.len() > 1 {
-        let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(&q, all.get(*e).map(|(_, p)| p), *e)).collect();
+        let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(q, all.get(*e).map(|(_, p)| p), *e)).collect();
         return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
     }
     let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
@@ -513,7 +521,7 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     if level && hi0 - lo0 > LEVEL_MM {
         return Chain::one(edge);
     }
-    let ends_of = |e: usize| chain_ends(&q, all.get(e).map(|(_, p)| p), e);
+    let ends_of = |e: usize| chain_ends(q, all.get(e).map(|(_, p)| p), e);
     // A whole circle goes nowhere, so the body's other edges aren't read for it: a plate has
     // hundreds of holes, each asked about by itself.
     if ends_of(edge).is_some_and(|c| c.comes_round()) {
@@ -533,7 +541,7 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
             }
             let mut c = ends_of(e)?;
             if level {
-                c.side = wall_side(&q, e, &f);
+                c.side = wall_side(q, e, &f);
             }
             Some(c)
         })
@@ -547,12 +555,26 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
 /// cut inside its edges and a boss or the part's outside round them. `None` where the edges don't
 /// close, the wall can't be read, or `edge` meets no wall.
 pub fn contours_inside(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Option<bool> {
-    let chain = edge_chain(st, s, setup, plane, body, edge, true);
+    contours_inside_each(st, s, setup, plane, &[(body, edge)]).pop()?
+}
+
+/// [`contours_inside`] for each of `picks` (a body and an edge of it), reading each body once.
+pub fn contours_inside_each(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, picks: &[(&str, usize)]) -> Vec<Option<bool>> {
+    let Some(f) = s.doc.manufacture.setup(setup).and_then(|su| frame_of(su, plane)) else { return vec![None; picks.len()] };
+    let mut asked: std::collections::HashMap<&str, (&ModelBody, BodyQuery<'_>)> = std::collections::HashMap::new();
+    let mut inside = |body: &str, edge: usize| {
+        let b = st.body(body)?;
+        let (b, q) = asked.entry(b.name.as_str()).or_insert_with(|| (b, BodyQuery::of(&b.body)));
+        loop_inside(q, &chain_by(q, st, s, setup, plane, b, edge, true), b, edge, &f)
+    };
+    picks.iter().map(|(body, edge)| inside(body, *edge)).collect()
+}
+
+/// [`contours_inside`] for the `chain` that edge `edge` lies in.
+fn loop_inside(q: &BodyQuery<'_>, chain: &Chain, b: &ModelBody, edge: usize, f: &Frame) -> Option<bool> {
     if !chain.closed {
         return None;
     }
-    let b = st.body(body)?;
-    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
     let all = b.edge_points();
     let mut round: Vec<[f64; 3]> = Vec::new();
     for (e, reversed) in chain.edges.iter().zip(&chain.reversed) {
@@ -565,7 +587,7 @@ pub fn contours_inside(st: &ModelState, s: &Session, setup: &str, plane: Option<
     }
     // The metal's side of the loop as it is walked, against the side its inside is on.
     let backwards = chain.edges.iter().position(|e| *e == edge).and_then(|i| chain.reversed.get(i)).copied()?;
-    let metal_left = (wall_side(&solidcraft_kernel::query::Query::of(&b.body), edge, &f)? > 0) != backwards;
+    let metal_left = (wall_side(q, edge, f)? > 0) != backwards;
     Some(metal_left != (area > 0.0))
 }
 
