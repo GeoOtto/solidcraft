@@ -663,18 +663,18 @@ fn feed_finishing(
     stop: Stop<'_>,
 ) -> Result<(), String> {
     let Some(first) = moves.first().map(|m| m.to) else { return Ok(()) };
-    // The bare tool, its pieces from the tip up: the widest at or under each height.
+    // The bare tool, its cutter, shank and holder.
     let bare = Stack::of(tool, 0.0).map_err(|e| e.to_string())?;
-    let widest = |h: f64| bare.pieces.iter().filter(|p| p.lift <= h).map(|p| p.radius).fold(0.0_f64, f64::max);
+    let parts: Vec<(f64, f64)> = bare.pieces.iter().map(|p| (p.lift, p.radius)).collect();
     let part_clear = |from: [f64; 3], to: [f64; 3]| {
         let across = solidcraft_doc::manufacture::model::Move::linear(to, plunge_feed, solidcraft_doc::manufacture::model::MoveRole::LeadIn);
         solidcraft_cam_surface::verify::verify(part, stack, None, std::slice::from_ref(&across), Some(from), tolerance, stop).is_ok()
     };
-    let feed_tool = FeedTool { widest: &widest, part_clear: &part_clear };
+    let feed_tool = FeedTool { parts: &parts, part_clear: &part_clear };
     let raw_top = || solidcraft_cam_toolpath::face::stock_extent(&setup.stock, work_plane).ok().map(|(_, hi)| hi[2]);
     // The stock left, where it can be read in this view (tried at the first point).
     let left = match finish {
-        FinishFrom::Left { stock, leftover } if stock.top_near(first[0], first[1], widest(0.0)).is_some() => Some((*stock, *leftover)),
+        FinishFrom::Left { stock, leftover } if stock.top_near(first[0], first[1], 0.5 * tool.diameter).is_some() => Some((*stock, *leftover)),
         _ => None,
     };
     let unread = match finish {
@@ -1265,6 +1265,10 @@ impl StockTops for StockLeft<'_> {
     /// (a tilted one) can't tell.
     fn top_near(&self, x: f64, y: f64, r: f64) -> Option<Option<f64>> {
         self.view.top_near(x, y, r).ok()
+    }
+
+    fn highest(&self) -> Option<f64> {
+        Remaining::top(self)
     }
 }
 
