@@ -142,7 +142,8 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
         let found = together.len().max(candidate.map_or(0, |c| c.places.len()));
         let short = count.filter(|n| !picked && together.first().is_some_and(round) && usize::try_from(*n).is_ok_and(|n| found < n));
         let short = short.map(|n| format!("{found} of {n} found"));
-        let person = for_a_person(row).map(str::to_owned).or(short);
+        let person: Vec<String> = for_a_person(row).map(str::to_owned).chain(short).collect();
+        let person = (!person.is_empty()).then(|| person.join("; "));
         PrintSettledRow { number: row.number, text: row.text.clone(), status, today, count, together, why: why.to_owned(), person, left, with }
     });
     let rows: Vec<_> = rows.collect();
@@ -172,7 +173,7 @@ fn goes_today(row: &PrintRow, could: &Could, ids: &[Option<u32>]) -> Vec<u32> {
 }
 
 /// What a person checks on a row whatever its place is: Accept all leaves it for them.
-fn for_a_person(row: &PrintRow) -> Option<&'static str> {
+fn for_a_person(row: &PrintRow) -> impl Iterator<Item = &'static str> {
     let outside = row.size.as_ref().is_some_and(|z| z.status == "outside");
     let checks = [
         (row.scan, "read from a scan"),
@@ -180,7 +181,7 @@ fn for_a_person(row: &PrintRow) -> Option<&'static str> {
         (row.asks_count(), "TYP with no count"),
         (row.tolerance_left().is_some(), "another tolerance on the print"),
     ];
-    checks.into_iter().find_map(|(is, what)| is.then_some(what))
+    checks.into_iter().filter_map(|(is, what)| is.then_some(what))
 }
 
 fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) -> Dim {

@@ -3321,15 +3321,19 @@ fn a_note_for_more_holes_than_the_part_has_says_how_many_were_found() {
         drawn += &circle([x(at), y(up)], 7.2);
     }
     let folder = tempfile::tempdir().unwrap();
-    for (many, person) in [(4, json!("2 of 4 found")), (2, Value::Null)] {
-        let words = format!("{many}X \\330.200 THRU");
-        let print = folder.path().join(format!("2-9999{many}_Rev_A.pdf"));
-        std::fs::write(&print, drawn_print(&[(x(6.0) as f32, y(2.5) as f32, words.as_str())], &drawn)).unwrap();
+    let cases = [
+        ("4X \\330.200 THRU", json!("2 of 4 found")),
+        ("2X \\330.200 THRU", Value::Null),
+        ("4X \\330.207 \\261.001 THRU", json!("outside the print's limits; 2 of 4 found")),
+    ];
+    for (k, (words, person)) in cases.into_iter().enumerate() {
+        let print = folder.path().join(format!("2-9999{k}_Rev_A.pdf"));
+        std::fs::write(&print, drawn_print(&[(x(6.0) as f32, y(2.5) as f32, words)], &drawn)).unwrap();
         let pdf = print.to_string_lossy().to_string();
         let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
         run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
         let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
-        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".200"))).unwrap();
+        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".20"))).unwrap();
         assert_eq!((row["together"].as_array().map(Vec::len), &row["person"]), (Some(2), &person), "{row}");
     }
 }
