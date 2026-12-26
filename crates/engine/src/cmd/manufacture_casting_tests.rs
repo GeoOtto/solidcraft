@@ -384,12 +384,25 @@ fn what_a_change_adds_wears_the_castings_color() {
     drop(st);
     s.doc_mut().appearances.faces = painted;
     let end = face(&s, &copy, flat(0, 6.0));
-    run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": 0.14 * IN}));
+    let made = run(&mut s, "cam.stock.move_face", json!({"faces": [end], "extra": 0.14 * IN}));
     let st = s.model.state();
     let b = st.body(&copy).unwrap();
     for f in 0..b.body.face_count() {
         assert_eq!(s.doc.model_face_look(b, f).as_ref(), Some(&gray), "{}", solidcraft_doc::naming::face_names(b)[f]);
     }
+    drop(st);
+
+    // The change taken out, a face made where its own was does not get its color.
+    let end = 6.14 * IN;
+    assert!(s.doc.appearances.faces.iter().any(|f| (f.point.x - end).abs() < 1e-6), "the change's end is colored");
+    run(&mut s, "cam.stock.undo_change", json!({"changes": [made["change"]]}));
+    let mut block = json!({"length": "0.24 in", "width": "4 in", "height": "0.75 in", "operation": "join", "targets": [copy]});
+    block["corner"] = json!([5.9 * IN, 0.0, 0.0]);
+    run(&mut s, "solid.box", block);
+    let st = s.model.state();
+    let b = st.body(&copy).unwrap();
+    let new = (0..b.body.face_count()).find(|f| face_surface(&b.body, *f).is_some_and(flat(0, 6.14))).expect("the block's end");
+    assert_eq!(s.doc.model_face_look(b, new), None);
 }
 
 #[test]
