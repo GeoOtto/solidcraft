@@ -134,13 +134,15 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 
 | Key | Type | Meaning |
 |---|---|---|
-| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
+| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"adaptive2d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
 | `source_type` | string | The source's operation type name. Shown only. |
 | `top`, `bottom`, `clearance`, `retract`, `feed_height` | number | Heights along the op's tool axis, in its frame (the same frame as its moves), in the job's units. `bottom` ≤ `top`. `feed_height` is not negative. An out-of-date op **needs** `top` and `bottom`. |
 | `stepdown`, `stepover` | number | Above 0. |
+| `optimal_load` | number | `adaptive2d` only: how wide its cut is held, above 0. Left out: Millmold's default, named. |
+| `rest` | true or false | `adaptive2d` only: it cuts only what the toolpaths before it left. Left out: false. |
 | `wall_stock`, `floor_stock` | number | May be negative. |
 | `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
-| `side` | `"outside"`, `"inside"` or `"on"` | Contour side. If it's missing, Millmold reads it from the moves. With no moves and no side, the op is left out, never guessed. |
+| `side` | `"outside"`, `"inside"` or `"on"` | Contour side. Millmold reads each loop's own side from the moves, and uses this one where they don't show it. For an open chain `outside` is the air's side; the metal's side can't be cut, so such an op stays locked. With no moves and no side, the op is left out, never guessed. |
 | `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
 | `chamfer_width` | number | `chamfer2d` only, and **required** there: the chamfer's width on the top face, above 0. |
 | `tip_offset` | number | `chamfer2d` only: how far the tool's point runs below the chamfer's lower edge, 0 or more. Left out: Millmold's default (0.5 mm), named. |
@@ -155,9 +157,10 @@ Each kind reads these fields and picks:
 | Kind | Picks | Fields it reads |
 |---|---|---|
 | `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
-| `contour2d` | `edges`, the chain cut: whole closed loops only for now (an open chain keeps the op as its imported toolpath, with a note, until an open-chain contour is built) | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
+| `contour2d` | `edges`, the chains cut, closed or open. One open chain makes an open contour of the op: each run of edges is cut from the side that is air, or down the line where the moves run on it | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
 | `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
-| `drill` | `holes` | `cycle`. Each hole's `depth` sets how deep: what it goes past the floor of the model's hole becomes the drill's point and break-through. The op stays locked, with the reason, when its holes go past their floors by different amounts or stop short of them. |
+| `adaptive2d` | `faces`, the floors | as `pocket2d`, with `optimal_load` in place of `stepover`, plus `rest` |
+| `drill` | `holes` | `cycle`. Each hole's `depth` sets how deep: what it goes past the floor of the model's hole becomes the drill's point and break-through. A pointed tool (spot drill, countersink, chamfer mill) that stops above the floor comes in as the chamfer it leaves on the hole's top edge: send its holes with the depth it ran, like any other. The op stays locked, with the reason, when its holes go past their floors by different amounts, stop short of them with no chamfer, or are chamfered to different sizes. |
 | `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |
 
 An example `chamfer2d` block, in inches: a 0.008 in edge break round the top of a 14 by 13.75 by 0.75 in plate (only the first of the four top edges is shown):

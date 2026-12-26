@@ -397,6 +397,21 @@ fn a_chamfer_rebuild_reads_its_width_and_tip_offset_in_mm() {
 }
 
 #[test]
+fn an_adaptive_rebuild_reads_its_load_in_mm_and_its_rest() {
+    use solidcraft_cam_import::RebuildKind;
+    let read = |block: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap()
+    };
+    let r = read(json!({ "kind": "adaptive2d", "optimal_load": 0.05, "rest": true, "picks": { "faces": [{ "samples": [[0, 0, 0]] }] } }));
+    assert!(r.kind == RebuildKind::Adaptive2d && r.rest && r.faces.len() == 1);
+    assert!((r.optimal_load.unwrap() - 1.27).abs() < 1e-9);
+    let r = read(json!({ "kind": "adaptive2d" }));
+    assert!(r.optimal_load.is_none() && !r.rest);
+}
+
+#[test]
 fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
     let bad: Vec<(&str, Value)> = vec![
         ("an unknown kind", json!({ "kind": "swarf" })),
@@ -415,6 +430,7 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         ("a point out of reach", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [[1e9, 0, 0]] }] } })),
         ("an empty gap line", json!({ "kind": "face", "gaps": [" "] })),
         ("a negative peck", json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": -1 } })),
+        ("an optimal load of 0", json!({ "kind": "adaptive2d", "optimal_load": 0 })),
         ("a chamfer with no width", json!({ "kind": "chamfer2d", "tip_offset": 0.03 })),
         ("a chamfer width of 0", json!({ "kind": "chamfer2d", "chamfer_width": 0.0 })),
         ("a negative tip offset", json!({ "kind": "chamfer2d", "chamfer_width": 0.01, "tip_offset": -0.01 })),

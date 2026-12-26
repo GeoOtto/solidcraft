@@ -939,7 +939,7 @@ pub(crate) struct EdgeLoops {
     /// of it. `None` for a hole's loop, or one read off a section.
     faces: Vec<Option<(String, Region2)>>,
     /// The picks on each of `loops`, index for index.
-    picks: Vec<Vec<String>>,
+    pub(crate) picks: Vec<Vec<String>>,
 }
 
 impl EdgeLoops {
