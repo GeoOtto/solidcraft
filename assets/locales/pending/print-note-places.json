@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "ui.print_rows.one_of_note": "هذا المقاس موجود في أكثر من موضع على القطعة، والرسم لا يحدد أيها المقصود."
+  },
+  "de": {
+    "ui.print_rows.one_of_note": "Dieses Maß gibt es am Teil an mehr als einer Stelle, und die Zeichnung sagt nicht, welche gemeint ist."
+  },
+  "en": {
+    "ui.print_rows.one_of_note": "This size is in more than one place on the part, and the print doesn't tell which one it means."
+  },
+  "he": {
+    "ui.print_rows.one_of_note": "המידה הזו נמצאת ביותר ממקום אחד על החלק, והשרטוט לא אומר לאיזה מהם הכוונה."
+  },
+  "ja": {
+    "ui.print_rows.one_of_note": "この寸法は部品の複数の場所にあり、図面からはどれを指すか分かりません。"
+  },
+  "ko": {
+    "ui.print_rows.one_of_note": "이 치수는 부품의 여러 곳에 있으며, 도면에는 어느 곳인지 나와 있지 않습니다."
+  },
+  "vi": {
+    "ui.print_rows.one_of_note": "Kích thước này có ở nhiều chỗ trên chi tiết, và bản vẽ không cho biết là chỗ nào."
+  },
+  "zh": {
+    "ui.print_rows.one_of_note": "该尺寸在零件上不止一处，图纸没有说明是哪一处。"
+  }
+}
