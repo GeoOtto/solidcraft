@@ -1,8 +1,8 @@
 //! Runs of very short moves made fewer. A pass takes a corner arc for every side of the pass before
 //! it, so one laid over a finely sided outline comes out as thousands of arcs of a degree each, and
-//! each change of its feed cuts them up again: on a shop job half the cuts of a level were under .0005 in
-//! long (2026-12-26). A control reads only so many moves a second, and stutters
-//! where they are too short for the feed.
+//! each change of its feed cuts them up again: half the cuts of a level can come out under .0005 in
+//! long. A control reads only so many moves a second, and stutters where they are too short for the
+//! feed.
 
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
@@ -37,11 +37,10 @@ pub(crate) fn straying(tolerance: f64, ae: f64) -> f64 {
     (TOLERANCE_SHARE * tolerance).min(LOAD_SHARE * ae)
 }
 
-/// `moves` with each run of cuts shorter than [`SHORT`] at one height made of as few lines and arcs as
-/// stay within `off` of it, both ways. Each feed is held for [`HELD`] at least, at the
-/// slowest of what it covers. The tool's center stays in `area`: a
-/// stretch that can't be joined without leaving it is left as it is. Every other move is as it was,
-/// and so are the ends of a run.
+/// `moves` with each run of cuts shorter than [`SHORT`] at one height made of as few lines and arcs
+/// as stay within `off` of it, both ways. Each feed is held for [`HELD`] at least, at the slowest of
+/// what it covers. The tool's center stays in `area`: a stretch that can't be joined without leaving
+/// it is left as it is. Every other move is as it was, and so are the ends of a run.
 ///
 /// # Errors
 /// Stopped.
