@@ -4338,8 +4338,7 @@ fn holes_made(
             let Ok((toolpath, _, _)) = made else { continue };
             toolpath
         } else {
-            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return None };
-            toolpath
+            held_for_view(s, st, &earlier.id)?
         };
         // Each hole it made: the middle of its full diameter's foot, and that diameter.
         let feet: Vec<([f64; 3], f64)> = if bored {

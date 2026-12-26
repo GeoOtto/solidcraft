@@ -5658,7 +5658,7 @@ fn a_blind_hole_is_drilled_to_full_size_and_tapped_a_pitch_above_it() {
             json!({"radius": radius, "height": 10, "base": [x, 20, 10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
         );
     }
-    let point = 2.5 / 59f64.to_radians().tan();
+    let point = 2.5 / 59f64.to_radians().det_tan();
     run(
         &mut s,
         "solid.cone",
@@ -5687,7 +5687,7 @@ fn a_blind_hole_is_drilled_to_full_size_and_tapped_a_pitch_above_it() {
         let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
         let deep = |s: &mut Session, x: f64| {
             let at = moves_of(s, op).into_iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. }) && (m.to[0] - x).abs() < 1e-6).unwrap();
-            let MoveKind::Cycle { depth, .. } = at.kind else { unreachable!() };
+            let MoveKind::Cycle { depth, .. } = at.kind else { panic!("not a drilling cycle") };
             depth
         };
         let depths = [deep(s, 20.0), deep(s, 40.0)];

@@ -2621,10 +2621,11 @@ fn a_tap_down_onto_the_drills_cone_is_red() {
 fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
     use crate::cmd::manufacture_drill_tools::said;
     use solidcraft_doc::manufacture::model::{DrillCycle, Stock, ToolKind};
+    use solidcraft_math::prelude::*;
     let (mut s, setup, _) = session_with_setup("OP20");
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     // A part 12.7 (1/2 in) thick with its top at 0; the drill's full size .508 through it.
-    let point = 2.5 / 59f64.to_radians().tan();
+    let point = 2.5 / 59f64.to_radians().det_tan();
     let deep = [
         (40, ToolKind::Drill, 5.0, 12.7 + 0.508 + point),
         (41, ToolKind::Tap, 6.0, 12.7 + 2.54),
