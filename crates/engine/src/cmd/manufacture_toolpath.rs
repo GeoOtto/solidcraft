@@ -4171,7 +4171,9 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
     let under = frame.point_out([h.at.x, h.at.y, foot - UNDER_FLOOR]);
     let floor = internal
         && (bottom > foot + UNDER_FLOOR
-            || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
+            || (matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside))
+                // Where it can't be told, nothing is known to hold the core.
+                && (!stated_loosely(b) || seen_in_metal(b, frame, &[Vec3::from(under)]) == [Some(true)])));
     Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None, past_end: 0.0 })
 }
 
@@ -4241,6 +4243,20 @@ fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
             u.unread |= !u.into && !u.starts[k].air;
         }
     }
+    // Beside a corner a file states loosely the kernel can tell metal as air, all along a line through
+    // it. There the places told as air are looked at another way too, and not both air is not known.
+    if stated_loosely(b) {
+        let asked: Vec<(usize, Vec3)> = digs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, u))| !u.into && !u.unread)
+            .flat_map(|(d, (_, u))| u.starts.iter().filter(|p| p.air).map(move |p| (d, Vec3::from(p.at))))
+            .collect();
+        let points: Vec<Vec3> = asked.iter().map(|(_, p)| *p).collect();
+        for ((d, _), metal) in asked.into_iter().zip(seen_in_metal(b, frame, &points)) {
+            digs[d].1.doubted |= metal != Some(false);
+        }
+    }
     // Air just under the foot: what the tool comes to further down.
     let down = Vec3::from([0, 1, 2].map(|i| -frame.z[i]));
     let asked: Vec<(usize, f64, Vec3)> = digs
@@ -4292,6 +4308,7 @@ fn past_open_ends(
     }
     let mut tight: Vec<(f64, [f64; 3])> = Vec::new();
     let mut blocked: Vec<usize> = Vec::new();
+    let mut unsure: Vec<[f64; 3]> = Vec::new();
     for b in owners {
         let (edges, pieces) = (b.edge_points(), b.face_pieces());
         let lowest = lowest_of(frame, b);
@@ -4325,7 +4342,10 @@ fn past_open_ends(
         }
         for (n, u) in digs {
             // What can't be read may be metal: such a hole stops at its own end.
-            if u.into || u.unread {
+            if u.into || u.unread || u.doubted {
+                if u.doubted && bottom.is_none() {
+                    unsure.push(u.foot);
+                }
                 blocked.push(n);
                 continue;
             }
@@ -4351,6 +4371,11 @@ fn past_open_ends(
             let text = "The part is closer than {} under a picked hole's end, so the Break through is not used there: it is bored to its own end.";
             said.push(Finding { at, kind: FindingKind::note(text, &[past]) });
         }
+    }
+    if let Some(at) = unsure.first() {
+        let holes = if unsure.len() == 1 { "a picked hole is".to_string() } else { format!("{} picked holes are", unsure.len()) };
+        let text = format!("It can't be told if there is metal under the end, so {holes} bored to that end only. Type a Bottom if it goes through.");
+        said.push(Finding { at: *at, kind: FindingKind::note(&text, &[]) });
     }
     said.extend(tight.iter().copied().reduce(|a, b| if b.0 < a.0 { b } else { a }).map(|(goes, at)| {
         let many = match tight.len() {
@@ -4384,6 +4409,8 @@ struct UnderWall {
     into: bool,
     /// Whether a place under it could not be read, so metal there can't be ruled out.
     unread: bool,
+    /// Whether two ways of telling metal from air there don't agree ([`seen_in_metal`]).
+    doubted: bool,
 }
 
 /// A point just under a wall's foot (model space).
@@ -4453,7 +4480,7 @@ fn under_wall(frame: &Frame, b: &ModelBody, face: usize, points: &[[f64; 3]], bo
         })
     });
     let at = frame.point_in(first);
-    Some(UnderWall { deeper, foot: [at[0], at[1], foot], starts: starts.collect(), into: false, unread: false })
+    Some(UnderWall { deeper, foot: [at[0], at[1], foot], starts: starts.collect(), into: false, unread: false, doubted: false })
 }
 
 /// Where each of `points` lies against `b`, read together. One that can't be read fails the call,
@@ -4463,6 +4490,44 @@ fn classes_of(b: &ModelBody, points: &[Vec3]) -> Vec<Option<solidcraft_kernel::P
         Ok(all) => all.into_iter().map(Some).collect(),
         Err(_) => points.iter().map(|p| b.body.classify_point(*p).ok()).collect(),
     }
+}
+
+/// A corner or an edge stated looser than this (mm) can turn a point's side ([`seen_in_metal`]): a
+/// fifth of the way off a wall a point under its foot is asked at ([`OFF_THE_WALL`]).
+const LOOSELY: f64 = 0.01;
+
+/// Whether `b` has a corner or an edge stated looser than [`LOOSELY`].
+fn stated_loosely(b: &ModelBody) -> bool {
+    let loose = |t: Option<f64>| t.is_some_and(|t| t > LOOSELY);
+    (0..b.body.vertex_count()).any(|v| loose(b.body.vertex_tolerance(v))) || (0..b.body.edge_count()).any(|e| loose(b.body.edge_tolerance(e)))
+}
+
+/// Whether each of `points` is in the metal of `b`, told by the faces seen from it down three ways,
+/// askew to the axes and to each other: from in the metal a face is seen from behind, from the air
+/// from in front, or none is. `None` where they don't all say the same, or a way ends right at a
+/// corner or an edge. The kernel tells it by one line along an axis, which a loosely stated corner on
+/// that line leads astray (Simone and Verify Vera, 2026-12-26).
+fn seen_in_metal(b: &ModelBody, frame: &Frame, points: &[Vec3]) -> Vec<Option<bool>> {
+    const WAYS: [[f64; 3]; 3] = [[0.31, 0.17, -1.0], [-0.23, 0.37, -1.0], [-0.11, -0.41, -1.0]];
+    let ways = WAYS.map(|[a, c, d]| Vec3::from([0, 1, 2].map(|i| a * frame.x[i] + c * frame.y[i] + d * frame.z[i])));
+    let rays: Vec<(Vec3, Vec3)> = points.iter().flat_map(|p| ways.map(|way| (*p, way))).collect();
+    if rays.is_empty() {
+        return Vec::new();
+    }
+    let behind = |hit: &solidcraft_kernel::Result<Option<solidcraft_kernel::RayPick>>, way: Vec3| match hit {
+        Ok(None) => Some(false),
+        Ok(Some(h)) if h.edge.is_none() && h.vertex.is_none() => Some(dot(arr(h.normal), arr(way)) > 0.0),
+        _ => None,
+    };
+    b.body
+        .fire_rays(&rays)
+        .chunks(ways.len())
+        .map(|hits| {
+            let mut said = hits.iter().zip(ways).map(|(hit, way)| behind(hit, way));
+            let first = said.next().flatten();
+            first.filter(|_| said.all(|s| s == first))
+        })
+        .collect()
 }
 
 /// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
