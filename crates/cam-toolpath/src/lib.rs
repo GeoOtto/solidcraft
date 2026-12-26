@@ -1024,7 +1024,7 @@ fn made<K: Regions>(
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
-        Strategy::Face { passes, ends } => {
+        Strategy::Face { passes, ends, finish_depth } => {
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));
             let area = if !geometry.regions.is_empty() {
                 Some(face::regions_bounds(&geometry.regions)?)
@@ -1057,12 +1057,12 @@ fn made<K: Regions>(
             let outline = metal.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
             match (area, fixtures) {
                 (Some(area), Some(fx)) => {
-                    let (moves, found) = face_around(kernel, area, metal, cutter, passes, ends, &feeds, fx, tool, stop)?;
+                    let (moves, found) = face_around(kernel, area, metal, cutter, passes, *finish_depth, ends, &feeds, fx, tool, stop)?;
                     findings = found;
                     moves
                 }
                 (Some(area), None) => {
-                    let moves = face::face_in(area, metal, cutter, passes, ends, &feeds)?;
+                    let moves = face::face_in(area, metal, cutter, passes, &face::levels(passes, *finish_depth)?, ends, &feeds)?;
                     findings.extend(over_stock(area, outline, cutter, passes, ends));
                     moves
                 }
@@ -2251,6 +2251,7 @@ fn face_around<K: Regions>(
     let rect = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
         let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
         vec![Region2 {
+    finish: f64,
             outer: Loop2 { segs: vec![Seg2::Line { a, b }, Seg2::Line { a: b, b: c }, Seg2::Line { a: c, b: d }, Seg2::Line { a: d, b: a }] },
             holes: vec![],
         }]
@@ -2265,7 +2266,7 @@ fn face_around<K: Regions>(
         Ok(rect([sx0, sy0 - SWEPT_OPENING], [sx1, sy1 + SWEPT_OPENING]))
     };
     let sweep = sweep_of(ends)?;
-    let levels = depth_levels(&lifted)?;
+    let levels = face::levels(&lifted, finish)?;
     if x1 - x0 <= geom2::TOL || y1 - y0 <= geom2::TOL {
         // Too thin to face in rings round a fixture: the rows when clear of every fixture, else
         // nothing, with the fixture in the way named (Verify Vera, #209).
@@ -2280,13 +2281,13 @@ fn face_around<K: Regions>(
             }
         }
         return Ok((
-            face::face_in(area, metal, cutter, &lifted, ends, feeds)?,
+            face::face_in(area, metal, cutter, &lifted, &levels, ends, feeds)?,
             over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
         ));
     }
     if !keep.reaches(kernel, &sweep, &levels)? {
         return Ok((
-            face::face_in(area, metal, cutter, &lifted, ends, feeds)?,
+            face::face_in(area, metal, cutter, &lifted, &levels, ends, feeds)?,
             over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
         ));
     }
@@ -2301,7 +2302,7 @@ fn face_around<K: Regions>(
     };
     if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
         let found = [shortened].into_iter().chain(over_stock(area, outline, cutter, passes, short)).collect();
-        return Ok((face::face_in(area, metal, cutter, &lifted, short, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &lifted, &levels, short, feeds)?, found));
     }
     // Only jaws under the face, and nothing standing beside it: rows as deep as the tool touches
     // nothing, with how close they run said, and in red where they stop over a jaw (George's card,
@@ -2334,9 +2335,7 @@ fn face_around<K: Regions>(
         }
         let sweep = sweep_of(by)?;
         let mut found = Vec::new();
-        let mut cut = lifted.clone();
         if let Some(&z) = levels.get(clear) {
-            cut.bottom = last - cut.axial_stock_to_leave;
             if let Some(fixture) = touching.blocking(kernel, &sweep, z)? {
                 found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
             }
@@ -2347,7 +2346,7 @@ fn face_around<K: Regions>(
         found.extend(close_over(kernel, &keep, &sweep, last)?);
         found.extend((by != ends).then_some(shortened));
         found.extend(over_stock(area, outline, cutter, passes, by));
-        return Ok((face::face_in(area, metal, cutter, &cut, by, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &lifted, levels.get(..clear).unwrap_or(&levels), by, feeds)?, found));
     }
     if tool.kind == solidcraft_cam_model::ToolKind::FaceMill
         && let Some(made) = face_beside(kernel, (area, metal), cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
@@ -2375,6 +2374,10 @@ fn face_around<K: Regions>(
 /// A face mill's rows between what stands beside the face, a vise's jaws higher than the stock:
 /// straight passes that start and end off the stock, along X or along Y, whichever leaves less, and
 /// in red what stands where the others would run. Rings go in by a plunge there, which a face mill
+    if finish > 0.0 {
+        let text = "The finish depth of {} was not used: the rings go down in even depths";
+        findings.push(Finding { at: [x0, y0, passes.top], kind: FindingKind::note(text, &[finish]) });
+    }
 /// can't do (2026-12-26). They start from the side nothing stands at, with one stepover of cut, and
 /// run over what is lower than the face with how close said. `areas` are the face's and the stock's,
 /// `shortened` what is said of the second of `ends`. `None` where no such pass gets by: a clamp in
@@ -2487,7 +2490,7 @@ fn face_beside<K: Regions>(
     let to = |p: [f64; 3]| if across { back(p) } else { p };
     let [low, high] = of([area.0, area.1]);
     let around = metal.map(|m| of([m.0, m.1])).map(|[low, high]| (low, high));
-    let mut moves = face::face_between((low, high), around, rows, cutter, passes, by, feeds)?;
+    let mut moves = face::face_between((low, high), around, rows, cutter, passes, levels, by, feeds)?;
     for m in &mut moves {
         m.to = to(m.to);
         if let MoveKind::Arc { center, normal, .. } = &mut m.kind {

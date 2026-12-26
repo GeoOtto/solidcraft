@@ -242,10 +242,14 @@ impl OperationKind {
 pub enum Strategy {
     /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
     /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
+    /// `finish_depth` (mm): a last pass over the whole face this deep, the depths above it as even as
+    /// ever. 0 (older files and the default, left out of the file): none.
     Face {
         passes: Passes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ends: Option<FaceEnds>,
+        #[serde(default, skip_serializing_if = "crate::probe::is_zero")]
+        finish_depth: f64,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward

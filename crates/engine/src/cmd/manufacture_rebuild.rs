@@ -568,7 +568,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
     }
     let strategy = match r.kind {
-        RebuildKind::Face => Strategy::Face { passes, ends: None },
+        RebuildKind::Face => Strategy::Face { passes, ends: None, finish_depth: 0.0 },
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());

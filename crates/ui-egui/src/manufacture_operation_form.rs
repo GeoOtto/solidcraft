@@ -721,6 +721,8 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
+    /// How deep a Face's last pass is, mm (0: as deep as the others).
+    pub face_finish_depth: f64,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
     /// longer tick it.
     pub open_chain_set: bool,
@@ -1244,6 +1246,7 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
+            face_finish_depth: 0.0,
             open_chain_set: false,
             closed_side: None,
             side_set: false,
@@ -1545,8 +1548,9 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes, ends } => {
+            Strategy::Face { passes, ends, finish_depth } => {
                 self.face_ends = *ends;
+                self.face_finish_depth = *finish_depth;
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
             }
@@ -2791,7 +2795,7 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.own_face_ends(doc) },
+            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.own_face_ends(doc), finish_depth: self.face_finish_depth },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))

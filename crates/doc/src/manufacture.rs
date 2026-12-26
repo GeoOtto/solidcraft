@@ -681,8 +681,9 @@ const MAX_FACE_END: f64 = 1000.0;
 
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes, ends } => {
+        Strategy::Face { passes, ends, finish_depth } => {
             check_passes(passes)?;
+            non_negative_length("finish_depth", *finish_depth)?;
             if let Some(e) = ends
                 && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
             {

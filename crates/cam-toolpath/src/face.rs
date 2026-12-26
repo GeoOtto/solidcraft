@@ -239,16 +239,36 @@ fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
 /// # Errors
 /// Passes, a stepover or `ends` that can't be used, and too many rows or depths.
 pub fn face(area: Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
-    face_in(area, Some(area), cutter, passes, ends, feeds)
+    face_in(area, Some(area), cutter, passes, &depth_levels(passes)?, ends, feeds)
 }
 
-/// [`face`] over an area in `stock`, the outline of all the metal there is; `None`: not known, and
+/// The depths of a face whose last pass takes `finish` (mm; 0: none of its own): the ones above it
+/// as [`depth_levels`] has them. A finish as deep as the whole cut is the one pass there is.
+///
+/// # Errors
+/// As [`depth_levels`], and for a `finish` that is no depth.
+pub(crate) fn levels(passes: &Passes, finish: f64) -> Result<Vec<f64>, ToolpathError> {
+    if !(finish.is_finite() && finish >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "finish depth", value: finish });
+    }
+    let mut even = depth_levels(passes)?;
+    let Some(&last) = even.last() else { return Ok(even) };
+    if finish > solidcraft_math::EPS {
+        let above = Passes { bottom: passes.bottom + finish, ..passes.clone() };
+        even = if passes.top - last > finish + solidcraft_math::EPS { depth_levels(&above)? } else { Vec::new() };
+        even.push(last);
+    }
+    Ok(even)
+}
+
+/// [`face`] at the depths `levels` over an area in `stock`, the outline of all the metal there is; `None`: not known, and
 /// every depth has its arcs.
 pub(crate) fn face_in(
     area: Rect,
     stock: Option<Rect>,
     cutter: Cutter,
     passes: &Passes,
+    levels: &[f64],
     ends: FaceEnds,
     feeds: &Feeds,
 ) -> Result<Vec<Move>, ToolpathError> {
@@ -259,7 +279,7 @@ pub(crate) fn face_in(
     }
     let rows = rows(area, cutter, passes.stepover, ends)?;
     let off = rows.off(stock, cutter);
-    cut_rows(rows, passes.stepover, passes, ends, off, feeds)
+    cut_rows(rows, passes.stepover, passes, levels, ends, off, feeds)
 }
 
 /// The Y of the first and of the last row's centre in [`face`] over `area`.
@@ -283,6 +303,7 @@ pub(crate) fn face_between(
     [start, end]: [f64; 2],
     cutter: Cutter,
     passes: &Passes,
+    levels: &[f64],
     ends: FaceEnds,
     feeds: &Feeds,
 ) -> Result<Vec<Move>, ToolpathError> {
@@ -298,7 +319,7 @@ pub(crate) fn face_between(
     let past = checked(ends)?.extension;
     let rows = Rows { first: start, rows: gaps as usize + 1, xa: area.0[0] - past, xb: area.1[0] + past };
     let off = rows.off(stock, cutter);
-    cut_rows(rows, (end - start) / gaps.max(1.0), passes, ends, off, feeds)
+    cut_rows(rows, (end - start) / gaps.max(1.0), passes, levels, ends, off, feeds)
 }
 
 /// The moves of [`face`] along `rows`, `s` apart (less than nothing: each lower in Y than the last).
@@ -307,11 +328,11 @@ fn cut_rows(
     Rows { first, rows, xa, xb }: Rows,
     s: f64,
     passes: &Passes,
+    levels: &[f64],
     ends: FaceEnds,
     off: [bool; 2],
     feeds: &Feeds,
 ) -> Result<Vec<Move>, ToolpathError> {
-    let levels = depth_levels(passes)?;
     // The rows of one level, zigzag: (from x, to x, y).
     let mut order: Vec<(f64, f64, f64)> =
         (0..rows).map(|k| (first + s * k as f64, k % 2 == 0)).map(|(y, ahead)| if ahead { (xa, xb, y) } else { (xb, xa, y) }).collect();
