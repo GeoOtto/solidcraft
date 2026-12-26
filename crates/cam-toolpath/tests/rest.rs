@@ -700,3 +700,56 @@ fn a_contour_whose_stock_cannot_be_read_cuts_full_laps_and_says_so() {
     assert!(none.is_empty());
     assert!(notes.len() == 1 && notes[0].contains("full laps"), "{notes:?}");
 }
+
+/// A pocket's outline in the face an open edge is picked on, its corner drawn as a spline that
+/// misses the next side by a hair: the kernel refuses the whole face for it, though the pick is
+/// nowhere near. Closed, it is read.
+#[test]
+fn one_corner_that_misses_by_a_hair_does_not_lose_the_whole_face() {
+    let corner = |miss: f64| Seg2::Cubic { p0: v(10.0, 14.0), p1: v(10.0, 11.8), p2: v(11.8, 10.0), p3: v(14.0 + miss, 10.0) };
+    let round = |miss: f64| {
+        let ends = [v(14.0, 10.0), v(30.0, 10.0), v(30.0, 25.0), v(10.0, 25.0), v(10.0, 14.0)];
+        let sides = ends.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] });
+        Loop2 { segs: sides.chain([corner(miss)]).collect() }
+    };
+    let face = |miss: f64| vec![Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![round(miss)] }];
+    let strip = [rect(0.5, -0.5, 5.0, 0.5)];
+    let met = |of: &[Region2]| K.region_boolean(&strip, of, BoolOp::Intersect, 1e-7).map(|r| r.len()).map_err(|e| e.to_string());
+    assert_eq!(met(&face(0.0)), Ok(1));
+    assert!(met(&face(1.7e-6)).is_err_and(|e| e.contains("does not close")), "the kernel closes it itself now");
+    for miss in [1.7e-6, 1e-4, 5e-3] {
+        assert_eq!(met(&solidcraft_cam_toolpath::resolve::closed(face(miss))), Ok(1), "{miss} open");
+    }
+}
+
+/// A bottom height a rounding under the floor it stands for is on that floor: the passes run out
+/// past both ends of the edge, and nothing is said. A floor a thousandth over it is part.
+#[test]
+fn a_floor_a_hair_over_the_bottom_is_no_wall_at_the_ends_of_an_open_edge() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let run = |over: f64| {
+        let area = rect(0.0, 0.0, 60.0, 40.0);
+        let oc = OpenChain { chain: vec![area.outer.segs[0]], area, outside_area: true, on: false };
+        let p = Passes { top: 5.0, bottom: 0.0, ..passes() };
+        // The floor the edge stands on, past it on every side.
+        let floor = Obstacle {
+            name: "Part".into(),
+            kind: ObstacleKind::Part,
+            regions: vec![rect(-30.0, -30.0, 120.0, 100.0)],
+            bottom: -10.0,
+            top: p.bottom + over,
+        };
+        let run = RunOut { stock: Some(([0.0, 0.0], [60.0, 40.0])), part: &[&floor], floor: p.bottom };
+        let cutter = Cutter { radius: 5.0, centre_cutting: Some(true), corner: 0.0 };
+        let (moves, found) = open_chain_passes(&K, &[oc], cutter, &p, 1, 0, 0.1, None, &run, None, None, false, None, &FEEDS, Stop::NEVER).unwrap();
+        let xs = || moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut).map(|m| m.to[0]);
+        let ends = xs().fold(f64::NEG_INFINITY, f64::max) - xs().fold(f64::INFINITY, f64::min);
+        (ends, texts(&found).iter().filter(|t| t.contains("stands past this end")).count())
+    };
+    for over in [0.0, 5e-6, 2e-3] {
+        let (long, said) = run(over);
+        assert!(long > 60.0 && said == 0, "{over} over: {long} long, said {said} times");
+    }
+    let (long, said) = run(0.0254);
+    assert!(long < 60.0 + 1e-6 && said == 2, "{long} long, said {said} times");
+}

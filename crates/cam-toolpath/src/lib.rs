@@ -1242,8 +1242,11 @@ fn made<K: Regions>(
                     + f64::from(*finish_passes) * finish_stepover.max(0.0)
                     + f64::from(stepovers.saturating_sub(1)) * passes.stepover.max(0.0);
                 let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
-                let part: Vec<&probe::Obstacle> =
-                    geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL).collect();
+                let part: Vec<&probe::Obstacle> = geometry
+                    .obstacles
+                    .iter()
+                    .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + fixtures::PART_TOUCH)
+                    .collect();
                 let o = opened_ends(kernel, &geometry.regions, &geometry.open_sides, stock, reach, &part, passes.bottom)?;
                 opened_notes = o.notes;
                 // Come in on a run-out, in the air past the stock, unless a start was picked
@@ -1554,7 +1557,7 @@ fn made<K: Regions>(
                         geometry
                             .obstacles
                             .iter()
-                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL)
+                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + fixtures::PART_TOUCH)
                             .flat_map(|o| o.regions.iter().map(|r| Region2 { outer: r.outer.clone(), holes: Vec::new() })),
                     );
                     let floor = match part.is_empty() {
@@ -2593,7 +2596,7 @@ fn floors_run_off<K: Regions>(
     // What stands over the depth being cut (the tool's column passes through every height above
     // it), and the whole part for how far the stock stands past it.
     let part = |above: f64| -> Vec<Region2> {
-        let kept = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > above + geom2::TOL);
+        let kept = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > above + fixtures::PART_TOUCH);
         kept.flat_map(|o| o.regions.iter().cloned()).collect()
     };
     let standing = part(passes.bottom);

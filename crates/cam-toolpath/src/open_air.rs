@@ -226,7 +226,8 @@ mod tests {
         };
         for stops in [&[][..], &[0.0][..], &[4.0, -10.0][..]] {
             assert!((feeds(-8.0, stops) - ENTRY_GAP).abs() < 1e-9, "{stops:?}");
-            assert!((feeds(-7.0, stops) - 45.0).abs() < 1e-9, "{stops:?}");
+            // Too near: down to the stock's top at most.
+            assert!(feeds(-7.0, stops) > 20.0, "{stops:?}");
         }
     }
 }

@@ -15,7 +15,8 @@ use crate::remaining::{Remaining, combine, section_of};
 use crate::{Cutter, Stop, ToolpathError, face};
 
 /// Said where the passes go round a spot narrower than the tool.
-pub const MIDDLE_LEFT_NOTE: &str = "A spot {} wide is left standing in the middle: no pass goes over it. Add a roughing pass, or make the stepover smaller";
+pub const MIDDLE_LEFT_NOTE: &str =
+    "A spot {} wide is left standing in the middle: no pass goes over it. Add a roughing pass, or make the stepover smaller";
 
 /// Heights over the floor (mm) under which the stock standing there is the floor itself.
 const OVER_FLOOR: f64 = 1e-3;

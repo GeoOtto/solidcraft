@@ -4440,6 +4440,20 @@ fn an_open_contour_takes_its_side_from_what_can_be_read() {
         edge_chains_read(&st, &bodies, &frame, &[edge(x)], Side::Outside, None, &read).unwrap()
     };
     let side = |c: &EdgeChains| c.chains.first().map(|o| o.outside_area);
+    // A section the kernel refuses to read with the pick's own strip (its corner a tenth open)
+    // leaves that pick out, and never the whole toolpath.
+    let open = |b: &ModelBody, heights: &[f64]| {
+        let mut read = section_clear(&frame, b, heights)?;
+        for s in read.iter_mut().filter_map(|r| r.outer.segs.first_mut()) {
+            if let Seg2::Line { a, .. } = s {
+                a.x += 0.1;
+                a.y += 0.1;
+            }
+        }
+        Ok(read)
+    };
+    let refused = edge_chains_read(&st, &bodies, &frame, &[edge(0.0)], Side::Outside, None, &open).unwrap();
+    assert_eq!((refused.chains.len(), refused.left_out.len()), (0, 1), "{:?}", refused.left_out);
     // The step's outer edge: the metal is under it, so only the section under it tells.
     let whole = side(&chains(0.0, "", false, false));
     assert!(whole.is_some());
@@ -8190,12 +8204,11 @@ fn a_contour_comes_down_at_rapid_past_the_end_of_the_stock() {
         let side = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.z - 30.0).abs() < 1e-6);
         let mut kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [side], "passes": passes(30.0, 20.0), "side": "outside", "open_chain": true});
         if turned {
-            kind["kind"] = json!("positional");
-            kind["origin"] = json!([0.0, 0.0, 0.0]);
-            kind["x_axis"] = json!([0.0, 1.0, 0.0]);
-            kind["z_axis"] = json!([0.0, 0.0, 1.0]);
+            kind.as_object_mut().unwrap().remove("kind");
+            kind = json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "strategy": kind});
         }
         let op = add_op(&mut s, &setup, kind);
+        findings_of(&mut s, &op);
         // Turned a quarter, the part's X runs along the plane's -Y.
         let moves: Vec<Move> =
             moves_of(&mut s, &op).into_iter().map(|m| if turned { Move { to: [m.to[0], -m.to[1], m.to[2]], ..m } } else { m }).collect();
@@ -8215,4 +8228,117 @@ fn a_contour_comes_down_at_rapid_past_the_end_of_the_stock() {
     // The part past the stock it is drawn in counts as metal too.
     let (fed, times, off) = made(json!({"stock": {"kind": "box", "min": [20.0, -5.0, 0.0], "max": [60.0, 65.0, 30.0]}}), true, false);
     assert!(times > 0 && (fed > 2.0 * gap * times as f64 || off >= 5.0 + 2.54 - 1e-6), "{fed} in {times}, {off} off");
+}
+
+/// A wall standing on a base a little wider than itself: an open contour along the wall's foot, the
+/// ledge narrower than the tool, is cut the wall's whole length, whichever side it is on.
+#[test]
+fn an_open_chain_on_the_foot_of_a_wall_is_cut() {
+    for foot in [12.0, 26.0] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 50, "width": 38, "height": 8, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 50, "width": 14, "height": 30, "corner": [0, 12, 8], "operation": "join", "targets": ["Part"]}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let edge = edge_where(&s, |p| (p.y - foot).abs() < 1e-6 && (p.z - 8.0).abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(38.0, 8.0), "side": "outside", "open_chain": true});
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        let c = cuts_at(&mut s, &op, 8.0);
+        let at = if foot < 19.0 { foot - 5.0 } else { foot + 5.0 };
+        assert!(!c.is_empty() && c.iter().all(|p| (p[1] - at).abs() < 1e-6), "{foot}: {found:?} {c:?}");
+    }
+}
+
+/// `text`, a STEP file, with every point moved by up to `by` mm each way: what faces stitched into a
+/// solid are like, their edges missing each other by a hair at the corners.
+fn loosened(text: &str, by: f64) -> String {
+    let mut n = 3_u32;
+    let mut out = String::new();
+    for l in text.lines() {
+        let from = l.find("CARTESIAN_POINT").and_then(|k| Some(k + l[k..].find(",(")? + 2));
+        match from.and_then(|a| Some((a, a + l[a..].find(')')?))) {
+            Some((a, e)) => {
+                let moved = l[a..e].split(',').map(|t| {
+                    n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    format!("{:.9}", t.trim().parse::<f64>().unwrap() + by * (f64::from((n >> 16) & 1023) / 511.5 - 1.0))
+                });
+                out += &format!("{}{}{}", &l[..a], moved.collect::<Vec<_>>().join(","), &l[e..]);
+            }
+            None => out += l,
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A pocket open at the front, its walls' foot rounded, in a part whose edges miss each other by a
+/// hair at every corner. A contour of one top edge is made; the pocket's walls are cut out past the
+/// open end; and nothing is read a second time than on the same part drawn exactly.
+#[test]
+fn corners_that_miss_by_a_hair_cost_no_toolpath_no_run_out_and_no_time() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let v = Vec3::new;
+    let mut b = solidcraft_kernel::box_solid(v(0.0, 0.0, 0.0), v(60.0, 40.0, 20.0)).unwrap();
+    let pocket = solidcraft_kernel::box_solid(v(10.0, -5.0, 8.0), v(40.0, 28.0, 25.0)).unwrap();
+    let pocket = solidcraft_kernel::fillet(&pocket, &[v(10.0, 28.0, 12.0), v(40.0, 28.0, 12.0)], 8.0).unwrap();
+    let pocket = solidcraft_kernel::fillet(&pocket, &[v(25.0, 28.0, 8.0), v(10.0, 0.0, 8.0), v(40.0, 0.0, 8.0)], 1.0).unwrap();
+    b = solidcraft_kernel::boolean(&b, &pocket, BoolOp::Cut).unwrap().unwrap();
+    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
+    let made = |by: f64| {
+        let dir = tempfile::Builder::new().prefix("solidcraft-loose-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+        let path = dir.path().join("Part.step");
+        std::fs::write(&path, loosened(&text, by)).unwrap();
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        let name = s.world_state().unwrap().bodies[0].name.clone();
+        if name != "Part" {
+            run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 1.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-2;
+        let foot: Vec<String> = {
+            let st = s.world_state().unwrap();
+            let b = st.body("Part").unwrap();
+            let names = solidcraft_doc::naming::edge_names(b);
+            let on = |pts: &[Vec3]| pts.len() >= 2 && pts.iter().all(|p| near(p.z, 8.0)) && !pts.iter().all(|p| near(p.y, 0.0));
+            let edges = b.body.edge_faces_and_points();
+            edges.iter().enumerate().filter(|(_, (_, pts))| on(pts)).map(|(i, _)| format_geometry_ref("Part", &names[i])).collect()
+        };
+        assert_eq!(foot.len(), 5, "{foot:?}");
+        let back = edge_where(&s, |p| near(p.z, 20.0) && near(p.y, 40.0));
+        let contour = |edges: &[String], bottom: f64| json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(20.0, bottom), "side": "outside", "open_chain": true});
+        let one = add_op(&mut s, &setup, contour(&[back.clone()], 15.0));
+        let around = add_op(
+            &mut s,
+            &setup,
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": [back], "passes": passes(20.0, 15.0), "side": "outside"}),
+        );
+        let walls = add_op(&mut s, &setup, contour(&foot, 8.0));
+        let notes: Vec<String> = [&one, &around, &walls].iter().flat_map(|op| findings_of(&mut s, op)).map(|(k, t)| format!("{k}: {t}")).collect();
+        let first = cuts_at(&mut s, &one, 15.0).len().min(cuts_at(&mut s, &around, 15.0).len());
+        let front = cuts_at(&mut s, &walls, 8.0).iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        SECTIONS_READ.with(|n| n.set(0));
+        let started = std::time::Instant::now();
+        run(&mut s, "cam.operation.update", json!({"operation": walls, "cutting_feed": 900.0}));
+        run(&mut s, "cam.operation.generate", json!({"operation": walls}));
+        println!(
+            "{by}: {first} cuts, front {front}, {} sections, {:.2} s, {notes:?}",
+            SECTIONS_READ.with(std::cell::Cell::get),
+            started.elapsed().as_secs_f64()
+        );
+        (first, front, notes)
+    };
+    for by in [0.0, 3e-6, 3e-5] {
+        let (first, front, notes) = made(by);
+        assert!(first > 0, "{by}: {notes:?}");
+        // The tool's middle ends a radius or more out past the stock's front, 1 off the part.
+        assert!(front < -6.0, "{by}: the walls end at {front}: {notes:?}");
+        assert!(!notes.iter().any(|n| n.contains("stands past this end") || n.contains("could not be read")), "{by}: {notes:?}");
+    }
 }

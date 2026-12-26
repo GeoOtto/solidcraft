@@ -500,9 +500,11 @@ fn run_out(p: Vec2, t: Vec2, away: Option<Vec2>, tool_radius: f64, run: &RunOut<
 /// Whether the tool sweeping along `seg` stays off every part prism above the floor. Measured
 /// from its path to the prisms' outlines, one at a time: a prism's regions may overlap one another
 /// (a face's box over the section beside it), which the booleans refuse (George's bar, 2026-12-23).
+/// A floor no more than [`PART_TOUCH`] over the bottom height is what the pass runs on, not a wall:
+/// an imported height is rounded, and .000005 mm under a slot's floor ended the pass at both ends.
 fn clear_of_part(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>) -> bool {
     let reach = (tool_radius - PART_TOUCH).max(TOL);
-    let mut regions = run.part.iter().filter(|o| o.top > run.floor + TOL).flat_map(|o| &o.regions);
+    let mut regions = run.part.iter().filter(|o| o.top > run.floor + PART_TOUCH).flat_map(|o| &o.regions);
     !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| seg_gap(seg, s) < reach) || stands_in(r, seg.start()))
 }
 

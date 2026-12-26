@@ -17,7 +17,10 @@ const SAME_VISE: f64 = 0.254;
 
 /// Whether `strategy` asks where it may come down beside the metal.
 pub(super) fn asks(strategy: &Strategy) -> bool {
-    matches!(strategy, Strategy::Face { .. } | Strategy::Contour2d { .. } | Strategy::Slot { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. })
+    matches!(
+        strategy,
+        Strategy::Face { .. } | Strategy::Contour2d { .. } | Strategy::Slot { .. } | Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. }
+    )
 }
 
 /// How far (mm) off the metal of `setup` a way down is open. `before`: the setups its stock comes
