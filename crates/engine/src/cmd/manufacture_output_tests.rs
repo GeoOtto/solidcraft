@@ -727,6 +727,54 @@ fn simulating_finds_a_rapid_through_the_stock() {
     assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
 }
 
+#[test]
+fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red_line() {
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut setup = s.doc.manufacture.setup(&setup).unwrap().clone();
+    setup.stock = Stock::Box { min: [-5.0, -5.0, 0.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(&mut s, &setup);
+    let feed = |x: f64, y: f64, z: f64| mv(MoveKind::Linear, [x, y, z], 300.0);
+    let mut path = hand_path(&op);
+    // Down 2 mm beside each other twice, and once more where the first slot already is.
+    path.moves = vec![
+        mv(MoveKind::Rapid, [10.0, 10.0, 25.0], 0.0),
+        feed(10.0, 10.0, 18.0),
+        feed(30.0, 10.0, 18.0),
+        mv(MoveKind::Rapid, [30.0, 10.0, 25.0], 0.0),
+        mv(MoveKind::Rapid, [10.0, 25.0, 25.0], 0.0),
+        feed(10.0, 25.0, 17.0),
+        feed(30.0, 25.0, 17.0),
+        mv(MoveKind::Rapid, [30.0, 25.0, 25.0], 0.0),
+        mv(MoveKind::Rapid, [20.0, 10.0, 25.0], 0.0),
+        feed(20.0, 10.0, 18.0),
+    ];
+    let said = |s: &Session, path: &Toolpath| -> Vec<SimulationIssue> {
+        stock_of(s, &setup, vec![path.clone()]).issues.into_iter().filter(|i| i.kind == PLUNGES).collect()
+    };
+    // Nothing says this end mill can't: a plunge is what it's for.
+    assert!(said(&s, &path).is_empty());
+    let center = |s: &mut Session, cuts: bool| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].centre_cutting = Some(cuts);
+    };
+    center(&mut s, false);
+    let found = said(&s, &path);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (words, deep) = (found[0].message.as_str(), found[0].depth.unwrap_or(0.0));
+    assert!(words.contains(", 2 moves from move 2 on: feeds straight down into stock with a tool that isn't center cutting, "), "{found:?}");
+    assert!((deep - 3.0).abs() < 0.1 && words.ends_with(" mm deep"), "{found:?}");
+    assert_eq!((found[0].move_index, found[0].also_at.as_slice()), (Some(1), [5].as_slice()), "{found:?}");
+    assert!(crate::cmd::manufacture_stock_check::holds(&found[0].kind) && !found[0].may_touch);
+    // Where making the toolpath already said so, it isn't said twice.
+    let mut told = path.clone();
+    told.findings.push(solidcraft_doc::manufacture::model::Finding {
+        at: [10.0, 10.0, 18.0],
+        kind: solidcraft_doc::manufacture::model::FindingKind::StraightIntoStock { depth: 2.0 },
+    });
+    assert!(said(&s, &told).is_empty());
+    center(&mut s, true);
+    assert!(said(&s, &path).is_empty());
+}
+
 /// Writes `setup` (changed in a test) back into the design.
 fn put_setup(s: &mut Session, setup: &solidcraft_doc::manufacture::model::Setup) {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);

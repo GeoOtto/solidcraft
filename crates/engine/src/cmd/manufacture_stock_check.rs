@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{BodyShape, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyShape, FindingKind, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
 use solidcraft_geom::Vec2Geom;
 use solidcraft_math::Vec2;
 
@@ -59,7 +59,7 @@ impl StockCheck {
 
 /// The stock issue kinds a post holds for.
 pub(crate) fn holds(kind: &str) -> bool {
-    matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS)
+    matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS | super::manufacture_output::PLUNGES)
 }
 
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:
@@ -455,7 +455,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         _ => Vec::new(),
     };
     let guessed = spindle_said(m, setup, &low, &turned, &mut out);
-    for (op, _) in own {
+    for (op, toolpath) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
             if stock.complete && !own_not_run && ran.contains(&op.as_str()) {
@@ -526,6 +526,10 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 }
                 out.issues.push(issue);
             }
+        }
+        // One its own making already says comes straight down has that line.
+        if !toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })) {
+            out.issues.extend(super::manufacture_output::plunge_issue(op, &name, &report.plunges, units));
         }
         if let Some(note) = thin_layer_note(&name, &thin, report.truncated, edge, units) {
             out.notes.push(note);

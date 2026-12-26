@@ -6838,3 +6838,43 @@ fn a_place_the_part_cannot_tell_the_side_of_is_neither_clear_nor_a_gouge() {
         assert!(r.unsure.is_some_and(|u| (u.deepest.depth - 0.2).abs() < 0.012));
     }
 }
+
+/// How far `tool` feeds straight down into a 20 mm block, or into what `before` left of it, on the
+/// way to Z `to` at (50, 20), leaning by `lean` in X: each plunge's move and depth.
+fn plunges_to(tool: &Tool, before: &[Move], lean: f64, to: f64, erode: crate::sim::Erosion) -> Vec<(usize, f64)> {
+    let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
+    let mut moves = vec![rapid([50.0, 20.0, 30.0])];
+    moves.extend(before.iter().cloned());
+    moves.extend([rapid([50.0, 20.0, 30.0]), line([50.0 + lean, 20.0, to]), line([70.0, 20.0, to])]);
+    let r = crate::sim::simulate_eroded(&path(moves), tool, &mut stock, &SimOptions::default(), erode).unwrap();
+    r.plunges.iter().map(|p| (p.move_index, p.depth)).collect()
+}
+
+#[test]
+fn a_tool_with_no_edge_at_its_middle_is_named_where_it_feeds_straight_down_into_stock() {
+    // Bill's look at small-49 (2026-12-26): Face going round in rings came down on what it left
+    // standing in the middle with a face mill, and nothing was said.
+    let none = crate::sim::Erosion::round(0.0);
+    let face = Tool { kind: ToolKind::FaceMill, ..flat(10.0) };
+    let end = |edge| Tool { centre_cutting: edge, ..flat(10.0) };
+    let deep = |got: &[(usize, f64)], at: usize, by: f64| got.len() == 1 && got[0].0 == at && near(got[0].1, by, 1e-9);
+    for tool in [&face, &end(Some(false))] {
+        assert!(deep(&plunges_to(tool, &[], 0.0, 15.0, none), 2, 5.0));
+        // Half a degree off is still straight down; a ramp is not.
+        assert!(deep(&plunges_to(tool, &[], 0.1, 15.0, none), 2, 5.0));
+        assert!(plunges_to(tool, &[], 5.0, 15.0, none).is_empty());
+        // Beside the stock's top, or down to it, there is nothing to push on.
+        assert!(plunges_to(tool, &[], 0.0, 20.0, none).is_empty());
+        // Where an earlier cut has been, only what is under its floor, whatever skin the run keeps.
+        let slot = [rapid([-10.0, 20.0, 30.0]), rapid([-10.0, 20.0, 15.0]), line([80.0, 20.0, 15.0]), rapid([80.0, 20.0, 30.0])];
+        for skin in [none, crate::sim::Erosion::round(0.6)] {
+            assert!(plunges_to(tool, &slot, 0.0, 15.0, skin).is_empty());
+            assert!(deep(&plunges_to(tool, &slot, 0.0, 13.0, skin), 6, 2.0), "{:?}", plunges_to(tool, &slot, 0.0, 13.0, skin));
+        }
+    }
+    // One that cuts at its middle, one nobody has said it of, and one made to go down a hole.
+    let drill = Tool { kind: ToolKind::Drill, ..end(Some(false)) };
+    for tool in [Tool { centre_cutting: Some(true), ..face.clone() }, end(None), end(Some(true)), drill] {
+        assert!(plunges_to(&tool, &[], 0.0, 15.0, none).is_empty(), "{:?} {:?}", tool.kind, tool.centre_cutting);
+    }
+}

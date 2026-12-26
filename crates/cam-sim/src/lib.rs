@@ -39,6 +39,7 @@ pub mod motion;
 pub mod obstacle;
 pub mod picture;
 pub mod playback;
+pub mod plunge;
 pub mod process;
 pub mod sim;
 pub mod solid;
@@ -56,6 +57,7 @@ pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
 pub use picture::StockPicture;
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
+pub use plunge::{Plunge, no_center_edge};
 pub use process::{
     ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut,

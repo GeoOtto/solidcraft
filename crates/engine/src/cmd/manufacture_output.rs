@@ -167,6 +167,39 @@ pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
 /// ([`FindingKind::DrillsIntoFixture`]).
 pub(crate) const DRILLS_INTO: &str = "drills_into_fixture";
 
+/// The kind of a tool with no cutting edge at its middle feeding straight down into stock
+/// ([`cam_sim::Plunge`]).
+pub(crate) const PLUNGES: &str = "plunges_into_stock";
+
+/// The red line of a toolpath that feeds straight down into stock with a tool that isn't center
+/// cutting: `deepest` of `count` moves that do, the first of them `first` (its index). One line for
+/// each toolpath, the same in Simulate, Post and on the setup sheet.
+pub(crate) fn plunge_line(name: &str, deepest: f64, first: usize, count: usize, units: impl Into<SheetUnits>) -> String {
+    let deep = length_words(deepest, units);
+    let on = if count > 1 { format!("{count} moves from move {} on", first + 1) } else { format!("move {}", first + 1) };
+    format!("{name}, {on}: feeds straight down into stock with a tool that isn't center cutting, {deep} deep")
+}
+
+/// [`plunge_line`] for what the stock check saw of one toolpath, marked at each of the moves.
+/// `None` where it saw none.
+pub(crate) fn plunge_issue(operation: &str, name: &str, plunges: &[cam_sim::Plunge], units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
+    let first = plunges.first()?;
+    let worst = plunges.iter().fold(first, |a, b| if b.depth > a.depth { b } else { a });
+    Some(SimulationIssue {
+        operation: operation.into(),
+        kind: PLUNGES.into(),
+        message: plunge_line(name, worst.depth, first.move_index, plunges.len(), units),
+        at: worst.at.iter().all(|v| v.is_finite()).then_some(worst.at),
+        depth: worst.depth.is_finite().then_some(worst.depth),
+        at_least: false,
+        design_at: None,
+        move_index: Some(first.move_index),
+        also_at: plunges.iter().skip(1).map(|p| p.move_index).collect(),
+        may_touch: false,
+        rapid: false,
+    })
+}
+
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
@@ -1288,7 +1321,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &said, &[]);
     hits.extend(made);
     let listed: std::collections::BTreeSet<&str> =
-        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS].into();
+        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS, PLUNGES].into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);

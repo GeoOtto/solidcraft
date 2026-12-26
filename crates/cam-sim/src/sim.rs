@@ -13,6 +13,7 @@ use crate::doubt;
 use crate::head::Head;
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
+use crate::plunge::Plunge;
 use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
@@ -231,6 +232,10 @@ pub struct SimReport {
     /// only an earlier run cut never meets that stock, so its hits stay events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skin_brushes: Vec<SimEvent>,
+    /// Feed moves straight down into stock with a tool that has no cutting edge at its middle, one
+    /// per move, in move order ([`crate::plunge`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plunges: Vec<Plunge>,
 }
 
 impl SimReport {
@@ -325,6 +330,7 @@ pub(crate) fn simulate_asked(
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
+    let floor_skin = erode.all_round;
     let shrunk = if erode.all_round > 0.0 {
         Cutter::eroded_flutes(tool, erode_by)?
     } else if erode.across > 0.0 {
@@ -408,6 +414,8 @@ pub(crate) fn simulate_asked(
     let cut_from = origin.zip(at_start.as_ref());
     let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
+    // Only of the run that cuts: a second look asks about hits already found.
+    let middles = if asked.is_none() { crate::plunge::middles(tool, spans, stock.cell()) } else { Vec::new() };
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
         // The strip as it was when the run began (only under Conservative stock, the only run
@@ -416,11 +424,19 @@ pub(crate) fn simulate_asked(
         let mut removed = 0.0;
         let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             let near = hi >= y0 && lo <= y1;
+            // Before the move cuts, as the stock stands under the tool.
+            if near
+                && let Some(Some(middle)) = middles.get(k)
+                && let Some((met, _)) = strip.overlap(middle, span.to, span.axis_from, |_| true, None, None)
+            {
+                plunged.insert(k, met);
+            }
             if near
                 && !span.rapid
                 && let Some(c) = &shrunk
@@ -543,14 +559,18 @@ pub(crate) fn simulate_asked(
                 }
             }
         }
-        (removed * strip.cell() * strip.cell(), found)
+        (removed * strip.cell() * strip.cell(), found, plunged)
     });
     // The strips' answers put together: a move's event is as deep as its deepest strip's, within
     // the erosion only if every strip's is, and stands where the first pose that found it was.
     let mut removed = 0.0;
     let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
-    for (volume, hits) in walked {
+    let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
+    for (volume, hits, down) in walked {
         removed += volume;
+        for (k, met) in down {
+            plunged.entry(k).and_modify(|m| *m = m.max(met)).or_insert(met);
+        }
         for (key, hit) in hits {
             found
                 .entry(key)
@@ -590,7 +610,9 @@ pub(crate) fn simulate_asked(
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
-    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
+    // A skin kept all round lies over an earlier cut's floor too.
+    let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin)).collect();
+    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes, plunges })
 }
 
 /// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
