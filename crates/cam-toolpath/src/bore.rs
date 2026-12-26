@@ -236,6 +236,9 @@ fn finite(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
 }
 
+/// Less of a hole than this left tight at its end (mm) is not worth a word.
+const SHORT_END: f64 = 1e-3;
+
 /// The radius of a hole already there that is open from `top` but stops short of `bottom`, and
 /// the height it goes down to.
 fn open_above(hole: &BoreHole, top: f64, bottom: f64) -> Option<(f64, f64)> {
@@ -364,10 +367,21 @@ pub fn bore(
             bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
             continue;
         }
-        let bottom = finite("hole bottom", hole.down_to(passes))?;
+        let mut bottom = finite("hole bottom", hole.down_to(passes))?;
         if bottom >= top {
             findings.push(Finding { at: at3, kind: FindingKind::note("The heights leave none of this hole to cut", &[]) });
             continue;
+        }
+        // Nobody asked for the way past the hole's own end: a tool too short for all of it goes as
+        // far past as it reaches, and never loses the hole to it (Verify Vera, 2026-12-26).
+        let (own_end, reached) = (bottom + hole.past_end.max(0.0), top - tool.body_length);
+        if tool.body_length > 0.0 && bottom < reached && reached <= own_end {
+            bottom = reached;
+            let left = tool.round_end().clamp(0.0, r) - (own_end - bottom);
+            if left > SHORT_END {
+                let text = "The tool is too short to go past this hole's end: the last {} stays tight, where its corner radius ends inside the hole";
+                findings.push(Finding { at: [hole.at.x, hole.at.y, own_end], kind: FindingKind::note(text, &[left]) });
+            }
         }
         let turns = ((top - bottom) / pitch - 1e-9).ceil().max(1.0);
         if !(turns <= MAX_RINGS as f64) {

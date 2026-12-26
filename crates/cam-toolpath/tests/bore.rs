@@ -767,6 +767,35 @@ fn holes_of_one_operation_each_stop_at_their_own_bottom() {
     assert!(passes_in(&open, &spec(true), &p, &mill(8.0)) < passes_in(&BoreHole { bottom: None, ..open }, &spec(true), &p, &mill(8.0)));
 }
 
+/// The way past a hole's end is nobody's typed depth: a tool that just reaches that end still bores
+/// the hole, as far past it as it goes, and says what its corner leaves tight (Verify Vera).
+#[test]
+fn a_tool_too_short_to_go_past_the_end_still_bores_the_hole() {
+    let p = passes();
+    let through = BoreHole { bottom: Some(p.bottom - 1.0), past_end: 1.0, ..hole(30.0, None) };
+    let long = |body_length: f64| Tool { body_length, corner_radius: 0.8, kind: ToolKind::BullNoseEndMill, ..mill(12.0) };
+    let deep = p.top - p.bottom;
+    let lowest = |tool: &Tool| {
+        let (moves, findings) = run(&[through.clone()], &spec(true), &p, tool);
+        let tight = findings.iter().find_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.contains("too short") => Some(lengths[0]),
+            _ => None,
+        });
+        let lost = findings.iter().any(|f| f.kind == FindingKind::Unreached);
+        (moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), tight, lost)
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let (z, tight, lost) = lowest(&long(deep + 5.0));
+    assert!(near(z, p.bottom - 1.0) && tight.is_none() && !lost, "{z} {tight:?}");
+    let (z, tight, lost) = lowest(&long(deep + 0.3));
+    assert!(near(z, p.bottom - 0.3) && tight.is_some_and(|t| near(t, 0.5)) && !lost, "{z} {tight:?}");
+    // Past it by the whole corner: nothing stays tight, nothing to say.
+    let (z, tight, lost) = lowest(&long(deep + 0.9));
+    assert!(near(z, p.bottom - 0.9) && tight.is_none() && !lost, "{z} {tight:?}");
+    // Too short for the hole itself: left out in red, as before.
+    assert!(lowest(&long(deep - 1.0)).2);
+}
+
 /// The number a form shows for "All" is the number of rings cut, spring pass left out.
 #[test]
 fn the_number_of_passes_told_is_the_number_cut() {

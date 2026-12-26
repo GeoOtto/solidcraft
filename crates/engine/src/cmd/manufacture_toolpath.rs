@@ -4018,7 +4018,8 @@ fn bored_into_the_part(frame: &Frame, walls: &[Option<(&ModelBody, usize)>], bot
     all
 }
 
-/// Marks which of `digs` (each with its wall's place in the picks) run into the metal of `b`.
+/// Marks which of `digs` (each with its wall's place in the picks) run into the metal of `b`, and
+/// which could not be read.
 fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
     // One point a wall finds nearly every floor; the rest are asked only where it didn't.
     for (from, to) in [(0, 1), (1, usize::MAX)] {
@@ -4033,6 +4034,7 @@ fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
             let u = &mut digs[d].1;
             u.into |= class == Some(solidcraft_kernel::PointClass::Inside);
             u.starts[k].air = class == Some(solidcraft_kernel::PointClass::Outside);
+            u.unread |= !u.into && !u.starts[k].air;
         }
     }
     // Air just under the foot: what the tool comes to further down.
@@ -4047,7 +4049,9 @@ fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
     // The kernel reads the whole body for a call, one with no rays too.
     let hits = if rays.is_empty() { Vec::new() } else { b.body.fire_rays(&rays) };
     for ((d, reach, _), hit) in asked.into_iter().zip(hits) {
-        digs[d].1.into |= matches!(hit, Ok(Some(hit)) if hit.depth + OFF_THE_WALL < reach);
+        let u = &mut digs[d].1;
+        u.unread |= hit.is_err();
+        u.into |= matches!(hit, Ok(Some(hit)) if hit.depth + OFF_THE_WALL < reach);
     }
 }
 
@@ -4116,7 +4120,8 @@ fn past_open_ends(
             }
         }
         for (n, u) in digs {
-            if u.into {
+            // What can't be read may be metal: such a hole stops at its own end.
+            if u.into || u.unread {
                 blocked.push(n);
                 continue;
             }
@@ -4173,6 +4178,8 @@ struct UnderWall {
     starts: Vec<UnderFoot>,
     /// Whether the part was met.
     into: bool,
+    /// Whether a place under it could not be read, so metal there can't be ruled out.
+    unread: bool,
 }
 
 /// A point just under a wall's foot (model space).
@@ -4242,7 +4249,7 @@ fn under_wall(frame: &Frame, b: &ModelBody, face: usize, points: &[[f64; 3]], bo
         })
     });
     let at = frame.point_in(first);
-    Some(UnderWall { deeper, foot: [at[0], at[1], foot], starts: starts.collect(), into: false })
+    Some(UnderWall { deeper, foot: [at[0], at[1], foot], starts: starts.collect(), into: false, unread: false })
 }
 
 /// Where each of `points` lies against `b`, read together. One that can't be read fails the call,
