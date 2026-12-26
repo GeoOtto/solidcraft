@@ -102,7 +102,7 @@ fn vertical(
 /// The post options every Haas in the shop starts from (a programmer can change them per
 /// program). Taken from the shop's own posted Haas programs: the Fusion survey's 99 Haas NGC
 /// programs, where block numbers from N10 by 5, an optional stop before each tool change and the
-/// next tool called up early are set in every one, and the 2-10865 trial programs (VF-2SS),
+/// next tool called up early are set in every one, and its VF-2SS trial programs,
 /// which end by bringing the table forward (`G53 Y0.`) and write control smoothing: G187 P2
 /// roughing, P3 finishing, P1 facing (a bare G187 before drilling). George keeps smoothing on (2026-12-06);
 /// a programmer can turn it off per program.
