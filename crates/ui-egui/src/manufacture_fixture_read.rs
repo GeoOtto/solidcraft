@@ -44,8 +44,11 @@ impl FixtureFiles {
             let (tx, rx) = mpsc::channel();
             let wake = ctx.clone();
             let started = crate::worker::spawn("fixture files", move || {
+                let ahead = read.ahead();
                 let _ = tx.send(read.run());
                 wake.request_repaint();
+                // The answer is sent: nothing waits for this but a toolpath that needs a model.
+                ahead.run();
             });
             match started {
                 Ok(()) => self.reading = Some(rx),

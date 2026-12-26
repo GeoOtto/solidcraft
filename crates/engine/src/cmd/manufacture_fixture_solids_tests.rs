@@ -306,6 +306,32 @@ fn a_cancelled_check_leaves_every_fixture_unchecked_and_a_model_is_read_once() {
     assert!(std::sync::Arc::ptr_eq(&first, &again));
 }
 
+/// Bill on small-47, 2026-12-25: a design's first probe took 11 s, nearly all of it reading the vise.
+#[test]
+fn a_model_read_ahead_is_there_for_who_needs_it_and_two_askers_read_it_once() {
+    let dir = folder();
+    let model = ModelRef { path: "vise.step".into(), sha256: write_vise(dir.path()) };
+    let file = dir.path().join("vise.step");
+    let kept = || kept_unchanged(&file, file_stamp(&file).unwrap(), &model.sha256);
+    // Away, then there: a folder that was out of reach is read once it is back.
+    read_ahead(&dir.path().join("away"), std::slice::from_ref(&model));
+    assert!(kept().is_none());
+    let bytes = std::fs::read(&file).unwrap();
+    let (a, b) = std::thread::scope(|scope| {
+        let ask = || import_model(&file, &model.sha256, &bytes).unwrap();
+        let (a, b) = (scope.spawn(ask), scope.spawn(ask));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(Arc::ptr_eq(&a, &b), "one waited for the other");
+    read_ahead(dir.path(), std::slice::from_ref(&model));
+    assert!(kept().is_some_and(|k| Arc::ptr_eq(&k, &a)));
+    // One that doesn't read is not an error here, and holds nobody up afterwards.
+    std::fs::write(dir.path().join("bad.step"), "no STEP").unwrap();
+    let bad = ModelRef { path: "bad.step".into(), sha256: sha256_hex(b"no STEP") };
+    read_ahead(dir.path(), &[bad.clone(), model.clone()]);
+    assert!(import_model(&dir.path().join("bad.step"), &bad.sha256, b"no STEP").is_err());
+}
+
 #[test]
 fn kept_models_are_capped_by_count_and_by_size() {
     let kept =

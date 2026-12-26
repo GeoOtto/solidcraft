@@ -14,7 +14,7 @@
 //! Post) imports none of them again; a file that changed has another hash and is read afresh.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 pub use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::{PlacedParallel, place};
@@ -57,8 +57,64 @@ fn trim_kept<T>(kept: &mut Vec<Kept<T>>) {
     kept.drain(..drop);
 }
 
+/// The files being imported now, so that a second asker waits for the first instead of taking as
+/// long again beside it.
+static IMPORTING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Told when one of [`IMPORTING`] is done.
+static IMPORTED: Condvar = Condvar::new();
+
+/// Its file is in [`IMPORTING`] until this is dropped.
+struct Importing<'a>(&'a Path);
+
+impl<'a> Importing<'a> {
+    /// Waits until nobody else imports `file`. A poisoned lock only means nobody waits.
+    fn begin(file: &'a Path) -> Self {
+        if let Ok(mut now) = IMPORTING.lock().and_then(|now| IMPORTED.wait_while(now, |now| now.iter().any(|f| f == file))) {
+            now.push(file.to_path_buf());
+        }
+        Importing(file)
+    }
+}
+
+impl Drop for Importing<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut now) = IMPORTING.lock() {
+            now.retain(|f| f != self.0);
+        }
+        IMPORTED.notify_all();
+    }
+}
+
+/// The models [`read_ahead`] was asked for, with their hashes: each is read ahead once, or one that
+/// doesn't read would be tried again after every change to the design.
+static AHEAD: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Reads the models of `models` in `folder` into the kept ones, as many as are kept, so the first
+/// toolpath, probe or check that needs one finds it there: a vise's takes some 10 s to read (Bill
+/// on small-47, 2026-12-25). One that can't be read is said by whoever needs it.
+pub(crate) fn read_ahead(folder: &Path, models: &[ModelRef]) {
+    let mut bytes = 0;
+    for model in models.iter().take(MODELS_KEPT) {
+        let asked = (folder.join(&model.path), model.sha256.clone());
+        // Away: looked for again with the next read of the files.
+        let Some((size, _)) = file_stamp(&asked.0) else { continue };
+        bytes += size;
+        let Ok(mut before) = AHEAD.lock() else { return };
+        if bytes > MODELS_KEPT_BYTES as u64 {
+            return;
+        }
+        if before.contains(&asked) {
+            continue;
+        }
+        before.push(asked);
+        drop(before);
+        let _ = read_model(folder, model, true);
+    }
+}
+
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
 pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
+    let _alone = Importing::begin(file);
     if let Ok(kept) = MODELS.lock()
         && let Some((_, _, _, import)) = kept.iter().find(|(f, h, _, _)| f == file && h == sha256)
     {
