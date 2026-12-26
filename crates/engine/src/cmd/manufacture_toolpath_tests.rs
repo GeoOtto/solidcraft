@@ -7987,6 +7987,31 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
     }
 }
 
+/// The form's number of roughing passes comes from the raw stock beside the picked edges: the whole
+/// outline or one edge of it, on the outside only, and only while nothing before it cuts there.
+#[test]
+fn the_picks_say_how_much_stock_stands_beside_them() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60.0, "width": 40.0, "height": 10.0, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let stock = json!({"kind": "box", "min": [-3.0, -2.0, -10.0], "max": [66.0, 44.0, 1.0]});
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let edge = edge_where(&s, |p| p.z.abs() < 1e-6 && p.y.abs() < 1e-6);
+    let contour = |side: &str, open: bool| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [&edge], "passes": passes(0.0, -10.0), "side": side, "open_chain": open});
+    let beside = |s: &Session, kind: Value| picks_fit(s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.stock_beside);
+    let near = |found: Option<f64>, mm: f64| assert!(found.is_some_and(|f| (f - mm).abs() < 1e-6), "{found:?}, not {mm}");
+    near(beside(&s, contour("outside", false)), 6.0);
+    near(beside(&s, contour("outside", true)), 2.0);
+    assert_eq!(beside(&s, contour("inside", false)), None);
+    // A face before it leaves the sides alone, another contour doesn't.
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(1.0, 0.0)});
+    add_op(&mut s, &setup, face);
+    near(beside(&s, contour("outside", false)), 6.0);
+    add_op(&mut s, &setup, contour("outside", false));
+    assert_eq!(beside(&s, contour("outside", false)), None);
+}
+
 /// The tabs a 2D Contour starts with, before Generate: a 48 x 18 x 1 in plate gets one about every
 /// 6 in of its 132 in outline, 10% of its thickness tall, and the small opening in it gets 4.
 #[test]

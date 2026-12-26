@@ -69,6 +69,7 @@ pub mod rest;
 pub mod rough3d;
 mod sides;
 pub mod slot;
+pub mod stock_beside;
 mod tabs;
 pub mod thread;
 pub mod trace;
