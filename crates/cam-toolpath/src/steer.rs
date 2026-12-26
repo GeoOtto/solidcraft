@@ -69,6 +69,9 @@ const WORTH_FULL_WIDTH: f64 = 0.15;
 const KEEP_IN: f64 = 0.006;
 /// How far (mm) the fitted lines and arcs may lie from the steps.
 const FIT: f64 = 0.004;
+/// An arc is asked for in places so near each other that it bows out no farther (mm) between them: one
+/// asked every .01 went .0015 over a drawn outline.
+const BOW: f64 = 2e-4;
 /// Lines and arcs shorter than this (mm, .010 in) make a control stutter.
 const CRUMB: f64 = 0.254;
 /// A line or arc no longer than this goes nowhere.
@@ -107,6 +110,8 @@ const SLACK: f64 = 0.3;
 /// Where the area is no wider than this share of the tool's radius to either side of its middle, a
 /// pass across it would be shorter than its own bends: the tool goes along it, full width, slowed.
 const TIGHT: f64 = 0.12;
+/// A pass at the load at least this long (tool radii) in such a place runs along it, not across.
+const ALONG: f64 = 3.0;
 
 /// The squares a level is laid out in.
 struct Squares {
@@ -519,6 +524,11 @@ fn distances(on: &dyn Fn(usize, usize) -> bool, nx: usize, ny: usize, size: f64)
         row.copy_from_slice(&out[..nx]);
     }
     f.iter().map(|d| d.sqrt() * size).collect()
+}
+
+/// How long the way along `points` is.
+fn length(points: &[Vec2]) -> f64 {
+    points.windows(2).map(|w| w[0].dist(w[1])).sum()
 }
 
 /// Where the tool's centre has been, a point a step.
@@ -1275,6 +1285,11 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// A pass from `from`, going along `way` to begin with, stock on its right.
     fn pass(&mut self, from: Vec2, way: Vec2, hold: Hold, stop: Stop, told: &dyn Fn(usize)) -> Result<Vec<Vec2>, ToolpathError> {
+        self.stepped(from, way, hold, false, stop, told)
+    }
+
+    /// [`Level::pass`]; with `undone`, all of it can be taken back.
+    fn stepped(&mut self, from: Vec2, way: Vec2, hold: Hold, undone: bool, stop: Stop, told: &dyn Fn(usize)) -> Result<Vec<Vec2>, ToolpathError> {
         let mut s = STEP * self.r;
         let mut calm = 0;
         let bend = s / hold.bend;
@@ -1333,7 +1348,7 @@ impl<'a, K: Regions> Level<'a, K> {
             if took > no_bite {
                 kept = out.len();
                 // From here on the pass is kept up to here at the least.
-                if kept > 2 && self.taken > before {
+                if kept > 2 && self.taken > before && !undone {
                     self.steps.clear();
                     sure = kept - 1;
                 }
@@ -1343,6 +1358,41 @@ impl<'a, K: Regions> Level<'a, K> {
         self.unmark(kept - 1 - sure);
         out.truncate(kept);
         Ok(out)
+    }
+
+    /// Where a pass held by `hold` runs along a tight place, longer than any across it: from the start
+    /// found there, or from a little farther along the stock where there is no room to turn in.
+    fn beside_a_strip(&mut self, (from, way): (usize, Vec2), hold: Hold, stop: Stop) -> Result<Option<(usize, Vec2)>, ToolpathError> {
+        let far = |k: usize| self.sq.at(k).dist(self.sq.at(from));
+        let mut run = vec![from];
+        let mut seen = std::collections::HashSet::from([from]);
+        let mut next = 0;
+        while let Some(&k) = run.get(next) {
+            next += 1;
+            run.extend(self.sq.beside(k).filter(|n| self.front.contains_key(n) && far(*n) <= 0.7 * ALONG * self.r && seen.insert(*n)));
+        }
+        run.sort_by(|a, b| far(*a).total_cmp(&far(*b)).then(a.cmp(b)));
+        let mut tries = vec![(from, way)];
+        for k in run {
+            let apart = |t: &(usize, Vec2)| self.sq.at(t.0).dist(self.sq.at(k)) >= BEND * self.r;
+            if let Some((way, _)) = self.front.get(&k).copied().flatten().filter(|_| tries.iter().all(apart)) {
+                tries.push((k, way));
+            }
+        }
+        for (k, way) in tries {
+            let long = length(&self.pass_undone(self.sq.at(k), way, hold, stop)?);
+            if long >= ALONG * self.r {
+                return Ok(Some((k, way)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The pass [`Level::pass`] would make, with nothing cut.
+    fn pass_undone(&mut self, from: Vec2, way: Vec2, hold: Hold, stop: Stop) -> Result<Vec<Vec2>, ToolpathError> {
+        let points = self.stepped(from, way, hold, true, stop, &|_| {});
+        self.unmark(0);
+        points
     }
 
     /// Looks again at the squares of `w` for the front: floor the tool stands clear on beside stock.
@@ -1651,7 +1701,7 @@ impl<K: Regions> Guard for InRoom<'_, '_, K> {
     }
 
     fn arc(&self, from: [f64; 3], arc: &Arc) -> bool {
-        arc.points(from, 0.01).iter().all(|p| self.0.may_stand(Vec2::new(p[0], p[1]), 0.0).unwrap_or(false))
+        arc.points(from, BOW).iter().all(|p| self.0.may_stand(Vec2::new(p[0], p[1]), 0.0).unwrap_or(false))
     }
 }
 
@@ -1784,7 +1834,8 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
         (0..=n).all(|i| one.distance_to(s.point_at(i as f64 / n as f64)) <= 3.0 * FIT)
     };
     let in_room = |one: &Seg2| {
-        let n = (one.length() / (0.5 * level.sq.size)).ceil().max(1.0) as usize;
+        let bowed = if let Seg2::Arc { radius, .. } = one { (8.0 * radius * BOW).sqrt() } else { f64::INFINITY };
+        let n = (one.length() / bowed.min(0.5 * level.sq.size)).ceil().max(1.0) as usize;
         (1..=n).all(|i| level.may_stand(one.point_at(i as f64 / n as f64), 0.0).unwrap_or(false))
     };
     let mut i = 0;
@@ -2515,13 +2566,21 @@ fn cleared<K: Regions>(
             }
         };
         let Some(&(_, way)) = starts.iter().find(|s| s.0 == k) else { break };
+        // In a tight place a pass across is shorter than its own bends, and one goes along it full width.
+        // Not where stock stands to one side of it only, as over a vise's jaws: there passes at the load
+        // run along it.
+        let (found, tight) = (k, level.marks.has(k, TIGHT_THERE) && !(early && one_pass));
+        let beside = if tight { level.beside_a_strip((k, way), holds[hard], stop)? } else { None };
+        let along = tight && beside.is_none();
+        let (k, way) = beside.unwrap_or((k, way));
+        let near = if k == found { near } else { at.and_then(|p| level.way(p, most, (&[level.sq.at(k)], 0.0), &|_, n| n == k)) };
         let start = level.sq.at(k);
         let lifted = near.is_none();
         let link: Vec<Vec2> = if let Some(w) = near {
             at.into_iter().chain(w.into_iter().map(|k| level.sq.at(k))).collect()
         } else {
             let Some(w) = level.landing(start) else {
-                vain.push(k);
+                vain.push(found);
                 continue;
             };
             w
@@ -2529,18 +2588,15 @@ fn cleared<K: Regions>(
         let link = level.pulled(&link)?;
         let link = level.linked(link, lifted);
         let before = level.taken;
-        let hold = if level.marks.has(k, TIGHT_THERE) || early && one_pass {
-            Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r }
-        } else {
-            holds[hard]
-        };
+        let hold =
+            if along || early && one_pass { Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r } } else { holds[hard] };
         let points = level.pass(start, way, hold, stop, &told)?;
         // A hair along a wall is left for the pass along it at the end.
-        let long: f64 = points.windows(2).map(|w| w[0].dist(w[1])).sum();
+        let long = length(&points);
         let thin = (level.taken - before) as f64 * size * size < long * (2.0 * size).min(0.5 * ae);
         if points.len() < 3 || level.taken == before || thin && long < HAIR * r && level.marks.has(k, SIDE) {
             level.unmark(0);
-            vain.push(k);
+            vain.push(found);
             continue;
         }
         level.refresh_along(&points);
