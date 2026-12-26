@@ -1294,8 +1294,8 @@ const FEWEST_SHARES: u64 = 8;
 /// What share of [`PartCheckOptions::most_work`] the solid may take over one pose.
 const POSE_SHARE: u64 = 75;
 
-/// How many pieces are begun before what they took is counted.
-const PIECES_AT_ONCE: usize = 32;
+/// How many pieces go together where what they took is held against [`PartCheckOptions::most_work`].
+const PIECES_COUNTED: usize = 32;
 
 /// Why a move past either is not checked.
 const TOO_LONG: &str = "checking it would take too long";
@@ -1865,7 +1865,7 @@ pub(crate) fn check_part_in_pieces(
     cancel: &dyn Fn() -> bool,
     per_piece: usize,
 ) -> Result<PartReport, SimError> {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let mut plan = PartPlan::new(toolpath, tool, options)?;
     let pieces = plan.pieces(per_piece.max(1));
     plan.piece_work = (options.most_work / (pieces.len() as u64).max(FEWEST_SHARES)).max(PIECE_WORK).min(options.most_work);
@@ -1874,41 +1874,46 @@ pub(crate) fn check_part_in_pieces(
     // The calling thread only keeps watch: `cancel` can be asked on it alone, and a piece can run
     // for minutes, so a stop asked while every piece is out must still reach them (George,
     // 2026-12-09: the check went on for minutes after Stop).
-    let mut found: Vec<Found> = Vec::with_capacity(pieces.len());
-    let mut taken = 0u64;
-    let mut cut_short = false;
-    for some in pieces.chunks(PIECES_AT_ONCE) {
-        if taken >= options.most_work {
-            found.push(plan.not_checked(some.iter().flatten()));
-            continue;
-        }
-        let run = solidcraft_cam_par::try_map_polled(
-            some.len(),
-            |k| {
-                let poses = some.get(k).map_or(&[][..], Vec::as_slice);
-                let seen = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
-                Ok::<Found, std::convert::Infallible>(plan.check(poses, seen, fixtures.map(|f| f as &dyn Obstacle), &stopped))
-            },
-            &mut || {
-                if !stopped() && cancel() {
-                    stop.store(true, Ordering::Relaxed);
-                }
-            },
-        );
-        let run = match run {
-            Ok(run) => run,
-            Err(e) => match e {},
-        };
-        taken = run.iter().fold(taken, |sum, f| sum.saturating_add(f.work));
-        found.extend(run);
-        if stopped() {
-            cut_short = true;
-            break;
-        }
+    let lots: Vec<_> = pieces.chunks(PIECES_COUNTED).collect();
+    // What the pieces done of each lot took. A lot is left out once those before it took all there
+    // is: seen while they run, never waited for, and settled by the whole sums when all are done.
+    let taken: Vec<AtomicU64> = lots.iter().map(|_| AtomicU64::new(0)).collect();
+    let used_up = |lot: usize| {
+        let before = taken.iter().take(lot).fold(0u64, |sum, t| sum.saturating_add(t.load(Ordering::Relaxed)));
+        before >= options.most_work
+    };
+    let run = solidcraft_cam_par::try_map_polled(
+        pieces.len(),
+        |k| {
+            let lot = k / PIECES_COUNTED;
+            if used_up(lot) {
+                return Ok::<Found, std::convert::Infallible>(Found::default());
+            }
+            let poses = pieces.get(k).map_or(&[][..], Vec::as_slice);
+            let seen = (part.part.map(|p| p as &dyn Obstacle), part.to_flutes.map(|p| p as &dyn Obstacle));
+            let found = plan.check(poses, seen, fixtures.map(|f| f as &dyn Obstacle), &stopped);
+            if let Some(t) = taken.get(lot) {
+                t.fetch_add(found.work, Ordering::Relaxed);
+            }
+            Ok(found)
+        },
+        &mut || {
+            if !stopped() && cancel() {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+    let mut found = match run {
+        Ok(found) => found,
+        Err(e) => match e {},
+    };
+    // A piece of a lot left out may have been begun before that was known: its answer is not told,
+    // so that the same moves are checked on any number of cores.
+    if let Some(first) = (0..lots.len()).find(|&lot| used_up(lot)) {
+        found.truncate(first * PIECES_COUNTED);
+        found.extend(lots.iter().skip(first).map(|lot| plan.not_checked(lot.iter().flatten())));
     }
     let mut report = plan.report(toolpath, found);
-    // A stop heard as the last of some pieces ended: those after them were never begun.
-    report.cancelled |= cut_short;
     let flutes = part.to_flutes.or(part.part);
     plan.measure_down(&mut report, toolpath, (flutes.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle)), cancel);
     Ok(report)
