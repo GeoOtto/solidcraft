@@ -10443,7 +10443,7 @@ mod open_chains {
     fn run_passes(oc: &[OpenChain], lead: f64, part: &[&Obstacle], stepovers: u32) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
         let mut p = passes(0.0, -10.0, 10.0, 1.0);
         p.lead_radius = lead;
-        let run = RunOut { stock: stock_box(), part, floor: -10.0 };
+        let run = RunOut { stock: stock_box(), part, whole_part: true, floor: -10.0 };
         open_chain_passes(
             &K,
             oc,
@@ -10587,7 +10587,7 @@ mod open_chains {
         let made = |width: f64, stepovers: u32, finish: u32, by: f64| {
             let mut p = passes(0.0, -10.0, 5.0, 3.0);
             p.lead_radius = 0.0;
-            let run = RunOut { stock: stock_box(), part: &[], floor: -10.0 };
+            let run = RunOut { stock: stock_box(), part: &[], whole_part: true, floor: -10.0 };
             open_chain_passes(
                 &K,
                 &[slot(width)],

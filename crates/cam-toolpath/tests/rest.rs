@@ -429,7 +429,7 @@ fn arc_end_open(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes
     let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
     let area = arc_end();
     let oc = OpenChain { chain: area.outer.segs[..3].to_vec(), area, outside_area: true, on: false };
-    let run = RunOut { stock: Some(([0.0, 0.0], [101.6, 50.8])), part: &[], floor: p.bottom };
+    let run = RunOut { stock: Some(([0.0, 0.0], [101.6, 50.8])), part: &[], whole_part: true, floor: p.bottom };
     let cutter = Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 };
     open_chain_passes(&K, &[oc], cutter, &p, stepovers, finish_passes, 0.1, None, &run, None, remaining, full_passes, None, &FEEDS, Stop::NEVER)
         .unwrap()
@@ -739,7 +739,7 @@ fn a_floor_a_hair_over_the_bottom_is_no_wall_at_the_ends_of_an_open_edge() {
             bottom: -10.0,
             top: p.bottom + over,
         };
-        let run = RunOut { stock: Some(([0.0, 0.0], [60.0, 40.0])), part: &[&floor], floor: p.bottom };
+        let run = RunOut { stock: Some(([0.0, 0.0], [60.0, 40.0])), part: &[&floor], whole_part: true, floor: p.bottom };
         let cutter = Cutter { radius: 5.0, centre_cutting: Some(true), corner: 0.0 };
         let (moves, found) = open_chain_passes(&K, &[oc], cutter, &p, 1, 0, 0.1, None, &run, None, None, false, None, &FEEDS, Stop::NEVER).unwrap();
         let xs = || moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut).map(|m| m.to[0]);

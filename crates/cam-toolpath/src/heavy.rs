@@ -28,6 +28,8 @@ const CLOSER: usize = 4;
 
 /// Said where a roughing pass cuts a lot wider than its stepover.
 pub const HEAVY_PASS_NOTE: &str = "A roughing pass cuts up to {} wide here, against a stepover of {}. It is heavy for {} of its length";
+/// The same with a single pass: its stepover was never picked, so it isn't named.
+pub const HEAVY_ONLY_PASS_NOTE: &str = "A roughing pass cuts up to {} wide here. It is heavy for {} of its length";
 
 /// The heaviest cut a contour's roughing passes make, and what counts as heavy.
 pub(crate) struct Heavy {
@@ -51,6 +53,11 @@ impl Heavy {
         // As many more as the stock it met is stepovers wide. In a slot nobody knows how much more there is.
         let more = ((width - self.stepover) / self.stepover - 1e-6).ceil();
         let needed = f64::from(self.passes) + more;
+        if self.passes <= 1 {
+            let more = if width < self.slot && needed <= f64::from(MAX_PASSES) { ". Give it more roughing passes" } else { "" };
+            let kind = FindingKind::note(format!("{HEAVY_ONLY_PASS_NOTE}{more}"), &[width, length]);
+            return Some(Finding { at: [p.x, p.y, z], kind });
+        }
         let text = if width < self.slot && needed <= f64::from(MAX_PASSES) {
             format!("{HEAVY_PASS_NOTE}. {needed:.0} roughing passes would keep it to its stepover")
         } else {

@@ -53,8 +53,8 @@ pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
 pub mod link;
-pub mod offset;
 mod middle;
+pub mod offset;
 mod open_floor;
 pub mod outline;
 pub mod open_air;
@@ -129,6 +129,8 @@ pub struct Geometry {
     /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
     /// checked against.
     pub obstacles: Vec<probe::Obstacle>,
+    /// A body of the part could not be read, so `obstacles` doesn't have all of it.
+    pub part_unread: bool,
     /// The fixtures (a library one by use id, a body of the design by name) that are among a
     /// probing's `obstacles`: checked, so not named as unchecked.
     pub probe_checked: Vec<String>,
@@ -1120,7 +1122,7 @@ fn made<K: Regions>(
             comp_placed = true;
             let stock = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
             let part: Vec<&probe::Obstacle> = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part).collect();
-            let run = open_chain::RunOut { stock, part: &part, floor: passes.bottom };
+            let run = open_chain::RunOut { stock, part: &part, whole_part: !geometry.part_unread, floor: passes.bottom };
             let mut moves = Vec::new();
             if !geometry.open_chains.is_empty() {
                 let (open, found) = open_chain::open_chain_passes(

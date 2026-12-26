@@ -66,6 +66,8 @@ pub struct RunOut<'a> {
     pub stock: Option<crate::face::Rect>,
     /// The part's prisms the run-outs must stay off.
     pub part: &'a [&'a probe::Obstacle],
+    /// Whether `part` has every body of the part: not with one that couldn't be read.
+    pub whole_part: bool,
     /// The contour's floor: prisms whose top is above it stand in the way.
     pub floor: f64,
 }
@@ -295,9 +297,9 @@ pub fn chain_path<K: Regions>(
     // On a floor (the air inside its outline) only the walls that stand over it are in the way: its
     // other edges are open, and the tool may hang out over them. Kept whole inside the outline, a
     // tool wider than a step had no pass along the step's wall, and one along a floor that narrows
-    // stopped where it did. Without the part's walls the outline is all there is to keep to.
+    // stopped where it did. Without all of the part's walls the outline is what there is to keep to.
     let over_open_edges = || {
-        let alone = if oc.on || oc.outside_area || d <= TOL || run.part.is_empty() { None } else { beside_alone(oc, d) };
+        let alone = if oc.on || oc.outside_area || d <= TOL || !run.whole_part || run.part.is_empty() { None } else { beside_alone(oc, d) };
         alone.filter(|way| way.iter().all(|s| clear_of_part(s, d, run)))
     };
     let mut segs = match over_open_edges().map_or_else(|| beside(kernel, oc, d, stop), Ok) {
@@ -938,18 +940,24 @@ mod tests {
         let stock = Some(([0.0, -19.0], [90.0, 30.0]));
         let mut notes = Vec::new();
         // A 12 mm tool, wider than the narrow end, along the whole wall and out past both ends.
-        let run = RunOut { stock, part: &[&wall], floor: 0.0 };
+        let run = RunOut { stock, part: &[&wall], whole_part: true, floor: 0.0 };
         let cp = chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).unwrap();
         let xs: Vec<f64> = cp.segs.iter().flat_map(|s| [s.start().x, s.end().x]).collect();
         assert!(xs.iter().any(|x| *x < -6.0) && xs.iter().any(|x| *x > 96.0), "{:?}", cp.segs);
         assert!(cp.segs.iter().all(|s| (s.start().y + 6.0).abs() < 1e-9 && (s.end().y + 6.0).abs() < 1e-9), "{:?}", cp.segs);
         assert!(notes.is_empty(), "{notes:?}");
+        // With another body of the part unread nobody knows what stands over the open edges: the pass
+        // keeps to the whole outline, as it does with no walls at all.
+        let to_outline = |run: &RunOut| chain_path(&Solidcore, &oc, 6.0, 6.0, run, Stop::NEVER, &mut Vec::new()).map(|cp| cp.segs);
+        let unread = to_outline(&RunOut { whole_part: false, ..run });
+        assert_eq!(unread, to_outline(&RunOut { part: &[], ..run }));
+        assert_ne!(unread, Ok(cp.segs));
         // The narrow end alone, and a second wall across it: no room there, and none is made up.
         let narrow =
             Region2 { outer: Loop2::polygon(&[(0.0, 0.0), (0.0, -7.0), (45.0, -7.0), (45.0, 0.0)].map(|(x, y)| at(x, y))), holes: Vec::new() };
         let oc = OpenChain { chain: vec![narrow.outer.segs[3]], area: narrow, outside_area: false, on: false };
         assert!(chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).is_ok());
-        let slot = RunOut { stock, part: &[&wall, &across], floor: 0.0 };
+        let slot = RunOut { stock, part: &[&wall, &across], whole_part: true, floor: 0.0 };
         assert_eq!(chain_path(&Solidcore, &oc, 6.0, 6.0, &slot, Stop::NEVER, &mut notes), Err(ToolpathError::ToolDoesNotFit));
     }
 

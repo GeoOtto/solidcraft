@@ -3569,14 +3569,18 @@ fn geometry(
                     // A body that can't be read is named, the rest still cut (Verify Vera on #577).
                     let not_kept = |why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
                     if b.body.is_mesh() {
+                        g.part_unread = true;
                         read_notes.push(not_kept(format!("{name} is a mesh, so the open contour's run-outs were not checked against it")));
                         continue;
                     }
                     match prisms(frame, b, ObstacleKind::Part) {
                         Ok(p) => g.obstacles.extend(p),
-                        Err(e) => read_notes.push(not_kept(format!(
-                            "{name}'s shape could not be read ({e}), so the open contour's run-outs were not checked against it"
-                        ))),
+                        Err(e) => {
+                            g.part_unread = true;
+                            read_notes.push(not_kept(format!(
+                                "{name}'s shape could not be read ({e}), so the open contour's run-outs were not checked against it"
+                            )));
+                        }
                     }
                 }
             }
