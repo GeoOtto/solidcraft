@@ -1347,6 +1347,61 @@ fn a_rows_second_line_shortens_the_kind_and_never_the_time() {
     assert!(narrow.contains('…') && narrow.ends_with(" · 3:21") && !cut, "{narrow}");
 }
 
+/// On one line a name keeps its row from the columns' spare room, then from the tool: it read
+/// "Face sec…" beside two counts (Bill's look at small-54, 2026-12-26). The time always shows, and
+/// what is left out is on hover.
+#[test]
+fn a_rows_tool_gives_way_to_its_name_and_the_time_never_does() {
+    let drawn = |width: f32| {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let row = crate::manufacture_tree_row::Row {
+                key: "op",
+                icon: "cam_setup",
+                name: "Face the far side",
+                tool: "T3",
+                tool_wrong: false,
+                kind: "Face",
+                time: "3:21",
+                picked: false,
+                dim: false,
+                marks: 48.0,
+                two_lines: false,
+                cutting: false,
+            };
+            crate::manufacture_tree_row::toolpath(ui, &row, &mut true);
+        });
+        out.textures_delta.clear();
+        let mut texts: Vec<(String, bool, egui::Rect)> = Vec::new();
+        for clipped in &out.shapes {
+            crate::ui_kit::test_support::each_shape(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    texts.push((t.galley.job.text.clone(), t.galley.elided, t.visual_bounding_rect()));
+                }
+            });
+        }
+        texts
+    };
+    let has = |texts: &[(String, bool, egui::Rect)], words: &str| texts.iter().any(|(t, cut, _)| t == words && !cut);
+    // From wide to narrow: all of it, then no tool, then the name is cut.
+    let looks: Vec<(bool, bool)> = (0..60)
+        .map(|k| {
+            let texts = drawn(330.0 - 4.0 * k as f32);
+            assert!(has(&texts, "3:21"), "the time at {}", 330 - 4 * k);
+            for (i, a) in texts.iter().enumerate() {
+                assert!(texts.iter().skip(i + 1).all(|b| !a.2.intersects(b.2)), "{a:?} on another at {}", 330 - 4 * k);
+            }
+            (has(&texts, "Face the far side"), has(&texts, "T3"))
+        })
+        .collect();
+    assert_eq!(looks.first(), Some(&(true, true)));
+    assert!(looks.contains(&(true, false)), "the tool goes first: {looks:?}");
+    let cut = looks.iter().position(|l| !l.0).expect("narrow enough to cut it");
+    assert!(looks[cut..].iter().all(|l| !l.0));
+    assert!(looks[..cut].iter().any(|l| !l.1) && looks[..cut].windows(2).all(|w| w[0].1 || !w[1].1), "{looks:?}");
+}
+
 /// Each setup keeps its own check while what that check read is as it was: saving a second setup
 /// took the green off every toolpath of the first, and nothing checked them again while the second
 /// was shown (George's first part, 2026-12-25).

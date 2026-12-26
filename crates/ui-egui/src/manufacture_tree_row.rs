@@ -77,16 +77,24 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     };
     let label = FontId::proportional(t.font_label);
     let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), label.clone(), ink).size().x;
+    let start = at.right() + t.space_8;
+    let font = ui_kit::type_face::semibold(t.font_label);
+    let font_width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), ink).size().x;
     // From the end: the marks, the time, then the tool or the eye.
     let mut right = rect.right() - row.marks.max(MARKS);
+    // A name with no room beside the columns gets what the time and the tool don't need of them.
+    let columns = wide("00:00").max(wide(row.time)) + side.max(wide(row.tool)) + 2.0 * t.space_4;
+    let tight = !row.two_lines && font_width(row.name) > right - columns - start;
     if !row.two_lines {
         ui.painter().text(pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, row.time, label.clone(), ink);
-        right -= wide("00:00").max(wide(row.time)) + t.space_4;
+        right -= if tight { wide(row.time) } else { wide("00:00").max(wide(row.time)) } + t.space_4;
     }
     let eye_shows = under_pointer || !*shown;
+    // The tool gives way to a name it would cut short: it is still said on hover.
+    let tool_shows = !tight || font_width(row.name) <= right - wide(row.tool) - t.space_4 - start;
     let slot = Rect::from_min_max(pos2(right - side, rect.center().y - side / 2.0), pos2(right, rect.center().y + side / 2.0));
     if !row.two_lines {
-        if !eye_shows {
+        if !eye_shows && tool_shows {
             ui.painter().text(
                 pos2(right, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
@@ -95,12 +103,15 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
                 if row.tool_wrong { t.error } else { soft },
             );
         }
-        right -= side.max(wide(row.tool));
+        right -= match (tight, eye_shows) {
+            (false, _) => side.max(wide(row.tool)),
+            (true, true) => side,
+            (true, false) if tool_shows => wide(row.tool),
+            (true, false) => 0.0,
+        };
     } else if eye_shows {
         right -= side;
     }
-    let start = at.right() + t.space_8;
-    let font = ui_kit::type_face::semibold(t.font_label);
     let name = rows::words(ui, row.name, font, ink, right - t.space_4 - start);
     let cut_short = name.elided;
     let taken = Rect::from_min_max(pos2(left, rect.top()), pos2(start + name.size().x, rect.bottom()));
@@ -134,7 +145,8 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
         eye(ui, slot, key, shown);
     }
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), slot.center());
-    (if cut_short { response.on_hover_text(row.name) } else { response }, taken)
+    let whole = if tool_shows { row.name } else { said.as_str() };
+    (if cut_short || !tool_shows { response.on_hover_text(whole) } else { response }, taken)
 }
 
 /// `words`, or as much of their start as `fits` with an ellipsis after it; empty when none does.
