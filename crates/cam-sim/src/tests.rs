@@ -6910,6 +6910,28 @@ fn a_tool_with_no_edge_at_its_middle_is_named_where_it_feeds_straight_down_into_
     }
 }
 
+/// A drill's point level with the bottom leaves its cone beside the middle and nothing at it: a
+/// tool with no edge there goes down it. A flat floor .012 in thick is no cone, on a fine grid or a
+/// coarse one, and is said as thick as it is.
+#[test]
+fn a_drills_cone_under_the_middle_is_no_floor() {
+    let end = Tool { centre_cutting: Some(false), ..flat(12.7) };
+    let drill = Tool { kind: ToolKind::Drill, tip_angle: Some(118.0), ..flat(9.525) };
+    let run = |tool: &Tool, to: f64, floor: f64, cell: f64| {
+        let block = SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None };
+        let mut stock = DexelStock::from_stock(&block, cell).unwrap();
+        let down = |z: f64| path(vec![rapid([30.0, 20.0, 30.0]), line([30.0, 20.0, z]), rapid([30.0, 20.0, 30.0])]);
+        let mut cut = |tool: &Tool, z: f64| crate::sim::simulate(&down(z), tool, &mut stock, &SimOptions::default()).unwrap().plunges;
+        cut(tool, to);
+        cut(&end, floor)
+    };
+    assert!(run(&drill, 0.0, 0.0, 0.25).is_empty());
+    for cell in [0.25, 0.5, 1.0] {
+        let floor = run(&flat(9.525), 5.0, 5.0 - 0.3048, cell);
+        assert!(floor.len() == 1 && near(floor[0].depth, 0.3048, 1e-9), "{cell}: {floor:?}");
+    }
+}
+
 /// The quick look measures to the move itself, not to spots along it: at nearly the tool's radius
 /// beside an earlier pass, halfway between two spots, there is nothing left to push on.
 #[test]

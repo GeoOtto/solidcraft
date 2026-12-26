@@ -19,6 +19,11 @@ const LEAST: f64 = 0.0254;
 /// hair, so a column of it always stands there, and none that a small pilot hole's own wall leaves.
 const MIDDLE: f64 = 0.7072;
 
+/// How high a drill's 118° point leaves its cone for each mm out from the middle.
+const POINT_SLOPE: f64 = 0.601;
+/// What stands under the middle is never taken for a drill's cone past this, mm (.010 in).
+const MOST_CONE: f64 = 0.254;
+
 /// A feed move straight down into stock standing under the middle of a tool that can't cut there.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plunge {
@@ -78,12 +83,19 @@ pub(crate) fn middles(tool: &Tool, spans: &[Span], cell: f64) -> Vec<Option<Cutt
     spans.iter().map(middle).collect()
 }
 
+/// How high the cone a drill's point left stands, at most, where the middle is looked at in a stock
+/// of `cell`: at the very middle there is nothing, but the columns looked at stand beside it, and
+/// each is as high as the cone is over its own square.
+pub(crate) fn cone(cell: f64) -> f64 {
+    (POINT_SLOPE * 2.0 * MIDDLE * cell).min(MOST_CONE)
+}
+
 /// The plunge `span` is, with `met` of its middle's room in stock and `skin` of that what the run
-/// may only have kept over an earlier cut's floor.
-pub(crate) fn found(span: &Span, met: f64, skin: f64) -> Option<Plunge> {
+/// may only have kept over an earlier cut's floor. None when what is left is no higher than `cone`.
+pub(crate) fn found(span: &Span, met: f64, skin: f64, cone: f64) -> Option<Plunge> {
     let depth = met - skin;
     let at = span.to + span.axis_from * met;
-    (depth > LEAST).then_some(Plunge { move_index: span.move_index, depth, at: [at.x, at.y, at.z] })
+    (depth > LEAST.max(cone)).then_some(Plunge { move_index: span.move_index, depth, at: [at.x, at.y, at.z] })
 }
 
 /// How far `p` is from the piece of a move from `a` to `b`, seen from above.
@@ -126,7 +138,7 @@ pub fn at_a_glance(toolpath: &Toolpath, tool: &Tool, top: &dyn Fn(f64, f64) -> O
             let (i, j) = square(s.to);
             let near = (i - 1..=i + 1).flat_map(|i| (j - 1..=j + 1).map(move |j| (i, j))).filter_map(|at| been.get(&at)).flatten();
             let gone = near.filter(|(a, b)| beside(s.to, *a, *b) <= reach).map(|(a, b)| a.z.min(b.z));
-            out.extend(found(s, gone.fold(top.min(s.from.z), f64::min) - s.to.z, 0.0));
+            out.extend(found(s, gone.fold(top.min(s.from.z), f64::min) - s.to.z, 0.0, 0.0));
         }
         let steps = (s.length() / (radius / 2.0)).ceil().clamp(1.0, MOST_PLACES as f64) as usize;
         places = places.saturating_add(steps);
