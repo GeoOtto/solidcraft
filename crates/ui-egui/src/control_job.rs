@@ -214,7 +214,7 @@ const READ_ON_A_COPY: &[&str] = &[
     "inspect.where_used",
     // Changes nothing in the design: the toolpaths it makes join the session's own (a copy
     // shares the session's design and revision), as the window's own Generate does on its
-    // worker. One tilted rest roughing took 37 minutes, with the window frozen (P-4142).
+    // worker. One tilted rest roughing took 37 minutes, with the window frozen.
     "cam.operation.generate",
     // The same checks as `cam.post`, writing nothing.
     "cam.simulate",
@@ -2841,7 +2841,7 @@ impl SolveApp {
 }
 
 /// A Generate stopped by its client keeps the toolpaths it made before the stop; its own answer
-/// names those it left, which the stopped reply passes on (Verify Vera on the P-4142 fix): never
+/// names those it left, which the stopped reply passes on (Verify Vera): never
 /// a plain success with fewer toolpaths. `None` for any other request.
 pub(crate) fn generate_stop_note(req: &ControlRequest, reply: Option<&Value>) -> Option<String> {
     let (command, _) = executed(&req.params)?;
