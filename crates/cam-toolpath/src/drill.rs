@@ -2,7 +2,7 @@
 //! each cycle (G81, G83, G84, ...).
 
 use cad_values::Vec2;
-use solidcraft_cam_model::{DrillCycle, Finding, FindingKind, HoleChamfer, Move, MoveKind, Tool};
+use solidcraft_cam_model::{DrillCycle, Finding, FindingKind, HoleChamfer, Move, MoveKind, Tool, ToolKind};
 use solidcraft_math::prelude::*;
 
 use crate::ToolpathError;
@@ -68,21 +68,24 @@ pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
     vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
 }
 
+/// The point of a drill that gives none, degrees.
+pub const USUAL_POINT: f64 = 118.0;
+
 /// How much deeper than each hole the cycle goes (mm): the tool's point length
 /// `(diameter / 2) / tan(tip_angle / 2)` when `tip_through` (not for a tap, whose depth is the
-/// thread's), plus `break_through`.
+/// thread's), plus `break_through`. A tool that gives no tip angle is flat, and has no point to
+/// add; a twist drill that gives none has the usual one ([`USUAL_POINT`]).
 ///
 /// # Errors
-/// A `break_through` that is negative or not finite, or `tip_through` with a tool that has no
-/// usable tip angle (`Parameter`, as a chamfer names it).
+/// A `break_through` that is negative or not finite, or `tip_through` with a tool whose tip angle
+/// can't be one (`Parameter`, as a chamfer names it).
 pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, tool: &Tool) -> Result<f64, ToolpathError> {
     if !(break_through.is_finite() && break_through >= 0.0) {
         return Err(ToolpathError::Parameter { name: "break through", value: break_through });
     }
     let point = if tip_through && !matches!(cycle, DrillCycle::Tap { .. }) {
-        let Some(tip) = tool.tip_angle else {
-            return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
-        };
+        let usual = if tool.kind == ToolKind::Drill { USUAL_POINT.to_radians() } else { std::f64::consts::PI };
+        let tip = tool.tip_angle.unwrap_or(usual);
         if !(tip.is_finite() && tip > 1e-3 && tip <= std::f64::consts::PI) {
             return Err(ToolpathError::Parameter { name: "tool tip angle", value: tip });
         }

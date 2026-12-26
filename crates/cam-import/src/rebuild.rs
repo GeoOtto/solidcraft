@@ -255,6 +255,8 @@ pub struct Rebuild {
     pub holes: Vec<PickHole>,
     pub boundary: Option<Boundary>,
     pub surfaces: Vec<SurfacePick>,
+    /// The job says the source made it on the setup's part alone. False when it doesn't say.
+    pub on_setup_part: bool,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +305,25 @@ struct RebuildIn {
     source_settings: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     picks: PicksIn,
+    own_model: Option<OwnModelIn>,
+}
+
+/// The model the source made this one toolpath on, where that isn't just its setup's part.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnModelIn {
+    mode: OwnModelMode,
+    #[serde(default)]
+    bodies: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OwnModelMode {
+    /// Beside the setup's part.
+    Add,
+    /// In place of it.
+    Replace,
 }
 
 #[derive(Default, Deserialize)]
@@ -520,6 +541,23 @@ fn height_source(h: Option<HeightFromIn>, k: f64) -> Result<Option<HeightSource>
     Ok(Some(HeightSource { from: h.from, offset: length("height's offset", Some(h.offset), k, Sign::Any)?.unwrap_or(0.0), face }))
 }
 
+/// Why an operation made on a model of its own stays locked: on its setup's part it would cut away
+/// what only that model has (a fillet), or drop into a hole that model leaves out.
+fn own_model(m: &OwnModelIn) -> Result<String, String> {
+    if m.bodies.len() > MAX_PICKS {
+        return Err(format!("its own model names more than {MAX_PICKS} bodies"));
+    }
+    m.bodies.iter().try_for_each(|b| text("own model's name", b))?;
+    let named = m.bodies.iter().take(3).map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ");
+    let more = if m.bodies.len() > 3 { format!(" and {} more", m.bodies.len() - 3) } else { String::new() };
+    let named = if named.is_empty() { named } else { format!(" ({named}{more})") };
+    let how = match m.mode {
+        OwnModelMode::Add => "as well as",
+        OwnModelMode::Replace => "in place of",
+    };
+    Ok(format!("it was made on a model of its own{named} {how} the setup's part, and Millmold can't give one toolpath its own model yet"))
+}
+
 /// Reads an operation's `rebuild` block, `k` mm to the job's unit.
 pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
     let r: RebuildIn = serde_json::from_value(raw).map_err(|e| {
@@ -531,6 +569,9 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
             format!("its rebuild block can't be read ({e})")
         }
     })?;
+    if let Some(m) = &r.own_model {
+        return Err(own_model(m)?);
+    }
     text("source type", &r.source_type)?;
     if r.gaps.len() > MAX_GAPS || r.source_settings.len() > MAX_GAPS {
         return Err(format!("its rebuild block holds more than {MAX_GAPS} gaps or source settings"));
@@ -626,6 +667,7 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         layers: r.layers,
         fine_stepdown: length("fine step-down", r.fine_stepdown, k, Sign::Positive)?,
         flats: r.flats,
+        on_setup_part: false,
         gaps: r.gaps,
         source_settings: r.source_settings,
         edges,

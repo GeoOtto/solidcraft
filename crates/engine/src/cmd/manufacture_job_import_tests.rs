@@ -422,6 +422,32 @@ fn brought_in(s: &mut Session, folder: &std::path::Path, expected: &[(String, Op
     }
 }
 
+/// The other program may have made a toolpath on another model than the setup's part. A job that
+/// doesn't say is told of once, with how many came in editable.
+#[test]
+fn an_export_that_does_not_say_which_model_it_cut_is_told_of_once() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    for (said, line) in
+        [(0, Some("if 2 editable toolpaths were made on another model")), (1, Some("if 1 editable toolpath was made on another model")), (2, None)]
+    {
+        let (mut s, _) = plate();
+        let block = || contour_block(20.0, 10.0, rectangle(0.0, 0.0, 60.0, 40.0, 20.0));
+        let cut = || round(-5.0, -5.0, 65.0, 45.0, 10.0);
+        let dir = plate_job(vec![("a", "em", cut(), block()), ("b", "em", cut(), block())]);
+        let file = dir.path().join("job.json");
+        let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for o in job["operations"].as_array_mut().unwrap().iter_mut().take(said) {
+            o["settings"] = json!({"own_model": "none"});
+        }
+        std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+        let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+        assert_eq!(r["editable"].as_array().unwrap().len(), 2, "{r}");
+        let told: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).filter(|n| n.contains("another model")).collect();
+        assert_eq!(told.len(), usize::from(line.is_some()), "{told:?}");
+        assert!(line.is_none_or(|l| told[0].contains(l)), "{told:?}");
+    }
+}
+
 /// Once round the plate's outside at `z`, `off` its sides, but on the last side only down to `end`.
 fn round_until(off: f64, z: f64, end: f64) -> Value {
     json!([

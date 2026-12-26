@@ -778,8 +778,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer, break_through, feed_height, .. } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, bottom_face, feed_height, .. } => {
             refs("holes", holes)?;
+            refs("bottom_face", bottom_face.as_slice())?;
             non_negative_length("break_through", *break_through)?;
             if let Some(h) = feed_height {
                 positive_length("feed_height", *h)?;

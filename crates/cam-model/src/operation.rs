@@ -404,6 +404,12 @@ pub enum Strategy {
         /// blind hole keeps its own depth. Left out of the file when off.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         to_stock_bottom: bool,
+        /// A flat face square to the tool that every hole is drilled down to (then the point and
+        /// `break_through` past it), whatever the hole's own depth: the far lug of a hole through
+        /// two. It goes before `to_stock_bottom`; a hole that starts under it keeps its own depth.
+        /// Left out of the file when not picked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom_face: Option<String>,
         /// Feed height (mm above each hole's top): the cycle's R plane, where it starts feeding.
         /// `None` (older files) is [`DEFAULT_DRILL_FEED_HEIGHT`]. Above 0.
         #[serde(default, skip_serializing_if = "Option::is_none")]
