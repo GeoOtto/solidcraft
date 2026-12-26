@@ -1,5 +1,20 @@
 {
   "en": {
     "ui.cam.finding.deep_first_cut": "The first pass cuts {depth} deep: {over} of stock still stands over its top. Face the stock off first, or raise the top."
+  },
+  "ar": {
+    "ui.cam.finding.deep_first_cut": "المرور الأول يقطع بعمق {depth}: لا يزال {over} من الخام فوق أعلاه. سوِّ وجه الخام أولًا، أو ارفع الأعلى."
+  },
+  "he": {
+    "ui.cam.finding.deep_first_cut": "המעבר הראשון חותך לעומק {depth}: עדיין יש {over} של חומר גלם מעל הגובה העליון שלו. ישר קודם את פני החומר, או הרם את הגובה העליון."
+  },
+  "ja": {
+    "ui.cam.finding.deep_first_cut": "最初のパスの切込みは {depth} です。上端の上にまだ {over} の素材が残っています。先に素材を面削りするか、上端を上げてください。"
+  },
+  "vi": {
+    "ui.cam.finding.deep_first_cut": "Lượt đầu cắt sâu {depth}: vẫn còn {over} phôi nằm trên cao độ đỉnh. Hãy phay mặt phôi trước, hoặc nâng cao độ đỉnh lên."
+  },
+  "zh": {
+    "ui.cam.finding.deep_first_cut": "第一刀切深 {depth}：其顶部上方仍有 {over} 毛坯。请先铣平毛坯，或抬高顶部。"
   }
 }

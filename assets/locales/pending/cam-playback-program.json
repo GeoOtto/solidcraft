@@ -1,0 +1,42 @@
+{
+  "en": {
+    "help.cam.playback_plays": "Toolpath plays the moves as they were generated. G-code posts the setup's program, reads it back and plays what it says, line by line. Nothing is saved.",
+    "ui.cam.playback_program": "G-code",
+    "ui.cam.playback_toolpath": "Toolpath"
+  },
+  "ar": {
+    "help.cam.playback_plays": "«مسار الأداة» يشغّل الحركات كما أُنشئت. «G-code» يُخرج برنامج الإعداد ويقرؤه من جديد ويشغّل ما يقوله سطرًا سطرًا. لا يُحفظ شيء.",
+    "ui.cam.playback_program": "G-code",
+    "ui.cam.playback_toolpath": "مسار الأداة"
+  },
+  "de": {
+    "help.cam.playback_plays": "Werkzeugweg spielt die Bewegungen ab, wie sie berechnet wurden. G-Code gibt das Programm der Aufspannung aus, liest es zurück und spielt Zeile für Zeile ab, was darin steht. Gespeichert wird nichts.",
+    "ui.cam.playback_program": "G-Code",
+    "ui.cam.playback_toolpath": "Werkzeugweg"
+  },
+  "he": {
+    "help.cam.playback_plays": "מסלול כלי מנגן את התנועות כפי שנוצרו. G-code מפיק את תוכנית ההצבה, קורא אותה בחזרה ומנגן את מה שכתוב בה, שורה אחר שורה. דבר אינו נשמר.",
+    "ui.cam.playback_program": "G-code",
+    "ui.cam.playback_toolpath": "מסלול כלי"
+  },
+  "ja": {
+    "help.cam.playback_plays": "「ツールパス」は生成された動きをそのまま再生します。「Gコード」は段取りのプログラムを出力して読み戻し、書かれているとおりに1行ずつ再生します。何も保存されません。",
+    "ui.cam.playback_program": "Gコード",
+    "ui.cam.playback_toolpath": "ツールパス"
+  },
+  "ko": {
+    "help.cam.playback_plays": "공구 경로는 생성된 움직임을 그대로 재생합니다. G코드는 셋업의 프로그램을 출력하고 다시 읽어 적힌 대로 한 줄씩 재생합니다. 아무것도 저장되지 않습니다.",
+    "ui.cam.playback_program": "G코드",
+    "ui.cam.playback_toolpath": "공구 경로"
+  },
+  "vi": {
+    "help.cam.playback_plays": "Đường chạy dao phát các chuyển động như đã tạo. G-code xuất chương trình của lần gá, đọc lại và phát đúng những gì nó ghi, từng dòng một. Không lưu gì cả.",
+    "ui.cam.playback_program": "G-code",
+    "ui.cam.playback_toolpath": "Đường chạy dao"
+  },
+  "zh": {
+    "help.cam.playback_plays": "“刀具路径”按生成的样子播放移动。“G 代码”输出该装夹的程序，读回后逐行按程序内容播放。不保存任何文件。",
+    "ui.cam.playback_program": "G 代码",
+    "ui.cam.playback_toolpath": "刀具路径"
+  }
+}

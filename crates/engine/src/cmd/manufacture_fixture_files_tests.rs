@@ -5,7 +5,9 @@ use solidcraft_doc::manufacture::model::{FixtureDef, FixtureUse};
 
 use super::*;
 use crate::cmd::manufacture_fixture_solids::tests::{plain, soft, vise, vise_with_soft_jaws};
-use crate::cmd::manufacture_toolpath::{KEYS_WORKED_OUT, current_toolpath, held_for_view, out_of_date_toolpaths, shown_toolpaths};
+use crate::cmd::manufacture_toolpath::{
+    Has, KEYS_WORKED_OUT, current_toolpath, held_for_view, out_of_date_toolpaths, shown_toolpaths, statuses, statuses_to_post,
+};
 
 /// A design with a setup holding a vise from a folder whose model file holds "one".
 fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
@@ -124,6 +126,24 @@ fn a_form_looking_at_an_earlier_toolpath_never_reads_the_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The saved programs' rows are asked for in every frame.
+#[test]
+fn the_rows_of_the_nc_programs_never_read_the_files() {
+    let (mut s, dir) = held_in_a_vise("rows");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    let setup = s.doc.manufacture.setups[0].id.clone();
+    s.execute("cam.program.posted", &json!({"setup": setup, "posted": {"at": "", "name": "A", "number": 1, "made_from": "0.0"}})).unwrap();
+    s.cam_fixture_files_beside = true;
+    std::fs::write(dir.join("vise.step"), b"two").unwrap();
+    edit(&mut s, "Other");
+    let before = reads(&dir);
+    let rows = crate::cmd::manufacture_nc_program::program_rows(&s);
+    assert!(rows.len() == 1 && Arc::ptr_eq(&rows, &crate::cmd::manufacture_nc_program::program_rows(&s)));
+    assert_eq!(reads(&dir), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Post and Generate go by the files read for the design as it is, whatever is drawn meanwhile.
 #[test]
 fn a_toolpath_drawn_from_the_files_held_before_is_not_handed_out() {
@@ -147,6 +167,26 @@ fn a_toolpath_drawn_from_the_files_held_before_is_not_handed_out() {
     let (_, left_out) = crate::cmd::manufacture_output::made_toolpaths(&mut s, &setup).unwrap();
     assert!(left_out.is_empty(), "{left_out:?}");
     assert!(!Arc::ptr_eq(&current_toolpath(&s, &op).unwrap(), &before), "Post and Simulate read the files at each press");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A vise's file written again in the same second at the same size, with nothing changed in the
+/// design: the reading for posting knows, while the view may still draw the old toolpath.
+#[test]
+fn the_reading_for_posting_knows_a_file_swapped_for_one_of_the_same_size() {
+    let (mut s, dir) = held_in_a_vise("same-size");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    s.cam_fixture_files_beside = true;
+    let made = |to_post: bool| {
+        if to_post { statuses_to_post(&s).statuses().of(&op).and_then(Has::made) } else { statuses(&s).of(&op).and_then(Has::made) }
+    };
+    assert!(made(false).is_some() && made(false) == made(true));
+    std::fs::write(dir.join("vise.step"), b"two").unwrap();
+    assert!(made(false).is_some(), "drawn from the files held");
+    // As every Post, Generate and Simulate does when it starts.
+    read_again(&s);
+    assert_eq!(made(true), None, "made round the vise as it was");
     let _ = std::fs::remove_dir_all(dir);
 }
 

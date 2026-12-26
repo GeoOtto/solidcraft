@@ -91,7 +91,7 @@ fn a_part_is_named_after_its_op_whatever_else_the_name_says() {
             .enumerate()
             .map(|(i, (name, op))| Setup { id: format!("s{i}"), name: (*name).into(), op_number: *op, ..setups(&s)[0].clone() })
             .collect();
-        let x = split(&made, &format!("s{at}")).unwrap();
+        let x = split(&made, &[], &format!("s{at}")).unwrap();
         (x.last, x.renamed, x.name)
     };
     let to = |last: usize, renamed: Option<&str>, name: &str| (last, renamed.map(str::to_string), name.to_string());
@@ -111,6 +111,17 @@ fn a_part_is_named_after_its_op_whatever_else_the_name_says() {
     assert_eq!(of(&[("OP50-1AX2", None)], 0), to(0, None, "OP50-2"));
     assert_eq!(of(&[("Side 1", None)], 0), to(0, None, "Side 1 part 2"));
     assert_eq!(of(&[("Side 1", None), ("Side 1 part 2", None)], 0), to(1, None, "Side 1 part 3"));
+}
+
+/// OP50 posts a second program of its own as OP50-2: the next part is OP50-3.
+#[test]
+fn a_new_part_never_takes_the_number_of_a_copied_program() {
+    let (mut s, first) = job("OP50");
+    face(&mut s, &first);
+    let own = run(&mut s, "cam.program.create", json!({"setup": first}))["program"].as_str().unwrap().to_string();
+    run(&mut s, "cam.program.copy", json!({"program": own}));
+    let r = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
+    assert_eq!((&r["name"], &r["renamed"]), (&json!("OP50-3"), &json!("OP50-1")));
 }
 
 /// Where the vise's bodies stand in the design's own coordinates, by name.

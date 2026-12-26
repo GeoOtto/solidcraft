@@ -38,8 +38,7 @@
     "ui.cam.manual.tool_tip": "Usually the tool of the toolpath just before this entry, so moving the entry follows it. Or pick a tool.",
     "ui.cam.manual.typed": "Typed G-code",
     "ui.cam.manual.typed_tip": "Lines of G-code typed by hand, posted as typed. The next toolpath starts again from Z home.",
-    "ui.cam.manual.what": "What it does",
-    "ui.cam.operation_line_manual": "{name} · Manual NC"
+    "ui.cam.manual.what": "What it does"
   },
   "ar": {
     "help.cam.operation.manual_nc": "يضيف سطر «NC يدوي» بين مساري أداة. يُفتح نموذجه بهذا النوع، ويمكن تغييره هناك."

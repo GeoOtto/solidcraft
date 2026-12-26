@@ -62,6 +62,32 @@ pub(crate) fn holds(kind: &str) -> bool {
     matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS | super::manufacture_output::PLUNGES)
 }
 
+/// What Post says, with no stock check to go by, of the first toolpath of `setup` that cuts: that it
+/// comes straight down into the stock with a tool that isn't center cutting. The same line as the
+/// stock check's ([`super::manufacture_output::plunge_line`]). Nothing for a later toolpath, for
+/// stock that isn't a plain bar, plate or tube, or where its own making already says so.
+pub(crate) fn plunges_at_a_glance(m: &Manufacture, setup: &Setup, own: &[(String, Arc<Toolpath>)], units: SheetUnits) -> Option<SimulationIssue> {
+    let passes_by = |o: &&solidcraft_doc::manufacture::model::Operation| {
+        !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !super::manufacture_toolpath::is_probing(o)
+    };
+    let op = setup.operations.iter().find(passes_by)?;
+    let (_, toolpath) = own.iter().find(|(id, _)| *id == op.id)?;
+    if toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })) {
+        return None;
+    }
+    let top = |x: f64, y: f64| match &setup.stock {
+        Stock::Box { min, max, .. } => (min[0] <= x && x <= max[0] && min[1] <= y && y <= max[1]).then_some(max[2]),
+        Stock::Cylinder { center, radius, z_max, .. } => ((x - center[0]).hypot(y - center[1]) <= *radius).then_some(*z_max),
+        Stock::Tube { center, outer_radius, inner_radius, z_max, .. } => {
+            let r = (x - center[0]).hypot(y - center[1]);
+            (*inner_radius <= r && r <= *outer_radius).then_some(*z_max)
+        }
+        Stock::Body { .. } | Stock::FromSetup { .. } => None,
+    };
+    let plunges = cam_sim::at_a_glance(toolpath, m.tool(&op.tool)?, &top);
+    super::manufacture_output::plunge_issue(&op.id, &op.name, &plunges, units)
+}
+
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:
 /// the column's half diagonal (the grid) plus the flutes' erosion, cell/√2 each (the skin across,
 /// `cam_sim::conservative_skin`).

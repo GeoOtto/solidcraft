@@ -16,6 +16,7 @@ use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_page as page;
 use crate::manufacture_setup::PickFor;
+use crate::manufacture_rows as rows;
 use crate::ui_kit;
 
 /// What is picked in the program tree.
@@ -83,30 +84,29 @@ pub enum Form {
     /// A Manual NC entry: a stop, dwell, note, typed lines or tool break check (plan "Manual NC
     /// finish").
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
+    /// A setup's saved NC program: what Post writes, under which name and where.
+    Program(Box<crate::manufacture_nc_program::ProgramForm>),
 }
 
 /// The open window.
 pub struct ManufactureWindow {
     document: String,
     pub pick: Option<Pick>,
+    /// The saved NC program picked, `pick` being its setup.
+    pub(crate) nc: Option<String>,
+    /// The NC program form was pressed: what its program posts as, and whether it is posted once
+    /// it is saved.
+    pub(crate) nc_pressed: Option<(usize, bool)>,
     pub form: Option<Form>,
     pub error: Option<String>,
     /// Something the last command did that is worth knowing; nothing failed.
     pub(crate) note: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
-    /// A Generate being made off the window's thread, with its progress and Stop.
-    pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// Whether `form` was opened since it was last drawn: it then starts at its top.
     opened: bool,
-    /// The operations the last Generate's Stop left unmade.
-    pub(crate) stopped: Vec<String>,
-    /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
-    /// made by itself until the design changes or a Generate is asked for (a toolpath started
-    /// again 26 s after George's Stop, 2026-12-23).
-    pub(crate) stop_held: Option<(u64, u64)>,
-    /// A Generate asked from a menu, started on the worker once none is being made.
-    pub(crate) queued_generate: Option<Value>,
+    /// The Generates asked from a menu, for the work list in the next frame.
+    pub(crate) asked: Vec<Value>,
     /// The open operation form's toolpath, made while it is open.
     pub(crate) live: crate::manufacture_live::Live,
     /// Toolpaths made while an operation's form is open, and made again after an edit to the
@@ -116,12 +116,6 @@ pub struct ManufactureWindow {
     pub(crate) live_saved: crate::manufacture_live::Saved,
     /// The fixture library's files, read beside the window.
     pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
-    /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
-    /// its Stop not counted as the machinist's).
-    pub(crate) live_generating: bool,
-    /// The operation whose form was saved while its toolpath was being made: taken up as its own
-    /// when done.
-    adopt: Option<String>,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -192,6 +186,8 @@ pub fn open(app: &mut SolveApp) {
     app.manufacture = Some(ManufactureWindow {
         document: app.session.document_id.clone(),
         pick: None,
+        nc: None,
+        nc_pressed: None,
         form: None,
         error: None,
         note: None,
@@ -199,18 +195,14 @@ pub fn open(app: &mut SolveApp) {
         also: Vec::new(),
         drag: None,
         sweep: None,
-        generating: None,
         opened: false,
-        stopped: Vec::new(),
-        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
-        live_generating: false,
-        adopt: None,
+
         folded: Vec::new(),
-        queued_generate: None,
+        asked: Vec::new(),
     });
 }
 
@@ -224,7 +216,7 @@ pub(crate) fn queue_generate(app: &mut SolveApp, params: &Value) -> bool {
     let document = app.session.document_id.clone();
     match app.manufacture.as_mut().filter(|w| w.document == document) {
         Some(w) => {
-            w.queued_generate = Some(params.clone());
+            w.asked.push(params.clone());
             true
         }
         None => false,
@@ -439,10 +431,6 @@ pub(crate) fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-pub(crate) fn number(v: &Value) -> f64 {
-    v.as_f64().unwrap_or_default()
-}
-
 /// A tool's size as the shop reads it in a list, in the design's unit: four places in inch
 /// (`0.3189 in` for an 8.1 mm drill, never the six the conversion gives), a thousandth at most
 /// otherwise.
@@ -455,15 +443,6 @@ pub(crate) fn tool_size(doc: &solidcraft_engine::doc::Document, mm: f64) -> Stri
     let text = solidcraft_engine::doc::display_units::length_number(mm, unit, 3);
     let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
     format!("{} {unit}", if text == "-0" { "0" } else { text })
-}
-
-/// A tool as one line, as the operation form's tool list names it: `T17 DR .3189`, made from the
-/// tool itself so a size typed in its description is not named twice (George, 2026-12-08).
-pub(crate) fn tool_line(app: &SolveApp, t: &Value) -> String {
-    match serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Tool>(t.clone()) {
-        Ok(tool) => crate::manufacture_operation_form::tool_label(&app.session.doc, &tool),
-        Err(_) => format!("T{}  Ø{}", t["number"], tool_size(&app.session.doc, number(&t["diameter"]))),
-    }
 }
 
 /// A work offset as the control's code: `G54`, or `G154 P1` for an extended one.
@@ -487,15 +466,11 @@ pub(crate) fn parse_offset(text: &str) -> Option<Value> {
     (54..=59).contains(&n).then(|| json!({"kind": "standard", "number": n}))
 }
 
-/// A setup's row in the tree: its name, work offset, operations and the machine it runs on.
-fn setup_line(program: &Value, s: &Value) -> String {
-    let ops = s["operations"].as_array().map_or(0, Vec::len);
+/// A setup's name, and its work offset and machine.
+fn setup_words(program: &Value, s: &Value) -> (String, String) {
     let offset = offset_text(&s["wcs"]["offset"]);
-    let line = tr!("ui.cam.setup_line", name = text(&s["name"]), offset = &offset, count = &ops.to_string()).to_string();
-    match machine_name(program, &s["machine"]) {
-        Some(m) => format!("{line} · {m}"),
-        None => line,
-    }
+    let detail = machine_name(program, &s["machine"]).map_or(offset.clone(), |m| format!("{offset} · {m}"));
+    (text(&s["name"]).to_string(), detail)
 }
 
 /// The name of machine `id` in the program, else the id itself; `None` for no machine.
@@ -545,14 +520,46 @@ fn machine_row(ui: &mut egui::Ui, f: &mut SetupForm) {
     f.machine = Some(pick.checked_sub(1).and_then(|i| f.machines.get(i)).map(|(id, _)| id.clone()).unwrap_or_default());
 }
 
-pub(crate) fn operation_line(program: &Value, op: &Value) -> String {
-    // A Manual NC entry has no tool of its own: its row says what it is, never "T?".
+/// The tool of toolpath `op`.
+fn tool_of<'a>(program: &'a Value, op: &Value) -> Option<&'a Value> {
+    program["tools"].as_array()?.iter().find(|t| t["id"] == op["tool"])
+}
+
+/// A toolpath's name and its tool, as `T3`.
+pub(crate) fn operation_words(program: &Value, op: &Value) -> (String, String) {
+    let name = text(&op["name"]).to_string();
+    // A Manual NC entry has no tool of its own: never "T?".
     if op["kind"]["strategy"] == "manual_nc" {
-        return tr!("ui.cam.operation_line_manual", name = text(&op["name"])).to_string();
+        return (name, String::new());
     }
-    let tool = program["tools"].as_array().and_then(|tools| tools.iter().find(|t| t["id"] == op["tool"]));
-    let number = tool.map_or_else(|| "?".to_string(), |t| t["number"].to_string());
-    tr!("ui.cam.operation_line", name = text(&op["name"]), tool = &number).to_string()
+    (name, tool_of(program, op).map_or_else(|| "T?".to_string(), |t| format!("T{}", t["number"])))
+}
+
+/// What kind of toolpath `op` is, as its button on the ribbon says it; empty for one with none.
+fn kind_words(op: &Value) -> &'static str {
+    let id = match operation_icon(op) {
+        "cam_face" => "cam.operation.face",
+        "cam_contour" => "cam.operation.contour",
+        "cam_pocket" => "cam.operation.pocket",
+        "cam_adaptive" => "cam.operation.adaptive",
+        "cam_slot" => "cam.operation.slot",
+        "cam_chamfer" => "cam.operation.chamfer",
+        "cam_drill" => "cam.operation.drill",
+        "cam_thread_mill" => "cam.operation.thread_mill",
+        "cam_bore" => "cam.operation.bore",
+        "cam_trace" => "cam.operation.trace",
+        "cam_adaptive_3d" => "cam.operation.adaptive3d",
+        "cam_parallel" => "cam.operation.parallel",
+        "cam_flow" => "cam.operation.flow",
+        "cam_blend" => "cam.operation.blend",
+        "cam_steep_shallow" => "cam.operation.steep_shallow",
+        "cam_engrave" => "cam.operation.engrave",
+        "cam_probe" => "cam.operation.probe",
+        "cam_probe_geometry" => "cam.operation.probe_geometry",
+        "cam_manual_nc" => "cam.operation.manual_nc",
+        _ => return "",
+    };
+    solidcraft_engine::cmd::CAM_OPERATION_TYPES.iter().find(|(known, _, _)| *known == id).map_or("", |(id, label, _)| solidcraft_ui_text::tr_command(id, label))
 }
 
 /// The icon of an operation, by its strategy (a 3+2 operation's own strategy); one the program
@@ -628,12 +635,6 @@ pub(crate) fn tool_kind_icon(kind: ToolKind) -> &'static str {
         ToolKind::Probe => "cam_tool_probe",
         ToolKind::Other => "cam_tool",
     }
-}
-
-/// The icon of a tool as a command gives it (its `kind` tag); an unknown kind shows the plain
-/// cutting tool.
-pub(crate) fn tool_icon(tool: &Value) -> &'static str {
-    serde_json::from_value::<ToolKind>(tool["kind"].clone()).map_or("cam_tool", tool_kind_icon)
 }
 
 /// Every operation of the program with the setup holding it.
@@ -896,7 +897,13 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if app.ui.tab == TAB && app.manufacture.as_ref().is_some_and(|w| w.document != app.session.document_id) {
         open(app);
     }
-    let Some(mut w) = app.manufacture.take() else { return };
+    let Some(mut w) = crate::manufacture_making::take_window(app) else {
+        // What is being made goes on with the panel hidden, and ends.
+        if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
+            log::warn!("Generate refused with the Manufacture panel hidden: {refused}");
+        }
+        return;
+    };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;
@@ -911,53 +918,12 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         log::info!("the fixture files or their folder changed: live updates look at the toolpaths again");
         w.live_saved = crate::manufacture_live::Saved::default();
     }
-    // An operation deleted or changed while it is being made stops at once.
-    if let Some(job) = w.generating.as_mut() {
-        job.stop_changed(app);
-        // Stop is for the Generate waiting behind this one too, not just the one in hand.
-        if job.take_press() {
-            w.queued_generate = None;
-            w.stop_held = Some((app.session.uid, app.session.work_revision()));
-        }
-        if job.stopping() {
-            // Looked at again soon, so one that doesn't hear the Stop is let go on time.
-            ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
-        }
+    if let Some(refused) = crate::manufacture_making::tick(app, ctx) {
+        w.error = Some(refused);
     }
-    let pressed = w.generating.as_ref().is_some_and(|job| job.pressed());
-    let design = w.generating.as_ref().map_or(app.session.uid, |job| job.design());
-    if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
-        crate::manufacture_toolpath_view::note_generate(ctx, design, &params, &result);
-        // A live update stopped by a newer edit is started again; nothing to report.
-        if std::mem::take(&mut w.live_generating) {
-            w.stopped = if pressed { stopped.clone() } else { Vec::new() };
-            // The toolpath a saved form was making: its own now, before a Generate waiting for it
-            // is run. Whatever else the save made out of date is looked for next, unless this was
-            // stopped: then nothing starts again until the next change.
-            if let Some(op) = w.adopt.take() {
-                solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &op);
-                if stopped.is_empty() {
-                    w.live_saved = crate::manufacture_live::Saved::default();
-                }
-            }
-        } else {
-            w.stopped = stopped;
-            w.error = result.err();
-        }
-    }
-    // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
-    // for the one being made, as for the toolpath a form was making when it was saved.
-    if w.queued_generate.is_some()
-        && w.live_generating
-        && w.adopt.is_none()
-        && let Some(job) = &w.generating
-    {
-        job.stop();
-    }
-    if w.generating.is_none()
-        && let Some(params) = w.queued_generate.take()
-    {
+    for params in std::mem::take(&mut w.asked) {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)), AskedBy::List);
+
     }
     crate::frame_watch::step(app, "Manufacture files and Generate");
     let program = program(app);
@@ -975,40 +941,32 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
             crate::frame_watch::step(app, "the form read for its toolpath");
-            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now);
+            if let Some(op) = w.live.took_over.clone().filter(|op| crate::manufacture_making::making(app, op)) {
+                crate::manufacture_making::taken_over(app, ctx, &op);
+            }
             crate::frame_watch::step(app, "open form's toolpath");
         }
         None => {
             // The form stopped a Generate's work on its operation and is closed: looked at again.
             // With live updates off nothing would, so that Generate's share of it is asked again
             // (Verify Vera): one a person asked for is never left out with nothing said.
-            // One waiting behind another Generate stays until that one has started.
-            let asks = !w.live_on;
-            let held = w.stop_held == Some((app.session.uid, app.session.work_revision()));
-            if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
+            if let Some(op) = w.live.took_over.take() {
                 w.live_saved = crate::manufacture_live::Saved::default();
-                if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
-                    w.queued_generate = Some(json!({"operation": op}));
+                if !w.live_on && app.session.doc.manufacture.find_operation(&op).is_some() {
+                    w.asked.push(json!({"operation": op}));
                     ctx.request_repaint();
                 }
             }
             // Saved as it stood: the toolpath made for the form, or still being made, is the
-            // operation's. Live updates' own run gives way to it and is looked at again after;
-            // one a person asked for goes on, and this is made again after it.
-            if w.form.is_none() && w.live.has_work() {
-                let free = w.generating.is_none() || w.live_generating;
-                if let Some(job) = w.live.hand_over(app).filter(|_| free) {
-                    w.adopt = job.operation().map(str::to_string);
-                    w.generating = Some(job);
-                    w.live_generating = true;
-                    // As live updates' own run of this revision: an edit stops it and starts
-                    // over, a Stop pressed holds.
-                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.work_revision(), ctx.input(|i| i.time));
-                }
+            // operation's, beside whatever else is being made.
+            if w.form.is_none()
+                && w.live.has_work()
+                && let Some(job) = w.live.hand_over(app)
+            {
+                crate::manufacture_making::hand_over(app, ctx, job);
             }
-            let waits = w.live.took_over.take();
             w.live.clear();
-            w.live.took_over = waits;
             // Live updates off, a form open: another type picked in it still takes the saved
             // toolpath off the screen.
             if let Some(Form::Operation(f)) = &w.form {
@@ -1020,23 +978,19 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(Form::Operation(f)) = &mut w.form {
         f.clear.in_use = in_use;
     }
-    // The saved operations: after an edit (and the pause), those generated before that the edit
-    // made out of date are made again; a newer edit stops that work and starts it over.
-    let revision = app.session.work_revision();
+    // The saved operations: after an edit (and the pause), those it made out of date are made again.
+    // The operation whose form is open waits for its OK.
     // Nothing is made by itself while the fixture folder can't be reached: it would keep clear of
     // no vise and replace a toolpath that does (Verify Vera).
     use solidcraft_engine::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
-    if w.live_generating
-        && (w.live_saved.changed_since_tried(revision) || fixture_folder_away(&app.session))
-        && let Some(job) = &w.generating
-    {
-        job.stop();
+    let revision = app.session.work_revision();
+    if fixture_folder_away(&app.session) {
+        crate::manufacture_making::live_off(app, ctx);
     }
     if w.live_on
-        && w.generating.is_none()
         // The open form's own toolpath first: the two made at once are both slower.
         && !w.live.generating()
-        && w.stop_held != Some((app.session.uid, revision))
+
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {
@@ -1048,15 +1002,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             .into_iter()
             .filter(|o| open.as_deref() != Some(o.as_str()))
             .collect();
-        if !ops.is_empty()
-            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops, picked_id(&w).as_deref())
-        {
-            log::info!(
-                "Generate started by itself (live updates, design revision {revision}, not made yet or out of date): {}",
-                crate::manufacture_generate::names(app, &ops)
-            );
-            w.generating = Some(job);
-            w.live_generating = true;
+        if !ops.is_empty() {
+            crate::manufacture_making::ask_live(app, ctx, &ops, picked_id(&w));
         }
     }
     // A pick the program no longer has (undone, deleted) is dropped.
@@ -1110,6 +1057,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
         Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
         Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
+        Some(Form::Program(_)) => tr!("ui.cam.nc.title").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
 }
@@ -1173,11 +1121,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
         // Opened and unchanged while a Generate makes it: that one's progress.
         if checks.as_ref().is_none_or(|c| c.then != Then::Stop && c.tone != ui_kit::StatusTone::Error)
-            && let (Some(job), Some(op)) = (&w.generating, f.editing.as_deref())
-            && let Some(Some(done)) = job.row(op)
+            && let Some(op) = f.editing.as_deref()
+            && let Some(Some(done)) = crate::manufacture_making::row(app, op)
         {
-            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(done)).to_string();
-            let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, job.seconds(op));
+            let line = crate::manufacture_generate::generating_words(ui.ctx(), done, crate::manufacture_making::seconds(app, op));
             checks = Some(Checks { line, then: Then::Nothing, tone: ui_kit::StatusTone::Dim, cut_time: None });
         }
         if f.save_waits() {
@@ -1218,6 +1165,13 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                 Some(Form::Manual(mut f)) => {
                     w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
                 }
+                Some(Form::Program(mut f)) => {
+                    let mut pressed = None;
+                    w.form = crate::manufacture_nc_program::show_form(app, ui, &program, &mut f, &mut pressed, &mut w.error).then_some(Form::Program(f));
+                    if let Some(p) = pressed {
+                        (run, w.nc_pressed) = (Some(p.run), Some((p.post_as, p.post)));
+                    }
+                }
                 None => {}
             })
         });
@@ -1226,7 +1180,9 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A slow toolpath need not be waited for.
         Some(Then::Stop) => {
             w.live.stop();
-            w.stop_held = Some((app.session.uid, app.session.work_revision()));
+            // Nor is anything else made by itself until the design changes.
+            w.live.took_over = None;
+            w.live_saved = crate::manufacture_live::Saved::held(app.session.work_revision());
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
@@ -1236,7 +1192,14 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run, AskedBy::Form);
+    let post = w.nc_pressed.take().filter(|_| w.error.is_none()).and_then(|(post_as, post)| Some((w.nc.clone()?, post_as, post)));
     app.manufacture = Some(w);
+    if let Some((id, post_as, post)) = post {
+        crate::manufacture_post_as::pick(&mut app.manufacture_actions.post_as, &id, post_as);
+        if post {
+            crate::manufacture_actions::post_program(app, &id, None);
+        }
+    }
 }
 
 /// Whether the docked Manufacture panel has content: the program of the open design.
@@ -1250,6 +1213,7 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
         open(app);
     } else {
         app.manufacture = None;
+        crate::manufacture_making::window_closed(app);
     }
 }
 
@@ -1260,36 +1224,123 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     in_shop_unit(app, |app| panel_content_in_unit(app, ui));
 }
 
-/// Simulate, Post and the In-process stock box, above the part of the panel that scrolls: always
-/// in sight and always in one place, however many toolpaths and red lines there are (George's
-/// laptop, 2026-12-23).
-fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow) {
+/// Simulate, Post, the In-process stock box and the view button, above the part of the panel that
+/// scrolls: always in sight and always in one place, however many toolpaths and red lines there are.
+fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
     let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one. With several setups and none picked the buttons
     // still show, greyed with the reason.
-    if !setups.is_empty() || app.manufacture_actions.running.is_some() || crate::manufacture_playback_view::active(ui.ctx()) {
-        let target = target_setup(w, setups);
-        crate::manufacture_actions::buttons(app, ui, target.as_deref());
-        stock_box(ui);
+    let shows = !setups.is_empty() || app.manufacture_actions.running.is_some() || crate::manufacture_playback_view::active(ui.ctx());
+    let mut stock_left = shows;
+    ui.horizontal(|ui| {
+        if shows {
+            let target = target_setup(w, setups);
+            if let Some((form, why)) = crate::manufacture_actions::buttons(app, ui, target.as_deref(), w.nc.as_deref()) {
+                w.open_form(Form::Program(Box::new(form)));
+                w.error = why;
+            }
+        }
+        let side = ui_kit::row_height();
+        let gap = ui.spacing().item_spacing.x;
+        if shows {
+            // In its full words where they fit, else the one word.
+            let room = ui.available_width() - side - gap;
+            let fits = |words: &str| ui_kit::icon_label_width(ui, words, Some("cam_stock"), false) + side <= room;
+            if let Some(words) = [tr!("ui.cam.show_stock"), tr!("ui.cam.show_stock_short")].into_iter().find(|w| fits(w)) {
+                stock_box(ui, words);
+                stock_left = false;
+            }
+        }
+        view_button(app, ui, w);
+    });
+    if stock_left {
+        stock_box(ui, tr!("ui.cam.show_stock"));
+    }
+}
+
+/// The button at the end of the top row: what the panel and the view show, each with its check mark.
+fn view_button(app: &mut SolveApp, ui: &mut egui::Ui, w: &mut ManufactureWindow) {
+    let side = ui_kit::row_height();
+    let (left, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(side), side), egui::Sense::hover());
+    let at = egui::Rect::from_min_max(egui::pos2(left.right() - side, left.top()), left.max);
+    let button = ui_kit::icon_button_at(ui, at, "settings", tr!("ui.cam.panel_view"));
+    crate::scenario::publish_target("cam:view", button.rect);
+    let item = |id: &str, words: &str, icon: &str, on: bool, tip: &str| {
+        let mut item = ui_kit::Item::action(id, words, icon).checked(on).keep_open(true);
+        item.tip = (!tip.is_empty()).then(|| tip.to_string());
+        item
+    };
+    let two_lines = app.preferences.cam_two_lines;
+    let browser = app.ui.manufacture_browser;
+    let check = !app.manufacture_actions.check.off;
+    let items = [
+        item("cam_two_lines", tr!("ui.cam.two_lines"), "list", two_lines, tr!("help.cam.two_lines")),
+        item("cam_color_by_feed", tr!("ui.cam.color_by_feed"), "appearance", w.feed_colours, ""),
+        // The Browser beside the tree, for the prints and annotations.
+        item("cam_show_browser", tr!("ui.cam.show_browser"), "document_browser", browser, tr!("help.cam.show_browser")),
+        ui_kit::Item::sep(),
+        item("cam_live_toolpaths", tr!("ui.cam.live_toolpaths"), "cam_generate", w.live_on, tr!("help.cam.live_toolpaths")),
+        item("cam_check_background", tr!("manufacture.output.check_background"), "shield", check, tr!("manufacture.output.check_background_hover")),
+    ];
+    let Some(picked) = ui_kit::Menu::button_items(&button, &items) else { return };
+    match picked.id.as_str() {
+        "cam_two_lines" => app.preferences.cam_two_lines = !two_lines,
+        "cam_color_by_feed" => w.feed_colours = !w.feed_colours,
+        "cam_show_browser" => {
+            app.ui.manufacture_browser = !browser;
+            // Also a Browser hidden on the design tabs, or this would show nothing.
+            app.ui.show_browser |= !browser;
+        }
+        "cam_live_toolpaths" => {
+            w.live_on = !w.live_on;
+            app.preferences.cam_live_toolpaths = w.live_on;
+        }
+        "cam_check_background" => app.manufacture_actions.check.off = check,
+        _ => {}
+    }
+}
+
+/// The most of the panel its bottom lines take: a long one scrolls there.
+const FOOT_MOST: f32 = 0.45;
+
+/// Under the list and always in sight: what is being made or checked with its Stop, else how the
+/// setup stands, and the last post's answer. Its height, for the list above it.
+fn foot(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
+    let t = solidcraft_theme::Tokens::get();
+    ui.painter().hline(ui.clip_rect().x_range(), ui.min_rect().top(), egui::Stroke::new(1.0, t.border));
+    ui.add_space(t.space_4);
+    generate_lines(app, ui, program, w);
+    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
+        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
+    }
+    // For the setup the buttons at the top act on. With several setups and none picked a running
+    // Simulate or Post keeps its line and Stop.
+    let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let target = target_setup(w, setups);
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        crate::manufacture_actions::show(app, ui, target.as_deref(), w.nc.as_deref());
     }
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let Some(mut w) = crate::manufacture_generate::take_window(app) else { return };
+    let Some(mut w) = crate::manufacture_making::take_window(app) else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    let mut import = false;
     // The panel's section headings and check boxes carry their pictures, as the forms' do.
     let icons = crate::manufacture_label_icons::for_label;
-    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &w)));
+    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &mut w)));
     // The rest scrolls, so nothing in it can push the other lines out of reach (George,
     // 2026-12-23: "i still cant scroll when all of these errors pile up").
-    egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+    // The lines at the bottom keep their room: as high as they were a frame ago.
+    let foot_id = ui.scope_id().with("cam_foot_height");
+    let all = ui.available_height();
+    let foot_was = ui.data(|d| d.get_temp::<f32>(foot_id)).unwrap_or_default().min(all * FOOT_MOST);
+    egui::ScrollArea::vertical().id_salt("cam_panel").max_height((all - foot_was).max(0.0)).auto_shrink([false, false]).show(ui, |ui| {
         side_room(ui, |ui| {
             if w.form.is_none()
                 && let Some(e) = &w.error
@@ -1301,15 +1352,20 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             {
                 ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
             }
-            ui_kit::with_label_icons(ui, icons, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
+            ui_kit::with_label_icons(ui, icons, |ui| program_view(app, ui, &program, &mut w, &mut run));
         });
     });
+    let drawn = egui::ScrollArea::vertical().id_salt("cam_foot").max_height(all * FOOT_MOST).auto_shrink([false, true]).show(ui, |ui| {
+        side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| foot(app, ui, &program, &mut w)));
+    });
+    let foot_now = drawn.content_size.y + ui.spacing().item_spacing.y;
+    if (foot_now.min(all * FOOT_MOST) - foot_was).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(foot_id, foot_now));
+        ui.ctx().request_repaint();
+    }
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run, AskedBy::List);
     app.manufacture = Some(w);
-    if import {
-        import_tools(app);
-    }
 }
 
 /// The picked operation: a Generate makes it before the others.
@@ -1350,6 +1406,10 @@ fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form>
         }
         Form::SaveTemplate(f) => has(&f.setup).then_some(Form::SaveTemplate(f)),
         Form::Fixtures(f) => Some(Form::Fixtures(f)),
+        Form::Program(f) => {
+            let kept = f.editing.as_deref().is_none_or(|id| doc.manufacture.nc_programs.iter().any(|p| p.id == id));
+            (kept && has(&f.setup)).then_some(Form::Program(f))
+        }
     }
 }
 
@@ -1358,32 +1418,21 @@ fn keep_form(doc: &solidcraft_engine::doc::Document, form: Form) -> Option<Form>
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>, by: AskedBy) {
     let Some((id, params)) = run else { return };
     w.note = None;
-    // Generate is made off the window's thread (where a thread can start): its answer is taken
-    // up by `tick` in `show` once made. One at a time: Stop ends the one being made.
     let result = if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
-        if w.generating.is_some() {
-            return;
+        // Made off the window's thread (where a thread can start), in its turn.
+        if let Err(e) = crate::manufacture_making::ask(app, ctx, &params, picked_id(w)) {
+            w.error = Some(e);
+        } else {
+            w.error = None;
         }
-        w.stopped.clear();
-        w.stop_held = None;
-        match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
-            crate::manufacture_generate::Started::Working(job) => {
-                w.generating = Some(job);
-                w.error = None;
-                return;
-            }
-            crate::manufacture_generate::Started::Done(result) => {
-                crate::manufacture_toolpath_view::note_generate(ctx, app.session.uid, &params, &result);
-                result
-            }
-        }
+        return;
     } else if id == COMPARE_COMMAND {
         // Seconds to minutes: worked out beside the window, with its Cancel, and `Null` until it is
         // in ([`compared`]). Done at once, it is taken up here: the window is not in `app` now.
         let answer = app.run_heavy(id, params.clone());
         w.error = answer.as_ref().err().cloned();
         if answer.is_ok_and(|v| !v.is_null()) {
-            w.queued_generate = Some(params);
+            w.asked.push(params);
         }
         return;
     } else {
@@ -1408,6 +1457,15 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
             };
             if let Some(op) = v["operation"].as_str() {
                 w.pick = Some(Pick::Operation(op.to_string()));
+            } else if let Some(p) = v["program"].as_str().and_then(|p| crate::manufacture_nc_program::find(app, p)) {
+                (w.pick, w.nc) = (Some(Pick::Setup(p.setup.clone())), Some(p.id.clone()));
+                w.also.clear();
+                // A copy is made to split the toolpaths, which its form does.
+                if id == "cam.program.copy"
+                    && let Some(form) = crate::manufacture_nc_program::ProgramForm::edit(app, &p.id)
+                {
+                    w.open_form(Form::Program(Box::new(form)));
+                }
             } else if let Some(setup) = v["setup"].as_str() {
                 w.pick = Some(Pick::Setup(setup.to_string()));
             }
@@ -1426,86 +1484,11 @@ pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value)
     Some(tr!("ui.cam.setup_feeds_kept", names = &names.join(", ")).to_string())
 }
 
-/// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-/// `eye` (Some(shown)) puts a show/hide eye at the row's end, outside the label, as the
-/// Browser's rows have; a click on it flips `shown`. The room its marks take before the eye is `marks`
-/// ([`Marks::room`]). A name cut short reads whole on hover.
-fn tree_row(
-    ui: &mut egui::Ui,
-    key: &str,
-    icon: &str,
-    label: &str,
-    picked: bool,
-    dim: bool,
-    indent: f32,
-    marks: f32,
-    eye: Option<&mut bool>,
-) -> egui::Response {
-    let style = if picked {
-        ui_kit::Text::SelectedNameCell
-    } else if dim {
-        ui_kit::Text::Hint(key)
-    } else {
-        ui_kit::Text::NameCell(false)
-    };
-    let end_space = solidcraft_theme::Tokens::get().space_10;
-    // The label stops before the eye, cut short with an ellipsis, never running under it.
-    let eye_width = if eye.is_some() { ui_kit::row_height() + marks + end_space } else { 0.0 };
-    let mut cut_short = false;
-    let response = ui.horizontal(|ui| {
-        ui.add_space(indent);
-        // Each row starts with its picture, so a setup and each kind of operation read at a
-        // glance (George, 2026-12-16: icons help him a lot).
-        let size = ui_kit::row_height() * 0.8;
-        let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        let alpha = if dim { 0.45 } else { 1.0 };
-        crate::icons::paint_icon(ui.painter(), at, icon, alpha);
-        let width = (ui.available_width() - eye_width).max(0.0);
-        cut_short = name_width(ui, label) > width;
-        ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::text(ui, label, style)).inner
-    });
-    let full = response.response.rect.with_max_x(ui.max_rect().right());
-    // Clear of the panel's edge (its resize grip and a floating scroll bar), as the Browser's eyes.
-    let side = full.height();
-    let end = full.right() - end_space;
-    let eye_rect = egui::Rect::from_min_max(egui::pos2(end - side, full.top()), egui::pos2(end, full.bottom()));
-    let rect = if eye.is_some() { full.with_max_x(eye_rect.left()) } else { full };
-    let name = name_part(ui, label, rect, indent);
-    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), name.center());
-    // Beside the name, where a drag picks instead of moving.
-    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:beside"), egui::pos2(rect.left() + indent * 0.5, rect.center().y));
-    let row = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag());
-    if let Some(shown) = eye {
-        solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), eye_rect.center());
-        let label = if *shown { tr!("ui.cam.hide_toolpaths") } else { tr!("ui.cam.show_toolpaths") };
-        // Each row's eye under its own id (the button's id comes from its icon and label).
-        let icon = if *shown { "eye" } else { "suppress" };
-        if ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, eye_rect, icon, label)).inner.clicked() {
-            *shown = !*shown;
-        }
-    }
-    if cut_short { row.on_hover_text(label) } else { row }
-}
-
-/// How wide a row's whole name is, points.
-fn name_width(ui: &egui::Ui, label: &str) -> f32 {
-    let t = solidcraft_theme::Tokens::get();
-    ui.painter().layout_no_wrap(label.to_string(), ui_kit::type_face::semibold(t.font_label), t.form_ink).size().x
-}
-
-/// The part of an operation's row its picture and name take, where a drag moves the operation;
-/// beside it a drag picks. A long name takes the row up to its end.
-fn name_part(ui: &egui::Ui, label: &str, row: egui::Rect, indent: f32) -> egui::Rect {
-    let text = name_width(ui, label);
-    let left = row.left() + indent;
-    let right = left + ui_kit::row_height() * 0.8 + ui.spacing().item_spacing.x + text;
-    egui::Rect::from_x_y_ranges(left..=right.min(row.right()).max(left), row.y_range())
-}
-
-/// The In-process stock box, right under Simulate and Post ([`pinned`]).
-fn stock_box(ui: &mut egui::Ui) {
+/// The In-process stock box beside Simulate and Post ([`pinned`]), saying `words`.
+fn stock_box(ui: &mut egui::Ui, words: &str) {
     let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
-    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock"));
+    let hover = format!("{}\n{}", tr!("ui.cam.show_stock"), tr!("help.cam.show_stock"));
+    let tick = ui_kit::checkbox_icon(ui, words, "cam_stock", &mut stock).on_hover_text(hover);
     crate::scenario::publish_target("cam:show-stock", tick.rect);
     if tick.changed() {
         crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
@@ -1514,10 +1497,13 @@ fn stock_box(ui: &mut egui::Ui) {
 
 /// What the row of a toolpath that is waiting to generate says: which one it waits for, when it
 /// needs another's stock (George, 2026-12-24: "i dont know why i am waiting").
-fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str) -> String {
+fn waiting_text(app: &SolveApp, program: &Value, op: &str) -> String {
+    if crate::manufacture_making::held(app, op) {
+        return tr!("ui.cam.generate_held").to_string();
+    }
     let left: Vec<String> = operations(program)
         .filter_map(|(_, o)| o["id"].as_str())
-        .filter(|id| w.generating.as_ref().and_then(|job| job.row(id)).is_some_and(|at| at.is_none_or(|f| f < 1.0)))
+        .filter(|id| crate::manufacture_making::making(app, id))
         .map(str::to_string)
         .collect();
     let for_what = solidcraft_engine::cmd::manufacture_generate_order::waits_for(&app.session, op, &left)
@@ -1528,36 +1514,36 @@ fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str
     }
 }
 
-/// How many of the operations a Stop left unmade are still in the design's `program`.
-pub(crate) fn left_unmade(stopped: &[String], program: &Value) -> usize {
-    stopped.iter().filter(|id| operations(program).any(|(_, o)| o["id"] == id.as_str())).count()
-}
-
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
-/// or how many the last Stop left; then how long the `picked` operation's toolpath took.
-fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
-    if let Some(job) = &w.generating {
-        let now = job.now();
+/// or how many the last Stop left. How long one took is on its row's hover.
+fn generate_lines(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &mut ManufactureWindow) {
+    if let Some((now, held)) = crate::manufacture_making::progress(app) {
         let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        let line = if held {
+            // Not "0%": it says what it waits for.
+            Some(tr!("ui.cam.generate_held").to_string())
+        } else if now.working.is_empty() {
+            None
+        } else {
+            let line = crate::manufacture_generate::progress_text(&now, name);
+            Some(crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed()))
+        };
+        let mut stop = false;
         ui.horizontal_wrapped(|ui| {
-            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
-            crate::scenario::publish_target("cam:generate-stop", stop.rect);
-            if stop.clicked() {
-                job.press_stop();
-            }
-            if job.stopping() {
-                // For the moment it takes the worker to hear it, or the window to let it go.
-                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
-            } else if job.held() {
-                // Not "0%": it says what it waits for.
-                ui_kit::text(ui, tr!("ui.cam.generate_held"), ui_kit::Text::Note("cam_generating"));
-            } else if !now.working.is_empty() {
-                let line = crate::manufacture_generate::progress_text(&now, name);
-                let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
+            let button = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
+            crate::scenario::publish_target("cam:generate-stop", button.rect);
+            stop = button.clicked();
+            if let Some(line) = line {
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });
-    } else if let count @ 1.. = left_unmade(&w.stopped, program) {
+        if stop {
+            // For the Generates waiting behind this one too, and nothing is made again by itself.
+            w.asked.clear();
+            w.live.took_over = None;
+            crate::manufacture_making::stop(app, ui.ctx());
+        }
+    } else if let count @ 1.. = crate::manufacture_making::left_unmade(app).len() {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &count.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
     if crate::manufacture_stopping::any() {
@@ -1571,9 +1557,6 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
         && let Some(line) = crate::manufacture_fixture_read::away_line(&app.session)
     {
         ui_kit::text(ui, &line, ui_kit::Text::Note("cam_fixture_folder_away"));
-    }
-    if let Some(op) = picked {
-        crate::manufacture_toolpath_view::generate_time_line(app, ui, op);
     }
 }
 
@@ -1622,14 +1605,20 @@ impl Marks {
     }
 
     fn width(ui: &egui::Ui, count: usize) -> f32 {
-        count_galley(ui, count, egui::Color32::PLACEHOLDER).size().x + Self::GAP
+        rows::pill_width(ui, count) + Self::GAP
+    }
+
+    /// Whether the check's own state has a dot: with a warning beside it "clear" needs none.
+    fn state_shows(&self) -> bool {
+        use crate::manufacture_actions::OpCheck;
+        self.check.as_ref().is_some_and(|c| *c != OpCheck::Clear || self.own.other == 0)
     }
 
     /// The room they take, points: a name gets the rest of the row.
     fn room(&self, ui: &egui::Ui) -> f32 {
         let red = match self.problems() {
             Some((n, _)) => Self::width(ui, n),
-            None if self.check.is_some() => 4.0 * Self::DOT,
+            None if self.state_shows() => 4.0 * Self::DOT,
             None => 0.0,
         };
         red + if self.own.other > 0 { Self::width(ui, self.own.other) } else { 0.0 }
@@ -1642,7 +1631,7 @@ impl Marks {
         use crate::manufacture_actions::OpCheck;
         let t = solidcraft_theme::Tokens::get();
         let mut asked = None;
-        let mut right = row.right() - Self::DOT;
+        let mut right = row.right();
         let state = self.check.as_ref().map(|check| match check {
             OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
             OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
@@ -1651,7 +1640,7 @@ impl Marks {
             OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
         });
         let spot = if let Some((count, now)) = self.problems() {
-            let spot = row_count(ui, row, right, count, if now { t.error } else { t.error.gamma_multiply(FADED) });
+            let spot = rows::pill(ui, egui::pos2(right, row.center().y), count, if now { t.error } else { t.error.gamma_multiply(FADED) });
             crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
             // The list holds only what is found now: a faded count has nothing to open yet.
             let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
@@ -1670,8 +1659,9 @@ impl Marks {
                 asked = Some(if self.found > 0 { RowList::Found } else { RowList::Own });
             }
             Some(spot)
-        } else if let Some((colour, filled, words)) = state {
-            let at = egui::pos2(row.right() - 3.0 * Self::DOT, row.center().y);
+        } else if let Some((colour, filled, words)) = state.filter(|_| self.state_shows()) {
+            // In the middle of the column a count takes.
+            let at = egui::pos2(row.right() - 0.5 * rows::pill_width(ui, 1), row.center().y);
             if filled {
                 ui.painter().circle_filled(at, Self::DOT, colour);
             } else {
@@ -1688,7 +1678,7 @@ impl Marks {
             right = spot.left().min(right) - 0.5 * Self::GAP;
         }
         if self.own.other > 0 {
-            let spot = row_count(ui, row, right, self.own.other, t.warning);
+            let spot = rows::pill(ui, egui::pos2(right, row.center().y), self.own.other, t.warning);
             crate::scenario::publish_target(&format!("cam:warnings:{key}"), spot);
             let mark = ui.interact(spot, ui.scope_id().with(("cam_warnings_mark", key)), egui::Sense::click());
             let words = tr!("ui.cam.findings_count", count = &self.own.other.to_string());
@@ -1727,25 +1717,6 @@ fn hover_times(row: egui::Response, cut: Option<&crate::manufacture_toolpath_vie
     if words.is_empty() { row } else { row.on_hover_text(words.join("\n")) }
 }
 
-/// A row's count as it is drawn, in `ink`.
-fn count_galley(ui: &egui::Ui, count: usize, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
-    let font = ui_kit::type_face::semibold(solidcraft_theme::Tokens::get().font_label);
-    let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
-    ui.painter().layout_no_wrap(words, font, ink)
-}
-
-/// Paints `count` in `ink` in a toolpath's row `row`, its right end at `right`; the place it takes.
-fn row_count(ui: &egui::Ui, row: egui::Rect, right: f32, count: usize, ink: egui::Color32) -> egui::Rect {
-    let galley = count_galley(ui, count, ink);
-    let left = right - galley.size().x;
-    ui.painter().galley(egui::pos2(left, row.center().y - galley.size().y / 2.0), galley, ink);
-    egui::Rect::from_x_y_ranges(left - 3.0..=right + 3.0, row.y_range())
-}
-
-/// The most problems or warnings a toolpath's row counts out: more reads "99+", and the list has
-/// them all.
-const MOST_COUNTED: usize = 99;
-
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
 /// list `ops` that is not itself being moved, else at the end of the setup.
 pub(crate) fn drop_before(ops: &[&str], slot: usize, moving: &[String]) -> Option<String> {
@@ -1781,11 +1752,19 @@ pub(crate) enum RowAction {
         setup: String,
         operation: Option<String>,
     },
+    /// Post a saved NC program again, this once as `post_as` when one is given.
+    PostProgram {
+        program: String,
+        post_as: Option<&'static str>,
+    },
+    EditProgram(String),
+    /// Show a file in its folder.
+    ShowFile(String),
 }
 
-/// A setup row's right-click menu; `setups` are the program's, for the name of its next part.
-pub(crate) fn setup_menu(id: &str, setups: &[solidcraft_engine::doc::manufacture::model::Setup]) -> Vec<(ui_kit::Item, RowAction)> {
-    let part = solidcraft_engine::cmd::manufacture_next_part::split(setups, id).map(|s| s.name).unwrap_or_default();
+/// A setup row's right-click menu; `m` says the name of its next part.
+pub(crate) fn setup_menu(id: &str, m: &solidcraft_engine::doc::manufacture::Manufacture) -> Vec<(ui_kit::Item, RowAction)> {
+    let part = solidcraft_engine::cmd::manufacture_next_part::split(&m.setups, &m.nc_programs, id).map(|s| s.name).unwrap_or_default();
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
@@ -1884,7 +1863,7 @@ pub(crate) fn compared(app: &mut SolveApp, params: &Value, answer: &Result<Value
     match answer {
         Ok(_) => {
             w.error = None;
-            w.queued_generate = Some(params.clone());
+            w.asked.push(params.clone());
         }
         Err(e) => w.error = Some(e.clone()),
     }
@@ -1992,6 +1971,19 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
+        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program)) {
+            Some((form, why)) => {
+                w.open_form(Form::Program(Box::new(form)));
+                w.error = why;
+            }
+            None => crate::manufacture_actions::post_program(app, &program, post_as),
+        },
+        RowAction::EditProgram(id) => {
+            if let Some(form) = crate::manufacture_nc_program::ProgramForm::edit(app, &id) {
+                w.open_form(Form::Program(Box::new(form)));
+            }
+        }
+        RowAction::ShowFile(path) => crate::manufacture_nc_program::show_file(app, &path),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
         RowAction::Simulate { .. } => {}
     }
@@ -2111,23 +2103,16 @@ fn program_view(
     program: &Value,
     w: &mut ManufactureWindow,
     run: &mut Option<(&'static str, Value)>,
-    import: &mut bool,
 ) {
     let setups = program["setups"].as_array().cloned().unwrap_or_default();
-    let tools = program["tools"].as_array().cloned().unwrap_or_default();
-    let indent = ui_kit::row_height();
-    // The Browser beside the tree, for the prints and annotations (George, 2026-12-21); the
-    // choice is kept with the window layout.
-    // Ticking it also shows a Browser hidden on the design tabs, or the tick would show nothing.
-    let tick = ui_kit::checkbox(ui, tr!("ui.cam.show_browser"), &mut app.ui.manufacture_browser).on_hover_text(tr!("help.cam.show_browser"));
-    if tick.changed() && app.ui.manufacture_browser {
-        app.ui.show_browser = true;
-    }
+    // What is said under a row starts under its name.
+    let under = crate::manufacture_tree_row::indent() + ui_kit::row_height();
     if setups.is_empty() {
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let warned = setup_warnings(app, ui.ctx());
     let mut asked = None;
+    let cutting = crate::manufacture_playback_view::cutting(ui.ctx());
     // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
     let mut sweep_from = false;
     let mut rows: Vec<(String, egui::Rect)> = Vec::new();
@@ -2139,8 +2124,14 @@ fn program_view(
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
         w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
     }
+    // A picked NC program is let go with its setup, and once it is gone.
+    let nc_setup = w.nc.as_deref().and_then(|id| crate::manufacture_nc_program::find(app, id)).map(|p| Pick::Setup(p.setup.clone()));
+    if nc_setup.is_none() || w.pick != nc_setup {
+        w.nc = None;
+    }
     let made = crate::manufacture_toolpath_view::Made::of(app);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
+    let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
@@ -2152,23 +2143,44 @@ fn program_view(
         let cut_time = made.cut_time(&live);
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
         let mark = if lines.is_empty() { 0.0 } else { ui_kit::row_height() * 0.9 };
-        let room = mark + cut_time_room(ui, cut_time.as_ref());
-        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, room, Some(&mut eye));
+        let (name, detail) = setup_words(program, s);
+        let open = !w.folded.contains(&id);
+        let time_room = cut_time_room(ui, cut_time.as_ref());
+        let band = rows::Band {
+            key: &id,
+            title: &name,
+            detail: &detail,
+            open: Some(open),
+            fold_help: tr!("ui.cam.fold_setup"),
+            picked: picked && w.nc.is_none(),
+            end: mark + time_room + ui_kit::row_height(),
+            warns: false,
+        };
+        let drawn = rows::band_with(ui, &band, Some("cam_setup"));
+        let row = drawn.row;
         draw_cut_time(ui, row.rect, mark, &id, cut_time.as_ref());
+        solidcraft_ui_registry::publish_handle(&format!("cam:{id}"), row.rect.center());
+        solidcraft_ui_registry::publish_handle(&format!("cam:{id}:beside"), egui::pos2(row.rect.left() + 1.0, row.rect.center().y));
+        // The eye shows on the setup the pointer is on, and stays while its toolpaths are hidden.
+        let side = ui_kit::row_height();
+        let eye_at = egui::Rect::from_center_size(
+            egui::pos2(row.rect.right() - mark - time_room - side / 2.0, row.rect.center().y),
+            egui::vec2(side, side),
+        );
+        solidcraft_ui_registry::publish_handle(&format!("cam:{id}:eye"), eye_at.center());
+        if !eye || ui.rect_contains_pointer(row.rect) {
+            crate::manufacture_tree_row::eye(ui, eye_at, &id, &mut eye);
+        }
         // Hovering a row says what its cut time counts and how long its toolpaths took to generate
         // (a setup: all of its).
-        let row = hover_times(row, cut_time.as_ref(), made.generated_in(&ops));
+        let count = tr!("ui.cam.setup_line", name = &name, offset = &detail, count = &ops.len().to_string()).to_string();
+        let row = hover_times(row, cut_time.as_ref(), Some(made.generated_in(&ops).map_or(count.clone(), |time| format!("{count}\n{time}"))));
         if eye != was {
             crate::manufacture_toolpath_view::set_ops_shown(ui.ctx(), &ops, eye);
         }
         setup_mark(app, ui, &row, lines, &id);
-        // The arrow before a setup folds its operations away and back.
-        let open = !w.folded.contains(&id);
-        let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
-        let label = tr!("ui.cam.fold_setup");
-        let arrow = ui.push_id(("cam_fold", &id), |ui| crate::ui_kit::disclosure_button_at(ui, at, open, label)).inner;
-        solidcraft_ui_registry::publish_handle(&format!("cam:fold:{id}"), arrow.rect.center());
-        if arrow.clicked() {
+        // The arrow folds its toolpaths away and back.
+        if drawn.folded {
             if open {
                 w.folded.push(id.clone());
             } else {
@@ -2177,6 +2189,7 @@ fn program_view(
         }
         if row.clicked() || row.secondary_clicked() {
             w.pick = Some(Pick::Setup(id.clone()));
+            w.nc = None;
             w.also.clear();
         }
         // A setup is not dragged anywhere, so a drag from its row picks operations.
@@ -2186,7 +2199,7 @@ fn program_view(
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
-        if let Some(a) = row_menu(&row, || setup_menu(&id, &app.session.doc.manufacture.setups)) {
+        if let Some(a) = row_menu(&row, || setup_menu(&id, &app.session.doc.manufacture)) {
             asked = Some(a);
         }
         // A zero that followed an earlier setup's says so under the setup, until it is saved.
@@ -2194,7 +2207,7 @@ fn program_view(
             let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
             let words = tr!("ui.cam.zero_followed", from = f["from"].as_str().unwrap_or_default(), by = &by);
             ui.horizontal(|ui| {
-                ui.add_space(indent * 2.0);
+                ui.add_space(under);
                 ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
             });
         }
@@ -2211,17 +2224,19 @@ fn program_view(
         drops.push((row.rect, above, (si, 0)));
         for (oi, op) in s["operations"].as_array().into_iter().flatten().enumerate() {
             let oid = text(&op["id"]).to_string();
-            let mut label = operation_line(program, op);
+            let (mut label, tool) = operation_words(program, op);
+            // Its H or D stands apart from its T number: said here, with no tool list in the panel.
+            let wrong = tool_of(program, op).and_then(crate::manufacture_tool_offsets::words);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
             let was = crate::manufacture_toolpath_view::op_shown(ui.ctx(), &oid);
             let mut eye = was;
             // While Generate makes it, how far along and for how long goes in front of its name: a
             // line of its own under the row moved the Simulate and Post buttons as a generate ran.
-            let state = w.generating.as_ref().and_then(|job| job.row(&oid));
+            let state = crate::manufacture_making::row(app, &oid);
             if let Some(Some(done)) = state {
                 let at = format!("{}%", crate::manufacture_generate::percent(done));
-                let seconds = w.generating.as_ref().and_then(|job| job.seconds(&oid));
+                let seconds = crate::manufacture_making::seconds(app, &oid);
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
             // No mark of the check on one that cuts nothing: a green one would read as done.
@@ -2234,22 +2249,41 @@ fn program_view(
             };
             // Gone while it is made again: the time of moves on their way out is no use.
             let cut_time = if suppressed || state.is_some() { None } else { made.cut_time(&[oid.as_str()]) };
-            let mark = marks.room(ui);
-            let room = mark + cut_time_room(ui, cut_time.as_ref());
-            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, room, Some(&mut eye));
+            let mark = marks.room(ui).max(crate::manufacture_tree_row::MARKS);
+            let (row, name) = crate::manufacture_tree_row::toolpath(
+                ui,
+                &crate::manufacture_tree_row::Row {
+                    key: &oid,
+                    icon: operation_icon(op),
+                    name: &label,
+                    tool: &tool,
+                    tool_wrong: wrong.is_some(),
+                    kind: kind_words(op),
+                    time: cut_time.as_ref().map_or("", |time| time.short.as_str()),
+                    picked,
+                    cutting: cutting.as_deref() == Some(oid.as_str()),
+                    dim: suppressed,
+                    marks: mark,
+                    two_lines: app.preferences.cam_two_lines,
+                },
+                &mut eye,
+            );
             if let Some(list) = marks.show(ui, row.rect, &oid) {
                 use crate::manufacture_warnings::Of;
                 w.pick = Some(Pick::Operation(oid.clone()));
                 let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };
                 crate::manufacture_warnings::open(app, ui.ctx(), of);
             }
-            draw_cut_time(ui, row.rect, mark, &oid, cut_time.as_ref());
+            if cut_time.is_some() {
+                crate::scenario::publish_target(&format!("cam:cut-time:{oid}"), row.rect);
+            }
             let row = hover_times(row, cut_time.as_ref(), made.generated_in(&[oid.as_str()]).filter(|_| state.is_none()));
+            let row = if let Some(wrong) = &wrong { row.on_hover_text(wrong) } else { row };
             let row = match state {
                 Some(Some(done)) => {
                     row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string())
                 }
-                Some(None) => row.on_hover_text(waiting_text(app, w, program, &oid)),
+                Some(None) => row.on_hover_text(waiting_text(app, program, &oid)),
                 None => row,
             };
             // One of several picked: its eye and its menu are for all of them.
@@ -2272,7 +2306,6 @@ fn program_view(
                 };
                 pick_operation(w, &oid, how, &order);
             }
-            let name = name_part(ui, &label, row.rect, indent * 2.0);
             let on_name = |p: Option<egui::Pos2>| p.is_some_and(|p| name.contains(p));
             if w.drag.is_none() && w.sweep.is_none() && row.hovered() && on_name(ui.input(|i| i.pointer.hover_pos())) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -2312,15 +2345,26 @@ fn program_view(
             }
             // Why there is no toolpath is said under its row, also while it is made again.
             let none = crate::manufacture_toolpath_view::no_toolpath(app, ui.ctx(), &made, &oid).filter(|_| !suppressed);
-            if let Some(why) = none {
+            if crate::manufacture_making::stopped(app, &oid) && !made.has(&oid) && !suppressed {
                 ui.horizontal(|ui| {
-                    ui.add_space(indent * 3.0);
+                    ui.add_space(under);
+                    ui_kit::text(ui, tr!("ui.cam.generate_stopped_row"), ui_kit::Text::Note(&format!("cam_stopped_{oid}")));
+                });
+            } else if let Some(why) = none {
+                ui.horizontal(|ui| {
+                    ui.add_space(under);
                     if crate::manufacture_toolpath_view::no_toolpath_line(app, ui, &oid, &why) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }
                 });
             }
         }
+        let programs = crate::manufacture_nc_program::show_rows(app, ui, &nc_rows, &id, w.nc.as_deref());
+        if programs.picked.is_some() {
+            (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), programs.picked);
+            w.also.clear();
+        }
+        asked = programs.action.or(asked);
     }
     // The space under the last row, where a drag up over the rows can start.
     if !rows.is_empty() {
@@ -2353,7 +2397,7 @@ fn program_view(
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation.clone());
     // Not while a drag is still picking: each row it crosses would start the stock over.
     if w.sweep.is_none() {
-        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
+        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, crate::manufacture_making::busy(app));
     }
     // Toolpaths show for what is selected: the picked operations, or a picked setup's operations.
     let selected: Vec<String> = match &w.pick {
@@ -2372,64 +2416,12 @@ fn program_view(
         Some(a) => row_action(app, program, w, a, run),
         None => {}
     }
-    generate_lines(app, ui, program, w, picked_operation.as_deref());
-    // The stock's own line goes under the tree too: beside its box at the top it pushed every row
-    // down as the stock was worked out, and a click landed on the row above.
-    if let Some(note) = crate::manufacture_stock_view::status(ui.ctx()) {
-        ui_kit::text(ui, &note, ui_kit::Text::Note("cam_stock_status"));
-    }
-    // What goes with the buttons at the top ([`pinned`]), for the setup they act on. With several
-    // setups and none picked a running Simulate or Post keeps its line and Stop.
-    let target = target_setup(w, &setups);
-    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
-        crate::manufacture_actions::show(app, ui, target.as_deref());
-    }
-    // The simulation plays the same setup Simulate and Post act on.
-    crate::manufacture_playback_view::panel(app, ui, w.generating.is_some());
-    ui_kit::section(ui, "sc_cam_toolpaths", tr!("ui.cam.toolpaths"), true, |ui| {
-        ui_kit::checkbox(ui, tr!("ui.cam.color_by_feed"), &mut w.feed_colours);
+    if crate::manufacture_toolpath_view::has_colour_key(app, ui.ctx())
+        && rows::fold(ui, "cam_colours", Some("cam_generate"), tr!("ui.cam.line_colors"), "", false)
+    {
         crate::manufacture_toolpath_view::colour_key(app, ui);
-        if ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths")).changed() {
-            app.preferences.cam_live_toolpaths = w.live_on;
-        }
-    });
+    }
     crate::manufacture_print_rows::panel_section(app, ui);
-    ui_kit::section(ui, "sc_cam_tools", tr!("ui.cam.tools"), false, |ui| {
-        if tools.is_empty() {
-            ui_kit::text(ui, tr!("ui.cam_tools_none_yet"), ui_kit::Text::Note("cam_no_tools"));
-        }
-        egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
-            for t in &tools {
-                // A double-click opens the tool's form, as Edit does in the Tools panel (George,
-                // 2026-12-17: "you should be able to edit the tools from here").
-                let row = ui
-                    .horizontal(|ui| {
-                        let size = ui_kit::row_height() * 0.8;
-                        let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                        crate::icons::paint_icon(ui.painter(), at, tool_icon(t), 1.0);
-                        crate::manufacture_tool_offsets::marked(ui, t, |ui| {
-                            ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
-                        });
-                    })
-                    .response;
-                let id = ui.scope_id().with(("cam_tool_row", t["id"].as_str().unwrap_or_default()));
-                let help = tr!("ui.cam_tool_row_edit_help");
-                let hover = crate::manufacture_tool_offsets::words(t).map_or_else(|| help.to_string(), |words| format!("{words}\n{help}"));
-                let row = ui.interact(row.rect, id, egui::Sense::click()).on_hover_text(hover);
-                if row.double_clicked() {
-                    crate::manufacture_tools::edit(app, t);
-                }
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui_kit::icon_label_button(ui, tr!("ui.cam_tools_open"), "list", true, false).clicked() {
-                crate::manufacture_tools::open_library(app);
-            }
-            if ui_kit::icon_label_button(ui, tr!("ui.cam.import_tools"), "import", true, false).clicked() {
-                *import = true;
-            }
-        });
-    });
 }
 
 /// How a click on an operation picks.
@@ -3513,7 +3505,30 @@ pub(crate) fn form_buttons_with(
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> bool {
-    let mut open = true;
+    form_buttons_after(ui, None, main_save, params, run, error).0
+}
+
+/// [`form_buttons`] with `first` (its words, picture and whether it can be pressed) in front, which
+/// saves the form too. Whether the form stays open, and whether `first` was the one pressed.
+pub(crate) fn form_buttons_first(
+    ui: &mut egui::Ui,
+    first: (&str, &str, bool),
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> (bool, bool) {
+    form_buttons_after(ui, Some(first), false, params, run, error)
+}
+
+fn form_buttons_after(
+    ui: &mut egui::Ui,
+    first: Option<(&str, &str, bool)>,
+    main_save: bool,
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> (bool, bool) {
+    let (mut open, mut firsts) = (true, false);
     // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
     let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
     let mut child;
@@ -3527,7 +3542,12 @@ pub(crate) fn form_buttons_with(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_action(ui, tr!("ui.cam.save"), Some("save"), true, main_save).clicked() {
+        if let Some((words, icon, on)) = first {
+            let button = ui_kit::icon_label_button(ui, words, icon, on, false);
+            crate::scenario::publish_target("cam:form-first", button.rect);
+            firsts = button.clicked();
+        }
+        if ui_kit::icon_label_action(ui, tr!("ui.cam.save"), Some("save"), true, main_save).clicked() || firsts {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
@@ -3540,7 +3560,7 @@ pub(crate) fn form_buttons_with(
     });
     // The form stays until its command succeeds (`show` clears it then), so a refusal keeps
     // what was typed.
-    open
+    (open, firsts)
 }
 
 #[cfg(test)]

@@ -1,19 +1,20 @@
 //! Simulation playback in the view: the tool moving along a setup's toolpaths over the stock as
-//! cut so far (George, 2026-12-07: he expects "simulation" to move). The Manufacture panel has
-//! the controls (play, back to start, a slider over the setup's time, speed); the viewport draws
-//! the stock and the tool. The engine reads the setup (`manufacture_playback`) and cuts the
+//! cut so far. Its controls (play, steps, the
+//! setup's time, speed) stand along the bottom of the view ([`bar`]); the viewport draws the stock
+//! and the tool. The engine reads the setup (`manufacture_playback`) and cuts the
 //! stock on threads of their own; the tool's place is asked every frame, the stock a few times
 //! a second, so the tool moves smoothly and the stock follows.
 //!
 //! A picture, not a check: Simulate's report is the check. Nothing here measures or decides.
-//! What Simulate found is handed in as marks ([`set_marks`]): each is drawn on the operations bar
-//! at its move's moment and listed under the controls, and a click goes there.
+//! What Simulate found is handed in as marks ([`set_marks`]): each is drawn on the bar at
+//! its move's moment and listed behind the bar's counts, and a click goes there.
 
 use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
+use solidcraft_engine::cmd::manufacture_play_program::PlayedText;
 use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, TailPiece, ToolOutline, begin_playback};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
 use solidcraft_engine::doc::manufacture::model::Primitive;
@@ -24,6 +25,8 @@ use solidcraft_viewport::vec::Vec3Ops;
 use crate::viewport::Proj;
 use crate::{SolveApp, ui_kit};
 
+#[path = "manufacture_playback_bar.rs"]
+pub(crate) mod bar;
 #[path = "manufacture_playback_scene.rs"]
 pub(crate) mod scene;
 
@@ -72,14 +75,16 @@ const STOCK_EVERY: f64 = 0.1;
 /// Sides of the tool drawn round its axis.
 const TOOL_SIDES: usize = 24;
 
+/// How many lines of the program are shown while it plays.
+const LINES_SHOWN: usize = 5;
+
 /// What the playback is of: the session, its design's revision and the setup.
 type Key = (u64, u64, String);
 
-/// The most marks listed under the controls; the rest are only on the bar.
+/// The most marks listed; the rest are only on the bar.
 const MARKS_LISTED: usize = 20;
 
-/// One thing Simulate found: drawn on the operations bar at its move's moment and listed under the
-/// controls. `red` for a gouge or a collision, else a warning.
+/// One thing Simulate found: drawn on the bar at its move's moment and listed behind its counts. `red` for a gouge or a collision, else a warning.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayMark {
     /// The operation's id.
@@ -162,14 +167,30 @@ struct State {
     marks: Option<Marks>,
     /// The operation the playback starts at once it is read (Simulate on an operation's row).
     start_at: Option<String>,
-    /// Whether the machine is left out of the drawing (the box under the controls). Kept when
-    /// the playback closes.
+    /// Whether the machine is left out of the drawing (the bar's view button). Kept when the
+    /// playback closes.
     hide_machine: bool,
+    /// Whether the program's lines are left out while it is played. Kept as well.
+    hide_program: bool,
     /// The machine as last placed: the playback's time it is for and the bodies. When a pose
     /// is refused, this stays (the last good place) and [`State::machine_refused`] says why.
     machine: Option<(f64, Arc<MachineAt>)>,
     /// The time a pose was refused at, and why; asked again only once the time moves on.
     machine_refused: Option<(f64, String)>,
+    /// Whether the posted program is played, not the toolpaths.
+    program: bool,
+    /// The one picked by hand, if any. Kept when the playback closes.
+    picked: Option<bool>,
+    /// How a playback read again for [`State::program`] goes on.
+    go_on: Option<GoOn>,
+}
+
+/// What a playback read again keeps of the one before it.
+struct GoOn {
+    /// The operation it was on, and how far through it, from 0 to 1.
+    at: Option<(String, f64)>,
+    playing: bool,
+    speed: usize,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -223,7 +244,7 @@ fn close(st: &mut State) {
     if let Some(p) = st.preparing.take() {
         p.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, marks: st.marks.take(), hide_machine: st.hide_machine, ..State::default() };
+    *st = State { speed: st.speed, marks: st.marks.take(), hide_machine: st.hide_machine, hide_program: st.hide_program, picked: st.picked, ..State::default() };
 }
 
 /// Hands the playback what Simulate found in `setup`, and why any of it was `left` unchecked,
@@ -260,13 +281,48 @@ fn found_lines(marks: &[PlayMark], left: &[String], on_bar: bool) -> Vec<(String
     found.into_iter().chain(left.iter().map(|why| (tr!("ui.cam.check_left", why = why).to_string(), true))).collect()
 }
 
-/// Opens the playback of `setup` and starts reading it.
-fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
+/// The operation the open playback is cutting, lit in the panel's list.
+pub(crate) fn cutting(ctx: &egui::Context) -> Option<String> {
+    let shared = state(ctx);
+    let st = shared.lock().ok().filter(|st| st.on)?;
+    let (_, player) = st.player.as_ref()?;
+    player.operation(st.at).map(|o| o.id.clone())
+}
+
+/// The program line played now, for tests; `None` when the toolpaths are.
+#[cfg(test)]
+pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
+    let shared = state(ctx);
+    let st = shared.lock().ok()?;
+    let (_, player) = st.player.as_ref()?;
+    Some(player.line(st.at)?.line)
+}
+
+/// Whether the switch stands on G-code, for tests.
+#[cfg(test)]
+pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| st.program)
+}
+
+/// The speed picked, for tests.
+#[cfg(test)]
+pub(crate) fn speed_picked(ctx: &egui::Context) -> f64 {
+    state(ctx).lock().map_or(0.0, |st| SPEEDS[st.speed])
+}
+
+/// Opens the playback of `setup` and starts reading it; it goes on as `go_on` says, else from the start.
+fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on: Option<GoOn>) {
     close(st);
     st.on = true;
+    st.go_on = go_on;
     let key = (app.session.uid, app.session.work_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
-        Ok(job) => job,
+        Ok(job) => {
+            // Unless picked: the G-code with a Haas, the toolpaths with no machine or one whose
+            // programs can't be read back.
+            st.program = st.picked.unwrap_or_else(|| job.has_program());
+            if st.program { job.from_program() } else { job }
+        }
         Err(e) => {
             st.failed = Some(e);
             return;
@@ -293,10 +349,44 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     }
 }
 
+/// Reads the setup again to play the program it posts, or its toolpaths, from the same place on.
+fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bool) {
+    let Some((key, player)) = st.player.clone() else { return };
+    let at = player.operation(st.at).map(|o| {
+        let long = o.end - o.start;
+        (o.id.clone(), if long > 0.0 { ((st.at - o.start) / long).clamp(0.0, 1.0) } else { 0.0 })
+    });
+    let go_on = GoOn { at, playing: st.playing, speed: st.speed };
+    st.picked = Some(program);
+    open(app, ctx, st, &key.2, Some(go_on));
+    st.opened = ctx.input(|i| i.time);
+}
+
+/// The lines of a program round the one being run (from 1), that one marked with an arrow: what
+/// the control's screen shows. Always [`LINES_SHOWN`] rows, one longer than `wide` characters cut
+/// short, so what is under them holds still.
+pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>, wide: usize) -> String {
+    let rows = (0..LINES_SHOWN).map(|k| {
+        let (program, line) = run.filter(|(_, line)| *line > 0)?;
+        let at = line.checked_add(k)?.checked_sub(LINES_SHOWN / 2)?;
+        let row = format!("{} {}", if at == line { '>' } else { ' ' }, program.row(at)?);
+        Some(if row.chars().count() > wide { row.chars().take(wide.saturating_sub(1)).chain(['…']).collect() } else { row })
+    });
+    rows.map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n")
+}
+
 fn ready(st: &mut State, key: Key, player: Player) {
     st.speed = first_speed(player.duration());
     st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
+    if let Some(GoOn { at, playing, speed }) = st.go_on.take() {
+        (st.playing, st.speed) = (playing, speed);
+        if let Some((operation, part)) = at
+            && let Some(o) = player.operations().iter().find(|o| o.id == operation)
+        {
+            st.at = o.start + (o.end - o.start) * part;
+        }
+    }
     st.moved = None;
     st.machine = None;
     st.machine_refused = None;
@@ -539,157 +629,6 @@ fn place_machine(st: &mut State) {
     }
 }
 
-/// The lines under the controls about the machine: the box that hides it, that its work offset
-/// is made up when the setup does not say where it sits, and why it is held still.
-fn machine_lines(app: &SolveApp, ui: &mut egui::Ui, st: &mut State, setup: &str) {
-    if st.machine.is_none() && st.machine_refused.is_none() {
-        return;
-    }
-    let mut show = !st.hide_machine;
-    let shown = ui_kit::checkbox(ui, tr!("ui.cam.playback_show_machine"), &mut show).on_hover_text(tr!("help.cam.playback_show_machine"));
-    crate::scenario::publish_target("cam:playback-show-machine", shown.rect);
-    st.hide_machine = !show;
-    if st.hide_machine {
-        return;
-    }
-    if app.session.doc.manufacture.setup(setup).is_some_and(|s| s.offset_place.is_none()) {
-        ui_kit::text(ui, tr!("ui.cam.playback_machine_made_up"), ui_kit::Text::Note("cam_playback_machine_made_up"));
-    }
-    if let Some((_, why)) = &st.machine_refused {
-        // Held only if it was ever placed; a refused first pose has nothing to hold (Ben, #488).
-        if st.machine.is_some() {
-            ui_kit::text(ui, &tr!("ui.cam.playback_machine_held", why = why), ui_kit::Text::Report("cam_playback_machine_held", true));
-        } else {
-            ui_kit::text(ui, &tr!("ui.cam.playback_machine_cant", why = why), ui_kit::Text::Report("cam_playback_machine_cant", true));
-        }
-    }
-}
-
-/// The playback's part of the Manufacture panel once Simulate has opened it: its controls.
-pub(crate) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, generating: bool) {
-    let shared = state(ui.ctx());
-    let Ok(mut st) = shared.lock() else { return };
-    if !st.on {
-        return;
-    }
-    if !generating && let Some(setup) = st.waiting.take() {
-        // `open` starts afresh: keep the operation Simulate was pressed on.
-        let start_at = st.start_at.take();
-        open(app, ui.ctx(), &mut st, &setup);
-        st.start_at = start_at;
-    }
-    tick(app, ui.ctx(), &mut st);
-    if !st.on {
-        return;
-    }
-    if let Some(why) = st.failed.clone() {
-        ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
-    } else if let Some((key, player)) = st.player.clone() {
-        let marks = marks_for(&mut st, &key.2, crate::manufacture_actions::revision(app, &key.2)).map(|m| (m.list.clone(), m.left.clone()));
-        controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, marks.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice())));
-        machine_lines(app, ui, &mut st, &key.2);
-    } else {
-        // Until it plays, the time since Simulate was pressed counts up, so a long first read
-        // (toolpaths still generating, the stock being cut) is seen to be working (Bill's run on
-        // 102936, 2026-12-10: nine quiet seconds).
-        let words = if st.waiting.is_some() { tr!("ui.cam.playback_waiting_generate") } else { tr!("ui.cam.playback_getting_ready") };
-        let waited = clock((ui.input(|i| i.time) - st.opened).max(0.0));
-        ui_kit::text(ui, &format!("{words} {waited}"), ui_kit::Text::Note("cam_playback_getting_ready"));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-    }
-    // The button out of it is the Simulate button itself, at the top of the panel
-    // ([`crate::manufacture_actions::buttons`]).
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        close(&mut st);
-    }
-}
-
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, lines: &mut u8, found_by_it: Option<(&[PlayMark], &[String])>) {
-    let duration = player.duration();
-    // The same five controls as History, so they read the same: to the start, back one move,
-    // play or pause, on one move, to the end.
-    let t = Tokens::get();
-    let (row, _) = ui.allocate_exact_size(egui::vec2(ui_kit::history_controls_width(5), t.space_24), egui::Sense::hover());
-    let labels = ui_kit::PlayLabels { play: tr!("help.cam.playback_play"), stop: tr!("help.cam.playback_pause") };
-    for (k, control) in ui_kit::HistoryTransport::WITH_PLAY.into_iter().enumerate() {
-        let left = row.left() + k as f32 * (t.space_24 + t.space_2);
-        let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(t.space_24, t.space_24));
-        if control.show_as(ui, rect, st.playing, "cam:playback-", labels).clicked() {
-            press(st, control, player.duration(), |at, forward| player.step(at, forward));
-        }
-    }
-    let mut at = st.at;
-    let slider = ui_kit::slider(ui, &mut at, 0.0..=duration.max(f64::MIN_POSITIVE), ui_kit::Slider { show_value: false, ..Default::default() });
-    let above = slider.rect;
-    crate::scenario::publish_target("cam:playback-slider", above);
-    if slider.on_hover_text(tr!("help.cam.playback_slider")).changed() {
-        st.at = at.clamp(0.0, duration);
-        // A drag takes the playback over: it waits where it is let go.
-        st.playing = false;
-    }
-    let marks = found_by_it.map_or(&[][..], |(marks, _)| marks);
-    let found: Vec<Option<f64>> = marks.iter().map(|m| player.time_of(&m.operation, m.move_index?)).collect();
-    if let Some(start) = strip(ui, above, player, st.at, marks, &found) {
-        st.at = start;
-        st.playing = false;
-    }
-    let (name, tool) = player.operation(st.at).map_or((String::new(), String::new()), |o| (o.name.clone(), o.tool.clone()));
-    let line = tr!("ui.cam.playback_at", operation = &name, tool = &tool, at = &clock(st.at), total = &clock(duration));
-    ui_kit::text(ui, &line, ui_kit::Text::Note("cam_playback_at"));
-    let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
-    let mut picked = usize::from(*lines).min(Lines::EVERY.len() - 1);
-    let names = [tr!("ui.all"), tr!("ui.cam.playback_lines_tail"), tr!("ui.cam.playback_lines_none")];
-    ui_kit::choice_row(ui, tr!("ui.cam.playback_lines"), "cam_playback_lines", &mut picked, &names).on_hover_text(tr!("help.cam.playback_lines"));
-    *lines = picked as u8;
-    if let Some((_, why)) = &st.stuck {
-        ui_kit::text(ui, &tr!("ui.cam.playback_stock_stuck", why = why), ui_kit::Text::Report("cam_playback_stock_stuck", true));
-    }
-    // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
-    match found_by_it {
-        None => {
-            ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
-        }
-        Some((marks, left)) => {
-            for (k, (line, red)) in found_lines(marks, left, found.iter().any(Option::is_some)).into_iter().enumerate() {
-                let key = format!("cam_playback_found_{k}");
-                let quiet = marks.is_empty() && !red;
-                ui_kit::text(ui, &line, if quiet { ui_kit::Text::Note(&key) } else { ui_kit::Text::Report(&key, red) });
-            }
-            for (k, (mark, at)) in marks.iter().zip(&found).take(MARKS_LISTED).enumerate() {
-                let key = format!("cam_playback_mark_{k}");
-                if mark.move_index.is_none() {
-                    ui_kit::text(ui, &mark.text, ui_kit::Text::Report(&key, mark.red));
-                    continue;
-                }
-                let Some(at) = *at else {
-                    ui_kit::text(ui, &tr!("ui.cam.playback_mark_missing", text = &mark.text), ui_kit::Text::Report(&key, mark.red));
-                    continue;
-                };
-                let line = format!("{} · {}", clock(at), mark.text);
-                let row = ui_kit::text(ui, &line, ui_kit::Text::Report(&key, mark.red));
-                let row = ui.interact(row.rect, egui::Id::unique(&key), egui::Sense::click()).on_hover_text(tr!("help.cam.playback_mark"));
-                if row.clicked() {
-                    st.at = at.clamp(0.0, duration);
-                    st.playing = false;
-                }
-            }
-            if marks.len() > MARKS_LISTED {
-                let more = (marks.len() - MARKS_LISTED).to_string();
-                ui_kit::text(ui, &tr!("ui.cam.playback_marks_more", count = &more), ui_kit::Text::Note("cam_playback_marks_more"));
-            }
-        }
-    }
-    if !player.skipped().is_empty() {
-        let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");
-        ui_kit::text(ui, &tr!("ui.cam.playback_skipped", names = &names), ui_kit::Text::Report("cam_playback_skipped", true));
-    }
-    for (k, note) in player.notes().iter().enumerate() {
-        ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));
-    }
-}
-
 /// What one of the five controls does to a playback `duration` seconds long; `step` is the
 /// player's (the time one move on or back from a time).
 fn press(st: &mut State, control: ui_kit::HistoryTransport, duration: f64, step: impl Fn(f64, bool) -> f64) {
@@ -731,63 +670,6 @@ fn part_of(duration: f64, t: f64) -> f32 {
 /// (`None` stays `None`: that move is not played, so it has no place on the bar).
 pub(crate) fn mark_places(duration: f64, found: &[Option<f64>]) -> Vec<Option<f32>> {
     found.iter().map(|t| t.map(|t| part_of(duration, t))).collect()
-}
-
-/// The bar under the slider: one block for each played operation (every other one lighter, the
-/// one being played in the accent color), a warning mark where an operation is skipped, and
-/// Simulate's marks (red or warning) at the moments `found` for them. Hovering names what is
-/// under the pointer; a click answers the time to go to: a mark's, else the operation's start.
-fn strip(ui: &mut egui::Ui, above: egui::Rect, player: &Player, at: f64, marks: &[PlayMark], found: &[Option<f64>]) -> Option<f64> {
-    let t = Tokens::get();
-    let (bar, hover) = ui.allocate_exact_size(egui::vec2(above.width(), 8.0), egui::Sense::click());
-    crate::scenario::publish_target("cam:playback-operations", bar);
-    let ops = player.operations();
-    let played: Vec<(f64, f64)> = ops.iter().map(|o| (o.start, o.end)).collect();
-    let places: Vec<f64> = player.skipped().iter().map(|k| k.at).collect();
-    let (blocks, skips) = lanes(player.duration(), &played, &places);
-    let x = |f: f32| bar.left() + f * bar.width();
-    let now = player.operation(at).map(|o| o.id.as_str());
-    let painter = ui.painter();
-    let mut named = None;
-    let mut picked = None;
-    for (k, (&(a, b), op)) in blocks.iter().zip(ops).enumerate() {
-        // A hair's gap between blocks, so two operations never read as one.
-        let block = egui::Rect::from_min_max(egui::pos2(x(a), bar.top() + 2.0), egui::pos2((x(b) - 1.0).max(x(a) + 1.0), bar.bottom()));
-        // The others in the same blue, lighter, every other one a shade apart: a near-black block
-        // read as "missing" (Bill's run, 2026-12-10).
-        let colour = if now == Some(op.id.as_str()) { t.accent } else { shade(t.accent, 1.0, if k % 2 == 0 { 120 } else { 80 }) };
-        painter.rect_filled(block, 1.0, colour);
-        if hover.hover_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
-            named = Some(tr!("help.cam.playback_operation", operation = &op.name, time = &clock(op.end - op.start)).to_string());
-        }
-        if hover.clicked() && hover.interact_pointer_pos().is_some_and(|p| p.x >= block.left() && p.x <= block.right()) {
-            picked = Some(op.start);
-        }
-    }
-    for (&f, skip) in skips.iter().zip(player.skipped()) {
-        let mark = egui::Rect::from_min_max(egui::pos2(x(f) - 1.5, bar.top()), egui::pos2(x(f) + 1.5, bar.bottom()));
-        painter.rect_filled(mark, 0.0, t.warning);
-        if hover.hover_pos().is_some_and(|p| (p.x - x(f)).abs() <= 4.0) {
-            named = Some(tr!("ui.cam.playback_skipped", names = &format!("'{}'", skip.name)).to_string());
-        }
-    }
-    // Simulate's marks go over the blocks and win a click: they are what the bar is read for.
-    let near = |p: egui::Pos2, f: f32| (p.x - x(f)).abs() <= 4.0;
-    for ((&place, mark), &time) in mark_places(player.duration(), found).iter().zip(marks).zip(found) {
-        let (Some(f), Some(time)) = (place, time) else { continue };
-        let tick = egui::Rect::from_min_max(egui::pos2(x(f) - 1.0, bar.top() - 2.0), egui::pos2(x(f) + 1.0, bar.bottom()));
-        painter.rect_filled(tick, 0.0, if mark.red { t.error } else { t.warning });
-        if hover.hover_pos().is_some_and(|p| near(p, f)) {
-            named = Some(format!("{} · {}", clock(time), mark.text));
-        }
-        if hover.clicked() && hover.interact_pointer_pos().is_some_and(|p| near(p, f)) {
-            picked = Some(time);
-        }
-    }
-    if let Some(named) = named {
-        hover.on_hover_text(named);
-    }
-    picked
 }
 
 fn shade(c: Color32, by: f32, alpha: u8) -> Color32 {

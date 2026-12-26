@@ -20,6 +20,7 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
+use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
 use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, Toolpaths, drawn, gather, shown};
 use super::manufacture_toolpath::{ShownRole, piece_role};
 use crate::Session;
@@ -87,6 +88,8 @@ pub struct TailPiece {
 pub struct PlaybackJob {
     session: Session,
     setup: String,
+    /// Whether to play the posted program.
+    program: bool,
 }
 
 /// Starts the playback of `setup`: refused at once when there is no such setup or it has no
@@ -99,10 +102,25 @@ pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
     if !found.operations.iter().any(|o| !o.suppressed) {
         return Err("this setup has no toolpath to play".into());
     }
-    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
+    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string(), program: false })
 }
 
 impl PlaybackJob {
+    /// Plays the program the setup posts, not its toolpaths, as far as it can be read back
+    /// ([`super::manufacture_play_program`]).
+    #[must_use]
+    pub fn from_program(self) -> PlaybackJob {
+        PlaybackJob { program: true, ..self }
+    }
+
+    /// Whether the setup has a machine whose programs can be read back, so that its G-code can be
+    /// played. With none, or another make's, only its toolpaths can.
+    pub fn has_program(&self) -> bool {
+        let mfg = &self.session.doc.manufacture;
+        let id = mfg.setup(&self.setup).and_then(|s| s.machine.as_deref());
+        mfg.machines.iter().any(|m| Some(m.id.as_str()) == id && super::manufacture_play_program::reads_back(m))
+    }
+
     /// The setup it is for.
     pub fn setup(&self) -> &str {
         &self.setup
@@ -127,7 +145,10 @@ impl PlaybackJob {
     /// # Errors
     /// As [`PlaybackJob::build`].
     pub fn open(self, stop: &AtomicBool) -> Result<Player, String> {
-        let (playback, mut notes, tenon, roles) = self.plan(None, stop)?;
+        let mut said = Vec::new();
+        let program = if self.program { self.posted(stop, &mut said)? } else { None };
+        let (playback, mut notes, tenon, roles) = self.plan(None, program.as_deref(), stop)?;
+        notes.extend(said);
         let s = &self.session;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
@@ -148,25 +169,56 @@ impl PlaybackJob {
             notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
             played_machine(mfg, &placed, &ops, &mut notes)
         });
-        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine, roles })
+        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine, roles, program })
+    }
+
+    /// The setup's program, posted in memory and read back; `None`, and why in `notes`, when none
+    /// of it can be played.
+    fn posted(&self, stop: &AtomicBool, notes: &mut Vec<String>) -> Result<Option<Arc<ProgramRuns>>, String> {
+        let cancel = || stop.load(Ordering::Relaxed);
+        let s = &self.session;
+        let st = s.world_state().map_err(|e| e.to_string())?;
+        let setup = s.doc.manufacture.setup(&self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
+        match ProgramRuns::of(s, &st, setup, &cancel, notes) {
+            _ if cancel() => Err(STOPPED.into()),
+            Ok(program) => Ok(Some(Arc::new(program))),
+            Err(why) => {
+                notes.push(format!("The toolpaths are played, not the program: {why}"));
+                Ok(None)
+            }
+        }
     }
 
     /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
     /// the notes of reading the setup, its blank's tenon and each played toolpath's moves' roles.
-    fn plan(&self, cell: Option<f64>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>, Roles), String> {
+    /// The operations read from `program` play its moves.
+    fn plan(&self, cell: Option<f64>, program: Option<&ProgramRuns>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>, Roles), String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
         let gathered = gather(s, &st, si, None, Toolpaths::Made(stop), &cancel)?;
-        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let (mut runs, bodies) = (gathered.runs(), gathered.bodies());
         let notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {
                 Some(first) => format!("nothing to play: {first}"),
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
+        }
+        let mut roles: Roles =
+            runs.last().map_or(&[][..], |r| &r.operations).iter().map(|o| (o.toolpath.operation.clone(), roles_of(o.toolpath))).collect();
+        if let (Some(p), Some(played)) = (program, runs.last_mut()) {
+            for op in &mut played.operations {
+                let Some(posted) = p.toolpath(&op.toolpath.operation) else { continue };
+                // The tail is drawn in the kinds of the toolpath's own moves, which the program
+                // doesn't say.
+                if let Some(own) = roles.get_mut(&op.toolpath.operation) {
+                    *own = p.own_moves(&op.toolpath.operation).into_iter().map(|m| own.get(m).copied().unwrap_or(ShownRole::Cut)).collect();
+                }
+                op.toolpath = posted;
+            }
         }
         // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
         let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
@@ -176,7 +228,6 @@ impl PlaybackJob {
         let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
             return Err(STOPPED.into());
         };
-        let roles = runs.last().map_or(&[][..], |r| &r.operations).iter().map(|o| (o.toolpath.operation.clone(), roles_of(o.toolpath))).collect();
         Ok((playback, notes, gathered.tenon(), roles))
     }
 }
@@ -284,6 +335,8 @@ pub struct Player {
     tenon: Option<DrawnTenon>,
     machine: Option<PlayedMachine>,
     roles: Roles,
+    /// The posted program, when it is what is played.
+    program: Option<Arc<ProgramRuns>>,
 }
 
 impl Player {
@@ -314,7 +367,7 @@ impl Player {
                     let (nx, ny) = end.dexels.dims();
                     let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
                     let cell = (used * 2.0).max(fits);
-                    let (coarser, ..) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), stop)?;
+                    let (coarser, ..) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), self.program.as_deref(), stop)?;
                     *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
                 }
                 Err(e) => return Err(e.to_string()),
@@ -352,7 +405,8 @@ impl Player {
     /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
     #[must_use]
     pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
-        self.playback().time_of(operation, move_index)
+        let played = self.program.as_ref().map_or(move_index, |p| p.played_move(operation, move_index));
+        self.playback().time_of(operation, played)
     }
 
     /// One toolpath move on (`forward`) or back from `t`: the time to show next. See
@@ -390,6 +444,21 @@ impl Player {
             }
         }
         out
+    }
+
+    /// The programs played, in the order they run; empty when the toolpaths are.
+    #[must_use]
+    pub fn programs(&self) -> &[PlayedText] {
+        self.program.as_ref().map_or(&[], |p| &p.texts)
+    }
+
+    /// The program line being run at `t`. `None` when the toolpaths are played, in an operation
+    /// that is played from its toolpath. Cheap.
+    #[must_use]
+    pub fn line(&self, t: f64) -> Option<ProgramLine> {
+        let program = self.program.as_ref()?;
+        let pose = self.pose(t)?;
+        program.line(&self.ops.get(pose.operation)?.id, pose.pose.move_index)
     }
 
     /// The operation being run at `t`.

@@ -509,7 +509,8 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
     };
     let mut toggle: Option<(Vec<u64>, bool)> = None;
     let mut card = false;
-    ui_kit::section(ui, "sc_cam_print", tr!("ui.cam.print"), true, |ui| {
+    let summary = prints.first().map_or_else(|| tr!("ui.cam.print_none_short").to_string(), |p| p.1.clone());
+    if crate::manufacture_rows::fold(ui, "cam_print", Some("measure"), tr!("ui.cam.print"), &summary, false) {
         if prints.is_empty() {
             ui_kit::text(ui, tr!("ui.cam.print_none"), ui_kit::Text::Note("cam_print_none"));
         }
@@ -526,7 +527,7 @@ pub(crate) fn panel_section(app: &mut SolveApp, ui: &mut egui::Ui) {
         if ui_kit::icon_label_button(ui, tr!("cmd.print_rows"), "measure", true, false).clicked() {
             card = true;
         }
-    });
+    }
     if let Some((planes, hidden)) = toggle {
         // The print's planes together: one undo step, all or none (Vera).
         let steps: Vec<(&str, Value)> =

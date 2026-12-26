@@ -87,6 +87,9 @@ impl Flat {
     /// both have lost the outer one, the rest runs the other way round and holds less than
     /// nothing. The edges reach the face's own box (`bound`), too, which was made another way;
     /// that of a curved edge may be drawn round it well wide, so only straight ones are held to it.
+    ///
+    /// An inner loop lost from the face and from its edges can't be seen: the face then reads as
+    /// covering its hole, which keeps [`Near::least`] safe but makes [`Near::most`] too small there.
     pub(crate) fn new(record: &Brep, tolerance: f64, face: usize, plane: [Vec3; 2], bound: &FaceBound, lines: &[Vec<Vec3>]) -> Option<Flat> {
         let [origin, normal] = plane;
         let least = if normal.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };

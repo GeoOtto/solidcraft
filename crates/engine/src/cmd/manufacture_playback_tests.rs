@@ -213,3 +213,124 @@ fn a_toolpaths_cut_time_is_the_same_on_its_row_in_simulate_and_on_the_playback()
     let player = begin_playback(&s, &setup).unwrap().build(&AtomicBool::new(false)).unwrap();
     assert!((player.duration() - on.total()).abs() < 0.05, "played in {} s, {on:?}", player.duration());
 }
+
+/// Puts the VF-2 of the post's tests on `setup`.
+fn on_the_vf2(s: &mut crate::Session, setup: &str) {
+    let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    mfg.machines.push(crate::cmd::manufacture_output::tests::vf2());
+    mfg.setup_mut(setup).unwrap().machine = Some("vf2ss".into());
+}
+
+#[test]
+fn a_setup_played_from_its_program_cuts_the_same_stock_and_says_the_line() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    // Two of one name, told apart by their order.
+    let ops: Vec<String> = (0..2).map(|_| add_op(&mut s, &setup, pocket.clone())).collect();
+    for op in &ops {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Pocket"}));
+    }
+    let go = AtomicBool::new(false);
+    // No machine: the toolpaths are played, and it says why.
+    let bare = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    assert!(bare.programs().is_empty() && bare.line(1.0).is_none(), "{:?}", bare.programs());
+    assert!(bare.notes().iter().any(|n| n.contains("toolpaths are played") && n.contains("no machine")), "{:?}", bare.notes());
+    on_the_vf2(&mut s, &setup);
+    let own = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    assert!(own.programs().is_empty() && own.line(1.0).is_none());
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    assert!(!player.notes().iter().any(|n| n.contains("played")), "{:?}", player.notes());
+    assert_eq!(player.operations().iter().map(|o| &o.id).collect::<Vec<_>>(), ops.iter().collect::<Vec<_>>());
+    let (a, b) = (own.stock(own.duration(), &go).unwrap(), player.stock(player.duration(), &go).unwrap());
+    assert!((volume(&a) - volume(&b)).abs() < 1.0, "{} vs {}", volume(&a), volume(&b));
+    // The line runs forward with the clock, and each says where the tool is then.
+    let [program] = player.programs() else { panic!("{:?}", player.programs()) };
+    let lines: Vec<&str> = program.text.lines().collect();
+    let mut last = 0;
+    for k in 0..=200 {
+        let at = player.line(player.duration() * f64::from(k) / 200.0).unwrap();
+        assert!(at.program == 0 && at.line >= last, "{at:?} after {last}");
+        last = at.line;
+        let text = lines[at.line - 1];
+        assert!(text.contains(['X', 'Y', 'Z', 'I', 'J']), "{}: {text}", at.line);
+    }
+    // The first operation's lines come before the second's comment, the second's after it.
+    let comments: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| **l == "(POCKET)").map(|(i, _)| i + 1).collect();
+    assert_eq!(comments.len(), 2, "{}", program.text);
+    let line_in = |k: usize| player.line((player.operations()[k].start + player.operations()[k].end) / 2.0).unwrap().line;
+    assert!(comments[0] < line_in(0) && line_in(0) < comments[1] && comments[1] < line_in(1), "{comments:?} {} {}", line_in(0), line_in(1));
+    // A place found on the toolpath is the same place on the program's clock.
+    let st = s.world_state().unwrap();
+    let (tp, _, _) = crate::cmd::manufacture_toolpath::toolpath_of(&s, &st, &ops[0]).unwrap();
+    let middle = tp.moves.len() / 2;
+    let (p, q) = (own.pose(own.time_of(&ops[0], middle).unwrap()).unwrap(), player.pose(player.time_of(&ops[0], middle).unwrap()).unwrap());
+    let off = (p.pose.tip.x - q.pose.tip.x).abs().max((p.pose.tip.y - q.pose.tip.y).abs()).max((p.pose.tip.z - q.pose.tip.z).abs());
+    assert!(off < 0.01, "{p:?} {q:?}");
+}
+
+#[test]
+fn what_the_program_cannot_be_followed_in_is_played_from_its_toolpath_and_a_probe_never_cuts() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, front_bottom_edge, hole_face, probe_tool};
+    let (mut s, setup) = plate();
+    on_the_vf2(&mut s, &setup);
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let (floor, hole, edge) = (floor_face(&s), hole_face(&s), front_bottom_edge(&s));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let mut named = |name: &str, comp: &str, kind| {
+        let op = add_op(&mut s, &setup, kind);
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": name, "compensation": comp}));
+    };
+    named("Pocket", "computer", json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    named("Holes", "computer", json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "peck", "peck": 2.0}}));
+    named("Side by wear", "wear", contour.clone());
+    named("Side by control", "control", contour);
+    run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "P", "name": "Probe side", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+               "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+    );
+    let go = AtomicBool::new(false);
+    let own = begin_playback(&s, &setup).unwrap().build(&go).unwrap();
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    let said: Vec<&String> = player.notes().iter().filter(|n| n.contains("from its toolpath")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("'Side by control'") && said[0].contains("line "), "{:?}", player.notes());
+    // Each of the others says its line, half way through it.
+    let lines: Vec<(&str, bool)> = player.operations().iter().map(|o| (o.name.as_str(), player.line((o.start + o.end) / 2.0).is_some())).collect();
+    assert_eq!(lines, [("Pocket", true), ("Holes", true), ("Side by wear", true), ("Side by control", false)], "{:?}", player.notes());
+    // The probe is played by neither, though its moves are in the program.
+    assert!(player.programs()[0].text.contains("PROBE SIDE"), "{}", player.programs()[0].text);
+    let (a, b) = (own.stock(own.duration(), &go).unwrap(), player.stock(player.duration(), &go).unwrap());
+    assert!((volume(&a) - volume(&b)).abs() < 1.0, "{} vs {}", volume(&a), volume(&b));
+}
+
+/// A toolpath is never played with another one's moves for having its name.
+#[test]
+fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
+    use solidcraft_kernel::FaceSurface;
+
+    use crate::cmd::manufacture_toolpath::tests::{face_named, positional};
+    let go = AtomicBool::new(false);
+    // The first of two is refused by the post (a tilted plane on a vertical): the name in the
+    // program is the second's.
+    let (mut s, setup) = plate();
+    on_the_vf2(&mut s, &setup);
+    run(&mut s, "solid.cylinder", json!({"radius": 2, "height": 8, "base": [30, 0, 10], "axis": [0, 1, 0], "operation": "cut", "targets": ["Part"]}));
+    let side = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 2.0).abs() < 1e-9));
+    let floor = floor_face(&s);
+    let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let tilted = positional(json!({"strategy": "drill", "holes": [side], "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    for kind in [tilted, pocket.clone()] {
+        let op = add_op(&mut s, &setup, kind);
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": "One name"}));
+    }
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
+    let middle = |k: usize| (player.operations()[k].start + player.operations()[k].end) / 2.0;
+    assert!(player.line(middle(0)).is_none() && player.line(middle(1)).is_some(), "{:?}", player.notes());
+    let said: Vec<&String> = player.notes().iter().filter(|n| n.contains("from its toolpath")).collect();
+    assert!(said.len() == 1 && said[0].contains("left out of the program"), "{:?}", player.notes());
+}

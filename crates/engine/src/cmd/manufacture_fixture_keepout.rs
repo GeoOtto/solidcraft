@@ -355,6 +355,14 @@ fn keep(asked: Asked, read: &FixtureKeepout) {
     }
 }
 
+/// Lets go of every reading: a design was closed, whose bodies they hold, or the computer is nearly
+/// out of memory. The next toolpath reads its fixtures again.
+pub(crate) fn let_go() {
+    if let Ok(mut all) = READ.lock() {
+        all.clear();
+    }
+}
+
 fn read_keepout(
     setup: &Setup,
     design: &[(String, Body)],

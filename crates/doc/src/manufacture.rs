@@ -46,6 +46,9 @@ pub struct Manufacture {
     /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_part: Option<String>,
+    /// The setups' saved programs, in the order the panel lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nc_programs: Vec<crate::manufacture_program::NcProgram>,
 }
 
 /// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
@@ -72,6 +75,7 @@ impl Manufacture {
             && self.setups.is_empty()
             && self.prints.is_empty()
             && self.short_part.is_none()
+            && self.nc_programs.is_empty()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {

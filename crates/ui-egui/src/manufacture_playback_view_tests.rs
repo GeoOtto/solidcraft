@@ -242,3 +242,147 @@ fn the_tail_is_never_a_speck_nor_the_whole_job() {
     assert_eq!(tail_length(&tool(0.5)), [25.4, 40.0]);
     assert_eq!(tail_length(&ToolOutline::default()), [25.4, 25.4]);
 }
+
+#[test]
+fn the_lines_round_the_one_being_run_are_always_as_many() {
+    let program = PlayedText::new(20, "%\nO00020\nG20\nG0 X1.\nG1 Z-.1\nX2.\nM30\n%".into());
+    let rows = |line| lines_round(Some((&program, line)), 40).split('\n').map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(rows(5), ["  G20", "  G0 X1.", "> G1 Z-.1", "  X2.", "  M30"]);
+    assert_eq!(rows(1), ["", "", "> %", "  O00020", "  G20"]);
+    assert_eq!(rows(2), ["", "  %", "> O00020", "  G20", "  G0 X1."]);
+    assert_eq!(rows(8), ["  X2.", "  M30", "> %", "", ""]);
+    assert_eq!(rows(0), vec![""; LINES_SHOWN]);
+    assert_eq!(rows(usize::MAX), vec![""; LINES_SHOWN]);
+    assert_eq!(lines_round(Some((&program, 5)), 8), "  G20\n  G0 X1.\n> G1 Z-…\n  X2.\n  M30");
+    assert_eq!(lines_round(None, 40).split('\n').count(), LINES_SHOWN);
+}
+
+/// Simulate pressed on `setup`, up to its first picture.
+fn played(h: &mut Harness, setup: &str, what: &str) {
+    start(&h.ctx, setup, None);
+    crate::manufacture_window::tests::wait_for(h, what, &|h| phase(&h.ctx) == "playing");
+    h.frames(2);
+}
+
+fn spot(id: &str) -> egui::Pos2 {
+    crate::scenario::handle_at(id).unwrap_or_else(|| panic!("{id} is drawn"))
+}
+
+fn click(h: &mut Harness, id: &str) {
+    h.step(&serde_json::json!({"click": {"handle": id}})).unwrap();
+    h.frames(2);
+}
+
+/// The simulation plays along the bottom of the view, and the panel
+/// keeps its toolpaths, the one being cut lit.
+#[test]
+fn the_simulation_is_worked_from_the_bar_along_the_bottom_of_the_view() {
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    assert_eq!((bar::card_rect(&h.ctx), cutting(&h.ctx)), (None, None));
+    played(&mut h, &setup, "playing");
+    let view = h.app.viewport.rect.unwrap();
+    let card = bar::card_rect(&h.ctx).unwrap();
+    assert!(view.contains_rect(card) && card.height() < 160.0, "{card:?} in {view:?}");
+    let mut covered = crate::shell::covered_rects(&h.app);
+    covered.extend(h.app.viewport.layout.as_ref().map(|l| l.navigation));
+    assert!(covered.iter().all(|r| !r.shrink(1.0).intersects(card)), "{covered:?} over {card:?}");
+    // As low as it goes: any lower it would leave the view or stand on another bar.
+    let lower = card.translate(egui::vec2(0.0, 32.0));
+    assert!(!view.contains_rect(lower) || covered.iter().any(|r| r.intersects(lower)), "{card:?} in {view:?} beside {covered:?}");
+    // Play and pause, and the speed, which is kept.
+    let on = |h: &Harness| state(&h.ctx).lock().map(|st| (st.playing, st.at)).unwrap();
+    if on(&h).0 {
+        click(&mut h, "cam:playback-play");
+    }
+    assert!(!on(&h).0);
+    click(&mut h, "cam:playback-speed");
+    click(&mut h, "dialog:list:cam_playback_speed:100x");
+    assert_eq!(speed_picked(&h.ctx), 100.0);
+    // A press on the strip goes to that moment, and the toolpath cut then is the one lit.
+    let end = state(&h.ctx).lock().unwrap().player.as_ref().unwrap().1.duration();
+    let strip = spot("cam:playback-slider");
+    h.step(&serde_json::json!({"click": [strip.x, strip.y]})).unwrap();
+    h.frames(2);
+    assert!((on(&h).1 / end - 0.5).abs() < 0.02 && !on(&h).0, "{} of {end}", on(&h).1);
+    click(&mut h, "cam:playback-first");
+    assert_eq!((on(&h).1, cutting(&h.ctx)), (0.0, Some(ids[0].clone())));
+    click(&mut h, "cam:playback-last");
+    assert_eq!((on(&h).1, cutting(&h.ctx)), (end, Some(ids[1].clone())));
+    // Which lines show, kept for the next time.
+    click(&mut h, "cam:playback-lines:tail");
+    assert_eq!(h.app.preferences.cam_play_lines, 1);
+    click(&mut h, "cam:playback-lines:all");
+    assert_eq!(h.app.preferences.cam_play_lines, 0);
+    // Esc ends it, and the bar goes.
+    h.step(&serde_json::json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!((phase(&h.ctx).as_str(), bar::card_rect(&h.ctx), cutting(&h.ctx)), ("closed", None, None));
+    // With the panel its Exit goes, so the simulation ends too.
+    played(&mut h, &setup, "playing again");
+    crate::manufacture_window::set_panel_visible(&mut h.app, false);
+    h.frames(2);
+    assert_eq!((phase(&h.ctx).as_str(), bar::card_rect(&h.ctx)), ("closed", None));
+}
+
+/// Opens on the G-code when a Haas is picked, else the toolpaths. The lines of the program
+/// show in the view and can be put away; what is picked by hand holds for the next Simulate.
+#[test]
+fn the_bar_switches_between_the_toolpaths_and_the_g_code() {
+    let mut h = crate::manufacture_window::tests::two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    played(&mut h, &setup, "with no machine");
+    assert_eq!((played_line(&h.ctx), plays_program(&h.ctx)), (None, false));
+    crate::scenario::clear_handles();
+    h.frames(1);
+    assert!(crate::scenario::handle_at("cam:playback-program").is_none());
+    exit(&h.ctx);
+    h.app.run("cam.machine.add", serde_json::json!({"machine": "haas-umc-750"})).unwrap();
+    h.app.run("cam.setup.update", serde_json::json!({"setup": setup, "machine": "haas-umc-750"})).unwrap();
+    h.frames(2);
+    played(&mut h, &setup, "on the machine");
+    assert!(played_line(&h.ctx).is_some(), "it starts on the G-code");
+    assert!(crate::scenario::handle_at("cam:playback-program").is_some());
+    click(&mut h, "cam:playback-program-close");
+    crate::scenario::clear_handles();
+    h.frames(1);
+    assert!(crate::scenario::handle_at("cam:playback-program").is_none(), "put away");
+    click(&mut h, "cam:playback-view");
+    click(&mut h, "menu:cam_playback_show_program");
+    assert!(crate::scenario::handle_at("cam:playback-program").is_some(), "and back");
+    h.step(&serde_json::json!({"key": "Escape"})).unwrap();
+    h.frames(2);
+    assert_eq!(phase(&h.ctx), "playing", "Esc closes the menu first");
+    // A Mazak's programs can't be read back yet: it opens on the toolpaths.
+    for (made_by, from_program) in [("mazak-smooth", false), ("haas-ngc", true)] {
+        exit(&h.ctx);
+        std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).machines[0].post = made_by.into();
+        h.frames(2);
+        played(&mut h, &setup, made_by);
+        assert_eq!((played_line(&h.ctx).is_some(), plays_program(&h.ctx)), (from_program, from_program), "{made_by}");
+    }
+    click(&mut h, "cam:playback-speed");
+    click(&mut h, "dialog:list:cam_playback_speed:100x");
+    for (pick, from_program) in [("toolpath", false), ("program", true), ("toolpath", false)] {
+        click(&mut h, &format!("cam:playback-plays:{pick}"));
+        crate::manufacture_window::tests::wait_for(&mut h, pick, &|h| phase(&h.ctx) == "playing");
+        h.frames(2);
+        assert_eq!((played_line(&h.ctx).is_some(), speed_picked(&h.ctx)), (from_program, 100.0), "{pick}");
+    }
+    exit(&h.ctx);
+    played(&mut h, &setup, "again");
+    assert_eq!(played_line(&h.ctx), None, "the pick holds for the next Simulate");
+}
+
+/// What the bar says without a press: how much was found, and that some of it was not looked at.
+/// Never clear while anything was left out.
+#[test]
+fn the_bars_counts_are_the_rows_and_never_clear_with_something_unchecked() {
+    let mark = |again, red| PlayMark { operation: "op1".into(), move_index: Some(1), again, red, text: "m".into() };
+    let marks = [mark(false, true), mark(true, true), mark(false, false), mark(false, false)];
+    assert_eq!(bar::summed(None), (0, 0, true));
+    assert_eq!(bar::summed(Some((&marks, &[]))), (1, 2, false));
+    assert_eq!(bar::summed(Some((&[], &["stopped".to_string()]))), (0, 0, true));
+    assert_eq!(bar::summed(Some((&[], &[]))), (0, 0, false));
+}

@@ -1,0 +1,369 @@
+//! The NC programs a design keeps under its setups:
+//! what a post goes by (`cam.program.*`), and whether anything in one was
+//! changed since it was posted.
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, Weak};
+
+use serde_json::{Value, json};
+use solidcraft_cam_sheet::{JobContext, naming};
+use solidcraft_doc::manufacture::{Manufacture, model};
+use solidcraft_doc::manufacture_program::{MAX_NC_PROGRAMS, NcProgram};
+
+use model::{MoveKind, Setup, Toolpath};
+
+use super::CommandSpec;
+use super::manufacture::{manufacture, new_id};
+use crate::params::bad;
+use crate::schema::manufacture_nc_program::*;
+use crate::schema::{TypedContract, output_schema_for};
+use crate::{Result, Session};
+
+const CREATE: TypedContract<ProgramCreateParams> = TypedContract::new();
+const UPDATE: TypedContract<ProgramUpdateParams> = TypedContract::new();
+const COPY: TypedContract<ProgramRef> = TypedContract::new();
+const DELETE: TypedContract<ProgramRef> = TypedContract::new();
+const POSTED: TypedContract<ProgramPostedParams> = TypedContract::new();
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.program.create", "New NC Program", crate::checked!("cam.program.create", create))
+        .icon("cam_program")
+        .contract(&CREATE)
+        .output(output_schema_for::<ProgramId>)
+        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added later) → program: id. The setup's first posts under its own name; a later one takes the next stage (OP50-2) and its number"),
+    CommandSpec::new("cam.program.update", "Edit NC Program", crate::checked!("cam.program.update", update))
+        .icon("cam_program")
+        .contract(&UPDATE)
+        .output(output_schema_for::<ProgramId>)
+        .params("program: id; name? (\"\" for the shop's standard name); number? (0 for op x 100 + stage); machine? (\"\" for the setup's); folder? (\"\" for the op's folder); operations?: [ids] → program"),
+    CommandSpec::new("cam.program.copy", "Copy NC Program", crate::checked!("cam.program.copy", copy))
+        .icon("copy")
+        .contract(&COPY)
+        .output(output_schema_for::<ProgramId>)
+        .params("program: id → program: id of the copy, under the same setup with the next stage and number, not posted yet"),
+    CommandSpec::new("cam.program.delete", "Delete NC Program", crate::checked!("cam.program.delete", delete))
+        .icon("cam_program")
+        .contract(&DELETE)
+        .output(output_schema_for::<ProgramDeleted>)
+        .params("program: id → deleted. The files it wrote stay where they are"),
+    CommandSpec::new("cam.program.posted", "Keep Posted Program", crate::checked!("cam.program.posted", posted))
+        .icon("cam_post")
+        .contract(&POSTED)
+        .output(output_schema_for::<ProgramId>)
+        .doc_only()
+        .params("setup: id; program?: id (default the setup's first, made when it has none); posted: cam.post's `posted` → program: id"),
+];
+
+fn find(cmd: &str, s: &Session, id: &str) -> Result<usize> {
+    s.doc.manufacture.nc_programs.iter().position(|p| p.id == id).ok_or_else(|| bad(cmd, format!("no NC program {id:?}")))
+}
+
+/// The toolpaths `ids` ticked in `setup`, in its order; `None` when that is all of them.
+fn ticked(cmd: &str, setup: &Setup, ids: &[String]) -> Result<Option<Vec<String>>> {
+    if let Some(id) = ids.iter().find(|id| !setup.operations.iter().any(|o| o.id == **id)) {
+        return Err(bad(cmd, format!("{} has no toolpath {id:?}", setup.name)));
+    }
+    let its: Vec<String> = setup.operations.iter().filter(|o| ids.contains(&o.id)).map(|o| o.id.clone()).collect();
+    if its.is_empty() {
+        return Err(bad(cmd, "tick at least one toolpath"));
+    }
+    Ok((its.len() < setup.operations.len()).then_some(its))
+}
+
+/// The stage of one more program of `setup`: none for its first, which takes the setup's own; for
+/// a later one the next after every stage the op's setups and their programs have.
+fn next_stage(s: &Session, setup: &Setup) -> Option<u32> {
+    let m = &s.doc.manufacture;
+    if !m.nc_programs.iter().any(|p| p.setup == setup.id) {
+        return None;
+    }
+    let op = |x: &Setup| super::manufacture_output::op_number(x, &s.cam_job);
+    let of_op = m.setups.iter().filter(|x| x.id == setup.id || (op(x).is_some() && op(x) == op(setup)));
+    of_op
+        .flat_map(|x| {
+            let own = super::manufacture_program_names::stage_of(x);
+            m.nc_programs.iter().filter(|p| p.setup == x.id).filter_map(|p| p.stage).chain([own])
+        })
+        .max()
+        .map(|n| n.saturating_add(1))
+}
+
+/// Adds `program` after its setup's others.
+fn add(cmd: &str, s: &mut Session, mut program: NcProgram) -> Result<String> {
+    if s.doc.manufacture.nc_programs.len() >= MAX_NC_PROGRAMS {
+        return Err(bad(cmd, "too many NC programs"));
+    }
+    program.check().map_err(|e| bad(cmd, e))?;
+    program.id = new_id(s, "nc")?;
+    let id = program.id.clone();
+    let all = &mut manufacture(s).nc_programs;
+    let at = all.iter().rposition(|p| p.setup == program.setup).map_or(all.len(), |i| i + 1);
+    all.insert(at, program);
+    Ok(id)
+}
+
+fn create(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.program.create";
+    let r: ProgramCreateParams = crate::schema::read(CMD, p)?;
+    let setup = s.doc.manufacture.setup(&r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let mut program = NcProgram { setup: setup.id.clone(), stage: next_stage(s, setup), ..NcProgram::default() };
+    let typed = ProgramUpdateParams {
+        program: String::new(),
+        name: r.name,
+        number: r.number,
+        machine: r.machine,
+        folder: r.folder,
+        operations: r.operations,
+    };
+    fill(CMD, s, &mut program, typed)?;
+    let id = add(CMD, s, program)?;
+    Ok(json!({ "program": id }))
+}
+
+fn copy(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.program.copy";
+    let r: ProgramRef = crate::schema::read(CMD, p)?;
+    let from = &s.doc.manufacture.nc_programs[find(CMD, s, &r.program)?];
+    let setup = s.doc.manufacture.setup(&from.setup).ok_or_else(|| bad(CMD, "its setup is gone"))?;
+    // Its own name, number and last post are the first one's.
+    let next = NcProgram { stage: next_stage(s, setup), name: None, number: None, last_post: None, ..from.clone() };
+    let id = add(CMD, s, next)?;
+    Ok(json!({ "program": id }))
+}
+
+/// Puts what is typed (all of `r` but its `program`) in `next`; a field left out stays.
+fn fill(cmd: &str, s: &Session, next: &mut NcProgram, r: ProgramUpdateParams) -> Result<()> {
+    let m = &s.doc.manufacture;
+    let text = |t: String| Some(t.trim().to_string()).filter(|t| !t.is_empty());
+    if let Some(name) = r.name {
+        next.name = text(name);
+    }
+    if let Some(n) = r.number {
+        next.number = Some(n).filter(|n| *n > 0);
+        if next.number.is_some_and(|n| solidcraft_cam_sheet::filing::MACRO_NUMBERS.contains(&n)) {
+            return Err(bad(cmd, "the control keeps the 9000s for macros: give another program number"));
+        }
+    }
+    if let Some(machine) = r.machine {
+        next.machine = text(machine);
+        if let Some(id) = next.machine.as_ref().filter(|id| !m.machines.iter().any(|x| x.id == **id)) {
+            return Err(bad(cmd, format!("`machine`: no machine {id:?} in the design")));
+        }
+    }
+    if let Some(folder) = r.folder {
+        next.folder = text(folder);
+    }
+    if let Some(ids) = &r.operations {
+        let setup = m.setup(&next.setup).ok_or_else(|| bad(cmd, "its setup is gone"))?;
+        next.operations = ticked(cmd, setup, ids)?;
+    }
+    next.check().map_err(|e| bad(cmd, e))
+}
+
+fn update(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.program.update";
+    let r: ProgramUpdateParams = crate::schema::read(CMD, p)?;
+    let i = find(CMD, s, &r.program)?;
+    let mut next = s.doc.manufacture.nc_programs[i].clone();
+    let id = r.program.clone();
+    fill(CMD, s, &mut next, r)?;
+    if s.doc.manufacture.nc_programs[i] != next {
+        manufacture(s).nc_programs[i] = next;
+    }
+    Ok(json!({ "program": id }))
+}
+
+fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.program.delete";
+    let r: ProgramRef = crate::schema::read(CMD, p)?;
+    let i = find(CMD, s, &r.program)?;
+    manufacture(s).nc_programs.remove(i);
+    Ok(json!({ "deleted": r.program }))
+}
+
+fn posted(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.program.posted";
+    let r: ProgramPostedParams = crate::schema::read(CMD, p)?;
+    let id = match r.program {
+        Some(id) => id,
+        None => match s.doc.manufacture.nc_programs.iter().find(|x| x.setup == r.setup) {
+            Some(first) => first.id.clone(),
+            None => {
+                if s.doc.manufacture.setup(&r.setup).is_none() {
+                    return Err(bad(CMD, format!("no setup {:?}", r.setup)));
+                }
+                add(CMD, s, NcProgram { setup: r.setup, ..NcProgram::default() })?
+            }
+        },
+    };
+    let i = find(CMD, s, &id)?;
+    manufacture(s).nc_programs[i].last_post = Some(r.posted);
+    Ok(json!({ "program": id }))
+}
+
+/// `setup` as saved program `id` posts it: only its ticked toolpaths, on its machine.
+pub(super) fn as_posted(cmd: &str, s: &Session, setup: &mut Setup, id: &str) -> Result<NcProgram> {
+    let program = s.doc.manufacture.nc_programs[find(cmd, s, id)?].clone();
+    if program.setup != setup.id {
+        return Err(bad(cmd, format!("NC program {id:?} belongs to another setup")));
+    }
+    setup.operations.retain(|o| program.takes(&o.id));
+    if let Some(machine) = program.machine.as_ref().filter(|id| s.doc.manufacture.machines.iter().any(|m| m.id == **id)) {
+        setup.machine = Some(machine.clone());
+    }
+    Ok(program)
+}
+
+/// What a program of `setup` is made from: everything typed that reaches the file (its toolpaths'
+/// values, tools, machine, zero, what the setup's name says of the program's), a point, and the
+/// moves themselves.
+pub(super) fn made_from(m: &Manufacture, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]) -> String {
+    let moves: Vec<&Toolpath> = toolpaths.iter().map(|(_, t)| t.as_ref()).collect();
+    format!("{:016x}.{:016x}", typed(m, setup), moves_of(&moves))
+}
+
+fn typed(m: &Manufacture, setup: &Setup) -> u64 {
+    let mut setup = setup.clone();
+    setup.findings.clear();
+    setup.operations.retain(|o| !o.suppressed);
+    for o in &mut setup.operations {
+        o.preset = None;
+        o.feeds_source = Default::default();
+        o.feeds_filled.clear();
+    }
+    let name = naming::setup_program("", setup.op_number.unwrap_or(0), &setup.name, false).0.to_string();
+    setup.name.clear();
+    let tools: Vec<_> = m.tools.iter().filter(|t| setup.operations.iter().any(|o| o.tool == t.id)).collect();
+    let machine = m.machines.iter().find(|x| Some(&x.id) == setup.machine.as_ref());
+    let mut h = DefaultHasher::new();
+    serde_json::to_string(&(name, &setup, tools, machine)).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+/// One number for all the moves of `toolpaths`: a million of them take some milliseconds.
+fn moves_of(toolpaths: &[&Toolpath]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for t in toolpaths {
+        t.operation.hash(&mut h);
+        for m in &t.moves {
+            match &m.kind {
+                MoveKind::Rapid => 0_u8.hash(&mut h),
+                MoveKind::Linear => 1_u8.hash(&mut h),
+                other => serde_json::to_string(other).unwrap_or_default().hash(&mut h),
+            }
+            for x in m.to.iter().chain(&m.axis).chain([&m.feed]) {
+                x.to_bits().hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Whether a saved program's file is what the design makes now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    NotPosted,
+    Posted,
+    /// Something in it was changed since it was posted.
+    Changed,
+}
+
+/// What the panel says of a saved program without a press, and what its next post goes under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgramRow {
+    pub id: String,
+    pub state: ProgramState,
+    /// The name it posts under, with no try mark; `None` when no op or part is known to name it by.
+    pub name: Option<String>,
+    pub number: u32,
+    /// Where it goes; `None` with no job's folder and none picked.
+    pub folder: Option<String>,
+}
+
+/// [`ProgramRow`]s as last given: the design's session and revision, the job, and the toolpaths.
+struct Kept {
+    of: (u64, u64),
+    job: JobContext,
+    /// Only looked at for being the same ones: the paths themselves are not kept for it.
+    made: Vec<Weak<Toolpath>>,
+    rows: Arc<Vec<ProgramRow>>,
+}
+
+/// The design's saved programs, in their order. A toolpath that is not made just now says nothing
+/// of its moves, only its values are looked at. The same `Arc` is given until something changes, so
+/// it is cheap to ask each frame, and the fixture files are gone by as held, never read for it.
+pub fn program_rows(s: &Session) -> Arc<Vec<ProgramRow>> {
+    static LAST: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    let m = &s.doc.manufacture;
+    if m.nc_programs.is_empty() {
+        return Arc::default();
+    }
+    let statuses = super::manufacture_toolpath::statuses(s);
+    let made = statuses.made();
+    let same = |was: &[Weak<Toolpath>]| was.len() == made.len() && was.iter().zip(made).all(|(a, (_, b))| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)));
+    let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let of = (s.uid, s.doc_revision());
+    if let Some(k) = last().iter().find(|k| k.of == of && same(&k.made) && k.job == s.cam_job) {
+        return k.rows.clone();
+    }
+    let now: Made<'_> = made.iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
+    let rows = Arc::new(m.nc_programs.iter().map(|p| row(s, p, &now)).collect::<Vec<_>>());
+    let mut last = last();
+    last.retain(|k| k.of.0 != s.uid);
+    if last.len() >= MOST_KEPT {
+        last.remove(0);
+    }
+    let made = made.iter().map(|(_, t)| Arc::downgrade(t)).collect();
+    last.push(Kept { of, job: s.cam_job.clone(), made, rows: rows.clone() });
+    rows
+}
+
+/// What a first program of `setup` would post under, for the form that makes it.
+pub fn first_program(s: &Session, setup: &str) -> ProgramRow {
+    row(s, &NcProgram { setup: setup.to_string(), ..NcProgram::default() }, &HashMap::new())
+}
+
+/// The toolpaths made as the design is now, by their operation.
+type Made<'a> = HashMap<&'a str, &'a Toolpath>;
+
+fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
+    let mut row = ProgramRow { id: p.id.clone(), state: state(s, p, now), name: p.name.clone(), number: 0, folder: p.folder.clone() };
+    let Some(setup) = s.doc.manufacture.setup(&p.setup) else { return row };
+    if let Ok(names) = super::manufacture_program_names::program_names(s, setup, Some(p.id.as_str()).filter(|id| !id.is_empty()), p.number) {
+        row.name = row.name.or(names.name.map(|n| n.to_string()));
+        row.number = names.numbers.first().copied().unwrap_or_default();
+    }
+    row.folder = row.folder.or_else(|| {
+        let op = super::manufacture_output::op_number(setup, &s.cam_job);
+        let lettered = naming::lettered_op(&s.cam_job, &setup.name, op);
+        super::manufacture_output::op_folder(&s.cam_job, op, lettered).map(|f| f.to_string_lossy().into_owned())
+    });
+    row
+}
+
+fn state(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramState {
+    let m = &s.doc.manufacture;
+    let Some(last) = &p.last_post else { return ProgramState::NotPosted };
+    let Some(mut setup) = m.setup(&p.setup).cloned() else { return ProgramState::Changed };
+    if as_posted("cam.program", s, &mut setup, &p.id).is_err() {
+        return ProgramState::Changed;
+    }
+    let Some((values, moves)) = last.made_from.split_once('.') else { return ProgramState::Changed };
+    if values != format!("{:016x}", typed(m, &setup)) {
+        return ProgramState::Changed;
+    }
+    let own: Option<Vec<&Toolpath>> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| now.get(o.id.as_str()).copied()).collect();
+    match own {
+        Some(own) if moves != format!("{:016x}", moves_of(&own)) => ProgramState::Changed,
+        _ => ProgramState::Posted,
+    }
+}
+
+/// How many designs' [`program_rows`] are kept.
+const MOST_KEPT: usize = 8;
+
+#[cfg(test)]
+#[path = "manufacture_nc_program_tests.rs"]
+mod tests;

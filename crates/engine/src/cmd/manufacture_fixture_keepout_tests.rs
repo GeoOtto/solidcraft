@@ -149,6 +149,10 @@ fn a_setups_fixtures_are_read_once_until_something_of_them_changes() {
     turned.workholding[0].config.grip = Some(12.0);
     assert_eq!(kept(&asked(&turned, 100.0, None)), None);
     assert_ne!(read(&turned, 100.0), first);
+    // Closing a design lets go of them, and of its bodies.
+    assert!(kept(&asked(&st, 100.0, None)).is_some());
+    crate::cmd::manufacture_toolpath::design_closed(u64::MAX);
+    assert_eq!(kept(&asked(&st, 100.0, None)), None);
     // A reading that was stopped, or a vise that couldn't be read, is no answer to keep.
     let mut stopped = st.clone();
     stopped.wcs.origin[0] += 5.0;

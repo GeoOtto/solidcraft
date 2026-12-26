@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use solidcraft_cam_sheet::filing::{self, MACRO_NUMBERS, ProgramName};
 use solidcraft_cam_sheet::{JobContext, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
+use solidcraft_doc::manufacture_program::NcProgram;
 
 use model::{OperationKind, Setup, Strategy};
 
@@ -31,9 +32,11 @@ pub(super) struct ProgramNames {
 /// The first number for a setup with no op number: the post goes through and says it in red.
 const NO_OP_NUMBER: u32 = 1;
 
-/// One setup of the job that posts, as the standard names it.
+/// One setup of the job that posts, or one saved program of it, as the standard names it.
 struct Named<'a> {
     setup: &'a Setup,
+    /// The saved program it is; `None` for a setup that has none yet.
+    program: Option<&'a NcProgram>,
     /// `None` for a setup with no op number, which has no standard name.
     name: Option<ProgramName>,
     notes: Vec<String>,
@@ -44,6 +47,9 @@ struct Named<'a> {
 impl Named<'_> {
     /// The number to ask for: the rule's, else the op's own, else [`NO_OP_NUMBER`].
     fn wanted(&self) -> u32 {
+        if let Some(n) = self.program.and_then(|p| p.number) {
+            return n;
+        }
         match (&self.standard, &self.name) {
             (Ok(n), _) if *n > 0 => *n,
             (_, Some(name)) => name.op.parse().unwrap_or(MAX_PROGRAM_NUMBER).clamp(1, MAX_PROGRAM_NUMBER),
@@ -62,13 +68,18 @@ pub(super) fn probe_only(setup: &Setup) -> bool {
     made.peek().is_some() && made.all(|o| is(&o.kind))
 }
 
-/// How many programs the setup posts: a new one wherever the tool changes between the changer and
-/// a hand-loaded tool, as the post splits them.
-fn programs_of(m: &Manufacture, setup: &Setup) -> usize {
+/// The stage the setup's own program posts under: its name's, else 1 (0 when it only probes).
+pub(super) fn stage_of(setup: &Setup) -> u32 {
+    filing::parse_program_name(&setup.name).name.and_then(|n| n.stage).unwrap_or(u32::from(!probe_only(setup)))
+}
+
+/// How many programs the setup posts, or its saved `program` alone: a new one wherever the tool
+/// changes between the changer and a hand-loaded tool, as the post splits them.
+fn programs_of(m: &Manufacture, setup: &Setup, program: Option<&NcProgram>) -> usize {
     let mut hand: Vec<Option<u32>> = setup
         .operations
         .iter()
-        .filter(|o| !o.suppressed)
+        .filter(|o| !o.suppressed && program.is_none_or(|p| p.takes(&o.id)))
         .filter_map(|o| m.tools.iter().find(|t| t.id == o.tool))
         .map(|t| t.manual_tool_change.then_some(t.number))
         .collect();
@@ -90,8 +101,9 @@ fn no_plain_op(job: &JobContext, op: u32, letter: Option<&str>) -> Option<String
     ))
 }
 
-/// The names and numbers of `setup`'s programs. `asked` is a program number given for this post.
-pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> Result<ProgramNames, String> {
+/// The names and numbers of `setup`'s programs, or of its saved `program` alone. `asked` is a
+/// program number given for this post.
+pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, asked: Option<u32>) -> Result<ProgramNames, String> {
     if let Some(n) = asked
         && (!(1..=MAX_PROGRAM_NUMBER).contains(&n) || MACRO_NUMBERS.contains(&n))
     {
@@ -107,23 +119,32 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
         .setups
         .iter()
         .filter(|x| x.id == setup.id || (x.operations.iter().any(|o| !o.suppressed) && letter_of(x) == piece))
-        .map(|x| {
+        .flat_map(|x| {
+            // A setup with saved programs posts each of them; one with none posts as it stands.
+            let saved: Vec<_> = m.nc_programs.iter().filter(|p| p.setup == x.id).map(Some).collect();
+            let units = if saved.is_empty() { vec![None] } else { saved };
+            units.into_iter().map(move |program| (x, program))
+        })
+        .map(|(x, program)| {
             let Some(op) = op_number(x, &s.cam_job) else {
-                return Named { setup: x, name: None, notes: Vec::new(), standard: Ok(NO_OP_NUMBER) };
+                return Named { setup: x, program, name: None, notes: Vec::new(), standard: Ok(NO_OP_NUMBER) };
             };
             // An op with a letter is a separate piece: its letter goes on the part.
             let letter = letter_of(x);
             let part = part.as_deref().unwrap_or_default();
             let with_letter = letter.and_then(|l| naming::part_with_letter(part, l));
-            let (name, mut notes) = naming::setup_program(with_letter.as_deref().unwrap_or(part), op, &x.name, probe_only(x));
+            let (mut name, mut notes) = naming::setup_program(with_letter.as_deref().unwrap_or(part), op, &x.name, probe_only(x));
+            // A copy of a setup's program is the next stage of the op.
+            name.stage = program.and_then(|p| p.stage).or(name.stage);
             notes.extend(no_plain_op(&s.cam_job, op, letter));
             let standard = filing::o_number(&name.op, name.stage);
-            Named { setup: x, name: Some(name), notes, standard }
+            Named { setup: x, program, name: Some(name), notes, standard }
         })
         .collect();
-    let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup))).collect::<Vec<_>>());
+    let mut given = filing::job_numbers(&job.iter().map(|x| (x.wanted(), programs_of(m, x.setup, x.program))).collect::<Vec<_>>());
     let mut out = ProgramNames::default();
-    let at = job.iter().position(|x| x.setup.id == setup.id);
+    let own = |x: &Named<'_>| x.setup.id == setup.id && program.is_none_or(|p| x.program.is_some_and(|x| x.id == p));
+    let at = job.iter().position(own);
     if let Some(at) = at {
         out.numbers = given.remove(at);
     }
@@ -138,6 +159,15 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
         return Err("every program number is taken: give `program_number`".into());
     };
     let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
+    // Two programs typed the same name take turns in the archive, whatever their setups are called.
+    if let Some(typed) = this.program.and_then(|p| p.name.as_ref()) {
+        let twin = |x: &&NcProgram| {
+            this.program.is_some_and(|p| p.id != x.id && p.folder == x.folder) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
+        };
+        if m.nc_programs.iter().any(|x| twin(&x)) {
+            out.alerts.push(format!("another NC program is named {typed} too, and posts over this one: give one of them another name"));
+        }
+    }
     let Some(name) = &this.name else {
         out.alerts.push(format!("no op number on {}: posted as {}. Put OP and its number in the setup's name", setup.name, filing::o_word(number)));
         return Ok(out);
@@ -156,7 +186,7 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
         }
     }
     let same = |x: &&Named<'_>| {
-        x.setup.id != setup.id && x.name.as_ref().is_some_and(|n| n.to_string().eq_ignore_ascii_case(&name.to_string()))
+        !own(x) && x.name.as_ref().is_some_and(|n| n.to_string().eq_ignore_ascii_case(&name.to_string()))
     };
     if let Some(other) = job.iter().find(same) {
         let op = &name.op;

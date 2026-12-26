@@ -1,49 +1,41 @@
 {
   "en": {
     "help.cam.playback_lines": "Which lines of the toolpath the simulation shows. All: the whole toolpath of what is picked in the list. Tail: only the stretch just behind the tool. None: no lines. Your choice is remembered.",
-    "ui.cam.playback_lines": "Toolpath lines",
     "ui.cam.playback_lines_none": "None",
     "ui.cam.playback_lines_tail": "Tail"
   },
   "ar": {
     "help.cam.playback_lines": "أي خطوط من مسار الأداة تعرضها المحاكاة. الكل: المسار كاملاً لما هو محدد في القائمة. الذيل: الجزء الذي خلف الأداة مباشرة فقط. بلا: لا خطوط. يُحفظ اختيارك.",
-    "ui.cam.playback_lines": "خطوط مسار الأداة",
     "ui.cam.playback_lines_none": "بلا",
     "ui.cam.playback_lines_tail": "الذيل"
   },
   "de": {
     "help.cam.playback_lines": "Welche Linien des Werkzeugwegs die Simulation zeigt. Alle: der ganze Weg dessen, was in der Liste gewählt ist. Spur: nur das Stück direkt hinter dem Werkzeug. Keine: keine Linien. Ihre Wahl wird gemerkt.",
-    "ui.cam.playback_lines": "Werkzeugweglinien",
     "ui.cam.playback_lines_none": "Keine",
     "ui.cam.playback_lines_tail": "Spur"
   },
   "he": {
     "help.cam.playback_lines": "אילו קווים של מסלול הכלי הסימולציה מציגה. הכול: כל המסלול של מה שנבחר ברשימה. זנב: רק הקטע שמיד מאחורי הכלי. ללא: בלי קווים. הבחירה נשמרת.",
-    "ui.cam.playback_lines": "קווי מסלול הכלי",
     "ui.cam.playback_lines_none": "ללא",
     "ui.cam.playback_lines_tail": "זנב"
   },
   "ja": {
     "help.cam.playback_lines": "シミュレーションに表示する工具経路の線です。すべて：リストで選んだものの経路全体。軌跡：工具のすぐ後ろの部分だけ。なし：線を表示しません。選択は記憶されます。",
-    "ui.cam.playback_lines": "工具経路の線",
     "ui.cam.playback_lines_none": "なし",
     "ui.cam.playback_lines_tail": "軌跡"
   },
   "ko": {
     "help.cam.playback_lines": "시뮬레이션에 표시할 공구 경로 선입니다. 모두: 목록에서 선택한 항목의 전체 경로. 꼬리: 공구 바로 뒤의 구간만. 없음: 선 없음. 선택은 기억됩니다.",
-    "ui.cam.playback_lines": "공구 경로 선",
     "ui.cam.playback_lines_none": "없음",
     "ui.cam.playback_lines_tail": "꼬리"
   },
   "vi": {
     "help.cam.playback_lines": "Những đường nào của đường chạy dao được mô phỏng hiển thị. Tất cả: toàn bộ đường chạy dao của mục đã chọn trong danh sách. Đuôi: chỉ đoạn ngay sau dao. Không: không có đường nào. Lựa chọn của bạn được ghi nhớ.",
-    "ui.cam.playback_lines": "Đường chạy dao",
     "ui.cam.playback_lines_none": "Không",
     "ui.cam.playback_lines_tail": "Đuôi"
   },
   "zh": {
     "help.cam.playback_lines": "仿真显示刀具路径的哪些线。全部：列表中所选项的整条路径。尾迹：仅刀具后面刚走过的一段。无：不显示线。您的选择会被记住。",
-    "ui.cam.playback_lines": "刀具路径线",
     "ui.cam.playback_lines_none": "无",
     "ui.cam.playback_lines_tail": "尾迹"
   }

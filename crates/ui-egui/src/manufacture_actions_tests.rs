@@ -144,6 +144,10 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     assert!(line.contains("0.7500 in deep") && !line.contains("at least"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
+    // Down to a vise's seat and no further: red, with no depth of nothing.
+    let seat = json!({"kind": "fixture", "message": "RAPID into a fixture: Bore 1, move 2, the flutes, touching, maybe deeper", "operation": "op-1", "depth": 1e-5, "at_least": true, "rapid": true, "at": [25.4, 0.0, 0.0]});
+    let line = hit_line(&posted("s", &json!({"held": true, "part_hits": [seat]})).hits[0], "in");
+    assert!(line.starts_with("RAPID into a fixture: Bore 1, move 2, the flutes, touching, maybe deeper at X1.0000 in"), "{line}");
     // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
     let mut touch = o.hits[0].clone();
     touch.depth = None;
@@ -274,6 +278,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         }
         Running {
             setup: "s".into(),
+            program: None,
             command: "cam.post".into(),
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
@@ -299,6 +304,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         check_after: None,
         running: Some(Running {
             setup: "s".into(),
+            program: None,
             command: "cam.simulate".into(),
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
@@ -321,7 +327,7 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
     let stop = Arc::new(AtomicBool::new(false));
     let work = Work::new("a test's".into());
     let (step, found, writing) = (Arc::default(), Arc::default(), Arc::default());
-    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step, found, writing, work }, tx)
+    (Running { setup: "s".into(), command: command.into(), program: None, stop, done: rx, step, found, writing, work }, tx)
 }
 
 #[test]
@@ -374,8 +380,8 @@ fn buttons(app: &mut SolveApp, setup: Option<&str>) -> Vec<(String, bool)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        super::buttons(app, ui, setup);
-        show(app, ui, setup);
+        super::buttons(app, ui, setup, None);
+        show(app, ui, setup, None);
     });
     out.textures_delta.clear();
     let Some(update) = out.platform_output.accesskit_update else { return Vec::new() };
@@ -410,13 +416,15 @@ fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let (simulate, exit) = (tr!("manufacture.output.simulate").to_string(), tr!("ui.cam.playback_close").to_string());
+    let (simulate, exit) = (tr!("manufacture.output.simulate").to_string(), tr!("ui.cam.playback_exit").to_string());
     // One frame of the buttons, with `events`: the first two buttons' words and places.
     let frame = |app: &mut SolveApp, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
         ctx.enable_accesskit();
         let input =
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| super::buttons(app, ui, None));
+        let mut out = ctx.run_ui(input, |ui| {
+            super::buttons(app, ui, None, None);
+        });
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
         let place = |r: egui::accesskit::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32));
@@ -783,6 +791,14 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     check_stopped(&mut h.app, &ctx);
     simulate_from(&mut h.app, &ctx, "s", None);
     assert_eq!(h.app.manufacture_actions.check_after.as_deref(), Some("s"), "checked again");
+    let line = |h: &crate::scenario::Harness| h.app.manufacture_actions.check.done.as_ref().map(|d| d.outcome.text.clone()).unwrap_or_default();
+    assert!(line(&h).contains("after the next change"), "{}", line(&h));
+    // With the background check switched off, a change starts none, so the line doesn't say so.
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    h.app.manufacture_actions.check.off = true;
+    check_stopped(&mut h.app, &ctx);
+    assert!(line(&h).contains("Simulate") && !line(&h).contains("change"), "{}", line(&h));
 }
 
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
@@ -811,6 +827,7 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
 fn a_background_check_gives_way_to_a_toolpath_being_made() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
+    let (_, op) = crate::manufacture_generate::tests::faced(&mut h);
     let ctx = egui::Context::default();
     let at = (h.app.session.uid, h.app.session.work_revision());
     crate::manufacture_window::open(&mut h.app);
@@ -833,8 +850,7 @@ fn a_background_check_gives_way_to_a_toolpath_being_made() {
     // A Generate's.
     let _tx = start(&mut h);
     assert!(running(&mut h));
-    let (_made, job) = crate::manufacture_generate::Generating::pretend(&["op1"], 0.5);
-    h.app.manufacture.as_mut().unwrap().generating = Some(job);
+    let _made = crate::manufacture_making::pretend(&mut h.app, &[&op], 0.5);
     assert!(!running(&mut h));
     // One a person asked for goes on, with the switch off too (Check now is offered then).
     let _tx = start(&mut h);

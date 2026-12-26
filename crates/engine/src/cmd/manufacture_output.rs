@@ -24,6 +24,7 @@ use solidcraft_cam_sheet::job_file::JobOp;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
+use solidcraft_doc::manufacture_program::LastPost;
 
 use model::{FindingKind, NcTime, Operation, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
@@ -58,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted (for cam.program.posted)"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -203,6 +204,10 @@ pub(crate) fn plunge_issue(operation: &str, name: &str, plunges: &[cam_sim::Plun
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
+/// A hit no deeper than this is said as only touching, not with a depth that reads as none, mm
+/// (what rounds to 0.0000 in).
+pub const ONLY_TOUCHES: f64 = 0.000_05 * 25.4;
+
 /// A gouge's words, where no more is known of it than that.
 const CUTS_IN: &str = "the tool cuts into the part";
 
@@ -248,6 +253,9 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        K::Unreachable => format!("{} deep", length_words(e.depth, units)),
+        _ if e.depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
+        _ if e.depth < ONLY_TOUCHES => "only touching".to_string(),
         _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
@@ -565,7 +573,7 @@ fn post_program(
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
 /// control has no correct form for), with the id and a line per one left out. Refused as a whole only when
 /// nothing can be posted for a reason that is not one operation's (no machine).
-fn post_what_can_be(
+pub(crate) fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
     numbers: &[u32],
@@ -1393,7 +1401,7 @@ const NO_OP_FOLDER: &str = "No op number";
 
 /// The op's folder in the job's sheet folder (`OP50`, `OP50.a` for a `lettered` op, or
 /// [`NO_OP_FOLDER`] with no op number); `None` when the job has no sheet folder.
-fn op_folder(job: &JobContext, op: Option<u32>, lettered: Option<&JobOp>) -> Option<PathBuf> {
+pub(super) fn op_folder(job: &JobContext, op: Option<u32>, lettered: Option<&JobOp>) -> Option<PathBuf> {
     let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| naming::op_folder_name(op, lettered));
     job.sheet_folder.as_deref().map(|base| Path::new(base).join(name))
 }
@@ -1482,11 +1490,23 @@ fn operation_times(time: &NcTime) -> Vec<OperationTime> {
     out
 }
 
+/// What a check made for the setup's own machine can't say of a program posted for another one.
+fn checked_on_another(s: &Session, posted: &Setup) -> Option<String> {
+    let m = &s.doc.manufacture;
+    let own = m.setup(&posted.id).and_then(|x| x.machine.as_ref());
+    if own == posted.machine.as_ref() {
+        return None;
+    }
+    let name = |id: Option<&String>| id.and_then(|id| m.machines.iter().find(|x| x.id == *id)).map_or("no machine", |x| x.name.as_str());
+    Some(format!("checked with {}: the spindle and head of {} were not checked", name(own), name(posted.machine.as_ref())))
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
     let r: PostParams = crate::schema::read(CMD, p)?;
     let mut setup = the_setup(CMD, s, &r.setup)?;
+    let saved = r.program.as_deref().map(|id| super::manufacture_nc_program::as_posted(CMD, s, &mut setup, id)).transpose()?;
     if let Some(machine) = &r.machine {
         if !s.doc.manufacture.machines.iter().any(|m| m.id == *machine) {
             return Err(bad(CMD, format!("`machine`: no machine {machine:?} in the program")));
@@ -1499,10 +1519,16 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
-    let ops_folder = op_folder(&s.cam_job, op, lettered.as_ref());
+    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| op_folder(&s.cam_job, op, lettered.as_ref()));
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
-    let names = super::manufacture_program_names::program_names(s, &setup, r.program_number).map_err(|e| bad(CMD, e))?;
+    let asked = r.program_number.or_else(|| saved.as_ref().and_then(|p| p.number));
+    let mut names = super::manufacture_program_names::program_names(s, &setup, r.program.as_deref(), asked).map_err(|e| bad(CMD, e))?;
+    // A name typed for the saved program is kept; one the standard can read still takes a try mark.
+    let typed = saved.as_ref().and_then(|p| p.name.clone());
+    if let Some(typed) = &typed {
+        names.name = filing::parse_program_name(typed).name.filter(|n| !n.part.is_empty() && n.to_string() == *typed);
+    }
     warnings.extend(names.notes);
     (w.progress)(OutputStep::Toolpaths);
     let (shared, mut left_out) = made_toolpaths(s, &setup)?;
@@ -1537,7 +1563,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let name = named.as_ref().map(|n| n.name.clone()).or(names.name);
     let try_mark = name.as_ref().and_then(|n| n.try_mark);
     // The whole name, which the program's first comment line carries whatever the control takes.
-    let full = name.as_ref().and_then(|name| filing::file_stem(&name.to_string())).unwrap_or_else(|| {
+    let full = name.as_ref().map(ToString::to_string).or(typed).and_then(|name| filing::file_stem(&name)).unwrap_or_else(|| {
         let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None, units));
         named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string()
     });
@@ -1562,6 +1588,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (mut programs, refused) = post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
     let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
     let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
+    let in_file = |id: &str| {
+        let warned = || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id));
+        toolpaths.iter().any(|t| t.operation == id) && !not_posted.iter().any(|n| n == id) && !warned()
+    };
+    let missing: Vec<String> = setup.operations.iter().filter(|o| !o.suppressed && !in_file(&o.id)).map(|o| o.name.clone()).collect();
     left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
@@ -1579,7 +1610,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
-    if r.path.is_none() || r.program_number.is_some() || op.is_none() {
+    let files_away = r.path.is_none() || r.keep_earlier;
+    if files_away || asked.is_some() || op.is_none() {
         post_notes.extend(names.alerts);
     }
     if let Some(Control { max, .. }) = limit
@@ -1606,10 +1638,13 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut found_first: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
-        let found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        // With none, the first toolpath's own moves still tell of a face mill coming straight down.
+        let glance = if r.found.is_none() { super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, &setup, &shared, units) } else { None };
+        let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
         let found = found_kept(found);
         found_first.clone_from(&found);
-        (Vec::new(), Vec::new(), found, Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), found, glance.into_iter().collect(), Vec::new())
     } else {
         let PartIssues { hits, notes, mut unchecked, .. } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
         // The stock check too: a rapid through material, or the shank or holder in it, is said in
@@ -1690,9 +1725,9 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     ensure_folder(CMD, &sheet_folder, true)?;
-    // In the op's folder a different program of the same name goes to the archive first; a file
-    // named in `path` is written as asked.
-    if r.path.is_none() {
+    // In the op's folder, or asked to, a different program of the same name goes to the archive
+    // first; else a file named in `path` is written as asked.
+    if files_away {
         let named: Vec<(String, &str)> =
             files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
         warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
@@ -1736,13 +1771,32 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         warnings.extend(super::manufacture_filing::archive_programs(op, &folder, &old));
     }
     let written: Vec<String> = files.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    let cycle_time = (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten();
+    // The setup as the design has it, so that the panel's look at it later compares like with like.
+    let mut as_kept = s.doc.manufacture.setup(&setup.id).cloned().unwrap_or_else(|| setup.clone());
+    if let Some(id) = &r.program {
+        super::manufacture_nc_program::as_posted(CMD, s, &mut as_kept, id)?;
+    }
+    let posted = (!written.is_empty()).then(|| LastPost {
+        at: utc_now().unwrap_or_default(),
+        name: full,
+        number: program_record.number.unwrap_or_default(),
+        files: written.iter().cloned().chain([sheet_path.to_string_lossy().into_owned()]).collect(),
+        made_from: super::manufacture_nc_program::made_from(&s.doc.manufacture, &as_kept, &shared),
+        alerts: alerts.clone(),
+        left_out: missing,
+        unchecked: r.skip_checks && r.found.is_none(),
+        keep: post_as != PostAs::Program,
+        design: s.path.clone(),
+        runs: cycle_time,
+    });
     let out = PostResult {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
-        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time,
         cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
         operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
         programs: written,
@@ -1752,6 +1806,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         stock_hits,
         unchecked,
         alerts,
+        posted,
     };
     on_screen(CMD, out, units)
 }
@@ -1899,4 +1954,4 @@ fn watched<R>(f: impl FnOnce(&Watch<'_>) -> R) -> R {
 
 #[cfg(test)]
 #[path = "manufacture_output_tests.rs"]
-mod tests;
+pub(crate) mod tests;

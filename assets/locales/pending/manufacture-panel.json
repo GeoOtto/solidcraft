@@ -1,0 +1,82 @@
+{
+  "en": {
+    "help.cam.two_lines": "The tool, the kind and the time go on a second line under each name.",
+    "ui.cam.line_colors": "Line Colors",
+    "ui.cam.panel_view": "View",
+    "ui.cam.playback_exit": "Exit",
+    "ui.cam.post_times": "Program Times",
+    "ui.cam.print_none_short": "None yet",
+    "ui.cam.show_stock_short": "Stock",
+    "ui.cam.two_lines": "Show Two Lines per Row"
+  },
+  "ar": {
+    "help.cam.two_lines": "تظهر الأداة والنوع والزمن في سطر ثانٍ أسفل كل اسم.",
+    "ui.cam.line_colors": "ألوان الخطوط",
+    "ui.cam.panel_view": "العرض",
+    "ui.cam.playback_exit": "خروج",
+    "ui.cam.post_times": "أزمنة البرنامج",
+    "ui.cam.print_none_short": "لا يوجد بعد",
+    "ui.cam.show_stock_short": "الخام",
+    "ui.cam.two_lines": "عرض سطرين لكل صف"
+  },
+  "de": {
+    "help.cam.two_lines": "Werkzeug, Art und Zeit stehen in einer zweiten Zeile unter jedem Namen.",
+    "ui.cam.line_colors": "Linienfarben",
+    "ui.cam.panel_view": "Ansicht",
+    "ui.cam.playback_exit": "Beenden",
+    "ui.cam.post_times": "Programmzeiten",
+    "ui.cam.print_none_short": "Noch keine",
+    "ui.cam.show_stock_short": "Rohteil",
+    "ui.cam.two_lines": "Zwei Zeilen je Eintrag anzeigen"
+  },
+  "he": {
+    "help.cam.two_lines": "הכלי, הסוג והזמן מוצגים בשורה שנייה מתחת לכל שם.",
+    "ui.cam.line_colors": "צבעי הקווים",
+    "ui.cam.panel_view": "תצוגה",
+    "ui.cam.playback_exit": "יציאה",
+    "ui.cam.post_times": "זמני התוכנית",
+    "ui.cam.print_none_short": "אין עדיין",
+    "ui.cam.show_stock_short": "חומר גלם",
+    "ui.cam.two_lines": "הצגת שתי שורות לכל פריט"
+  },
+  "ja": {
+    "help.cam.two_lines": "工具、種類、時間を各名前の下の2行目に表示します。",
+    "ui.cam.line_colors": "線の色",
+    "ui.cam.panel_view": "表示",
+    "ui.cam.playback_exit": "終了",
+    "ui.cam.post_times": "プログラム時間",
+    "ui.cam.print_none_short": "まだありません",
+    "ui.cam.show_stock_short": "素材",
+    "ui.cam.two_lines": "1項目を2行で表示"
+  },
+  "ko": {
+    "help.cam.two_lines": "공구, 종류, 시간을 각 이름 아래 둘째 줄에 표시합니다.",
+    "ui.cam.line_colors": "선 색상",
+    "ui.cam.panel_view": "보기",
+    "ui.cam.playback_exit": "종료",
+    "ui.cam.post_times": "프로그램 시간",
+    "ui.cam.print_none_short": "아직 없음",
+    "ui.cam.show_stock_short": "소재",
+    "ui.cam.two_lines": "항목마다 두 줄로 표시"
+  },
+  "vi": {
+    "help.cam.two_lines": "Dao, loại và thời gian nằm ở dòng thứ hai dưới mỗi tên.",
+    "ui.cam.line_colors": "Màu đường",
+    "ui.cam.panel_view": "Hiển thị",
+    "ui.cam.playback_exit": "Thoát",
+    "ui.cam.post_times": "Thời gian chương trình",
+    "ui.cam.print_none_short": "Chưa có",
+    "ui.cam.show_stock_short": "Phôi",
+    "ui.cam.two_lines": "Hiện hai dòng cho mỗi mục"
+  },
+  "zh": {
+    "help.cam.two_lines": "刀具、类型和时间显示在每个名称下方的第二行。",
+    "ui.cam.line_colors": "线条颜色",
+    "ui.cam.panel_view": "视图",
+    "ui.cam.playback_exit": "退出",
+    "ui.cam.post_times": "程序时间",
+    "ui.cam.print_none_short": "暂无",
+    "ui.cam.show_stock_short": "毛坯",
+    "ui.cam.two_lines": "每项显示两行"
+  }
+}

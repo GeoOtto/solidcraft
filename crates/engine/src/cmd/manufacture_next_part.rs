@@ -8,6 +8,7 @@ use solidcraft_doc::manufacture::{
     self as mfg,
     model::{FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick},
 };
+use solidcraft_doc::manufacture_program::NcProgram;
 
 use super::CommandSpec;
 use super::manufacture::{manufacture, new_id};
@@ -38,8 +39,9 @@ pub struct Split {
     pub name: String,
 }
 
-/// How setup `id`'s op takes another part; `None` when there is no such setup.
-pub fn split(setups: &[Setup], id: &str) -> Option<Split> {
+/// How setup `id`'s op takes another part; `None` when there is no such setup. A part never takes the
+/// number that one of `programs`, a copy of the op's program, posts as.
+pub fn split(setups: &[Setup], programs: &[NcProgram], id: &str) -> Option<Split> {
     let at = setups.iter().position(|x| x.id == id)?;
     let picked = setups.get(at)?;
     // Its op as its program is named by it: what stands in front of the op counts only for a fixture
@@ -66,7 +68,8 @@ pub fn split(setups: &[Setup], id: &str) -> Option<Split> {
         (None, Some(o)) => stage(source).max(o.saturating_add(1)),
         _ => stage(source),
     };
-    let number = first.max(others.unwrap_or(0)).saturating_add(1);
+    let copies = parts().flat_map(|(_, x)| programs.iter().filter(|p| p.setup == x.id).filter_map(|p| p.stage)).max();
+    let number = first.max(others.unwrap_or(0)).max(copies.unwrap_or(0)).saturating_add(1);
     let head = own.as_ref().and_then(|_| filing::up_to_op(&source.name)).unwrap_or_else(|| format!("OP{}", op.1));
     let renamed = match &own {
         Some(_) => filing::with_stage(&source.name, first),
@@ -145,7 +148,7 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "too many setups"));
     }
     let no_setup = || bad(CMD, format!("no setup {:?}", r.setup));
-    let Split { last, renamed, name, .. } = split(setups, &r.setup).ok_or_else(no_setup)?;
+    let Split { last, renamed, name, .. } = split(setups, &s.doc.manufacture.nc_programs, &r.setup).ok_or_else(no_setup)?;
     let before = setups.get(last).ok_or_else(no_setup)?.clone();
     let name = super::manufacture::check_name(CMD, &name)?;
     // (fixture, its soft jaws) of each piece a person changed.

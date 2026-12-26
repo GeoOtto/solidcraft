@@ -287,6 +287,29 @@ impl Loose {
         Loose { line: [p, p], at: [tolerance; 2] }
     }
 
+    /// One from `line`'s start to its end, stated to `at` there: for tests.
+    #[cfg(test)]
+    pub(crate) fn between(line: [Vec3; 2], at: [f64; 2]) -> Loose {
+        Loose { line, at }
+    }
+
+    /// The most of its tolerance that a place is asked about ([`Loose::at`]).
+    pub(crate) const FURTHEST: f64 = 2.0;
+
+    /// The box of every place that any of the questions here can say is at it.
+    pub(crate) fn about(&self) -> [Vec3; 2] {
+        let [a, b] = self.line;
+        let out = Loose::FURTHEST * self.widest() + 2.0 * EDGE_CHORD;
+        // A tolerance that is no number holds everywhere.
+        let out = if out.is_finite() { out + 1e-9 } else { f64::INFINITY };
+        let out = Vec3::new(out, out, out);
+        [a.min(b) - out, a.max(b) + out]
+    }
+
+    pub(crate) fn middle(&self) -> Vec3 {
+        (self.line[0] + self.line[1]) * 0.5
+    }
+
     /// How much further than `slack` allows the mesh may stand off the true surface at its node
     /// `p`, on a body of `tolerance`: twice what this is looser by, as `slack` counts the body's
     /// own; 0 where `p` is not on it (within its tolerance and the walk's chord).
@@ -366,7 +389,7 @@ impl FacetSolid {
         }
         for (m, f) in exact.members.iter_mut().zip(&mut bodies) {
             if !f.bare.is_empty() {
-                m.doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: std::mem::take(&mut f.loose) });
+                m.doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: std::mem::take(&mut f.loose).into() });
             }
         }
         Ok(FacetSolid { exact, bodies, gate })

@@ -96,7 +96,15 @@ fn a_click_picks_the_pass_a_double_click_the_whole_toolpath_and_delete_removes_i
     let program = h.app.session.execute("cam.program", &json!({})).unwrap();
     let edits = program.to_string().matches("delete_passes").count();
     assert_eq!(edits, 1, "{program}");
-    assert!(h.app.session.execute("cam.toolpath", &json!({"operation": op})).is_ok(), "made again");
+    for _ in 0..6000 {
+        crate::manufacture_making::tick(&mut h.app, &ctx);
+        if !crate::manufacture_making::busy(&h.app) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let shown = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session);
+    assert!(shown.iter().any(|t| t.operation == op), "made again");
     // A double click picks every move, and Delete then deletes the operation.
     let (p, _) = on_a_cut(&h, &proj);
     assert!(pick_at(&mut h.app, &ctx, &proj, p, true));

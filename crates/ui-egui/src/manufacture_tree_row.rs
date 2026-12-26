@@ -1,0 +1,143 @@
+//! A toolpath's row in the main Manufacture panel: its picture and name, then its tool, its cut
+//! time and its marks in columns that line up from row to row. Two looks to
+//! pick from: one line each, or two with the tool, the
+//! kind of toolpath and the time under the name.
+
+use egui::{FontId, Rect, Response, Sense, pos2, vec2};
+use solidcraft_theme::Tokens;
+
+use crate::manufacture_rows as rows;
+use crate::ui_kit;
+
+/// The room the marks column takes when they need less, points.
+pub(crate) const MARKS: f32 = 24.0;
+
+/// What a [`toolpath`] row says.
+pub(crate) struct Row<'a> {
+    /// The toolpath's id: its handles for the control channel are `cam:{key}` and so on.
+    pub key: &'a str,
+    pub icon: &'a str,
+    pub name: &'a str,
+    /// Its tool, as `T3`; empty for one with none.
+    pub tool: &'a str,
+    /// Its length or diameter offset is not its T number: the number is red.
+    pub tool_wrong: bool,
+    /// What kind of toolpath it is, for the second line.
+    pub kind: &'a str,
+    /// How long it cuts for; empty while that is not known.
+    pub time: &'a str,
+    pub picked: bool,
+    /// The simulation is cutting it now: lit, with a play mark before its picture.
+    pub cutting: bool,
+    /// Turned off: faded.
+    pub dim: bool,
+    /// Room for its marks at its end, points.
+    pub marks: f32,
+    pub two_lines: bool,
+}
+
+/// How far a toolpath's row starts from its setup's, points. A drag from here picks rows.
+pub(crate) fn indent() -> f32 {
+    Tokens::get().space_12
+}
+
+/// How high a row is.
+pub(crate) fn height(two_lines: bool) -> f32 {
+    ui_kit::row_height() * if two_lines { 1.5 } else { 1.0 }
+}
+
+/// Draws a toolpath's row. Its eye shows on the row the pointer is on, in the tool's place, and
+/// stays while the toolpath is hidden. The whole row, and the part its picture and name take, where
+/// a drag moves the toolpath.
+pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (Response, Rect) {
+    let t = Tokens::get();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height(row.two_lines)), Sense::hover());
+    let response = ui.interact(rect, ui.scope_id().with(row.key), Sense::click_and_drag());
+    let under_pointer = ui.rect_contains_pointer(rect);
+    if row.picked {
+        rows::fill(ui, rect, t.selected_bg, true);
+    } else if row.cutting {
+        rows::fill(ui, rect, t.accent.gamma_multiply(0.25), false);
+    } else if under_pointer {
+        rows::fill(ui, rect, t.hover, false);
+    }
+    if row.cutting {
+        let at = pos2(rect.left() + indent() / 2.0, rect.center().y);
+        ui_kit::icons::glyphs::transport_glyph(ui.painter(), at, "play", t.accent);
+    }
+    let side = ui_kit::row_height();
+    let picture = side * if row.two_lines { 1.05 } else { 0.8 };
+    let left = rect.left() + indent();
+    let at = Rect::from_min_size(pos2(left, rect.center().y - picture / 2.0), vec2(picture, picture));
+    crate::icons::paint_icon(ui.painter(), at, row.icon, if row.dim { 0.45 } else { 1.0 });
+    let (ink, soft) = match (row.picked, row.dim) {
+        (true, _) => (t.selected_ink, t.selected_ink),
+        (_, true) => (t.form_dim, t.form_dim),
+        _ => (t.form_ink, t.form_dim),
+    };
+    let label = FontId::proportional(t.font_label);
+    let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), label.clone(), ink).size().x;
+    // From the end: the marks, the time, then the tool or the eye.
+    let mut right = rect.right() - row.marks.max(MARKS);
+    if !row.two_lines {
+        ui.painter().text(pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, row.time, label.clone(), ink);
+        right -= wide("00:00").max(wide(row.time)) + t.space_4;
+    }
+    let eye_shows = under_pointer || !*shown;
+    let slot = Rect::from_min_max(pos2(right - side, rect.center().y - side / 2.0), pos2(right, rect.center().y + side / 2.0));
+    if !row.two_lines {
+        if !eye_shows {
+            ui.painter().text(
+                pos2(right, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                row.tool,
+                label.clone(),
+                if row.tool_wrong { t.error } else { soft },
+            );
+        }
+        right -= side.max(wide(row.tool));
+    } else if eye_shows {
+        right -= side;
+    }
+    let start = at.right() + t.space_8;
+    let font = ui_kit::type_face::semibold(t.font_label);
+    let name = rows::words(ui, row.name, font, ink, right - t.space_4 - start);
+    let cut_short = name.elided;
+    let taken = Rect::from_min_max(pos2(left, rect.top()), pos2(start + name.size().x, rect.bottom()));
+    if row.two_lines {
+        let wrap = egui::text::TextWrapping::truncate_at_width((right - t.space_4 - start).max(0.0));
+        let mut detail = egui::text::LayoutJob { wrap, ..Default::default() };
+        for (words, ink) in [(row.tool, if row.tool_wrong { t.error } else { soft }), (row.kind, soft), (row.time, soft)] {
+            let format = |ink| egui::TextFormat::simple(FontId::proportional(t.font_small), ink);
+            if !words.is_empty() && !detail.is_empty() {
+                detail.append(" · ", 0.0, format(soft));
+            }
+            detail.append(words, 0.0, format(ink));
+        }
+        let detail = ui.painter().layout_job(detail);
+        let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
+        ui.painter().galley(pos2(start, top + name.size().y), detail, soft);
+        ui.painter().galley(pos2(start, top), name, ink);
+    } else {
+        ui.painter().galley(pos2(start, rect.center().y - name.size().y / 2.0), name, ink);
+    }
+    let said = [row.name, row.tool, row.time].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.picked, &said));
+    let key = row.key;
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}"), taken.center());
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:beside"), pos2(rect.left() + indent() / 2.0, rect.center().y));
+    if eye_shows {
+        eye(ui, slot, key, shown);
+    }
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), slot.center());
+    (if cut_short { response.on_hover_text(row.name) } else { response }, taken)
+}
+
+/// The eye of a toolpath or a setup in `at`: shows and hides its lines in the view.
+pub(crate) fn eye(ui: &mut egui::Ui, at: Rect, key: &str, shown: &mut bool) {
+    let (icon, label) = if *shown { ("eye", tr!("ui.cam.hide_toolpaths")) } else { ("suppress", tr!("ui.cam.show_toolpaths")) };
+    if ui.push_id(("cam_eye", key), |ui| ui_kit::icon_button_at(ui, at, icon, label)).inner.clicked() {
+        *shown = !*shown;
+    }
+    solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), at.center());
+}
