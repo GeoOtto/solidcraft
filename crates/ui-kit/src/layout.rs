@@ -832,14 +832,21 @@ pub fn choice_row(ui: &mut Ui, label: &str, id: &str, selected: &mut usize, opti
 
 /// A card row whose control is one action: the kit's [`super::button_at`] across the control
 /// column, under an empty label column so it lines up with the rows' fields, its text the
-/// catalog's for `label`. Returns whether it was clicked. Published as `dialog:action:{key}`.
-/// Tokens: `row, button`.
+/// catalog's for `label`. In a narrow panel a longer text takes what it needs of the empty label
+/// column. Returns whether it was clicked. Published as `dialog:action:{key}`.
+/// Tokens: `row, button, font_label`.
 pub fn action_row(ui: &mut Ui, key: &str, label: &str) -> bool {
-    row(ui, "", |ui| {
-        let rect = ui.max_rect();
-        let response = super::button_at(ui, &format!("action_row:{key}"), rect, solidcraft_ui_text::tr_label(label), super::Button::Normal);
-        solidcraft_ui_registry::publish_target(&format!("dialog:action:{key}"), response.rect);
-        response.clicked()
+    let text = solidcraft_ui_text::tr_label(label);
+    let t = Tokens::get();
+    let words = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(t.font_label), t.text).size().x;
+    let needed = words + 2.0 * (ui.spacing().button_padding.x + t.space_2);
+    with_control_room(ui, needed, |ui| {
+        row(ui, "", |ui| {
+            let rect = ui.max_rect();
+            let response = super::button_at(ui, &format!("action_row:{key}"), rect, text, super::Button::Normal);
+            solidcraft_ui_registry::publish_target(&format!("dialog:action:{key}"), response.rect);
+            response.clicked()
+        })
     })
 }
 
