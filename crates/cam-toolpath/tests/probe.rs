@@ -962,35 +962,35 @@ fn hole(d: f64, bottom: f64) -> [ProbeTarget; 1] {
 
 #[test]
 fn a_bore_with_a_short_wall_is_touched_halfway_down_it() {
-    // The shop's trial part turned over: a .5 in bore, .075 in (1.905 mm) of wall, a slot 1.0625 in
-    // (26.9875 mm) wide under it. The ball's middle is at -0.9525, the tip r lower, 2.0475 past the
+    // A part turned over: a 14 mm bore with 2.1 mm of wall, a slot 29 mm wide under it. The
+    // ball's middle is at -1.05, the tip r lower, 1.95 past the
     // wall's foot in the open slot. Its touch runs on into the slot's own wall only past the bore's.
-    let (d, foot) = (12.7, -1.905);
-    let slot = 13.49375;
-    let under = prism(ObstacleKind::Part, "part", vec![rect(-30.0, -30.0, -slot, 30.0), rect(slot, -30.0, 30.0, 30.0)], -6.35, foot);
+    let (d, foot) = (14.0, -2.1);
+    let slot = 14.5;
+    let under = prism(ObstacleKind::Part, "part", vec![rect(-30.0, -30.0, -slot, 30.0), rect(slot, -30.0, 30.0, 30.0)], -6.5, foot);
     let part = [holed(d, foot, 0.0), under];
     let bore = settings(ProbeKind::Bore);
     let (moves, findings) = probe(&K, &bore, &hole(d, foot), &part, &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
-    assert_cycle(&moves, [0.0, 0.0, -3.9525], &ProbeCycle::Bore { diameter: d });
+    assert_cycle(&moves, [0.0, 0.0, -4.05], &ProbeCycle::Bore { diameter: d });
     // What the stock is looked at for: the hole's circle from the wall's foot to the tip.
     let past = past_the_foot(&K, &bore, &hole(d, foot), &ball(), &moves);
     assert_eq!(past.len(), 1);
-    assert!((past[0].radius - 6.35).abs() < 1e-9 && past[0].foot == foot && (past[0].tip + 3.9525).abs() < 1e-9, "{past:?}");
-    // .125 in of wall, as the print has it: halfway down too, or as deep as typed on it.
-    let wall = -3.175;
-    for (depth, tip) in [(None, -4.5875), (Some(4.0), -4.0), (Some(5.5), -5.5)] {
+    assert!((past[0].radius - 7.0).abs() < 1e-9 && past[0].foot == foot && (past[0].tip + 4.05).abs() < 1e-9, "{past:?}");
+    // 3.6 mm of wall: halfway down too, or as deep as typed on it.
+    let wall = -3.6;
+    for (depth, tip) in [(None, -4.8), (Some(4.0), -4.0), (Some(5.5), -5.5)] {
         let typed = Probe { depth, ..bore.clone() };
         let (moves, findings) = probe(&K, &typed, &hole(d, wall), &[holed(d, wall, 0.0)], &ball(), SAFE).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
         assert_cycle(&moves, [0.0, 0.0, tip], &ProbeCycle::Bore { diameter: d });
     }
     // Seen from below, everything 1 mm under the tip still counts.
-    assert!((lowest_tip(&K, &bore, &hole(d, foot), &ball()).unwrap() + 4.9525).abs() < 1e-9);
+    assert!((lowest_tip(&K, &bore, &hole(d, foot), &ball()).unwrap() + 5.05).abs() < 1e-9);
     // A vise's jaw or a parallel standing under the hole, .9 mm below the tip: left out; 1.1: made.
     for (gap, made) in [(0.9, false), (1.1, true)] {
         let mut with = part.to_vec();
-        with.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-5.0, -5.0, 5.0, 5.0)], -20.0, -3.9525 - gap));
+        with.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-5.0, -5.0, 5.0, 5.0)], -20.0, -4.05 - gap));
         let (moves, findings) = probe(&K, &bore, &hole(d, foot), &with, &ball(), SAFE).unwrap();
         assert_eq!(!moves.is_empty(), made, "{gap}: {findings:?}");
         assert_eq!(left_out(&findings).first().map(|f| f.1), (!made).then_some(ProbeLeftOut::FixtureUnder));
@@ -1023,27 +1023,26 @@ fn a_short_bore_needs_a_millimetre_of_wall_and_of_room_under_the_ball() {
     assert_eq!(left_out(&findings)[0].1, ProbeLeftOut::WallTooShort);
 }
 
-/// The trial part after the flip: a .500 bore over a wall .075 tall, centered between jaws 1.0
-/// apart, the ball between them. The shop runs it with .4 of overtravel, which would carry the
-/// ball over the jaws only through the wall that stops it.
+/// After the flip: a .550 bore over a wall .090 tall, centered between jaws 1.1 apart, the ball
+/// between them. With .4 of overtravel, which would carry the ball over the jaws only through the wall that stops it.
 #[test]
 fn a_short_bore_between_the_jaws_is_probed_whatever_the_overtravel() {
     let run = |overtravel: f64, depth: Option<f64>, apart: f64| {
         let bore = Probe { overtravel, depth, ..settings(ProbeKind::Bore) };
-        let foot = -0.075 * 25.4;
+        let foot = -0.09 * 25.4;
         let y = apart * 25.4 / 2.0;
         let part = [
-            holed(12.7, foot, 0.0),
+            holed(13.97, foot, 0.0),
             holed(20.0, -20.0, foot),
             prism(ObstacleKind::Fixture, "fixed jaw", vec![rect(-50.0, y, 50.0, y + 30.0)], -30.0, foot),
             prism(ObstacleKind::Fixture, "moving jaw", vec![rect(-50.0, -y - 30.0, 50.0, -y)], -30.0, foot),
         ];
-        let (moves, findings) = probe(&K, &bore, &hole(12.7, foot), &part, &ball(), SAFE).unwrap();
+        let (moves, findings) = probe(&K, &bore, &hole(13.97, foot), &part, &ball(), SAFE).unwrap();
         (!moves.is_empty(), findings)
     };
     for overtravel in [0.1, 0.2, 0.4] {
         for depth in [None, Some(0.16 * 25.4)] {
-            let (made, findings) = run(overtravel * 25.4, depth, 1.0);
+            let (made, findings) = run(overtravel * 25.4, depth, 1.1);
             assert!(made, "{overtravel} {depth:?}: {findings:?}");
             // With no wall there .4 would run on to a jaw: said, and the cycle is still made.
             let said = findings
@@ -1052,17 +1051,16 @@ fn a_short_bore_between_the_jaws_is_probed_whatever_the_overtravel() {
             assert!(said == (overtravel > 0.3) && findings.len() == usize::from(said), "{overtravel} {depth:?}: {findings:?}");
         }
     }
-    // Jaws .54 apart leave the ball under a millimetre past the touch: left out, whatever it is.
+    // Jaws .59 apart leave the ball under a millimetre past the touch: left out, whatever it is.
     for overtravel in [0.1, 0.4] {
-        let (made, findings) = run(overtravel * 25.4, None, 0.54);
+        let (made, findings) = run(overtravel * 25.4, None, 0.59);
         assert!(!made && left_out(&findings)[0].1 == ProbeLeftOut::FixtureUnder, "{findings:?}");
     }
 }
 
-/// The trial part's bar in the vise: 2.25 x 1.25 x .375 in, its bottom at Z0, the jaws .0964 up
-/// both long sides.
+/// A bar in the vise: 50 x 28 x 10 mm, its bottom at Z0, the jaws `jaw_top` up both long sides.
 fn bar_in_jaws(jaw_top: f64) -> (Vec<ProbeTarget>, Vec<Obstacle>) {
-    let (x, y, z) = (28.575, 15.875, 9.525);
+    let (x, y, z) = (25.0, 14.0, 10.0);
     let walls = [(-1.0, -y), (1.0, y)].map(|(o, at)| target(&format!("stock {at}"), side(ProbeAxis::Y, o, at, (-x, x), 0.0, z)));
     let obstacles = vec![
         prism(ObstacleKind::Part, "stock", vec![rect(-x, -y, x, y)], 0.0, z),
@@ -1090,28 +1088,28 @@ fn a_probe_beside_the_bar_stays_a_millimetre_over_the_jaws() {
         let (walls, obstacles) = bar_in_jaws(jaw_top);
         probe(&K, s, &walls, &obstacles, &ball(), 25.0).unwrap()
     };
-    // Jaws well under: 9.525 - 7 = 2.525, as with no vise.
+    // Jaws well under: 10 - 7 = 3, as with no vise.
     let (moves, findings) = run(&web, 1.0);
     assert!(findings.is_empty(), "{findings:?}");
-    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
-    // The trial part's: .0964 in (2.44856 mm), .003 in under that. The tip goes to 3.44856.
-    let (moves, findings) = run(&web, 2.44856);
+    assert!((web_tip(&moves) - 3.0).abs() < 1e-9);
+    // 2.9, a hair under that: the tip goes to 3.9.
+    let (moves, findings) = run(&web, 2.9);
     assert!(findings.is_empty(), "{findings:?}");
-    assert!((web_tip(&moves) - 3.44856).abs() < 1e-9);
+    assert!((web_tip(&moves) - 3.9).abs() < 1e-9);
     // Jaws the default would have hit are cleared too, up to the ball's middle 1 mm down the wall:
-    // the tip at 9.525 - 4 = 5.525 is the highest, .525 over jaws at 5, and red.
-    let (moves, findings) = run(&web, 5.0);
-    assert!((web_tip(&moves) - 5.525).abs() < 1e-9);
+    // the tip at 10 - 4 = 6 is the highest, .5 over jaws at 5.5, and red.
+    let (moves, findings) = run(&web, 5.5);
+    assert!((web_tip(&moves) - 6.0).abs() < 1e-9);
     let (jaw, gap) = near_fixture(&findings).unwrap();
-    assert!(jaw.ends_with("jaw") && (gap - 0.525).abs() < 1e-9, "{jaw} {gap}");
+    assert!(jaw.ends_with("jaw") && (gap - 0.5).abs() < 1e-9, "{jaw} {gap}");
     // Higher than that there is no room: left out.
-    let (moves, findings) = run(&web, 6.0);
+    let (moves, findings) = run(&web, 6.5);
     assert!(moves.is_empty() && left_out(&findings).len() == 1, "{findings:?}");
     // A web across the bar's ends has no jaw under it: not lifted.
-    let ends = [(-1.0, -28.575), (1.0, 28.575)].map(|(o, at)| target("stock end", side(ProbeAxis::X, o, at, (-15.875, 15.875), 0.0, 9.525)));
-    let (moves, findings) = probe(&K, &settings(ProbeKind::WebX), &ends, &bar_in_jaws(2.44856).1, &ball(), 25.0).unwrap();
+    let ends = [(-1.0, -25.0), (1.0, 25.0)].map(|(o, at)| target("stock end", side(ProbeAxis::X, o, at, (-14.0, 14.0), 0.0, 10.0)));
+    let (moves, findings) = probe(&K, &settings(ProbeKind::WebX), &ends, &bar_in_jaws(2.9).1, &ball(), 25.0).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
-    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+    assert!((web_tip(&moves) - 3.0).abs() < 1e-9);
 }
 
 #[test]
@@ -1122,19 +1120,19 @@ fn a_typed_depth_is_where_the_tip_goes() {
         probe(&K, &typed(depth), &walls, &obstacles, &ball(), 25.0)
     };
     // Between .02 and .039 in over the jaws: as typed, and a note.
-    let (moves, findings) = run(6.5, 2.44856).unwrap();
-    assert!((web_tip(&moves) - 3.025).abs() < 1e-9);
-    let note = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("jaw") && (lengths[0] - 0.57644).abs() < 1e-9);
+    let (moves, findings) = run(6.5, 2.9).unwrap();
+    assert!((web_tip(&moves) - 3.5).abs() < 1e-9);
+    let note = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("jaw") && (lengths[0] - 0.6).abs() < 1e-9);
     assert!(findings.len() == 1 && note(&findings[0]), "{findings:?}");
-    // Under .02 in over them it is red: .003 in, where Typed once started.
-    let (moves, findings) = run(7.0, 2.44856).unwrap();
-    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
-    assert!((near_fixture(&findings).unwrap().1 - 0.07644).abs() < 1e-9, "{findings:?}");
+    // Under .02 in over them it is red: .004 in.
+    let (moves, findings) = run(7.0, 2.9).unwrap();
+    assert!((web_tip(&moves) - 3.0).abs() < 1e-9);
+    assert!((near_fixture(&findings).unwrap().1 - 0.1).abs() < 1e-9, "{findings:?}");
     let (moves, findings) = run(6.5, 1.0).unwrap();
-    assert!((web_tip(&moves) - 3.025).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
+    assert!((web_tip(&moves) - 3.5).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
     // Into the jaws, or past the bar's bottom edge: left out.
-    assert!(run(8.0, 2.44856).unwrap().0.is_empty());
-    assert_eq!(left_out(&run(12.1, -20.0).unwrap().1)[0].1, ProbeLeftOut::WallTooShort);
+    assert!(run(8.0, 2.9).unwrap().0.is_empty());
+    assert_eq!(left_out(&run(12.6, -20.0).unwrap().1)[0].1, ProbeLeftOut::WallTooShort);
     // The ball's widest point over the wall's edge touches nothing.
     assert!(matches!(run(3.4, 1.0), Err(ToolpathError::Probe(_))));
     // A bore too: 5 mm down one 20 deep, its middle at -2.
@@ -1148,18 +1146,18 @@ fn a_typed_depth_is_where_the_tip_goes() {
 /// with only one of the jaws that high.
 #[test]
 fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
-    let bar = [target("stock round", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 31.75, internal: false, bottom: 0.0, top: 9.525 })];
+    let bar = [target("stock round", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 28.0, internal: false, bottom: 0.0, top: 10.0 })];
     for kind in [ProbeKind::WebY, ProbeKind::Boss] {
-        // The tip goes to 3.175.
-        let s = Probe { depth: Some(6.35), ..settings(kind) };
+        // The tip goes to 3.5.
+        let s = Probe { depth: Some(6.5), ..settings(kind) };
         let run = |gap_in: f64, one_side: bool| {
-            let (walls, mut obstacles) = bar_in_jaws(3.175 - gap_in * 25.4);
+            let (walls, mut obstacles) = bar_in_jaws(3.5 - gap_in * 25.4);
             if one_side {
                 obstacles[2].top = -5.0;
             }
             let walls = if kind == ProbeKind::Boss {
-                let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 15.875), holes: vec![] };
-                obstacles[0] = prism(ObstacleKind::Part, "stock", vec![round], 0.0, 9.525);
+                let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 14.0), holes: vec![] };
+                obstacles[0] = prism(ObstacleKind::Part, "stock", vec![round], 0.0, 10.0);
                 bar.to_vec()
             } else {
                 walls
@@ -1190,14 +1188,14 @@ fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
 fn a_fixture_close_beside_the_ball_is_red_as_one_close_under_it_is() {
     let (walls, jaws) = bar_in_jaws(1.0);
     let r = ball()[0].radius;
-    // The tip goes to 2.525 beside the bar, in the plane of X 0; a stop on the jaw, `gap` in to the
+    // The tip goes to 3 beside the bar, in the plane of X 0; a stop on the jaw, `gap` in to the
     // side of the ball there.
     let run = |kind: ObstacleKind, gap: f64, top: f64| {
         let x = r + gap * 25.4;
         let mut obstacles = jaws.clone();
-        obstacles.push(prism(kind, "stop", vec![rect(x, 15.875, x + 5.0, 30.0)], -30.0, top));
+        obstacles.push(prism(kind, "stop", vec![rect(x, 14.0, x + 5.0, 30.0)], -30.0, top));
         let (moves, findings) = probe(&K, &settings(ProbeKind::WebY), &walls, &obstacles, &ball(), 25.0).unwrap();
-        assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+        assert!((web_tip(&moves) - 3.0).abs() < 1e-9);
         findings
     };
     let beside = |f: &[Finding]| match f {
@@ -1208,8 +1206,8 @@ fn a_fixture_close_beside_the_ball_is_red_as_one_close_under_it_is() {
     assert!((beside(&run(ObstacleKind::Fixture, 0.001, 20.0)) - 0.001).abs() < 1e-4);
     assert!(run(ObstacleKind::Fixture, 0.0201, 20.0).is_empty());
     // As high as the tip less .020 counts, lower doesn't.
-    assert!((beside(&run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0199 * 25.4)) - 0.01).abs() < 1e-4);
-    assert!(run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0201 * 25.4).is_empty());
+    assert!((beside(&run(ObstacleKind::Fixture, 0.01, 3.0 - 0.0199 * 25.4)) - 0.01).abs() < 1e-4);
+    assert!(run(ObstacleKind::Fixture, 0.01, 3.0 - 0.0201 * 25.4).is_empty());
     // The body probed stands where the probe finds it; another body of its vise is told.
     assert!(run(ObstacleKind::Touched, 0.01, 20.0).is_empty());
     assert!((beside(&run(ObstacleKind::Picked, 0.01, 20.0)) - 0.01).abs() < 1e-4);

@@ -2407,13 +2407,12 @@ fn probe_geometry_keeps_its_rare_rows_in_the_more_fold() {
     form(&mut h);
     h.settle();
     assert!(h.widget(tr!("ui.cam_op_probe_depth_value")).is_some() && !form(&mut h).is_empty());
-    // It starts where Automatic put the tip once a toolpath was made: .2392 in is over jaws the
-    // ball's own .2756 would pass by .003 in.
+    // It starts where Automatic put the tip once a toolpath was made.
     if let Some(crate::manufacture_window::Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
-        (f.probe_depth, f.probe_depth_made) = (String::new(), Some(6.0757));
+        (f.probe_depth, f.probe_depth_made) = (String::new(), Some(6.1));
     }
     h.settle();
-    assert_eq!(form(&mut h), crate::length_input::shown(&h.app.session.doc, 6.0757));
+    assert_eq!(form(&mut h), crate::length_input::shown(&h.app.session.doc, 6.1));
     h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
     for row in rare {
         assert!(h.widget(row).is_some(), "{row} is in the open fold");
