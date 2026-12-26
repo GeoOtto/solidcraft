@@ -209,6 +209,23 @@ impl SegGrid {
         self.about(p, d, usize::MAX).into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
     }
 
+    /// Which of the first `count` segments pushed may be within `d` of the box from `low` to `high`,
+    /// by their boxes, in the order pushed: what [`SegGrid::about`] finds near any place in it.
+    pub(crate) fn about_box(&self, [low, high]: [Vec2; 2], d: f64, count: usize) -> Vec<usize> {
+        let ((i0, j0), (i1, j1)) = (self.key(low - Vec2::new(d, d)), self.key(high + Vec2::new(d, d)));
+        let near =
+            |i: &usize| self.boxes.get(*i).is_some_and(|[a, b]| a.x <= high.x + d && b.x >= low.x - d && a.y <= high.y + d && b.y >= low.y - d);
+        let mut ids: Vec<usize> = Vec::new();
+        for key in (i0..=i1).flat_map(|x| (j0..=j1).map(move |y| (x, y))).chain(std::iter::once((i64::MIN, i64::MIN))) {
+            if let Some(v) = self.buckets.get(&key) {
+                ids.extend(v.iter().copied().take_while(|i| *i < count).filter(near));
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Which of the first `count` segments pushed may be within `d` of `p`, by their boxes.
     fn about(&self, p: Vec2, d: f64, count: usize) -> Vec<usize> {
         let (kx, ky) = self.key(p);
@@ -300,12 +317,14 @@ pub(crate) fn engagement_in_grids<K: Regions>(
 /// and the bite is what the spans of all of them leave of the stock's. The same answer, and as
 /// quick as reading the segments once, where passes lie close. `radius` is the circle asked about,
 /// `sweep` how wide to a side the segments cut: the tool's own radius for its bite. Of `swept`
-/// the first so many segments count, and the one given with them.
+/// the first so many segments count, and the one given with them; those near `centre` are looked
+/// for among the ones listed, where a list is given ([`SegGrid::about_box`]).
 pub(crate) fn engagement_by_spans<K: Regions>(
     kernel: &K,
     floor: &[Places<'_>],
     walls: &SegGrid,
     (swept, count, last): (&SegGrid, usize, Option<Seg2>),
+    among: Option<&[usize]>,
     centre: Vec2,
     [radius, sweep]: [f64; 2],
     direction: Vec2,
@@ -345,7 +364,11 @@ pub(crate) fn engagement_by_spans<K: Regions>(
         return Ok(0.0);
     }
     // The latest first: they lie nearest the tool.
-    let before = swept.about(centre, radius + sweep, count).into_iter().rev().map(Some);
+    let near = match among {
+        Some(ids) => ids.iter().copied().filter(|i| *i < count && swept.box_within(*i, centre, radius + sweep)).collect(),
+        None => swept.about(centre, radius + sweep, count),
+    };
+    let before = near.into_iter().rev().map(Some);
     for i in last.iter().map(|_| None).chain(before) {
         let s = match i {
             None => last,
@@ -690,7 +713,7 @@ mod span_tests {
                 let one = engagement_in_grids(&Solidcore, &floor, &[], &walls, &swept, &places, at, r, way).expect("a bite");
                 for last in [None, cut.last().copied()] {
                     let count = if last.is_some() { cut.len() - 1 } else { cut.len() };
-                    let by_spans = engagement_by_spans(&Solidcore, &places[0], &walls, (&swept, count, last), at, [r, r], way).expect("a bite");
+                    let by_spans = engagement_by_spans(&Solidcore, &places[0], &walls, (&swept, count, last), None, at, [r, r], way).expect("a bite");
                     assert!((one - by_spans).abs() < 1e-6, "at {at:?} going {way:?}: {one} and {by_spans}");
                 }
                 some += usize::from(one > 0.05 && one < 3.0);
