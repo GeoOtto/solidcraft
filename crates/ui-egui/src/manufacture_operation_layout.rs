@@ -265,9 +265,11 @@ fn shown_chip(load: f64) -> String {
     trim_number((load * places).round() / places)
 }
 
-/// A tap's pitch as shown: to a hundred-thousandth, so threads close to each other tell apart.
+/// A tap's pitch as shown: to a hundred-thousandth, so threads close to each other tell apart, and
+/// never under four places, the way a pitch is written (0.0500).
 fn shown_pitch(pitch: f64) -> String {
-    trim_number((pitch * 1e5).round() / 1e5)
+    let places = format!("{pitch:.5}");
+    places.strip_suffix('0').map(str::to_owned).unwrap_or(places)
 }
 
 fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {

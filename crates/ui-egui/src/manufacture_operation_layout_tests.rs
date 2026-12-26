@@ -557,6 +557,7 @@ fn a_taps_feed_per_turn_is_its_pitch_to_five_places() {
     };
     assert_eq!(chip(Some(25.4 / 13.0), "38.46"), "0.07692");
     assert_eq!(chip(Some(2.0), "38.46"), "0.07874");
+    assert_eq!(chip(Some(25.4 / 20.0), "25"), "0.0500", "a pitch is written with four places");
     assert_eq!(chip(Some(0.5), "10"), "0.01969", "the feed typed is not what it cuts at");
     assert_eq!(chip(None, "10"), "0.02", "no pitch to go by");
 }
