@@ -55,7 +55,7 @@ const HOLE_DEPTH: f64 = 0.5;
 /// How far a round rim's points may be off one circle, as a share of its width.
 const ROUND: f64 = 0.02;
 
-/// Caps over the holes no drill has been in yet (George's part 7312-07, 2026-12-23: finishing went
+/// Caps over the holes no drill has been in yet (George, 2026-12-23: finishing went
 /// down the walls of holes the stock still filled): round openings up to [`WIDEST_HOLE`], deep
 /// enough to be holes, where `filled` says stock still stands above the height given at the
 /// hole's middle. That height is half the hole's width under its rim (less in a shallow hole), so
