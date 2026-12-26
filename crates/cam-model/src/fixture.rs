@@ -448,7 +448,7 @@ pub enum Opening {
     ToStock,
     /// Closed on the part, for a stock an earlier setup left ([`crate::Stock::FromSetup`]) whose
     /// sides that setup cut to size: only the box of the bar is known, and the part stands loose
-    /// in it (the shop's 2-10865, 2026-12-24). As [`Opening::ToStock`] for any other stock.
+    /// in it (2026-12-24). As [`Opening::ToStock`] for any other stock.
     ToPart,
     /// Closed on what an earlier setup left of the bar, where its toolpaths took some off but not
     /// all: how far the stock still stands past the part, mm, on its -X, -Y, +X and +Y sides in the
@@ -969,8 +969,8 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            // The library's least grip is a guide, not a limit: the shop's 2-10865 runs .096 in the
-            // jaws, with .100 of bar under the part (Verify Vera, 2026-12-25: with a floor).
+            // The library's least grip is a guide, not a limit: a part with little bar under
+            // it is held by less (Verify Vera, 2026-12-25: with a floor).
             SetupFinding::GripTooShallow { grip, min, .. } => *grip < LEAST_GRIP || (min - GUESSED_GRIP).abs() > 1e-6,
             SetupFinding::JawsOnPartSides { .. } | SetupFinding::StockLeftWhereHeld { .. } | SetupFinding::JawsNotOnStockLeft { .. } => false,
             SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,

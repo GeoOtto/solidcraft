@@ -226,7 +226,7 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     }
 }
 
-/// George's 2-10865 (12-24): zero could not go on any vise of the shop's, none of which names a
+/// George, 2026-12-24: zero could not go on any vise of the shop's, none of which names a
 /// place. The vise's own bed, fixed jaw and middle do.
 #[test]
 fn a_zero_goes_on_a_vise_that_names_no_places() {

@@ -94,7 +94,7 @@ fn one_hole_gives_its_centre_and_four_give_their_middle() {
     assert!(near(one.frame.origin, [48.0, 48.0, 100.0]));
     assert!(near(one.frame.x_axis, [1.0, 0.0, 0.0]) && near(one.frame.z_axis, [0.0, 0.0, 1.0]));
     assert!(one.warnings.is_empty());
-    // George's 96 x 96 square of studs: the station is its middle.
+    // A 96 x 96 square of studs: the station is its middle.
     let four = station_from_holes(&top(), &[hole(48.0, 48.0), hole(144.0, 48.0), hole(144.0, -48.0), hole(48.0, -48.0)]).expect("four");
     assert!(near(four.frame.origin, [96.0, 0.0, 100.0]), "{:?}", four.frame.origin);
     assert!(four.warnings.is_empty(), "{:?}", four.warnings);
@@ -223,17 +223,14 @@ fn a_rounded_corner_does_not_go_all_the_way_round_and_a_hole_does() {
     assert!(same_round((&axis, 8.0), (&half, 8.001), 0.00254));
 }
 
-/// The shop's V562M as its model is drawn: jaw faces at z 74.5929 and 145.4589.
+/// Drawn as a maker's model often is: the jaws open along Z, their faces at z 75 and 145.
 #[test]
 fn a_self_centering_vise_has_its_seat_on_the_middle_line() {
-    let face = Seat {
-        frame: Frame { origin: [34.9637, 111.2458, 74.5929], x_axis: [-1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] },
-        jaw_height: 29.8723,
-        jaw_width: None,
-    };
-    let slide = solidcraft_cam_model::Slide { axis: [0.0, 0.0, 1.0], model_opening: 70.866, open_max: 70.866, centering: false };
+    let face =
+        Seat { frame: Frame { origin: [35.0, 111.0, 75.0], x_axis: [-1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] }, jaw_height: 30.0, jaw_width: None };
+    let slide = solidcraft_cam_model::Slide { axis: [0.0, 0.0, 1.0], model_opening: 70.0, open_max: 70.0, centering: false };
     let middle = seat_centered(face, &slide, true);
-    assert!((middle.frame.origin[2] - 110.0259).abs() < 1e-9 && middle.frame.origin[..2] == face.frame.origin[..2], "{middle:?}");
+    assert!((middle.frame.origin[2] - 110.0).abs() < 1e-9 && middle.frame.origin[..2] == face.frame.origin[..2], "{middle:?}");
     let back = seat_centered(middle, &slide, false);
-    assert!((back.frame.origin[2] - 74.5929).abs() < 1e-9 && back.jaw_height == face.jaw_height, "{back:?}");
+    assert!((back.frame.origin[2] - 75.0).abs() < 1e-9 && back.jaw_height == face.jaw_height, "{back:?}");
 }

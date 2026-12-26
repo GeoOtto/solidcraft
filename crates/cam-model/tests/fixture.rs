@@ -167,7 +167,7 @@ fn a_setup_finding_of_an_unknown_kind_is_kept_as_other() {
     // A guide other than our own 3 mm was typed or is the maker's.
     assert!(SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: 2.45, min: 5.08 }.is_red());
     let red = |grip: f64| SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: grip * 25.4, min: 3.0 }.is_red();
-    assert!(!red(0.0964) && !red(0.040) && red(0.039), "the library's guide is no limit, .040 is");
+    assert!(!red(0.09) && !red(0.040) && red(0.039), "the library's guide is no limit, .040 is");
     assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
 }
 
