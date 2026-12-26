@@ -1020,10 +1020,15 @@ fn a_typed_depth_is_where_the_tip_goes() {
         let (walls, obstacles) = bar_in_jaws(jaw_top);
         probe(&K, &typed(depth), &walls, &obstacles, &ball(), 25.0)
     };
-    // The shop's own: .25 in under the bar's top, .029 in over the jaws: as typed, and named close.
+    // The shop's own: .25 in under the bar's top, .029 in over the jaws: as typed, and a note.
     let (moves, findings) = run(6.35, 2.44856).unwrap();
     assert!((web_tip(&moves) - 3.175).abs() < 1e-9);
-    assert!((near_fixture(&findings).unwrap().1 - 0.72644).abs() < 1e-9, "{findings:?}");
+    let note = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("jaw") && (lengths[0] - 0.72644).abs() < 1e-9);
+    assert!(findings.len() == 1 && note(&findings[0]), "{findings:?}");
+    // Under .02 in over them it is red: .003 in, where Typed once started.
+    let (moves, findings) = run(7.0, 2.44856).unwrap();
+    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+    assert!((near_fixture(&findings).unwrap().1 - 0.07644).abs() < 1e-9, "{findings:?}");
     let (moves, findings) = run(6.35, 1.0).unwrap();
     assert!((web_tip(&moves) - 3.175).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
     // Into the jaws, or past the bar's bottom edge: left out.
@@ -1036,6 +1041,43 @@ fn a_typed_depth_is_where_the_tip_goes() {
     let (moves, findings) = probe(&K, &bore, &hole(30.0, -20.0), &[holed(30.0, -20.0, 0.0)], &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [0.0, 0.0, -5.0], &ProbeCycle::Bore { diameter: 30.0 });
+}
+
+/// A typed depth .020 in or more over a jaw is a note, under it red, on a web and a round bar, and
+/// with only one of the jaws that high (Verify Vera, 2026-12-25).
+#[test]
+fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
+    let bar = [target("stock round", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 31.75, internal: false, bottom: 0.0, top: 9.525 })];
+    for kind in [ProbeKind::WebY, ProbeKind::Boss] {
+        // The tip goes to 3.175.
+        let s = Probe { depth: Some(6.35), ..settings(kind) };
+        let run = |gap_in: f64, one_side: bool| {
+            let (walls, mut obstacles) = bar_in_jaws(3.175 - gap_in * 25.4);
+            if one_side {
+                obstacles[2].top = -5.0;
+            }
+            let walls = if kind == ProbeKind::Boss {
+                let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 15.875), holes: vec![] };
+                obstacles[0] = prism(ObstacleKind::Part, "stock", vec![round], 0.0, 9.525);
+                bar.to_vec()
+            } else {
+                walls
+            };
+            let (moves, findings) = probe(&K, &s, &walls, &obstacles, &ball(), 25.0).unwrap();
+            assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{findings:?}");
+            findings
+        };
+        for one_side in [false, true] {
+            let is_note = |f: &[Finding]| {
+                matches!(f, [f] if matches!(&f.kind, FindingKind::Note { text, lengths }
+                    if text.ends_with("above fixed jaw") && (lengths[0] - 0.0201 * 25.4).abs() < 1e-9))
+            };
+            assert!(is_note(&run(0.0201, one_side)), "{kind:?} {:?}", run(0.0201, one_side));
+            let red = run(0.0199, one_side);
+            assert!(red.len() == 1 && near_fixture(&red).is_some_and(|(jaw, _)| jaw == "fixed jaw"), "{kind:?} {red:?}");
+            assert!(run(0.0394, one_side).is_empty(), "{kind:?}");
+        }
+    }
 }
 
 #[test]

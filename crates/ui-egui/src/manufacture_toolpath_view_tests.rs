@@ -467,6 +467,7 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
         findings: std::sync::Arc::new(Vec::new()),
         generate_time_s: 0.0,
         cut_time: Default::default(),
+        probe_depth: None,
     };
     // Rapids and unreadable feeds stay out of the range.
     let range = feed_range([&tp]).unwrap();

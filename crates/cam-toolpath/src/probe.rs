@@ -24,7 +24,8 @@
 //!   beside it: a ledge there is a [`ProbeLeftOut::Collision`].
 //! - **A fixture under the ball** (the jaws that hold the bar) lifts a depth that is worked out
 //!   until the tip is [`FIXTURE_GAP`] over it, as far as the wall's top allows. A tip still closer
-//!   than that, or a typed [`Probe::depth`] that is, gets [`FindingKind::ProbeNearFixture`].
+//!   than that gets [`FindingKind::ProbeNearFixture`], and so does a typed [`Probe::depth`] with
+//!   less than [`FIXTURE_GAP_TYPED`] over it; from there to [`FIXTURE_GAP`] a typed one is a note.
 //! - **A typed depth** is where the tip goes, under the lowest top of the walls measured.
 //! - **A side surface** starts with the ball's centre on the face's normal `r + R` off the face
 //!   (plan; manual p. 3-3 gives R).
@@ -102,6 +103,11 @@ pub const EDGE_ROOM: f64 = 0.5;
 /// program passes .029 in over its vise's jaws; the depth worked out from the wall alone once
 /// probed .003 in over them.
 pub const FIXTURE_GAP: f64 = 1.0;
+
+/// How far, mm, a typed depth keeps the tip over a fixture for that to be a note and not a red
+/// line: .02 in. A guess at how far a real vise may stand from its model, not a maker's number. A
+/// working shop program passes .029 in over its jaws, and whoever typed the depth chose it.
+pub const FIXTURE_GAP_TYPED: f64 = 0.508;
 
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
@@ -799,6 +805,11 @@ fn sides_in_band(region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Option<bool
     Some(false)
 }
 
+/// `name` for a note: its own braces would read as a length.
+fn plain(name: &str) -> String {
+    name.replace(['{', '}'], "")
+}
+
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -889,8 +900,10 @@ fn clear_fixtures<K: Regions>(
         }
     }
     let tip = p.level.map_or(tip, |l| l.equator - r);
+    // A typed depth is rounded where it is typed, to .0001 in.
+    let near = if settings.depth.is_some() { 0.005 } else { CLEAR };
     let close = around.fixture_under(&path, r, tip + CLEAR)?;
-    Ok(close.map(|o| (o.name.clone(), (tip - o.top).max(0.0))).filter(|(_, gap)| *gap < FIXTURE_GAP - CLEAR))
+    Ok(close.map(|o| (o.name.clone(), (tip - o.top).max(0.0))).filter(|(_, gap)| *gap < FIXTURE_GAP - near))
 }
 
 /// A bore probed with the tip past its wall's foot, in the toolpath's frame, mm.
@@ -1034,8 +1047,7 @@ pub fn probe<K: Regions>(
                 match named.filter(|_| !part) {
                     Some(o) => {
                         left_out(ProbeLeftOut::FixtureUnder);
-                        // A name's own braces would read as a length.
-                        let name = o.name.replace(['{', '}'], "");
+                        let name = plain(&o.name);
                         findings.push(Finding { at: p.at, kind: FindingKind::note(format!("{name} {UNDER_NOTE}"), &[WALL_MARGIN]) });
                     }
                     None => left_out(ProbeLeftOut::WallTooShort),
@@ -1057,7 +1069,12 @@ pub fn probe<K: Regions>(
             continue;
         }
         if let Some((_, fixture, gap)) = near.iter().find(|(names, ..)| *names == p.names) {
-            findings.push(Finding { at: p.at, kind: FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap } });
+            let kind = if settings.depth.is_some() && *gap >= FIXTURE_GAP_TYPED {
+                FindingKind::note(format!("At the typed depth the probe's tip passes {{}} above {}", plain(fixture)), &[*gap])
+            } else {
+                FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap }
+            };
+            findings.push(Finding { at: p.at, kind });
         }
         // One cycle corrects the tool: a second hole measured in the same operation reads the
         // same error again, so correcting from it too would move the offset twice. The rest are

@@ -1167,7 +1167,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             crate::manufacture_warnings::offer_draft(ui.ctx(), &setup_name(app, f), std::sync::Arc::new(lines), ui.max_rect());
         }
     }
-    if let Some(Form::Operation(f)) = &w.form {
+    if let Some(Form::Operation(f)) = &mut w.form {
         let mut lines = w.live.lines(&app.session.doc);
         lines.extend(f.no_depth(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(words, false)));
         checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
@@ -1188,9 +1188,11 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // room: the form's rows moved under the pointer as it came and went (2026-12-23).
         let saved = f.editing.as_deref().filter(|_| w.live.shown().is_none());
         let saved = saved
-            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op))
-            .map(|t| t.cut_time);
-        checks.get_or_insert_with(Checks::quiet).cut_time = Some(w.live.cut_time(saved));
+            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op));
+        if !f.probe_depth_typed {
+            f.probe_depth_made = w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t).or(saved.as_ref()).and_then(|t| t.probe_depth);
+        }
+        checks.get_or_insert_with(Checks::quiet).cut_time = Some(w.live.cut_time(saved.map(|t| t.cut_time)));
         // An open list closes by itself once there is nothing left to check.
         if !lines.is_empty() {
             crate::manufacture_warnings::offer_draft(ui.ctx(), &f.name, std::sync::Arc::new(lines), ui.max_rect());
