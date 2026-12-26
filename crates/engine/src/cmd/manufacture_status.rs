@@ -70,6 +70,7 @@ pub struct Statuses {
     list: Vec<Status>,
     current: Vec<ShownToolpath>,
     faded: Vec<ShownToolpath>,
+    made: Vec<(String, Arc<Toolpath>)>,
 }
 
 impl Statuses {
@@ -86,6 +87,11 @@ impl Statuses {
     /// The current ones, to draw.
     pub fn current(&self) -> &[ShownToolpath] {
         &self.current
+    }
+
+    /// The toolpath the design has now for each operation, by its id.
+    pub(in crate::cmd) fn made(&self) -> &[(String, Arc<Toolpath>)] {
+        &self.made
     }
 
     /// The last one made of each that is out of date, drawn faded while its new one is made
@@ -223,6 +229,7 @@ fn walk(s: &Session, st: Option<&ModelState>, asked: &[(&Operation, &str)], file
             match now {
                 Some(e) => {
                     out.current.push(shown_of(s, e));
+                    out.made.push((op.id.clone(), e.toolpath.clone()));
                     has_now(op, e)
                 }
                 None => {

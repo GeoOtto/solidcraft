@@ -145,9 +145,9 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
     // Down to a vise's seat and no further: red, with no depth of nothing.
-    let seat = json!({"kind": "fixture", "message": "RAPID into a fixture: Bore 1, move 2, the flutes, only touching", "operation": "op-1", "depth": 1e-5, "at_least": true, "rapid": true, "at": [25.4, 0.0, 0.0]});
+    let seat = json!({"kind": "fixture", "message": "RAPID into a fixture: Bore 1, move 2, the flutes, touching, maybe deeper", "operation": "op-1", "depth": 1e-5, "at_least": true, "rapid": true, "at": [25.4, 0.0, 0.0]});
     let line = hit_line(&posted("s", &json!({"held": true, "part_hits": [seat]})).hits[0], "in");
-    assert!(line.starts_with("RAPID into a fixture: Bore 1, move 2, the flutes, only touching at X1.0000 in"), "{line}");
+    assert!(line.starts_with("RAPID into a fixture: Bore 1, move 2, the flutes, touching, maybe deeper at X1.0000 in"), "{line}");
     // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
     let mut touch = o.hits[0].clone();
     touch.depth = None;

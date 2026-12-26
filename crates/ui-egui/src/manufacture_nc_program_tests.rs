@@ -174,11 +174,62 @@ fn a_program_renamed_since_its_post_never_goes_over_its_old_file() {
     let named = |name: Option<&str>| NcProgram { name: name.map(Into::into), last_post: Some(last.clone()), ..NcProgram::default() };
     let file = Some(last.files[0].clone());
     for name in [None, Some("OP50"), Some("ROUGH")] {
-        assert_eq!(same_file(&named(name), "nc"), file, "{name:?}");
+        assert_eq!(same_file(&named(name), "nc", None), file, "{name:?}");
     }
-    assert_eq!(same_file(&named(Some("FINISH")), "nc"), None);
-    assert_eq!(same_file(&named(None), "eia"), None);
-    assert_eq!(same_file(&NcProgram::default(), "nc"), None);
+    assert_eq!(same_file(&named(Some("FINISH")), "nc", None), None);
+    assert_eq!(same_file(&named(None), "eia", None), None);
+    assert_eq!(same_file(&NcProgram::default(), "nc", None), None);
+    // A try or a proven program stays as it is, and so does the program of the part this design
+    // was saved on from.
+    let of = |keep: bool, design: Option<&str>| NcProgram {
+        last_post: Some(solidcraft_engine::doc::manufacture_program::LastPost { keep, design: design.map(Into::into), ..last.clone() }),
+        ..NcProgram::default()
+    };
+    let (one, two) = (Some("one.sc"), Some("two.sc"));
+    assert_eq!(same_file(&of(false, Some("one.sc")), "nc", one), file);
+    assert_eq!(same_file(&of(false, Some("one.sc")), "nc", two), None);
+    assert_eq!(same_file(&of(true, Some("one.sc")), "nc", one), None);
+}
+
+/// Opened by itself a design has no job's folder: Post goes to the last file, and the program that
+/// was there is kept in the archive.
+#[test]
+fn a_program_posted_again_with_no_job_keeps_the_earlier_one() {
+    let (mut h, _) = in_a_jobs_folder();
+    click(&mut h, "cam:post");
+    click(&mut h, "cam:form-first");
+    let id = programs(&h)[0].id.clone();
+    wait_for_post(&mut h, &id, None);
+    let first = programs(&h)[0].last_post.clone().unwrap();
+    let was = std::fs::read(&first.files[0]).unwrap();
+    h.app.run("cam.job.set", json!({})).unwrap();
+    let op = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 321.0})).unwrap();
+    wait_for(&mut h, "the toolpaths", &|h| {
+        let left = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session);
+        !crate::manufacture_making::busy(&h.app) && left.is_empty()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    click(&mut h, "cam:post");
+    wait_for_post(&mut h, &id, Some(&first.at));
+    assert_eq!(programs(&h)[0].last_post.clone().unwrap().files[0], first.files[0]);
+    assert_ne!(std::fs::read(&first.files[0]).unwrap(), was);
+    let archive = h.dir.join("TEST-1").join("G-Code").join("Archive G-code");
+    let kept = std::fs::read_dir(archive).unwrap().filter_map(|f| std::fs::read(f.unwrap().path()).ok()).any(|old| old == was);
+    assert!(kept, "the earlier program is in the archive");
+}
+
+/// A toolpath made after the programs were split is said to be in none of them.
+#[test]
+fn a_toolpath_in_no_program_is_named() {
+    let (mut h, setup) = in_a_jobs_folder();
+    assert_eq!(in_no_program(&h.app, &setup).len(), 2);
+    let ops: Vec<(String, String)> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| (o.id.clone(), o.name.clone())).collect();
+    let made = h.app.run("cam.program.create", json!({"setup": setup, "operations": [ops[0].0]})).unwrap();
+    assert_eq!(in_no_program(&h.app, &setup), [ops[1].1.clone()]);
+    h.frames(2);
+    h.app.run("cam.program.update", json!({"program": made["program"], "operations": [ops[0].0, ops[1].0]})).unwrap();
+    assert!(in_no_program(&h.app, &setup).is_empty());
 }
 
 /// When a program was posted, on this computer's clock.

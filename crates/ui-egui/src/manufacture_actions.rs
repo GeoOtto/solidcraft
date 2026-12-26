@@ -1255,8 +1255,8 @@ pub(crate) fn post_program(app: &mut SolveApp, program: &str, only_now: Option<&
         return;
     }
     let ext = ext_of(app, &p);
-    if let Some(path) = same_file(&p, ext) {
-        post_to(app, &p, Some(path), None);
+    if let Some(path) = same_file(&p, ext, app.session.path.as_deref()) {
+        post_to(app, &p, Some((path, true)), None);
         return;
     }
     let setup_name = || app.session.doc.manufacture.setup(&p.setup).map(|s| s.name.clone());
@@ -1265,15 +1265,17 @@ pub(crate) fn post_program(app: &mut SolveApp, program: &str, only_now: Option<&
     let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
     app.pick_save(&format!("{name}.{ext}"), &[ext, "txt"], move |app, path| {
         if let Some(path) = path {
-            post_to(app, &p, Some(path), None);
+            post_to(app, &p, Some((path, false)), None);
         }
     });
 }
 
 /// The file `p` was last posted to, while it still goes there: a name typed since, or another
-/// machine's kind of file, asks where to save it and never writes over that one.
-pub(crate) fn same_file(p: &NcProgram, ext: &str) -> Option<String> {
-    let last = p.last_post.as_ref()?;
+/// machine's kind of file, asks where to save it and never writes over that one. So does a last
+/// post that was a try or proven, or one from another design file than `design`: a design saved on
+/// as another part still has the first part's programs.
+pub(crate) fn same_file(p: &NcProgram, ext: &str, design: Option<&str>) -> Option<String> {
+    let last = p.last_post.as_ref().filter(|l| !l.keep && l.design.as_deref() == design)?;
     let file = last.files.first()?;
     let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -1286,8 +1288,9 @@ pub(crate) fn same_file(p: &NcProgram, ext: &str) -> Option<String> {
 ///
 /// It never waits on the part and stock checks (George, 2026-12-22: "why cant i post without
 /// checking the stock"): what the background check found on these same toolpaths goes on the
-/// program's sheet, and with no such check the post says in red that they were not checked.
-fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<String>, only_now: Option<&'static str>) {
+/// program's sheet, and with no such check the post says in red that they were not checked. `path`:
+/// the file, and whether the program there goes to the archive first (nobody was asked about it).
+fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<(String, bool)>, only_now: Option<&'static str>) {
     let mut params = json!({
         "setup": program.setup, "program": program.id,
         "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true,
@@ -1295,8 +1298,8 @@ fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<String>, only_n
     if let Some(found) = found_for_post(app, &program.setup) {
         params["found"] = json!(found);
     }
-    if let Some(path) = &path {
-        params["path"] = json!(path);
+    if let Some((path, keep_earlier)) = &path {
+        (params["path"], params["keep_earlier"]) = (json!(path), json!(keep_earlier));
     } else {
         crate::manufacture_post_as::add_to(app, &program.id, only_now, &mut params);
     }

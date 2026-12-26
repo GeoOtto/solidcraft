@@ -170,6 +170,10 @@ pub struct PostParams {
     /// The setup sheet and its pictures go in a `Setup sheet` folder beside the program.
     #[serde(default)]
     pub path: Option<String>,
+    /// With `path`: a different program already there goes to the archive first, as in the op's
+    /// folder, and is not written over.
+    #[serde(default)]
+    pub keep_earlier: bool,
     /// The id of a machine in the program's machine list to post for, instead of the setup's own.
     #[serde(default)]
     pub machine: Option<String>,

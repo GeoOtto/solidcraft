@@ -65,6 +65,14 @@ pub struct LastPost {
     /// No check had looked at these toolpaths when it was posted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchecked: bool,
+    /// Posted as a try, as proven or as a new revision: posting the program again never goes over
+    /// that file by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// The design's file as it was posted from; none for a design not saved yet. Another one now
+    /// says the design was saved on as another part, or moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
     /// How long the program runs at the least, s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<f64>,

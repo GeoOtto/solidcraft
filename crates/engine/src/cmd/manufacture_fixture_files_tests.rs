@@ -126,6 +126,24 @@ fn a_form_looking_at_an_earlier_toolpath_never_reads_the_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The saved programs' rows are asked for in every frame.
+#[test]
+fn the_rows_of_the_nc_programs_never_read_the_files() {
+    let (mut s, dir) = held_in_a_vise("rows");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    let setup = s.doc.manufacture.setups[0].id.clone();
+    s.execute("cam.program.posted", &json!({"setup": setup, "posted": {"at": "", "name": "A", "number": 1, "made_from": "0.0"}})).unwrap();
+    s.cam_fixture_files_beside = true;
+    std::fs::write(dir.join("vise.step"), b"two").unwrap();
+    edit(&mut s, "Other");
+    let before = reads(&dir);
+    let rows = crate::cmd::manufacture_nc_program::program_rows(&s);
+    assert!(rows.len() == 1 && Arc::ptr_eq(&rows, &crate::cmd::manufacture_nc_program::program_rows(&s)));
+    assert_eq!(reads(&dir), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Post and Generate go by the files read for the design as it is, whatever is drawn meanwhile.
 #[test]
 fn a_toolpath_drawn_from_the_files_held_before_is_not_handed_out() {

@@ -162,3 +162,54 @@ fn what_is_typed_for_a_program_is_what_it_posts_with() {
     assert!(s.doc.manufacture.nc_programs.is_empty());
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
+
+/// Posted again to a file, as after opening a design by itself, the program there goes to the
+/// archive; what was posted as a try says so, with the design it came from.
+#[test]
+fn a_program_posted_over_its_last_file_keeps_the_earlier_one() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-again");
+    let first = post(&mut s, &setup, None);
+    let path = first["program"].as_str().unwrap().to_string();
+    let was = std::fs::read_to_string(&path).unwrap();
+    assert_eq!((first["posted"]["keep"].clone(), first["posted"]["design"].clone()), (Value::Null, Value::Null));
+    s.path = Some("part.sc".into());
+    let tried = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    assert_eq!((tried["posted"]["keep"].clone(), tried["posted"]["design"].clone()), (json!(true), json!("part.sc")));
+    run(&mut s, "cam.job.set", json!({}));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
+    let archived = || {
+        let files =
+            std::fs::read_dir(gcode.join("Archive G-code")).map(|d| d.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok()).collect());
+        files.unwrap_or_else(|_| Vec::<String>::new()).contains(&was)
+    };
+    assert!(!archived());
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path, "keep_earlier": true}));
+    assert!(archived() && std::fs::read_to_string(&path).unwrap() != was, "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+/// The check beside the window is made with the setup's machine, and a number typed for a program
+/// may be another setup's: both are said wherever the program goes.
+#[test]
+fn a_program_for_another_machine_or_with_a_taken_number_says_so() {
+    let (mut s, setup, _) = session_with_setup("OP50-1");
+    with_machine(&mut s, &setup);
+    second_setup(&mut s, &setup, "OP50-2");
+    let mut other = s.doc.manufacture.machines[0].clone();
+    (other.id, other.name) = ("other".into(), "Other Mill".into());
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(other);
+    let folder = scratch("nc-other-machine");
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
+    let path = folder.join("a.nc").to_string_lossy().into_owned();
+    let alerts = |s: &mut Session| {
+        run(s, "cam.post", json!({"setup": setup, "program": id, "path": path, "skip_checks": true, "found": []}))["alerts"].to_string()
+    };
+    let own = alerts(&mut s);
+    assert!(!own.contains("spindle and head") && !own.contains("another setup's program number"), "{own}");
+    run(&mut s, "cam.program.update", json!({"program": id, "machine": "other", "number": 5002}));
+    let now = alerts(&mut s);
+    assert!(now.contains("the spindle and head of Other Mill were not checked") && now.contains("another setup's program number"), "{now}");
+    let _ = std::fs::remove_dir_all(folder);
+}

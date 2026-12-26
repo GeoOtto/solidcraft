@@ -43,13 +43,14 @@ pub(crate) struct Asked {
     pub action: Option<RowAction>,
 }
 
-/// The rows of `setup`'s programs, under its toolpaths.
-pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str, picked: Option<&str>) -> Asked {
+/// The rows of `setup`'s programs, of all the design's `programs`, under its toolpaths. Then the
+/// toolpaths that go in none of them, by name.
+pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, programs: &[ProgramRow], setup: &str, picked: Option<&str>) -> Asked {
     let mut asked = Asked::default();
     if !app.session.doc.manufacture.nc_programs.iter().any(|p| p.setup == setup) {
         return asked;
     }
-    for row in program_rows(&app.session).iter() {
+    for row in programs {
         let Some(program) = find(app, &row.id).filter(|p| p.setup == setup).cloned() else { continue };
         let drawn = show_row(app, ui, row, &program, picked == Some(row.id.as_str()));
         if drawn.clicked() || drawn.secondary_clicked() {
@@ -64,7 +65,22 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str, pick
             asked.action = action(&item.id, &program);
         }
     }
+    let left = in_no_program(app, setup);
+    if !left.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(crate::manufacture_tree_row::indent());
+            ui_kit::text(ui, &tr!("ui.cam.nc.in_none", names = &left.join(", ")), ui_kit::Text::Note(&format!("cam_nc_in_none_{setup}")));
+        });
+    }
     asked
+}
+
+/// The names of `setup`'s toolpaths that none of its programs has: one made after they were split
+/// is posted by nothing until it is ticked.
+pub(crate) fn in_no_program(app: &SolveApp, setup: &str) -> Vec<String> {
+    let m = &app.session.doc.manufacture;
+    let taken = |id: &str| m.nc_programs.iter().any(|p| p.setup == setup && p.takes(id));
+    m.setup(setup).into_iter().flat_map(|s| &s.operations).filter(|o| !o.suppressed && !taken(&o.id)).map(|o| o.name.clone()).collect()
 }
 
 /// The name on `row`: the file as it was posted, or as it will be.

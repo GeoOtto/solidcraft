@@ -2134,6 +2134,7 @@ fn program_view(
     }
     let made = crate::manufacture_toolpath_view::Made::of(app);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
+    let nc_rows = solidcraft_engine::cmd::manufacture_nc_program::program_rows(&app.session);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
@@ -2361,7 +2362,7 @@ fn program_view(
                 });
             }
         }
-        let programs = crate::manufacture_nc_program::show_rows(app, ui, &id, w.nc.as_deref());
+        let programs = crate::manufacture_nc_program::show_rows(app, ui, &nc_rows, &id, w.nc.as_deref());
         if programs.picked.is_some() {
             (w.pick, w.nc) = (Some(Pick::Setup(id.clone())), programs.picked);
             w.also.clear();

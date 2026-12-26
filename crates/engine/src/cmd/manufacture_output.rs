@@ -253,6 +253,8 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        K::Unreachable => format!("{} deep", length_words(e.depth, units)),
+        _ if e.depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
         _ if e.depth < ONLY_TOUCHES => "only touching".to_string(),
         _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
@@ -1488,6 +1490,17 @@ fn operation_times(time: &NcTime) -> Vec<OperationTime> {
     out
 }
 
+/// What a check made for the setup's own machine can't say of a program posted for another one.
+fn checked_on_another(s: &Session, posted: &Setup) -> Option<String> {
+    let m = &s.doc.manufacture;
+    let own = m.setup(&posted.id).and_then(|x| x.machine.as_ref());
+    if own == posted.machine.as_ref() {
+        return None;
+    }
+    let name = |id: Option<&String>| id.and_then(|id| m.machines.iter().find(|x| x.id == *id)).map_or("no machine", |x| x.name.as_str());
+    Some(format!("checked with {}: the spindle and head of {} were not checked", name(own), name(posted.machine.as_ref())))
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
@@ -1597,7 +1610,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
-    if r.path.is_none() || r.program_number.is_some() || op.is_none() {
+    let files_away = r.path.is_none() || r.keep_earlier;
+    if files_away || asked.is_some() || op.is_none() {
         post_notes.extend(names.alerts);
     }
     if let Some(Control { max, .. }) = limit
@@ -1624,7 +1638,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let mut found_first: Vec<String> = Vec::new();
     let (part_hits, part_notes, mut unchecked, stock_hits, stock_notes) = if r.skip_checks {
         // Not checked here: what a check already found on these toolpaths, or that none did.
-        let found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        let mut found = r.found.clone().unwrap_or_else(|| vec![NOT_CHECKED_AT_POST.to_string()]);
+        found.extend(r.found.as_ref().and_then(|_| checked_on_another(s, &setup)));
         let found = found_kept(found);
         found_first.clone_from(&found);
         (Vec::new(), Vec::new(), found, Vec::new(), Vec::new())
@@ -1708,9 +1723,9 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     ensure_folder(CMD, &sheet_folder, true)?;
-    // In the op's folder a different program of the same name goes to the archive first; a file
-    // named in `path` is written as asked.
-    if r.path.is_none() {
+    // In the op's folder, or asked to, a different program of the same name goes to the archive
+    // first; else a file named in `path` is written as asked.
+    if files_away {
         let named: Vec<(String, &str)> =
             files.iter().zip(&programs).filter_map(|(f, p)| Some((f.file_name()?.to_string_lossy().into_owned(), p.text.as_str()))).collect();
         warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
@@ -1769,6 +1784,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         alerts: alerts.clone(),
         left_out: missing,
         unchecked: r.skip_checks && r.found.is_none(),
+        keep: post_as != PostAs::Program,
+        design: s.path.clone(),
         runs: cycle_time,
     });
     let out = PostResult {

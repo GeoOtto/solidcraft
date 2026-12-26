@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
 use solidcraft_cam_sheet::{JobContext, naming};
@@ -286,40 +286,36 @@ pub struct ProgramRow {
 struct Kept {
     of: (u64, u64),
     job: JobContext,
-    made: Vec<usize>,
+    /// Only looked at for being the same ones: the paths themselves are not kept for it.
+    made: Vec<Weak<Toolpath>>,
     rows: Arc<Vec<ProgramRow>>,
 }
 
 /// The design's saved programs, in their order. A toolpath that is not made just now says nothing
 /// of its moves, only its values are looked at. The same `Arc` is given until something changes, so
-/// it is cheap to ask each frame.
+/// it is cheap to ask each frame, and the fixture files are gone by as held, never read for it.
 pub fn program_rows(s: &Session) -> Arc<Vec<ProgramRow>> {
     static LAST: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
     let m = &s.doc.manufacture;
     if m.nc_programs.is_empty() {
         return Arc::default();
     }
-    let posted = |p: &&NcProgram| p.last_post.is_some();
-    let setups: Vec<&Setup> = m.nc_programs.iter().filter(posted).filter_map(|p| m.setup(&p.setup)).collect();
-    let now: HashMap<&str, Option<Arc<Toolpath>>> = setups
-        .iter()
-        .flat_map(|x| &x.operations)
-        .filter(|o| !o.suppressed)
-        .map(|o| (o.id.as_str(), super::manufacture_toolpath::current_toolpath(s, &o.id)))
-        .collect();
-    let mut made: Vec<usize> = now.values().map(|t| t.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize)).collect();
-    made.sort_unstable();
+    let statuses = super::manufacture_toolpath::statuses(s);
+    let made = statuses.made();
+    let same = |was: &[Weak<Toolpath>]| was.len() == made.len() && was.iter().zip(made).all(|(a, (_, b))| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)));
     let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let of = (s.uid, s.doc_revision());
-    if let Some(k) = last().iter().find(|k| k.of == of && k.made == made && k.job == s.cam_job) {
+    if let Some(k) = last().iter().find(|k| k.of == of && same(&k.made) && k.job == s.cam_job) {
         return k.rows.clone();
     }
+    let now: Made<'_> = made.iter().map(|(id, t)| (id.as_str(), t.as_ref())).collect();
     let rows = Arc::new(m.nc_programs.iter().map(|p| row(s, p, &now)).collect::<Vec<_>>());
     let mut last = last();
     last.retain(|k| k.of.0 != s.uid);
     if last.len() >= MOST_KEPT {
         last.remove(0);
     }
+    let made = made.iter().map(|(_, t)| Arc::downgrade(t)).collect();
     last.push(Kept { of, job: s.cam_job.clone(), made, rows: rows.clone() });
     rows
 }
@@ -329,7 +325,10 @@ pub fn first_program(s: &Session, setup: &str) -> ProgramRow {
     row(s, &NcProgram { setup: setup.to_string(), ..NcProgram::default() }, &HashMap::new())
 }
 
-fn row(s: &Session, p: &NcProgram, now: &HashMap<&str, Option<Arc<Toolpath>>>) -> ProgramRow {
+/// The toolpaths made as the design is now, by their operation.
+type Made<'a> = HashMap<&'a str, &'a Toolpath>;
+
+fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
     let mut row = ProgramRow { id: p.id.clone(), state: state(s, p, now), name: p.name.clone(), number: 0, folder: p.folder.clone() };
     let Some(setup) = s.doc.manufacture.setup(&p.setup) else { return row };
     if let Ok(names) = super::manufacture_program_names::program_names(s, setup, Some(p.id.as_str()).filter(|id| !id.is_empty()), p.number) {
@@ -344,7 +343,7 @@ fn row(s: &Session, p: &NcProgram, now: &HashMap<&str, Option<Arc<Toolpath>>>) -
     row
 }
 
-fn state(s: &Session, p: &NcProgram, now: &HashMap<&str, Option<Arc<Toolpath>>>) -> ProgramState {
+fn state(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramState {
     let m = &s.doc.manufacture;
     let Some(last) = &p.last_post else { return ProgramState::NotPosted };
     let Some(mut setup) = m.setup(&p.setup).cloned() else { return ProgramState::Changed };
@@ -355,8 +354,7 @@ fn state(s: &Session, p: &NcProgram, now: &HashMap<&str, Option<Arc<Toolpath>>>)
     if values != format!("{:016x}", typed(m, &setup)) {
         return ProgramState::Changed;
     }
-    let own: Option<Vec<&Toolpath>> =
-        setup.operations.iter().filter(|o| !o.suppressed).map(|o| now.get(o.id.as_str()).and_then(Option::as_deref)).collect();
+    let own: Option<Vec<&Toolpath>> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| now.get(o.id.as_str()).copied()).collect();
     match own {
         Some(own) if moves != format!("{:016x}", moves_of(&own)) => ProgramState::Changed,
         _ => ProgramState::Posted,

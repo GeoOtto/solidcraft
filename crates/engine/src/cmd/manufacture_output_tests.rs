@@ -2332,7 +2332,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
     // Down to the vise's seat and no further.
     let on = super::issue_on("op", "Slot", &SimEvent { depth: 1e-5, ..e }, true, DisplayUnits::Inches);
-    assert_eq!((on.message.as_str(), on.kind.as_str()), ("RAPID into a fixture: Slot, move 2, the holder, only touching", "fixture"));
+    assert_eq!((on.message.as_str(), on.kind.as_str()), ("RAPID into a fixture: Slot, move 2, the holder, touching, maybe deeper", "fixture"));
 }
 
 #[test]
