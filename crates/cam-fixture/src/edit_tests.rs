@@ -226,11 +226,8 @@ fn a_rounded_corner_does_not_go_all_the_way_round_and_a_hole_does() {
 /// Drawn as a maker's model often is: the jaws open along Z, their faces at z 75 and 145.
 #[test]
 fn a_self_centering_vise_has_its_seat_on_the_middle_line() {
-    let face = Seat {
-        frame: Frame { origin: [35.0, 111.0, 75.0], x_axis: [-1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] },
-        jaw_height: 30.0,
-        jaw_width: None,
-    };
+    let face =
+        Seat { frame: Frame { origin: [35.0, 111.0, 75.0], x_axis: [-1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] }, jaw_height: 30.0, jaw_width: None };
     let slide = solidcraft_cam_model::Slide { axis: [0.0, 0.0, 1.0], model_opening: 70.0, open_max: 70.0, centering: false };
     let middle = seat_centered(face, &slide, true);
     assert!((middle.frame.origin[2] - 110.0).abs() < 1e-9 && middle.frame.origin[..2] == face.frame.origin[..2], "{middle:?}");
