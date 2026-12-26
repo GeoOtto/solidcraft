@@ -16,6 +16,7 @@
 //! This is the measure the adaptive clearing strategy holds steady
 //! (`cam-plan/Plan - 2D adaptive clearing (2026-12-05).md`, step 1).
 
+use std::cell::Cell;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cad_values::{Region2, Seg2, Vec2};
@@ -266,9 +267,9 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     kernel: &K,
     floor: &[Region2],
     removed: &[Region2],
-    walls: &SegGrid,
+    walls: &[&SegGrid],
     swept: &SegGrid,
-    places: &[Vec<Places<'_>>; 2],
+    places: [&[Places<'_>]; 2],
     centre: Vec2,
     radius: f64,
     direction: Vec2,
@@ -276,19 +277,31 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     let near_swept = swept.near(centre, 2.0 * radius);
     let mut material = Material::of_checked(kernel, floor, removed, &near_swept, centre, radius)?;
     material.places = Some(places);
-    let Some(front) = direction.normalized().map(|u| u.angle()) else {
+    let Some(ahead) = direction.normalized() else {
         return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
     };
+    let front = ahead.angle();
     let circle = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
     let mut cuts: Vec<f64> = Vec::new();
-    let mut curves = walls.near(centre, radius + 1e-6);
-    for sg in &material.near {
-        curves.extend(sweep_boundary(sg, radius));
-    }
-    for s in curves.iter().filter(|s| s.distance_to(centre) <= radius + 1e-6) {
-        for q in arc_meets_seg(&circle, s) {
-            cuts.push((q - centre).angle().rem_euclid(TAU));
+    // Only the front half is measured: a crossing surely behind it is left out before its angle is
+    // worked out. A rough outline has hundreds of sides round the tool, asked about at every sample.
+    let mut cut = |q: Vec2| {
+        let d = q - centre;
+        if d.dot(ahead) >= -1e-6 * radius {
+            cuts.push(d.angle().rem_euclid(TAU));
         }
+    };
+    for s in walls.iter().flat_map(|w| w.near(centre, radius + 1e-6)) {
+        arc_meets_seg(&circle, &s).into_iter().for_each(&mut cut);
+    }
+    let mut ended: Option<Vec2> = None;
+    for sg in &material.near {
+        // One segment's end is mostly the next one's start: the circle round it is asked once.
+        let twice = ended.is_some_and(|e| e == sg.start());
+        for s in sweep_boundary(sg, radius).into_iter().skip(usize::from(twice)) {
+            arc_meets_seg(&circle, &s).into_iter().for_each(&mut cut);
+        }
+        ended = Some(sg.end());
     }
     cuts.push((front - FRAC_PI_2).rem_euclid(TAU));
     cuts.push((front + FRAC_PI_2).rem_euclid(TAU));
@@ -474,7 +487,7 @@ pub(crate) fn uncut_area_of<K: Regions>(
     kernel: &K,
     floor: &[Region2],
     removed: &[Region2],
-    places: Option<&[Vec<Places<'_>>; 2]>,
+    places: Option<[&[Places<'_>]; 2]>,
     swept: &[Seg2],
     centre: Vec2,
     tool: f64,
@@ -490,6 +503,10 @@ pub(crate) fn uncut_area_of<K: Regions>(
     }
     let reach = disc + 1e-9;
     let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius: disc, start: 0.0, sweep: TAU }];
+    // The full circles taken, and below the pieces, by where they lie: a rough outline puts
+    // thousands of them in one disc.
+    let mut circles = Spots::default();
+    circles.put(centre, 0);
     for c in material.curves() {
         if c.distance_to(centre) > reach {
             continue;
@@ -502,7 +519,15 @@ pub(crate) fn uncut_area_of<K: Regions>(
             }
             _ => false,
         };
-        if !curves.iter().any(twin) {
+        let full = match c {
+            Seg2::Arc { center, sweep, .. } if sweep.abs() >= TAU - 1e-12 => Some(center),
+            _ => None,
+        };
+        let double = full.is_some_and(|at| circles.near(at).any(|i| curves.get(i).is_some_and(twin)));
+        if !double {
+            if let Some(at) = full {
+                circles.put(at, curves.len());
+            }
             curves.push(c);
         }
     }
@@ -510,22 +535,25 @@ pub(crate) fn uncut_area_of<K: Regions>(
     let mut pieces: Vec<Seg2> = Vec::new();
     // Each piece's start, end and middle.
     let mut ends: Vec<(Vec2, Vec2, Vec2)> = Vec::new();
-    for (i, a) in curves.iter().enumerate() {
+    let mut middles = Spots::default();
+    let boxes: Vec<[f64; 4]> = curves.iter().map(box_of).collect();
+    for (i, (a, abox)) in curves.iter().zip(&boxes).enumerate() {
         let mut points = Vec::new();
-        for (j, b) in curves.iter().enumerate() {
-            if i != j {
+        for (j, (b, bbox)) in curves.iter().zip(&boxes).enumerate() {
+            if i != j && boxes_meet(abox, bbox) {
                 points.extend(seg_meets_seg(a, b));
             }
         }
         for piece in split_at_points(a, &points) {
             let (m0, m1, mid) = (piece.start(), piece.end(), piece.mid());
-            let dup = ends.iter().any(|(p0, p1, at)| {
+            let dup = middles.near(mid).filter_map(|i| ends.get(i)).any(|(p0, p1, at)| {
                 let same = || p0.dist(m0) <= 1e-9 && p1.dist(m1) <= 1e-9;
                 let flipped = || p0.dist(m1) <= 1e-9 && p1.dist(m0) <= 1e-9;
                 at.dist(mid) <= 1e-9 && (same() || flipped())
             });
             if !dup && piece.length() > 1e-12 {
                 pieces.push(piece);
+                middles.put(mid, ends.len());
                 ends.push((m0, m1, mid));
             }
         }
@@ -545,6 +573,46 @@ pub(crate) fn uncut_area_of<K: Regions>(
     Ok(area.max(0.0))
 }
 
+/// Numbers kept by where each lies, to find the ones within 1e-9 of a point.
+#[derive(Default)]
+struct Spots(std::collections::HashMap<(i64, i64), Vec<usize>>);
+
+impl Spots {
+    /// The side of a square of the grid (mm).
+    const SQUARE: f64 = 1e-3;
+
+    fn put(&mut self, at: Vec2, number: usize) {
+        self.0.entry(Self::square(at)).or_default().push(number);
+    }
+
+    fn square(at: Vec2) -> (i64, i64) {
+        ((at.x / Self::SQUARE).floor() as i64, (at.y / Self::SQUARE).floor() as i64)
+    }
+
+    /// Every number put within 1e-9 of `at`, and others nearby.
+    fn near(&self, at: Vec2) -> impl Iterator<Item = usize> + '_ {
+        let ((x0, y0), (x1, y1)) = (Self::square(at - Vec2::new(1e-8, 1e-8)), Self::square(at + Vec2::new(1e-8, 1e-8)));
+        (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y))).filter_map(|k| self.0.get(&k)).flatten().copied()
+    }
+}
+
+/// How far (mm) past its own box [`seg_meets_seg`] can put a crossing of a curve, and more.
+const BOX_SLACK: f64 = 1e-6;
+
+/// The box of `s`, its least x and y first, a little past it; everywhere for a kind whose crossings
+/// aren't worked out.
+fn box_of(s: &Seg2) -> [f64; 4] {
+    if !matches!(s, Seg2::Line { .. } | Seg2::Arc { .. }) {
+        return [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
+    }
+    let b = s.bounds();
+    [b.min.x - BOX_SLACK, b.min.y - BOX_SLACK, b.max.x + BOX_SLACK, b.max.y + BOX_SLACK]
+}
+
+fn boxes_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
 /// Rounding (mm) in judging a point against a sweep's edge.
 const SWEEP_SLACK: f64 = 1e-9;
 
@@ -557,7 +625,9 @@ struct Material<'a, K> {
     near: Vec<&'a Seg2>,
     radius: f64,
     /// `floor`'s regions and `removed`'s, laid out for asking many times.
-    places: Option<&'a [Vec<Places<'a>>; 2]>,
+    places: Option<[&'a [Places<'a>]; 2]>,
+    /// Which of `near` covered the last point asked about: mostly the next one's too.
+    covered: Cell<usize>,
 }
 
 impl<'a, K: Regions> Material<'a, K> {
@@ -588,7 +658,7 @@ impl<'a, K: Regions> Material<'a, K> {
         }
         // Only a segment within two radii of the centre can sweep any of the tool's disc.
         let near = swept.iter().filter(|s| s.distance_to(centre) < 2.0 * radius + 1e-9).collect();
-        Ok(Material { kernel, floor, removed, near, radius, places: None })
+        Ok(Material { kernel, floor, removed, near, radius, places: None, covered: Cell::new(0) })
     }
 
     /// Every curve that can carry the material's boundary near the tool.
@@ -604,7 +674,12 @@ impl<'a, K: Regions> Material<'a, K> {
     /// A point on a sweep's boundary, to rounding, is on the material's boundary and not in it,
     /// as a point on a region's loop is (so a tool circle lying along a swept arc meets nothing).
     fn holds(&self, q: Vec2) -> Result<bool, ToolpathError> {
-        if self.near.iter().any(|s| s.distance_to(q) <= self.radius + SWEEP_SLACK) {
+        let covers = |s: &Seg2| s.distance_to(q) <= self.radius + SWEEP_SLACK;
+        if self.near.get(self.covered.get()).is_some_and(|s| covers(s)) {
+            return Ok(false);
+        }
+        if let Some(i) = self.near.iter().position(|s| covers(s)) {
+            self.covered.set(i);
             return Ok(false);
         }
         if let Some([floor, removed]) = self.places {
@@ -680,6 +755,41 @@ mod span_tests {
 
     use super::*;
 
+    /// Beside a rough edge with hundreds of sides under the tool, the bite asked about in grids is the
+    /// one of every side asked.
+    #[test]
+    fn a_rough_edge_measures_the_same_in_grids_and_side_by_side() {
+        let kernel = Solidcore;
+        let piece = crate::blend::tests::rough_piece();
+        let prev = [piece.clone()];
+        let floor = [Region2 {
+            outer: Loop2::polygon(&[Vec2::new(-40.0, -40.0), Vec2::new(40.0, -40.0), Vec2::new(40.0, 40.0), Vec2::new(-40.0, 40.0)]),
+            holes: Vec::new(),
+        }];
+        let r = 3.0;
+        let sides: Vec<Seg2> = prev.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect();
+        let grid = |of: &mut dyn Iterator<Item = Seg2>| {
+            let mut g = SegGrid::new(2.0 * r);
+            of.for_each(|s| g.push(s));
+            g
+        };
+        let floor_sides = grid(&mut floor.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()));
+        let (walls, swept) = (grid(&mut sides.iter().copied()), grid(&mut sides.iter().copied()));
+        let places = [&floor, &prev].map(|of| of.iter().map(Places::new).collect::<Vec<_>>());
+        let places = [places[0].as_slice(), places[1].as_slice()];
+        let mut bites = 0;
+        for k in 0..24 {
+            let at = Vec2::new(-20.0 + 1.7 * f64::from(k), -20.7 - r * 0.02 * f64::from(k % 5));
+            for ahead in [Vec2::new(1.0, 0.1), Vec2::new(-0.3, -1.0)] {
+                let quick = engagement_in_grids(&kernel, &floor, &prev, &[&floor_sides, &walls], &swept, places, at, r, ahead).unwrap();
+                let whole = engagement_after(&kernel, &floor, &prev, &sides, at, r, ahead).unwrap();
+                assert!((quick - whole).abs() < 1e-9, "at {at:?}: {quick} and {whole}");
+                bites += usize::from(quick > 0.05);
+            }
+        }
+        assert!(bites > 10, "the tool stood in the stock at {bites} places only");
+    }
+
     /// Round a slotted plate with a hole, some of it cut by lines and arcs, both ways of measuring
     /// the bite give the same.
     #[test]
@@ -710,7 +820,7 @@ mod span_tests {
             for j in 0..19 {
                 let at = v(-7.3 + 2.41 * f64::from(i), -7.1 + 2.37 * f64::from(j));
                 let way = Vec2::from_angle(0.7 * f64::from(i) + 1.3 * f64::from(j));
-                let one = engagement_in_grids(&Solidcore, &floor, &[], &walls, &swept, &places, at, r, way).expect("a bite");
+                let one = engagement_in_grids(&Solidcore, &floor, &[], &[&walls], &swept, [&places[0], &places[1]], at, r, way).expect("a bite");
                 for last in [None, cut.last().copied()] {
                     let count = if last.is_some() { cut.len() - 1 } else { cut.len() };
                     let by_spans = engagement_by_spans(&Solidcore, &places[0], &walls, (&swept, count, last), None, at, [r, r], way).expect("a bite");

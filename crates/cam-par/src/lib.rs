@@ -21,10 +21,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The stack of a worker thread: a native main thread's, since the searches the workers run were
 /// written for it.
@@ -34,12 +34,51 @@ const STACK: usize = 8 << 20;
 thread_local! {
     /// This thread's limit on threads: set by [`with_threads`], and to one inside a worker.
     static LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The jobs this thread's own shares the cores with ([`Crew`]), where no limit is set.
+    static CREW: RefCell<Option<Arc<Crew>>> = const { RefCell::new(None) };
+}
+
+/// Jobs that run side by side and share the cores their caller had evenly: as jobs end, the ones still at
+/// work get theirs. One of them often takes far longer than the rest together.
+pub struct Crew {
+    cores: usize,
+    lanes: usize,
+    left: AtomicUsize,
+}
+
+impl Crew {
+    /// For `jobs` jobs, up to `lanes` of them at the same time.
+    #[must_use]
+    pub fn new(jobs: usize, lanes: usize) -> Arc<Crew> {
+        Arc::new(Crew { cores: threads(), lanes: lanes.max(1), left: AtomicUsize::new(jobs) })
+    }
+
+    /// The cores one job has now.
+    fn share(&self) -> usize {
+        (self.cores / self.left.load(Ordering::Relaxed).clamp(1, self.lanes)).max(1)
+    }
+
+    /// Runs one of the jobs: the calls it makes on this thread take its share of the cores as it is
+    /// when each begins.
+    pub fn run<R>(self: &Arc<Self>, job: impl FnOnce() -> R) -> R {
+        struct Done<'a>(&'a Crew, Option<Arc<Crew>>, Option<usize>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+                CREW.with(|c| c.replace(self.1.take()));
+                LIMIT.with(|l| l.set(self.2));
+            }
+        }
+        let _done = Done(self, CREW.with(|c| c.replace(Some(Arc::clone(self)))), LIMIT.with(|l| l.replace(None)));
+        job()
+    }
 }
 
 /// How many threads a call made now, on this thread, would use at most.
 #[must_use]
 pub fn threads() -> usize {
-    LIMIT.with(Cell::get).map_or_else(machine, |n| n.max(1)).min(at_most())
+    let shared = || CREW.with(|c| c.borrow().as_ref().map_or_else(machine, |crew| crew.share()));
+    LIMIT.with(Cell::get).map_or_else(shared, |n| n.max(1)).min(at_most())
 }
 
 /// The most threads any call in this process may use now ([`hold_to`]).
@@ -61,7 +100,7 @@ pub fn hold_to(n: usize) {
 /// Whether one of the `running` threads of a call should end now, taking no more pieces
 /// ([`hold_to`]); it is counted out when so. The last one never is.
 fn lets_go(running: &AtomicUsize) -> bool {
-    running.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| (r > at_most()).then(|| r - 1)).is_ok()
+    running.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| (r > at_most()).then(|| r - 1)).is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,6 +411,20 @@ mod tests {
     /// For the tests that hold every call in the process, and those that count its threads.
     static HOLDING: Mutex<()> = Mutex::new(());
 
+    /// Jobs side by side share the cores, and the last one gets them all; the thread is as it was after.
+    #[test]
+    fn the_last_job_of_a_crew_gets_the_cores_of_the_others() {
+        let _alone = HOLDING.lock().unwrap();
+        with_threads(8, || {
+            // Eight cores aren't there on every machine: a crew counts what its caller was given.
+            let crew = Crew::new(3, 2);
+            assert_eq!(crew.run(threads), 4);
+            assert_eq!(crew.run(|| (threads(), with_threads(1, threads), threads())), (4, 1, 4));
+            assert_eq!(crew.run(threads), 8);
+            assert_eq!(threads(), 8);
+        });
+    }
+
     /// Held to one thread part way, a call gives the same answer and stops running pieces side
     /// by side.
     #[test]
@@ -401,6 +454,8 @@ mod tests {
 
     #[test]
     fn a_polled_map_gives_the_same_answer_and_its_poll_is_heard_while_an_item_runs() {
+        // Held to one thread by the test beside it, the long item would wait for ever.
+        let _alone = HOLDING.lock().unwrap();
         let one = with_threads(1, || map(300, |i| i * 3));
         for t in [1, 2, 5] {
             let mut polls = 0;
