@@ -1045,7 +1045,9 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if !due {
         c.waits = None;
     } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
-        c.waits = solidcraft_engine::cmd::manufacture_memory::low().then_some(time);
+        // A test doesn't hang on how much memory the computer it runs on has left.
+        let low = !cfg!(test) && solidcraft_engine::cmd::manufacture_memory::low();
+        c.waits = low.then_some(time);
     }
     if c.waits.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(MEMORY_LOOK_S));

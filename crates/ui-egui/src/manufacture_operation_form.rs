@@ -7509,7 +7509,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
         if form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes {
             if !form.diameters.is_empty()
-                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| ui_kit::action_row(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
+                && tip(ui, tr!("ui.cam_op_tip_same_diameter"), |ui| whole_button(ui, "cam_op_same_diameter", tr!("ui.cam_op_same_diameter")))
             {
                 press = Press::SameDiameter;
             }
@@ -7529,7 +7529,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 .rect
             });
             form.hole_boxes = Some(boxes);
-            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
+            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| whole_button(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
                 press = Press::DiameterRange;
             }
         }
@@ -7542,6 +7542,12 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     }
 
     press
+}
+
+/// A button in the boxes' column, wider where its words need it.
+fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
+    let room = ui_kit::ContentWidth::button(ui, words) + solidcraft_theme::Tokens::get().space_8;
+    ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }
 
 /// The From outside box of a 2D adaptive; a tick by hand stays.
@@ -8638,7 +8644,11 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
     let labels: Vec<&str> = offered.iter().filter_map(|i| kinds.get(*i).copied()).collect();
     let mut at = offered.iter().position(|i| *i == form.probe_kind).unwrap_or(0);
     let help = if sizes { tr!("ui.cam_op_tip_probe_size_kind") } else { tr!("ui.cam_op_tip_probe_kind") };
-    tip(ui, help, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels));
+    // The longest kind sets the width, so the list doesn't jump from one to the next.
+    let room = ui_kit::ContentWidth::dropdown(ui, &labels) + solidcraft_theme::Tokens::get().space_24;
+    tip(ui, help, |ui| {
+        ui_kit::with_control_room(ui, room, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_kind"), "cam_op_probe_kind", &mut at, &labels))
+    });
     if let Some(i) = offered.get(at) {
         form.probe_kind = *i;
     }

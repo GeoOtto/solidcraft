@@ -4009,6 +4009,43 @@ fn each_place_of_a_4x_callout_has_its_sub_number() {
     assert!(file["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("F3: the print calls out 3 places")), "{file}");
 }
 
+/// A chamfer or an angle the part has in several places is kept as a note, and accepted by itself it
+/// says how many: it was taken for the first one without a word. One called out as often as the part
+/// has it, one in a single place, and one whose face a person picked say nothing.
+#[test]
+fn a_chamfer_or_angle_in_several_places_says_so() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 40, 10], [60, 40, 10]], "distance": 1}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 3}));
+    let chamfer = |n: u64, leg: f64, count: Option<u64>| json!({"number": n, "page": 1, "kind": "chamfer", "value": leg, "places": 1, "degrees": 45.0, "deviations": [0.1, -0.1], "count": count, "lines": [format!("{leg:.1} X 45\u{00B0}")]});
+    let angle = json!({"number": 5, "page": 1, "kind": "angle", "value": 45.0, "places": 0, "deviations": [0.5, -0.5], "lines": ["45\u{00B0}"]});
+    let params = json!({
+        "callouts": [chamfer(1, 1.0, None), chamfer(2, 1.0, Some(2)), chamfer(3, 3.0, None), chamfer(4, 1.0, None), angle],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996"},
+        "print": {"file": "2-99996.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let face = s.doc.manufacture.prints[0].rows[3].size.as_ref().unwrap().candidates[0].faces[1].clone();
+    run(&mut s, "print.measure_faces", json!({"plane": plane, "row": 4, "faces": [{"body": face.body, "index": face.index}]}));
+    // Accept all leaves them, for a note is OK'd by itself.
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 5}]}));
+    assert!(all["accepted"] == json!([]) && all["left"][0]["why"].as_str().unwrap().contains("OK'd note"), "{all}");
+    let mut told = Vec::new();
+    for number in 1..=5 {
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+        let row = &done["accepted"][0];
+        let said = row["kept_as_note"].as_str().unwrap_or_else(|| panic!("{done}"));
+        assert_eq!(said.contains("more than one place on the part"), row["one_of"].is_u64(), "{done}");
+        assert_eq!(json!(s.doc.manufacture.prints[0].rows[number - 1].one_of), row["one_of"], "{done}");
+        told.push(row["one_of"].as_u64());
+    }
+    // The angle is at each chamfer, on both its sides: more than one place, and not counted.
+    assert_eq!(told, [Some(2), None, None, None, Some(2)]);
+}
+
 /// A size the match didn't find is measured off the faces a person picks and accepted as a real
 /// dimension: two flats, a hole and a flat, one round face (George, 2026-12-24).
 #[test]

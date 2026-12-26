@@ -1243,3 +1243,63 @@ fn labels_above_give_the_control_the_rows_whole_width() {
     assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
     assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
 }
+
+/// Two boxes on one row in a narrow panel: a typed value of up to six characters stays whole beside
+/// its unit, and the button that puts the old one back is beside the label, so it takes nothing off
+/// the box (home PC, 2026-12-26: 955 rpm read "95"). With room, the row lines up with the others.
+#[test]
+fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
+    let ctx = crate::test_support::context();
+    let (mut speed, mut surface, mut wide) = ("12000".to_owned(), "0.0029".to_owned(), "1.5 in".to_owned());
+    let mut paint = |width: f32, button: bool, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))),
+            time: Some(ctx.cumulative_frame_nr() as f64 / 15.0),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut pressed = false;
+        let output = raw_frame(&ctx, input, |ui| {
+            ui.set_width(width);
+            scope(ui, |ui| {
+                with_label_icons(
+                    ui,
+                    |_| Some("delete"),
+                    |ui| {
+                        expr_row(ui, "Run past the stock", &mut wide);
+                        boxes_row(ui, "Speed", &["rpm", "SFM"], |ui, i| {
+                            if i == 0 {
+                                let mark = RowMark { icon: "delete", tip: "back", button: true };
+                                pressed |= marked_expr_row(ui, "Spindle", &mut speed, "", button.then_some(mark)).1;
+                            } else {
+                                expr_row(ui, "Surface", &mut surface);
+                            }
+                        });
+                    },
+                );
+            });
+        });
+        let words: Vec<String> = text_shapes(&output).map(|text| text.galley.text().to_owned()).collect();
+        (words, pressed)
+    };
+    let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+    let mut boxes = Vec::new();
+    for button in [false, true] {
+        (0..3).for_each(|_| drop(paint(285.0, button, vec![])));
+        let (words, _) = paint(285.0, button, vec![]);
+        assert!(["rpm", "SFM", "12000", "0.0029"].iter().all(|w| words.iter().any(|said| said == w)), "{words:?}");
+        boxes.push(rect("dialog:control:Spindle"));
+        assert!(rect("dialog:control:Surface").right() <= 285.5);
+    }
+    assert_eq!(boxes[0], boxes[1], "the button takes nothing off the box");
+    let (mark, label) = (rect("dialog:mark:Spindle"), rect("dialog:label:Speed"));
+    assert!(mark.right() <= boxes[1].left() && mark.left() >= label.left() + 40.0, "{mark:?} {label:?}");
+    let button =
+        |pressed| egui::Event::PointerButton { pos: mark.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    paint(285.0, true, vec![egui::Event::PointerMoved(mark.center())]);
+    paint(285.0, true, vec![button(true)]);
+    assert!(paint(285.0, true, vec![button(false)]).1, "it can be pressed there");
+    (0..3).for_each(|_| drop(paint(480.0, true, vec![])));
+    assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
+}
