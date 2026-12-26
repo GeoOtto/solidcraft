@@ -61,7 +61,7 @@ pub(crate) const ALSO_ROUND: &str = "also a round size";
 /// keys on it): the limits may be the title block's where the print gives its own.
 pub(crate) const TOLERANCE_LEFT: &str = "the print also gives";
 
-/// A size this close outside a limit is on it: a model drawn to the limit (1.001 for 1.001 +.001/-.000)
+/// A size this close outside a limit is on it: a model drawn to the limit (2.000 for 2.000 +.001/-.000)
 /// reads a few millionths of a millimetre either side once converted.
 pub(super) const LIMIT_SLACK_MM: f64 = 1e-5;
 /// The most callouts one call matches.
@@ -92,7 +92,7 @@ const POSITION_KEY_MM: f64 = 1e-4;
 const ACROSS: f64 = 1e-6;
 /// Two sizes are one when this close, mm.
 const SAME_MM: f64 = 1e-6;
-/// Sizes within the limits this close are one size to the person checking (a 34.29 mm width
+/// Sizes within the limits this close are one size to the person checking (a 36.83 mm width
 /// measured between two face pairs), mm: the first is used, not a pick between equals.
 const SAME_SIZE_MM: f64 = 1e-4;
 /// Says how many places on the model have the matched size.
@@ -869,7 +869,7 @@ pub(super) fn said_scale(lines: &[String], bracketed: bool, print_scale: f64) ->
 
 /// The one size a callout means when the sizes within its limits differ only by where they are:
 /// those with the hole note's count, if any have it; of those, the ones that read as written (they
-/// round to the printed value: 34.2947 for "34.29", not 34.2377), if any do; and all of what is
+/// round to the printed value: 36.8347 for "36.83", not 36.7777), if any do; and all of what is
 /// left one size. The first of them (its index in `found`) and how many of its kind there are.
 fn same_size(found: &[(usize, Candidate, Vec<String>)], c: &crate::schema::print_match::CalloutIn, value: f64, scale: f64) -> Option<(usize, usize)> {
     let mut pool: Vec<usize> = found.iter().enumerate().filter(|(_, (_, f, _))| f.within).map(|(i, _)| i).collect();
@@ -1102,7 +1102,7 @@ fn match_one(
         None
     };
     // A plain length with no diameter sign: a nearer hole position beats a round size's kind
-    // ("4.8" from a face to an M3 hole, whose drill is 4.917).
+    // ("6.2" from a face to a hole whose drill is 6.3).
     let round = |f: &Candidate| matches!(f.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink");
     let chosen = match chosen {
         Some(i)

@@ -448,7 +448,7 @@ fn a_picked_clearance_or_retract_stands_over_the_pick() {
     }
 }
 
-/// Bill's try on a real job, 2026-12-26: the clearance measured from the jaw was under the retract
+/// 2026-12-26: the clearance measured from the jaw was under the retract
 /// the form had filled in over the stock, and nothing was cut.
 #[test]
 fn a_clearance_from_the_jaw_brings_the_filled_in_retract_down_with_it() {

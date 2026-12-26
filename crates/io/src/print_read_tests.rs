@@ -49,11 +49,11 @@ fn near(a: f64, b: f64) -> bool {
 
 #[test]
 fn words_on_one_baseline_join_and_far_words_part() {
-    // 10 pt Helvetica-like glyphs of half an em: "2X" ends at 110 pt; ".177 THRU" starts 3 pt on
+    // 10 pt Helvetica-like glyphs of half an em: "2X" ends at 110 pt; ".182 THRU" starts 3 pt on
     // (0.3 em: a space); "STK." far to the right is its own span.
-    let s = spans(&pdf("BT /F1 10 Tf 100 200 Td (2X) Tj 13 0 Td (.177 THRU) Tj ET BT /F1 10 Tf 400 200 Td (STK.) Tj ET", "Helvetica", None, None));
+    let s = spans(&pdf("BT /F1 10 Tf 100 200 Td (2X) Tj 13 0 Td (.182 THRU) Tj ET BT /F1 10 Tf 400 200 Td (STK.) Tj ET", "Helvetica", None, None));
     let texts: Vec<&str> = s.iter().map(|s| s.text.as_str()).collect();
-    assert_eq!(texts, ["2X .177 THRU", "STK."]);
+    assert_eq!(texts, ["2X .182 THRU", "STK."]);
     let first = &s[0];
     assert!(near(first.at[0], 100.0 * MM_PER_PT) && near(first.at[1], 200.0 * MM_PER_PT), "{:?}", first.at);
     assert!(near(first.angle, 0.0));
@@ -72,7 +72,7 @@ fn kerning_in_a_shown_array_keeps_one_span() {
 #[test]
 fn turned_text_reads_along_its_own_direction() {
     // Text turned a quarter counter-clockwise, as ordinate dims along X are.
-    let s = spans(&pdf("BT /F1 10 Tf 0 1 -1 0 300 100 Tm (4.887) Tj ET", "Helvetica", None, None));
+    let s = spans(&pdf("BT /F1 10 Tf 0 1 -1 0 300 100 Tm (4.625) Tj ET", "Helvetica", None, None));
     assert_eq!(s.len(), 1);
     assert!(near(s[0].angle, 90.0), "{}", s[0].angle);
     assert!(near(s[0].at[0], 300.0 * MM_PER_PT) && near(s[0].at[1], 100.0 * MM_PER_PT));
@@ -115,13 +115,13 @@ fn a_drafting_symbol_font_reads_as_its_symbols() {
 fn stacked_values_are_separate_spans() {
     // A stacked limit: upper value above the lower one, each its own span.
     let s = spans(&pdf(
-        "BT /F1 10 Tf 100 100 Td (1.251) Tj ET BT /F1 6 Tf 130 104 Td (+.001) Tj ET BT /F1 6 Tf 130 97 Td (-.000) Tj ET",
+        "BT /F1 10 Tf 100 100 Td (1.376) Tj ET BT /F1 6 Tf 130 104 Td (+.001) Tj ET BT /F1 6 Tf 130 97 Td (-.000) Tj ET",
         "Helvetica",
         None,
         None,
     ));
     let texts: Vec<&str> = s.iter().map(|s| s.text.as_str()).collect();
-    assert_eq!(texts, ["1.251", "+.001", "-.000"]);
+    assert_eq!(texts, ["1.376", "+.001", "-.000"]);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn glyphs_placed_one_by_one_join_into_one_span() {
 #[test]
 fn broken_and_cut_short_pdfs_are_refused_or_read_never_a_crash() {
     let whole = pdf(
-        "BT /F1 12 Tf 100 700 Td (2X .177 THRU) Tj ET q 1 0 0 1 10 10 cm /X1 Do Q",
+        "BT /F1 12 Tf 100 700 Td (2X .182 THRU) Tj ET q 1 0 0 1 10 10 cm /X1 Do Q",
         "Helvetica",
         Some(90),
         Some(("BT /F1 10 Tf 0 0 Td (1.250) Tj ET", [1.0, 0.0, 0.0, 1.0, 50.0, 50.0])),
