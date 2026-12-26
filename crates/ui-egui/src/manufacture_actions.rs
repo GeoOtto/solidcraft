@@ -21,10 +21,11 @@
 //! responsibility for what gets sent out"): what the checks find is listed in red above the line.
 //! In the browser, or when no thread can start, the command runs at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_of;
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
 
@@ -85,6 +86,8 @@ pub(crate) struct Check {
     /// Preferences' "Check every operation for gouges", as of this frame: a check made with the
     /// other setting is not this one (Bench Ben on #481).
     pub(crate) every: bool,
+    /// The number of the design's fixture files (`fixture_files_of`), as of this frame.
+    pub(crate) files: u64,
     /// The next check waits for memory, and when (frame time) that was last looked at: on a
     /// computer low on it the check would take what the window and the toolpaths need.
     pub(crate) waits: Option<f64>,
@@ -124,6 +127,9 @@ pub(crate) struct Checked {
     pub(crate) marked_on: u64,
     /// Whether it checked every operation's flutes ([`Check::every`]).
     pub(crate) every: bool,
+    /// The number of the fixture files it went by ([`Check::files`]): a vise file changed on the
+    /// shared drive alone leaves the design and its toolpaths as they were.
+    pub(crate) files: u64,
     /// Whether it ran to its end. One that was stopped or failed found nothing either way.
     pub(crate) finished: bool,
     /// How many things it could not check, each said in `outcome`.
@@ -140,6 +146,8 @@ pub(crate) struct Running {
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
     step: Arc<Mutex<Option<OutputStep>>>,
+    /// The number of the fixture files it went by ([`files_gone_by`]), once it has ended.
+    files: Arc<AtomicU64>,
 }
 
 impl Drop for Running {
@@ -433,22 +441,38 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value) -> Result<O
         let worker_stop = stop.clone();
         let step = Arc::new(Mutex::new(None));
         let worker_step = step.clone();
+        let (files, uid) = (Arc::new(AtomicU64::new(0)), app.session.uid);
+        let worker_files = files.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
+            let looked = std::cell::Cell::new(None);
             let said = |s: OutputStep| {
+                if looked.get().is_none() && s != OutputStep::Toolpaths {
+                    looked.set(Some(fixture_files_of(uid)));
+                }
                 if let Ok(mut now) = worker_step.lock() {
                     *now = Some(s);
                 }
             };
-            let _ = tx.send(job.run(&worker_stop, &said).map_err(|e| e.to_string()));
+            let answer = job.run(&worker_stop, &said).map_err(|e| e.to_string());
+            worker_files.store(files_gone_by(looked.get(), fixture_files_of(uid)), Ordering::Release);
+            let _ = tx.send(answer);
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, files }));
         }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (app, setup, command, params);
     Ok(None)
+}
+
+/// The number of the fixture files a check went by: `end`, after it, when they were the same as it
+/// began to look (`looked`). Changed in between, it went by neither, and the number is one that no
+/// files have.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn files_gone_by(looked: Option<u64>, end: u64) -> u64 {
+    if looked.is_none_or(|l| l == end) { end } else { u64::MAX }
 }
 
 /// Starts `command` with `params` beside the window; in the browser, or when no thread can
@@ -584,8 +608,8 @@ fn marks_now(done: &Checked, now: &Toolpaths) -> Option<Vec<PlayMark>> {
 ///
 /// `every` is the Preferences switch now: a check made with the other setting answered another
 /// question (with it on, the flutes of operations made against the part are checked too).
-pub(crate) fn is_current(done: &Checked, setup: &str, at: Revision, now: &Toolpaths, every: bool) -> bool {
-    done.setup == setup && done.revision == at && done.every == every && same_toolpaths(&done.toolpaths, now)
+pub(crate) fn is_current(done: &Checked, setup: &str, at: Revision, now: &Toolpaths, every: bool, files: u64) -> bool {
+    done.setup == setup && done.revision == at && done.every == every && done.files == files && same_toolpaths(&done.toolpaths, now)
 }
 
 /// Whether the background check should start on `setup` now: the switch on, the setup has
@@ -599,7 +623,7 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
         && has_operations
         && check.all_made
         && check.running.is_none()
-        && !check.done.as_ref().is_some_and(|d| is_current(d, setup, at, &check.now, check.every))
+        && !check.done.as_ref().is_some_and(|d| is_current(d, setup, at, &check.now, check.every, check.files))
         && check.seen.is_some_and(|(s, t)| s == seen && time - t >= CHECK_AFTER)
 }
 
@@ -624,7 +648,17 @@ fn toolpaths_of(app: &SolveApp, setup: &str) -> (Toolpaths, bool) {
 
 /// A check of `setup` ended with `answer`: it becomes the last check when the design is still the
 /// one it checked, and its marks go on the playback's timeline.
-fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, start: &Toolpaths, every: bool, answer: Result<Value, String>) {
+#[allow(clippy::too_many_arguments)]
+fn checked(
+    app: &mut SolveApp,
+    ctx: &egui::Context,
+    setup: &str,
+    at: Revision,
+    start: &Toolpaths,
+    every: bool,
+    files: u64,
+    answer: Result<Value, String>,
+) {
     if at != revision(app) {
         // The design changed while it ran: its findings are of another design.
         return;
@@ -643,7 +677,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     };
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, finished, left };
+    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, files, finished, left };
     let marks = marks_now(&done, &end);
     app.manufacture_actions.check.done = Some(done);
     crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
@@ -663,9 +697,9 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
         Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every }),
         Ok(None) => {
             let answer = app.run("cam.simulate", params);
-            checked(app, ctx, setup, at, &toolpaths, every, answer);
+            checked(app, ctx, setup, at, &toolpaths, every, fixture_files_of(at.0), answer);
         }
-        Err(e) => checked(app, ctx, setup, at, &toolpaths, every, Err(e)),
+        Err(e) => checked(app, ctx, setup, at, &toolpaths, every, fixture_files_of(at.0), Err(e)),
     }
 }
 
@@ -683,6 +717,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     let every = app.preferences.cam_check_every_operation;
     let c = &mut app.manufacture_actions.check;
     c.every = every;
+    c.files = fixture_files_of(at.0);
     let seen = (at, fingerprint(&now));
     if c.seen.map(|(s, _)| s) != Some(seen) {
         c.seen = Some((seen, time));
@@ -709,7 +744,8 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if let Some(answer) = finished
         && let Some(started) = app.manufacture_actions.check.running.take()
     {
-        checked(app, ctx, &started.run.setup, started.revision, &started.toolpaths, started.every, answer);
+        let files = started.run.files.load(Ordering::Acquire);
+        checked(app, ctx, &started.run.setup, started.revision, &started.toolpaths, started.every, files, answer);
     }
     // A toolpath made again with no edit to the design (a library on the shared drive changed):
     // that operation's marks are taken off the timeline until the next check.
@@ -760,7 +796,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
-    let every = started.every;
+    let (every, files) = (started.every, c.files);
     let id = setup.clone();
     c.done = Some(Checked {
         setup,
@@ -771,6 +807,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
         marks: Vec::new(),
         marked_on,
         every,
+        files,
         finished: false,
         left: 0,
     });
@@ -784,7 +821,7 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
     let c = &app.manufacture_actions.check;
     c.done
         .as_ref()
-        .filter(|d| d.revision == at && d.every == c.every && same_toolpath(&d.toolpaths, &c.now, operation))
+        .filter(|d| d.revision == at && d.every == c.every && d.files == c.files && same_toolpath(&d.toolpaths, &c.now, operation))
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
 }
@@ -812,6 +849,7 @@ pub(crate) fn operation_clear(app: &SolveApp, operation: &str) -> bool {
             && d.outcome.tone != Tone::Warning
             && d.revision == at
             && d.every == c.every
+            && d.files == c.files
             && path_of(&c.now, operation).is_some()
             && same_toolpath(&d.toolpaths, &c.now, operation)
             && !d.problems.iter().any(|(o, _)| o == operation)
@@ -1008,7 +1046,7 @@ pub(crate) fn play_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, op
     let at = revision(app);
     let c = &app.manufacture_actions.check;
     let every = app.preferences.cam_check_every_operation;
-    let checked = c.done.as_ref().is_some_and(|d| d.finished && is_current(d, setup, at, &c.now, every));
+    let checked = c.done.as_ref().is_some_and(|d| d.finished && is_current(d, setup, at, &c.now, every, fixture_files_of(at.0)));
     let running = c.running.as_ref().is_some_and(|r| r.run.setup == setup && r.revision == at && r.every == every);
     if !checked && !running {
         check_now(app, ctx, setup);
@@ -1070,7 +1108,7 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
 /// toolpaths as they are now: "no gouges" beside the bar is then only of what it could.
 pub(crate) fn left_unchecked(app: &SolveApp, setup: &str) -> usize {
     let c = &app.manufacture_actions.check;
-    c.done.as_ref().filter(|d| d.finished && is_current(d, setup, revision(app), &c.now, c.every)).map_or(0, |d| d.left)
+    c.done.as_ref().filter(|d| d.finished && is_current(d, setup, revision(app), &c.now, c.every, c.files)).map_or(0, |d| d.left)
 }
 
 /// What the background check found in `setup`, while it holds for the design and toolpaths as
@@ -1080,7 +1118,7 @@ fn checked_now<'a>(app: &'a SolveApp, setup: &str) -> Option<&'a Outcome> {
     if c.running.as_ref().is_some_and(|r| r.run.setup == setup) {
         return None;
     }
-    c.done.as_ref().filter(|d| is_current(d, setup, revision(app), &c.now, c.every)).map(|d| &d.outcome)
+    c.done.as_ref().filter(|d| is_current(d, setup, revision(app), &c.now, c.every, c.files)).map(|d| &d.outcome)
 }
 
 /// An answer in one line: the cycle time, the program written, or why it failed.

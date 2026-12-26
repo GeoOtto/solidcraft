@@ -249,7 +249,14 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            files: Arc::default(),
+        }
     };
     let mut state =
         State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
@@ -270,6 +277,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            files: Arc::default(),
         }),
         ..State::default()
     };
@@ -282,7 +290,17 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
 /// A run of `command` on setup "s" that has not answered, the worker's end kept.
 fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    (Running { setup: "s".into(), command: command.into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+    (
+        Running {
+            setup: "s".into(),
+            command: command.into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            files: Arc::default(),
+        },
+        tx,
+    )
 }
 
 #[test]
@@ -423,6 +441,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         every: false,
+        files: 0,
         finished: true,
         left: 0,
     });
@@ -433,6 +452,10 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     c.every = true;
     assert!(should_start(&c, Some("s"), true, rev, 20.0), "checked again with every operation");
     c.every = false;
+    // A vise file swapped on the shared drive: the design and its toolpaths are what they were.
+    c.files = 1;
+    assert!(should_start(&c, Some("s"), true, rev, 20.0), "checked again with the vise as it is");
+    c.files = 0;
     // op2's toolpath made again with no edit to the design: checked again after a quiet moment.
     let again: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];
     c.now = again.clone();
@@ -578,6 +601,7 @@ fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
         marks: Vec::new(),
         marked_on: fingerprint(&now),
         every: false,
+        files: 0,
         finished: true,
         left: 0,
     };
@@ -596,6 +620,31 @@ fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
     // Only a clamp moved: the toolpaths are what they were, the design isn't.
     assert_eq!(with(&|d| d.revision = (at.0, at.1.wrapping_add(1))), none);
     assert_eq!(with(&|d| d.every = true), none, "checked with the other setting");
+    assert_eq!(with(&|d| d.files = 1), none, "a fixture file changed on the drive since");
+}
+
+/// A Simulate reads the fixture files again as it starts, so a swap it finds itself is no reason
+/// to let its answer go; one found while it looks is.
+#[test]
+fn a_check_counts_for_the_fixture_files_it_went_by() {
+    assert_eq!(files_gone_by(None, 3), 3, "nothing to look at");
+    assert_eq!(files_gone_by(Some(3), 3), 3);
+    assert_eq!(files_gone_by(Some(3), 4), u64::MAX);
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let mut current = |files: u64| {
+        let (run, tx) = waiting("cam.simulate");
+        run.files.store(files, Ordering::Release);
+        h.app.manufacture_actions.check =
+            Check { off: true, running: Some(Started { run, revision: at, toolpaths: Vec::new(), every: false }), ..Check::default() };
+        tx.send(Ok(json!({"issues": [], "unchecked": ["the vise"]}))).unwrap();
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        left_unchecked(&h.app, "s")
+    };
+    assert_eq!(current(0), 1, "this design has no fixture file");
+    assert_eq!(current(u64::MAX), 0, "changed while it looked");
 }
 
 /// A toolpath reads as being checked while a check of its setup looks at it as it is now.
