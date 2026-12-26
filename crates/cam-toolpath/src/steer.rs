@@ -86,6 +86,9 @@ const BESIDE: f64 = 2e-6;
 const GRAZE: f64 = 0.15;
 /// How near under the load a step is steered, as a share of it.
 const AIM_WITHIN: f64 = 0.01;
+/// A load is light where its bite is under this (radians): .030 in with a 3/4 tool. At more, the way a
+/// step turns is too little of the bite to tell.
+const LIGHT: f64 = 0.4;
 /// Stock this thick (mm, .0004 in) left on a wall is cut along it at the end.
 const WALL_STEP: f64 = 0.0102;
 /// A pass along a wall shorter than this (tool radii) that takes a thin hair is none of its own.
@@ -1229,7 +1232,10 @@ impl<'a, K: Regions> Level<'a, K> {
             }
             b = b.max(a);
         }
-        let bite = |h: f64| self.bite(to(h), Vec2::from_angle(h));
+        // At a light load, where it curves into the stock, the bite is along the curve and not along
+        // the step: half a step's turn farther round, which is a tenth of that load.
+        let lean = if hold.aim < LIGHT { 0.5 * (guess - heading).min(0.0) } else { 0.0 };
+        let bite = |h: f64| self.bite(to(h), Vec2::from_angle(h + lean));
         // Mostly the turn goes on as it was.
         let tried = if guess > a && guess < b { Some(bite(guess)?) } else { None };
         if let Some(t) = tried.filter(|t| *t <= hold.aim && hold.aim - t <= AIM_WITHIN * hold.aim) {
