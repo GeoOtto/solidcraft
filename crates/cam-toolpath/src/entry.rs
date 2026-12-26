@@ -281,7 +281,8 @@ impl<'a> Placed<'a> {
 
 /// `moves` (one operation's, in its frame) with every straight-down feed that follows a rapid
 /// going on at rapid as far as the way is known to be open, and feeding from there. `beside`: whether
-/// the tool may come down at rapid over a place to just over a height, outside all the metal.
+/// the tool may come down at rapid over a place to just over a height, outside all the metal; there
+/// a way down fed in several moves becomes one rapid and the last feed.
 pub fn rapids_down(
     moves: &[Move],
     entry: &ClearEntry,
@@ -290,16 +291,27 @@ pub fn rapids_down(
 ) -> Result<Vec<Move>, ToolpathError> {
     let whole = Placed::new(moves.into());
     let mut out = Placed::new(Vec::with_capacity(moves.len()).into());
+    let straight = |a: &Move, b: &Move| Vec2::new(a.to[0], a.to[1]).dist(Vec2::new(b.to[0], b.to[1])) <= TOL;
+    let mut skipped = 0;
     for (i, m) in moves.iter().enumerate() {
-        let straight = |a: &Move, b: &Move| Vec2::new(a.to[0], a.to[1]).dist(Vec2::new(b.to[0], b.to[1])) <= TOL;
+        if i < skipped {
+            continue;
+        }
         if m.kind == MoveKind::Linear
             && let Some(over) = out.moves.last().filter(|o| o.kind == MoveKind::Rapid && straight(o, m) && o.to[2] - m.to[2] > ENTRY_GAP)
         {
             stop.check()?;
+            // A way down fed in more than one move is open all the way or as far as its first.
+            let further = |w: &&[Move]| matches!(w, [a, b] if b.kind == MoveKind::Linear && straight(a, b) && b.to[2] < a.to[2]);
+            let on_down = moves.get(i..).unwrap_or_default().windows(2).take_while(further).count();
+            let (end, m) = match moves.get(i + on_down) {
+                Some(last) if on_down > 0 && beside(Vec2::new(m.to[0], m.to[1]), last.to[2])? => (i + on_down, last),
+                _ => (i, m),
+            };
             let just_over = m.to[2] + ENTRY_GAP;
             let clear = match entry.down_to(&out, &whole, i).map(|z| z.max(just_over)) {
                 Some(z) if z <= just_over => Some(z),
-                _ if beside(Vec2::new(m.to[0], m.to[1]), m.to[2])? => Some(just_over),
+                _ if end > i || beside(Vec2::new(m.to[0], m.to[1]), m.to[2])? => Some(just_over),
                 known => known,
             };
             if let Some(clear) = clear
@@ -313,6 +325,9 @@ pub fn rapids_down(
                 }
                 out.push(down);
             }
+            skipped = end + 1;
+            out.push(m.clone());
+            continue;
         }
         out.push(m.clone());
     }

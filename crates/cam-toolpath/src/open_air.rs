@@ -105,7 +105,8 @@ mod tests {
     impl Fixtures for Held {
         fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
             let square = |a: &[f64; 3], b: &[f64; 3]| {
-                let at = [(a[0] - tol, a[1] - tol), (b[0] + tol, a[1] - tol), (b[0] + tol, b[1] + tol), (a[0] - tol, b[1] + tol)].map(|(x, y)| Vec2::new(x, y));
+                let at = [(a[0] - tol, a[1] - tol), (b[0] + tol, a[1] - tol), (b[0] + tol, b[1] + tol), (a[0] - tol, b[1] + tol)]
+                    .map(|(x, y)| Vec2::new(x, y));
                 Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: at[i], b: at[(i + 1) % 4] }).collect() }, holes: Vec::new() }
             };
             Ok(self.boxes.iter().filter(|(a, b)| a[2] <= high && b[2] >= low).map(|(a, b)| ("vise".to_string(), square(a, b))).collect())
@@ -206,8 +207,13 @@ mod tests {
     #[test]
     fn a_way_down_beside_the_metal_is_rapid_to_just_over_the_depth_and_fed_from_there() {
         let entry = ClearEntry::of(&crate::fixtures::tests::end_mill(), Some(0.0), 0.0, 0.0, None).unwrap();
-        let feeds = |x: f64| {
-            let moves = [Move::rapid([x, 30.0, 25.0]), Move::linear([x, 30.0, -20.0], 300.0, MoveRole::Plunge), Move::linear([130.0, 30.0, -20.0], 1000.0, MoveRole::Cut)];
+        let feeds = |x: f64, stops: &[f64]| {
+            let mut moves = vec![
+                Move::rapid([x, 30.0, 25.0]),
+                Move::linear([x, 30.0, -20.0], 300.0, MoveRole::Plunge),
+                Move::linear([130.0, 30.0, -20.0], 1000.0, MoveRole::Cut),
+            ];
+            moves.splice(1..1, stops.iter().map(|z| Move::linear([x, 30.0, *z], 300.0, MoveRole::Plunge)));
             let (metal, held) = (block(BLOCK_ROOM), jaws());
             let made = rapids_down(&moves, &entry, &|at, z| open_beside(at, z, &tool(), &metal, &held), Stop::NEVER).unwrap();
             let mut z = 25.0;
@@ -218,7 +224,9 @@ mod tests {
             }
             fed
         };
-        assert!((feeds(-8.0) - ENTRY_GAP).abs() < 1e-9);
-        assert!((feeds(-7.0) - 45.0).abs() < 1e-9);
+        for stops in [&[][..], &[0.0][..], &[4.0, -10.0][..]] {
+            assert!((feeds(-8.0, stops) - ENTRY_GAP).abs() < 1e-9, "{stops:?}");
+            assert!((feeds(-7.0, stops) - 45.0).abs() < 1e-9, "{stops:?}");
+        }
     }
 }
