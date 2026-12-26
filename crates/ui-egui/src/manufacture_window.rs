@@ -1788,7 +1788,7 @@ pub(crate) fn setup_menu(id: &str, setups: &[solidcraft_engine::doc::manufacture
         ),
         // OP50 into OP50-1 and OP50-2 (George, 2026-12-26: "rightclick on the setup and make part 2").
         (
-            ui_kit::Item::action("cam:next_part", tr!("ui.cam.next_part", number = &part), "copy"),
+            ui_kit::Item::action("cam:next_part", &tr!("ui.cam.next_part", number = &part), "copy"),
             RowAction::Run("cam.setup.next_part", json!({ "setup": id })),
         ),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "cam_template"), RowAction::SaveTemplate(id.into())),
