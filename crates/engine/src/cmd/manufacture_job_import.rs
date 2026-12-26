@@ -625,6 +625,7 @@ fn rebuilt_op(
     let mut live = model::Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         speed_up_light_cuts: true,
         free_feed: None,
         both_ways: made.both_ways,

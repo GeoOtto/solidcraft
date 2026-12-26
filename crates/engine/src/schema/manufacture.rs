@@ -201,6 +201,24 @@ pub struct SetupCreateParams {
     pub fixture_avoid: Option<FixtureAvoidParams>,
 }
 
+/// A model of an operation's own; `set: null` goes back to the setup's part.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OwnModelParams {
+    pub set: Option<OwnModelBodies>,
+}
+
+/// Bodies an operation machines besides, or in place of, the setup's part.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct OwnModelBodies {
+    /// Solid bodies of the design, by name.
+    pub bodies: Vec<String>,
+    /// They stand in place of the setup's part. Left out: they are added to it.
+    #[serde(default)]
+    pub in_place: bool,
+}
+
 /// Fixture avoid distances, typed; `set: null` clears them (the setup's, then the shop default).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -356,6 +374,10 @@ pub struct OperationCreateParams {
     /// Fixtures (their names in the setup) this operation does not keep off; a yellow note says so.
     #[serde(default)]
     pub fixtures_ignored: Vec<String>,
+    /// The bodies this operation machines: `{"set": {"bodies": [...], "in_place": false}}`. Left
+    /// out: the setup's part.
+    #[serde(default)]
+    pub model: Option<OwnModelParams>,
     /// 2D and 3D Adaptive: cuts lighter than the side load asked run up to 1.5 times the cutting
     /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
     #[serde(default)]
@@ -448,6 +470,10 @@ pub struct OperationUpdateParams {
     /// The fixtures this operation does not keep off, whole; `[]` clears. Left out: kept.
     #[serde(default)]
     pub fixtures_ignored: Option<Vec<String>>,
+    /// The bodies this operation machines (see `cam.operation.create`); `{"set": null}` goes back to
+    /// the setup's part. Left out: kept.
+    #[serde(default)]
+    pub model: Option<OwnModelParams>,
     /// 2D and 3D Adaptive: whether cuts lighter than the side load asked run up to 1.5 times the
     /// cutting feed. Left out: kept.
     #[serde(default)]

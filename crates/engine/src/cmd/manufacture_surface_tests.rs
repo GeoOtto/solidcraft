@@ -2599,7 +2599,7 @@ fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
             assert_eq!([saved.contains("slope_from"), saved.contains("slope_to")], [from > 0.0, to < 90.0], "{saved}");
             let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
             let cut: Vec<[f64; 3]> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
-            // Beside a side, between the plate and the boss's top; on the plate well off the boss; on its top.
+            // Beside a side, between the plate and the boss's top; on the plate well off the boss; over its top.
             let side = cut.iter().filter(|p| (off_boss(**p) - 5.0).abs() < 0.3 && p[2] > 11.0 && p[2] < 19.0).count();
             let plate = cut.iter().filter(|p| off_boss(**p) > 7.0 && p[2] < 10.2).count();
             // A row over the top may be one straight cut with both its ends past the edge.

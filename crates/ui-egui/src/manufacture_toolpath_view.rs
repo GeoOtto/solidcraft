@@ -715,6 +715,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.straight_into_stock_no_ramp", depth = &write(*depth)).to_string()
         }
         FindingKind::StraightIntoStock { depth, no_ramp: false } => tr!("ui.cam.finding.straight_into_stock", depth = &write(*depth)).to_string(),
+        FindingKind::ModelBodyLeftOut { why, .. } => tr!("ui.cam.finding.model_body_left_out", why = why).to_string(),
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::DrillsIntoFixture { fixture, depth } => {
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()

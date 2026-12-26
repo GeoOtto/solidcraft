@@ -253,6 +253,10 @@ pub enum FindingKind {
     /// origin. Red, and it holds Post: Simulate does not re-check the part for our own
     /// operations (George, 2026-12-10), so nothing else would catch it (Verify Vera on #539).
     PartNotKept { body: String, why: String },
+    /// The toolpath names bodies of its own to machine (`Operation::model`) and `body` of them can't
+    /// be used, or, `body` empty, none is read for its kind yet. `why` says what it is made from
+    /// instead; `at` is the frame's origin. Red: it is not made from what was asked.
+    ModelBodyLeftOut { body: String, why: String },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -432,6 +436,7 @@ impl FindingKind {
             | Self::StockNotRoughed { .. }
             | Self::StraightIntoStock { .. }
             | Self::PartNotKept { .. }
+            | Self::ModelBodyLeftOut { .. }
             | Self::PartBlocked { .. }
             | Self::DrillsIntoFixture { .. }
             | Self::DeepFirstCut { .. }

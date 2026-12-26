@@ -57,12 +57,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed); leave_on?: [{operation, walls?: mm, floors?: mm}] (stock earlier contours and pockets of the setup now leave for this one) → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed); leave_on?: [{operation, walls?: mm, floors?: mm}] (stock earlier contours and pockets of the setup now leave for this one); model?: {set: {bodies: [body], in_place?} | null} (what it machines besides, or in place of, the setup's part) → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again); leave_on?: [{operation, walls?: mm, floors?: mm}] (as cam.operation.create); model?: {set: {bodies: [body], in_place?} | null} (as cam.operation.create) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -1147,6 +1147,20 @@ fn fixture_avoid(cmd: &str, p: Option<&FixtureAvoidParams>) -> Result<Option<Opt
     Ok(Some(avoid))
 }
 
+fn own_model(p: OwnModelParams) -> Option<model::OwnModel> {
+    p.set.map(|m| model::OwnModel { bodies: m.bodies, in_place: m.in_place })
+}
+
+/// The bodies `op` names as its own model, in setup `si`: solid ones of the design, no fixture and no
+/// stock of the setup.
+fn check_model(cmd: &str, s: &Session, si: usize, op: &model::Operation) -> Result<()> {
+    if op.model.is_none() {
+        return Ok(());
+    }
+    let st = s.world_state()?;
+    super::manufacture_own_model::check(&st, &s.doc.manufacture.setups[si], op).map_err(|e| bad(cmd, e))
+}
+
 fn offset_place(cmd: &str, p: Option<&OffsetPlaceParams>) -> Result<Option<Option<model::OffsetPlace>>> {
     let Some(p) = p else { return Ok(None) };
     let place = match (p.at, &p.fixture, p.mount) {
@@ -1458,6 +1472,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         imported: None,
         fixture_avoid: fixture_avoid(cmd, r.fixture_avoid.as_ref())?.flatten(),
         fixtures_ignored: r.fixtures_ignored,
+        model: r.model.and_then(own_model),
         speed_up_light_cuts: r.speed_up_light_cuts.unwrap_or(true),
         both_ways: r.both_ways.unwrap_or(false),
         free_feed: r.free_feed.filter(|f| *f != 0.0),
@@ -1470,6 +1485,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
         super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
+    check_model(cmd, s, si, &op)?;
     if let Some(tool) = tool {
         mfg::check_operation_tool(&op, tool).map_err(|e| bad(cmd, e))?;
     }
@@ -1586,6 +1602,10 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = r.fixtures_ignored {
         op.fixtures_ignored = v;
     }
+    let new_model = r.model.is_some();
+    if let Some(v) = r.model {
+        op.model = own_model(v);
+    }
     if let Some(v) = r.speed_up_light_cuts {
         op.speed_up_light_cuts = v;
     }
@@ -1619,6 +1639,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         &s.doc.manufacture.setups[si],
     );
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
+    if new_model {
+        check_model(CMD, s, si, &op)?;
+    }
     // A Manual NC entry has no tool to check; `check_operation` refuses one given to it.
     if !mfg::is_manual_nc(&op) {
         let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;

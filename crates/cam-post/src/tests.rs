@@ -2056,6 +2056,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
     Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: id.into(),
         name: format!("{id} name"),
         tool: "em".into(),

@@ -8,6 +8,7 @@ fn op(action: ManualAction) -> Operation {
     Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: "m1".into(),
         name: "Stop".into(),
         tool: String::new(),

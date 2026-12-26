@@ -231,6 +231,7 @@ fn has_place(kind: &FindingKind) -> bool {
         FindingKind::PickLeftOut { .. }
             | FindingKind::NotMade { .. }
             | FindingKind::PartNotKept { .. }
+            | FindingKind::ModelBodyLeftOut { .. }
             | FindingKind::HeightUnresolved { .. }
             | FindingKind::RestSkipped { .. }
             | FindingKind::ZeroPicksMoved { .. }

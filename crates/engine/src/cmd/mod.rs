@@ -364,6 +364,7 @@ pub mod manufacture_on_machine;
 mod manufacture_open_air;
 pub mod manufacture_output;
 mod manufacture_over_stock;
+mod manufacture_own_model;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
 mod manufacture_pictures;

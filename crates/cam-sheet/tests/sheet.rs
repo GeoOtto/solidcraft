@@ -59,6 +59,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
     Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: id.into(),
         name: name.into(),
         tool: tool.into(),

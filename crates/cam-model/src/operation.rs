@@ -31,6 +31,9 @@ pub struct Operation {
     /// note, never silent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixtures_ignored: Vec<String>,
+    /// The bodies this toolpath machines, when they aren't the setup's part (`None`: the part).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<OwnModel>,
     /// 2D and 3D Adaptive: a cut lighter than the side load asked runs faster than the typed
     /// feed, up to 1.5 times it, so the chip keeps its thickness (George, 2026-12-16: vary the
     /// feed with the load). Off: nothing cuts faster than the typed feed. A heavier cut slows
@@ -71,6 +74,18 @@ pub struct Operation {
     /// the source's; it still posts (George's go-through rule, 2026-12-08).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ImportedFrom>,
+}
+
+/// Bodies a toolpath machines besides, or in place of, its setup's part: a fillet body at the foot
+/// of a boss, a copy with its holes filled so the tool rides over them. Only what the cutter does at
+/// feed goes by them; the part check always reads the setup's part.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnModel {
+    /// Design bodies, by name; at least one.
+    pub bodies: Vec<String>,
+    /// The bodies stand in place of the setup's part, not beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
 }
 
 /// Where a rebuilt operation came from. Shown and turned into findings, never parsed: no decision

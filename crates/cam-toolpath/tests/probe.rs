@@ -704,6 +704,7 @@ fn probe_op(p: Probe) -> Operation {
     Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        model: None,
         id: "probe1".into(),
         name: "Probe top".into(),
         tool: "probe".into(),

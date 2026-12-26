@@ -68,7 +68,8 @@ fn model_version() -> u32 {
     solidcraft_cam_model::MODEL_VERSION
 }
 
-/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own.)
+/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own,
+/// but for the one in an operation's `model`.)
 const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
 
 /// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
@@ -98,7 +99,7 @@ fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collec
             fields
                 .iter_mut()
                 .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
-                .fold(false, |any, (k, v)| follow_bodies(v, k, renames) | any)
+                .fold(false, |any, (k, v)| follow_bodies(v, if key == "model" && k == "bodies" { "part_bodies" } else { k }, renames) | any)
         }
         _ => false,
     }
@@ -499,6 +500,30 @@ pub fn check_fixtures_ignored(ignored: &[String]) -> Result<(), Refusal> {
         }
         if ignored[..i].contains(n) {
             return Err(format!("`fixtures_ignored` names `{n}` twice"));
+        }
+    }
+    Ok(())
+}
+
+/// The most bodies one operation's own model may name (`Operation.model`).
+pub const MAX_MODEL_BODIES: usize = 100;
+
+/// Checks an operation's own model: one to [`MAX_MODEL_BODIES`] distinct body names. A design may
+/// have lost one of them since; that is the toolpath's to say, not a reason to refuse the file.
+pub fn check_own_model(model: Option<&solidcraft_cam_model::OwnModel>) -> Result<(), Refusal> {
+    let Some(model) = model else { return Ok(()) };
+    if model.bodies.is_empty() {
+        return Err("`model.bodies` names no body; leave `model` out for the setup's part".into());
+    }
+    if model.bodies.len() > MAX_MODEL_BODIES {
+        return Err(format!("`model.bodies` names more than {MAX_MODEL_BODIES} bodies"));
+    }
+    for (i, n) in model.bodies.iter().enumerate() {
+        if n.trim().is_empty() {
+            return Err(format!("`model.bodies[{i}]` must be a body's name"));
+        }
+        if model.bodies[..i].contains(n) {
+            return Err(format!("`model.bodies` names `{n}` twice"));
         }
     }
     Ok(())
@@ -1400,6 +1425,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     check_edits(&op.edits)?;
     check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
     check_fixtures_ignored(&op.fixtures_ignored)?;
+    check_own_model(op.model.as_ref())?;
     check_feeds_filled(op)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
@@ -1735,7 +1761,7 @@ mod tests {
             "name": "A",
             "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
             "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
-            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"]}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"], "model": {"bodies": ["A"]}}],
         });
         let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
         assert!(follow_bodies(&mut saved, "", &renames));
@@ -1748,7 +1774,7 @@ mod tests {
                 "name": "A",
                 "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
                 "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
-                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"]}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"], "model": {"bodies": ["B"]}}],
             })
         );
         assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));

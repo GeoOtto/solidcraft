@@ -1007,6 +1007,7 @@ fn finding_holds_of(
                 FindingKind::StraightIntoStock { depth, no_ramp: false } => {
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
                 }
+                FindingKind::ModelBodyLeftOut { why, .. } => format!("{op}: this toolpath's own model: {why}"),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => drills_into_line(&op, fixture, *depth, units),
                 FindingKind::PartBlocked { body, length } => {

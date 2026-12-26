@@ -63,8 +63,8 @@ pub(super) struct Picks {
     /// probe's pick, which on the stock has no body beside it).
     texts: Vec<String>,
     on: Vec<On>,
-    /// Bodies the setups named that weren't in the design: one of them back changes what the
-    /// toolpath keeps out of.
+    /// Bodies the setups, or an operation's own model, named that weren't in the design: one of them
+    /// back changes what the toolpath is made from, or keeps out of.
     gone: Vec<String>,
 }
 
@@ -137,7 +137,8 @@ impl Picks {
             On { body: b.name.clone(), faces: face_names(b), named }
         });
         let on = on.collect();
-        let named = setups.iter().flat_map(|su| su.part_bodies.iter().chain(&su.fixture_bodies));
+        let own = operations.iter().filter_map(|o| o.model.as_ref()).flat_map(|m| &m.bodies);
+        let named = setups.iter().flat_map(|su| su.part_bodies.iter().chain(&su.fixture_bodies)).chain(own);
         let gone = named.filter(|n| st.body(n).is_none()).cloned().collect();
         Picks { texts: found.into_iter().collect(), on, gone }
     }
