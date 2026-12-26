@@ -2183,7 +2183,8 @@ fn face_around<K: Regions>(
     // Only jaws under the face, and nothing standing beside it: rows as deep as the tool touches
     // nothing, with how close they run said, and in red where they stop over a jaw (George's card,
     // 2026-12-26). Rings stopped over the jaws and plunged, which a face mill can't do.
-    let touching = keep.over_by(0.0);
+    // Under .001 in counts as touching: no vise is placed that well.
+    let touching = keep.over_by(fixtures::LESS_STEP.min(keep.kept_over()));
     // The ends that go the deepest: how many depths clear, and the longer of two alike.
     let mut deepest: Option<(usize, FaceEnds)> = None;
     for by in [ends, short] {

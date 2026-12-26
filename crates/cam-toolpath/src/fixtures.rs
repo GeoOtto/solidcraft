@@ -382,7 +382,7 @@ pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &T
 const NAME_REACH_DOUBLINGS: u32 = 16;
 
 /// Steps a smaller clearance is offered in, mm: .001".
-const LESS_STEP: f64 = 0.0254;
+pub(crate) const LESS_STEP: f64 = 0.0254;
 
 /// For each fixture in the way only because the tool runs close over it, down to `lowest`: the
 /// place of its finding in `findings`, the clearance now and the one that lets it by, whole thousandths, so nobody has to guess it (George's part in low
