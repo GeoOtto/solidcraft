@@ -52,6 +52,7 @@ mod heavy;
 pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
+pub use landing::down_on_stock;
 pub mod link;
 mod middle;
 pub mod offset;
@@ -1089,7 +1090,25 @@ fn made<K: Regions>(
                     let (moves, found) = match direction {
                         FaceDirection::AlongX => along_x()?,
                         FaceDirection::AlongY => along_y()?,
-                        FaceDirection::Automatic => face::quicker(along_x()?, along_y()),
+                        FaceDirection::Automatic => {
+                            let x = along_x()?;
+                            // What each way could not be kept off is told for the way used alone.
+                            let lost_x = surroundings.take_not_kept();
+                            let y = match along_y() {
+                                Ok(y) => Some(y).filter(|y| face::along_y_is_better(&x, y)),
+                                Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+                                // Along X then: it could be made.
+                                Err(_) => None,
+                            };
+                            match y {
+                                Some(y) => y,
+                                None => {
+                                    surroundings.take_not_kept();
+                                    surroundings.put_not_kept(lost_x);
+                                    x
+                                }
+                            }
+                        }
                     };
                     findings.extend(found);
                     moves

@@ -46,6 +46,11 @@ pub(crate) fn passes(top: f64, bottom: f64) -> Value {
            "axial_stock_to_leave": 0.0, "clearance_height": top + 15.0, "retract_height": top + 5.0, "ramp_angle": null, "lead_radius": 0.0})
 }
 
+/// The kinds of the findings of the first toolpath `generated`.
+fn kinds_said(generated: &Value) -> Vec<&str> {
+    generated["generated"][0]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect()
+}
+
 /// A 60 x 40 x 20 plate from the origin up, with a 20 x 20 pocket 5 deep at (10..30, 10..30) and
 /// a 6 mm hole 10 deep at (45, 20). One setup with stock 1 mm above it, and one end mill.
 pub(crate) fn plate() -> (Session, String) {
@@ -681,7 +686,7 @@ fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_chang
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert_eq!(g["generated"][0]["reused"], json!(false));
     let stats = &g["generated"][0]["stats"];
-    assert_eq!(g["generated"][0]["findings"], json!([]), "a plain pocket reports nothing");
+    assert_eq!(kinds_said(&g), ["straight_into_stock"], "a plain pocket with no ramp says how it comes in");
     assert!((stats["z_min"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.0);
     let took = stats["generate_time_s"].as_f64().unwrap();
@@ -1078,7 +1083,10 @@ fn one_operations_stop_stops_it_alone() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let a = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
-    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
+    // Ramped in, so it doesn't go by the stock the other leaves.
+    let mut ramped = passes(20.0, 16.0);
+    ramped["ramp_angle"] = json!(0.05);
+    let b = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": ramped}));
     let stops = [AtomicBool::new(true), AtomicBool::new(false)];
     let done = begin_generate_operations(&s, &[a.clone(), b.clone()]).unwrap().run_each(&stops, &|_, _| {});
     assert_eq!(done.stopped, vec![a.clone()]);
@@ -1128,7 +1136,12 @@ fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
 fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    let mut pocket = |bottom: f64| add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)}));
+    // Ramped in: one that comes straight down goes by the stock the ones before it left.
+    let mut pocket = |bottom: f64| {
+        let mut p = passes(20.0, bottom);
+        p["ramp_angle"] = json!(0.05);
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}))
+    };
     let (follows, own) = (pocket(15.0), pocket(16.0));
     // One with its own that starts from the holes drills before it left, which follow the setup's.
     run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
@@ -5007,9 +5020,12 @@ fn a_zero_whose_picks_have_moved_rides_every_toolpath_as_a_finding_that_holds_po
     run(&mut s, "cam.setup.update", json!({"setup": setup, "wcs": {"origin_at": {"at": "picks", "picks": corner}}}));
     assert_eq!(s.doc.manufacture.setups[0].wcs.origin, [-2.0, -2.0, 21.0]);
     let floor = floor_face(&s);
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(-1.0, -6.0)}));
+    // Ramped in from the stock's top, so nothing else is said.
+    let mut p = passes(0.0, -6.0);
+    p["ramp_angle"] = json!(0.05);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-    assert_eq!(g["generated"][0]["findings"], json!([]), "the picks still give the zero");
+    assert_eq!(kinds_said(&g), [""; 0], "the picks still give the zero");
 
     // The stock grows to 5 mm a side. Zero stays where it was stored; the corner it was picked
     // on is now 3 mm away in X and in Y, and every toolpath of the setup says so.
@@ -8087,7 +8103,8 @@ fn floors_at_one_height_read_the_part_once() {
     let (mut s, op) = plate_of_pockets(3, 2);
     SECTIONS_READ.with(|n| n.set(0));
     let found = findings_of(&mut s, &op);
-    assert!(found.is_empty(), "{found:?}");
+    // The holes aren't drilled in this setup.
+    assert!(found.iter().map(|(kind, _)| kind.as_str()).eq(["straight_into_stock"]), "{found:?}");
     assert_eq!(SECTIONS_READ.with(std::cell::Cell::get), 2);
     // Each pocket is cut to its floor, straight over its hole.
     let c = cuts_at(&mut s, &op, 50.0);
@@ -8249,6 +8266,80 @@ fn an_open_chain_on_the_foot_of_a_wall_is_cut() {
         let c = cuts_at(&mut s, &op, 8.0);
         let at = if foot < 19.0 { foot - 5.0 } else { foot + 5.0 };
         assert!(!c.is_empty() && c.iter().all(|p| (p[1] - at).abs() < 1e-6), "{foot}: {found:?} {c:?}");
+    }
+}
+
+/// A pocket or a 2D adaptive with no ramp says how deep it comes straight down into stock, unless a
+/// hole the tool fits was drilled there first. A face before it opens nothing, and a ramped one
+/// says nothing.
+#[test]
+fn a_pocket_that_comes_straight_down_into_stock_says_so_unless_a_hole_is_there() {
+    let said = |ramp: Value, strategy: &str, drilled: bool, faced: bool| {
+        let (mut s, setup) = plate();
+        let floor = floor_face(&s);
+        if faced {
+            add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+        }
+        let mut p = passes(20.0, 15.0);
+        p["ramp_angle"] = ramp;
+        let kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [floor], "optimal_load": 1.0, "passes": p});
+        let op = add_op(&mut s, &setup, kind.clone());
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let deepest = |g: &Value| {
+            let all = g["generated"][0]["findings"].as_array().unwrap().clone();
+            all.iter().find(|f| f["kind"] == "straight_into_stock").map(|f| (f["depth"].as_f64().unwrap(), f["no_ramp"] == json!(true)))
+        };
+        if !drilled {
+            return deepest(&g);
+        }
+        // Everything where it came down cut away first, by the same pocket ramped in.
+        let mut ramped = kind.clone();
+        ramped["passes"]["ramp_angle"] = json!(0.05);
+        run(&mut s, "cam.operation.update", json!({"operation": op, "kind": ramped}));
+        let after = add_op(&mut s, &setup, kind);
+        let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let made = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(after)).unwrap().clone();
+        deepest(&json!({"generated": [made]}))
+    };
+    for strategy in ["pocket2d", "adaptive2d"] {
+        // From the raw top at 21, or the faced one at 20, to the first level at 17.5.
+        assert_eq!(said(json!(null), strategy, false, false), Some((3.5, true)), "{strategy}");
+        assert_eq!(said(json!(null), strategy, false, true), Some((2.5, true)), "{strategy}, faced");
+        // The ramp starts at the top it was given, under what was never faced.
+        assert_eq!(said(json!(0.05), strategy, false, false), Some((1.0, false)), "{strategy}, ramped from under the raw top");
+        assert_eq!(said(json!(0.05), strategy, false, true), None, "{strategy}, ramped");
+        assert_eq!(said(json!(null), strategy, true, false), None, "{strategy}, cut before");
+    }
+}
+
+/// A small tool that takes the corners a big one left comes down on the big one's floor, close beside
+/// its walls: the stock there, a grid cell fat sideways, is no stock it comes down into.
+#[test]
+fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
+    for left_on in [0.0, 0.3] {
+        let (mut s, setup) = plate();
+        run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+        let floor = floor_face(&s);
+        let mut rough = passes(21.0, 15.0);
+        rough["ramp_angle"] = json!(0.05);
+        rough["radial_stock_to_leave"] = json!(left_on);
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": rough}));
+        let rest = |strategy: &str| {
+            let mut p = passes(21.0, 15.0);
+            p["stepover"] = json!(1.0);
+            let faces = if strategy == "adaptive3d" { json!([]) } else { json!([floor]) };
+            json!({"kind": "three_axis", "strategy": strategy, "faces": faces, "optimal_load": 0.6, "tolerance": 0.1,
+                   "rest": strategy == "adaptive3d", "passes": p})
+        };
+        for strategy in ["pocket2d", "adaptive2d", "adaptive3d"] {
+            let op = add_op_with(&mut s, &setup, "T2", rest(strategy));
+            let g = run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+            let made = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(op)).unwrap();
+            let found = made["findings"].as_array().unwrap();
+            assert!(!found.iter().any(|f| f["kind"] == "straight_into_stock"), "{strategy}, {left_on} left: {found:?}");
+            assert!(made["stats"]["cutting_length"].as_f64().unwrap() > 1.0, "{strategy} cuts: {made}");
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
     }
 }
 

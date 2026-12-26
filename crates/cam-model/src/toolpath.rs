@@ -216,8 +216,8 @@ pub enum FindingKind {
     /// cut is made all the same, so it is red.
     StockNotRoughed { depth: f64, length: f64 },
     /// A roughing's tool comes straight down into stock nothing has cut, `depth` (mm) of it: the
-    /// worst such place of the operation. `no_ramp`: no ramp is set, so it goes straight down where
-    /// it finds no open way in; else it was to ramp in. It is cut all the same, so it is red.
+    /// worst such place of the operation. `no_ramp`: no ramp is set, so it goes straight down; else it
+    /// was to ramp in. It is cut all the same, so it is red.
     StraightIntoStock {
         depth: f64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

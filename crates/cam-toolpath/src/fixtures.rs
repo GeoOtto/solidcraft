@@ -233,6 +233,18 @@ pub(crate) struct Surroundings<'a> {
 }
 
 impl Surroundings<'_> {
+    /// What the cut was not kept off so far, taken out.
+    pub(crate) fn take_not_kept(&self) -> BTreeSet<String> {
+        self.not_kept.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
+    }
+
+    /// `names` put back in ([`Surroundings::take_not_kept`]).
+    pub(crate) fn put_not_kept(&self, names: BTreeSet<String>) {
+        if let Ok(mut l) = self.not_kept.lock() {
+            l.extend(names);
+        }
+    }
+
     /// A red finding for each body and fixture the cut was not kept off.
     pub fn not_kept_findings(&self, at: [f64; 3]) -> Vec<Finding> {
         let lost = self.not_kept.lock().map(|l| l.clone()).unwrap_or_default();

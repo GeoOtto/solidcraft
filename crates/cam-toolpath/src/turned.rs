@@ -53,7 +53,8 @@ pub(crate) fn turned_back(moves: &mut [Move], findings: &mut [Finding]) {
     }
 }
 
-/// The fixtures, and the other part bodies, turned with the work.
+/// The fixtures, and the other part bodies, turned with the work. Not the picked body itself
+/// ([`Fixtures::own_part`]): a face, the only one to turn its work, is never given it.
 pub(crate) struct Turned<'a> {
     fixtures: &'a dyn Fixtures,
     parts: Vec<Obstacle>,

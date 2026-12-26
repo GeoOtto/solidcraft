@@ -286,9 +286,9 @@ pub(crate) fn face_in(
 /// here knows which one it is.
 const RAPID_RATE: f64 = 15_000.0;
 
-/// The better of a face's rows along X and along Y: the one that leaves less undone, then the one
-/// that doesn't come down on the stock, then the one that takes less time. Along X where they are alike, or where the other can't be made.
-pub(crate) fn quicker(x: (Vec<Move>, Vec<Finding>), y: Result<(Vec<Move>, Vec<Finding>), ToolpathError>) -> (Vec<Move>, Vec<Finding>) {
+/// Whether a face's rows along Y are better than those along X: they leave less undone, then they
+/// don't come down on the stock, then they take less time. Not where the two are alike.
+pub(crate) fn along_y_is_better(x: &(Vec<Move>, Vec<Finding>), y: &(Vec<Move>, Vec<Finding>)) -> bool {
     let faults = |found: &[Finding]| {
         let of = |is: fn(&FindingKind) -> bool| found.iter().filter(|f| is(&f.kind)).count();
         let on_stock = |k: &FindingKind| matches!(k, FindingKind::Note { text, .. } if crate::DOWN_ON_STOCK.contains(&text.as_str()));
@@ -306,13 +306,12 @@ pub(crate) fn quicker(x: (Vec<Move>, Vec<Finding>), y: Result<(Vec<Move>, Vec<Fi
         };
         moves.windows(2).map(way).sum()
     };
-    let Ok(y) = y else { return x };
     let order = |w: &(Vec<Move>, Vec<Finding>)| (w.0.is_empty(), faults(&w.1));
-    match order(&y).cmp(&order(&x)) {
-        std::cmp::Ordering::Less => y,
+    match order(y).cmp(&order(x)) {
+        std::cmp::Ordering::Less => true,
         // A hair quicker is no reason to turn it.
-        std::cmp::Ordering::Equal if minutes(&y.0) < 0.999 * minutes(&x.0) => y,
-        _ => x,
+        std::cmp::Ordering::Equal => minutes(&y.0) < 0.999 * minutes(&x.0),
+        std::cmp::Ordering::Greater => false,
     }
 }
 

@@ -7464,6 +7464,7 @@ fn strategy_toolpath(
                     heights_said = deep.is_some() || lifted.is_some();
                     raw.findings.extend(deep.into_iter().chain(lifted));
                 }
+                raw.findings.extend(straight_into_stock(strategy, tool, left.as_ref(), (cut_setup, oi, work_plane), &raw.moves, quit)?);
                 if let Some(tops) = tops
                     && !matches!(strategy, Strategy::Drill { .. })
                     && let Ok(feeds) = solidcraft_cam_toolpath::Feeds::of(op, tool)
@@ -7558,6 +7559,50 @@ fn stock_read(ends: &ProcessEnds, setup: &str, skipped: &[(String, String)]) -> 
     ends.after_setup(setup)?.fingerprint().hash(&mut h);
     skipped.hash(&mut h);
     Some(h.finish())
+}
+
+/// Where a pocket's or a 2D adaptive's tool comes straight down into stock, the deepest such place:
+/// told on what the operations before it (operation `oi` of `setup`) left, or on the raw stock while
+/// none of them may have opened a way in. Nothing is said where one may have and it can't be read here.
+fn straight_into_stock(
+    strategy: &Strategy,
+    tool: &Tool,
+    left: Option<&super::manufacture_surface::StockLeft<'_>>,
+    (setup, oi, work_plane): (&Setup, usize, Option<([f64; 3], [f64; 3], [f64; 3])>),
+    moves: &[Move],
+    stop: solidcraft_cam_toolpath::Stop,
+) -> std::result::Result<Option<Finding>, String> {
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. }) = strategy else { return Ok(None) };
+    let radius = 0.5 * tool.diameter.max(0.0);
+    let hit = match left {
+        Some(l) => {
+            // A sliver already cut away may still show at a wall.
+            let radius = (radius - 3.0 * l.wall_skin()).max(0.5 * radius);
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, l.floor_skin(), &|q| l.top_near(q[0], q[1], 0.0).ok().flatten(), stop)
+        }
+        None if setup.operations.iter().take(oi).any(super::manufacture_over_stock::opens) => return Ok(None),
+        None => {
+            let stock = &setup.stock;
+            let Ok((lo, hi)) = solidcraft_cam_toolpath::face::stock_extent(stock, work_plane.as_ref()) else { return Ok(None) };
+            // What came before took the top down to this one's, at least.
+            let top = if oi > 0 { hi[2].min(passes.top) } else { hi[2] };
+            let round = match stock {
+                Stock::Cylinder { center, radius, .. } if work_plane.is_none() => Some((*center, 0.0, *radius)),
+                Stock::Tube { center, inner_radius, outer_radius, .. } if work_plane.is_none() => Some((*center, *inner_radius, *outer_radius)),
+                _ => None,
+            };
+            let stands = |q: [f64; 2]| {
+                let inside = match round {
+                    Some((c, from, to)) => (from..=to).contains(&(q[0] - c[0]).hypot(q[1] - c[1])),
+                    None => (0..2).all(|k| lo[k] <= q[k] && q[k] <= hi[k]),
+                };
+                inside.then_some(top)
+            };
+            solidcraft_cam_toolpath::down_on_stock(moves, radius, 0.0, &stands, stop)
+        }
+    };
+    let hit = hit.map_err(|e| if matches!(e, solidcraft_cam_toolpath::ToolpathError::Cancelled) { STOPPED.to_string() } else { e.to_string() })?;
+    Ok(hit.map(|(at, depth)| Finding { at, kind: FindingKind::StraightIntoStock { depth, no_ramp: passes.ramp_angle.is_none() } }))
 }
 
 /// The stock a 2D operation's heights must clear: what the operations before it left (`left`),
