@@ -1070,7 +1070,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             f.probe_depth_made = w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t).or(saved.as_ref()).and_then(|t| t.probe_depth);
         }
         let saved = saved.map(|t| t.cut_time);
-        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default() })
+        let checks = if f.save_waits() {
+            Checks { line: tr!("ui.cam_op_save_waits").to_string(), ..Checks::default() }
+        } else {
+            w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default()
+        };
+        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..checks })
     } else {
         None
     };

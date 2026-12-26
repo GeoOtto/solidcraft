@@ -21,6 +21,13 @@ const SAME: f64 = 2e-3;
 /// How long the form's toolpath waits for its heights before it is made with the ones it has.
 const WAIT_FOR_HEIGHTS: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// How long a pressed Save waits for the heights being read: a vise's model comes off the shop
+/// drive in some 10 s the first time. A drive that answers no more doesn't hold it forever.
+const SAVE_WAITS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the heights are read before the boxes say so.
+const SAY_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// What an answer was asked for: asked again when one of these changes.
 #[derive(Clone, Debug, PartialEq)]
 struct Asked {
@@ -81,9 +88,34 @@ impl Held {
         (!left.is_zero()).then_some(left)
     }
 
+    /// Whether what stands highest is still being read, not too long for a Save to wait for.
+    pub(crate) fn reading(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() < SAVE_WAITS)
+    }
+
+    /// [`Self::reading`] for longer than a blink: worth saying.
+    pub(crate) fn reading_long(&self) -> bool {
+        self.reading() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_AFTER)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_answer(&mut self, answer: ClearHeights) {
         self.answer = Some(answer);
+    }
+
+    /// The last question as if asked now and still being read; putting an answer in ends it.
+    #[cfg(test)]
+    pub(crate) fn read_slowly(&mut self) -> Arc<OnceLock<Option<ClearHeights>>> {
+        let slot = Arc::new(OnceLock::new());
+        self.waiting = self.asked.clone().map(|asked| Waiting {
+            asked,
+            made: self.made,
+            since: web_time::Instant::now(),
+            levels: Arc::default(),
+            slot: Arc::clone(&slot),
+            _stop: Arc::new(StopWhenDropped(Arc::default())),
+        });
+        slot
     }
 
     /// Ask for `ask` once each time what it depends on changes. With `ctx` a thread works it out
@@ -101,6 +133,9 @@ impl Held {
                 came = true;
                 (self.asked, self.made, self.answer) = (Some(w.asked), w.made, answer.clone());
             } else if w.asked == asked {
+                if let Some(ctx) = ctx.filter(|_| w.since.elapsed() <= SAY_AFTER) {
+                    ctx.request_repaint_after(SAY_AFTER);
+                }
                 self.waiting = Some(w);
                 return false;
             }

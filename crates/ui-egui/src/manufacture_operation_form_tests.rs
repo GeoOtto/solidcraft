@@ -737,7 +737,11 @@ fn heights_come_from_the_measured_geometry() {
                          "part_top": 20.0, "stock_top": 21.0, "stock_bottom": 0.0});
     let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
     pocket.take_heights(doc, &measure);
-    assert_eq!((pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()), ("20 mm", "8 mm", "25 mm"));
+    assert_eq!(
+        (pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()),
+        ("20 mm", "8 mm", "26 mm"),
+        "5 over the stock, which stands over the part"
+    );
     let mut face = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
     face.take_heights(doc, &measure);
     assert_eq!((face.top.as_str(), face.bottom.as_str()), ("21 mm", "20 mm"));
@@ -762,7 +766,7 @@ fn a_height_the_person_typed_stays_when_the_picks_change() {
     pocket.retract = "30 mm".into();
     pocket.take_heights(doc, &floors(8.0));
     assert_eq!((pocket.top.as_str(), pocket.retract.as_str()), ("19 mm", "30 mm"), "typed heights stay");
-    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "30 mm"), "the others follow the picks");
+    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "31 mm"), "the others follow the picks");
     // A typed bottom stays too.
     pocket.bottom = "5 mm".into();
     pocket.take_heights(doc, &floors(10.0));

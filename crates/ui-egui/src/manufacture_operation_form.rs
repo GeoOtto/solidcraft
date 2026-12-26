@@ -800,6 +800,8 @@ pub struct OperationForm {
     pub ask_again: Option<String>,
     /// The red line this form's own Save put up: it goes when what it asks for is there.
     pub(crate) refused: Option<String>,
+    /// Save was pressed while the heights over the vise were being read.
+    save_waits: bool,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
@@ -1218,6 +1220,7 @@ impl OperationForm {
             drag_grab: None,
             ask_again: None,
             refused: None,
+            save_waits: false,
             measured: false,
             note: None,
             auto_name: String::new(),
@@ -1321,6 +1324,12 @@ impl OperationForm {
         } else {
             tr!("ui.cam_op_face_ends_value", run = &shown(run), arc = &arc).to_string()
         })
+    }
+
+    /// How far above the top the clearance and retract start, mm: the shop's, else the built-in
+    /// heights.
+    pub(crate) fn above(&self, doc: &Document) -> (f64, f64) {
+        above_for(doc, self.shop.as_ref())
     }
 
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
@@ -2310,9 +2319,11 @@ impl OperationForm {
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
             if !self.take_clear(doc, true) && self.editing.is_none() {
-                let (clearance, retract) = above_for(doc, self.shop.as_ref());
-                refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
-                refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+                // Until what stands highest is read: over the stock and the part at least.
+                let over = [z("stock_top"), z("part_top")].into_iter().flatten().fold(t, f64::max);
+                let (clearance, retract) = self.above(doc);
+                refill(&mut self.clearance, &mut self.filled.clearance, len(over + clearance));
+                refill(&mut self.retract, &mut self.filled.retract, len(over + retract));
             }
         }
         // Those of picks taken away are not gone back to.
@@ -2330,9 +2341,31 @@ impl OperationForm {
     /// How much longer to wait for the heights being read before the form's toolpath is made;
     /// `None` when both are typed.
     pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
+        self.clear.wait().filter(|_| (self.rapids_filled_in() || self.heights_from.waits()) && self.strategy.has_passes())
+    }
+
+    /// Whether the clearance or the retract is the form's own.
+    fn rapids_filled_in(&self) -> bool {
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
-        let ours = filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract);
-        self.clear.wait().filter(|_| (ours || self.heights_from.waits()) && self.strategy.has_passes())
+        self.strategy.has_passes() && (filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract))
+    }
+
+    /// Whether the clearance or the retract on show may still go up over what is being read (a vise
+    /// off the shop drive): saved now, a rapid could run lower than the stock or the jaws stand.
+    pub(crate) fn heights_not_final(&self) -> bool {
+        self.clear.reading() && self.rapids_filled_in()
+    }
+
+    /// Whether Save was pressed and waits for the heights: the line over the buttons says so.
+    pub(crate) fn save_waits(&self) -> bool {
+        self.save_waits
+    }
+
+    /// Whether `height`, the clearance or the retract, is the form's own and has been waiting for the
+    /// vise long enough to say so.
+    pub(crate) fn still_reading(&self, height: Height) -> bool {
+        let filled = if height == Height::Clearance { &self.filled.clearance } else { &self.filled.retract };
+        self.clear.reading_long() && filled.as_deref() == Some(height.text(self))
     }
 
     /// The clearance and retract over what the engine says stands highest, where nobody typed one
@@ -2343,9 +2376,14 @@ impl OperationForm {
             return false;
         }
         let Some(over) = self.clear.answer().and_then(|c| Some((c.clearance.as_ref()?, c.retract.as_ref()?))) else { return false };
-        let (clearance, retract) = above_for(doc, self.shop.as_ref());
+        let (clearance, retract) = self.above(doc);
         let retract = height(over.1, retract);
         let clearance = height(over.0, clearance).max(retract);
+        // A clearance someone typed or measured from a jaw brings the retract down with it, as long
+        // as it still clears what stands there: over it nothing would be cut.
+        let own = self.filled.clearance.as_deref() != Some(self.clearance.as_str()) || self.heights_from.chosen(Height::Clearance);
+        let own = own.then(|| self.eval(doc, &self.clearance, ValueKind::Length).ok()).flatten();
+        let retract = own.filter(|c| *c > height(over.1, 0.0)).map_or(retract, |c| c.min(retract));
         drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
         drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
         true
@@ -2947,7 +2985,7 @@ impl OperationForm {
             let len = |mm: f64| length_input::shown(doc, mm);
             self.top = len(0.0);
             self.engrave_top = len(0.0);
-            let (clearance, retract) = above_for(doc, self.shop.as_ref());
+            let (clearance, retract) = self.above(doc);
             self.clearance = len(clearance);
             self.retract = len(retract);
         }
@@ -3753,13 +3791,13 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Op
         }
     };
     let help = hover(tr!("ui.cam_op_tip_clearance"), over(false), None);
-    let mut press = height_row(ui, form, HeightPick::Clearance, tr!("ui.cam_op_clearance"), &help);
+    let mut press = height_row(doc, ui, form, HeightPick::Clearance, tr!("ui.cam_op_clearance"), &help);
     warn(ui, form, &form.clearance, false);
-    crate::manufacture_height_from::rows(doc, ui, form, Height::Clearance);
+    crate::manufacture_height_from::lost_line(ui, form, Height::Clearance);
     let help = hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref());
-    press = height_row(ui, form, HeightPick::Retract, tr!("ui.cam_op_retract"), &help).or(press);
+    press = height_row(doc, ui, form, HeightPick::Retract, tr!("ui.cam_op_retract"), &help).or(press);
     warn(ui, form, &form.retract, true);
-    crate::manufacture_height_from::rows(doc, ui, form, Height::Retract);
+    crate::manufacture_height_from::lost_line(ui, form, Height::Retract);
     if let Some((line, why)) = clear.as_ref().and_then(unread) {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
     }
@@ -3969,6 +4007,18 @@ pub(crate) fn show(
         }
         open
     };
+    // Pressed before the heights over the vise are in: saved as soon as they are.
+    form.save_waits |= run.is_some();
+    if form.save_waits && form.heights_not_final() {
+        if run.take().is_some() {
+            ui.ctx().request_repaint();
+        }
+    } else if std::mem::take(&mut form.save_waits) && run.is_none() {
+        match form.save_command(&app.session.doc) {
+            Ok(call) => *run = Some(call),
+            Err(e) => *error = Some(e),
+        }
+    }
     if *error != said {
         form.refused.clone_from(error);
     }
@@ -6228,10 +6278,10 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             _ if form.strategy == StrategyChoice::Bore => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bore_bottom")),
             _ => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bottom")),
         };
-        if let Some(p) = layout::watch(ui, hot, dim, |ui| height_row(ui, form, which, label, help)) {
+        if let Some(p) = layout::watch(ui, hot, dim, |ui| height_row(doc, ui, form, which, label, help)) {
             press = p;
         }
-        crate::manufacture_height_from::rows(doc, ui, form, which.height());
+        crate::manufacture_height_from::lost_line(ui, form, which.height());
     }
     match form.strategy {
         StrategyChoice::Parallel | StrategyChoice::Bore => {}
@@ -6342,11 +6392,10 @@ fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
 }
 
 /// A height, with a button to pick it on the model. While picking, what to click and a way back.
-fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, which: HeightPick, label: &str, help: &str) -> Option<Press> {
+fn height_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, which: HeightPick, label: &str, help: &str) -> Option<Press> {
     let picking = form.pick_into == PickInto::Height(which);
-    let text = which.height().text_mut(form);
     let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
-    let (_, pressed) = tip(ui, help, |ui| ui_kit::marked_signed_row(ui, label, text, "", (!picking).then_some(mark)));
+    let pressed = crate::manufacture_height_from::row(doc, ui, form, which.height(), (label, help), (!picking).then_some(mark));
     if picking {
         let says = if form.height_click.reading() { tr!("ui.cam_op_probe_reading_fixture") } else { tr!("ui.cam_op_height_picking") };
         ui_kit::status_line(ui, says, ui_kit::StatusTone::Dim);

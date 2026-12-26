@@ -19,6 +19,9 @@ use crate::{SolveApp, length_input, ui_kit};
 /// A height this close (mm) to its level and offset is still at them: boxes show less.
 const SAME: f64 = 1e-3;
 
+/// How wide the list opens: a name and where it is, whatever the panel's width.
+const LIST_WIDE: f32 = 190.0;
+
 /// The heights in the order a toolpath saves them; the top first, as the others may be measured
 /// from it.
 const ORDER: [Height; 4] = [Height::Top, Height::Bottom, Height::Clearance, Height::Retract];
@@ -368,36 +371,104 @@ fn choose(doc: &Document, form: &mut OperationForm, height: Height, choice: Choi
     }
 }
 
-/// The rows under a height's box: what it is measured from, and how far from that.
-pub(crate) fn rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, height: Height) {
-    let (label, offset_label, id) = match height {
-        Height::Top => (tr!("ui.cam_op_top_from"), tr!("ui.cam_op_top_offset"), "cam_op_top_from"),
-        Height::Bottom => (tr!("ui.cam_op_bottom_from"), tr!("ui.cam_op_bottom_offset"), "cam_op_bottom_from"),
-        Height::Clearance => (tr!("ui.cam_op_clearance_from"), tr!("ui.cam_op_clearance_offset"), "cam_op_clearance_from"),
-        Height::Retract => (tr!("ui.cam_op_retract_from"), tr!("ui.cam_op_retract_offset"), "cam_op_retract_from"),
+/// What a height's box reads while nobody types in it, when it is measured from something: that, and
+/// how far over or under it ("Stock top +0.1"). A height filled in or typed is its own number.
+fn says(doc: &Document, form: &OperationForm, height: Height) -> Option<String> {
+    if !form.heights_from.chosen(height) {
+        return None;
+    }
+    let name = chosen_now(form, height).name();
+    // In the design's own unit the number is enough, so more of it fits.
+    let typed = form.heights_from.of(height).offset.trim();
+    let alone = typed.strip_suffix(length_input::unit(doc)).map(str::trim_end).filter(|n| n.ends_with(|c: char| c.is_ascii_digit() || c == '.'));
+    let offset = alone.unwrap_or(typed);
+    let at_it = offset.is_empty() || form.eval(doc, offset, ValueKind::Length).is_ok_and(|v| v.abs() < SAME);
+    let sign = if offset.starts_with(['-', '+']) { "" } else { "+" };
+    Some(if at_it { name.to_string() } else { format!("{name} {sign}{offset}") })
+}
+
+/// What [`says`] reads as what the height is measured from and how far off it is, for a narrow box to
+/// keep the second whole.
+fn parted<'a>(says: &'a str, name: &str) -> (&'a str, &'a str) {
+    says.strip_prefix(name).map_or((says, ""), |off| (&says[..name.len()], off.trim_start()))
+}
+
+/// A height's row: its box, and the list of what it is measured from behind the arrow in it, so all
+/// of it is one line. Whether `mark`, the button to pick it on the model, was
+/// pressed.
+pub(crate) fn row(
+    doc: &Document,
+    ui: &mut egui::Ui,
+    form: &mut OperationForm,
+    height: Height,
+    (label, help): (&str, &str),
+    mark: Option<ui_kit::RowMark<'_>>,
+) -> bool {
+    let (name, offset_label) = match height {
+        Height::Top => (tr!("ui.cam_op_top_from"), tr!("ui.cam_op_top_offset")),
+        Height::Bottom => (tr!("ui.cam_op_bottom_from"), tr!("ui.cam_op_bottom_offset")),
+        Height::Clearance => (tr!("ui.cam_op_clearance_from"), tr!("ui.cam_op_clearance_offset")),
+        Height::Retract => (tr!("ui.cam_op_retract_from"), tr!("ui.cam_op_retract_offset")),
     };
-    let list = choices(form, height);
+    let levels = form.clear.levels().copied().unwrap_or_default();
+    let top = form.eval(doc, &form.top, ValueKind::Length).ok();
+    // Each with where it is now, so the list is read without trying them.
+    let at = |c: &Choice| {
+        let z = match c {
+            Choice::From(HeightFrom::Top) => top,
+            Choice::From(from) => levels.of(from),
+            Choice::Automatic | Choice::Typed => None,
+        };
+        z.map(|z| length_input::shown(doc, z)).unwrap_or_default()
+    };
     let now = chosen_now(form, height);
-    let names: Vec<&str> = list.iter().map(Choice::name).collect();
-    let was = list.iter().position(|c| *c == now).unwrap_or(0);
-    let mut at = was;
-    tip(ui, tr!("ui.cam_op_tip_height_from"), |ui| ui_kit::choice_row(ui, label, id, &mut at, &names));
-    if at != was
-        && let Some(choice) = list.get(at)
-    {
-        choose(doc, form, height, choice.clone());
-    }
-    if form.heights_from.chosen(height) {
-        let offset = &mut form.heights_from.of_mut(height).offset;
-        tip(ui, tr!("ui.cam_op_tip_height_offset"), |ui| ui_kit::expr_row(ui, offset_label, offset));
-        if is_lost(form, height) {
-            let m = form.heights_from.of(height);
-            let up = m.level.zip(m.kept).is_some_and(|(level, (was, _))| level > was + SAME);
-            let line =
-                if up { tr!("ui.cam_op_height_from_lost_up", what = now.name()) } else { tr!("ui.cam_op_height_from_lost", what = now.name()) };
-            ui_kit::status_line(ui, line.as_str(), ui_kit::StatusTone::Warning);
+    let list: Vec<(Choice, String)> = choices(form, height).into_iter().map(|c| (c.clone(), at(&c))).collect();
+    let says = says(doc, form, height);
+    let help = match &says {
+        Some(says) => format!("{help}\n\n{says} = {}\n{}", height.text(form), tr!("ui.cam_op_tip_height_typed_over", what = now.name())),
+        None => help.to_string(),
+    };
+    // A height that may still go up once the vise is read shows that, not a number to go by.
+    let reading = matches!(height, Height::Clearance | Height::Retract) && form.still_reading(height);
+    let says = says.or_else(|| reading.then(|| tr!("ui.cam_op_height_reading").to_string()));
+    let mut offset = form.heights_from.chosen(height).then(|| form.heights_from.of(height).offset.clone());
+    let mut chosen = None;
+    let mut add = |ui: &mut egui::Ui| {
+        // The offset's row would take all the width there is.
+        ui.set_max_width(LIST_WIDE);
+        for (choice, at) in &list {
+            let line = ui_kit::valued_option(ui, *choice == now, choice.name(), at, LIST_WIDE);
+            solidcraft_ui_registry::publish_target(&format!("dialog:{name}:{}", choice.name()), line.rect);
+            if line.clicked() {
+                chosen = Some(choice.clone());
+                ui.close();
+            }
         }
+        if let Some(offset) = &mut offset {
+            ui.separator();
+            tip(ui, tr!("ui.cam_op_tip_height_offset"), |ui| ui_kit::expr_row(ui, offset_label, offset));
+        }
+    };
+    let rows = ui_kit::RowList { tip: tr!("ui.cam_op_tip_height_from"), says: says.as_deref().map(|s| parted(s, now.name())), add: &mut add };
+    let (_, pressed) = tip(ui, &help, |ui| ui_kit::listed_signed_row(ui, label, height.text_mut(form), rows, mark));
+    if let Some(offset) = offset {
+        form.heights_from.of_mut(height).offset = offset;
     }
+    if let Some(choice) = chosen.filter(|c| *c != now) {
+        choose(doc, form, height, choice);
+    }
+    pressed
+}
+
+/// The line under a height whose level is gone; none else.
+pub(crate) fn lost_line(ui: &mut egui::Ui, form: &OperationForm, height: Height) {
+    if !form.heights_from.chosen(height) || !is_lost(form, height) {
+        return;
+    }
+    let (m, now) = (form.heights_from.of(height), chosen_now(form, height));
+    let up = m.level.zip(m.kept).is_some_and(|(level, (was, _))| level > was + SAME);
+    let line = if up { tr!("ui.cam_op_height_from_lost_up", what = now.name()) } else { tr!("ui.cam_op_height_from_lost", what = now.name()) };
+    ui_kit::status_line(ui, line.as_str(), ui_kit::StatusTone::Warning);
 }
 
 #[cfg(test)]

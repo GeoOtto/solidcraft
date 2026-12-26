@@ -75,6 +75,130 @@ fn the_list_has_what_the_setup_has_and_puts_the_height_there() {
     assert!(up > 0.0);
 }
 
+/// The list is no line of its own under the height: it opens
+/// from the box, the box says what the height is measured from, and no row comes or goes.
+#[test]
+fn a_height_and_its_list_are_one_row() {
+    let (mut app, _, mut form) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 3000.0));
+    let mut time = 0.0;
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        time += 0.5;
+        solidcraft_ui_registry::clear_handles();
+        let (mut run, mut error) = (None, None);
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            crate::manufacture_operation_form::show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+    };
+    let at = |name: &str| solidcraft_ui_registry::rect_of(name).unwrap_or_else(|| panic!("{name} is drawn"));
+    let click = |name: &str| {
+        let pos = at(name).center();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        [vec![egui::Event::PointerMoved(pos), button(true)], vec![button(false)], vec![], vec![]]
+    };
+    let (list, line) = (format!("dialog:list:{}", tr!("ui.cam_op_top")), format!("dialog:{}:{}", tr!("ui.cam_op_top_from"), "Stock top"));
+    let below = format!("dialog:list:{}", tr!("ui.cam_op_bottom"));
+    (0..4).for_each(|_| frame(&mut form, vec![]));
+    let apart = at(&below).top() - at(&list).top();
+    assert!(apart < 1.8 * at(&list).height(), "the bottom's row is next: {apart}");
+    assert!(at(&list).right() < 260.0);
+    assert!(solidcraft_ui_registry::rect_of(&line).is_none(), "closed");
+    click(&list).into_iter().for_each(|events| frame(&mut form, events));
+    assert!(at(&line).right() <= 260.0, "the whole list is on the screen");
+    click(&line).into_iter().for_each(|events| frame(&mut form, events));
+    assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("21 mm", Choice::From(HeightFrom::StockTop)));
+    assert!(solidcraft_ui_registry::rect_of(&line).is_none(), "closed by the pick");
+    assert!((at(&below).top() - at(&list).top() - apart).abs() < 0.5, "no row more");
+
+    // Clicked into and left again, nothing changes; a number typed over it stays measured from there.
+    let press = |pos: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        [vec![egui::Event::PointerMoved(pos), button(true)], vec![button(false)], vec![], vec![]]
+    };
+    let inside = |row: &str| at(row).left_center() - egui::vec2(12.0, 0.0);
+    let offset = |form: &OperationForm| form.heights_from.of(Height::Top).offset.clone();
+    press(inside(&list)).into_iter().for_each(|events| frame(&mut form, events));
+    press(inside(&below)).into_iter().for_each(|events| frame(&mut form, events));
+    assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("21 mm", Choice::From(HeightFrom::StockTop)));
+    assert_eq!(offset(&form), "0 mm");
+    press(inside(&list)).into_iter().for_each(|events| frame(&mut form, events));
+    let all = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    frame(&mut form, vec![all]);
+    frame(&mut form, vec![egui::Event::Text("22 mm".into())]);
+    press(inside(&below)).into_iter().for_each(|events| frame(&mut form, events));
+    assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("22 mm", Choice::From(HeightFrom::StockTop)));
+    assert_eq!(offset(&form), "1 mm");
+}
+
+/// Saved while the vise was still being read off the shop drive, a toolpath kept a retract under
+/// the stock's top. Save waits for it and then goes by itself.
+#[test]
+fn a_save_pressed_while_the_vise_is_read_waits_for_it() {
+    let (mut app, _, mut form) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 3000.0));
+    let mut time = 0.0;
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        time += 0.5;
+        let (mut run, mut error) = (None, None);
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            crate::manufacture_operation_form::show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+        (run, error)
+    };
+    let enter = || {
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        vec![egui::Event::PointerMoved(egui::pos2(100.0, 200.0)), key(true), key(false)]
+    };
+    (0..4).for_each(|_| assert!(frame(&mut form, vec![]).0.is_none()));
+    let known = form.clear.answer().cloned();
+    let read = form.clear.read_slowly();
+    assert_eq!(frame(&mut form, enter()), (None, None), "held");
+    assert_eq!(frame(&mut form, vec![]), (None, None), "still held");
+    read.set(known).unwrap();
+    let saved = (0..3).find_map(|_| frame(&mut form, vec![]).0).expect("saved by itself");
+    assert!(saved.1["kind"]["passes"]["retract_height"].as_f64().is_some_and(|z| z > 28.0), "{}", saved.1);
+    assert_eq!(frame(&mut form, vec![]).0, None, "once");
+
+    // Typed heights have nothing to wait for.
+    (form.clearance, form.retract) = ("60 mm".into(), "50 mm".into());
+    let _ = form.clear.read_slowly();
+    assert!(frame(&mut form, enter()).0.is_some());
+}
+
+/// The offset is told apart from the name, so a narrow box cuts the name short and never the number.
+#[test]
+fn a_narrow_box_keeps_the_offset() {
+    assert_eq!(parted("Stock top +0.4", "Stock top"), ("Stock top", "+0.4"));
+    assert_eq!(parted("Stock top", "Stock top"), ("Stock top", ""));
+    assert_eq!(parted("Reading the vise...", "Automatic"), ("Reading the vise...", ""));
+}
+
+/// What the box reads: nothing of its own while it is filled in or typed, what it is measured from
+/// after that, and how far off when it is.
+#[test]
+fn the_box_says_what_the_height_is_measured_from() {
+    let (app, _, mut form) = job();
+    let reads = |form: &OperationForm| says(&app.session.doc, form, Height::Bottom);
+    assert_eq!(reads(&form), None);
+    pick(&app, &mut form, Height::Bottom, HeightFrom::ModelTop);
+    assert_eq!(reads(&form).as_deref(), Some("Model top"));
+    // The height typed over it sets how far under.
+    form.bottom = "17 mm".into();
+    next_frame(&app, &mut form, false);
+    assert_eq!(reads(&form).as_deref(), Some("Model top -3"));
+    form.heights_from.of_mut(Height::Bottom).offset = "2 mm".into();
+    next_frame(&app, &mut form, false);
+    assert_eq!((form.bottom.as_str(), reads(&form).as_deref()), ("22 mm", Some("Model top +2")));
+}
+
 /// The height and its offset are two ways to type one thing, and neither box changes under the
 /// person typing in it.
 #[test]
@@ -288,4 +412,33 @@ fn a_picked_clearance_or_retract_stands_over_the_pick() {
         picked(doc, &mut form, height, 33.0, None);
         assert_eq!((height.text(&form), chosen_now(&form, height)), (length_input::shown(doc, 33.0 + up).as_str(), Choice::Typed));
     }
+}
+
+/// The clearance measured from the jaw was under the retract
+/// the form had filled in over the stock, and nothing was cut.
+#[test]
+fn a_clearance_from_the_jaw_brings_the_filled_in_retract_down_with_it() {
+    let (app, _, mut form) = job();
+    let doc = &app.session.doc;
+    let mm = |form: &OperationForm, text: &str| form.eval(doc, text, ValueKind::Length).unwrap();
+    let over = form.clear.answer().unwrap().retract.clone().unwrap();
+    let least = crate::manufacture_clear_heights::height(&over, 0.0);
+    let filled = mm(&form, &form.retract);
+    assert!(filled > least + 0.2, "{filled} over {least}");
+
+    pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
+    form.clearance = length_input::shown(doc, least + 0.1);
+    next_frame(&app, &mut form, false);
+    form.drive_defaults(doc);
+    assert_eq!(form.retract, form.clearance);
+    // Back up, the retract is where it starts again; one typed is the person's.
+    form.clearance = length_input::shown(doc, filled + 5.0);
+    next_frame(&app, &mut form, false);
+    form.drive_defaults(doc);
+    assert!((mm(&form, &form.retract) - filled).abs() < 1e-3, "{} not {filled}", form.retract);
+    form.retract = length_input::shown(doc, filled + 1.0);
+    form.clearance = length_input::shown(doc, least + 0.1);
+    next_frame(&app, &mut form, false);
+    form.drive_defaults(doc);
+    assert_eq!(form.retract, length_input::shown(doc, filled + 1.0));
 }
