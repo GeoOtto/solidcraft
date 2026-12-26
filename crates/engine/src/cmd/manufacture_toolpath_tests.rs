@@ -5926,6 +5926,38 @@ fn a_bore_goes_past_a_through_holes_end_by_the_tools_corner() {
     }
 }
 
+/// A hole that comes out on a slanted face, and one that opens into a cross hole wider than itself:
+/// the bore goes past the lowest place of its end, with nothing said.
+#[test]
+fn a_bore_goes_past_an_end_that_is_not_level() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[80, 30, 0]], "distance": 15, "body": "Part"}));
+    let mut cut = |radius: f64, height: f64, base: [f64; 3], axis: [f64; 3]| {
+        let p = json!({"radius": radius, "height": height, "base": base, "axis": axis, "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", p);
+    };
+    cut(5.0, 60.0, [25.0, 0.0, 10.0], [0.0, 1.0, 0.0]);
+    cut(3.0, 10.0, [25.0, 30.0, 20.0], [0.0, 0.0, -1.0]);
+    cut(4.0, 20.0, [72.0, 30.0, 20.0], [0.0, 0.0, -1.0]);
+    let mut bull = end_mill("bull");
+    for size in ["diameter", "shaft_diameter"] {
+        bull[size] = json!(4.7625);
+    }
+    bull["kind"] = json!("bull_nose_end_mill");
+    bull["corner_radius"] = json!(0.508);
+    run(&mut s, "cam.tools.add", json!({"tools": [bull]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let wall = |s: &Session, r: f64| face_named(s, move |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6));
+    // The cross hole's roof is lowest over the hole's two sides: 10 + 4. The slant's is at X 68.
+    for (radius, end) in [(3.0, 14.0), (4.0, 3.0)] {
+        let hole = wall(&s, radius);
+        let (low, said) = bored_past(&mut s, &setup, "bull", &json!([hole]), None);
+        assert!((low - (end - 1.008)).abs() < 0.01, "radius {radius}: {low}");
+        assert!(said.is_empty(), "radius {radius}: {said:?}");
+    }
+}
+
 /// Another body of the part right under a hole is its floor; one a little lower is said where the
 /// typed number would go into it.
 #[test]

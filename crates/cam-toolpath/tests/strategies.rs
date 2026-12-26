@@ -3341,6 +3341,27 @@ fn a_face_close_over_the_jaws_is_cut_in_rows_to_its_depth() {
     assert!(says(&inch_face(3.0, None, Some(&jaws(-0.2))), "Faced in rings").is_some());
 }
 
+/// A clamp beside the face, its top between the two depths: rows down to the depth over it, and in
+/// red that it stopped there. Going round it in rings below its top left the rest uncut anyway, with
+/// plunges.
+#[test]
+fn a_face_beside_a_clamp_stops_at_the_depth_over_it() {
+    const IN: f64 = 25.4;
+    let depths = |tp: &Toolpath| {
+        let mut z: Vec<i64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| (m.to[2] / IN * 1000.0).round() as i64).collect();
+        z.sort_unstable();
+        z.dedup();
+        z
+    };
+    assert!(depths(&inch_face(3.0, None, None)).contains(&-100));
+    let clamp = Boxes(vec![("clamp", [2.5 * IN, -0.7 * IN, -IN], [3.5 * IN, -0.1 * IN, -0.075 * IN])], vec![]);
+    let tp = inch_face(3.0, None, Some(&clamp));
+    let made = depths(&tp);
+    assert!(made.contains(&-50) && made.iter().all(|z| *z >= -50), "{made:?}");
+    assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")), "{:?}", tp.findings);
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Faced in rings"))));
+}
+
 /// Beside a jaw the short ends of a small cutter are its own run-out, never longer (Verify Vera):
 /// a .500 tool leaves the stock by .05 in, which clears a jaw .06 in and the avoid distance past
 /// the whole cutter there, and its arc is left off. One row wide: a turn between rows would

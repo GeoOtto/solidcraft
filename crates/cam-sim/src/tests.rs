@@ -5443,6 +5443,37 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     assert!(at(&c, 50.0 + 1.5 * q, 2.0 * q) < 0.0 && at(&c, 50.0 + 1.1 * w, w * 1.05) > 0.0);
 }
 
+/// A path written by hand, not made by the strategy, whose way off the edge runs into the far side of
+/// the slot beside it: red on that move alone, as deep as it goes in (Verify Vera, 2026-12-25). One
+/// that ends short of the far side is clear.
+#[test]
+fn a_chamfers_way_off_into_the_far_side_of_a_slot_is_a_gouge_on_that_move() {
+    let opts = PartCheckOptions::default();
+    let wall = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    // The slot is 3 wide and deeper than the tip goes.
+    let far = Region2 { outer: rect(-20.0, -30.0, 70.0, -3.0), holes: vec![] };
+    let part = Union(vec![Box::new(Prism::new(&wall, 0.0, 20.0).unwrap()), Box::new(Prism::new(&far, 0.0, 20.0).unwrap())]);
+    let asked = EdgeChamfer::new(std::slice::from_ref(&wall), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &part, cut: &asked };
+    let deep = CHAMFER_W + CHAMFER_TIP;
+    let way_off = |to: f64| {
+        let (y, z) = (-CHAMFER_TIP, 20.0 - deep);
+        path(vec![rapid([5.0, y, 40.0]), line([5.0, y, z]), line([40.0, y, z]), line([40.0, to, z]), rapid([40.0, to, 40.0])])
+    };
+    let check = |to: f64| check_part(&way_off(to), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let r = check(-3.0 + deep + 0.05);
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    // The cone is as wide at the top as its tip is deep. Its deepest place in the far side is as far
+    // from that side's wall as from its top.
+    for to in [-3.0, -2.5] {
+        let r = check(to);
+        let into = 0.5 * (deep - 3.0 - to);
+        let red: Vec<_> = r.events.iter().filter(|e| e.kind == EventKind::Gouge && e.move_index == 3).map(|e| e.depth).collect();
+        assert!(red.iter().any(|d| (into - opts.resolution..=into + 0.01).contains(d)), "to {to}, {into}: {:?}", r.events);
+        assert!(!r.events.iter().any(|e| e.kind == EventKind::Gouge && e.move_index < 3), "{:?}", r.events);
+    }
+}
+
 #[test]
 fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
     let opts = PartCheckOptions::default();
