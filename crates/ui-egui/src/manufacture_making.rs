@@ -135,9 +135,10 @@ pub(crate) fn simulate_waits(app: &SolveApp, setup: &str) -> bool {
 }
 
 /// Where the work in hand is, and whether it hasn't begun because work stopped before it is still
-/// ending. `None` with nothing in hand.
+/// ending. `None` with nothing in hand: a worker whose toolpaths are all in may still be ending.
 pub(crate) fn progress(app: &SolveApp) -> Option<(Now<'_>, bool)> {
-    let job = design(app)?.jobs.first()?;
+    let d = design(app)?;
+    let job = d.jobs.iter().find(|j| d.work.has_job(j.number))?;
     Some((job.work.now(), job.work.held()))
 }
 
