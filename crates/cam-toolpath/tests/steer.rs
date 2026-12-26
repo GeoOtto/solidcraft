@@ -490,7 +490,7 @@ fn moves_between_passes_keep_far_enough_off_to_go_at_the_links_feed() {
     let case = Case {
         name: "block beside its part",
         floor: vec![region(rect(-0.43, -0.6, 2.63, 2.0), vec![rect(-0.01, -0.01, 2.21, 1.41)])],
-        stock: vec![region(rect(-0.05, -0.22, 2.25, 1.62), vec![])],
+        stock: vec![region(rect(-0.04, -0.22, 2.24, 1.62), vec![])],
         radius: 0.1875,
         load: 0.04,
     };

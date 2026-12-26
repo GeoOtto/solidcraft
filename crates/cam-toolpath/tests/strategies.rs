@@ -2359,10 +2359,10 @@ fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
     }
 }
 
-/// George's part 9 (2026-12-24, a look-alike): its .6 hole roughed from one drilled .5 with a 3/8
-/// end mill at 2 degrees. The passes leave a crumb .005 in long in a corner, a hair off the floor
-/// beside it, and the straight way there clips the wall's corner by less than that. It was ramped
-/// into from the top, to and fro over the crumb: 5 of the level's 6 minutes.
+/// A hole roughed from one drilled a little smaller, with a 10 mm end mill at 2 degrees. The passes
+/// leave a crumb a few thousandths long in a corner, a hair off the floor beside it, and the straight
+/// way there clips the wall's corner by less than that. It was ramped into from the top, to and fro
+/// over the crumb, for nearly all of the level's time.
 #[test]
 fn a_crumb_beside_cut_floor_is_stepped_into_not_ramped_down_to() {
     let v = Vec2::new;
@@ -2371,19 +2371,19 @@ fn a_crumb_beside_cut_floor_is_stepped_into_not_ramped_down_to() {
     let piece = Region2 {
         outer: Loop2 {
             segs: vec![
-                line(v(18.8649, 14.0516), v(18.9665, 14.0516)),
-                arc(v(21.430779245283016, 14.313267924528326), 2.4781328256289235, -3.0358046917286563, 2.8051791098756054),
-                line(v(23.8433, 13.7468), v(23.6401, 15.3724)),
-                arc(v(21.17630000000029, 14.000800000000094), 2.819857620518867, 0.5079733948078051, 0.7610127542247958),
-                line(v(22.0145, 16.6932), v(20.3889, 16.49)),
-                arc(v(21.775014285714256, 13.928228571428562), 2.912728216862341, 2.066762667634472, 1.0324613412235015),
+                line(v(26.8649, 11.0516), v(26.9665, 11.0516)),
+                arc(v(29.430779, 11.313268), 2.4781328256289235, -3.0358046917286563, 2.8051791098756054),
+                line(v(31.8433, 10.7468), v(31.6401, 12.3724)),
+                arc(v(29.1763, 11.0008), 2.819857620518867, 0.5079733948078051, 0.7610127542247958),
+                line(v(30.0145, 13.6932), v(28.3889, 13.49)),
+                arc(v(29.775014, 10.928229), 2.912728216862341, 2.066762667634472, 1.0324613412235015),
             ],
         },
         holes: vec![],
     };
-    let (middle, z, r) = (v(21.4376, 14.2875), -19.05, 4.7625);
-    let material = vec![region(rect(-1.27, -4.8, 44.15, 33.3), vec![circle(middle, 6.35)])];
-    let air = vec![region(circle(middle, 1.5755), vec![])];
+    let (middle, z, r) = (v(29.4376, 11.2875), -16.0, 5.0);
+    let material = vec![region(rect(5.0, -4.0, 71.0, 45.0), vec![circle(middle, 6.6)])];
+    let air = vec![region(circle(middle, 1.588), vec![])];
     let entry = adaptive::Entry {
         from: 0.0,
         ramp_angle: Some(2f64.to_radians()),
@@ -2417,11 +2417,11 @@ fn a_crumb_beside_cut_floor_is_stepped_into_not_ramped_down_to() {
         let to = v(w[1].to[0], w[1].to[1]);
         if w[1].to[2] == z && w[0].to[2] > z {
             let cut_before = been.iter().any(|p| p.dist(to) < 0.1);
-            assert!(cut_before || to.dist(middle) <= 1.5755 + 1e-6, "down into stock at {to:?}");
+            assert!(cut_before || to.dist(middle) <= 1.588 + 1e-6, "down into stock at {to:?}");
         }
         been.extend(cut_points_at(w, z, 0.05));
         if w[1].to[2] == z {
-            crumb = crumb.min(to.dist(v(18.8914, 14.1544)));
+            crumb = crumb.min(to.dist(v(26.8914, 11.1544)));
         }
     }
     assert!(crumb < 0.05, "the crumb is left: {crumb}");
