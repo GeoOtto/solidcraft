@@ -427,8 +427,12 @@ fn a_fillet_round_a_boss_is_cut_round_and_round_from_its_top_edge_down() {
 /// The top of a block 10 high on this outline.
 fn top_of(c: &[[f64; 2]]) -> (Facets, Vec<GuideFacet>) {
     let c: Vec<Vec2> = c.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-    let outer = Loop2 { segs: (0..c.len()).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % c.len()] }).collect() };
-    let region = solidcraft_kernel_api::record::Region2 { outer, holes: vec![] };
+    top(Loop2 { segs: (0..c.len()).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % c.len()] }).collect() }, vec![])
+}
+
+/// The top of a block 10 high on this outline, with these holes through it.
+fn top(outer: Loop2, holes: Vec<Loop2>) -> (Facets, Vec<GuideFacet>) {
+    let region = solidcraft_kernel_api::record::Region2 { outer, holes };
     let body = ok(solidcraft_kernel::extrude(&Plane::named("XY").unwrap(), &[region], 0.0, 10.0)).remove(0);
     read(&body, &|lo, _| lo[2] > 9.9)
 }
@@ -464,6 +468,46 @@ fn the_two_edges_are_the_strips_long_sides_whatever_its_ends_look_like() {
         let far = farthest(&guide, &passes);
         assert!(far <= 0.5 * s.stepover * 1.05, "{what}: {far}");
         cut(&part, &guide, &stack, &s);
+    }
+}
+
+/// A T, a cross, a face with a slot out of one side, and a washer with bolt holes between its edges.
+#[test]
+fn tops_that_branch_or_are_slotted_or_drilled_are_covered_from_edge_to_edge() {
+    let stack = ball(1.0);
+    let s = settings(1.0);
+    let round =
+        |x: f64, y: f64, r: f64| Loop2 { segs: vec![Seg2::Arc { center: Vec2::new(x, y), radius: r, start: 0.0, sweep: std::f64::consts::TAU }] };
+    let bolts = (0..4).map(|k| [[17.0, 0.0], [0.0, 17.0], [-17.0, 0.0], [0.0, -17.0]][k]).map(|c| round(c[0], c[1], 1.5));
+    let washer = top(round(0.0, 0.0, 20.0), std::iter::once(round(0.0, 0.0, 14.0)).chain(bolts).collect());
+    let shapes = [
+        ("a T", top_of(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [25.0, 10.0], [25.0, 35.0], [15.0, 35.0], [15.0, 10.0], [0.0, 10.0]])),
+        (
+            "a cross",
+            top_of(&[
+                [0.0, 15.0],
+                [15.0, 15.0],
+                [15.0, 0.0],
+                [25.0, 0.0],
+                [25.0, 15.0],
+                [40.0, 15.0],
+                [40.0, 25.0],
+                [25.0, 25.0],
+                [25.0, 40.0],
+                [15.0, 40.0],
+                [15.0, 25.0],
+                [0.0, 25.0],
+            ]),
+        ),
+        ("a slot out one side", top_of(&[[0.0, 0.0], [18.0, 0.0], [18.0, 14.0], [22.0, 14.0], [22.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]])),
+        ("a washer with bolt holes", washer),
+    ];
+    for (what, (part, guide)) in shapes {
+        let passes = lines_of(&guide, &s, &Cutters::one(cutter_of(&stack, 0).unwrap()));
+        let far = farthest(&guide, &passes);
+        assert!(far <= 0.5 * s.stepover * 1.05, "{what}: {far}");
+        let got = cut(&part, &guide, &stack, &s);
+        assert!(got.findings.is_empty(), "{what}: {:?}", got.findings);
     }
 }
 
