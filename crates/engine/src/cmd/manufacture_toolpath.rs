@@ -4150,25 +4150,36 @@ fn bored_into_the_part(frame: &Frame, walls: &[Option<(&ModelBody, usize)>], bot
 /// Marks which of `digs` (each with its wall's place in the picks) run into the metal of `b`, and
 /// which could not be read.
 fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
+    use solidcraft_kernel::PointClass;
+    // Beside a corner a file states loosely the kernel can tell a point on the wrong side, all along
+    // a line through it. On such a body every place is looked at another way too, and where the two
+    // don't agree it is not known.
+    let loose = stated_loosely(b);
     // One point a wall finds nearly every floor; the rest are asked only where it didn't.
     for (from, to) in [(0, 1), (1, usize::MAX)] {
         let asked: Vec<(usize, usize)> = digs
             .iter()
             .enumerate()
-            .filter(|(_, (_, u))| !u.into)
+            .filter(|(_, (_, u))| !u.into || u.doubted)
             .flat_map(|(d, (_, u))| (from..to.min(u.starts.len())).map(move |k| (d, k)))
             .collect();
         let points: Vec<Vec3> = asked.iter().map(|(d, k)| Vec3::from(digs[*d].1.starts[*k].at)).collect();
-        for ((d, k), class) in asked.into_iter().zip(classes_of(b, &points)) {
+        let told = classes_of(b, &points);
+        let in_metal: Vec<usize> = (0..told.len()).filter(|i| loose && told[*i] == Some(PointClass::Inside)).collect();
+        let seen = seen_in_metal(b, frame, &in_metal.iter().map(|i| points[*i]).collect::<Vec<_>>());
+        let seen_as_air: Vec<usize> = in_metal.into_iter().zip(seen).filter_map(|(i, metal)| (metal == Some(false)).then_some(i)).collect();
+        for (i, ((d, k), class)) in asked.into_iter().zip(told).enumerate() {
             let u = &mut digs[d].1;
-            u.into |= class == Some(solidcraft_kernel::PointClass::Inside);
-            u.starts[k].air = class == Some(solidcraft_kernel::PointClass::Outside);
+            if class == Some(PointClass::Inside) {
+                // Metal for sure at one place settles it, whatever is doubted at another.
+                u.doubted = seen_as_air.contains(&i) && (u.doubted || !u.into);
+                u.into = true;
+            }
+            u.starts[k].air = class == Some(PointClass::Outside);
             u.unread |= !u.into && !u.starts[k].air;
         }
     }
-    // Beside a corner a file states loosely the kernel can tell metal as air, all along a line through
-    // it. There the places told as air are looked at another way too, and not both air is not known.
-    if stated_loosely(b) {
+    if loose {
         let asked: Vec<(usize, Vec3)> = digs
             .iter()
             .enumerate()
@@ -4265,10 +4276,11 @@ fn past_open_ends(
         }
         for (n, u) in digs {
             // What can't be read may be metal: such a hole stops at its own end.
+            if u.doubted && bottom.is_none() {
+                unsure.push(u.foot);
+                continue;
+            }
             if u.into || u.unread || u.doubted {
-                if u.doubted && bottom.is_none() {
-                    unsure.push(u.foot);
-                }
                 blocked.push(n);
                 continue;
             }
@@ -4429,7 +4441,7 @@ fn stated_loosely(b: &ModelBody) -> bool {
 /// askew to the axes and to each other: from in the metal a face is seen from behind, from the air
 /// from in front, or none is. `None` where they don't all say the same, or a way ends right at a
 /// corner or an edge. The kernel tells it by one line along an axis, which a loosely stated corner on
-/// that line leads astray (Simone and Verify Vera, 2026-12-26).
+/// that line leads astray.
 fn seen_in_metal(b: &ModelBody, frame: &Frame, points: &[Vec3]) -> Vec<Option<bool>> {
     const WAYS: [[f64; 3]; 3] = [[0.31, 0.17, -1.0], [-0.23, 0.37, -1.0], [-0.11, -0.41, -1.0]];
     let ways = WAYS.map(|[a, c, d]| Vec3::from([0, 1, 2].map(|i| a * frame.x[i] + c * frame.y[i] + d * frame.z[i])));
