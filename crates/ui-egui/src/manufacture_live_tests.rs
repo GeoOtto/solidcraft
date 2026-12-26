@@ -622,7 +622,7 @@ fn saving_the_file_starts_no_toolpath_over() {
     assert_eq!(before.len(), 1, "the first toolpath is made, the second is being made");
     // Named after the file, the same file again, and Save As to another.
     for (name, called) in [("Plate.solidcraft", "Plate"), ("Plate.solidcraft", "Plate"), ("Plate 2.solidcraft", "Plate 2")] {
-        let (document, work) = (h.app.session.doc_revision(), h.app.session.work_revision());
+        let work = h.app.session.work_revision();
         save_file(&mut h, name);
         assert_eq!(h.app.session.doc.name, called);
         assert_eq!(h.app.session.work_revision(), work, "{name}");

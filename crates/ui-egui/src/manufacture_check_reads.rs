@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn a_split_op_keeps_its_check_and_the_op_after_it_is_checked_again() {
         let mut s = Session::default();
-        let mut run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
         run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "body_name": "Part"}));
         let id = |v: serde_json::Value| v["setup"].as_str().unwrap().to_string();
         let first = id(run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]})));

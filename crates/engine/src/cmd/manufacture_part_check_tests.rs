@@ -315,7 +315,7 @@ fn the_machines_spindle_in_a_library_vise_is_said_only_where_it_comes_down_to_it
         let moves = [200.0, face - length, 200.0].map(|z| mv(MoveKind::Rapid, [-90.0, 20.0, z])).to_vec();
         let check = coarse(s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() }))], &never);
         let hits: Vec<_> =
-            check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| (h.move_index, h.kind.clone())).collect();
+            check.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| (h.move_index, h.kind)).collect();
         (hits, check.spindle_low)
     };
     // No machine: only that a spindle would come down to it.
@@ -657,7 +657,7 @@ fn places_in_doubt_are_one_line_with_the_most_it_could_be() {
         in_earlier_cut_skin: false,
         went_in: false,
     };
-    let line = |places| super::unsure_words(&solidcraft_cam_sim::Unsure { places, deepest: deepest.clone() }, solidcraft_cam_sheet::DisplayUnits::Inches.into());
+    let line = |places| super::unsure_words(&solidcraft_cam_sim::Unsure { places, deepest }, solidcraft_cam_sheet::DisplayUnits::Inches.into());
     assert_eq!(line(3), "it couldn't be checked closer than 0.0025 in on 3 moves, the most on move 12");
     assert_eq!(line(1), "it couldn't be checked closer than 0.0025 in on 1 move, the most on move 12");
 }
