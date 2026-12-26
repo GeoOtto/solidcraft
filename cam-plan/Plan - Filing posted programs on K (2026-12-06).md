@@ -6,10 +6,10 @@ Stream F (Link Lou), branch `cam-program-filing`. Plan check by Verify Vera at b
 
 - A program posted from SolidCraft is filed the way the shop already files by hand and through ProShop's G-code tools:
   - it lands in the Work Order's `<part>\G-Code\OP<n>\` folder;
-  - it is named by the shop standard (*CNC program names*, rev F, 2026-12-02), for example `7501-201.a_OP50-2B.nc`;
+  - it is named by the shop standard (*CNC program names*, rev F, 2026-12-02), for example `1234-567.a_OP50-2B.nc`;
   - its program number is George's O-number (OP50-2 is O05002);
-  - its setup sheet sits beside it as `7501-201.a_OP50-2B.sheet.json`, with its pictures.
-- Posting again over the same name replaces the program. The old one moves to the part's `Archive G-code` folder as `OP50 7501-201.a_OP50-2B (replaced 2026-12-06 1530).nc`. This is George's 2026-12-04 rule, already used by ProShop's Add G-code (5176 `file_posted_program`), so both tools file alike.
+  - its setup sheet sits beside it as `1234-567.a_OP50-2B.sheet.json`, with its pictures.
+- Posting again over the same name replaces the program. The old one moves to the part's `Archive G-code` folder as `OP50 1234-567.a_OP50-2B (replaced 2026-12-06 1530).nc`. This is George's 2026-12-04 rule, already used by ProShop's Add G-code (5176 `file_posted_program`), so both tools file alike.
 - A name that carries a try mark (R/S/F/D/T plus a number, for example `OP50-1AR3`) gets a warning that it must not run production.
 
 ## The rules (the shop standard, in words; no Fusion code or files)
@@ -39,7 +39,7 @@ Stream F (Link Lou), branch `cam-program-filing`. Plan check by Verify Vera at b
 ## How it is proved
 
 Hand-worked tests:
-- every example in the standard, and George's "00STD-4800-0004_OP50-1aT1";
+- every example in the standard, and George's "00STD-1234-0001_OP50-1aT1";
 - the endings it refuses (`-1AX2`, `-1ABCD`, `-1T`);
 - O-numbers (OP50-0 is O05000, OP110-1 is O11001, OP1000 is refused);
 - fixture names;

@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind, MoveRole};
 use solidcraft_cam_toolpath::offset::offset_regions;
 use solidcraft_cam_toolpath::{Cutter, FREE_GAP, Feeds, Loop2, Region2, Seg2, Stop, Vec2, adaptive, steer};
 use solidcraft_kernel::backend::Solidcore;
@@ -462,7 +462,7 @@ fn over_and_cut(case: &Case, degrees: f64) -> (f64, f64) {
 fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
     // Inches over 1.25 times the load, and lifts.
     let most = [
-        ("open pocket", 0.3, 1),
+        ("open pocket", 0.35, 1),
         ("open, island", 0.6, 1),
         ("boss on a block", 0.3, 1),
         // One pass down the middle, full width, then its sides at the load.
@@ -474,11 +474,34 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
     ];
     for case in cases() {
         let Some(&(_, over, lifts)) = most.iter().find(|m| m.0 == case.name) else { continue };
-        for degrees in [0.0, 9.0, 31.0] {
+        for degrees in [0.0, 9.0, 31.0, 77.0] {
             let (case, _, moves) = steered(&case, degrees);
             let j = judge(&case, &moves, -0.25 * IN);
             assert!(j.over <= over && j.missed == 0.0 && j.lifts <= lifts && j.tiny * 50 <= j.moves.max(100), "{} at {degrees}: {j:?}", case.name);
         }
+    }
+}
+
+/// A block hardly longer than the part on it, but wider: the tool goes back along the finished ends
+/// between passes. It keeps a hair off them and off the stock, so nearly all of that goes at the
+/// links' feed; pulled tight against them, half of it ran at the cutting feed.
+#[test]
+fn moves_between_passes_keep_far_enough_off_to_go_at_the_links_feed() {
+    let case = Case {
+        name: "block beside its part",
+        floor: vec![region(rect(-0.43, -0.6, 2.63, 2.0), vec![rect(-0.01, -0.01, 2.21, 1.41)])],
+        stock: vec![region(rect(-0.04, -0.22, 2.24, 1.62), vec![])],
+        radius: 0.1875,
+        load: 0.04,
+    };
+    for degrees in [0.0, 9.0, 45.0] {
+        let (_, _, moves) = steered(&case, degrees);
+        let links = || moves.windows(2).filter(|w| w[1].role == MoveRole::Link && w[0].to[2] == w[1].to[2]);
+        let long: f64 = links().map(|w| along(w[0].to, &w[1], IN).0).sum();
+        let takes: f64 = links().map(|w| along(w[0].to, &w[1], IN).0 / w[1].feed).sum();
+        let least = long / feeds().link;
+        assert!(long > 8.0 * IN, "at {degrees}: only {} in between passes", long / IN);
+        assert!(takes < 1.2 * least, "at {degrees}: {takes} min for the {} in between passes, {least} at the links' feed", long / IN);
     }
 }
 

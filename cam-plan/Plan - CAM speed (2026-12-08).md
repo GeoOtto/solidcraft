@@ -10,7 +10,7 @@ exact faces about every tool position. Measured in the cloud on a 28-face stand-
 
 - the exact search takes 144 us a drop, 87 us a fit check near contact, and 128 us a move check;
 - Steep and Shallow on that plate took 63.6 s;
-- on George's 102936 plate it took 218 s (T8).
+- on one of George's plates it took 218 s (T8).
 
 ## The decision
 
@@ -34,7 +34,7 @@ mesh. Picks, names, depths and the part check stay exact.
 - **The bound.** `FACET_SHARE` (1/8) x the operation's tolerance, given to the mesher as its chord
   (`MeshTolerance::chord`, "the farthest a facet may stand off the surface").
   - **OPEN, for Vera.** On an imported STEP body, the body's own stated tolerance (0.01 mm on
-    102936) lets an edge's vertices stand that far off the neighbouring faces. The part check's
+    that plate) lets an edge's vertices stand that far off the neighbouring faces. The part check's
     facets (#396) add it to their slack. Here it is not added yet. Adding it would leave up to
     2 x 0.01 mm more stock on imported parts, which is more than the 0.01 mm finishing tolerance.
     The choice to make: add it, add it only near edges, or keep the chord alone.
@@ -49,7 +49,7 @@ mesh. Picks, names, depths and the part check stay exact.
 - Stand-in plate, Steep and Shallow: 63.6 s, then 3.2 s on facets, then 1.0 s with the per-piece
   reach skips. The stand-in uses a ball + shank + holder; holder skip `ee24df5e` took it from 72 s
   to 0.9 s.
-- 102936 T8 Steep and Shallow, on George's home PC: 218 s, then 87.4 s (the holder scanned a
+- That plate's Steep and Shallow, on George's home PC: 218 s, then 87.4 s (the holder scanned a
   third of the plate), then 0.42 s (`ee24df5e`), confirmed by the 3D thread on 2026-12-09.
 - Sully's edge-peak search (2026-12-20, `cam-preview-ss-speed`) made the same moves faster on the
   sample plate in the cloud: S&S 16.2 s to 5.4 s on his profiling CLI, about 10.3 s to 5.4 s on
