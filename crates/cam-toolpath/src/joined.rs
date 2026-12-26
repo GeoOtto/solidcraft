@@ -7,6 +7,7 @@
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
 use solidcraft_cam_smooth::{Arc, Fitted, Guard, fit_run};
+use solidcraft_cam_surface::SurfaceError;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
@@ -83,6 +84,27 @@ pub(crate) fn joined<K: Regions + Sync>(kernel: &K, moves: Vec<Move>, area: &[Re
     }
     out.extend_from_slice(&moves[next..]);
     Ok(out)
+}
+
+/// The `joined` moves of the level at `z` where `prove` holds for them, else those they were joined
+/// from: a joined pass a hair over a wall costs no level.
+///
+/// # Errors
+/// Neither is proved, or the proof failed for another reason.
+pub(crate) fn proved(
+    joined: Vec<Move>,
+    as_made: Vec<Move>,
+    z: f64,
+    prove: impl Fn(&[Move]) -> Result<(), SurfaceError>,
+) -> Result<Vec<Move>, SurfaceError> {
+    match prove(&joined) {
+        Ok(()) => Ok(joined),
+        Err(SurfaceError::Unsafe { x, y, .. }) if joined != as_made => {
+            log::warn!("joined short cuts not proved at height {z:.4} mm, near {x:.3}, {y:.3}: the level is kept as it was before");
+            prove(&as_made).map(|()| as_made)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The level cut `m` makes from `p`, a line or an arc about the tool's axis.
@@ -266,6 +288,10 @@ mod tests {
         moves
     }
 
+    fn unsafe_there() -> SurfaceError {
+        SurfaceError::Unsafe { x: 0.0, y: 0.0, z: -3.0, why: "a wall" }
+    }
+
     fn cuts(moves: &[Move]) -> Vec<Seg2> {
         moves.windows(2).filter_map(|w| cut_of(w[0].to, &w[1])).collect()
     }
@@ -320,6 +346,34 @@ mod tests {
                 assert!(!out || by <= OFF / 50.0, "{p:?} is {by} mm out");
             }
         }
+    }
+
+    /// Where the joined pass isn't proved, the pass as it was made is asked next; anything but an
+    /// unsafe move is no reason to ask again.
+    #[test]
+    fn a_level_whose_joined_cuts_are_not_proved_keeps_them_as_they_were() {
+        let moves = degrees(5.0, 720);
+        let area = [Region2 { outer: Loop2::circle(Vec2::ZERO, 30.0), holes: Vec::new() }];
+        let made = joined(&Solidcore, moves.clone(), &area, OFF, Stop::NEVER).expect("joined");
+        assert_ne!(made, moves);
+        // A wall right on the pass as it was made: nothing may stray off it.
+        let was = cuts(&moves);
+        let asked = std::cell::Cell::new(0);
+        let wall = |m: &[Move]| {
+            asked.set(asked.get() + 1);
+            if astray(&cuts(m), &was) > TOL { Err(unsafe_there()) } else { Ok(()) }
+        };
+        assert_eq!(proved(made.clone(), moves.clone(), -3.0, wall).expect("as it was made"), moves);
+        assert_eq!(asked.get(), 2);
+        assert_eq!(proved(made.clone(), moves.clone(), -3.0, |_| Ok(())).expect("joined"), made);
+        assert!(matches!(proved(made.clone(), moves.clone(), -3.0, |_| Err(unsafe_there())), Err(SurfaceError::Unsafe { .. })));
+        let asked = std::cell::Cell::new(0);
+        let stopped = |_: &[Move]| {
+            asked.set(asked.get() + 1);
+            Err(SurfaceError::Cancelled)
+        };
+        assert!(matches!(proved(made, moves, -3.0, stopped), Err(SurfaceError::Cancelled)));
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]
