@@ -327,6 +327,7 @@ pub mod manufacture_casting;
 pub mod manufacture_casting_feature;
 pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
+mod manufacture_drill_tools;
 pub mod manufacture_face_spots;
 pub mod manufacture_feeds;
 pub use manufacture_feeds::keep_shop_feeds;

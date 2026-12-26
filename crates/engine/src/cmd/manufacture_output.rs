@@ -1047,7 +1047,7 @@ pub(crate) fn why_not_made(s: &Session, t: &Toolpath) -> Option<String> {
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
-fn length_in(mm: f64, units: SheetUnits) -> String {
+pub(super) fn length_in(mm: f64, units: SheetUnits) -> String {
     units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
@@ -1256,10 +1256,13 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     let PartIssues { mut hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
-    let setup_own = setup_lines(&setup, fixture_stock_box(s, &setup), units);
+    let held = fixture_stock_box(s, &setup);
+    let setup_own = setup_lines(&setup, held, units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
-    let holds = finding_holds_of(&setup, &shared, units, |k| !is_hit(k));
+    let mut holds = finding_holds_of(&setup, &shared, units, |k| !is_hit(k));
+    let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
+    holds.extend(drilling.red.into_iter().map(|(op, line)| (Some(op), line)));
     let made = made_hits(&setup, &shared, &hits, units);
     let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
     for (op, line) in holds {
@@ -1290,6 +1293,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues = worst_first(hit);
     out.issues.extend(other);
     out.warnings.extend(notes);
+    out.warnings.extend(drilling.notes);
     clock.lap("report");
     let value = on_screen(CMD, out, units);
     clock.lap("answer written");
@@ -1556,7 +1560,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, fixture_stock_box(s, &setup), units));
+    // Read off the moves posted now, so a toolpath kept from before says it too.
+    let held = fixture_stock_box(s, &setup);
+    let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
+    unchecked.extend(drilling.red.into_iter().map(|(_, line)| line));
+    unchecked.extend(setup_lines(&setup, held, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
@@ -1565,7 +1573,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked.push(line);
     }
     warnings.extend(jaw_lines(&setup, units));
-    warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes).chain(drilling.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
     let all_alerts = |part_hits: &[SimulationIssue], stock_hits: &[SimulationIssue], unchecked: &[String]| {
