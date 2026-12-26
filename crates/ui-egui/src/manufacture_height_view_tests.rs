@@ -144,7 +144,7 @@ fn a_height_let_go_on_the_stocks_top_is_measured_from_it() {
 /// Letting a drag go is told once, for a live toolpath to be made again from the height let go.
 #[test]
 fn letting_a_drag_go_is_told_once() {
-    DRAG.with(|d| d.set(Some(Drag { height: Height::Top, from: 0.0, press: [0.0, 0.0], snapped: false })));
+    DRAG.with(|d| d.set(Some(Drag { height: Height::Top, from: 0.0, press: [0.0, 0.0], moved: false, on: None })));
     assert!(dragging());
     DRAG.with(|d| d.set(None));
     SETTLED.with(|s| s.set(true));
