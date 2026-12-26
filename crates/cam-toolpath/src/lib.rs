@@ -2318,18 +2318,13 @@ fn face_around<K: Regions>(
                 found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
             }
         }
-        if let Some((name, gap)) = keep.runs_over(kernel, &sweep, last)? {
-            let (middle, reach) = (Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1)), 0.5 * (x1 - x0).hypot(y1 - y0));
-            let name = keep.piece(name, middle, reach, last - keep.kept_over()).replace(['{', '}'], "");
-            let text = format!("The tool runs {{}} over {name}, closer than the {{}} kept off fixtures, and does not touch it");
-            found.push(Finding { at: [x0, y0, last], kind: FindingKind::note(text, &[gap, keep.kept_over()]) });
-        }
+        found.extend(close_over(kernel, &keep, &sweep, last)?);
         found.extend((by != ends).then_some(shortened));
         found.extend(over_stock(area, outline, cutter, passes, by));
         return Ok((face::face(area, cutter, &cut, by, feeds)?, found));
     }
     if tool.kind == solidcraft_cam_model::ToolKind::FaceMill
-        && let Some(made) = face_beside(kernel, area, cutter, &lifted, [ends, short], feeds, &mut keep, &levels)?
+        && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
     {
         return Ok(made);
     }
@@ -2354,26 +2349,43 @@ fn face_around<K: Regions>(
 /// A face mill's rows between what stands beside the face, a vise's jaws higher than the stock:
 /// straight passes that start and end off the stock, along X or along Y, whichever leaves less, and
 /// in red what stands where the others would run. Rings go in by a plunge there, which a face mill
-/// can't do (2026-12-26). `None` where no such pass gets by: a clamp in the middle, or something at
-/// both ends of every way across.
+/// can't do (2026-12-26). They start from the side nothing stands at, with one stepover of cut, and
+/// run over what is lower than the face with how close said. `areas` are the face's and the stock's,
+/// `shortened` what is said of the second of `ends`. `None` where no such pass gets by: a clamp in
+/// the middle, or something at both ends of every way across.
 #[allow(clippy::too_many_arguments)]
 fn face_beside<K: Regions>(
     kernel: &K,
-    area: face::Rect,
+    [area, outline]: [face::Rect; 2],
     cutter: Cutter,
     passes: &Passes,
     ends: [FaceEnds; 2],
     feeds: &Feeds,
-    keep: &mut fixtures::KeepOut<'_>,
+    keep: &fixtures::KeepOut<'_>,
     levels: &[f64],
+    shortened: Finding,
 ) -> Result<Option<(Vec<Move>, Vec<Finding>)>, ToolpathError> {
-    // The keep-outs a hair off, so a row on the edge of one is clear of it.
-    const OFF: f64 = 1e-3;
+    /// One way across: its rows' first and last centre, in the order they are cut.
+    struct Way<'n> {
+        /// What is left beside the rows (mm²).
+        left: f64,
+        /// Something stands where the first row would take only a stepover.
+        full: bool,
+        across: bool,
+        by: FaceEnds,
+        rows: [f64; 2],
+        /// Who stands beside it, how wide a strip it leaves, and the stock's edge there.
+        beside: Vec<(&'n str, f64, f64)>,
+    }
+    // The keep-outs a hair off, so a row on the edge of one is clear of it, opened to a region too.
+    const OFF: f64 = 2.0 * SWEPT_OPENING;
+    let r = cutter.radius;
+    let touching = keep.over_by(fixtures::LESS_STEP.min(keep.kept_over()));
     let mut standing: Vec<(String, [[f64; 2]; 2])> = Vec::new();
     for &z in levels {
-        for (name, k) in keep.at(kernel, z)? {
-            for r in &k {
-                let ([x0, y0], [x1, y1]) = face::regions_bounds(std::slice::from_ref(r))?;
+        for (name, k) in touching.at(kernel, z)? {
+            for region in &k {
+                let ([x0, y0], [x1, y1]) = face::regions_bounds(std::slice::from_ref(region))?;
                 standing.push((name.clone(), [[x0 - OFF, y0 - OFF], [x1 + OFF, y1 + OFF]]));
             }
         }
@@ -2385,52 +2397,74 @@ fn face_beside<K: Regions>(
         let (a, b) = (turn(a), turn(b));
         [[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]]
     };
-    // What is left beside the rows (mm²), the way across, the ends, the rows, and who stands there.
-    let mut best: Option<(f64, bool, FaceEnds, [f64; 2], Vec<(&str, f64, f64)>)> = None;
+    let mut best: Option<Way<'_>> = None;
     for across in [false, true] {
         let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
         let [low, high] = of([area.0, area.1]);
-        let whole = face::first_and_last((low, high), cutter, passes.stepover)?;
-        'ends: for by in ends {
-            let ([x0, _], [x1, _]) = face::swept((low, high), cutter, passes.stepover, by)?;
-            let mut rows = whole;
-            let mut beside = Vec::new();
-            for (name, r) in &standing {
-                let [a, b] = of(*r);
-                if b[0] <= x0 || a[0] >= x1 || b[1] <= whole[0] || a[1] >= whole[1].max(whole[0] + SWEPT_OPENING) {
+        let up = face::first_and_last((low, high), cutter, passes.stepover)?;
+        let one = up[1] - up[0] <= geom2::TOL;
+        // The same rows from the other side: the first takes one stepover of the far edge.
+        let down = up.map(|y| low[1] + high[1] - y);
+        for [first, last] in [up, down] {
+            let whole = [first.min(last), first.max(last)];
+            'ends: for by in ends {
+                let ([x0, _], [x1, _]) = face::swept((low, high), cutter, passes.stepover, by)?;
+                let mut rows = if one { [f64::NEG_INFINITY, f64::INFINITY] } else { whole };
+                let mut beside = Vec::new();
+                for (name, stands) in &standing {
+                    let [a, b] = of(*stands);
+                    let passed = b[1] <= whole[0] || a[1] >= whole[1].max(whole[0] + SWEPT_OPENING);
+                    if b[0] <= x0 || a[0] >= x1 || (passed && !one) {
+                        continue;
+                    }
+                    // In the middle, with stock to cut on both sides of it, rows go by on neither.
+                    let middle = if one { [low[1] - r, high[1] + r] } else { whole };
+                    if a[1] > middle[0] && b[1] < middle[1] {
+                        continue 'ends;
+                    }
+                    // It takes the rows at the edge it stands at.
+                    if a[1] + b[1] < low[1] + high[1] {
+                        rows[0] = rows[0].max(b[1]);
+                        beside.push((name.as_str(), b[1] - r - low[1], low[1]));
+                    } else {
+                        rows[1] = rows[1].min(a[1]);
+                        beside.push((name.as_str(), high[1] - a[1] - r, high[1]));
+                    }
+                }
+                if rows[1] < rows[0] {
                     continue;
                 }
-                // It takes the rows at the edge it stands at. In the middle, rows go by on neither side.
-                if a[1] > whole[0] && b[1] < whole[1] {
-                    continue 'ends;
+                // One row alone moves over to the side with room, as long as it cuts there.
+                if one {
+                    rows = [up[0].max(rows[0]).min(rows[1]); 2];
+                    if rows[0] - r >= high[1] || rows[0] + r <= low[1] {
+                        continue;
+                    }
+                } else if rows[0] > whole[0] && rows[0] + r > high[1] + geom2::TOL {
+                    // The row beside what stands there takes all there is to the far edge.
+                    rows[1] = rows[0];
+                } else if rows[1] < whole[1] && rows[1] - r < low[1] - geom2::TOL {
+                    rows[0] = rows[1];
                 }
-                if a[1] + b[1] < whole[0] + whole[1] {
-                    rows[0] = rows[0].max(b[1]);
-                    beside.push((name.as_str(), b[1] - cutter.radius - low[1], low[1]));
-                } else {
-                    rows[1] = rows[1].min(a[1]);
-                    beside.push((name.as_str(), high[1] - a[1] - cutter.radius, high[1]));
+                let left = ((rows[0] - r - low[1]).max(0.0) + (high[1] - rows[1] - r).max(0.0)) * (high[0] - low[0]);
+                let full = rows[1] > rows[0] && if first < last { rows[0] > whole[0] } else { rows[1] < whole[1] };
+                let better = |b: &Way<'_>| left < b.left - geom2::TOL || (left < b.left + geom2::TOL && b.full && !full);
+                if best.as_ref().is_none_or(better) {
+                    let rows = if first < last { rows } else { [rows[1], rows[0]] };
+                    best = Some(Way { left, full, across, by, rows, beside });
                 }
-            }
-            if beside.is_empty() || rows[1] < rows[0] {
-                continue;
-            }
-            let left = ((rows[0] - cutter.radius - low[1]).max(0.0) + (high[1] - rows[1] - cutter.radius).max(0.0)) * (high[0] - low[0]);
-            if best.as_ref().is_none_or(|b| left < b.0 - geom2::TOL) {
-                best = Some((left, across, by, rows, beside));
             }
         }
     }
-    let Some((_, across, by, rows, beside)) = best else { return Ok(None) };
+    let Some(Way { full, across, by, rows, beside, .. }) = best else { return Ok(None) };
     let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
+    let to = |p: [f64; 3]| if across { back(p) } else { p };
     let [low, high] = of([area.0, area.1]);
     let mut moves = face::face_between((low, high), rows, passes, by, feeds)?;
-    if across {
-        for m in &mut moves {
-            m.to = back(m.to);
-            if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
-                (*center, *normal) = (back(*center), back(*normal));
-            }
+    for m in &mut moves {
+        m.to = to(m.to);
+        if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
+            (*center, *normal) = (to(*center), to(*normal));
         }
     }
     let z = levels.last().copied().unwrap_or(passes.bottom);
@@ -2438,18 +2472,46 @@ fn face_beside<K: Regions>(
     let mut widest = 0.0_f64;
     for (name, wide, y) in beside.into_iter().filter(|b| b.1 > geom2::TOL) {
         widest = widest.max(wide);
-        let at = [0.5 * (low[0] + high[0]), y, z];
-        let at = if across { back(at) } else { at };
+        let at = to([0.5 * (low[0] + high[0]), y, z]);
         let kind = FindingKind::FixtureBlocked { fixture: name.to_string(), length: 0.0 };
         if !findings.iter().any(|f| f.kind == kind && f.at == at) {
             findings.push(Finding { at, kind });
         }
     }
-    let text = "Faced in straight passes between what stands beside the face: up to {} of the stock is left along it";
+    let start = to([low[0], rows[0], passes.top]);
     if widest > 0.0 {
-        findings.push(Finding { at: findings.first().map_or([0.0, 0.0, z], |f| f.at), kind: FindingKind::note(text, &[widest]) });
+        let text = "Faced in straight passes between what stands beside the face: up to {} of the stock is left along it";
+        findings.push(Finding { at: findings.first().map_or(start, |f| f.at), kind: FindingKind::note(text, &[widest]) });
     }
+    let wide = high[1].min(rows[0] + r) - low[1].max(rows[0] - r);
+    if full && wide > passes.stepover + geom2::TOL {
+        let text = "The first pass cuts {} wide, more than the stepover: something stands where it would start with less";
+        findings.push(Finding { at: start, kind: FindingKind::note(text, &[wide]) });
+    }
+    // What the rows run over, lower than the face.
+    let ([x0, _], [x1, _]) = face::swept((low, high), cutter, passes.stepover, by)?;
+    let (y0, y1) = (rows[0].min(rows[1]) - SWEPT_OPENING, rows[0].max(rows[1]) + SWEPT_OPENING);
+    let ([ax, ay, _], [bx, by_, _]) = (to([x0, y0, z]), to([x1, y1, z]));
+    let sweep = [rect_region(([ax.min(bx), ay.min(by_)], [ax.max(bx), ay.max(by_)]))];
+    findings.extend(close_over(kernel, keep, &sweep, z)?);
+    if by != ends[0] {
+        findings.push(shortened);
+    }
+    let [stock_low, stock_high] = of([outline.0, outline.1]);
+    findings.extend(over_stock((low, high), (stock_low, stock_high), cutter, passes, by).map(|f| Finding { at: to(f.at), ..f }));
     Ok(Some((moves, findings)))
+}
+
+/// How close the tip runs over what is lower than it under tool centres `sweep` at height `z`, when
+/// that is less than the distance kept off fixtures (George's card, 2026-12-26).
+fn close_over<K: Regions>(kernel: &K, keep: &fixtures::KeepOut<'_>, sweep: &[Region2], z: f64) -> Result<Option<Finding>, ToolpathError> {
+    use solidcraft_math::prelude::*;
+    let Some((name, gap)) = keep.runs_over(kernel, sweep, z)? else { return Ok(None) };
+    let ([x0, y0], [x1, y1]) = face::regions_bounds(sweep)?;
+    let (middle, reach) = (Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1)), 0.5 * (x1 - x0).det_hypot(y1 - y0));
+    let name = keep.piece(name, middle, reach, z - keep.kept_over()).replace(['{', '}'], "");
+    let text = format!("The tool runs {{}} over {name}, closer than the {{}} kept off fixtures, and does not touch it");
+    Ok(Some(Finding { at: [x0, y0, z], kind: FindingKind::note(text, &[gap, keep.kept_over()]) }))
 }
 
 /// What [`opened_ends`] gives a 2D contour inside: the area it may sweep, a point out on a
