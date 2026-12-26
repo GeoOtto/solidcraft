@@ -1025,7 +1025,7 @@ fn a_typed_probe_depth_starts_at_a_round_number_in_inches() {
         run(&mut app, "document.units", json!({"units": unit}));
         assert_eq!(crate::manufacture_operation_form::typed_depth_start(&app.session.doc, 6.0), depth, "{unit}");
         // From the depth Automatic made, 7 mm here, it is no longer than anyone would type.
-        assert_eq!(crate::manufacture_operation_form::made_depth_start(&app.session.doc, 7.0), made, "{unit}");
+        assert_eq!(crate::manufacture_operation_form::limit_text(&app.session.doc, 7.0), made, "{unit}");
     }
 }
 

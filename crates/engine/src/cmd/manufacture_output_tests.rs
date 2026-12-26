@@ -2488,7 +2488,7 @@ fn a_tool_wrong_for_its_drilling_cycle_is_red_in_simulate_and_post() {
     // the program's cycle line.
     let mut said = |tool: &str, cycle: Value, feed: f64| -> (Vec<String>, Vec<String>, String) {
         let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle});
-        let p = json!({"setup": setup, "tool": tool, "name": "M6", "kind": kind, "spindle_rpm": 162.0, "cutting_feed": feed, "plunge_feed": feed});
+        let p = json!({"setup": setup, "tool": tool, "name": "M6", "kind": kind, "spindle_rpm": 240.0, "cutting_feed": feed, "plunge_feed": feed});
         let op = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
         let about = |r: &Value, list: &str| -> Vec<String> {
             let lines = r[list].as_array().unwrap().iter().filter_map(Value::as_str);
@@ -2519,43 +2519,43 @@ fn a_tool_wrong_for_its_drilling_cycle_is_red_in_simulate_and_post() {
         (lines, notes, cycle)
     };
     let tap = json!({"cycle": "tap", "rigid": true});
-    // As the casting had it, at the tapping feed already.
+    // At the tapping feed already, so only the cycle is wrong.
     for (cycle, code, words) in [
         (json!({"cycle": "drill", "dwell_s": 0.0}), "G81", "plain drilling"),
         (json!({"cycle": "peck", "peck": 2.0}), "G83", "peck drilling"),
         (json!({"cycle": "chip_break", "peck": 2.0}), "G73", "chip breaking"),
         (json!({"cycle": "bore", "dwell_s": 0.0}), "G85", "boring"),
     ] {
-        let (lines, _, line) = said("tap", cycle, 162.0);
+        let (lines, _, line) = said("tap", cycle, 240.0);
         assert!(line.contains(code), "{line}");
         assert!(lines.len() == 1 && lines[0].contains("T5 is a tap") && lines[0].contains(words), "{code}: {lines:?}");
     }
     // Tapped at its pitch: nothing, also with the feed rounded; the program feeds pitch times rpm.
-    for feed in [162.0, 161.0] {
+    for feed in [240.0, 239.0] {
         let (lines, notes, line) = said("tap", tap.clone(), feed);
         assert!(lines.is_empty() && notes.is_empty() && line.contains("G84"), "{feed}: {lines:?} {line}");
-        assert!(line.contains("F162.") || line.contains("F6.3779") || line.contains("F6.378"), "{line}");
+        assert!(line.contains("F240.") || line.contains("F9.4488") || line.contains("F9.449"), "{line}");
     }
     // Off the pitch: the program taps at the pitch all the same, so a note.
-    let (lines, notes, _) = said("tap", tap.clone(), 200.0);
+    let (lines, notes, _) = said("tap", tap.clone(), 300.0);
     assert!(lines.is_empty() && notes.len() == 1 && notes[0].contains("T5's pitch"), "{lines:?} {notes:?}");
-    let (lines, ..) = said("bare", tap.clone(), 162.0);
+    let (lines, ..) = said("bare", tap.clone(), 240.0);
     assert!(lines.len() == 1 && lines[0].contains("T6 has no pitch"), "{lines:?}");
-    let (lines, _, line) = said("drill", tap, 162.0);
+    let (lines, _, line) = said("drill", tap, 240.0);
     assert!(lines.len() == 1 && lines[0].contains("T7") && line.contains("G84"), "{lines:?} {line}");
     let drill = json!({"cycle": "drill", "dwell_s": 0.0});
     for (tool, words) in [("mill", Some("T8 is a thread mill")), ("spot", Some("T10 is a spot drill")), ("ream", None), ("drill", None)] {
-        let (lines, ..) = said(tool, drill.clone(), 162.0);
+        let (lines, ..) = said(tool, drill.clone(), 240.0);
         assert!(lines.len() == usize::from(words.is_some()) && lines.iter().all(|l| words.is_some_and(|w| l.contains(w))), "{tool}: {lines:?}");
     }
-    let (lines, ..) = said("ream", json!({"cycle": "peck", "peck": 2.0}), 162.0);
+    let (lines, ..) = said("ream", json!({"cycle": "peck", "peck": 2.0}), 240.0);
     assert!(lines.len() == 1 && lines[0].contains("T9 is a reamer"), "{lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A tap taken as deep as the tip of the drill before it runs onto the cone the drill's point left
-/// (the same casting). Red with how far; not with the drill's point let through, nor in a hole
-/// nothing here drilled. A tap before its drill is red too.
+/// A tap taken as deep as the tip of the drill before it runs onto the cone the drill's point
+/// left. Red with how far; not with the drill's point let through, nor in a hole nothing here
+/// drilled. A tap before its drill is red too.
 #[test]
 fn a_tap_down_onto_the_drills_cone_is_red() {
     use crate::cmd::manufacture_toolpath::tests::{hole_face, plate};
@@ -2572,7 +2572,7 @@ fn a_tap_down_onto_the_drills_cone_is_red() {
     let hole = hole_face(&s);
     let add = |s: &mut Session, tool: &str, cycle: Value, through: bool, past: f64| {
         let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "tip_through": through, "break_through": past});
-        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 162.0, "cutting_feed": 162.0, "plunge_feed": 162.0});
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 240.0, "cutting_feed": 240.0, "plunge_feed": 240.0});
         run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
     };
     let red = |s: &mut Session| -> Vec<String> {
