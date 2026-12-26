@@ -226,7 +226,8 @@ fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, refs: &HeightRef
     let mut raise = |height: &str, r: &HeightRef, z: &mut f64, least: f64| {
         let over = r.lost_over_top.unwrap_or(*z - last.top);
         let to = z.max(now.top + over).max(least);
-        if to > *z
+        // Adding the top back can come out a hair over where it was: that is no move.
+        if to > *z + 1e-6
             && let Some(u) = lost.iter_mut().find(|u| u.height == height)
         {
             *z = to;
