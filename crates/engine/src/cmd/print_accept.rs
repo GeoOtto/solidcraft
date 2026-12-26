@@ -4,10 +4,13 @@
 //! rules on #555).
 //!
 //! - A row outside its limits is accepted only alone and only when the person says so
-//!   (`outside_ok`); a row more than one size fits needs a `pick`. "Accept all" (`confirmed`)
-//!   takes neither, nor a row with no tolerance.
-//! - A size in several places on the part goes where its callout points on the laid print; not
-//!   told, it is accepted only alone, and the reply and the row say it is on one of them (`one_of`).
+//!   (`outside_ok`); a row more than one size fits needs a `pick`, or the laid print
+//!   to tell. "Accept all" (`confirmed`) takes neither, nor a row with no tolerance.
+//! - A size in several places on the part, or one several sizes fit, goes where its callout points
+//!   on the laid print, or where the print's dimensions only fit together one way. One whose place
+//!   can't be right beside another's is accepted only alone.
+//! - A size in several places that nothing told is accepted only alone, and the reply and the
+//!   row say it is on one of them (`one_of`).
 //! - A row read from a scan is accepted only alone (a person looks at its picture), and never
 //!   with no picture.
 //! - The tolerance is the print's, else the title block's (picked by the places as printed), else
@@ -62,7 +65,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Accept Print Call
          [{number, plane, dimension, tolerance_from, model_mm, print_mm}], left: [{number, why}]. Each accepted row's note is replaced \
          by a driven dimension with the print's tolerance (else the title block's, else the typed one) on an annotation plane, which \
          file.export_step with pmi:true writes. A row outside its limits is accepted only alone with outside_ok; a row more than one \
-         size fits needs pick; one whose size is in several places, with the print not laid to tell which, only alone (one_of: how many places); a row read from a scan only alone, with its picture; confirmed (Accept all) takes none of these. One undo step.",
+         size fits needs pick; one whose size is in several places, with neither its lines nor the print's other dimensions to tell which, only alone (one_of: how many places); a row read from a scan only alone, with its picture; confirmed (Accept all) takes none of these. One undo step.",
     )];
 
 fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
@@ -90,9 +93,10 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let alone = asked.len() == 1 && !request.confirmed;
+    let by_number: Vec<u32> = asked.iter().map(|a| a.number).collect();
     if request.confirmed {
         for row in &record.rows {
-            if is_confirmed(row) && !asked.iter().any(|a| a.number == row.number) {
+            if (is_confirmed(row) || waits_for_a_place(row)) && !asked.iter().any(|a| a.number == row.number) {
                 asked.push(AcceptRow { number: row.number, pick: None, outside_ok: false, plus_mm: None, minus_mm: None });
             }
         }
@@ -104,7 +108,19 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     // The same size at several places on the part goes on where its callout points, when the print is
     // laid on the part to tell.
     let picks: Vec<(u32, Option<usize>)> = asked.iter().map(|a| (a.number, a.pick)).collect();
-    let mut standing = super::print_views::standing_at(s, &record, &picks);
+    let mut standing = super::print_views::standing_together(s, &record, &picks);
+    // Stopped, only part of the print was looked at: a dimension that can't be right beside another
+    // may be missed.
+    if super::print_progress::stopped() {
+        return Err(bad(CMD, super::print_progress::PRINT_STOPPED));
+    }
+    if request.confirmed {
+        // One that waits for its place comes on when the print's dimensions together tell it.
+        let named = |n: u32| by_number.contains(&n);
+        let told = |n: u32| standing.get(&n).is_some_and(|t| t.together && t.clash.is_empty());
+        let waits = |n: u32| record.rows.iter().any(|r| r.number == n && !is_confirmed(r));
+        asked.retain(|a| named(a.number) || !waits(a.number) || told(a.number));
+    }
     for ask in &asked {
         match accept_one(s, &mut record, ask, standing.remove(&ask.number).unwrap_or_default(), alone) {
             Ok(done) => accepted.push(done),
@@ -148,7 +164,7 @@ fn accept_one(
         return as_note(s, record, i, None, None, why, None, alone);
     };
     let pick = match (size.status.as_str(), ask.pick) {
-        ("several", None) => return Err("more than one size of the model fits: pick one".into()),
+        ("several", None) if !stands.together => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
         _ => stands.spot.as_ref().map_or(0, |at| at.index),
     };
@@ -156,6 +172,10 @@ fn accept_one(
     // Taken for a diameter with no sign on the print: its line between two faces says it is a length.
     if size.kind == "diameter" && stands.spot.as_ref().is_some_and(|at| at.index == pick && at.along.is_some()) {
         size.kind = "linear".into();
+    }
+    if !alone && !stands.clash.is_empty() {
+        let with: Vec<String> = stands.clash.iter().map(u32::to_string).collect();
+        return Err(format!("its line and the one of {} can't both be right: check them, or accept it by itself", with.join(", ")));
     }
     // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
     // outside the tolerance typed for it. Where the print gives none, the typed one is the limit,
@@ -263,7 +283,8 @@ fn accept_one(
     kept.one_of = one_of;
     if let Some(z) = kept.size.as_mut() {
         z.kind.clone_from(&size.kind);
-        z.picked = ask.pick.is_some();
+        // Told by the whole print, it is as sure as picked: its own lines alone would doubt it again.
+        z.picked = ask.pick.is_some() || stands.together;
     }
     first_goes(kept, &cand);
     // The row then lights the faces it is really between.
@@ -1121,6 +1142,16 @@ pub(super) fn is_confirmed(row: &PrintRow) -> bool {
     };
     let waits = row.one_of.is_some() || row.scan || row.asks_count() || row.tolerance_left().is_some();
     !row.accepted && !waits && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+}
+
+/// A row "Accept all" would take if it were known which of its sizes and places the print means.
+pub(super) fn waits_for_a_place(row: &PrintRow) -> bool {
+    let mut told = row.clone();
+    told.one_of = None;
+    if let Some(z) = told.size.as_mut().filter(|z| z.status == "several" && !z.picked) {
+        z.status = "matched".into();
+    }
+    is_confirmed(&told)
 }
 
 /// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.

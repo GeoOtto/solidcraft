@@ -20,7 +20,7 @@
     "ui.cam.print_none": "No customer print on the model yet. Read one in the Print Callouts panel.",
     "ui.cam.print_show_tip": "Shows or hides this print's callouts and accepted dimensions on the model.",
     "ui.print_rows.accept": "Accept",
-    "ui.print_rows.accept_all_tip": "Accepts the rows that fit the model inside the print's limits with only one size. Rows outside the limits, or where more than one size fits, wait for you.",
+    "ui.print_rows.accept_all_tip": "Accepts the rows that fit the model inside the print's limits in one place, or where the print tells which place. The rest wait for you.",
     "ui.print_rows.accept_anyway": "Accept anyway",
     "ui.print_rows.accept_anyway_tip": "The model is outside the print's limits. Accepting keeps the print's size and tolerance on the model as they are.",
     "ui.print_rows.accepted": "Accepted",

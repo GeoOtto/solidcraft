@@ -184,7 +184,8 @@ const MAX_VIEW_CIRCLES: usize = 60;
 const VOTED_SCALES: usize = 5;
 /// Places tried for each side, turn and scale.
 const PLACES: usize = 4;
-/// A dimension or callout further than this from a view's outline is not the view's, millimetres.
+/// A dimension's line further than this from a view's outline is not the view's, nor a text that
+/// starts further off, millimetres.
 const REACH_MM: f64 = 60.0;
 /// Lines this close on the sheet are joined, millimetres.
 const JOINED_MM: f64 = 2.0;
@@ -1030,8 +1031,9 @@ fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) -> V
     // What touches the outline, or starts a dimension's gap outside it.
     let groups: Vec<std::collections::BTreeSet<u32>> = views.iter().map(|v| joined.near(v.outline)).collect();
     let outlines: Vec<[f64; 4]> = views.iter().map(|v| v.outline).collect();
-    // The view an item belongs to: of those it is joined to, the one its middle is nearest.
-    let owner = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>| -> Option<usize> {
+    // The view an item belongs to: of those it is joined to, the one its middle is nearest. A line
+    // is in reach with both its ends; a text by its near one, as a long one runs on from there.
+    let owner = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>, is_text: bool| -> Option<usize> {
         let bounds = points.iter().fold(EMPTY, |b, p| with_point(b, *p));
         let center = middle([[bounds[0], bounds[1]], [bounds[2], bounds[3]]]);
         let away = |b: &[f64; 4], p: [f64; 2]| sheet_length([(b[0] - p[0]).max(p[0] - b[2]).max(0.0), (b[1] - p[1]).max(p[1] - b[3]).max(0.0)]);
@@ -1041,27 +1043,28 @@ fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) -> V
             .filter(|(k, b)| {
                 let inside = away(b, center) == 0.0;
                 let of_group = groups.get(*k).is_some_and(|s| !s.is_disjoint(joins));
-                (inside || of_group) && points.iter().all(|p| away(b, *p) <= REACH_MM)
+                let in_reach = |p: &[f64; 2]| away(b, *p) <= REACH_MM;
+                (inside || of_group) && if is_text { points.iter().any(in_reach) } else { points.iter().all(in_reach) }
             })
             .map(|(k, b)| (k, away(b, center)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(k, _)| k)
     };
-    let mut give = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>, put: fn(&mut Owned) -> &mut Vec<usize>, index: usize| {
-        if let Some(v) = owner(points, joins).and_then(|k| views.get_mut(k)) {
+    let mut give = |points: &[[f64; 2]], joins: &std::collections::BTreeSet<u32>, put: fn(&mut Owned) -> &mut Vec<usize>, index: usize, is_text| {
+        if let Some(v) = owner(points, joins, is_text).and_then(|k| views.get_mut(k)) {
             put(&mut v.owned).push(index);
             v.area = points.iter().fold(v.area, |b, p| with_point(b, *p));
         }
     };
     for (i, l) in page.lines.iter().enumerate().filter(|(_, l)| !border(l)) {
-        give(l, &joined.of_first(l), |o| &mut o.lines, i);
+        give(l, &joined.of_first(l), |o| &mut o.lines, i, false);
     }
     for (i, c) in page.curves.iter().enumerate() {
-        give(c, &joined.of_first(c), |o| &mut o.curves, i);
+        give(c, &joined.of_first(c), |o| &mut o.curves, i, false);
     }
     for (i, s) in spans.iter().enumerate() {
         // A size often stands a little off the dimension line it reads.
-        give(&s.corners, &joined.near(s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p))), |o| &mut o.spans, i);
+        give(&s.corners, &joined.near(s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p))), |o| &mut o.spans, i, true);
     }
     let ours: std::collections::BTreeSet<u32> = groups.into_iter().flatten().collect();
     let mut boxes: std::collections::BTreeMap<u32, [f64; 4]> = std::collections::BTreeMap::new();

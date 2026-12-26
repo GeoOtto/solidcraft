@@ -271,8 +271,16 @@ struct Zeros {
 }
 
 /// A print with no 0 has none. A 0 is often on one side of its view only, with sizes counted from it
-/// on the other too, or in a view beside it: those tell by where their own lines stand.
-fn zeros_told(s: &Session, st: &solidcraft_doc::ModelState, rims: &super::print_faces::Rims, record: &PrintRecord, views: &[ViewOn]) -> Zeros {
+/// on the other too, or in a view beside it: those tell by where their own lines stand. `together`:
+/// a view that tells of none takes the one the others agree on.
+fn zeros_told(
+    s: &Session,
+    st: &solidcraft_doc::ModelState,
+    rims: &super::print_faces::Rims,
+    record: &PrintRecord,
+    views: &[ViewOn],
+    together: bool,
+) -> Zeros {
     if record.ordinates.is_empty() {
         return Zeros::default();
     }
@@ -283,9 +291,14 @@ fn zeros_told(s: &Session, st: &solidcraft_doc::ModelState, rims: &super::print_
         let counted = super::print_faces::counted_from(st, rims, row, corners, &leader_on(view, row.number));
         views_count.entry(view.0.canvas).or_default().extend(counted);
     }
-    let zero =
-        |counted: &[_]| cad_geom::callout_place::Zero { at: cad_geom::callout_place::view_zero(counted, print), at_line: true, ..Default::default() };
-    Zeros { rows: super::print_zero::of_rows(s, record), views: views_count.iter().map(|(canvas, on)| (*canvas, zero(on))).collect() }
+    let (canvases, counted): (Vec<u64>, Vec<Vec<_>>) = views_count.into_iter().unzip();
+    let zeros = if together {
+        cad_geom::callout_place::views_zeros(&counted, print)
+    } else {
+        counted.iter().map(|on| cad_geom::callout_place::view_zero(on, print)).collect()
+    };
+    let zero = |at| cad_geom::callout_place::Zero { at, at_line: true, ..Default::default() };
+    Zeros { rows: super::print_zero::of_rows(s, record), views: canvases.into_iter().zip(zeros.into_iter().map(zero)).collect() }
 }
 
 /// What a laid view says of where a row's callout is.
@@ -295,6 +308,21 @@ fn told(view: &ViewOn, number: u32, zeros: &Zeros) -> super::print_faces::Told {
         zero: zeros.rows.get(&number).copied().unwrap_or_default(),
         by_line: zeros.views.get(&view.0.canvas).copied().unwrap_or_default(),
     }
+}
+
+/// Every place each row's size could be, with the view its callout is on; none for a row with no
+/// size told a place this way, or left off. Ends early when a person presses Stop: the caller asks.
+pub(super) fn could_be(s: &Session, record: &PrintRecord) -> Vec<(u32, Option<u64>, super::print_faces::Could)> {
+    let views = views_on(s, record);
+    let Ok(st) = s.world_state() else { return Vec::new() };
+    let rims = super::print_faces::Rims::of(&st);
+    let zero = zeros_told(s, &st, &rims, record, &views, true);
+    let of = |row: &PrintRow| {
+        let on = box_on(&views, row).map(|(view, corners)| (view.0.canvas, corners, told(view, row.number, &zero)));
+        let could = super::print_faces::could_be(&st, &rims, row, on.as_ref().map(|(_, corners, told)| (*corners, told)))?;
+        Some((row.number, on.map(|(canvas, ..)| canvas), could))
+    };
+    record.rows.iter().filter(|r| !r.left_off).take_while(|_| !super::print_progress::stopped()).filter_map(of).collect()
 }
 
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
@@ -307,6 +335,10 @@ pub(super) struct Standing {
     pub laid: bool,
     /// Its own dimension line runs another way than every place found.
     pub elsewhere: bool,
+    /// Only the whole print's dimensions together tell the spot.
+    pub together: bool,
+    /// The dimensions it can't be at one place with, by their lines.
+    pub clash: Vec<u32>,
 }
 
 /// [`Standing`] of each asked row by balloon number. `asked` is each row's number and the size
@@ -315,7 +347,7 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
     let views = views_on(s, record);
     let Ok(st) = s.world_state() else { return Default::default() };
     let rims = super::print_faces::Rims::of(&st);
-    let zero = zeros_told(s, &st, &rims, record, &views);
+    let zero = zeros_told(s, &st, &rims, record, &views, false);
     let stands = |(number, pick): &(u32, Option<usize>)| {
         let row = record.rows.iter().find(|r| r.number == *number)?;
         let on = box_on(&views, row);
@@ -324,9 +356,49 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
         let spot = on.as_ref().and_then(|(corners, told)| super::print_faces::stands_at(&st, &rims, row, *pick, *corners, told));
         let elsewhere =
             spot.is_none() && on.as_ref().is_some_and(|(corners, told)| super::print_faces::drawn_elsewhere(&st, &rims, row, *pick, *corners, told));
-        Some((*number, Standing { spot, places: super::print_faces::places_with(&st, &rims, row, *pick), laid, elsewhere }))
+        let places = super::print_faces::places_with(&st, &rims, row, *pick);
+        Some((*number, Standing { spot, places, laid, elsewhere, ..Default::default() }))
     };
     asked.iter().filter_map(stands).collect()
+}
+
+/// [`standing_at`], and for a row its own lines alone don't tell, what the whole print's dimensions
+/// settled together do. A size a person picked keeps to that one.
+pub(super) fn standing_together(s: &Session, record: &PrintRecord, asked: &[(u32, Option<usize>)]) -> std::collections::HashMap<u32, Standing> {
+    let mut standing = standing_at(s, record, asked);
+    // Its own lines were looked at for the first of the sizes that fit only: which of them it is, the
+    // whole print tells.
+    let several = |z: &solidcraft_doc::manufacture_print::PrintSize| z.status == "several" && !z.by_hand && !z.picked;
+    let several = |number: u32| record.rows.iter().any(|r| r.number == number && r.size.as_ref().is_some_and(several));
+    for (number, _) in asked.iter().filter(|(number, pick)| pick.is_none() && several(*number)) {
+        if let Some(stands) = standing.get_mut(number) {
+            stands.spot = None;
+        }
+    }
+    // One by one a row its own lines tell needs no other; all at once they are checked together.
+    let untold = |t: &Standing| t.laid && (t.spot.is_none() || asked.len() > 1);
+    let Some(st) = s.world_state().ok().filter(|_| standing.values().any(untold)) else { return standing };
+    let together = super::print_settle::together_kept(s, record).unwrap_or_else(|| super::print_settle::together(s, record));
+    let (views, rims) = (views_on(s, record), super::print_faces::Rims::of(&st));
+    for (number, pick) in asked {
+        let (Some(told), Some(stands)) = (together.get(number), standing.get_mut(number).filter(|t| t.laid)) else { continue };
+        let place = match told {
+            super::print_settle::Together::At(place) => place,
+            super::print_settle::Together::Clash(with) => {
+                stands.clash.clone_from(with);
+                continue;
+            }
+        };
+        if stands.spot.is_some() {
+            continue;
+        }
+        let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
+        let spot = box_on(&views, row).and_then(|(_, corners)| super::print_faces::spot_of(&st, &rims, row, corners, place));
+        stands.spot = spot.filter(|spot| pick.is_none_or(|k| k == spot.index));
+        stands.together = stands.spot.is_some();
+        stands.elsewhere &= !stands.together;
+    }
+    standing
 }
 
 /// Rows accepted before that may be on another place than the print means say so, and stay as they
@@ -383,7 +455,7 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
         .flatten()
         .map(|st| (super::print_faces::Rims::of(&st), st))
         .map(|(rims, st)| (st, rims));
-    let zero = rims.as_ref().map(|(st, rims)| zeros_told(s, st, rims, record, &views)).unwrap_or_default();
+    let zero = rims.as_ref().map(|(st, rims)| zeros_told(s, st, rims, record, &views, false)).unwrap_or_default();
     let place = |row: &PrintRow| {
         let (view, corners) = box_on(&views, row)?;
         let (v, shown, _) = view;
@@ -1009,6 +1081,10 @@ mod desktop {
         // Laid, it may tell the sizes it couldn't before.
         print.rows.iter_mut().filter(|r| !r.accepted).for_each(|r| r.one_of = None);
         super::tell_doubts(s, index);
+        // Once here, for the list and Accept.
+        if let Some(record) = s.doc.manufacture.prints.get(index) {
+            super::super::print_settle::together(s, record);
+        }
         let switched_off = switch_off_others(s, index, &views);
         Ok(PrintViewsLaid { views, left: made.left.clone(), replaced, switched_off })
     }
