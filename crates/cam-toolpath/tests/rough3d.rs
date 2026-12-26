@@ -3138,7 +3138,7 @@ fn between_the_passes_along_a_side_of_a_round_blank_the_tool_stays_down() {
         rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
     // Up from a side's last pass for the next side, and up at the end.
     let lifts = got.moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] > w[0].to[2] + 1.0).count();
-    assert!(lifts <= limit(5, 8), "{lifts} lifts");
+    assert!(lifts <= 5, "{lifts} lifts");
 }
 
 /// How far a holder (`lift` over the tip, `radius`) reaches into stock still standing, the worst
