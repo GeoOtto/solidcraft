@@ -828,7 +828,7 @@ fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
     assert_eq!((one.refs.len(), one.skipped), (1, flat.len() - 1), "one face, the top");
     form.geometry = one.refs;
     form.engrave_top = "20 mm".into();
-    form.text = "26-1177 REV A".into();
+    form.text = "12-3456 REV A".into();
     form.start_x = "5 mm".into();
     form.start_y = "4 mm".into();
     form.angle = "90 deg".into();
@@ -837,7 +837,7 @@ fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
     let p = program(&mut app);
     let kind = &p["setups"][0]["operations"][0]["kind"];
     assert_eq!(kind["strategy"], "engrave");
-    assert_eq!(kind["content"], json!({"content": "text", "text": "26-1177 REV A"}));
+    assert_eq!(kind["content"], json!({"content": "text", "text": "12-3456 REV A"}));
     assert_eq!(kind["start"], json!([5.0, 4.0]));
     assert_eq!(kind["face"], json!(form.geometry[0]));
     assert!((kind["angle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
@@ -845,7 +845,7 @@ fn an_engraving_starts_from_the_shops_defaults_and_reads_back() {
 
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!(back.strategy, StrategyChoice::Engrave);
-    assert_eq!((back.text.as_str(), back.angle.as_str(), back.depth.as_str()), ("26-1177 REV A", "90 deg", "0.127 mm"));
+    assert_eq!((back.text.as_str(), back.angle.as_str(), back.depth.as_str()), ("12-3456 REV A", "90 deg", "0.127 mm"));
     assert_eq!(back.geometry, form.geometry);
 }
 
@@ -3634,7 +3634,7 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Loop), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
     assert!(!form.contour_open_chain, "a loop leaves it off");
     form.geometry.clear();
-    // One edge picked alone is cut alone (Fusion comparison part 7, 2026-12-22).
+    // One edge picked alone is cut alone (2026-12-22).
     click_edge(&mut app, |q: &Vec3| q.y.abs() < 1e-6 && q.z.abs() < 1e-6);
     live_pick(&mut app, &mut form, true);
     refresh_shown(&app, &mut form);
