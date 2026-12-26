@@ -3307,6 +3307,50 @@ fn a_cross_hole_beside_a_center_line_is_among_the_places_it_could_be() {
     assert!(across.contains(&[1.1, 1.5]) && across.contains(&[1.5, 1.9]) && across.contains(&[0.0, 0.4]), "{across:?}: {settled}");
 }
 
+/// Two equal bores seen from the side, and a diameter drawn across the walls of one, as a section
+/// has it: it is at that bore. Drawn across neither, it waits with both.
+#[test]
+fn a_diameter_drawn_across_a_bores_walls_goes_to_that_bore() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 3.0 * IN, "width": 1.8 * IN, "height": 2.5 * IN}));
+    for (at, up) in [(0.7, 1.0), (2.2, 1.6)] {
+        let bore = json!({"radius": 0.3 * IN, "height": 1.8 * IN, "base": [at * IN, 0.0, up * IN], "axis": [0, 1, 0], "operation": "cut"});
+        run(&mut s, "solid.cylinder", bore);
+    }
+    // Told apart from its back: a small hole from the top.
+    let small = json!({"radius": 0.1 * IN, "height": 0.4 * IN, "base": [2.6 * IN, 0.4 * IN, 2.1 * IN], "axis": [0, 0, 1], "operation": "cut"});
+    run(&mut s, "solid.cylinder", small);
+    let (x, y, z) = (|v: f64| 200.0 + v * 72.0, |v: f64| 480.0 + v * 72.0, |v: f64| 180.0 + v * 72.0);
+    let line = |a: [f64; 2], b: [f64; 2]| format!("0.5 w {} {} m {} {} l S ", a[0], a[1], b[0], b[1]);
+    let folder = tempfile::tempdir().unwrap();
+    for (k, across, center) in [(0, 2.2, Some(2.2)), (1, 0.7, Some(0.7)), (2, 1.5, None)] {
+        let mut drawn = format!("1 w {} {} 216 129.6 re S {} {} 216 180 re S ", x(0.0), y(0.0), x(0.0), z(0.0));
+        drawn += &circle([x(2.6), y(0.4)], 7.2);
+        for (at, up) in [(0.7, 1.0), (2.2, 1.6)] {
+            drawn += &circle([x(at), z(up)], 21.6);
+        }
+        let under = y(0.0) - 24.0;
+        for wall in [across - 0.3, across + 0.3] {
+            drawn += &line([x(wall), y(0.0) - 4.0], [x(wall), under - 4.0]);
+        }
+        drawn += &line([x(across - 0.3), under], [x(across + 0.3), under]);
+        let print = folder.path().join(format!("2-9998{k}_Rev_A.pdf"));
+        std::fs::write(&print, drawn_print(&[((x(across) - 14.0) as f32, (under - 11.0) as f32, "\\330.600")], &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
+        let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
+        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".600"))).unwrap();
+        let at = row["together"][0].as_u64().map(|id| {
+            let place = settled["places"].as_array().unwrap().iter().find(|p| p["number"] == id).unwrap();
+            (place["center"][0].as_f64().unwrap() / IN * 1e4).round() / 1e4
+        });
+        assert_eq!(at, center, "drawn across {across}: {row} {settled}");
+    }
+}
+
 /// "4X Ø.200" on a part with only two such holes is at both, and says that two are missing.
 #[test]
 fn a_note_for_more_holes_than_the_part_has_says_how_many_were_found() {

@@ -493,14 +493,17 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
     }
     if round {
         let own = rounds_of(rims, size, &alike);
-        let pointed = sheet.as_ref().filter(|_| could.told.is_none() && !alike.cut).and_then(|sheet| place::rim_pointed_at(&own, sheet, lines));
+        let pointed = sheet
+            .as_ref()
+            .filter(|_| could.told.is_none() && !alike.cut)
+            .and_then(|sheet| place::rim_pointed_at(&own, sheet, lines).or_else(|| place::rim_drawn_across(&own, sheet, lines)));
         for rim in own {
             let stands = Stands::Round(rim);
             if !could.places.iter().any(|p| p.stands.is(&stands)) {
                 could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false, beside: false });
             }
         }
-        // A leader's end doesn't tell two sizes on one axis apart.
+        // Neither a leader's end nor a line across tells two sizes on one axis apart.
         let on_it = |p: &CouldBe| matches!((&p.stands, pointed), (Stands::Round(r), Some(at)) if parallel(r.axis, at.axis) && place::on_line(r.center, at.center, at.axis));
         let at: Vec<usize> = (0..could.places.len()).filter(|k| could.places.get(*k).is_some_and(on_it)).collect();
         if let [k] = at[..] {
