@@ -1309,7 +1309,7 @@ fn labels_above_give_the_control_the_rows_whole_width() {
 
 /// Two boxes on one row in a narrow panel: a typed value of up to six characters stays whole beside
 /// its unit, and the button that puts the old one back is beside the label, so it takes nothing off
-/// the box (home PC, 2026-12-26: 955 rpm read "95"). With room, the row lines up with the others.
+/// the box (955 rpm read "95"). With room, the row lines up with the others.
 #[test]
 fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
     let ctx = crate::test_support::context();

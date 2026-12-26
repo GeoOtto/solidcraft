@@ -833,7 +833,7 @@ fn a_dragged_height_snaps_to_the_floors_and_tops_the_tool_faces() {
     assert!(facing_heights(&st, &s, "no such setup", None).is_empty());
 }
 
-/// The way passes run by what is clicked (George, 2026-12-25): along the edge, the wall or the hole.
+/// The way passes run by what is clicked: along the edge, the wall or the hole.
 #[test]
 fn passes_run_along_the_edge_or_face_clicked() {
     let (mut s, setup) = plate();
@@ -846,7 +846,7 @@ fn passes_run_along_the_edge_or_face_clicked() {
     is(degrees(&s, "Part", None, edge(&s, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
     is(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 90.0);
     assert_eq!(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9)), None);
-    let rim = edge(&s, |q| ((q.x - 45.0).hypot(q.y - 20.0) - 3.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-9);
+    let rim = edge(&s, |q| ((q.x - 45.0).det_hypot(q.y - 20.0) - 3.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-9);
     assert_eq!(degrees(&s, "Part", None, rim), None);
     // A wall: along it. The top: along its longest side. The hole lying down: along it; the one standing: none.
     let face = |s: &Session, pick: &dyn Fn(&FaceSurface) -> bool| RunsAlong::Face(face_index(s, pick));
