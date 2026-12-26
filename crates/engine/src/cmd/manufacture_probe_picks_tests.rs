@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, JawTurn, JawsTurned, Move, MoveKind, Parallels, ReversedJaws, Toolpath};
 
-use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, vise_with_housing, write_vise};
 use super::*;
 
 const NEAR: f64 = 1e-6;
@@ -258,6 +258,50 @@ fn a_vise_is_measured_where_its_jaws_are() {
     let gone = ZeroPick::Fixture { fixture: "vise".into(), body: "Riser".into(), geometry: face("Riser:face:0") };
     let t = probed(&mut s, "surface_y", &[gone, fixed]);
     assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
+}
+
+/// The vise's housing stands higher than the bed, in one body with it: a probe down between the
+/// jaws meets neither, a nut on the bed is named, and a probe in the housing still hits.
+#[test]
+fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
+    let dir = folder();
+    // Parallels just higher than the nut, so the blank's end can be touched low down.
+    let parallels = Some(Parallels { height: 21.7, fixed_thickness: 3.0, moving_thickness: 6.0, length: None });
+    let mut s = job(blank(), Some(FixtureConfig { parallels, ..plain() }), dir.path());
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].def = vise_with_housing(dir.path()).0;
+    let end = [clicked(&s, ProbeOn::Stock, [-100.0, 25.0, -5.0], [1.0, 0.0, 0.0])];
+    let hits = |s: &Session, op: &Value, t: &Toolpath| {
+        let su = setup(s);
+        let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
+        let tool = &s.doc.manufacture.tools[0];
+        let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        hits
+    };
+    let close = |t: &Toolpath| {
+        t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeNearFixture { fixture, gap } => Some((fixture.clone(), *gap)),
+            _ => None,
+        })
+    };
+    // The bed is at -51.7, the nut ends at -30.1 and the housing at -23.2: the tip at -28 is under the
+    // housing's top and 2.1 over the nut.
+    let (op, t) = made(&mut s, "surface_x", &end, Some(28.0));
+    assert!(cycles(&t).len() == 1 && close(&t).is_none() && hits(&s, &op, &t).is_empty(), "{t:?}");
+    // The same moves 2.5 lower are in the nut, and 70 back they are in the housing.
+    let moved = |by: Point| {
+        let mut t = t.clone();
+        t.moves.iter_mut().for_each(|m| m.to = std::array::from_fn(|i| m.to[i] + by[i]));
+        t
+    };
+    assert!(!hits(&s, &op, &moved([0.0, 0.0, -2.5])).is_empty(), "the nut");
+    assert!(!hits(&s, &op, &moved([0.0, -70.0, 0.0])).is_empty(), "the housing");
+    // Typed .8 over the nut it is made and says so by the nut's name; into it, it isn't made.
+    let (op, t) = made(&mut s, "surface_x", &end, Some(29.3));
+    let (name, gap) = close(&t).unwrap_or_else(|| panic!("{t:?}"));
+    assert!(name == "Nut" && (gap - 0.8).abs() < NEAR && cycles(&t).len() == 1 && hits(&s, &op, &t).is_empty(), "{name} {gap}");
+    let (_, t) = made(&mut s, "surface_x", &end, Some(31.0));
+    assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
 }
 
 /// A web across the vise's own jaws keeps the ball's tip a millimetre over them, and one that

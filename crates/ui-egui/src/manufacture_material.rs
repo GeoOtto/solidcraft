@@ -72,6 +72,19 @@ pub fn edit_fields(setup: &Value) -> MaterialFields {
     f
 }
 
+/// A new setup of `part` after `last`: the material that one is cut in, when it names any. For
+/// another part of the design, that part's own material goes first.
+pub fn next_fields(doc: &solidcraft_engine::doc::Document, part: &[String], last: &Value) -> MaterialFields {
+    let own = new_fields(doc, part);
+    let was = edit_fields(last);
+    let mut of: Vec<&str> = last["part_bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut now: Vec<&str> = part.iter().map(String::as_str).collect();
+    of.sort_unstable();
+    now.sort_unstable();
+    let none = was.pick == 0 && was.text.trim().is_empty();
+    if none || (of != now && !own.text.trim().is_empty()) { own } else { MaterialFields { editing: false, ..was } }
+}
+
 impl MaterialFields {
     /// The picked material's id.
     pub fn id(&self) -> Option<&str> {

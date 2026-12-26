@@ -381,7 +381,7 @@ fn a_bore_that_breaks_into_a_slot_is_plugged_and_says_so() {
     run(&mut s, "solid.cylinder", bore);
     let before = volume(&s, &copy);
     let wall = |f: FaceSurface| matches!(f, FaceSurface::Cylinder { origin, radius, .. } if (radius - 0.5 * IN).abs() < 1e-6 && (origin.x - 4.0 * IN).abs() < 1e-6);
-    let on = face(&s, &copy, &wall);
+    let on = face(&s, &copy, wall);
     let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [on]}));
     // The bore runs to the block's top on one side of the slot's wall, so the plug fills the slot
     // over the other half of it too.

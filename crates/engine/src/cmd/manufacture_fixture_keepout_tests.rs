@@ -1,12 +1,13 @@
 //! The fixtures as toolpath generation reads them: boxes by use, bands, a tilted frame, the
 //! design's own fixture bodies, what is unchecked, and the key.
 
+use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
+use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_housing, vise_with_soft_jaws, write_vise};
 use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
-use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
 use super::*;
 
 fn stock() -> Stock {
@@ -86,7 +87,9 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     raised.boxes.iter_mut().filter(|b| b.fixture == "vise-2").for_each(|b| b.max[2] += 200.0);
     for b in &raised.boxes {
         let middle = Vec2::new(0.5 * (b.min[0] + b.max[0]), 0.5 * (b.min[1] + b.max[1]));
-        let over = |o: &&KeepoutBox| o.fixture == b.fixture && (0..2).all(|i| o.min[i] - 0.1 <= [middle.x, middle.y][i] && [middle.x, middle.y][i] <= o.max[i] + 0.1);
+        let over = |o: &&KeepoutBox| {
+            o.fixture == b.fixture && (0..2).all(|i| o.min[i] - 0.1 <= [middle.x, middle.y][i] && [middle.x, middle.y][i] <= o.max[i] + 0.1)
+        };
         let own = raised.boxes.iter().filter(over).map(|o| o.max[2]).fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(raised.top_near(&b.fixture, middle, 0.0), Some(own), "{}", b.piece);
     }
@@ -429,4 +432,153 @@ fn the_room_over_a_stepped_jaws_step_is_free() {
     assert!(!over(top - 9.0), "over the step is stock, not jaw");
     assert!(over(top - 11.0), "the step itself is jaw");
     assert!(k.boxes.iter().all(|b| b.piece != "Vise" || b.max[2] < top - 30.0));
+}
+
+/// A through drill between the jaws, stopping over the vise's bed: the bed is open there, though
+/// the housing behind the fixed jaw, one body with it, stands higher than the drill ends.
+#[test]
+fn the_open_bed_beside_a_vises_housing_is_free_and_a_nut_under_the_part_is_not() {
+    let dir = folder();
+    let (def, s) = vise_with_housing(dir.path());
+    let mut st = setup(stock(), def, FixtureConfig { grip: Some(10.0), ..plain() });
+    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);
+    let base: Vec<&KeepoutBox> = k.boxes.iter().filter(|b| b.piece == "Vise").collect();
+    assert_eq!(base.len(), 3, "bed, housing and nut: {base:?}");
+    let bed = base.iter().map(|b| b.min[2]).fold(f64::INFINITY, f64::min) + 50.0;
+    let fixed = k.boxes.iter().find(|b| b.piece.contains("fixed")).unwrap();
+    let (inner, x) = (fixed.max[1], (fixed.min[0] + fixed.max[0]) / 2.0);
+    // Metal at `y` past the fixed jaw's face, `up` over the bed or higher, but no jaw.
+    let metal =
+        |y: f64, up: f64| base.iter().any(|b| b.min[0] < x && b.max[0] > x && b.min[1] < inner + y && b.max[1] > inner + y && b.max[2] > bed + up);
+    assert!(!metal(5.0, 0.1) && metal(5.0, -0.1), "open down to the bed: {base:?}");
+    assert!(metal(15.0, 21.0) && !metal(15.0, 22.0), "the nut");
+    assert!(metal(-50.0, 28.0) && !metal(-50.0, 29.0), "the housing");
+    // Seen along a tilted work plane, the bed is one box up to the housing's top.
+    let one = |k: FixtureKeepout| k.boxes.iter().filter(|b| b.piece == "Vise").count();
+    let side = wcs_to_work_plane([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]).unwrap();
+    assert_eq!(one(fixture_keepout(&st, &[], Some(dir.path()), None, &side, &|| false)), 2);
+    // A fixture of the design's own is read the same way.
+    let model = s.model.state().body("Body").unwrap().body.clone();
+    st = Setup { workholding: Vec::new(), fixture_bodies: vec!["Own".into()], ..st };
+    let own = fixture_keepout(&st, &[("Own".into(), model)], None, None, &SAME_FRAME, &|| false);
+    assert_eq!((own.boxes.len(), own.names()), (2, vec!["Own".to_string()]), "{:?}", own.boxes);
+}
+
+/// `op`'s toolpath with the design's body `fixture` as the setup's fixture: its moves and the
+/// findings that name the fixture.
+fn made_round(s: &mut crate::Session, setup: &str, op: &str, fixture: &str) -> (Vec<[f64; 3]>, usize) {
+    use crate::cmd::manufacture_toolpath::tests::run;
+    run(s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": [fixture]}));
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    let made = run(s, "cam.toolpath", json!({"operation": op}));
+    let moves: Vec<solidcraft_doc::manufacture::model::Move> = serde_json::from_value(made["toolpath"]["moves"].clone()).unwrap();
+    let found = made["toolpath"]["findings"].as_array().cloned().unwrap_or_default();
+    let mut at: Vec<[f64; 3]> = Vec::new();
+    for m in &moves {
+        let from = at.last().copied();
+        at.push(m.to);
+        // A drill cycle leaves the tool at the height it began from (G98).
+        if let (solidcraft_doc::manufacture::model::MoveKind::Cycle { .. }, Some(from)) = (&m.kind, from) {
+            at.push(from);
+        }
+    }
+    (at, found.iter().filter(|f| f.to_string().contains(fixture)).count())
+}
+
+/// A contour just past the part's bottom, over an open bed with a housing standing behind the
+/// part. As one box up to the housing's top the fixture has it all to itself; level by level the
+/// contour goes round at its depth.
+#[test]
+fn a_contour_goes_past_the_parts_bottom_over_an_open_bed() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, front_bottom_edge, passes, plate, run};
+    let (mut s, setup) = plate();
+    let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new", "body_name": name}),
+        );
+    };
+    block("Block", [-40.0, -40.0, -25.0], [140.0, 140.0, 37.0]);
+    block("Bed", [-40.0, -40.0, -25.0], [140.0, 140.0, 20.0]);
+    block("Housing", [-40.0, 70.0, -5.0], [140.0, 20.0, 17.0]);
+    run(&mut s, "solid.combine", json!({"operation": "join", "target": "Bed", "tools": ["Housing"]}));
+    let edge = front_bottom_edge(&s);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, -1.0), "side": "outside"}),
+    );
+    let at_depth = |moves: &[[f64; 3]]| moves.iter().filter(|p| (p[2] + 1.0).abs() < 1e-6).count();
+    let (before, _) = made_round(&mut s, &setup, &op, "Block");
+    assert_eq!(at_depth(&before), 0, "one box: nothing at depth");
+    let (after, said) = made_round(&mut s, &setup, &op, "Bed");
+    assert!(at_depth(&after) >= 4 && said == 0, "{} at depth, {said} said", at_depth(&after));
+    // The tool, 5 in radius, never lower than the housing over it.
+    assert!(after.iter().all(|p| p[1] + 5.0 < 70.0 || p[2] >= 12.0));
+}
+
+/// Holes both sides of a bridge that is one body with the bed: both are drilled, and the way
+/// between them goes over the bridge no lower than over a block of its height.
+#[test]
+fn a_rapid_between_holes_goes_over_a_bridge_that_is_one_with_the_bed() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, run};
+    let mut s = crate::Session::default();
+    let block = |s: &mut crate::Session, name: &str, corner: [f64; 3], size: [f64; 3], how: Value| {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "body_name": name});
+        for (k, v) in how.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        run(s, "solid.box", p);
+    };
+    let (new, cut_part) = (json!({"operation": "new"}), json!({"operation": "cut", "targets": ["Part"]}));
+    // Two blocks on a thin web, the bridge standing over the web.
+    block(&mut s, "Part", [0.0; 3], [60.0, 120.0, 20.0], new.clone());
+    block(&mut s, "Gap", [-1.0, 40.0, 4.0], [62.0, 40.0, 17.0], cut_part);
+    for y in [20.0, 100.0] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 3, "height": 30, "base": [30, y, 25], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    block(&mut s, "Block", [-40.0, -40.0, -25.0], [140.0, 200.0, 55.0], new.clone());
+    block(&mut s, "Bed", [-40.0, -40.0, -25.0], [140.0, 200.0, 20.0], new.clone());
+    block(&mut s, "Bridge", [-40.0, 55.0, -5.0], [140.0, 10.0, 35.0], new);
+    block(&mut s, "Under", [-10.0, 50.0, -5.0], [80.0, 20.0, 13.0], json!({"operation": "cut", "targets": ["Bridge"]}));
+    run(&mut s, "solid.combine", json!({"operation": "join", "target": "Bed", "tools": ["Bridge"]}));
+    let mut drill = crate::cmd::manufacture_toolpath::tests::end_mill("T1");
+    (drill["kind"], drill["diameter"], drill["shaft_diameter"]) = (json!("drill"), json!(6.0), json!(6.0));
+    (drill["tip_angle"], drill["flutes"]) = (json!(2.0), json!(2));
+    (drill["flute_length"], drill["shoulder_length"], drill["body_length"]) = (json!(60.0), json!(62.0), json!(65.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [drill]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let hole = |y: f64| {
+        face_named(
+            &s,
+            |f| matches!(f, solidcraft_kernel::FaceSurface::Cylinder { origin, radius, .. } if (radius - 3.0).abs() < 1e-9 && (origin.y - y).abs() < 1e-6),
+        )
+    };
+    let holes = [hole(20.0), hole(100.0)];
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}}));
+    // The lowest the drill is, its side counted, on the way over the bridge.
+    let over = |moves: &[[f64; 3]]| {
+        let low = |p: &[[f64; 3]]| {
+            let (a, b) = (p[0], p[1]);
+            (0..=200)
+                .map(|i| f64::from(i) / 200.0)
+                .map(|t| [0, 1, 2].map(|k| a[k] + t * (b[k] - a[k])))
+                .filter(|q| q[1] > 52.0 && q[1] < 68.0)
+                .map(|q| q[2])
+                .fold(f64::INFINITY, f64::min)
+        };
+        moves.windows(2).map(low).fold(f64::INFINITY, f64::min)
+    };
+    let (before, said_before) = made_round(&mut s, &setup, &op, "Block");
+    let (after, said) = made_round(&mut s, &setup, &op, "Bed");
+    assert!(said_before > 0 && said == 0, "a drill in a block: {said_before}, over an open bed: {said}");
+    assert!(over(&after).is_finite() && over(&after) >= 30.0, "{after:?}");
+    assert!(over(&after) >= over(&before) - 1e-9 || !over(&before).is_finite(), "{} before, {} after", over(&before), over(&after));
 }

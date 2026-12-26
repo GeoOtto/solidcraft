@@ -946,6 +946,14 @@ pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<StockBox>, units: imp
     out
 }
 
+/// Jaws that aren't closed on what the last setup leaves now, in the sheet's words: a plain warning
+/// on Post, since the one who posts is the one who can open the setup and save it.
+pub(crate) fn jaw_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
+    let said = setup.findings.iter().filter(|f| matches!(f, solidcraft_doc::manufacture::model::SetupFinding::JawsNotOnStockLeft { .. }));
+    said.map(|f| sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text).collect()
+}
+
 /// What the post said about `programs`, in red lines: the operations it left out (the control
 /// has no correct code for one of their moves or codes; a comment stands in the program where
 /// each would have been), then its other warnings, each named by its operation.
@@ -1489,6 +1497,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
+    warnings.extend(jaw_lines(&setup, units));
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
