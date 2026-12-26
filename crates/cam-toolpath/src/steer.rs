@@ -157,17 +157,138 @@ impl Squares {
         ]
     }
 
-    /// How far each square of `to` is from the nearest one of `on`, row by row; any farther off than
-    /// `more` squares is told as farther still.
-    fn off_in(&self, to: [usize; 4], more: usize, on: &dyn Fn(usize, usize) -> bool) -> Vec<f32> {
-        let w = [to[0].saturating_sub(more), to[1].saturating_sub(more), (to[2] + more).min(self.nx - 1), (to[3] + more).min(self.ny - 1)];
-        if more <= 64 {
-            return near_distances(on, w, to, self.size, more);
+    /// How far the squares of the tiles `by` are from the nearest one of `on`: how many of `least` (in
+    /// squares, squared, small to big) each is off, for every tile where one is not as `was` told. It
+    /// may be farther off than `was`, never nearer. `whole` tells the tiles all of whose squares `was`
+    /// tells the same.
+    ///
+    /// A tile's distance to the nearest one with any of `on` tells most of them whole: at a light load
+    /// the squares are small, and the band a pass moves is hundreds of them wide but changes at its
+    /// edges alone. Only the squares about those edges are asked one by one.
+    fn steps_off(
+        &self,
+        on: &(dyn Fn(usize) -> bool + Sync),
+        by: &[bool],
+        least: &[usize],
+        (was, whole): (&(dyn Fn(usize) -> u8 + Sync), &[Option<u8>]),
+    ) -> Vec<(usize, [[u8; TILE]; TILE])> {
+        let nx = self.nx;
+        let (tx, ty) = (nx.div_ceil(TILE), self.ny.div_ceil(TILE));
+        let used = |j: &usize| by[j * tx..(j + 1) * tx].contains(&true);
+        let (Some(top), Some(end), Some(most)) = ((0..ty).find(used), (0..ty).rfind(used), least.last()) else { return Vec::new() };
+        let more = ((*most as f64).sqrt() as usize + 1).div_ceil(TILE);
+        let (top, end) = (top.saturating_sub(more), (end + more).min(ty - 1));
+        // How many squares off the nearest one of `on` in its row each is; and which tiles hold any.
+        let rows = solidcraft_cam_par::map(end + 1 - top, |t| {
+            let from = (top + t) * TILE * nx;
+            let mut off = vec![u16::MAX; TILE.min(self.ny - (top + t) * TILE) * nx];
+            let mut holds = vec![false; tx];
+            for (j, row) in off.chunks_mut(nx).enumerate() {
+                let mut n = u16::MAX;
+                for (i, o) in row.iter_mut().enumerate() {
+                    n = if on(from + j * nx + i) { 0 } else { n.saturating_add(1) };
+                    holds[i / TILE] |= n == 0;
+                    *o = n;
+                }
+                for o in row.iter_mut().rev() {
+                    n = n.saturating_add(1).min(*o);
+                    *o = n;
+                }
+            }
+            (off, holds)
+        });
+        let tiles_off = distances(&|i, j| j >= top && rows.get(j - top).is_some_and(|r| r.1[i]), tx, ty, TILE as f64);
+        // A place in a tile and one in another are nearer or farther than the tiles by this at the most.
+        let either = std::f64::consts::SQRT_2 * (TILE - 1) as f64 + 1e-6;
+        let known = |t: usize, by: f64| least.iter().filter(|l| tiles_off[t] + by >= (**l as f64).sqrt()).count() as u8;
+        let ask: Vec<(usize, u8, u8)> = (0..tx * ty)
+            .filter(|t| by[*t])
+            .map(|t| (t, known(t, -either), known(t, either)))
+            .filter(|(t, low, high)| low != high || whole[*t] != Some(*low))
+            .collect();
+        let row = |j: usize| (j / TILE).checked_sub(top).and_then(|t| rows.get(t)).and_then(|r| r.0.chunks(nx).nth(j % TILE));
+        let some = |n: usize| {
+            let tile = |(t, low, high): &(usize, u8, u8)| Some((*t, self.tile_off(*t, (*low, *high), least, was, &row)?));
+            ask[n * 32..].iter().take(32).filter_map(tile).collect::<Vec<_>>()
+        };
+        solidcraft_cam_par::map(ask.len().div_ceil(32), some).into_iter().flatten().collect()
+    }
+
+    /// [`Squares::steps_off`] for the tile `t`, known to be from `low` to `high`; `None` where it is
+    /// as it was. `row` tells how far each square is from the nearest one of its own row.
+    fn tile_off<'r>(
+        &self,
+        t: usize,
+        (low, high): (u8, u8),
+        least: &[usize],
+        was: &dyn Fn(usize) -> u8,
+        row: &dyn Fn(usize) -> Option<&'r [u16]>,
+    ) -> Option<[[u8; TILE]; TILE]> {
+        let tx = self.nx.div_ceil(TILE);
+        let (x, y) = (t % tx * TILE, t / tx * TILE);
+        let (wide, high_by) = (TILE.min(self.nx - x), TILE.min(self.ny - y));
+        let mut before = [[0; TILE]; TILE];
+        for (j, b) in before.iter_mut().enumerate().take(high_by) {
+            for (i, b) in b.iter_mut().enumerate().take(wide) {
+                *b = was((y + j) * self.nx + x + i);
+            }
         }
-        let wide = w[2] - w[0] + 1;
-        let near: Vec<f32> = distances(on, w, self.size).into_iter().map(|d| d as f32).collect();
-        let row = |j: usize| (j - w[1]) * wide + to[0] - w[0];
-        (to[1]..=to[3]).flat_map(|j| near[row(j)..=row(j) + to[2] - to[0]].iter().copied()).collect()
+        let mut now = before;
+        for n in now.iter_mut().take(high_by).flat_map(|n| &mut n[..wide]) {
+            *n = (*n).clamp(low, high);
+        }
+        // The rows up to so many above and below, this tile's stretch of each.
+        let reach = |step: u8| (least[usize::from(step)].saturating_sub(1) as f64).sqrt() as usize;
+        let most = if low < high { reach(high - 1) } else { return (now != before).then_some(now) };
+        let mut near_rows = vec![[u16::MAX; TILE]; 2 * most + TILE];
+        for (n, to) in near_rows.iter_mut().enumerate() {
+            if let Some(off) = (y + n).checked_sub(most).and_then(row) {
+                to[..wide].copy_from_slice(&off[x..x + wide]);
+            }
+        }
+        for step in low..high {
+            let Some(within) = least[usize::from(step)].checked_sub(1) else {
+                now.iter_mut().flatten().filter(|n| **n == step).for_each(|n| *n += 1);
+                continue;
+            };
+            // Nearer than that: so many rows up or down, no more than this to the side.
+            let rows_off = reach(step);
+            let to_side: Vec<u16> = (0..=2 * rows_off)
+                .map(|n| n.abs_diff(rows_off))
+                .map(|d| within.checked_sub(d * d).map_or(0, |w| (w as f64).sqrt().min(f64::from(u16::MAX - 1)) as u16))
+                .collect();
+            // Where the last row found one near, the next mostly does: so many at a time from there out.
+            const SOME: usize = 8;
+            let mut first = rows_off / SOME;
+            let parts = to_side.len().div_ceil(SOME);
+            for (j, now) in now.iter_mut().enumerate().take(high_by) {
+                // Those not known to be past this step are asked.
+                let mut near = [u16::MAX; TILE];
+                for (n, _) in near.iter_mut().zip(now.iter()).take(wide).filter(|(_, now)| **now == step) {
+                    *n = 0;
+                }
+                let rows = &near_rows[most + j - rows_off..][..to_side.len()];
+                let from = first;
+                'found: for d in 0..parts {
+                    for part in [from.checked_add(d), from.checked_sub(d)].into_iter().flatten().filter(|p| *p < parts) {
+                        if near.iter().fold(u16::MAX, |a, n| a & n) == u16::MAX {
+                            break 'found;
+                        }
+                        let these = part * SOME..((part + 1) * SOME).min(to_side.len());
+                        for (off, side) in rows[these.clone()].iter().zip(&to_side[these]) {
+                            for (n, o) in near.iter_mut().zip(off) {
+                                *n |= if o <= side { u16::MAX } else { 0 };
+                            }
+                        }
+                        first = part;
+                    }
+                }
+                for (now, near) in now.iter_mut().zip(&near).take(wide) {
+                    *now += u8::from(*near == 0);
+                }
+            }
+        }
+        (now != before).then_some(now)
     }
 
     /// Sets `what` on the squares whose middles lie in `regions`.
@@ -251,28 +372,37 @@ impl Marks {
         if on { self.0[k] |= what } else { self.0[k] &= !what }
     }
 
-    /// Sets `what` on every square the nearest of those with (or, for `without`, without) `of` is as
-    /// far from as `take` wants. Farther than `most` off reads as very far.
-    fn set_by_distance(&mut self, sq: &Squares, (of, without): (u16, bool), most: f64, what: u16, take: &dyn Fn(f64) -> bool) {
-        const TILE: usize = 256;
-        let more = (most / sq.size).ceil() as usize + 1;
-        let starts = |n: usize| (0..n).step_by(TILE);
-        let tiles: Vec<(usize, usize)> = starts(sq.ny).flat_map(|j| starts(sq.nx).map(move |i| (i, j))).collect();
-        for some in tiles.chunks(16) {
-            let found = solidcraft_cam_par::map(some.len(), |t| {
-                let (i0, j0) = some[t];
-                let to = [i0, j0, (i0 + TILE).min(sq.nx) - 1, (j0 + TILE).min(sq.ny) - 1];
-                sq.off_in(to, more, &|i, j| self.has(j * sq.nx + i, of) != without)
-            });
-            for (&(i0, j0), d) in some.iter().zip(found) {
-                let wide = (i0 + TILE).min(sq.nx) - i0;
-                for (n, d) in d.into_iter().enumerate() {
-                    self.set((j0 + n / wide) * sq.nx + i0 + n % wide, what, take(f64::from(d)));
+    /// Sets `what` on every square farther than `limit` (mm) from the nearest of those with (or, for
+    /// `without`, without) `of`; or, for `within`, on those no farther. It is taken off the others.
+    fn set_by_distance(&mut self, sq: &Squares, (of, without): (u16, bool), limit: f64, within: bool, what: u16) {
+        let tx = sq.nx.div_ceil(TILE);
+        let tiles = tx * sq.ny.div_ceil(TILE);
+        let least = if limit < 0.0 { 0 } else { ((limit / sq.size) * (limit / sq.size)) as usize + 1 };
+        let off = sq.steps_off(&|k| self.has(k, of) != without, &vec![true; tiles], &[least], (&|_| 0, &vec![Some(0); tiles]));
+        for k in 0..self.0.len() {
+            self.set(k, what, within);
+        }
+        for (t, off) in off {
+            let (x, y) = (t % tx * TILE, t / tx * TILE);
+            for (j, off) in (y..sq.ny).zip(&off) {
+                for (i, off) in (x..sq.nx).zip(off) {
+                    self.set(j * sq.nx + i, what, (*off == 0) == within);
                 }
             }
         }
     }
 }
+
+/// How far off stock a square is, as [`Level::off`] holds it. The tool stands clear of it there.
+const CLEAR: u8 = 1;
+/// Clear by a square and more.
+const WELL_CLEAR: u8 = 2;
+/// Clear by more than a link's gap.
+const IN_THE_OPEN: u8 = 3;
+/// As far as is asked.
+const FAR_OFF: u8 = 4;
+/// Squares each way that [`Level::off`] is brought up to date by at a time.
+const TILE: usize = 16;
 
 /// How far each square is on a way being looked for and the one before it, endless where it has not
 /// been: only the stretches of squares a search gets to are held.
@@ -328,15 +458,14 @@ fn crossings_at(s: &Seg2, y: f64, xs: &mut Vec<f64>) {
     }
 }
 
-/// How far each square of the window `w` is from the nearest one of `on`, mm, exactly (between
+/// How far each of `nx` by `ny` squares of `size` is from the nearest one of `on`, exactly (between
 /// middles): two passes of the lower envelope of parabolas.
-fn distances(on: &dyn Fn(usize, usize) -> bool, w: [usize; 4], size: f64) -> Vec<f64> {
+fn distances(on: &dyn Fn(usize, usize) -> bool, nx: usize, ny: usize, size: f64) -> Vec<f64> {
     const FAR: f64 = 1e12;
-    let (nx, ny) = (w[2] - w[0] + 1, w[3] - w[1] + 1);
     let mut f = vec![FAR; nx * ny];
     for j in 0..ny {
         for i in 0..nx {
-            if on(i + w[0], j + w[1]) {
+            if on(i, j) {
                 f[j * nx + i] = 0.0;
             }
         }
@@ -390,64 +519,6 @@ fn distances(on: &dyn Fn(usize, usize) -> bool, w: [usize; 4], size: f64) -> Vec
         row.copy_from_slice(&out[..nx]);
     }
     f.iter().map(|d| d.sqrt() * size).collect()
-}
-
-/// As [`distances`], for the squares of `to` in `w` and up to `most` squares off (endless where nothing
-/// is as near): quicker where that is few, as each square asks only the ones about it, many at a time.
-fn near_distances(on: &dyn Fn(usize, usize) -> bool, w: [usize; 4], to: [usize; 4], size: f64, most: usize) -> Vec<f32> {
-    let (nx, ny) = (w[2] - w[0] + 1, w[3] - w[1] + 1);
-    let (left, wide) = (to[0] - w[0], to[2] - to[0] + 1);
-    let far = (most * most + 1) as f32;
-    // Up and down each column first, squared.
-    let mut up = vec![far; nx * ny];
-    let mut since = vec![most as f32; nx];
-    let most_f = most as f32;
-    for (j, row) in up.chunks_mut(nx).enumerate() {
-        for (i, d) in row.iter_mut().enumerate() {
-            if on(i + w[0], j + w[1]) {
-                *d = 0.0;
-            }
-        }
-        for (d, n) in row.iter_mut().zip(&mut since) {
-            *n = if *d == 0.0 { 0.0 } else { *n + 1.0 };
-            *d = if *n < most_f { *n * *n } else { far };
-        }
-    }
-    since.fill(most_f);
-    for row in up.chunks_mut(nx).rev() {
-        for (d, n) in row.iter_mut().zip(&mut since) {
-            *n = if *d == 0.0 { 0.0 } else { *n + 1.0 };
-            let below = if *n < most_f { *n * *n } else { far };
-            *d = if below < *d { below } else { *d };
-        }
-    }
-    let mut out = vec![f32::INFINITY; wide * (to[3] - to[1] + 1)];
-    let size = size as f32;
-    let mut held = vec![far; nx + 2 * most];
-    let mut least = vec![far; wide];
-    for (from, to) in up.chunks(nx).skip(to[1] - w[1]).zip(out.chunks_mut(wide)) {
-        if from.iter().all(|d| *d >= far) {
-            continue;
-        }
-        held[most..most + nx].copy_from_slice(from);
-        least.copy_from_slice(&from[left..left + wide]);
-        for d in 1..=most {
-            let off = (d * d) as f32;
-            // Nothing farther along the row is nearer than what each has.
-            if d % 8 == 0 && least.iter().all(|l| *l <= off) {
-                break;
-            }
-            let [before, after] = [most + left - d, most + left + d].map(|k| &held[k..k + wide]);
-            for ((l, a), b) in least.iter_mut().zip(before).zip(after) {
-                let near = if a < b { *a } else { *b } + off;
-                *l = if near < *l { near } else { *l };
-            }
-        }
-        for (t, l) in to.iter_mut().zip(&least).filter(|(_, l)| **l < far) {
-            *t = l.sqrt() * size;
-        }
-    }
-    out
 }
 
 /// Where the tool's centre has been, a point a step.
@@ -575,8 +646,13 @@ struct Level<'a, K> {
     gap: f64,
     sq: Squares,
     marks: Marks,
-    /// How far the nearest square still to cut is, up to `far`.
-    off: Vec<f32>,
+    /// How far the nearest square still to cut is: how many of [`Level::steps_off`] it is off.
+    off: Vec<u8>,
+    /// The same of each tile of them, where all of its squares are as far.
+    whole: Vec<Option<u8>>,
+    /// The squares a side of the least distance, squared, that counts as each of [`CLEAR`],
+    /// [`WELL_CLEAR`], [`IN_THE_OPEN`] and [`FAR_OFF`].
+    steps_off: [usize; 4],
     /// How many squares have been cut.
     taken: usize,
     /// How many squares of each [`BLOCK`] by [`BLOCK`] of them hold stock that is not wholly cut.
@@ -590,6 +666,8 @@ struct Level<'a, K> {
     last: Option<Vec2>,
     /// The squares passes can begin from, with the way along the stock and whether it is an end.
     front: std::collections::BTreeMap<usize, Option<(Vec2, bool)>>,
+    /// How many times it was looked for.
+    looked: usize,
 }
 
 /// How a pass is held: the bite it aims at, the most it may take, and its tightest bend.
@@ -627,13 +705,13 @@ impl<'a, K: Regions> Level<'a, K> {
         // Stock no tool can get at is none of its work.
         // (All of a square, seen as closely as slivers are looked for; along the walls the walls are asked.)
         let whole = r - std::f64::consts::FRAC_1_SQRT_2 * (size + LOOK) - 0.05 * size;
-        marks.set_by_distance(&sq, (MAY, false), r, WITHIN, &|d| d <= whole);
-        marks.set_by_distance(&sq, (MAY, false), r, LEFT, &|d| d <= r - size);
+        marks.set_by_distance(&sq, (MAY, false), whole, true, WITHIN);
+        marks.set_by_distance(&sq, (MAY, false), r - size, true, LEFT);
         // Open the area by a disc: what no disc reaches is tight.
         let disc = TIGHT * r + 0.5 * size;
-        marks.set_by_distance(&sq, (MAY, true), disc, FOR_NOW, &|d| d > disc);
+        marks.set_by_distance(&sq, (MAY, true), disc, false, FOR_NOW);
         let bend = TIGHT * r + BEND * r;
-        marks.set_by_distance(&sq, (FOR_NOW, false), bend, TIGHT_THERE, &|d| d > bend);
+        marks.set_by_distance(&sq, (FOR_NOW, false), bend, false, TIGHT_THERE);
         for m in &mut marks.0 {
             for (what, needs) in [(LEFT, SOLID), (TIGHT_THERE, MAY)] {
                 if *m & needs == 0 {
@@ -658,7 +736,9 @@ impl<'a, K: Regions> Level<'a, K> {
             r,
             gap,
             marks,
-            off: vec![0.0; n],
+            off: vec![0; n],
+            whole: vec![Some(0); sq.nx.div_ceil(TILE) * sq.ny.div_ceil(TILE)],
+            steps_off: [r - SLACK * size, r + size, r + gap + size, far].map(|d| ((d.max(0.0) / size) * (d.max(0.0) / size)).ceil() as usize),
             taken: 0,
             standing,
             far,
@@ -666,6 +746,7 @@ impl<'a, K: Regions> Level<'a, K> {
             steps: Vec::new(),
             last: None,
             front: Default::default(),
+            looked: 0,
             sq,
         })
     }
@@ -681,7 +762,7 @@ impl<'a, K: Regions> Level<'a, K> {
         self.sq.fill(area, &mut self.marks, MAY);
         self.sq.near_sides(area, KEEP_IN + self.sq.size, &mut self.marks, SIDE);
         let (r, size) = (self.r, self.sq.size);
-        self.marks.set_by_distance(&self.sq, (MAY, false), r, FOR_NOW, &|d| d <= r - size - slack);
+        self.marks.set_by_distance(&self.sq, (MAY, false), r - size - slack, true, FOR_NOW);
         for m in &mut self.marks.0 {
             if *m & (LEFT | LATER) != 0 {
                 *m = *m & !(LEFT | LATER) | if *m & FOR_NOW != 0 { LEFT } else { LATER };
@@ -709,9 +790,12 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// Whether so much stock is left to cut under the area's piece `i` that it is worth coming down
     /// into it: more than `least` (mm²) of its squares near it.
-    fn stands_in(&self, i: usize, least: f64, reach: f64) -> bool {
-        let in_piece =
-            |k: &usize| self.marks.has(*k, MAY) && f64::from(self.off[*k]) < reach && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0);
+    fn stands_in(&self, i: usize, least: f64, touching: bool) -> bool {
+        let in_piece = |k: &usize| {
+            self.marks.has(*k, MAY)
+                && (if touching { self.marks.has(*k, LEFT) } else { self.off[*k] < CLEAR })
+                && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0)
+        };
         let most = (least / (self.sq.size * self.sq.size)) as usize;
         (0..self.off.len()).filter(in_piece).nth(most).is_some()
     }
@@ -1039,7 +1123,6 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// Brings [`Level::off`] up to date after a pass along `points`.
     fn refresh_along(&mut self, points: &[Vec2]) {
-        const TILE: usize = 16;
         let (nx, ny) = (self.sq.nx.div_ceil(TILE), self.sq.ny.div_ceil(TILE));
         let mut by = vec![false; nx * ny];
         // Places half a tile apart are close enough together.
@@ -1055,71 +1138,49 @@ impl<'a, K: Regions> Level<'a, K> {
                 by[j * nx + i0 / TILE..=j * nx + i1 / TILE].fill(true);
             }
         }
-        // Stock still standing and floor farther off than is told stay as they are.
-        let far = self.far as f32;
-        let changes = |x: usize, y: usize| {
-            (y * TILE..((y + 1) * TILE).min(self.sq.ny)).any(|j| {
-                let row = j * self.sq.nx + x * TILE..j * self.sq.nx + ((x + 1) * TILE).min(self.sq.nx);
-                self.off[row.clone()].iter().zip(&self.marks.0[row]).any(|(off, m)| *off < far && m & LEFT == 0)
-            })
-        };
-        // Side by side as one, and rows as wide one over the other: each box asks its surroundings too.
-        let mut boxes: Vec<[usize; 4]> = Vec::new();
-        for y in 0..ny {
-            let above = boxes.len();
-            let mut x = 0;
-            while x < nx {
-                let from = x;
-                while x < nx && by[y * nx + x] && changes(x, y) {
-                    x += 1;
-                }
-                if x > from {
-                    match boxes[..above].iter_mut().rev().find(|b| b[0] == from && b[2] == x && b[3] == y) {
-                        Some(b) => b[3] = y + 1,
-                        None => boxes.push([from, y, x, y + 1]),
-                    }
-                }
-                x += 1;
-            }
+        for t in self.refresh(&by) {
+            let (i, j) = (t % nx * TILE, t / nx * TILE);
+            self.front_in([i.saturating_sub(1), j.saturating_sub(1), (i + TILE).min(self.sq.nx - 1), (j + TILE).min(self.sq.ny - 1)]);
         }
-        self.refresh(boxes.into_iter().map(|[x0, y0, x1, y1]| [x0 * TILE, y0 * TILE, x1 * TILE - 1, y1 * TILE - 1]).collect());
     }
 
     /// Brings [`Level::off`] up to date everywhere.
     fn refresh_all(&mut self) {
-        const TILE: usize = 256;
-        let starts = |n: usize| (0..n).step_by(TILE);
-        self.refresh(starts(self.sq.ny).flat_map(|j| starts(self.sq.nx).map(move |i| [i, j, i + TILE - 1, j + TILE - 1])).collect());
+        self.off.fill(0);
+        self.whole.fill(Some(0));
+        let tiles = self.sq.nx.div_ceil(TILE) * self.sq.ny.div_ceil(TILE);
+        self.refresh(&vec![true; tiles]);
+        self.front_in([0, 0, self.sq.nx - 1, self.sq.ny - 1]);
     }
 
-    /// Brings [`Level::off`] up to date in each of `boxes` of squares, and the front with it.
-    fn refresh(&mut self, mut boxes: Vec<[usize; 4]>) {
+    /// Brings [`Level::off`] up to date in the tiles `by`, where stock was only taken since they were
+    /// last; the ones where the tool stands clear in other squares than before.
+    fn refresh(&mut self, by: &[bool]) -> Vec<usize> {
         let (nx, ny) = (self.sq.nx, self.sq.ny);
-        let more = (self.far / self.sq.size).ceil() as usize + 1;
-        boxes.retain_mut(|b| {
-            (b[2], b[3]) = (b[2].min(nx - 1), b[3].min(ny - 1));
-            b[0] < nx && b[1] < ny
-        });
-        // A few at a time, so that what is worked out at once stays small.
-        for some in boxes.chunks(16) {
-            let found = solidcraft_cam_par::map(some.len(), |i| self.sq.off_in(some[i], more, &|i, j| self.marks.has(j * nx + i, LEFT)));
-            for (to, d) in some.iter().zip(found) {
-                let wide = to[2] - to[0] + 1;
-                for (j, row) in (to[1]..=to[3]).zip(d.chunks(wide)) {
-                    for (off, d) in self.off[j * nx + to[0]..=j * nx + to[2]].iter_mut().zip(row) {
-                        *off = d.min(self.far as f32);
-                    }
+        let tx = nx.div_ceil(TILE);
+        let found = self.sq.steps_off(&|k| self.marks.has(k, LEFT), by, &self.steps_off, (&|k| self.off[k], &self.whole));
+        let mut changed = Vec::new();
+        for (t, now) in found {
+            let (x, y) = (t % tx * TILE, t / tx * TILE);
+            let one = now[0][0];
+            self.whole[t] = now.iter().flatten().all(|n| *n == one).then_some(one);
+            let mut other = false;
+            for (j, now) in (y..ny).zip(&now) {
+                for (i, n) in (x..nx).zip(now) {
+                    let was = std::mem::replace(&mut self.off[j * nx + i], *n);
+                    other |= (was >= CLEAR) != (*n >= CLEAR);
                 }
             }
+            if other {
+                changed.push(t);
+            }
         }
-        for b in boxes {
-            self.front_in([b[0].saturating_sub(1), b[1].saturating_sub(1), (b[2] + 1).min(nx - 1), (b[3] + 1).min(ny - 1)]);
-        }
+        changed
     }
 
     /// Whether the tool stands clear of stock in square `k`.
     fn clear(&self, k: usize) -> bool {
-        self.marks.has(k, MAY) && f64::from(self.off[k]) >= self.r - SLACK * self.sq.size
+        self.marks.has(k, MAY) && self.off[k] >= CLEAR
     }
 
     /// The next step of a pass standing at `at` and going along `heading`: where to, the heading
@@ -1286,6 +1347,7 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// Looks again at the squares of `w` for the front: floor the tool stands clear on beside stock.
     fn front_in(&mut self, w: [usize; 4]) {
+        self.looked += 1;
         let sq = &self.sq;
         let ahead = |n: usize| self.marks.has(n, MAY) && !self.clear(n);
         let mut now = Vec::new();
@@ -1367,7 +1429,9 @@ impl<'a, K: Regions> Level<'a, K> {
             out.extend(run.iter().filter_map(found).filter(|f| f.2).map(|f| (f.0, f.1)));
             if out.len() == before {
                 // Not at a corner of the stock, which a pass would go straight over.
-                let most = run.iter().filter_map(found).map(|f| (self.stock_by(f.0), f)).reduce(|a, b| if b.0 > a.0 { b } else { a });
+                let run: Vec<_> = run.iter().filter_map(found).collect();
+                let stock = solidcraft_cam_par::map(run.len(), |i| self.stock_by(run[i].0));
+                let most = stock.into_iter().zip(run).reduce(|a, b| if b.0 > a.0 { b } else { a });
                 out.extend(most.map(|(_, f)| (f.0, f.1)));
             }
         }
@@ -1390,13 +1454,25 @@ impl<'a, K: Regions> Level<'a, K> {
         let mut open_ends = BinaryHeap::new();
         let micro = |d: f64| (d * 1e6) as u64;
         // How much farther it is at the least: from square to square, straight and slantwise.
+        let by_squares = |p: Vec2, a: Vec2| {
+            let (x, y) = ((a.x - p.x).abs(), (a.y - p.y).abs());
+            x.max(y) + (std::f64::consts::SQRT_2 - 1.0) * x.min(y)
+        };
+        // A rough edge has hundreds of places to begin at: each tile asks only those that may be the
+        // nearest to a square of it.
+        let tx = sq.nx.div_ceil(TILE);
+        let near_tile: Vec<std::cell::OnceCell<Vec<Vec2>>> = vec![std::cell::OnceCell::new(); tx * sq.ny.div_ceil(TILE)];
+        let half = 0.5 * (TILE - 1) as f64 * sq.size;
+        let about = |t: usize| {
+            let middle = sq.at(t / tx * TILE * sq.nx + t % tx * TILE) + Vec2::new(half, half);
+            let nearest = aims.0.iter().map(|a| by_squares(middle, *a)).fold(f64::INFINITY, f64::min);
+            let most = nearest + 2.0 * std::f64::consts::SQRT_2 * half + 1e-9;
+            aims.0.iter().copied().filter(|a| by_squares(middle, *a) <= most).collect()
+        };
         let ahead = |k: usize| {
             let p = sq.at(k);
-            let by_squares = |a: &Vec2| {
-                let (x, y) = ((a.x - p.x).abs(), (a.y - p.y).abs());
-                x.max(y) + (std::f64::consts::SQRT_2 - 1.0) * x.min(y)
-            };
-            let near = aims.0.iter().map(by_squares).fold(f64::INFINITY, f64::min);
+            let t = k / sq.nx / TILE * tx + k % sq.nx / TILE;
+            let near = near_tile[t].get_or_init(|| about(t)).iter().map(|a| by_squares(p, *a)).fold(f64::INFINITY, f64::min);
             // A slant is at most 1.083 times as far by squares.
             if aims.0.is_empty() { 0.0 } else { (near - 1.083 * aims.1).max(0.0) }
         };
@@ -1420,7 +1496,7 @@ impl<'a, K: Regions> Level<'a, K> {
                 break;
             }
             let (x, y) = (k % sq.nx, k / sq.nx);
-            let open = strides && self.off[k] >= self.far as f32 && ahead(k) > 2.0 * STRIDE as f64 * sq.size;
+            let open = strides && self.off[k] >= FAR_OFF && ahead(k) > 2.0 * STRIDE as f64 * sq.size;
             let on = [x % STRIDE == 0, y % STRIDE == 0];
             // By an edge of the area the squares between lead everywhere too.
             let any = !open || on != [true; 2] && sq.beside(k).any(|n| !self.clear(n));
@@ -1440,7 +1516,7 @@ impl<'a, K: Regions> Level<'a, K> {
                     last = step(n);
                     let Some(n) = last else { break };
                     // Beside the stock a link runs at the cutting feed: a little farther off is quicker.
-                    let slow = if f64::from(self.off[n]) < self.r + self.gap + sq.size { 2.0 } else { 1.0 };
+                    let slow = if self.off[n] < IN_THE_OPEN { 2.0 } else { 1.0 };
                     to += slow * one;
                 }
                 if let Some(n) = last
@@ -1467,8 +1543,7 @@ impl<'a, K: Regions> Level<'a, K> {
         let most = 6.0 * self.r;
         let [i0, j0, i1, j1] = self.sq.window(start, start, most);
         let squares = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i);
-        let lands: std::collections::HashSet<usize> =
-            squares.filter(|k| f64::from(self.off[*k]) >= self.r + self.sq.size && self.marks.has(*k, AIR | CUT)).collect();
+        let lands: std::collections::HashSet<usize> = squares.filter(|k| self.off[*k] >= WELL_CLEAR && self.marks.has(*k, AIR | CUT)).collect();
         // On the spot, or far enough off that the way in is no crumb of a move; else anywhere.
         let (own, off) = (self.sq.of(start), 1.2 * CRUMB);
         let w = self
@@ -2205,13 +2280,13 @@ pub fn laid<K: Regions>(
     // The progress is this one's: the others are only looked at on a small level, so it stands at its
     // end for no longer than they take beside it.
     let straight = || cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&[], false), progress);
+    let r = cutter.radius;
+    let good = [r, ae].iter().all(|v| v.is_finite() && *v > 0.0) && ae <= 2.0 * r;
+    // On a big level the slot saves little, and looking twice takes its time and memory.
+    if !good || laid_out(area, r, ae).is_none_or(|(_, wide, size)| wide.x * wide.y / (size * size) > MOST_FOR_TWO) {
+        return straight();
+    }
     let middle = |one_pass: bool| -> Result<Option<Laid>, ToolpathError> {
-        let r = cutter.radius;
-        let good = [r, ae].iter().all(|v| v.is_finite() && *v > 0.0) && ae <= 2.0 * r;
-        // On a big level the slot saves little, and looking twice takes its time and memory.
-        if !good || laid_out(area, r, ae).is_none_or(|(_, wide, size)| wide.x * wide.y / (size * size) > MOST_FOR_TWO) {
-            return Ok(None);
-        }
         check_regions(area)?;
         check_regions(material)?;
         let (half, room) = if one_pass { (ONE_PASS * r, NARROW * r) } else { (SLOT * r, f64::INFINITY) };
@@ -2337,6 +2412,7 @@ fn cleared<K: Regions>(
     let mut cut: Vec<(Run, Vec<Seg2>)> = Vec::new();
     let mut at: Option<Vec2> = None;
     let mut vain: Vec<usize> = Vec::new();
+    let mut begin: (Option<(usize, usize)>, Vec<(usize, Vec2)>) = (None, Vec::new());
     let mut hard = 0;
     let mut entered = vec![false; area.len()];
     // Whether the walls have been looked along since the last pass.
@@ -2348,7 +2424,11 @@ fn cleared<K: Regions>(
     loop {
         stop.check()?;
         told(level.taken);
-        let mut starts = level.starts();
+        // The same as long as no stock was taken: what was tried in vain is left out below.
+        if begin.0 != Some((level.taken, level.looked)) {
+            begin = (Some((level.taken, level.looked)), level.starts());
+        }
+        let mut starts = begin.1.clone();
         starts.retain(|(k, _)| !vain.iter().any(|v| level.sq.at(*v).dist(level.sq.at(*k)) < 2.5 * size));
         if early && one_pass {
             // Not back along the gap for what the pass left at its sides.
@@ -2372,7 +2452,7 @@ fn cleared<K: Regions>(
             // Any at all in one no pass has been in yet; what is left beside passes is looked at below.
             let fresh =
                 |i: usize| !early && level.room.get(i).is_some_and(|g| !cut.iter().any(|c| c.1.first().is_some_and(|s| g.around(s.start()) != 0)));
-            let has_stock = |i: usize| if fresh(i) { level.stands_in(i, 0.0, r - SLACK * size) } else { level.stands_in(i, ae * ae, size) };
+            let has_stock = |i: usize| if fresh(i) { level.stands_in(i, 0.0, false) } else { level.stands_in(i, ae * ae, true) };
             let Some(g) = (0..pieces.len()).find(|i| (early || !entered[*i]) && has_stock(*i)) else {
                 if early {
                     early = false;
@@ -2788,6 +2868,39 @@ mod tests {
         assert!(told_between(0.001 * IN));
         // Two passes well over each other leave nothing, and nothing is said.
         assert!(!told_between(-0.05 * IN));
+    }
+
+    /// Asked tile by tile, and again where some of them are gone, each square is as far off as when
+    /// every one of the others is asked.
+    #[test]
+    fn squares_asked_by_tiles_are_as_far_off_as_one_by_one() {
+        let sq = Squares { size: 1.0, low: Vec2::new(0.0, 0.0), nx: 75, ny: 59 };
+        let tiles = sq.nx.div_ceil(TILE) * sq.ny.div_ceil(TILE);
+        // From the nearest square itself to about as far as the lot is wide.
+        for least in [[1, 2, 5, 90], [130, 145, 146, 901], [1500, 1700, 1701, 4000]] {
+            let mut was = vec![0u8; sq.nx * sq.ny];
+            // Two lumps and a crumb, then less of them, then none.
+            for gone in 0..4 {
+                let on = |k: usize| {
+                    let (i, j) = (k % sq.nx, k / sq.nx);
+                    let lump = (i + 2 * gone).pow(2) + j.pow(2) < 300 || i > 60 + 3 * gone && j > 40 && (i * j) % 7 != 0;
+                    gone < 3 && (lump || gone == 0 && (i, j) == (40, 20))
+                };
+                let found = sq.steps_off(&on, &vec![true; tiles], &least, (&|k| was[k], &vec![None; tiles]));
+                for (t, now) in found {
+                    let (x, y) = (t % sq.nx.div_ceil(TILE) * TILE, t / sq.nx.div_ceil(TILE) * TILE);
+                    for (j, now) in (y..sq.ny).zip(&now) {
+                        was[j * sq.nx + x..].iter_mut().take(sq.nx - x).zip(now).for_each(|(w, n)| *w = *n);
+                    }
+                }
+                let held: Vec<usize> = (0..sq.nx * sq.ny).filter(|k| on(*k)).collect();
+                for (k, told) in was.iter().enumerate() {
+                    let off = |n: &usize| (n % sq.nx).abs_diff(k % sq.nx).pow(2) + (n / sq.nx).abs_diff(k / sq.nx).pow(2);
+                    let nearest = held.iter().map(off).min().unwrap_or(usize::MAX);
+                    assert_eq!(usize::from(*told), least.iter().filter(|l| nearest >= **l).count(), "square {k} of {least:?}, time {gone}");
+                }
+            }
+        }
     }
 
     /// Where the squares say that nothing stands near the tool, the lines it was cut along say so too.
