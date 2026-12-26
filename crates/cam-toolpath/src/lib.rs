@@ -1050,15 +1050,17 @@ fn made<K: Regions>(
                     .filter(|(_, hi)| hi[2] > passes.bottom)
                     .map(|(lo, hi)| ([lo[0], lo[1]], [hi[0], hi[1]])),
             };
-            let outline = around.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
+            // With no face picked the area is the stock itself.
+            let metal = around.or(area.filter(|_| geometry.regions.is_empty()));
+            let outline = metal.or(area).unwrap_or(([0.0; 2], [0.0; 2]));
             match (area, fixtures) {
                 (Some(area), Some(fx)) => {
-                    let (moves, found) = face_around(kernel, area, outline, cutter, passes, ends, &feeds, fx, tool, stop)?;
+                    let (moves, found) = face_around(kernel, area, metal, cutter, passes, ends, &feeds, fx, tool, stop)?;
                     findings = found;
                     moves
                 }
                 (Some(area), None) => {
-                    let moves = face::face(area, cutter, passes, ends, &feeds)?;
+                    let moves = face::face_in(area, metal, cutter, passes, ends, &feeds)?;
                     findings.extend(over_stock(area, outline, cutter, passes, ends));
                     moves
                 }
@@ -2228,7 +2230,7 @@ fn over_stock(area: face::Rect, stock: face::Rect, cutter: Cutter, passes: &Pass
 fn face_around<K: Regions>(
     kernel: &K,
     area: face::Rect,
-    outline: face::Rect,
+    metal: Option<face::Rect>,
     cutter: Cutter,
     passes: &Passes,
     ends: FaceEnds,
@@ -2238,6 +2240,7 @@ fn face_around<K: Regions>(
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let lifted = fixtures::KeepOut::lift(fx, passes);
+    let outline = metal.unwrap_or(area);
     let ([x0, y0], [x1, y1]) = area;
     let rect = |[x0, y0]: [f64; 2], [x1, y1]: [f64; 2]| {
         let (a, b, c, d) = (Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1));
@@ -2270,10 +2273,16 @@ fn face_around<K: Regions>(
                 }
             }
         }
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, outline, cutter, passes, ends).into_iter().collect()));
+        return Ok((
+            face::face_in(area, metal, cutter, &lifted, ends, feeds)?,
+            over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
+        ));
     }
     if !keep.reaches(kernel, &sweep, &levels)? {
-        return Ok((face::face(area, cutter, &lifted, ends, feeds)?, over_stock(area, outline, cutter, passes, ends).into_iter().collect()));
+        return Ok((
+            face::face_in(area, metal, cutter, &lifted, ends, feeds)?,
+            over_stock(area, outline, cutter, passes, ends).into_iter().collect(),
+        ));
     }
     // Rows that only just leave the stock may still clear what the longer ones run into.
     let short = FaceEnds { extension: ends.extension.min(cutter.radius + face::RUN_OUT), arc_radius: 0.0 };
@@ -2286,7 +2295,7 @@ fn face_around<K: Regions>(
     };
     if short != ends && !keep.reaches(kernel, &sweep_of(short)?, &levels)? {
         let found = [shortened].into_iter().chain(over_stock(area, outline, cutter, passes, short)).collect();
-        return Ok((face::face(area, cutter, &lifted, short, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &lifted, short, feeds)?, found));
     }
     // Only jaws under the face, and nothing standing beside it: rows as deep as the tool touches
     // nothing, with how close they run said, and in red where they stop over a jaw (George's card,
@@ -2312,7 +2321,7 @@ fn face_around<K: Regions>(
     {
         // Before it stops over what stands there: the way across that is clear at every depth.
         if clear < levels.len()
-            && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened.clone())?
+            && let Some(made) = face_beside(kernel, (area, metal), cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened.clone())?
             && !made.1.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
         {
             return Ok(made);
@@ -2332,10 +2341,10 @@ fn face_around<K: Regions>(
         found.extend(close_over(kernel, &keep, &sweep, last)?);
         found.extend((by != ends).then_some(shortened));
         found.extend(over_stock(area, outline, cutter, passes, by));
-        return Ok((face::face(area, cutter, &cut, by, feeds)?, found));
+        return Ok((face::face_in(area, metal, cutter, &cut, by, feeds)?, found));
     }
     if tool.kind == solidcraft_cam_model::ToolKind::FaceMill
-        && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
+        && let Some(made) = face_beside(kernel, (area, metal), cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened)?
     {
         return Ok(made);
     }
@@ -2367,7 +2376,7 @@ fn face_around<K: Regions>(
 #[allow(clippy::too_many_arguments)]
 fn face_beside<K: Regions>(
     kernel: &K,
-    [area, outline]: [face::Rect; 2],
+    (area, metal): (face::Rect, Option<face::Rect>),
     cutter: Cutter,
     passes: &Passes,
     ends: [FaceEnds; 2],
@@ -2471,7 +2480,8 @@ fn face_beside<K: Regions>(
     let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
     let to = |p: [f64; 3]| if across { back(p) } else { p };
     let [low, high] = of([area.0, area.1]);
-    let mut moves = face::face_between((low, high), rows, passes, by, feeds)?;
+    let around = metal.map(|m| of([m.0, m.1])).map(|[low, high]| (low, high));
+    let mut moves = face::face_between((low, high), around, rows, cutter, passes, by, feeds)?;
     for m in &mut moves {
         m.to = to(m.to);
         if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
@@ -2509,8 +2519,7 @@ fn face_beside<K: Regions>(
     if by != ends[0] {
         findings.push(shortened);
     }
-    let [stock_low, stock_high] = of([outline.0, outline.1]);
-    findings.extend(over_stock((low, high), (stock_low, stock_high), cutter, passes, by).map(|f| Finding { at: to(f.at), ..f }));
+    findings.extend(over_stock((low, high), around.unwrap_or((low, high)), cutter, passes, by).map(|f| Finding { at: to(f.at), ..f }));
     Ok(Some((moves, findings)))
 }
 

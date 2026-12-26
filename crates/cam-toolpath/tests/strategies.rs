@@ -3196,13 +3196,28 @@ fn straight() -> solidcraft_cam_model::FaceEnds {
 
 /// Inch stock 6 x `width` x 1 faced 0.1 deep in two depths by a 2 in tool.
 fn inch_face(width: f64, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures>) -> Toolpath {
+    inch_face_on(&Geometry::default(), width, ends, fx)
+}
+
+/// [`inch_face`] on the face picked in `geometry`.
+fn inch_face_on(
+    geometry: &Geometry,
+    width: f64,
+    ends: Option<solidcraft_cam_model::FaceEnds>,
+    fx: Option<&dyn solidcraft_cam_toolpath::fixtures::Fixtures>,
+) -> Toolpath {
     const IN: f64 = 25.4;
     let mut su = setup();
     su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [6.0 * IN, width * IN, 0.0], tenon: None };
     let mut mill = tool();
     (mill.diameter, mill.shaft_diameter) = (2.0 * IN, 2.0 * IN);
     let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.1 * IN, 0.05 * IN, 1.4 * IN) };
-    generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, &Geometry::default(), None, fx, Stop::NEVER).unwrap()
+    generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, geometry, None, fx, Stop::NEVER).unwrap()
+}
+
+/// The arcs a face comes down and goes up on (upright, not the turns between its rows).
+fn upright_arcs(tp: &Toolpath) -> usize {
+    tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { normal, .. } if normal[1] != 0.0)).count()
 }
 
 #[test]
@@ -3210,14 +3225,13 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
     const IN: f64 = 25.4;
     for (width, rows) in [(1.25, 1), (3.0, 3)] {
         let tp = inch_face(width, None, None);
-        let (mut arcs, mut at) = (0, tp.moves[0].to);
+        let (mut stepped, mut at) = (0, tp.moves[0].to);
         let (r, run) = (0.2 * IN, 1.2 * IN);
         for (i, m) in tp.moves.iter().enumerate() {
             let past = (-m.to[0]).max(m.to[0] - 6.0 * IN);
             if let MoveKind::Arc { center, normal, .. } = m.kind
                 && normal[1] != 0.0
             {
-                arcs += 1;
                 // A true quarter turn: both ends its radius from the centre, and on the pass's end
                 // straight under it, so it runs into the pass with no corner.
                 for p in [at, m.to] {
@@ -3227,12 +3241,15 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
                 assert!((low[0] - center[0]).abs() < 1e-9 && (center[2] - low[2] - r).abs() < 1e-9, "move {i}");
                 assert!(((-low[0]).max(low[0] - 6.0 * IN) - run).abs() < 1e-9, "the arc is outside the extension: {low:?}");
             } else if m.kind == MoveKind::Linear && (m.to[2] - at[2]).abs() > 1e-9 {
-                // Straight down only out past the arc, never beside the stock.
-                assert!(past >= run + r - 1e-9, "fed straight down at {:?}", m.to);
+                // Straight down out past the arc, and to the next depth where the last one ended,
+                // the cutter off the stock: no arc up and down again (2026-12-26).
+                let next = (past - run).abs() < 1e-9 && at[..2] == m.to[..2] && m.feed == feeds().cutting;
+                stepped += usize::from(next);
+                assert!(next || past >= run + r - 1e-9, "fed straight down at {:?}", m.to);
             }
             at = m.to;
         }
-        assert_eq!(arcs, 4, "down and up at each of two depths");
+        assert_eq!((upright_arcs(&tp), stepped), (2, 1), "onto the first depth, straight to the second, and off it");
         let mut ys: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| (m.to[1] * 1e6).round()).collect();
         ys.sort_by(f64::total_cmp);
         ys.dedup();
@@ -3241,6 +3258,20 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
             assert!((ys[0] / 1e6 - 0.5 * width * IN).abs() < 1e-5, "one pass runs down the middle: {ys:?}");
         }
     }
+}
+
+/// The cutter still over the stock where a depth ends goes up and comes down again on its arcs: a
+/// face picked smaller than the stock, or a short run-out.
+#[test]
+fn a_face_steps_straight_down_only_off_the_stock() {
+    const IN: f64 = 25.4;
+    let picked = |x0: f64, x1: f64| Geometry { regions: vec![region(rect(x0 * IN, 0.0, x1 * IN, 3.0 * IN), vec![])], ..Geometry::default() };
+    let arcs = |g: &Geometry, ends| upright_arcs(&inch_face_on(g, 3.0, ends, None));
+    assert_eq!(arcs(&picked(0.0, 6.0), None), 2);
+    // Three rows end the first depth at the high end, where only the second face stops short.
+    assert_eq!(arcs(&picked(1.0, 6.0), None), 2);
+    assert_eq!(arcs(&picked(0.0, 5.0), None), 4);
+    assert_eq!(arcs(&Geometry::default(), Some(solidcraft_cam_model::FaceEnds { extension: 0.9 * IN, arc_radius: 0.1 * IN })), 4);
 }
 
 /// A typed run-out under half the tool brings it down over the stock: allowed, and said (Verify
@@ -3353,7 +3384,7 @@ fn a_face_pass_stops_short_of_a_clamp_past_the_stock_before_it_goes_to_rings() {
     let farthest = |tp: &Toolpath| tp.moves.iter().filter(|m| m.kind == MoveKind::Linear).map(|m| m.to[0] / IN).fold(0.0, f64::max);
     let ends = |extension| Some(solidcraft_cam_model::FaceEnds { extension: extension * IN, arc_radius: 0.1 * IN });
     let long = inch_face(1.25, ends(1.5), None);
-    assert!((farthest(&long) - 7.6).abs() < 1e-9, "{}", farthest(&long));
+    assert!((farthest(&long) - 7.5).abs() < 1e-9, "{}", farthest(&long));
     let tp = inch_face(1.25, ends(1.5), Some(&fx));
     let run = 7.0 + face::RUN_OUT / IN;
     let short = tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Passes end")));
