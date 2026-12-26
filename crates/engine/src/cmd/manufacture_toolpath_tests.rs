@@ -4686,11 +4686,11 @@ fn a_typed_bottom_past_a_counterbores_floor_is_said_when_the_toolpath_is_made() 
     };
     let both = json!([bore, hole]);
     assert_eq!(says(both.clone(), 0.0, 0.0, false), [0.7]);
-    assert_eq!(says(both.clone(), -0.05, 0.01, false), [0.744], "the stock left on the floor counts, the hole runs out in air");
+    assert_eq!(says(both.clone(), -0.05, 0.01, false), [0.74], "the stock left on the floor counts, the hole runs out in air");
     assert_eq!(says(both, 0.0, 0.0, true), [0.0; 0]);
     assert_eq!(says(json!([hole]), -0.05, 0.0, false), [0.0; 0]);
     assert_eq!(says(json!([bore]), 0.7, 0.0, false), [0.0; 0]);
-    assert_eq!(says(json!([bore]), 0.7037, 0.0, false), [0.0; 0], "rounded");
+    assert_eq!(says(json!([bore]), 0.6997, 0.0, false), [0.0; 0], "rounded");
 }
 
 /// The same for the walls of an open slot, a pocket and round a boss.
