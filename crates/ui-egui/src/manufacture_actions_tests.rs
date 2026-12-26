@@ -439,7 +439,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         outcome: quiet_outcome(),
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
-        marked_on: fingerprint(&now),
+        marked_on: (fingerprint(&now), 0),
         every: false,
         files: 0,
         finished: true,
@@ -560,7 +560,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     let made_again = |h: &mut crate::scenario::Harness| {
         let d = h.app.manufacture_actions.check.done.as_mut().unwrap();
         d.toolpaths = vec![("op1".into(), path())];
-        d.marked_on = d.marked_on.wrapping_add(1);
+        d.marked_on.0 = d.marked_on.0.wrapping_add(1);
         check_tick(&mut h.app, &ctx, Some("s"), true);
     };
     // Stopped, also after an earlier one that found nothing.
@@ -568,7 +568,7 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     let _tx = run(&mut h);
     check_stopped(&mut h.app, &ctx);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
-    h.app.manufacture_actions.check.done.as_mut().unwrap().marked_on = 0;
+    h.app.manufacture_actions.check.done.as_mut().unwrap().marked_on = (0, 0);
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None, "nor when its toolpaths are looked at again");
     made_again(&mut h);
@@ -581,6 +581,15 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     // Finished, and then a toolpath was made again.
     clean(&mut h);
     made_again(&mut h);
+    assert_eq!(marks_held(&h.app, &ctx, "s"), None);
+    // Finished, and then a vise file was found changed, with the check switched off (Vera on #887).
+    clean(&mut h);
+    let c = &mut h.app.manufacture_actions.check;
+    c.off = true;
+    let d = c.done.as_mut().unwrap();
+    d.files += 1;
+    d.marked_on.1 = d.files;
+    check_tick(&mut h.app, &ctx, Some("s"), true);
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
 }
 
@@ -599,7 +608,7 @@ fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
         outcome: quiet_outcome(),
         problems: vec![("op1".into(), 2)],
         marks: Vec::new(),
-        marked_on: fingerprint(&now),
+        marked_on: (fingerprint(&now), 0),
         every: false,
         files: 0,
         finished: true,

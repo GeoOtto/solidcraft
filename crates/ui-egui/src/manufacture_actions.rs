@@ -124,7 +124,7 @@ pub(crate) struct Checked {
     /// Its marks for the playback's timeline.
     pub(crate) marks: Vec<PlayMark>,
     /// The fingerprint of the toolpaths the marks were last handed in on.
-    pub(crate) marked_on: u64,
+    pub(crate) marked_on: (u64, u64),
     /// Whether it checked every operation's flutes ([`Check::every`]).
     pub(crate) every: bool,
     /// The number of the fixture files it went by ([`Check::files`]): a vise file changed on the
@@ -590,8 +590,12 @@ pub(crate) fn marks_holding(marks: &[PlayMark], checked: &Toolpaths, now: &Toolp
 
 /// What `done` has to show on the playback, `now` being the toolpaths there are. An empty list says
 /// they were looked through and nothing was found, so it is given only for a check that ran to its
-/// end on every one of them; `None`: not checked.
-fn marks_now(done: &Checked, now: &Toolpaths) -> Option<Vec<PlayMark>> {
+/// end on every one of them; `None`: not checked, or not with the fixture files as they are now
+/// (`files`, [`Check::files`]).
+fn marks_now(done: &Checked, now: &Toolpaths, files: u64) -> Option<Vec<PlayMark>> {
+    if done.files != files {
+        return None;
+    }
     let marks = marks_holding(&done.marks, &done.toolpaths, now);
     (done.finished && (!marks.is_empty() || same_toolpaths(&done.toolpaths, now))).then_some(marks)
 }
@@ -600,11 +604,9 @@ fn marks_now(done: &Checked, now: &Toolpaths) -> Option<Vec<PlayMark>> {
 ///
 /// What `cam.simulate` reads besides the toolpaths is all in the design, so the design's revision
 /// covers it: the machine, the tools and their holders, the stock (a stock body is a design body)
-/// and the setup's zero. It reads no file today (library fixtures are "not checked yet"). When it
-/// starts reading fixture models from the library folder, each model's content hash and the folder
-/// setting must join this key (never path, size and modified time: a copy over the shared drive
-/// can keep the time, and its clock can drift), or a changed or restored model would leave an old
-/// answer standing (Verify Vera, on #339 and #333).
+/// and the setup's zero. The fixture models and the library file are read from the library folder,
+/// so `files` tells whether they are the ones it went by ([`fixture_files_of`]; Verify Vera, on
+/// #339 and #333).
 ///
 /// `every` is the Preferences switch now: a check made with the other setting answered another
 /// question (with it on, the flutes of operations made against the part are checked too).
@@ -676,9 +678,10 @@ fn checked(
         Err(_) => (Vec::new(), Vec::new()),
     };
     let outcome = outcome_of(setup, "cam.simulate", answer);
-    let marked_on = fingerprint(&end);
+    let files_now = fixture_files_of(at.0);
+    let marked_on = (fingerprint(&end), files_now);
     let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, files, finished, left };
-    let marks = marks_now(&done, &end);
+    let marks = marks_now(&done, &end, files_now);
     app.manufacture_actions.check.done = Some(done);
     crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
 }
@@ -748,9 +751,10 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         checked(app, ctx, &started.run.setup, started.revision, &started.toolpaths, started.every, files, answer);
     }
     // A toolpath made again with no edit to the design (a library on the shared drive changed):
-    // that operation's marks are taken off the timeline until the next check.
+    // that operation's marks are taken off the timeline until the next check. A fixture file found
+    // changed takes all of them off.
     let c = &mut app.manufacture_actions.check;
-    let shown = fingerprint(&c.now);
+    let shown = (fingerprint(&c.now), c.files);
     let mut remark = None;
     if let Some(d) = c.done.as_mut()
         && Some(d.setup.as_str()) == setup
@@ -758,7 +762,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         && d.marked_on != shown
     {
         d.marked_on = shown;
-        remark = Some((d.setup.clone(), marks_now(d, &c.now)));
+        remark = Some((d.setup.clone(), marks_now(d, &c.now, c.files)));
     }
     if let Some((id, marks)) = remark {
         crate::manufacture_playback_view::set_marks(app, ctx, &id, marks);
@@ -795,7 +799,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let setup = started.run.setup.clone();
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();
-    let marked_on = fingerprint(&toolpaths);
+    let marked_on = (fingerprint(&toolpaths), c.files);
     let (every, files) = (started.every, c.files);
     let id = setup.clone();
     c.done = Some(Checked {

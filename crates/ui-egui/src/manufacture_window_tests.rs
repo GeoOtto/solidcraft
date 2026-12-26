@@ -1379,7 +1379,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
         outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true, "alerts": ["Face 1, move 3: the tool cuts into the part"]})),
         problems: vec![(first.clone(), 1)],
         marks: Vec::new(),
-        marked_on: 0,
+        marked_on: (0, 0),
         every: h.app.manufacture_actions.check.every,
         files: h.app.manufacture_actions.check.files,
         finished: true,
