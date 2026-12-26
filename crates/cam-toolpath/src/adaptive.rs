@@ -292,8 +292,12 @@ fn plan_entering<K: Regions>(
     Ok(plan)
 }
 
-/// The entry helix radii tried in turn: the one asked for, then each of [`HELIX_RADII`] smaller
-/// than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
+/// A set helix that doesn't fit is tried this much smaller (fractions of it), down to the largest of
+/// [`HELIX_RADII`]: a wide helix is quicker down than a narrow one at the same ramp angle.
+const SMALLER_HELIX: [f64; 6] = [0.95, 0.9, 0.8, 0.7, 0.6, 0.5];
+
+/// The entry helix radii tried in turn: the one asked for, then each of [`SMALLER_HELIX`] and
+/// [`HELIX_RADII`] smaller than it (a set helix that doesn't fit is made smaller, with a note, rather than the area left
 /// uncut), or [`HELIX_RADII`] alone when none is asked for. A tool known not to cut at its centre
 /// keeps the asked helix only (Vera: a smaller orbit can leave a post its dead centre rides down
 /// onto); a piece it doesn't fit is left uncut and named ([`NoEntry`]).
@@ -304,7 +308,10 @@ fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
     let mut radii: Vec<f64> = match helix {
         Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
-        Some(h) => std::iter::once(h).chain(smaller.filter(|s| *s < h)).collect(),
+        Some(h) => {
+            let between = SMALLER_HELIX.iter().map(|f| f * h).filter(|s| *s > HELIX_RADII[0] * cutter.radius);
+            std::iter::once(h).chain(between).chain(smaller.filter(|s| *s < h)).collect()
+        }
         None => smaller.collect(),
     };
     if plunge && cutter.centre_cutting != Some(false) {
@@ -6074,9 +6081,10 @@ fn findings_of<K: Regions>(
     let zone = corner_zone(ae);
     let spacing = sample_spacing(r);
     // A set helix that didn't fit was made smaller to fit (George's screenshot 2026-12-09: a
-    // whole area left uncut for want of room for the asked helix).
+    // whole area left uncut for want of room for the asked helix). One entered from the air beside
+    // the stock comes straight down there and needs none.
     if let Some(asked) = plan.asked_helix {
-        for piece in plan.pieces.iter().filter(|p| p.helix < asked - TOL) {
+        for piece in plan.pieces.iter().filter(|p| p.seed.is_none() && p.helix < asked - TOL) {
             out.push(Finding {
                 at: at3(piece.centre),
                 kind: FindingKind::note(

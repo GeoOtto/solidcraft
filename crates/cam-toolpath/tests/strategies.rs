@@ -4998,10 +4998,10 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     assert!((pieces[0].helix - 2.5).abs() < 1e-12);
     // A set helix that doesn't fit is made smaller to fit, with a note, never the area left uncut
     // (George's screenshot 2026-12-09): a 19 mm wide strip leaves the centre 9 mm of room, and a
-    // 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across); half the tool radius fits.
+    // 19.5 mm hole needs a centre circle of radius 4.75 (9.5 across); a tenth less fits.
     let strip = [region(rect(0.0, 0.0, 19.0, 80.0), vec![])];
     let plan = adaptive::plan(&K, &strip, Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, 0.0, 1.0, Some(4.75), Stop::NEVER).unwrap();
-    assert!(plan.no_entry.is_empty() && (plan.pieces[0].helix - 2.5).abs() < 1e-12, "{plan:?}");
+    assert!(plan.no_entry.is_empty() && (plan.pieces[0].helix - 4.275).abs() < 1e-12, "{plan:?}");
     let mut q = p.clone();
     q.ramp_angle = Some(3f64.to_radians());
     q.helix_diameter = Some(19.5);
@@ -5011,7 +5011,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
     assert!(!tp.moves.is_empty() && !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "{:?}", tp.findings);
     assert!(
         tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, lengths } if text.starts_with("Entry helix made smaller")
-            && (lengths[0] - 15.0).abs() < 1e-9 && (lengths[1] - 19.5).abs() < 1e-9)),
+            && (lengths[0] - 18.55).abs() < 1e-9 && (lengths[1] - 19.5).abs() < 1e-9)),
         "{:?}",
         tp.findings
     );
@@ -8691,6 +8691,11 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
     }
     // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
     assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
+    // A helix set for it changes nothing out there, and isn't said to have been made smaller.
+    let set = Passes { ramp_angle: Some(2f64.to_radians()), helix_diameter: Some(19.0), ..passes(0.0, -6.0, 3.0, 4.0) };
+    let set = generate(&K, &setup(), &outside_op(set), &tool(), &geo).unwrap();
+    assert_eq!(level_entries(&set), entries);
+    assert!(!set.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("helix"))), "{:?}", set.findings);
 }
 
 #[test]
