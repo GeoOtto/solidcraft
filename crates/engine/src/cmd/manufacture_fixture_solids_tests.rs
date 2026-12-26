@@ -50,8 +50,8 @@ pub(crate) fn write_vise_less(dir: &std::path::Path, cuts: &[(&str, [i32; 3], [i
 }
 
 /// A vise whose bed and the housing behind its fixed jaw are one body, with a nut on the bed
-/// between the jaws, written into `dir`.
-pub(crate) fn vise_with_housing(dir: &std::path::Path) -> FixtureDef {
+/// between the jaws, written into `dir`; with the design it is drawn in.
+pub(crate) fn vise_with_housing(dir: &std::path::Path) -> (FixtureDef, Session) {
     let mut s = Session::default();
     let mut run = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
     let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
@@ -72,7 +72,7 @@ pub(crate) fn vise_with_housing(dir: &std::path::Path) -> FixtureDef {
     if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
         part.bodies.push("Nut".into());
     }
-    def
+    (def, s)
 }
 
 pub(crate) fn vise(sha256: &str) -> FixtureDef {

@@ -439,7 +439,7 @@ fn the_room_over_a_stepped_jaws_step_is_free() {
 #[test]
 fn the_open_bed_beside_a_vises_housing_is_free_and_a_nut_under_the_part_is_not() {
     let dir = folder();
-    let def = vise_with_housing(dir.path());
+    let (def, s) = vise_with_housing(dir.path());
     let mut st = setup(stock(), def, FixtureConfig { grip: Some(10.0), ..plain() });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);

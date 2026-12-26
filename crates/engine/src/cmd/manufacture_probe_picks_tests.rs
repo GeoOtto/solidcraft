@@ -266,7 +266,7 @@ fn a_vise_is_measured_where_its_jaws_are() {
 fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
     let dir = folder();
     let mut s = job(blank(), Some(on_parallels()), dir.path());
-    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].def = vise_with_housing(dir.path());
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].def = vise_with_housing(dir.path()).0;
     let picks = [-1.0, 1.0].map(|y| clicked(&s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, y, 0.0]));
     let hits = |s: &Session, op: &Value, t: &Toolpath| {
         let su = setup(s);
