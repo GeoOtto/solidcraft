@@ -141,7 +141,6 @@ fn holes_fill_faces_move_and_the_setup_takes_the_copy() {
     assert!(!h.app.session.body_visible("Part casting") && h.app.session.body_visible("Part"));
     // Picked as a body like any other, the changed copy is as good; one with nothing changed says
     // there is nothing to cut.
-    let mut f = form(&h);
     f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::Body);
     f.stock.picked = vec!["Part casting".into()];
     f.stock.read_still_part(&h.app.session);

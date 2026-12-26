@@ -2014,10 +2014,12 @@ fn stock_shapes_and_fixture_kinds_are_on_one_line_and_fixtures_three_across() {
     use solidcraft_engine::doc::manufacture::model::FixtureDef;
     crate::i18n::install();
     let (mut h, mut f) = new_setup_open();
-    f.workholding.folder = "/none".into();
+    h.app.preferences.cam_fixture_library = "/none".into();
+    let panel = Panel::new(236.0);
+    panel.frame(&mut h.app, &mut f, Vec::new());
+    f.workholding.library_note = None;
     f.workholding.library = (0..4).map(|k| FixtureDef { id: format!("v{k}"), name: format!("PN-{k}00"), ..vise() }).collect();
     f.workholding.library[3].nickname = Some("Big blue".into());
-    let panel = Panel::new(236.0);
     for _ in 0..3 {
         panel.frame(&mut h.app, &mut f, Vec::new());
     }
@@ -2035,11 +2037,12 @@ fn stock_shapes_and_fixture_kinds_are_on_one_line_and_fixtures_three_across() {
     h.app.preferences.cam_fixture_pictures = false;
     panel.frame(&mut h.app, &mut f, Vec::new());
     assert!(rect("cam:fix-piece:v0").top() >= rect("cam:fix-piece:v3").bottom(), "one to a line");
-    f.workholding.build.find = "blue".into();
+    let top = rect("cam:fix-piece:v3").top();
+    f.workholding.build.find = "pn-2".into();
     panel.frame(&mut h.app, &mut f, Vec::new());
-    assert!(crate::scenario::rect_of("cam:fix-piece:v0").is_none());
-    panel.press(&mut h.app, &mut f, "cam:fix-piece:v3");
-    assert_eq!(f.workholding.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["v3"]);
+    assert_eq!(rect("cam:fix-piece:v2").top(), top, "the one found is the first line");
+    panel.press(&mut h.app, &mut f, "cam:fix-piece:v2");
+    assert_eq!(f.workholding.uses.iter().map(|u| u.def.id.as_str()).collect::<Vec<_>>(), ["v2"]);
 }
 
 /// With no fixture the form says so where the fixture goes and again over Save; a fixture picked

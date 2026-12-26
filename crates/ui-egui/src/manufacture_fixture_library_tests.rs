@@ -285,8 +285,7 @@ fn listed(root: &Path) -> (Harness, String) {
     let folder = root.to_string_lossy().to_string();
     let part = |body: &str, role: &str| json!({"name": role, "bodies": [body], "role": role});
     let made = |id: &str, name: &str, kind: &str, more: Value| {
-        let mut v =
-            json!({"id": id, "name": name, "kind": kind, "source": "test", "model": {"path": format!("{id}.step"), "sha256": "1".repeat(64)}});
+        let mut v = json!({"id": id, "name": name, "kind": kind, "source": "test", "model": {"path": "Shop vise.step", "sha256": ""}});
         for (k, x) in more.as_object().unwrap() {
             v[k] = x.clone();
         }
@@ -303,11 +302,14 @@ fn listed(root: &Path) -> (Harness, String) {
             "seat": {"frame": frame(50.0), "jaw_height": 40.0},
         }),
     );
-    let riser = made("riser", "PN-200", "plate", json!({"nickname": "Tall one", "parts": [part("Base", "base")], "stations": [frame(100.0)]}));
+    let riser = made("riser", "PN-200", "plate", json!({"nickname": "Tall one", "parts": [part("Body", "base")], "stations": [frame(100.0)]}));
+    vise_model(root);
     let mut h = Harness::new();
-    for fixture in [&vise, &riser] {
-        run(&mut h.app, "cam.fixtures.save", json!({"folder": folder, "fixture": fixture})).unwrap();
+    for f in [vise, riser] {
+        run(&mut h.app, "cam.fixtures.save", json!({"folder": folder, "fixture": f})).unwrap();
     }
+    let saved = run(&mut h.app, "cam.fixtures.library", json!({"folder": folder})).unwrap();
+    let [vise, riser] = ["vise", "riser"].map(|id| saved["fixtures"].as_array().unwrap().iter().find(|f| f["id"] == id).unwrap().clone());
     let setup = json!({
         "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]},
         "workholding": [{"def": vise, "config": {"on": {"fixture": "riser", "station": 1}}}, {"def": riser, "config": {}}],

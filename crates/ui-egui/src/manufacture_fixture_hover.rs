@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use solidcraft_engine::cmd::manufacture_jaw_versions::picture_key;
 use solidcraft_engine::doc::manufacture::model::FixtureDef;
+use solidcraft_theme::Tokens;
 
 use crate::ui_kit;
 
@@ -109,7 +110,7 @@ pub(crate) fn paint(ui: &egui::Ui, area: egui::Rect, folder: &str, what: What<'_
     let scale = (area.width() / texture.size.x).min(area.height() / texture.size.y).min(1.0);
     let at = egui::Rect::from_center_size(area.center(), texture.size * scale);
     let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    ui.painter().image(texture.id, at, whole, egui::Color32::WHITE);
+    ui.painter().image(texture.id, at, whole, Tokens::get().figure_white);
 }
 
 impl Pictures {
