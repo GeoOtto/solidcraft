@@ -161,12 +161,19 @@ impl Path {
         }
         let f = self.feeds.cutting;
         let mut along = 0.0;
+        // The stretches not yet passed: a long pass has thousands of them, and of segments.
+        let mut ahead = slow;
         for s in segs {
             let len = s.length();
+            while let [(_, b, _), rest @ ..] = ahead
+                && *b <= along
+            {
+                ahead = rest;
+            }
             // The cuts inside this segment, as parameters, with the factor after each.
-            let mut marks: Vec<(f64, f64)> = vec![(0.0, factor_at(slow, along + 0.5 * len.min(TOL)))];
-            for &(a, b, k) in slow {
-                for (x, after) in [(a, k), (b, factor_at(slow, b + TOL))] {
+            let mut marks: Vec<(f64, f64)> = vec![(0.0, factor_at(ahead, along + 0.5 * len.min(TOL)))];
+            for (i, &(a, b, k)) in ahead.iter().enumerate().take_while(|(_, s)| s.0 < along + len) {
+                for (x, after) in [(a, k), (b, factor_at(ahead.get(i..).unwrap_or(&[]), b + TOL))] {
                     let t = (x - along) / len.max(TOL);
                     if t > 1e-9 && t < 1.0 - 1e-9 && (x - along) > TOL && (along + len - x) > TOL {
                         marks.push((t, after));
@@ -336,9 +343,10 @@ impl Path {
     }
 }
 
-/// The feed factor at `x` mm along: the factor of the stretch of `slow` holding it, else 1.
+/// The feed factor at `x` mm along: the factor of the stretch of `slow` (sorted and apart) holding
+/// it, else 1.
 fn factor_at(slow: &[(f64, f64, f64)], x: f64) -> f64 {
-    slow.iter().find(|(a, b, _)| *a <= x && x < *b).map_or(1.0, |s| s.2)
+    slow.iter().take_while(|s| s.0 <= x).find(|s| x < s.1).map_or(1.0, |s| s.2)
 }
 
 fn same(a: Vec3, b: Vec3) -> bool {
@@ -347,4 +355,49 @@ fn same(a: Vec3, b: Vec3) -> bool {
 
 pub(crate) fn v3(p: Vec2, z: f64) -> Vec3 {
     [p.x, p.y, z]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long pass at a light load has thousands of lines and arcs and thousands of feed changes: with
+    /// each looked at for each, one level of a plain block took 50 s. Here 20,000 of either, and every
+    /// piece runs at the feed of the stretch its middle lies in.
+    #[test]
+    fn a_long_pass_with_many_feed_changes_gets_the_right_feeds_at_once() {
+        const N: usize = 20_000;
+        let at = |i: usize| Vec2::new(i as f64 * 0.7, 0.0);
+        let segs: Vec<Seg2> = (0..N).map(|i| Seg2::Line { a: at(i), b: at(i + 1) }).collect();
+        // Within one line, over an end of it, and right up to the next.
+        let slow: Vec<(f64, f64, f64)> = (0..N)
+            .map(|i| {
+                let from = i as f64 * 0.7 + 0.2;
+                (from, from + [0.3, 0.6, 0.7][i % 3], [0.5, 0.8][i % 2])
+            })
+            .collect();
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 100.0,
+            ramp: 100.0,
+            coolant: solidcraft_cam_model::Coolant::Off,
+            feed_plane: None,
+            light_cuts: 1.0,
+            both_ways: false,
+        };
+        let mut path = Path::new(feeds);
+        path.segs_at_slowed(&segs, 0.0, &slow);
+        assert!((path.moves.last().unwrap().to[0] - N as f64 * 0.7).abs() < 1e-6);
+        assert!(path.moves.len() > 2 * N);
+        let mut from = 0.0;
+        for m in &path.moves {
+            let mid = 0.5 * (from + m.to[0]);
+            // The stretch that begins last before it.
+            let i = ((mid - 0.2) / 0.7).floor();
+            let f = if i < 0.0 { 1.0 } else { slow.get(i as usize).filter(|s| mid < s.1).map_or(1.0, |s| s.2) };
+            assert!((m.feed - 1000.0 * f).abs() < 1e-9, "{from} to {}: {} for {}", m.to[0], m.feed, 1000.0 * f);
+            from = m.to[0];
+        }
+    }
 }
