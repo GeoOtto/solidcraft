@@ -44,7 +44,7 @@ Entry per level is unchanged: ramp on the first loop if set, else a plunge.
 - `an_island_close_to_the_wall`: the passes bunch on the near side, and the stepover there is <= s.
 - `no_island_is_unchanged`: the moves are byte-identical to today on the pocket test parts.
 - A fallback test: a forced-coarse grid that can't cover. It gets erosion rings plus the Note.
-- Speed: the engine's pocket timing on the 2-10865 look-alike before and after (target under 0.5 s).
+- Speed: the engine's pocket timing on the trial part look-alike before and after (target under 0.5 s).
 
 ## Not in this plan
 

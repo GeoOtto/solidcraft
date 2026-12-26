@@ -1,7 +1,7 @@
 # Plan: reading scanned prints
 
 Piece E2's second half: reading a print that is only a picture. Many customer RFQ prints are scans, and so is
-one of George's four samples (RCO49280-08.001: one 300 dpi page, no text layer). Today the reader gives such
+one of George's four samples (one 300 dpi page, no text layer). Today the reader gives such
 a page no rows and warns "page 1 is a picture of the print with no text".
 
 ## What does the reading
@@ -22,7 +22,7 @@ commands. So:
    box_px [[x0,y0],[x1,y1]], turned: 0|90, size_px}`. Each span is one run of text as printed. The
    assistant does not interpret it: no kinds, values or tolerances. The rule for the assistant is "write
    what is printed, symbols as Unicode (Ø ± ° ⌴ ⌵ ↧), one span per printed line piece".
-   Added after trial 8 (RCO scan, 2026-12-10): `turned` is 0/90/180/270 counter-clockwise *as the
+   Added after trial 8 (scan, 2026-12-10): `turned` is 0/90/180/270 counter-clockwise *as the
    picture is viewed*, so on a picture stored on its side upright text is 270. Each span also carries
    `callout`, a number the assistant gives each callout it sees: spans with one number are read as one
    callout and never joined with others. Handwritten notes beside printed sizes joined them by nearness
@@ -71,11 +71,11 @@ is read.**
   that the picture comes out byte-for-byte with the right pixel-to-mm transform. A hand-written spans file
   runs through `--scan-spans` and checks the kinds and values, the scan source, `needs_review`, no
   `in_tolerance`, and the crop names. No customer picture goes into the repo.
-- Trial on RCO49280-08.001 on George's PC: the assistant's spans are compared with a hand count of the
+- Trial on that sample on George's PC: the assistant's spans are compared with a hand count of the
   print's callouts, and misses and misreads are reported, never hidden.
 
 ## Pull requests
 
 1. `cam-print-scan-picture`: `--page-picture` and the transform (io + CLI).
 2. `cam-print-scan-spans`: `--scan-spans`, the scan source through print.features, crops.
-3. Trial on RCO, then E4's accept-in-the-panel comes with the list panel.
+3. Trial on that sample, then E4's accept-in-the-panel comes with the list panel.

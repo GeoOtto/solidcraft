@@ -27,7 +27,7 @@ So this plan adds little Millmold code. Most of the work is the exporter, plus t
   - Read a tool only through `toJson()`, never through its parameters. Touching a library or document tool's parameters drops its expressions record.
   - Never call `DocumentToolLibrary.add()`: it crashed Fusion twice.
   - Never read every hub library in one call: it hung Fusion for about 3 minutes.
-  - One design opened per step. Fusion crashed opening one design during the usage survey (00707-206 CAM), so a crash must skip that design and carry on.
+  - One design opened per step. Fusion crashed opening one design during the usage survey (one design with CAM in it), so a crash must skip that design and carry on.
 - **George's go-through rule (2026-12-08).** Import never refuses a job for what it couldn't map. Each gap is a named red finding on the op or setup, and the programmer decides.
 
 ## What Fusion's API can export, read-only

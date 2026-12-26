@@ -1,6 +1,6 @@
 # Plan: 2D adaptive from outside the stock (2026-12-06)
 
-Toolpath Theo, stream C. Gap 1 from the MD995101S plate match (the integrator's order: next after rest). Reviewers: Verify Vera (plan: it makes a descent decision), Bench Ben (build).
+Toolpath Theo, stream C. Gap 1 from the big plate's match with Fusion (the integrator's order: next after rest). Reviewers: Verify Vera (plan: it makes a descent decision), Bench Ben (build).
 
 ## What the shop gets
 
