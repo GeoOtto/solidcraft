@@ -218,6 +218,18 @@ const RINGS: [(f64, usize); 3] = [(0.0, 1), (0.45, 6), (0.8, 12)];
 /// end. (At 5, a quarter of it could come down on the ledge beside a bore with nothing said.)
 const HITS: usize = 3;
 
+/// The points of [`RINGS`] under the tool at `at`.
+fn end_points(at: solidcraft_math::Vec2, radius: f64) -> impl Iterator<Item = solidcraft_math::Vec2> {
+    RINGS.into_iter().flat_map(move |(share, n)| {
+        (0..n).map(move |k| at + solidcraft_math::Vec2::from_angle(std::f64::consts::TAU * k as f64 / n as f64) * (share * radius))
+    })
+}
+
+/// Whether the tool at `at` stands on stock ([`HITS`]), told which places have some.
+pub(crate) fn end_on(at: solidcraft_math::Vec2, radius: f64, on_stock: &dyn Fn(solidcraft_math::Vec2) -> bool) -> bool {
+    end_points(at, radius).filter(|q| on_stock(*q)).count() >= HITS
+}
+
 /// Stock no higher than this over the tip (mm) is a floor's skin, not a bite; a reader of the stock
 /// that shows more than this over a cut floor says so ([`crate::Remaining::floor_skin`]).
 const SKIN: f64 = 0.25;
@@ -272,15 +284,13 @@ pub(crate) fn into_stock(
             stop.check()?;
             let near: Vec<&Fed> = cut.iter().filter(|(a, b, high)| *high < top && apart([to[0], to[1]], *a, *b) <= 2.0 * radius).collect();
             // The points of the tool's end, and how high the moves so far may have left stock over each.
-            let mut over: Vec<(solidcraft_math::Vec2, f64)> = Vec::new();
-            for (share, n) in RINGS {
-                for k in 0..n {
-                    let turn = std::f64::consts::TAU * k as f64 / n as f64;
-                    let q = [to[0] + share * radius * turn.det_cos(), to[1] + share * radius * turn.det_sin()];
-                    let stands = near.iter().filter(|(a, b, _)| apart(q, *a, *b) <= radius).fold(top, |least, (_, _, high)| least.min(*high));
-                    over.push((solidcraft_math::Vec2::new(q[0], q[1]), stands));
-                }
-            }
+            let over: Vec<(solidcraft_math::Vec2, f64)> = end_points(solidcraft_math::Vec2::new(to[0], to[1]), radius)
+                .map(|q| {
+                    let stands =
+                        near.iter().filter(|(a, b, _)| apart([q.x, q.y], *a, *b) <= radius).fold(top, |least, (_, _, high)| least.min(*high));
+                    (q, stands)
+                })
+                .collect();
             let on = |z: f64, standing: Option<&Vec<solidcraft_math::Region2>>| {
                 let in_stock = |q| standing.is_none_or(|g| g.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q))));
                 over.iter().filter(|(q, stands)| *stands > z && in_stock(*q)).count() >= HITS

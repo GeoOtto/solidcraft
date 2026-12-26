@@ -835,7 +835,7 @@ pub fn rough_outside<K: Regions + Sync>(
     let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
     let skin = known.map_or(0.0, Remaining::floor_skin);
     if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
-        got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
+        got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth, no_ramp: s.ramp_angle.is_none() } });
     }
     // One warning per toolpath, not one a level.
     let mut seen = std::collections::BTreeSet::new();

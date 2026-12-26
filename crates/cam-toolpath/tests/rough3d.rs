@@ -3644,3 +3644,48 @@ fn passes_stay_beside_the_stock_that_is_left_and_do_not_go_round_the_part() {
     let long = cut_length(&got.moves);
     assert!(long < 1350.0, "{long:.0} of cutting moves for the lump");
 }
+
+/// With no ramp set the tool goes straight down: over a bore it fits in where there is one in the
+/// pocket, and where there is none it says so in red, once. It said nothing, and stood partly on the
+/// ledge beside the bore (2026-12-26).
+#[test]
+fn with_no_ramp_the_tool_comes_down_over_a_bore_or_says_it_goes_into_stock() {
+    struct Bored(Option<f64>);
+    impl Remaining for Bored {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            let holes = self.0.map(|r| Loop2::circle(Vec2::new(17.0, -6.0), r).reversed()).into_iter().collect();
+            Ok(if low < 16.0 { vec![Region2 { holes, ..square(45.0) }] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(16.0)
+        }
+    }
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-45.0, -45.0, -5.0), Vec3::new(45.0, 45.0, 16.0)));
+    let pocket = ok(solidcraft_kernel::box_solid(Vec3::new(-29.0, -17.0, 7.0), Vec3::new(29.0, 17.0, 20.0)));
+    let body = ok(solidcraft_kernel::boolean(&block, &pocket, solidcraft_kernel::BoolOp::Cut)).expect("a body");
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for (bore, ramp, into) in
+        [(Some(5.2), None, false), (Some(7.0), None, false), (Some(3.0), None, true), (None, None, true), (None, Some(0.05), false)]
+    {
+        for beside in [true, false] {
+            let stock = Bored(bore);
+            let s = Rough3d { top: 16.0, bottom: 7.0, stepdown: 4.5, ae: 1.5, ramp_angle: ramp, ..settings() };
+            let outside = beside.then_some(Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true });
+            let got =
+                rough_outside(&K, &part, &stack, cutter, &[square(40.0)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, outside).unwrap();
+            let said: Vec<_> = got
+                .findings
+                .iter()
+                .filter_map(|f| match f.kind {
+                    FindingKind::StraightIntoStock { depth, no_ramp } => Some((depth, no_ramp)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(said.len(), usize::from(into), "bore {bore:?}, ramp {ramp:?}, from outside {beside}: {:?}", got.findings);
+            assert!(said.iter().all(|(depth, no_ramp)| *no_ramp && (4.0..5.0).contains(depth)), "{said:?}");
+            assert!(!level_cuts(&got.moves).is_empty());
+        }
+    }
+}
