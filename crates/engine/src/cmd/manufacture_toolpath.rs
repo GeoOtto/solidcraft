@@ -284,7 +284,7 @@ impl Frame {
         self.point_in(arr(p))[2]
     }
 
-    fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
+    pub(super) fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
         resolve::frame_plane(self.origin, self.x, self.z, z).map_err(|e| e.to_string())
     }
 }
@@ -2462,7 +2462,7 @@ fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
 }
 
 /// The rectangle over the X and Y of two corners.
-fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
+pub(super) fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
     let outer = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
     Region2 { outer, holes: Vec::new() }
 }
