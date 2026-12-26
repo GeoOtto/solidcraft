@@ -2082,13 +2082,17 @@ fn setup_mark(app: &SolveApp, ui: &egui::Ui, row: &egui::Response, lines: &[crat
     if lines.is_empty() {
         return;
     }
-    let size = ui_kit::row_height() * 0.7;
-    let at = egui::Rect::from_center_size(egui::pos2(row.rect.right() - size * 0.6, row.rect.center().y), egui::vec2(size, size));
-    if lines.iter().any(|l| l.red) {
-        crate::icons::paint_icon(ui.painter(), at, "warning", 1.0);
+    let t = solidcraft_theme::Tokens::get();
+    // A red line counts in red, as on a toolpath's row.
+    let red = lines.iter().filter(|l| l.red).count();
+    let at = if red > 0 {
+        rows::pill(ui, row.rect.right_center(), red, t.error)
     } else {
-        ui.painter().circle_filled(at.center(), size * 0.2, solidcraft_theme::Tokens::get().accent);
-    }
+        let size = ui_kit::row_height() * 0.7;
+        let at = egui::Rect::from_center_size(egui::pos2(row.rect.right() - size * 0.6, row.rect.center().y), egui::vec2(size, size));
+        ui.painter().circle_filled(at.center(), size * 0.2, t.accent);
+        at
+    };
     let words = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     crate::scenario::publish_target(&format!("cam:setup-mark:{id}"), at);
     let mark = ui.interact(at, ui.scope_id().with(("cam_setup_mark", id)), egui::Sense::click()).on_hover_text(words);
@@ -2142,7 +2146,11 @@ fn program_view(
             s["operations"].as_array().into_iter().flatten().filter(|o| o["suppressed"] != true).filter_map(|o| o["id"].as_str()).collect();
         let cut_time = made.cut_time(&live);
         let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
-        let mark = if lines.is_empty() { 0.0 } else { ui_kit::row_height() * 0.9 };
+        let mark = match lines.iter().filter(|l| l.red).count() {
+            0 if lines.is_empty() => 0.0,
+            0 => ui_kit::row_height() * 0.9,
+            red => Marks::width(ui, red),
+        };
         let (name, detail) = setup_words(program, s);
         let open = !w.folded.contains(&id);
         let time_room = cut_time_room(ui, cut_time.as_ref());
