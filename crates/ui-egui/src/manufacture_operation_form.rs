@@ -1547,7 +1547,7 @@ impl OperationForm {
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
             }
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain, sides: _ } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -2793,6 +2793,7 @@ impl OperationForm {
                     tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
+                    sides: Vec::new(),
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },

@@ -284,6 +284,12 @@ pub enum Strategy {
         /// false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open_chain: bool,
+        /// The loops (with `open_chain`, the runs of edges) cut on another side than `side`, each by
+        /// one of the picks on it (George, 2026-12-26: "The side selection should be per loop").
+        /// All picks on one loop share its side; one whose edge is not in `edges` is not read.
+        /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<LoopSide>,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -1441,6 +1447,14 @@ pub enum Side {
     On,
 }
 
+/// The side one loop of a [`Strategy::Contour2d`] is cut on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopSide {
+    /// One of the operation's `edges`, on that loop.
+    pub edge: String,
+    pub side: Side,
+}
+
 /// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;
 /// the shop sets its own in shop defaults).
 pub const DEFAULT_CHAMFER_CUSP: f64 = 0.0254;
@@ -1479,6 +1493,23 @@ impl EdgeProfile {
 pub const DEFAULT_DRILL_FEED_HEIGHT: f64 = 2.5;
 
 impl Strategy {
+    /// A 2D contour's cut of only `picks`, all on `on`; `None` for any other strategy. On the line
+    /// there is one pass with no stock to leave: nothing to step toward and no wall.
+    #[must_use]
+    pub fn contour_on(&self, on: Side, picks: Vec<String>) -> Option<Strategy> {
+        let mut one = self.clone();
+        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, sides, .. } = &mut one else { return None };
+        *edges = picks;
+        *side = on;
+        sides.clear();
+        if on == Side::On {
+            passes.radial_stock_to_leave = 0.0;
+            *stepovers = 1;
+            *finish_passes = 0;
+        }
+        Some(one)
+    }
+
     /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
     /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
     /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
