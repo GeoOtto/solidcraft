@@ -2248,10 +2248,18 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { .. })).unwrap();
     assert_eq!((e.move_index, e.kind, e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
     assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
-    // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
-    // second (after a rapid) meets the skin.
-    let r = cut_then(vec![rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
-    assert_eq!(rapids_into_stock(&r), vec![4], "{:?}", r.events);
+    // 3. The same way up in two rapids, or three, is no more than in one: what is over the tool's
+    // top is still met, by the rapid that gets there.
+    let up = |z: f64| rapid([50.0, 20.0, z]);
+    let r = cut_then(vec![up(15.0), up(17.0), up(60.0)], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
+    let r = cut_then(vec![up(15.0), up(80.0)], 60.0);
+    assert_eq!(rapids_into_stock(&r), vec![3, 4], "{:?}", r.events);
+    let e = r.events.iter().find(|e| e.move_index == 4).unwrap();
+    assert!(!e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }, "{e:?}");
+    // One after a rapid that was not such a climb is checked whole.
+    let r = cut_then(vec![rapid([50.01, 20.0, 15.0]), rapid([50.01, 20.0, 60.0])], 20.0);
+    assert!(rapids_into_stock(&r).contains(&4), "{:?}", r.events);
     // 4. Moved 0.01 across while climbing: not straight up, checked whole.
     let r = cut_then(vec![rapid([50.01, 20.0, 60.0])], 20.0);
     assert_eq!(rapids_into_stock(&r), vec![3], "{:?}", r.events);
@@ -2260,9 +2268,9 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     let named = mv(MoveKind::Section { name: "depth 2".into(), finishing: false }, [50.0, 20.0, 10.0], 0.0);
     let r = cut_then(vec![named.clone(), rapid([50.0, 20.0, 60.0])], 20.0);
     assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
-    // A rapid between them still makes the climb checked whole.
-    let r = cut_then(vec![named, rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
-    assert_eq!(rapids_into_stock(&r), vec![5], "{:?}", r.events);
+    // Also between two climbs.
+    let r = cut_then(vec![up(15.0), named, up(60.0)], 20.0);
+    assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
 }
 
 #[test]
@@ -4899,6 +4907,20 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     let plain = check_part(&p, &necked, Some(&block()), None, &opts).unwrap();
     let said = check_part(&p, &necked, Some(&SaysMisses(block())), None, &opts).unwrap();
     assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
+    // The same way up in two rapids reads as in one: clear beside the wall, and into the shelf a
+    // hit by the second, which is the one that gets there.
+    let two = path(vec![
+        rapid([-10.0, -5.0, 30.0]),
+        rapid([-10.0, -5.0, 10.0]),
+        line([40.0, -5.0, 10.0]),
+        rapid([40.0, -5.0, 14.0]),
+        rapid([40.0, -5.0, 30.0]),
+    ]);
+    let said = check_part(&two, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
+    assert!(said.events.is_empty() && said.min_clearance[3].is_none() && said.min_clearance[4].is_none(), "{said:?}");
+    let said = check_part(&two, &flat(10.0), Some(&SaysMisses(shelf())), None, &opts).unwrap();
+    let hits: Vec<usize> = said.events.iter().filter(|e| matches!(e.kind, EventKind::PartCollision { .. })).map(|e| e.move_index).collect();
+    assert!(!hits.is_empty() && hits.iter().all(|m| *m == 4), "{:?}", said.events);
     // After a rapid (not out of a cut) the climb is checked whole too.
     let q = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([40.0, -5.0, 10.0]), rapid([40.0, -5.0, 30.0])]);
     let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();

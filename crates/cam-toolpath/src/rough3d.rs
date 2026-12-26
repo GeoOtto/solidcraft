@@ -2372,21 +2372,24 @@ impl<K: Regions + Sync> Job<'_, K> {
                     }
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
+                    let joined = crate::joined::joined(self.kernel, moves.clone(), &area, crate::joined::straying(s.tolerance, s.ae), stop)?;
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
-                    // are never touched). A level that fails is tried again with the coarser
+                    // are never touched), as it was before its short cuts were joined where the
+                    // joined ones aren't. A level that fails is tried again with the coarser
                     // outline, then left and named, so the rest of the toolpath is still made.
-                    let proved = verify(part, stack, None, &moves, start.flatten(), s.tolerance, surface_stop);
+                    let proved =
+                        crate::joined::proved(joined, moves, z, |m| verify(part, stack, None, m, start.flatten(), s.tolerance, surface_stop));
                     sums.lap(&mut t, "proving the level's moves");
-                    match proved {
-                        Ok(()) => {}
+                    let moves = match proved {
+                        Ok(moves) => moves,
                         Err(SurfaceError::Unsafe { x, y, z: uz, .. }) => {
                             unsafe_at = Some([x, y, uz]);
                             sums.lap(&mut t, "level not proved: coarser outline tried");
                             continue;
                         }
                         Err(e) => return Err(e.into()),
-                    }
+                    };
                     out.moves = if self.foot_over(z) { slowed_by_walls(moves, &here, z, cutter.corner, feeds) } else { moves };
                     for f in findings {
                         // A piece of the level with no way in, judged by the stock it leaves too.

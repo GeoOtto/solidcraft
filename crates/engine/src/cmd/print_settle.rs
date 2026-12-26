@@ -13,7 +13,7 @@ use super::CommandSpec;
 use super::print_faces::{Could, Stands, called_out};
 use super::print_progress::{self, PRINT_STOPPED};
 use crate::params::bad;
-use crate::schema::print_features::{PrintLaidRowsParams, PrintPlaceSaid, PrintSettled, PrintSettledRow};
+use crate::schema::print_features::{PrintLaidRowsParams, PrintPlaceSaid, PrintPlaceSeen, PrintSettled, PrintSettledRow};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{EngineError, Result, Session};
 
@@ -27,10 +27,10 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Compare Print Pla
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintSettled>)
     .params(
-        "plane (the print's) → rows: [{number, text, status, today?, count?, together?, why, person?, left?, with?}], today and together (how many rows \
+        "plane (the print's) → rows: [{number, text, status, today?, count?, together?, why, person?, left?, with?, lines?, seen?}], today and together (how many rows \
          each puts somewhere), reasons (rows for each why), sharing (rows of different sizes put at one place of one view), places: [{number, what \
          (length|round), size, from?, to?, along?, center?}], mm: the places on the part each callout goes to by today's matching and by settling a view's dimensions together, \
-         by their numbers in `places`; none where it waits for a person; `person` is what they check whatever its place. Only a list: nothing changes.",
+         by their numbers in `places`; none where it waits for a person; `person` is what they check whatever its place. Where one waits, `lines` are its own lines and `seen` its places on its view, from the middle of its words in letters. Only a list: nothing changes.",
     )];
 
 fn compare_places(s: &mut Session, p: &Value) -> Result<Value> {
@@ -117,12 +117,12 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
         }
         let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
         let ids: Vec<Option<u32>> = could.places.iter().map(|p| numbered.of(&p.stands)).collect();
-        today.push((row, goes_today(row, could, &ids)));
+        today.push((row, goes_today(row, could, &ids), seen(could, &ids)));
         dims.push(dim(row, *view, could, &ids));
     }
     let answers = settle(&dims);
     let sharing = sharing(&dims, &answers);
-    let rows = today.into_iter().zip(answers).map(|((row, today), answer)| {
+    let rows = today.into_iter().zip(answers).map(|((row, today, seen), answer)| {
         let picked = matches!(answer, Answer::At { why: Why::Picked, .. });
         let (together, left, why, with) = match answer {
             Answer::At { places, why: Why::Picked } if row.accepted => (places, Vec::new(), "accepted there", Vec::new()),
@@ -144,7 +144,10 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
         let short = short.map(|n| format!("{found} of {n} found"));
         let person: Vec<String> = for_a_person(row).map(str::to_owned).chain(short).collect();
         let person = (!person.is_empty()).then(|| person.join("; "));
-        PrintSettledRow { number: row.number, text: row.text.clone(), status, today, count, together, why: why.to_owned(), person, left, with }
+        // What the print shows of it, for a person to find out why nothing tells which.
+        let (lines, seen) = if left.is_empty() { Default::default() } else { seen };
+        let text = row.text.clone();
+        PrintSettledRow { number: row.number, text, status, today, count, together, why: why.to_owned(), person, left, with, lines, seen }
     });
     let rows: Vec<_> = rows.collect();
     let placed = |of: fn(&PrintSettledRow) -> &[u32]| rows.iter().filter(|r| !of(r).is_empty()).count();
@@ -152,6 +155,15 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
     let mut reasons = std::collections::BTreeMap::new();
     rows.iter().for_each(|r| *reasons.entry(r.why.clone()).or_default() += 1);
     PrintSettled { rows, today, together, reasons, sharing, places: numbered.places.iter().zip(0..).map(|(p, n)| said(p, n)).collect() }
+}
+
+/// A row's own lines on its view, and where the lengths it could be for are there.
+fn seen(could: &Could, ids: &[Option<u32>]) -> (Vec<[[f64; 2]; 2]>, Vec<PrintPlaceSeen>) {
+    let place = |(p, id): (&super::print_faces::CouldBe, &Option<u32>)| {
+        let (ends, at_zero) = p.seen?;
+        Some(PrintPlaceSeen { place: (*id)?, ends, at_zero })
+    };
+    (could.lines.clone(), could.places.iter().zip(ids).filter_map(place).collect())
 }
 
 /// The places today's matching accepts a row at by itself; none where it waits.
