@@ -52,7 +52,7 @@ pub(crate) struct State {
     /// What the next post is for, and the short part name being typed.
     pub(crate) post_as: crate::manufacture_post_as::State,
     /// What a finished post wrote, until it is kept with its saved program.
-    to_keep: Option<ToKeep>,
+    to_keep: Vec<ToKeep>,
     /// The saved program whose post `last` is, once it is kept.
     pub(crate) posted: Option<String>,
     /// The folder picked for the open program form.
@@ -730,7 +730,7 @@ fn post_answered(state: &mut State, setup: &str, program: Option<&(String, Strin
     if let Some((_, id)) = program {
         crate::manufacture_post_as::answered(&mut state.post_as, id, answer);
     }
-    state.to_keep = ToKeep::of(setup, program, answer);
+    state.to_keep.extend(ToKeep::of(setup, program, answer));
 }
 
 /// Starts `command` with `params` beside the window; in the browser, or when no thread can
@@ -1307,16 +1307,23 @@ fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<(String, bool)>
     launch(app, &program.setup, "cam.post", params);
 }
 
-/// Keeps what the last post wrote with its saved program, in the design it was posted from. One
-/// deleted while it was posted stays deleted.
+/// Keeps what each post since the last look wrote with its saved program, in the design it was
+/// posted from. One deleted while it was posted stays deleted.
 fn keep_posted(app: &mut SolveApp) {
-    let Some(p) = app.manufacture_actions.to_keep.take_if(|p| p.document == app.session.document_id) else { return };
-    if crate::manufacture_nc_program::find(app, &p.program).is_none() {
+    if app.manufacture_actions.to_keep.is_empty() {
         return;
     }
-    match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted })) {
-        Ok(_) => app.manufacture_actions.posted = Some(p.program),
-        Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
+    let here = app.session.document_id.clone();
+    let (kept, others) = std::mem::take(&mut app.manufacture_actions.to_keep).into_iter().partition::<Vec<_>, _>(|p| p.document == here);
+    app.manufacture_actions.to_keep = others;
+    for p in kept {
+        if crate::manufacture_nc_program::find(app, &p.program).is_none() {
+            continue;
+        }
+        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted })) {
+            Ok(_) => app.manufacture_actions.posted = Some(p.program),
+            Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
+        }
     }
 }
 

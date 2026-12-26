@@ -159,6 +159,15 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
         return Err("every program number is taken: give `program_number`".into());
     };
     let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
+    // Two programs typed the same name take turns in the archive, whatever their setups are called.
+    if let Some(typed) = this.program.and_then(|p| p.name.as_ref()) {
+        let twin = |x: &&NcProgram| {
+            this.program.is_some_and(|p| p.id != x.id && p.folder == x.folder) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
+        };
+        if m.nc_programs.iter().any(|x| twin(&x)) {
+            out.alerts.push(format!("another NC program is named {typed} too, and posts over this one: give one of them another name"));
+        }
+    }
     let Some(name) = &this.name else {
         out.alerts.push(format!("no op number on {}: posted as {}. Put OP and its number in the setup's name", setup.name, filing::o_word(number)));
         return Ok(out);

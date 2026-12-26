@@ -211,5 +211,11 @@ fn a_program_for_another_machine_or_with_a_taken_number_says_so() {
     run(&mut s, "cam.program.update", json!({"program": id, "machine": "other", "number": 5002}));
     let now = alerts(&mut s);
     assert!(now.contains("the spindle and head of Other Mill were not checked") && now.contains("another setup's program number"), "{now}");
+    // So is a name typed twice.
+    let copy = run(&mut s, "cam.program.copy", json!({"program": id}))["program"].clone();
+    run(&mut s, "cam.program.update", json!({"program": id, "name": "rough"}));
+    assert!(!alerts(&mut s).contains("give one of them another name"));
+    run(&mut s, "cam.program.update", json!({"program": copy, "name": "Rough"}));
+    assert!(alerts(&mut s).contains("another NC program is named rough too"));
     let _ = std::fs::remove_dir_all(folder);
 }

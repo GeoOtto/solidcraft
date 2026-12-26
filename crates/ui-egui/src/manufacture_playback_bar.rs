@@ -122,10 +122,9 @@ fn bar(app: &mut SolveApp, ctx: &egui::Context) -> Option<Rect> {
 }
 
 /// The picture of toolpath `id`, as in the panel's list.
-fn icon_of(app: &mut SolveApp, id: &str) -> Option<&'static str> {
-    let program = crate::manufacture_window::program(app);
-    let ops = program["setups"].as_array()?.iter().flat_map(|s| s["operations"].as_array().into_iter().flatten());
-    ops.into_iter().find(|o| o["id"] == id).map(crate::manufacture_window::operation_icon)
+fn icon_of(app: &SolveApp, id: &str) -> Option<&'static str> {
+    let op = app.session.doc.manufacture.setups.iter().flat_map(|s| &s.operations).find(|o| o.id == id)?;
+    Some(crate::manufacture_window::operation_icon(&serde_json::json!({ "kind": op.kind })))
 }
 
 /// What makes the picture itself wrong stands over the controls, in no list: the stock that no
