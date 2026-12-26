@@ -1377,10 +1377,14 @@ fn least_distance(
     }
     let mut opened = 0usize;
     let mut asks = [CELLS_FIRST, CELLS_LONG].into_iter().peekable();
-    // Where on the tool the least was found: the surface, its place on it and half the cell.
-    let mut deepest: Option<(usize, [f64; 2], [f64; 2])> = None;
+    // Where on the tool the least was found.
+    let mut deepest: Option<Place> = None;
     // How far it is from there, also where that is further than `limit`.
     let mut nearest = f64::INFINITY;
+    let point = |k: usize, at: [f64; 2]| {
+        let surface = surfaces.get(k)?;
+        Some((surface_point(surface, at[0], at[1], radial, axial, frame), surface_rates(surface, radial, axial)))
+    };
     // What was left of `hunt`, given back by a search that came to its end: only those cut short use it up.
     let had = hunt.more;
     // And the least once followed down from there.
@@ -1408,11 +1412,9 @@ fn least_distance(
                 // Down from the deepest place found first: what is deep enough is mostly beside it.
                 if best >= -touch
                     && (followed.is_infinite() || hunt.more == 0)
-                    && let Some((k, at, half)) = deepest.filter(|_| nearest < followed - tol / 8.0)
-                    && let Some(surface) = surfaces.get(k)
+                    && let Some(from) = deepest.filter(|_| nearest < followed - tol / 8.0)
                 {
-                    let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
-                    followed = downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), nearest, tol / 4.0, cells)?;
+                    followed = downhill(obstacle, surfaces.len(), &point, from, nearest, tol / 4.0, cells)?;
                     if followed < -touch {
                         best = best.min(followed);
                     }
@@ -1562,40 +1564,56 @@ fn least_distance(
         }
     }
     // What is told is as deep as the tool goes there, not as deep as the middle of a cell is.
-    if let Some((k, at, half)) = deepest.filter(|_| best < -touch && least < best - tol / 8.0)
-        && let Some(surface) = surfaces.get(k)
-    {
-        let place = |at: [f64; 2]| surface_point(surface, at[0], at[1], radial, axial, frame);
-        best = best.min(downhill(obstacle, &place, surface_rates(surface, radial, axial), (at, half), best, tol / 8.0, cells)?);
+    if let Some(from) = deepest.filter(|_| best < -touch && least < best - tol / 8.0) {
+        best = best.min(downhill(obstacle, surfaces.len(), &point, from, best, tol / 8.0, cells)?);
     }
     Ok(Some(best))
 }
 
 /// The most rounds [`downhill`] goes on for.
-const DOWNHILL: usize = 32;
+const DOWNHILL: usize = 64;
 
-/// The least distance near a place on a surface of the tool, no more than `best`, which it has:
-/// from there to whichever side is nearer, in longer steps while one is and shorter where none is, down to steps of
-/// `fine` mm. `rates` is how far a step of one goes along each of the two ways.
+/// A place on the tool: the surface, its two parameters there and half as far as to step each way.
+type Place = (usize, [f64; 2], [f64; 2]);
+
+/// The least distance near the place `from` on the tool, no more than `best`, which it has:
+/// from there to whichever side is nearer, in longer steps while one is and shorter where none is,
+/// down to steps of `fine` mm, and over the edge of a surface onto the one that goes on from it (a
+/// corner radius is several bands). `point` is the point at a place and `rates` how far a step of
+/// one goes along each of its two ways, for each of the `count` surfaces.
 fn downhill(
     obstacle: &dyn Obstacle,
-    place: &dyn Fn([f64; 2]) -> Vec3,
-    rates: (f64, f64),
-    (mut at, mut half): ([f64; 2], [f64; 2]),
+    count: usize,
+    point: &dyn Fn(usize, [f64; 2]) -> Option<(Vec3, (f64, f64))>,
+    from: Place,
     mut best: f64,
     fine: f64,
     cells: &mut u64,
 ) -> Result<f64, SimError> {
+    let (mut k, mut at, mut half) = from;
+    // The surfaces it has been over the edge of.
+    let mut left: Vec<usize> = Vec::new();
     for _ in 0..DOWNHILL {
+        let Some((here, rates)) = point(k, at) else { break };
         if (rates.0 * half[0]).max(rates.1 * half[1]) < fine {
-            break;
+            left.push(k);
+            // One that begins or ends where this one does.
+            let next = (0..count).filter(|n| !left.contains(n)).find_map(|n| {
+                let ends = [0.0, 1.0].into_iter().filter(|&s| point(n, [s, at[1]]).is_some_and(|(p, _)| p.dist(here) <= SAME_PLACE));
+                ends.map(|s| (n, s)).next()
+            });
+            let Some((n, s)) = next.filter(|_| at[0] <= 0.0 || at[0] >= 1.0) else { break };
+            // In small steps at first: it mostly goes no further down there.
+            let along = point(n, [s, at[1]]).map_or(1.0, |(_, rates)| rates.0);
+            (k, at, half) = (n, [s, at[1]], [(4.0 * fine / along.max(fine)).min(0.5), half[1]]);
+            continue;
         }
         // Along the surface only as far as it goes; round it there is no end.
         let s = |s: f64| s.clamp(0.0, 1.0);
         let [a, b] = half;
         let sides = [[s(at[0] - a), at[1]], [s(at[0] + a), at[1]], [at[0], at[1] - b], [at[0], at[1] + b]];
         *cells += sides.len() as u64;
-        let points: Vec<Vec3> = sides.iter().map(|&at| place(at)).collect();
+        let points: Vec<Vec3> = sides.iter().filter_map(|&at| Some(point(k, at)?.0)).collect();
         let ds = obstacle.signed_distances(&points)?;
         match sides.into_iter().zip(ds).filter(|(_, d)| d.is_finite() && *d < best).min_by(|a, b| a.1.total_cmp(&b.1)) {
             // Longer steps while it goes on down: the cell it starts from can be far smaller than the way there.
@@ -1605,6 +1623,9 @@ fn downhill(
     }
     Ok(best)
 }
+
+/// Two points of the tool's outline nearer than this are the same, mm.
+const SAME_PLACE: f64 = 1e-6;
 
 /// The range of `cos` over `[a, b]`.
 fn cos_range(a: f64, b: f64) -> (f64, f64) {

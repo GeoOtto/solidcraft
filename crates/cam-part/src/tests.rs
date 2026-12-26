@@ -802,6 +802,33 @@ fn a_corner_radius_tool_a_hair_into_a_floor_and_a_wall_is_measured_with_little_w
     }
 }
 
+/// A plate faced a little under its top with a face mill that has a corner radius: the corner is
+/// several bands, and the look for the deepest place ended at the edge of the one it began on, so
+/// each pose read less deep than the whole tool can be and was searched again (2026-12-26).
+#[test]
+fn a_plate_faced_under_its_top_is_measured_with_little_work() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let mut body = box_solid(Vec3::ZERO, Vec3::new(150.0, 100.0, 19.0)).unwrap();
+    for (x, y) in [(15.0, 15.0), (135.0, 15.0), (15.0, 85.0), (135.0, 85.0)] {
+        let hole = cylinder(Vec3::new(x, y, -1.0), Vec3::Z, 4.0, 40.0).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    for corner in [0.0, 0.4, 0.8] {
+        let kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { ToolKind::FlatEndMill };
+        let tool = Tool { kind, corner_radius: corner, ..flat(50.0) };
+        let m =
+            |kind, x: f64, y: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, 18.75], axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+        let moves = vec![m(MoveKind::Rapid, -40.0, 30.0), m(MoveKind::Linear, 190.0, 30.0), m(MoveKind::Linear, -40.0, 70.0)];
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+        assert!(r.cells_searched < 100_000 && r.left_out.is_empty(), "corner {corner}: {} cells, {:?}", r.cells_searched, r.left_out);
+        assert_eq!(r.events.len(), 2, "corner {corner}: {:?}", r.events);
+        assert!(r.events.iter().all(|e| (e.depth - 0.25).abs() < 1e-3), "corner {corner}: {:?}", r.events);
+    }
+}
+
 /// What a box is said to reach at its deepest is never less than any point of it is in the part,
 /// long thin boxes as the flutes' beside a wall and an upright corner among them.
 #[test]
@@ -2580,7 +2607,7 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     for (name, facets, tool, most) in [
         ("plain", &plain, flat(6.35), 200_000),
         ("holed", &holed_facets, flat(6.35), 200_000),
-        ("plain, corner radius", &plain, bull.clone(), 12_000),
+        ("plain, corner radius", &plain, bull.clone(), 20_000),
         ("holed, corner radius", &holed_facets, bull, 200_000),
     ] {
         let r = run(facets, &tool, 0.009);
