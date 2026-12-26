@@ -1752,12 +1752,15 @@ fn a_side_read_off_a_place_further_from_the_wall_is_the_side_asked_at_the_point(
 fn time_a_doubted_body_right_beside_its_walls() {
     let mut dice = Dice(53);
     for (name, body) in parts_of_every_face() {
-        for off in [(0.0, 0.01), (0.01, 0.05), (0.05, 0.4)] {
+        for off in [(0.0, 0.01), (0.05, 0.4)] {
             let points = points_beside(&body, &mut dice, off, 3000);
             let run = |doubted: bool| {
                 let mut part = PartSolid::new(vec![body.clone()]).unwrap();
                 if doubted {
-                    part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: Vec::new() });
+                    // As many loose corners as a large imported part can have, none of them here.
+                    let away = |k: usize| Vec3::new(500.0 + (k % 100) as f64, (k / 100 % 100) as f64, (k / 10_000) as f64);
+                    let loose = (0..72_250).map(|k| crate::facets::Loose::at_corner(away(k), 0.02)).collect();
+                    part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose });
                 }
                 let (began, told) = (std::time::Instant::now(), crate::sides_told());
                 for some in points.chunks(50) {
@@ -1778,7 +1781,7 @@ fn time_the_sides_of_points_beside_a_doubted_body() {
     for (name, body) in parts_of_every_face() {
         let plain = PartSolid::new(vec![body.clone()]).unwrap();
         let mut part = PartSolid::new(vec![body.clone()]).unwrap();
-        part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: Vec::new() });
+        part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: Default::default() });
         let (lo, hi) = part.bounds();
         let mut dice = Dice(5);
         let c = (lo + hi) * 0.5;

@@ -45,6 +45,7 @@ mod beside;
 mod bound;
 mod facets;
 mod flat;
+mod loose;
 mod side_counts;
 mod sides;
 #[cfg(test)]
@@ -103,7 +104,7 @@ struct Member {
     /// is then held against a second one ([`sides`]).
     doubtful: Option<Doubt>,
     /// Its corners and edges looser than the body, asked for once ([`Member::loose_at`]).
-    loose: OnceLock<Option<Vec<facets::Loose>>>,
+    loose: OnceLock<Option<loose::LooseLines>>,
     /// The directions the faces said they face at a loose corner or edge, by the place.
     said: Mutex<BTreeMap<[u64; 3], Vec<Vec3>>>,
 }
@@ -114,7 +115,7 @@ struct Doubt {
     settled: sides::Settled,
     /// The corners and edges looser than the body, within whose tolerance the kernel says a point
     /// is on the part: a point there is asked for itself, never read off a cube.
-    loose: Vec<facets::Loose>,
+    loose: loose::LooseLines,
 }
 
 /// The design's bodies (a part of one or more bodies, or a fixture) as one solid: their union.
@@ -616,7 +617,7 @@ impl PartSolid {
             return Ok(classes.into_iter().map(|c| (c, None)).collect());
         };
         let bounds: Vec<f64> = points.iter().map(|&p| self.beyond(m, p)).collect();
-        let on_a_loose_line = |p: Vec3| doubt.loose.iter().any(|l| l.holds(p));
+        let on_a_loose_line = |p: Vec3| doubt.loose.hold(p);
         let cubes: Vec<Option<sides::Cube>> =
             points.iter().zip(&bounds).map(|(&p, &room)| sides::Cube::about(p, room, m.tolerance).filter(|_| !on_a_loose_line(p))).collect();
         let mut told: Vec<Option<PointClass>> = self.by_cubes(doubt, body, &cubes)?;
@@ -722,7 +723,7 @@ impl PartSolid {
         cubes: &[Option<sides::Cube>],
         told: &mut [Option<PointClass>],
     ) -> Result<(), ObstacleError> {
-        let on_a_loose_line = |p: Vec3| doubt.loose.iter().any(|l| l.holds(p));
+        let on_a_loose_line = |p: Vec3| doubt.loose.hold(p);
         let (mut which, mut theirs) = (Vec::new(), Vec::new());
         for (i, ((&p, near), cube)) in points.iter().zip(near).zip(cubes).enumerate() {
             // Within what the kernel calls the surface it is asked, as it was.
@@ -1287,19 +1288,19 @@ impl Member {
     /// corner or edge looser than the body that it is on, 0 where it is on none. A corner the
     /// kernel doesn't place leaves that unknown, so any distance.
     fn loose_at(&self, foot: Vec3) -> f64 {
-        self.loosest(|l| l.at(foot, 0.0))
+        self.loosest(foot, 0.0)
     }
 
     /// The most a corner or an edge is loose by that `foot` is no further from than twice that: a corner
     /// may stand off each of its faces by it.
     fn loose_near(&self, foot: Vec3) -> f64 {
-        self.loosest(|l| l.at(foot, 2.0))
+        self.loosest(foot, facets::Loose::FURTHEST)
     }
 
-    /// The most `of` says of the body's loose corners and edges.
-    fn loosest(&self, of: impl Fn(&facets::Loose) -> Option<f64>) -> f64 {
-        let loose = self.loose.get_or_init(|| facets::loose_lines(&self.body, self.tolerance).ok());
-        loose.as_ref().map_or(f64::INFINITY, |loose| loose.iter().filter_map(of).fold(0.0, f64::max))
+    /// The most any of the body's loose corners and edges says of `foot`, `share` as [`facets::Loose::at`] has it.
+    fn loosest(&self, foot: Vec3, share: f64) -> f64 {
+        let loose = self.loose.get_or_init(|| facets::loose_lines(&self.body, self.tolerance).ok().map(Into::into));
+        loose.as_ref().map_or(f64::INFINITY, |loose| loose.most_at(foot, share))
     }
 
     /// What the faces at `foot` said of their directions, where it is kept.
