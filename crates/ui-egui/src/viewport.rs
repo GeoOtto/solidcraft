@@ -6818,6 +6818,42 @@ impl<'a, T: PartialOrd + Copy> Near<'a, T> {
     }
 }
 
+/// An edge under the cursor, `off` it on screen and `depth` along its ray.
+struct LinedUp {
+    off: f32,
+    seen: bool,
+    depth: f64,
+    /// Its direction on screen.
+    along: egui::Vec2,
+    hit: Hit,
+}
+
+/// Edges this near each other on screen (points), running the same way, are drawn as one line.
+const ON_ONE_LINE: f32 = 1.0;
+
+/// An edge drawn shorter than this (points) is seen end-on: it runs no way on screen.
+const END_ON: f32 = 0.5;
+
+/// Of the edges drawn on one line with the nearest of `edges`, the one a click means: one that
+/// isn't hidden, then the one in front. A wall seen end-on draws its top and bottom edges on one
+/// line, and which of them is nearer the cursor there is only rounding. An edge seen end-on is on
+/// no line, and as the nearest it is the one.
+fn front_edge(mut edges: Vec<LinedUp>, slack: f64) -> Option<Hit> {
+    let nearer = |a: &LinedUp, b: &LinedUp| a.off.total_cmp(&b.off).then(b.seen.cmp(&a.seen));
+    let (off, along) = edges.iter().min_by(|a, b| nearer(a, b)).map(|e| (e.off, e.along))?;
+    if along.length() < END_ON {
+        return edges.into_iter().min_by(nearer).map(|e| e.hit);
+    }
+    let same_way = |v: egui::Vec2| v.length() >= END_ON && (v.x * along.y - v.y * along.x).abs() <= 0.05 * v.length() * along.length();
+    edges.retain(|e| e.off <= off + ON_ONE_LINE && same_way(e.along));
+    if edges.iter().any(|e| e.seen) {
+        edges.retain(|e| e.seen);
+    }
+    // Those at the front depth are one edge going on into the next: the nearer the cursor.
+    let front = edges.iter().map(|e| e.depth).fold(f64::INFINITY, f64::min);
+    edges.into_iter().filter(|e| e.depth <= front + slack).min_by(|a, b| a.off.total_cmp(&b.off)).map(|e| e.hit)
+}
+
 fn interaction_state(app: &SolveApp) -> std::sync::Arc<solidcraft_engine::doc::ModelState> {
     if app.preview.active
         && !app.preview.rolled_back
@@ -7427,7 +7463,9 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
     // A joint origin takes an edge only right under the pointer: inside a face the face is meant (#18255).
     let edge_reach = if app.dialog.as_ref().is_some_and(crate::dialogs_assembly::takes_snaps) { JOINT_EDGE_REACH } else { 6.0 };
     let mut bestv = Near::new(all);
-    let mut beste = Near::new(all);
+    let mut beste = Near::<(f32, bool)>::new(all);
+    // The edges about as near as the nearest: the one in front of those drawn on one line is meant.
+    let mut lined_up: Vec<LinedUp> = Vec::new();
     // Conservative 8.01 px margin on the BVH screen-box query avoids f32 projection rounding
     // misses on ancestor boxes; the exact 8.0 px check still runs per body below.
     let edge_bodies = match &tree {
@@ -7499,10 +7537,20 @@ fn pick_hits(app: &SolveApp, proj: &Proj, pos: Pos2, options: PickOptions<'_>) -
             let key = (dd, !seen);
             // A section cap still hides kept material; only ordinary faces permit hidden edges.
             let hidden = hidden_edges && kept(point) && cap.is_none_or(|t| (point - o).dot(d) <= t + body_slack);
-            if dd < edge_reach && beste.wants(key) && (seen || hidden) {
-                beste.offer(key, Hit::Edge { body: b.name.clone(), index: ei, mid: at(polyline_mid(e)), point });
+            if dd >= edge_reach || !(seen || hidden) {
+                continue;
+            }
+            let hit = || Hit::Edge { body: b.name.clone(), index: ei, mid: at(polyline_mid(e)), point };
+            if !all && beste.v.first().is_none_or(|(b, _)| dd <= b.0 + ON_ONE_LINE) {
+                lined_up.push(LinedUp { off: dd, seen, depth: (point - o).dot(d), along: c - a, hit: hit() });
+            }
+            if beste.wants(key) {
+                beste.offer(key, hit());
             }
         }
+    }
+    if let (Some(front), Some(best)) = (front_edge(lined_up, slack), beste.v.first_mut()) {
+        best.1 = front;
     }
     // The origin point, for an input that takes it: a vertex of no body, drawn over everything.
     if app.dialog.as_ref().and_then(|d| d.active_input()).is_some_and(|i| i.accept & crate::selection::ORIGIN != 0)
@@ -22146,6 +22194,89 @@ mod tests {
                 }
             }
             assert!(checked > 50, "style {style}: only {checked} samples");
+        }
+    }
+
+    /// The edge a click means among those near it on screen, whatever order they come in.
+    #[test]
+    fn of_edges_on_one_line_the_one_in_front_is_meant_and_others_stay_the_nearest() {
+        let (flat, slanted, end_on) = (vec2(40.0, 0.0), vec2(30.0, 30.0), vec2(0.1, 0.0));
+        let picked = |edges: &[(f32, bool, f64, egui::Vec2)]| {
+            let made = |index: usize| {
+                let (off, seen, depth, along) = edges[index];
+                let hit = Hit::Edge { body: String::new(), index, mid: Vec3::ZERO, point: Vec3::ZERO };
+                LinedUp { off, seen, depth, along, hit }
+            };
+            let of = |order: Vec<usize>| match front_edge(order.into_iter().map(made).collect(), 0.1) {
+                Some(Hit::Edge { index, .. }) => Some(index),
+                _ => None,
+            };
+            let first = of((0..edges.len()).collect());
+            assert_eq!(first, of((0..edges.len()).rev().collect()), "the order they come in changes it: {edges:?}");
+            first
+        };
+        assert_eq!(picked(&[]), None);
+        // The top edge in front of the bottom one that is a hair nearer; a hidden one is never in front.
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, flat)]), Some(1));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, false, 0.0, flat)]), Some(0));
+        // A slanted edge that comes in there, or one more than a point off, is another line.
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, slanted)]), Some(0));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (1.5, true, 0.0, flat)]), Some(0));
+        // An upright edge seen end-on: the nearest is taken, and it joins no line.
+        assert_eq!(picked(&[(0.1, true, 20.0, end_on), (0.3, true, 0.0, flat), (0.4, true, 0.0, slanted)]), Some(0));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, end_on)]), Some(0));
+        // Three a little under a slack apart: the front depth first, then the nearest beside it.
+        assert_eq!(picked(&[(0.1, true, 0.16, flat), (0.2, true, 0.08, flat), (0.3, true, 0.0, flat)]), Some(1));
+    }
+
+    /// Looking straight down, a wall's top and bottom edges lie on one line: a click on it, or
+    /// just outside it, takes the top one, all the way round (a foot's outline, trial part run).
+    #[test]
+    fn straight_down_the_edge_in_front_is_picked() {
+        for perspective in [true, false] {
+            let ctx = crate::fonts::test_context();
+            let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+            app.run("solid.box", json!({"length":800,"width":600,"height":40})).unwrap();
+            app.set_origin_shown(false);
+            app.ui.perspective = perspective;
+            app.cam.yaw = 0.0;
+            app.cam.pitch = std::f64::consts::FRAC_PI_2;
+            app.cam.distance = 5000.0;
+            hover_frame(&mut app, &ctx, vec![]);
+            let st = app.session.world_state().unwrap();
+            let m = st.body("Body1").unwrap().mesh();
+            let top = m.edges.iter().flatten().map(|p| p.z).fold(f64::MIN, f64::max);
+            app.cam.target = Vec3::new(400.0, 300.0, 0.0);
+            hover_frame(&mut app, &ctx, vec![]);
+            let proj = projection(&app, app.viewport.rect.unwrap());
+            let middle = proj.to_screen(m.edges.iter().flatten().fold(Vec3::ZERO, |s, p| s + *p) / m.edges.iter().flatten().count() as f64).unwrap();
+            let mut checked = 0;
+            for e in &m.edges {
+                let (Some(a), Some(b)) = (e.first().copied(), e.last().copied()) else { continue };
+                if (a.z - top).abs() > 1e-6 || (b.z - top).abs() > 1e-6 {
+                    continue;
+                }
+                for k in 2..9 {
+                    let on = proj.to_screen(a.lerp(b, k as f64 / 10.0)).unwrap();
+                    for out in [-0.4f32, 0.0, 0.4, 1.5, 3.0] {
+                        let away = on - middle;
+                        let away = if (proj.to_screen(a).unwrap() - proj.to_screen(b).unwrap()).x.abs() > 1.0 {
+                            vec2(0.0, away.y.signum())
+                        } else {
+                            vec2(away.x.signum(), 0.0)
+                        };
+                        let hits = pick(&app, &proj, on + away * out);
+                        let first = candidate(&app, &hits).map(|x| x.1);
+                        let z = match &first {
+                            Some(Sel::Edge { index, .. }) => m.edges[*index].iter().map(|p| p.z).fold(f64::MAX, f64::min),
+                            _ => f64::MIN,
+                        };
+                        assert!((z - top).abs() < 1e-6, "perspective {perspective}, {out} out at {k}/10: {first:?}");
+                        checked += 1;
+                    }
+                }
+            }
+            assert_eq!(checked, 140, "all four top edges");
         }
     }
 

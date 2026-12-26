@@ -2883,6 +2883,38 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).tool, "em10");
 }
 
+/// A saved Drill opened again has its holes' sizes, and a face left selected in the view is no click
+/// for it (trial part, 2026-12-25: "Click the holes' round walls" over holes that were picked).
+#[test]
+fn a_saved_drill_opened_again_has_its_holes_and_their_sizes() {
+    for strategy in [StrategyChoice::Drill, StrategyChoice::Bore, StrategyChoice::ThreadMill] {
+        let (mut app, setup) = job();
+        let p = program(&mut app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        let holes = all_holes(&mut app, &form);
+        form.geometry = vec![holes[0].0.clone()];
+        measure(&mut app, &mut form);
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let p = program(&mut app);
+        let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        let saved = (edit.top.clone(), edit.bottom.clone(), edit.geometry.clone());
+        let selected = top(&app);
+        run(&mut app, "select.set", json!({"items": [selected]}));
+        assert!(!app.session.selection.is_empty());
+        opened_again(&mut app, &mut edit);
+        live_pick(&mut app, &mut edit, false);
+        assert_eq!((edit.top.clone(), edit.bottom.clone(), edit.geometry.clone()), saved);
+        assert_eq!((edit.note.as_deref(), edit.diameters.clone()), (None, vec![holes[0].clone()]), "{strategy:?}");
+        refresh_shown(&app, &mut edit);
+        assert!(edit.shown.rows[0].label.contains("8 mm"), "{}", edit.shown.rows[0].label);
+        // Saved with nothing touched it is the toolpath it was.
+        edit.follow_values(&app.session.doc, false);
+        let (_, again) = edit.command(&app.session.doc).unwrap();
+        assert_eq!(again["kind"], params["kind"], "{strategy:?}");
+    }
+}
+
 #[test]
 fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     let (mut app, setup) = job();
@@ -3446,6 +3478,44 @@ fn a_cusp_height_or_its_step_can_be_typed_in_every_finishing_form() {
         frame(&mut form, vec![]);
         let (at, cusp) = pair(&mut form);
         assert!((inches(cusp) - height(inches(at))).abs() < 1e-6, "{choice:?}: {cusp} for a {at} step once left");
+    }
+}
+
+/// "Twice a typed depth didn't stick; typing slower did" (trial part run, 2026-12-25). A depth typed
+/// all at once with the Tab to the next box right behind it stays, whatever is read after it.
+#[test]
+fn a_depth_typed_fast_with_the_next_box_entered_at_once_stays() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let doc = app.session.doc.clone();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let heights: StepAndCusp = |f| (&mut f.top, &mut f.bottom);
+    let key = |key, modifiers| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    for choice in [StrategyChoice::Contour, StrategyChoice::Pocket, StrategyChoice::Face, StrategyChoice::Bore, StrategyChoice::Adaptive] {
+        for bottom in [false, true] {
+            let mut form = OperationForm::new(&doc, &p, &setup, choice);
+            let ctx = egui::Context::default();
+            let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+                let (mut run, mut error) = (None, None);
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    show(&mut app, ui, &p, form, &mut run, &mut error);
+                });
+                out.textures_delta.clear();
+            };
+            frame(&mut form, vec![]);
+            // Into the box, then everything in one frame, as a quick hand on a slow frame has it.
+            type_over(&mut frame, &mut form, heights, bottom, ".1");
+            let mut all = key(egui::Key::A, egui::Modifiers::COMMAND).to_vec();
+            all.extend(".3125".chars().map(|c| egui::Event::Text(c.to_string())));
+            all.extend(key(egui::Key::Tab, egui::Modifiers::NONE));
+            frame(&mut form, all);
+            // What the form fills in is worked out anew.
+            form.measured = false;
+            (0..4).for_each(|_| frame(&mut form, vec![]));
+            let (top, foot) = heights(&mut form);
+            assert_eq!(if bottom { foot } else { top }, ".3125", "{choice:?}, bottom {bottom}");
+        }
     }
 }
 
@@ -5965,4 +6035,23 @@ fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
         form.follow_values(&app.session.doc, false);
         assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("5 mm", to), "{choice:?}");
     }
+}
+
+/// With a toolpath form open a click beside a corner takes the edge there: no form has a use for
+/// the corner, and a chamfer refused it (trial part run, 2026-12-25).
+#[test]
+fn beside_a_corner_a_form_takes_the_edge() {
+    use crate::viewport::Hit;
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let at = cad_values::Vec3::new(0.0, 0.0, 20.0);
+    let hits = [Hit::Vertex { body: "Part".into(), point: at }, Hit::Edge { body: "Part".into(), index: 0, mid: at, point: at }];
+    let picked = |app: &SolveApp| crate::viewport::candidate(app, &hits).map(|x| x.1);
+    assert!(matches!(picked(&app), Some(Sel::Vertex { .. })), "with no form the corner is there to pick");
+    let setup = run(&mut app, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    crate::manufacture_window::open(&mut app);
+    app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    assert!(matches!(picked(&app), Some(Sel::Edge { index: 0, .. })), "{:?}", picked(&app));
 }

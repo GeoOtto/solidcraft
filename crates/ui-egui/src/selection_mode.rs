@@ -100,7 +100,8 @@ pub(crate) fn allowed(app: &SolveApp, h: &Hit) -> bool {
             !off("sketch") && !off("sketch_points")
         }
         Hit::Profile { .. } => !off("sketch"),
-        Hit::Vertex { .. } => mode == PickMode::Faces && !off("vertices"),
+        // No toolpath form takes a corner: beside one, the edge or face there is what was meant.
+        Hit::Vertex { .. } => mode == PickMode::Faces && !off("vertices") && !crate::manufacture_operation_form::lights(app),
         Hit::Edge { .. } => mode == PickMode::Faces && !off("edges"),
         // "Faces" in the filter is about faces themselves: a whole-object mode picks through them.
         Hit::Face { .. } => mode.whole() || (mode == PickMode::Faces && !off("faces")),

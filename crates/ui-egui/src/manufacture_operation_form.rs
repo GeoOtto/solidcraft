@@ -4281,7 +4281,7 @@ pub(crate) fn tool_choice(ui: &mut egui::Ui, selected: bool, tool: &Tool, label:
     // The list grows to its longest line: the library at the end tells two alike tools apart.
     let side = ui_kit::row_height();
     let long = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(t.font_label), t.form_ink).size().x.ceil();
-    ui.set_min_width((side + long + t.space_4 * 4.0).min(side * 14.0));
+    ui.set_min_width((side + long + t.space_4 * 4.0).min(side * 24.0));
     let line = ui_kit::list_picker(ui, &format!("cam_op_tool_{}", tool.id), "", selected);
     let room = line.rect.shrink2(egui::vec2(t.space_4, 0.0));
     let icon = egui::Rect::from_min_size(room.min, egui::Vec2::splat(room.height()));
@@ -4355,6 +4355,9 @@ pub(crate) fn show(
     error: &mut Option<String>,
 ) -> bool {
     // A new form, or another view of it, opens at its top, not where the last one was left.
+    if form.at_top.is_none() && form.editing.is_some() {
+        opened_again(app, form);
+    }
     if form.at_top != Some((form.strategy, form.choosing)) {
         form.at_top = Some((form.strategy, form.choosing));
         ui.scroll_to_cursor_animation(Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
@@ -6117,10 +6120,29 @@ fn read_walls_foot(app: &SolveApp, form: &mut OperationForm) {
     form.walls_read = Some(key);
 }
 
+/// The form of a saved toolpath as it opens: what was selected in the view before is no pick for
+/// it, and its holes have their sizes. Its heights stay as saved.
+pub(crate) fn opened_again(app: &mut SolveApp, form: &mut OperationForm) {
+    if form.kept_kind.is_some() {
+        return;
+    }
+    if !app.session.selection.is_empty() {
+        let _ = app.run("select.set", json!({"items": []}));
+    }
+    if form.strategy.geometry() == Geometry::Holes && !form.geometry.is_empty() {
+        measure_with(app, form, false);
+    }
+}
+
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
 /// there or refuses, the heights stay as they are for the person to type.
 pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     let heights = form.strategy.has_passes() || form.strategy == StrategyChoice::Engrave;
+    measure_with(app, form, heights);
+}
+
+/// [`measure`], the sizes of the holes alone without `heights`.
+fn measure_with(app: &mut SolveApp, form: &mut OperationForm, heights: bool) {
     // Holes are measured for their sizes even where the heights come from elsewhere.
     let sizes = form.strategy.geometry() == Geometry::Holes;
     if !(heights || sizes) || solidcraft_engine::find_command("cam.geometry.measure").is_none() {

@@ -722,6 +722,37 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
     }
 }
 
+/// A name with no room for all of it reads whole on hover; one that fits has no such tip.
+#[test]
+fn a_toolpath_name_cut_short_reads_whole_on_hover() {
+    let label = "EM .375 R.02 Contour the outside of both feet finish 2";
+    let tips = |width: f32| {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut texts = 0;
+        let mut over = egui::pos2(60.0, 10.0);
+        for frame in 0..8 {
+            let events = if frame < 3 { vec![egui::Event::PointerMoved(over)] } else { Vec::new() };
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut shown = true;
+                over = tree_row(ui, "op", "cam_setup", label, false, false, 0.0, 0.0, Some(&mut shown)).rect.center();
+            });
+            out.textures_delta.clear();
+            texts = 0;
+            for clipped in &out.shapes {
+                crate::ui_kit::test_support::each_shape(&clipped.shape, &mut |shape| {
+                    texts += usize::from(matches!(shape, egui::Shape::Text(t) if t.galley.job.text.starts_with("EM .375") && !t.galley.elided));
+                });
+            }
+        }
+        texts
+    };
+    assert_eq!(tips(180.0), 1, "cut short: the whole name is in the tip");
+    assert_eq!(tips(900.0), 1, "it fits: the row alone, no tip");
+}
+
 /// Bill's 30 in plate on small-20: a red 9 stood for 1 problem and 8 warnings, and names were cut
 /// to "Roug..." for numbers that were not there.
 #[test]
