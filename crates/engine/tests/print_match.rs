@@ -3307,6 +3307,33 @@ fn a_cross_hole_beside_a_center_line_is_among_the_places_it_could_be() {
     assert!(across.contains(&[1.1, 1.5]) && across.contains(&[1.5, 1.9]) && across.contains(&[0.0, 0.4]), "{across:?}: {settled}");
 }
 
+/// "4X Ø.200" on a part with only two such holes is at both, and says that two are missing.
+#[test]
+fn a_note_for_more_holes_than_the_part_has_says_how_many_were_found() {
+    const IN: f64 = 25.4;
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 3.0 * IN, "height": 0.5 * IN}));
+    let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 3.0 * 72.0);
+    for (at, up) in [(2.0, 1.9), (5.0, 1.1)] {
+        let hole = json!({"radius": 0.1 * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"});
+        run(&mut s, "solid.cylinder", hole);
+        drawn += &circle([x(at), y(up)], 7.2);
+    }
+    let folder = tempfile::tempdir().unwrap();
+    for (many, person) in [(4, json!("2 of 4 found")), (2, Value::Null)] {
+        let words = format!("{many}X \\330.200 THRU");
+        let print = folder.path().join(format!("2-9999{many}_Rev_A.pdf"));
+        std::fs::write(&print, drawn_print(&[(x(6.0) as f32, y(2.5) as f32, words.as_str())], &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let settled = run(&mut s, "print.compare_places", json!({"plane": plane}));
+        let row = settled["rows"].as_array().unwrap().iter().find(|r| r["text"].as_str().is_some_and(|t| t.contains(".200"))).unwrap();
+        assert_eq!((row["together"].as_array().map(Vec::len), &row["person"]), (Some(2), &person), "{row}");
+    }
+}
+
 /// A size on two places of the part, accepted where its line puts it, is still there with the print's
 /// views off the part, when nothing else tells which of the two it is for.
 #[test]
