@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
 use solidcraft_engine::cmd::manufacture_toolpath::{
-    BorePasses, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, flute_passes, probe_faces, toolpaths_made,
+    BorePasses, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, drill_depths, flute_passes, probe_faces, toolpaths_made,
 };
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
@@ -628,7 +628,10 @@ pub struct OperationForm {
     pub bore_passes: String,
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
-    pub(crate) bore_count: BoreCount,
+    pub(crate) bore_count: WorkedOut<BorePasses>,
+    /// How deep a drill goes below the top of its holes, mm: the shallowest and the deepest
+    /// ([`refresh_drill_deep`]).
+    pub(crate) drill_deep: WorkedOut<(f64, f64)>,
     /// How the tool goes with the picked walls, and the tabs a contour round them starts with
     /// ([`refresh_tool_fit`]).
     pub(crate) tool_fit: PartRead<PicksRead>,
@@ -1095,7 +1098,8 @@ impl OperationForm {
             bore_pitch: String::new(),
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
-            bore_count: BoreCount::default(),
+            bore_count: WorkedOut::default(),
+            drill_deep: WorkedOut::default(),
             tool_fit: PartRead::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
@@ -3878,6 +3882,7 @@ pub(crate) fn show(
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    refresh_drill_deep(app, form);
     crate::frame_watch::step(app, "toolpath form: Bore passes");
     refresh_tool_fit(app, Some(ui.ctx()), form);
     refresh_starting_tabs(app, form);
@@ -4840,20 +4845,42 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     }
 }
 
-/// How many passes clear a bore's picked holes, and what it was read from.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct BoreCount {
-    pub(crate) read: Option<BorePasses>,
+/// Something the engine works out of the form's values, and what it was read from.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkedOut<T> {
+    pub(crate) read: Option<T>,
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
     /// landed) and changes of the fixture files, the tool and the operation as the form had it.
     built_from: Option<(u64, u64, (u64, u64), String, Value)>,
-    /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
+    /// How many times that came back with nothing: it is read again up to [`WORKED_OUT_TRIES`].
     tries: u8,
 }
 
-/// How often a count that came back with nothing is read, so one failed read never leaves the row
+impl<T> Default for WorkedOut<T> {
+    fn default() -> Self {
+        Self { read: None, built_from: None, tries: 0 }
+    }
+}
+
+/// How often a reading that came back with nothing is tried, so one failed read never leaves the row
 /// blank until the form changes, and a lasting one costs three reads and not one a frame.
-const BORE_COUNT_TRIES: u8 = 3;
+const WORKED_OUT_TRIES: u8 = 3;
+
+impl<T> WorkedOut<T> {
+    /// Reads again when the design, a toolpath, the tool or the operation changed.
+    fn follow(&mut self, app: &SolveApp, tool: &str, kind: Value, read: impl FnOnce(&OperationKind) -> Option<T>) {
+        // The fixture files are read beside the window: asked again once they are in.
+        let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+        let key = (app.session.uid, app.session.revision, (toolpaths_made(), files), tool.to_string(), kind);
+        let same = self.built_from.as_ref() == Some(&key);
+        if same && (self.read.is_some() || self.tries >= WORKED_OUT_TRIES) {
+            return;
+        }
+        self.tries = if same { self.tries + 1 } else { 1 };
+        self.read = serde_json::from_value::<OperationKind>(key.4.clone()).ok().and_then(|k| read(&k));
+        self.built_from = Some(key);
+    }
+}
 
 /// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
 /// be read, only the row stays as it was: a count of the old values would be wrong.
@@ -4869,18 +4896,21 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         form.bore_count.built_from = None;
         return;
     };
-    // The fixture files are read beside the window: asked again once they are in.
-    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
-    let key = (app.session.uid, app.session.revision, (toolpaths_made(), files), form.tool.clone(), kind);
-    let same = form.bore_count.built_from.as_ref() == Some(&key);
-    if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
+    let mut count = std::mem::take(&mut form.bore_count);
+    count.follow(app, &form.tool, kind, |k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, k));
+    form.bore_count = count;
+}
+
+/// Reads how deep a drill goes again when the design, a toolpath or the form's values changed.
+pub(crate) fn refresh_drill_deep(app: &SolveApp, form: &mut OperationForm) {
+    let mut deep = std::mem::take(&mut form.drill_deep);
+    if form.strategy != StrategyChoice::Drill || form.kept_kind.is_some() || form.geometry.is_empty() {
         return;
     }
-    form.bore_count.tries = if same { form.bore_count.tries + 1 } else { 1 };
-    form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
-        .ok()
-        .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
-    form.bore_count.built_from = Some(key);
+    if let Ok(kind) = form.kind(&app.session.doc) {
+        deep.follow(app, &form.tool, kind, |k| drill_depths(&app.session, &form.setup, form.editing.as_deref(), &form.tool, k));
+        form.drill_deep = deep;
+    }
 }
 
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
@@ -5952,7 +5982,7 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
             tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| layout::picture_choice(ui, tr!("ui.cam_op_cycle"), &labels, &[], &mut at));
             form.cycle = shown.get(at).copied().unwrap_or(0);
-            layout::beside_picture(ui, form, &app.session.doc, draw_drill_depths);
+            layout::beside_picture(ui, form, &app.session.doc, |ui, form, hot| draw_drill_depths(&app.session.doc, ui, form, hot));
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
         StrategyChoice::ThreadMill => draw_thread(app, ui, form),
@@ -5986,8 +6016,14 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     }
 }
 
+/// `mm` as a length to read: to .0001 in or .001 mm.
+pub(crate) fn limit_text(doc: &Document, mm: f64) -> String {
+    let step = if length_input::unit(doc) == "in" { 25.4e-4 } else { 1e-3 };
+    length_input::shown(doc, (mm / step).round() * step)
+}
+
 /// A drill's depths, beside the picture.
-fn draw_drill_depths(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) {
+fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) {
     if matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break")) {
         layout::watch(ui, hot, CutDim::Peck, |ui| {
             tip(ui, tr!("ui.cam_op_tip_peck"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_peck"), &mut form.peck))
@@ -6000,7 +6036,17 @@ fn draw_drill_depths(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Opti
     });
     // A hole chamfer's depth is the chamfer's own.
     if !form.hole_chamfer {
-        let to = [tr!("ui.cam_op_drill_to_hole"), tr!("ui.cam_op_drill_to_stock")];
+        let mut to = [tr!("ui.cam_op_drill_to_hole").to_string(), tr!("ui.cam_op_drill_to_stock").to_string()];
+        if let (Some((least, most)), Some(to)) = (form.drill_deep.read, to.get_mut(form.drill_depth)) {
+            let (least, depth) = (limit_text(doc, least), limit_text(doc, most));
+            *to = if least == depth {
+                tr!("ui.cam_op_drill_to_deep", to = to, depth = &depth)
+            } else {
+                tr!("ui.cam_op_drill_to_deepest", to = to, depth = &depth)
+            }
+            .to_string();
+        }
+        let to = to.each_ref().map(String::as_str);
         tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to));
         if CYCLES.get(form.cycle) != Some(&"tap") {
             tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through));
@@ -6770,7 +6816,7 @@ fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm
         // tall wall is given.
         if form.probe_depth.is_empty() {
             let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
-            form.probe_depth = form.probe_depth_made.map_or_else(|| typed_depth_start(doc, ball), |made| length_input::shown(doc, made));
+            form.probe_depth = form.probe_depth_made.map_or_else(|| typed_depth_start(doc, ball), |made| limit_text(doc, made));
         }
         tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
             ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)

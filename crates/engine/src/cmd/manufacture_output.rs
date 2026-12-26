@@ -902,7 +902,7 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
-fn length_in(mm: f64, units: SheetUnits) -> String {
+pub(super) fn length_in(mm: f64, units: SheetUnits) -> String {
     units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
@@ -1041,6 +1041,9 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits = worst_first(stock.holding().cloned().collect());
     let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     unchecked.extend(finding_holds(&setup, &shared, units));
+    let held = super::manufacture_drill_tools::held_stock(s, &setup);
+    let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
+    unchecked.extend(drilling.red.into_iter().map(|(_, line)| line));
     unchecked.extend(setup_lines(&setup, units));
     let toolpaths = owned(shared);
     let sheet = build_sheet(s, &setup, &toolpaths, None, units);
@@ -1052,6 +1055,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues = worst_first(hit);
     out.issues.extend(other);
     out.warnings.extend(notes);
+    out.warnings.extend(drilling.notes);
     on_screen(CMD, out, units)
 }
 
@@ -1299,6 +1303,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // A vise's typed offset place that disagrees with where it stands (several parts per run).
     unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
+    // Read off the moves posted now, so a toolpath kept from before says it too.
+    let held = super::manufacture_drill_tools::held_stock(s, &setup);
+    let drilling = super::manufacture_drill_tools::said(&s.doc.manufacture, &setup, held, &shared, units);
+    unchecked.extend(drilling.red.into_iter().map(|(_, line)| line));
     unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
@@ -1307,7 +1315,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
-    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes));
+    warnings.splice(0..0, part_notes.into_iter().chain(stock.notes).chain(on_machine.notes).chain(drilling.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
     // Nothing holds the post any more (George, 2026-12-08: "the programmer takes all
