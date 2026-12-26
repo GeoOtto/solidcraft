@@ -2323,10 +2323,10 @@ fn face_around<K: Regions>(
             cut.bottom = last - cut.axial_stock_to_leave;
             if let Some(fixture) = touching.blocking(kernel, &sweep, z)? {
                 found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
-                let why = "Faced to {} only, over what stands in the way: the last {} is left on the whole face".to_string();
-                let lengths = vec![last, (last - levels.last().copied().unwrap_or(last)).max(0.0)];
-                found.push(Finding { at: [x0, y0, z], kind: FindingKind::LeftUncut { why, lengths } });
             }
+            let why = "Faced to {} only, over what stands in the way: the last {} is left on the whole face".to_string();
+            let lengths = vec![last, (last - levels.last().copied().unwrap_or(last)).max(0.0)];
+            found.push(Finding { at: [x0, y0, z], kind: FindingKind::LeftUncut { why, lengths } });
         }
         found.extend(close_over(kernel, &keep, &sweep, last)?);
         found.extend((by != ends).then_some(shortened));
