@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use egui::Stroke;
 use solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed;
 use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, begin_probe_look, probe_pick};
+use solidcraft_engine::cmd::manufacture_toolpath::ProbeFaces;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Probe, Setup, Stock, ZeroGeometry, ZeroPick};
 use solidcraft_theme::Tokens;
@@ -42,6 +43,9 @@ pub struct ProbePicks {
     /// The operation came with the stock ticked and part walls picked to say which of its sides:
     /// kept so until a side of the stock itself is picked.
     by_walls: bool,
+    /// The picks changed and what they are is not read yet, which sets what is measured
+    /// ([`OperationForm::measure_by`]).
+    changed: bool,
     /// What the last click did when it picked nothing.
     note: Option<String>,
     /// The row the pointer is on.
@@ -71,6 +75,8 @@ type Hit = Result<Option<ZeroPick>, String>;
 struct Seen {
     faces: Vec<(ZeroPick, Result<Vec<Line>, String>)>,
     stock: Vec<Line>,
+    /// The picks together, for the type that measures them.
+    together: Option<ProbeFaces>,
 }
 
 impl Seen {
@@ -105,6 +111,7 @@ impl ProbePicks {
             let mut all = std::mem::take(&mut self.picks);
             all.append(&mut self.aside);
             (self.picks, self.aside) = all.into_iter().partition(|p| matches!(p, ZeroPick::Stock { .. }) == (self.on == STOCK));
+            self.changed = !self.picks.is_empty();
         }
     }
 
@@ -117,8 +124,8 @@ impl ProbePicks {
     /// the whole stock does not answer.
     pub(crate) fn needs(&self, no_walls: bool) -> Option<&'static str> {
         match self.on {
-            // Not saved without the face that was clicked last.
-            FIXTURE if !self.clicks.is_empty() => Some(tr!("ui.cam_op_probe_reading_fixture")),
+            // Not saved without the face that was clicked last, nor before it says what is measured.
+            FIXTURE if !self.clicks.is_empty() || (self.changed && !self.picks.is_empty()) => Some(tr!("ui.cam_op_probe_reading_fixture")),
             PART => no_walls.then(|| tr!("ui.cam_op_need_probe_target")),
             _ if !self.picks.is_empty() => None,
             STOCK => (!self.by_walls || no_walls).then(|| tr!("ui.cam_op_probe_need_stock")),
@@ -158,7 +165,10 @@ impl ProbePicks {
     /// Takes what a click on `on` met.
     fn take(&mut self, on: ProbeOn, hit: Hit) {
         match hit {
-            Ok(Some(pick)) => self.toggle(pick),
+            Ok(Some(pick)) => {
+                self.toggle(pick);
+                self.changed = true;
+            }
             Ok(None) if on == ProbeOn::Stock => self.note = Some(tr!("ui.cam_op_probe_missed_stock").to_string()),
             Ok(None) => self.note = Some(tr!("ui.cam_op_probe_missed_fixture").to_string()),
             Err(why) => self.note = Some(why),
@@ -173,11 +183,15 @@ fn open(app: &SolveApp) -> Option<(&OperationForm, &Setup)> {
     shown.then(|| app.session.doc.manufacture.setup(&f.setup).map(|s| (&**f, s))).flatten()
 }
 
-fn picks_mut(app: &mut SolveApp) -> Option<&mut ProbePicks> {
+fn form_mut(app: &mut SolveApp) -> Option<&mut OperationForm> {
     match app.manufacture.as_mut()?.form.as_mut()? {
-        Form::Operation(f) => Some(&mut f.probe_on),
+        Form::Operation(f) => Some(f),
         _ => None,
     }
+}
+
+fn picks_mut(app: &mut SolveApp) -> Option<&mut ProbePicks> {
+    form_mut(app).map(|f| &mut f.probe_on)
 }
 
 /// Reads the picks' faces again when the picks, the design or a fixture's file changed, on a worker
@@ -186,29 +200,39 @@ fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     let Some((f, setup)) = open(app) else { return };
     let o = &f.probe_on;
     let s = &app.session;
-    let by = serde_json::json!([o.on, s.cam_fixture_folder, fixture_files_changed(), o.picks]);
+    let by = serde_json::json!([o.on, s.cam_fixture_folder, fixture_files_changed(), o.picks, f.plane()]);
+    // The stock is in the design: what was picked on it is known at once.
+    let ctx = ctx.filter(|_| o.on != STOCK || !o.changed);
     let key = (s.uid, s.revision, setup.id.clone(), by);
     let mut seeing = o.seeing.clone();
-    if seeing.settled(&key) {
+    if seeing.settled(&key) && !o.changed {
         return;
     }
-    seeing.follow(ctx, key, || {
-        let (picks, on_stock) = (o.picks.clone(), o.on == STOCK);
+    seeing.follow(ctx, key.clone(), || {
+        let (picks, on_stock, plane) = (o.picks.clone(), o.on == STOCK, f.plane().copied());
         let look = begin_probe_look(s, setup, !on_stock && !picks.is_empty());
         Some(move |stop: &AtomicBool| {
-            let faces = match &look {
-                Ok(look) => look.outlines(&picks, &|| stop.load(Ordering::Relaxed)),
-                Err(why) => picks.iter().map(|_| Err(why.clone())).collect(),
+            let (faces, together) = match &look {
+                Ok(look) => look.seen(&picks, plane.as_ref(), &|| stop.load(Ordering::Relaxed)),
+                Err(why) => (picks.iter().map(|_| Err(why.clone())).collect(), None),
             };
             let stock = look.ok().filter(|_| on_stock).map(|l| l.stock_edges()).unwrap_or_default();
-            Some(Seen { faces: picks.into_iter().zip(faces).collect(), stock })
+            Some(Seen { faces: picks.into_iter().zip(faces).collect(), stock, together })
         })
     });
-    if let Some(o) = picks_mut(app) {
-        if let Some(seen) = &seeing.read {
-            o.seen = seen.clone();
+    let settled = seeing.settled(&key);
+    let Some(form) = form_mut(app) else { return };
+    let o = &mut form.probe_on;
+    if let Some(seen) = &seeing.read {
+        o.seen = seen.clone();
+    }
+    o.seeing = seeing;
+    if settled && std::mem::take(&mut o.changed) {
+        // A read that ended without an answer says nothing of the picks.
+        let read = o.seen.faces.iter().map(|(p, _)| p).eq(&o.picks);
+        if let Some(faces) = o.seen.together.clone().filter(|_| read && !o.picks.is_empty()) {
+            form.measure_by(&faces);
         }
-        o.seeing = seeing;
     }
 }
 
@@ -320,6 +344,8 @@ pub(crate) fn rows(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm)
     tip(ui, tr!("ui.cam_op_tip_probe_on"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_on"), "cam_op_probe_on", &mut at, &on));
     if at != form.probe_on.on {
         form.probe_on.choose(at);
+        // The part's faces, once back on them, say again what is measured.
+        form.probe_kind_for.clear();
         if at == FIXTURE {
             crate::manufacture_fixture_view::unhide();
         }
@@ -362,6 +388,7 @@ pub(crate) fn rows(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm)
     o.hover = hover;
     if let Some(i) = out {
         o.picks.remove(i);
+        o.changed = true;
         o.note = None;
     }
     if !o.clicks.is_empty() {

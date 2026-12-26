@@ -32,16 +32,16 @@ use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
 use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
-use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
 pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
-use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
 };
+use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeKind};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -1681,6 +1681,41 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
 }
 
+/// The faces a probing touches, for what they say about its type ([`probe::kind_for`]).
+#[derive(Clone, Debug)]
+pub struct ProbeFaces(Vec<ProbeFeature>);
+
+impl ProbeFaces {
+    /// The type that measures them together; `None` where no one type does.
+    #[must_use]
+    pub fn kind(&self) -> Option<ProbeKind> {
+        probe::kind_for(&self.0)
+    }
+
+    /// Whether `kind` measures them, or would with more of them picked.
+    #[must_use]
+    pub fn fit(&self, kind: ProbeKind) -> bool {
+        probe::takes(kind, &self.0)
+    }
+
+    /// `faces` as a probe in `setup` and `plane` (`None` = its WCS) finds them.
+    pub(super) fn on<'a>(
+        setup: &Setup,
+        plane: Option<&super::manufacture_plane::Plane>,
+        faces: impl IntoIterator<Item = Option<(&'a ModelBody, usize)>>,
+    ) -> Option<ProbeFaces> {
+        let frame = super::manufacture_plane::frame_of(setup, plane)?;
+        let read = faces.into_iter().map(|face| face.and_then(|(b, i)| probe_shape(&frame, b, i, "", false).ok()));
+        read.collect::<Option<Vec<_>>>().map(ProbeFaces)
+    }
+}
+
+/// The part's faces `references` name, in `setup` (`plane` `None` = its WCS), for the type of
+/// probing that measures them; `None` with one no probe measures.
+pub fn probe_faces(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, references: &[String]) -> Option<ProbeFaces> {
+    ProbeFaces::on(setup, plane, references.iter().map(|r| locate(st, &setup.part_bodies, r, RefKind::Face).ok()))
+}
+
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.
 fn hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<(Hole, f64), String> {
     let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, face) else {
@@ -1933,13 +1968,20 @@ pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &s
 /// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
 /// (a bore when its outward normal points at its axis).
 pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
+    probe_shape(frame, b, face, reference, true)
+}
+
+/// [`probe_target`]; not `whole`: only the kind of face, its place and which way it looks, without
+/// a flat one's outline or how much of a bore's wall stands, which take reading the part round it.
+fn probe_shape(frame: &Frame, b: &ModelBody, face: usize, reference: &str, whole: bool) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(b, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
     match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, point }) => {
             let n = arr(normal.vec());
             if dot(n, frame.z) > 1.0 - 1e-9 {
-                return Ok(ProbeFeature::Top { z: frame.height(point), outline: floor(frame, b, face, reference)? });
+                let outline = if whole { floor(frame, b, face, reference)? } else { Vec::new() };
+                return Ok(ProbeFeature::Top { z: frame.height(point), outline });
             }
             if dot(n, frame.z) < -1.0 + 1e-9 {
                 return Err(format!("`{reference}` faces down, so the probe can't reach it"));
@@ -1972,7 +2014,7 @@ pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference:
             let n = frame.point_in(add(frame.origin, arr(normal)));
             let internal = (q[0] - c[0]) * n[0] + (q[1] - c[1]) * n[1] < 0.0;
             let center = Vec2::new(c[0], c[1]);
-            let (bottom, top) = if internal { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
+            let (bottom, top) = if internal && whole { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
             Ok(ProbeFeature::Cylinder { center, diameter: 2.0 * radius, internal, bottom, top })
         }
         _ => Err(format!("`{reference}` is neither flat nor a cylinder: a probe measures those")),
@@ -4071,7 +4113,6 @@ const FREE_FORM_POINTS: usize = 96;
 /// left stock ([`under_short_walls`]), and one on the stock an earlier setup left touches it only
 /// where they left it (`manufacture_probe_picks`).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
-    use solidcraft_doc::manufacture::model::ProbeKind;
     setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| {
         matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
             || matches!(s, Strategy::Probe(p) if p.probe == ProbeKind::Bore
@@ -4618,6 +4659,8 @@ pub struct ShownToolpath {
     pub findings: Arc<Vec<ShownFinding>>,
     /// How long it cuts for.
     pub cut_time: CutTime,
+    /// How deep a probing toolpath goes ([`Toolpath::probe_depth`]).
+    pub probe_depth: Option<f64>,
 }
 
 /// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
@@ -4653,6 +4696,7 @@ fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
         axis: e.axis,
         findings: e.findings.clone(),
         cut_time: CutTime { feed_s: e.motion.feed_time * times, rapid_s: e.motion.rapid_time(rapid).map(|r| r * times), vises },
+        probe_depth: e.toolpath.probe_depth(),
     }
 }
 

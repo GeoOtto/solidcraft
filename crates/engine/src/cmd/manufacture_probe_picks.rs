@@ -44,10 +44,11 @@ use solidcraft_kernel_api::regions::Regions as _;
 use super::manufacture::{from_wcs, stock_as_box, stock_box};
 use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
+use super::manufacture_plane::Plane;
 use super::manufacture_surface::StockLeft;
 use super::manufacture_toolpath::{
-    Frame, STOPPED, Window, block_before_operation, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stock_before_operation,
-    stopped,
+    Frame, ProbeFaces, STOPPED, Window, block_before_operation, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore,
+    stock_before_operation, stopped,
 };
 use crate::Session;
 
@@ -320,6 +321,9 @@ pub enum ProbeOn {
     Fixture,
 }
 
+/// A picked face's outline in design coordinates, or why it can't be probed, in words.
+pub type Outline = Result<Vec<Vec<Point>>, String>;
+
 /// What the view of a probing's picks goes by, taken off the design so it can be read away from the
 /// window's thread: a fixture's model may have to come from the shop drive first (Gus, 2026-12-24).
 pub struct ProbeLook {
@@ -413,12 +417,20 @@ impl ProbeLook {
     }
 
     /// [`pick_outlines`]' answer; once `cancel` says so, the fixtures not read yet are not.
-    pub fn outlines(&self, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Vec<Result<Vec<Vec<Point>>, String>> {
+    pub fn outlines(&self, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Vec<Outline> {
+        self.seen(picks, None, cancel).0
+    }
+
+    /// [`Self::outlines`], and the faces for the type of probing that measures them in `plane`
+    /// (`None` = the setup's WCS), as [`super::manufacture_toolpath::probe_faces`] gives the part's.
+    pub fn seen(&self, picks: &[ZeroPick], plane: Option<&Plane>, cancel: &dyn Fn() -> bool) -> (Vec<Outline>, Option<ProbeFaces>) {
         let standing = Standing::of_picks(self, picks, cancel);
-        picks
-            .iter()
-            .map(|pick| {
-                let f = standing.find(pick)?;
+        let found: Vec<Result<Found, String>> = picks.iter().map(|pick| standing.find(pick)).collect();
+        let faces = ProbeFaces::on(&self.setup, plane, found.iter().map(|f| f.as_ref().ok().map(|f| (&f.body, f.face))));
+        let outlines = found
+            .into_iter()
+            .map(|f| {
+                let f = f?;
                 let edges = f.body.body.edge_faces_and_points();
                 Ok(edges
                     .into_iter()
@@ -426,7 +438,8 @@ impl ProbeLook {
                     .map(|(_, pts)| pts.into_iter().map(p).collect())
                     .collect())
             })
-            .collect()
+            .collect();
+        (outlines, faces)
     }
 }
 
@@ -483,7 +496,7 @@ impl<'a> Standing<'a> {
         &self,
         solids: &FixtureSolids,
         around: &mut Around,
-        kind: &dyn Fn(&String) -> ObstacleKind,
+        kind: &dyn Fn(&str, &str) -> ObstacleKind,
         stop: Option<&AtomicBool>,
     ) -> Result<Vec<FindingKind>, String> {
         let mut unread: Vec<(&String, String)> = Vec::new();
@@ -491,7 +504,7 @@ impl<'a> Standing<'a> {
             if stopped(stop) {
                 return Err(STOPPED.into());
             }
-            let added = self.placed(&x.body, &x.solid).and_then(|b| around.add_exact(&b, kind(&x.fixture)));
+            let added = self.placed(&x.body, &x.solid).and_then(|b| around.add_exact(&b, kind(&x.fixture, &x.body)));
             if let Err(why) = added
                 && !unread.iter().any(|(id, _)| *id == &x.fixture)
             {
@@ -1136,7 +1149,7 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read, and each fixture body of the design, is
+///   [`ObstacleKind::Picked`], the body it is on as [`ObstacleKind::Touched`]. Each library fixture read, and each fixture body of the design, is
 ///   named in `g.probe_checked`. A library fixture whose solid the kernel can't section near the
 ///   probe is in a finding as not checked, with why; the others are named as unchecked by the
 ///   strategy, as before.
@@ -1171,7 +1184,7 @@ pub(super) fn read(
         return Err(STOPPED.into());
     }
     let mut left: Vec<String> = Vec::new();
-    let mut picked: Vec<String> = Vec::new();
+    let mut picked: Vec<(String, String)> = Vec::new();
     let mut said = Vec::new();
     // Read again whenever an operation before this one changes (`reads_earlier`).
     let on_left = matches!(setup.stock, Stock::FromSetup { .. }) && settings.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
@@ -1216,7 +1229,7 @@ pub(super) fn read(
         });
         match read {
             Ok((feature, f)) => {
-                picked.extend(f.fixture);
+                picked.extend(f.fixture.map(|id| (id, f.body.name.clone())));
                 if !g.probe_targets.iter().any(|t| same_bore(&t.feature, &feature)) {
                     g.probe_targets.push(ProbeTarget { name: f.name, feature });
                 }
@@ -1281,12 +1294,21 @@ pub(super) fn read(
             }
         }
         for b in setup.fixture_bodies.iter().filter_map(|n| st.body(n)) {
-            around.add(b, if picked.contains(&b.name) { ObstacleKind::Picked } else { ObstacleKind::Fixture })?;
+            around.add(b, if picked.iter().any(|(id, _)| *id == b.name) { ObstacleKind::Touched } else { ObstacleKind::Fixture })?;
             used.push(b.name.clone());
         }
     }
     if let Ok(solids) = &standing.fixtures {
-        let kind = |id: &String| if picked.contains(id) { ObstacleKind::Picked } else { ObstacleKind::Fixture };
+        let kind = |id: &str, body: &str| {
+            let on = |own: bool| picked.iter().any(|(f, b)| f == id && (!own || b == body));
+            if on(true) {
+                ObstacleKind::Touched
+            } else if on(false) {
+                ObstacleKind::Picked
+            } else {
+                ObstacleKind::Fixture
+            }
+        };
         said.extend(standing.keep_clear_of(solids, &mut around, &kind, stop)?);
         for x in &solids.parallels {
             let out = |q: Point| from_wcs(&setup.wcs, q);

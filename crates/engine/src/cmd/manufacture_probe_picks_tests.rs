@@ -276,6 +276,8 @@ fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
             FindingKind::ProbeNearFixture { gap, .. } if f.kind.holds_post() => Some(*gap),
             _ => None,
         });
+        // What the form's Typed box starts at: the blank's top is at 0.
+        assert!((crate::cmd::manufacture_toolpath::shown_toolpaths(&s)[0].probe_depth.unwrap() + tip.unwrap()).abs() < NEAR);
         (tip, close, t)
     };
     // Jaws 40 tall, the blank's bottom at -30 on the parallels: their tops are at 10 - parallels.
@@ -317,7 +319,7 @@ fn a_fixture_the_kernel_cannot_section_is_named_and_takes_no_cycle_away() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let mut around = Around { frame: &frame, reach: None, floor: -40.0, idle: false, stop: None, obstacles: Vec::new() };
     let standing = Standing::new(&st, su, &Bar::of(&s.doc.manufacture, su), Some(dir.path()), None, &|| false);
-    let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, None).unwrap();
+    let said = standing.keep_clear_of(&solids, &mut around, &|_, _| ObstacleKind::Fixture, None).unwrap();
     assert!(matches!(&said[..], [FindingKind::FixtureUnchecked { fixture, .. }] if fixture == "vise"), "{said:?}");
     // The box round it all would stand over the blank; the two bodies that read are still there.
     assert!(around.obstacles.len() == 2 && around.obstacles.iter().all(|o| o.top < 0.0), "{:?}", around.obstacles);
@@ -345,7 +347,7 @@ fn a_probing_with_no_cycle_to_make_reads_no_vise_in_slices() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let read = |idle: bool| {
         let mut around = Around { frame: &frame, reach: None, floor: f64::NEG_INFINITY, idle, stop: None, obstacles: Vec::new() };
-        let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, None).unwrap();
+        let said = standing.keep_clear_of(&solids, &mut around, &|_, _| ObstacleKind::Fixture, None).unwrap();
         assert!(said.is_empty(), "{said:?}");
         around.obstacles
     };
@@ -978,4 +980,54 @@ fn only_what_surely_stands_of_a_wall_is_counted() {
     assert_eq!(tallest(&[(-30.0, -20.0), (-3.0, 0.0), (0.0, 0.2)]), Some((-3.0, 0.0)));
     assert_eq!(tallest(&[(-0.2, 0.0), (-9.0, -8.5)]), Some((-9.0, -8.5)));
     assert_eq!(tallest(&[]), None);
+}
+
+/// The stock's sides, a vise's jaw and the part's own walls say what a probing measures, in the
+/// setup's axes and in a plane of its own.
+#[test]
+fn the_faces_picked_on_the_stock_a_fixture_or_the_part_say_what_is_measured() {
+    use super::super::manufacture_toolpath::probe_faces;
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let kind = |s: &Session, picks: &[ZeroPick], plane| {
+        let (outlines, faces) = begin_probe_look(s, setup(s), true).unwrap().seen(picks, plane, &|| false);
+        assert_eq!(outlines.len(), picks.len());
+        faces.and_then(|f| f.kind())
+    };
+    let side = |name: &str| ZeroPick::Stock { geometry: face(name) };
+    assert_eq!(kind(&s, &[side("+z")], None), Some(ProbeKind::SurfaceZ));
+    assert_eq!(kind(&s, &[side("-y")], None), Some(ProbeKind::SurfaceY));
+    assert_eq!(kind(&s, &[side("-x"), side("+x")], None), Some(ProbeKind::WebX));
+    assert_eq!(kind(&s, &["-x", "+x", "-y", "+y"].map(side), None), Some(ProbeKind::RectBoss));
+    assert_eq!(kind(&s, &[side("+y"), side("-x")], None), Some(ProbeKind::CornerExternal));
+    let jaw = clicked(&s, ProbeOn::Fixture, [30.0, -200.0, -20.0], [0.0, 1.0, 0.0]);
+    assert_eq!(kind(&s, &[jaw], None), Some(ProbeKind::SurfaceY));
+    // A side that isn't there any more says nothing.
+    assert_eq!(kind(&s, &[side("+x"), side("gone")], None), None);
+    // Looked at along the design's X: the +X side is the top.
+    let across = ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(kind(&s, &[side("+x")], Some(&across)), Some(ProbeKind::SurfaceZ));
+    // The part's walls, by their names.
+    let part = |s: &Session, on: &[Point]| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = face_names(b);
+        let refs: Vec<String> = on
+            .iter()
+            .map(|at| {
+                let is = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, .. }) if near([normal.x, normal.y, normal.z], *at));
+                format!("Part::{}", names[(0..names.len()).find(is).unwrap()])
+            })
+            .collect();
+        probe_faces(&st, setup(s), None, &refs)
+    };
+    let (left, right) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let faces = part(&s, &[left]).unwrap();
+    assert!(
+        faces.kind() == Some(ProbeKind::SurfaceX) && faces.fit(ProbeKind::AngleX) && faces.fit(ProbeKind::WebX) && !faces.fit(ProbeKind::SurfaceZ)
+    );
+    assert_eq!(part(&s, &[left, right]).unwrap().kind(), Some(ProbeKind::WebX));
+    // The setup's X turned a quarter: the same two walls are across Y.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
+    assert_eq!(part(&s, &[left, right]).unwrap().kind(), Some(ProbeKind::WebY));
 }

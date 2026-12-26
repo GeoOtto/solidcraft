@@ -10,7 +10,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
 use solidcraft_cam_toolpath::probe::{
-    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, lowest_tip, onto_stock, past_the_foot, probe, tool_bands,
+    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, kind_for, lowest_tip, onto_stock, past_the_foot, probe, takes,
+    tool_bands,
 };
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
@@ -504,6 +505,96 @@ fn picks_that_do_not_make_the_cycle_are_refused() {
     let mut zero = settings(ProbeKind::SurfaceX);
     zero.feed = 0.0;
     assert!(matches!(probe(&K, &zero, &[east], &[], &ball(), SAFE), Err(ToolpathError::Parameter { .. })));
+}
+
+/// A 100 by 60 block's four sides with a 40 by 20 pocket in it, a 20 mm bore and a 20 mm boss.
+fn walls_of_a_block() -> [(&'static str, ProbeFeature); 11] {
+    use ProbeAxis::{X, Y};
+    let round = |internal| ProbeFeature::Cylinder { center: Vec2::new(20.0, 15.0), diameter: 20.0, internal, bottom: -20.0, top: 0.0 };
+    [
+        ("left", side(X, -1.0, 0.0, (0.0, 60.0), -20.0, 0.0)),
+        ("right", side(X, 1.0, 100.0, (0.0, 60.0), -20.0, 0.0)),
+        ("front", side(Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0)),
+        ("back", side(Y, 1.0, 60.0, (0.0, 100.0), -20.0, 0.0)),
+        ("pocket left", side(X, 1.0, 30.0, (20.0, 40.0), -20.0, 0.0)),
+        ("pocket right", side(X, -1.0, 70.0, (20.0, 40.0), -20.0, 0.0)),
+        ("pocket front", side(Y, 1.0, 20.0, (30.0, 70.0), -20.0, 0.0)),
+        ("pocket back", side(Y, -1.0, 40.0, (30.0, 70.0), -20.0, 0.0)),
+        ("bore", round(true)),
+        ("boss", round(false)),
+        ("top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 60.0)] }),
+    ]
+}
+
+/// The faces picked say what the probe measures, and it can measure them: a probing of that type on them makes its cycles.
+#[test]
+fn the_faces_picked_say_what_the_probe_measures() {
+    use ProbeKind as K;
+    let walls = walls_of_a_block();
+    let picked = |names: &[&str]| -> Vec<ProbeTarget> {
+        names.iter().map(|n| target(n, walls.iter().find(|(name, _)| name == n).unwrap().1.clone())).collect()
+    };
+    let features = |names: &[&str]| -> Vec<ProbeFeature> { picked(names).into_iter().map(|t| t.feature).collect() };
+    for (names, kind, cycles) in [
+        (&["top"][..], K::SurfaceZ, 1),
+        (&["left"], K::SurfaceX, 1),
+        (&["back"], K::SurfaceY, 1),
+        // Both face right: each is a surface of its own.
+        (&["right", "pocket left"], K::SurfaceX, 2),
+        (&["left", "right"], K::WebX, 1),
+        (&["back", "front"], K::WebY, 1),
+        (&["pocket right", "pocket left"], K::PocketX, 1),
+        (&["pocket front", "pocket back"], K::PocketY, 1),
+        (&["left", "right", "front", "back"], K::RectBoss, 2),
+        (&["pocket front", "pocket left", "pocket back", "pocket right"], K::RectPocket, 2),
+        (&["left", "front"], K::CornerExternal, 1),
+        (&["back", "right"], K::CornerExternal, 1),
+        (&["pocket left", "pocket front"], K::CornerInternal, 1),
+        (&["pocket back", "pocket right"], K::CornerInternal, 1),
+        (&["bore"], K::Bore, 1),
+        (&["boss"], K::Boss, 1),
+    ] {
+        let f = features(names);
+        assert_eq!(kind_for(&f), Some(kind), "{names:?}");
+        assert!(takes(kind, &f), "{names:?}");
+        let (moves, findings) = probe(&Solidcore, &settings(kind), &picked(names), &[], &ball(), 500.0).unwrap();
+        assert!(left_out(&findings).is_empty(), "{names:?}: {findings:?}");
+        assert_eq!(moves.iter().filter(|m| matches!(m.kind, MoveKind::Probe { .. })).count(), cycles, "{names:?}");
+    }
+    // Three walls are a rectangle with one to go.
+    assert_eq!(kind_for(&features(&["left", "right", "front"])), Some(K::RectBoss));
+    assert_eq!(kind_for(&features(&["pocket back", "pocket left", "pocket right"])), Some(K::RectPocket));
+    // No one type measures these.
+    for names in [&[][..], &["top", "left"], &["bore", "boss"], &["bore", "left"], &["left", "right", "pocket front", "pocket back"]] {
+        assert_eq!(kind_for(&features(names)), None, "{names:?}");
+    }
+}
+
+/// A type chosen by hand stays while the picks can still make it.
+#[test]
+fn a_type_takes_only_the_faces_it_can_measure() {
+    use ProbeKind as K;
+    let walls = walls_of_a_block();
+    let features =
+        |names: &[&str]| -> Vec<ProbeFeature> { names.iter().map(|n| walls.iter().find(|(name, _)| name == n).unwrap().1.clone()).collect() };
+    for (kind, yes, no) in [
+        (K::AngleX, &["left"][..], &["left", "right"][..]),
+        (K::AngleY, &["front"], &["left"]),
+        (K::WebX, &["left"], &["pocket left", "pocket right"]),
+        (K::PocketX, &["pocket left"], &["left", "right"]),
+        (K::WebY, &["front", "back"], &["left"]),
+        (K::RectBoss, &["left", "front"], &["left", "right", "pocket front", "pocket back"]),
+        (K::RectPocket, &["pocket left", "pocket front"], &["bore"]),
+        (K::CornerExternal, &["left"], &["pocket left", "pocket front"]),
+        (K::CornerInternal, &["pocket left", "pocket front"], &["left", "front"]),
+        (K::SurfaceX, &["left", "right"], &["left", "front"]),
+        (K::SurfaceZ, &["top"], &["left"]),
+        (K::Bore, &["bore"], &["boss"]),
+    ] {
+        assert!(takes(kind, &features(yes)), "{kind:?} {yes:?}");
+        assert!(!takes(kind, &features(no)), "{kind:?} {no:?}");
+        assert!(takes(kind, &[]), "{kind:?} with nothing picked yet");
+    }
 }
 
 #[test]
@@ -1030,12 +1121,17 @@ fn a_typed_depth_is_where_the_tip_goes() {
         let (walls, obstacles) = bar_in_jaws(jaw_top);
         probe(&K, &typed(depth), &walls, &obstacles, &ball(), 25.0)
     };
-    // The shop's own: .25 in under the bar's top, .029 in over the jaws: as typed, and named close.
-    let (moves, findings) = run(6.35, 2.44856).unwrap();
-    assert!((web_tip(&moves) - 3.175).abs() < 1e-9);
-    assert!((near_fixture(&findings).unwrap().1 - 0.72644).abs() < 1e-9, "{findings:?}");
-    let (moves, findings) = run(6.35, 1.0).unwrap();
-    assert!((web_tip(&moves) - 3.175).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
+    // Between .02 and .039 in over the jaws: as typed, and a note.
+    let (moves, findings) = run(6.5, 2.44856).unwrap();
+    assert!((web_tip(&moves) - 3.025).abs() < 1e-9);
+    let note = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("jaw") && (lengths[0] - 0.57644).abs() < 1e-9);
+    assert!(findings.len() == 1 && note(&findings[0]), "{findings:?}");
+    // Under .02 in over them it is red: .003 in, where Typed once started.
+    let (moves, findings) = run(7.0, 2.44856).unwrap();
+    assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+    assert!((near_fixture(&findings).unwrap().1 - 0.07644).abs() < 1e-9, "{findings:?}");
+    let (moves, findings) = run(6.5, 1.0).unwrap();
+    assert!((web_tip(&moves) - 3.025).abs() < 1e-9 && findings.is_empty(), "{findings:?}");
     // Into the jaws, or past the bar's bottom edge: left out.
     assert!(run(8.0, 2.44856).unwrap().0.is_empty());
     assert_eq!(left_out(&run(12.1, -20.0).unwrap().1)[0].1, ProbeLeftOut::WallTooShort);
@@ -1046,6 +1142,81 @@ fn a_typed_depth_is_where_the_tip_goes() {
     let (moves, findings) = probe(&K, &bore, &hole(30.0, -20.0), &[holed(30.0, -20.0, 0.0)], &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [0.0, 0.0, -5.0], &ProbeCycle::Bore { diameter: 30.0 });
+}
+
+/// A typed depth .020 in or more over a jaw is a note, under it red, on a web and a round bar, and
+/// with only one of the jaws that high.
+#[test]
+fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
+    let bar = [target("stock round", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 31.75, internal: false, bottom: 0.0, top: 9.525 })];
+    for kind in [ProbeKind::WebY, ProbeKind::Boss] {
+        // The tip goes to 3.175.
+        let s = Probe { depth: Some(6.35), ..settings(kind) };
+        let run = |gap_in: f64, one_side: bool| {
+            let (walls, mut obstacles) = bar_in_jaws(3.175 - gap_in * 25.4);
+            if one_side {
+                obstacles[2].top = -5.0;
+            }
+            let walls = if kind == ProbeKind::Boss {
+                let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), 15.875), holes: vec![] };
+                obstacles[0] = prism(ObstacleKind::Part, "stock", vec![round], 0.0, 9.525);
+                bar.to_vec()
+            } else {
+                walls
+            };
+            let (moves, findings) = probe(&K, &s, &walls, &obstacles, &ball(), 25.0).unwrap();
+            assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{findings:?}");
+            findings
+        };
+        for one_side in [false, true] {
+            let is_note = |f: &[Finding], gap_in: f64| {
+                matches!(f, [f] if matches!(&f.kind, FindingKind::Note { text, lengths }
+                    if text.ends_with("above fixed jaw") && (lengths[0] - gap_in * 25.4).abs() < 1e-9))
+            };
+            // Right at .020 too, also where the jaw's top is a rounding higher.
+            for gap in [0.0201, 0.02, 0.02 - 1e-9] {
+                assert!(is_note(&run(gap, one_side), gap), "{kind:?} {:?}", run(gap, one_side));
+            }
+            let red = run(0.0199, one_side);
+            assert!(red.len() == 1 && near_fixture(&red).is_some_and(|(jaw, _)| jaw == "fixed jaw"), "{kind:?} {red:?}");
+            assert!(run(0.0394, one_side).is_empty(), "{kind:?}");
+        }
+    }
+}
+
+/// Metal of a fixture close beside the ball is as uncertain a place as close under it:
+/// it cleared a stop by a hair, higher than its tip, and nothing was said.
+#[test]
+fn a_fixture_close_beside_the_ball_is_red_as_one_close_under_it_is() {
+    let (walls, jaws) = bar_in_jaws(1.0);
+    let r = ball()[0].radius;
+    // The tip goes to 2.525 beside the bar, in the plane of X 0; a stop on the jaw, `gap` in to the
+    // side of the ball there.
+    let run = |kind: ObstacleKind, gap: f64, top: f64| {
+        let x = r + gap * 25.4;
+        let mut obstacles = jaws.clone();
+        obstacles.push(prism(kind, "stop", vec![rect(x, 15.875, x + 5.0, 30.0)], -30.0, top));
+        let (moves, findings) = probe(&K, &settings(ProbeKind::WebY), &walls, &obstacles, &ball(), 25.0).unwrap();
+        assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+        findings
+    };
+    let beside = |f: &[Finding]| match f {
+        [Finding { kind: FindingKind::ProbeWarning { why, lengths }, .. }] if why.contains("beside stop") => lengths[0] / 25.4,
+        _ => panic!("{f:?}"),
+    };
+    assert!((beside(&run(ObstacleKind::Fixture, 0.0199, 20.0)) - 0.0199).abs() < 1e-4);
+    assert!((beside(&run(ObstacleKind::Fixture, 0.001, 20.0)) - 0.001).abs() < 1e-4);
+    assert!(run(ObstacleKind::Fixture, 0.0201, 20.0).is_empty());
+    // As high as the tip less .020 counts, lower doesn't.
+    assert!((beside(&run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0199 * 25.4)) - 0.01).abs() < 1e-4);
+    assert!(run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0201 * 25.4).is_empty());
+    // The body probed stands where the probe finds it; another body of its vise is told.
+    assert!(run(ObstacleKind::Touched, 0.01, 20.0).is_empty());
+    assert!((beside(&run(ObstacleKind::Picked, 0.01, 20.0)) - 0.01).abs() < 1e-4);
+    // A jaw behind the thin wall of a bore, .024 in, is not beside the ball: it stops at the wall.
+    let jaw = prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, 15.6, 20.0, 30.0)], -30.0, 5.0);
+    let (_, findings) = probe(&K, &settings(ProbeKind::Bore), &hole(30.0, -20.0), &[holed(30.0, -20.0, 0.0), jaw], &ball(), SAFE).unwrap();
+    assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::ProbeWarning { .. })), "{findings:?}");
 }
 
 #[test]

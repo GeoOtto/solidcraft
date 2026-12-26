@@ -42,7 +42,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksRead, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{
+    BorePasses, PicksRead, ProbeFaces, begin_picks_fit, bore_passes, flute_passes, probe_faces, toolpaths_made,
+};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -336,7 +338,7 @@ impl GroupForm {
 }
 
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
-const PROBE_KINDS: &[ProbeKind] = &[
+pub(crate) const PROBE_KINDS: &[ProbeKind] = &[
     ProbeKind::SurfaceZ,
     // The shop finds a part by its outside corner (Post thread, 2026-12-08), so it is near the top.
     ProbeKind::CornerExternal,
@@ -722,6 +724,10 @@ pub struct OperationForm {
     /// Probing: the type (index into [`PROBE_KINDS`]), the overtravel and clearance (lengths)
     /// and the feed (per minute, as the other feeds).
     pub probe_kind: usize,
+    /// What the picks last set `probe_kind` to ([`OperationForm::measure_by`]), and the part's faces
+    /// it was last set or read for ([`measure_what_was_picked`]).
+    probe_kind_picked: Option<usize>,
+    pub(crate) probe_kind_for: Vec<String>,
     pub overtravel: String,
     pub probe_feed: String,
     pub probe_clearance: String,
@@ -729,6 +735,8 @@ pub struct OperationForm {
     /// box says. The box holds the last depth typed, or the default for the probe picked.
     pub probe_depth_typed: bool,
     pub probe_depth: String,
+    /// How deep its toolpath goes while the depth is worked out, mm: what Typed starts at.
+    pub probe_depth_made: Option<f64>,
     /// What the probe touches: the part, or the stock and the fixtures
     /// (`manufacture_probe_pick`), whose faces are not in `geometry`. Probe Geometry measures what
     /// a tool cut, so it stays on the part.
@@ -1150,6 +1158,8 @@ impl OperationForm {
             boundary_region: None,
             groups: Vec::new(),
             probe_kind: if strategy == StrategyChoice::ProbeGeometry { SIZE_KIND } else { 0 },
+            probe_kind_picked: None,
+            probe_kind_for: Vec::new(),
             probe_corrects: false,
             probe_update_tool: String::new(),
             probe_null_band: len(0.0),
@@ -1163,6 +1173,7 @@ impl OperationForm {
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             probe_depth_typed: false,
             probe_depth: String::new(),
+            probe_depth_made: None,
             probe_on: Default::default(),
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
@@ -1515,6 +1526,8 @@ impl OperationForm {
             }
             Strategy::Probe(probe) => {
                 self.geometry = probe.target.clone();
+                self.probe_kind_for.clone_from(&self.geometry);
+                self.probe_kind_picked = None;
                 self.probe_kind = PROBE_KINDS.iter().position(|k| *k == probe.probe).unwrap_or(0);
                 self.overtravel = len(probe.overtravel);
                 self.put_speed(doc, SpeedBox::ProbeFeed, probe.feed);
@@ -2317,6 +2330,35 @@ impl OperationForm {
             Some(n) => Ok(Some(n)),
             None if !self.internal => Ok(None),
             None => Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_passes"), reason = text)),
+        }
+    }
+
+    /// Sets what the probe measures to what measures the picked `faces`. A type chosen by hand (an
+    /// angle, or a web with one wall picked yet) stays while it fits them, and one the picks set
+    /// stays where no type does.
+    pub(crate) fn measure_by(&mut self, faces: &ProbeFaces) {
+        if self.probe_kind_picked != Some(self.probe_kind)
+            && let Some(by_hand) = PROBE_KINDS.get(self.probe_kind)
+        {
+            if faces.fit(*by_hand) {
+                return;
+            }
+            // An angle asked for along the other axis: the wall says which.
+            let other = match by_hand {
+                ProbeKind::AngleX => Some(ProbeKind::AngleY),
+                ProbeKind::AngleY => Some(ProbeKind::AngleX),
+                _ => None,
+            };
+            let other = other.filter(|k| faces.fit(*k)).and_then(|k| PROBE_KINDS.iter().position(|p| *p == k));
+            if let Some(at) = other {
+                self.probe_kind = at;
+                return;
+            }
+        }
+        let sizes = self.strategy == StrategyChoice::ProbeGeometry;
+        let kind = faces.kind().filter(|k| !sizes || k.measures_size());
+        if let Some(at) = kind.and_then(|kind| PROBE_KINDS.iter().position(|k| *k == kind)) {
+            (self.probe_kind, self.probe_kind_picked) = (at, Some(at));
         }
     }
 
@@ -5034,7 +5076,21 @@ fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, wan
         }
     }
     if into_geometry {
+        measure_what_was_picked(app, form);
         measure(app, form);
+    }
+}
+
+/// Sets what a probing measures by the part's picked faces, when those changed since it was last
+/// set or read. Faces on the stock and the fixtures are read in `manufacture_probe_pick`.
+fn measure_what_was_picked(app: &SolveApp, form: &mut OperationForm) {
+    if !form.strategy.is_probe() || !form.probe_on.on_part() || form.probe_kind_for == form.geometry {
+        return;
+    }
+    form.probe_kind_for.clone_from(&form.geometry);
+    let (Ok(st), Some(setup)) = (app.session.world_state(), app.session.doc.manufacture.setup(&form.setup)) else { return };
+    if let Some(faces) = probe_faces(&st, setup, form.plane(), &form.geometry) {
+        form.measure_by(&faces);
     }
 }
 
@@ -5549,6 +5605,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     let mut press = Press::None;
     let geometry = form.strategy.geometry();
     let elsewhere = form.strategy == StrategyChoice::Probe && crate::manufacture_probe_pick::rows(ui, p, form);
+    // However the picks changed: clicked, taken off a row, by color, or back from the stock.
+    measure_what_was_picked(app, form);
     if geometry != Geometry::None && !elsewhere {
         // A round face in two halves is one row, and counts once.
         let whole = geometry != Geometry::Edges && !form.shown.rows.is_empty();
@@ -6450,10 +6508,11 @@ fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm
     tip(ui, tr!("ui.cam_op_tip_probe_depth"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_probe_depth"), "cam_op_probe_depth", &mut at, &ways));
     form.probe_depth_typed = at == 1;
     if form.probe_depth_typed {
-        // Never blank: it starts at what a tall wall is given.
+        // Never blank: it starts where Automatic put the tip, over the vise's jaws, else at what a
+        // tall wall is given.
         if form.probe_depth.is_empty() {
             let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
-            form.probe_depth = typed_depth_start(doc, ball);
+            form.probe_depth = form.probe_depth_made.map_or_else(|| typed_depth_start(doc, ball), |made| length_input::shown(doc, made));
         }
         tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
             ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)
