@@ -126,6 +126,10 @@ impl Obstacle for Stoppable<'_> {
         self.inner.corner_radius_cut(tip, axis, radius, corner, depth)
     }
 
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        self.inner.words_at(p)
+    }
+
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         if let Err(e) = self.go() {
             return Some(Err(e));

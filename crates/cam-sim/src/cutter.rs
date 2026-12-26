@@ -311,6 +311,11 @@ impl Cutter {
         Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: 0.0, bottom: BottomOnce::default() })
     }
 
+    /// `piece` alone, of `tool`, as its `part`.
+    pub(crate) fn of_piece(tool: &Tool, part: ToolPart, piece: Piece) -> Cutter {
+        Cutter { tool: tool.id.clone(), pieces: vec![(part, piece)], flute_length: piece.h_range().1, bottom: BottomOnce::default() }
+    }
+
     /// What runs into the stock where nothing should cut, as one thing that cuts it, for a picture:
     /// the tool above its flutes, and on a rapid (`whole`) the flutes too. `None` when there is
     /// nothing there.

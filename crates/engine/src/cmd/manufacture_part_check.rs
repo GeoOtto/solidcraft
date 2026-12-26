@@ -200,10 +200,17 @@ impl Obstacle for Framed<'_> {
         self.inner.corner_radius_cut(v(self.frame.point_out(a(tip))), v(self.frame.dir_out(a(axis))), radius, corner, depth)
     }
 
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        self.inner.words_at(v(self.frame.point_out(a(p))))
+    }
+
     fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
         self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
 }
+
+/// How many gouges of an operation, the deepest, the app's log says how they were told of.
+const GOUGES_LOGGED: usize = 3;
 
 /// The part's inside corner radius and the tool's own, where the gouge `e` is only the one being
 /// bigger than the other: what to change is then the tool or the model, not the toolpath.
@@ -773,6 +780,7 @@ fn check_inner(
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
                         found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
                         failed.extend(r.truncated.then(many));
+                        failed.extend(r.unsure.map(|u| unsure_words(&u, super::manufacture_output::sheet_units(s, None))));
                     }
                     Err(e) => failed.push(e.to_string()),
                 }
@@ -845,6 +853,19 @@ fn check_inner(
                 // Why, of as many of its gouges as are ever listed, the deepest.
                 let mut gouges: Vec<&solidcraft_cam_sim::SimEvent> = report.events.iter().filter(|e| matches!(e.kind, EventKind::Gouge)).collect();
                 gouges.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.move_index.cmp(&b.move_index)));
+                for e in gouges.iter().take(GOUGES_LOGGED).take_while(|_| !cancel()) {
+                    let Some(axis) = t.moves.get(e.move_index).map(|m| m.axis) else { continue };
+                    if let Some((p, d)) = solidcraft_cam_sim::deepest_place(tool, &options, e.at, axis, part_now) {
+                        log::info!(
+                            "part check: {}: move {} is {:.4} mm in, {:.4} at its deepest place found: {}",
+                            op.name,
+                            e.move_index,
+                            e.depth,
+                            -d,
+                            part_now.words_at(p).unwrap_or_default()
+                        );
+                    }
+                }
                 let mut why: std::collections::BTreeMap<usize, (f64, f64)> = std::collections::BTreeMap::new();
                 for e in gouges.into_iter().take(super::manufacture_output::MAX_PART_HITS).take_while(|_| !cancel()) {
                     if let Some(c) = corners_of(part_now, t, tool, (radial, axial), e) {
@@ -870,6 +891,8 @@ fn check_inner(
                 }
                 // Moves the check could not follow or measure: said, never read as clear.
                 mine.partly.extend(left_out_words(&report.left_out).into_iter().map(|w| (op_id.clone(), w)));
+                // Nor where the part's own faces and its solid don't agree on which side the tool is.
+                mine.partly.extend(report.unsure.map(|u| (op_id.clone(), unsure_words(&u, super::manufacture_output::sheet_units(s, None)))));
             }
             Err(e) => mine.unchecked.push((op_id.clone(), e.to_string())),
         }
@@ -1043,6 +1066,18 @@ pub(crate) fn left_out_words(left_out: &[solidcraft_cam_sim::MoveLeftOut]) -> Ve
         out.push(format!("{} more moves were not checked", left_out.len() - LEFT_OUT_NAMED));
     }
     out
+}
+
+/// The one line for the places where the part or a fixture could not say on which side of it the
+/// tool is: how far in it may be there at most, on how many moves, and the move of the deepest.
+fn unsure_words(unsure: &solidcraft_cam_sim::Unsure, units: solidcraft_cam_sheet::SheetUnits) -> String {
+    let n = unsure.places;
+    format!(
+        "it couldn't be checked closer than {} on {n} move{}, the most on move {}",
+        super::manufacture_output::length_words(unsure.deepest.depth, units),
+        if n == 1 { "" } else { "s" },
+        unsure.deepest.move_index + 1
+    )
 }
 
 #[cfg(test)]

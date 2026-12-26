@@ -120,6 +120,12 @@ pub trait Obstacle {
         None
     }
 
+    /// How the solid came by its signed distance at `p`, for the log beside a hit: `None` from
+    /// one that has only one way to it.
+    fn words_at(&self, _p: Vec3) -> Option<String> {
+        None
+    }
+
     /// Whether no point of the solid lies in the round cylinder of `radius` about the line
     /// through `base` along unit `axis`, between `h0` and `h1` along it: `Some(Ok(true))` only
     /// when that is sure, `Some(Ok(false))` when it may not be, `None` when this solid cannot
@@ -1085,6 +1091,9 @@ impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Obstacle for Less<'_, S, C> {
     }
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
         self.solid.corner_radius_cut(tip, axis, radius, corner, depth)
+    }
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        self.solid.words_at(p)
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.solid.bounds()

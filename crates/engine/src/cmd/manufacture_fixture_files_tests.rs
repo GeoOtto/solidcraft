@@ -265,7 +265,7 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
         let setup = s.doc.manufacture.setups[0].clone();
         // Kept off is what the picture draws.
         let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(&s, &setup);
-        let kept = fixture_keepout(&setup, &[], Some(&dir), stock_box, &SAME_FRAME, &|| false);
+        let kept = fixture_keepout(&setup, &[], Some(dir.as_path()), stock_box, &SAME_FRAME, &|| false);
         let drawn = crate::cmd::manufacture_fixture_view::shown_fixtures(&setup, Some(&dir), stock_box, &|| false).unwrap();
         assert!(drawn.unchecked.is_empty() && kept.unchecked.is_empty(), "{:?} {:?}", drawn.unchecked, kept.unchecked);
         assert_eq!(drawn.meshes.len(), 3);

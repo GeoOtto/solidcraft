@@ -644,6 +644,24 @@ fn moves_the_check_left_out_are_named_one_by_one_counted_from_one_then_counted()
     assert!(super::left_out_words(&[]).is_empty());
 }
 
+/// The places the part can't tell the side of are one line, with how many and how deep at most.
+#[test]
+fn places_in_doubt_are_one_line_with_the_most_it_could_be() {
+    let deepest = solidcraft_cam_sim::SimEvent {
+        move_index: 11,
+        kind: EventKind::Gouge,
+        depth: 0.0635,
+        at: [0.0; 3],
+        within_erosion: false,
+        in_cut_skin: false,
+        in_earlier_cut_skin: false,
+        went_in: false,
+    };
+    let line = |places| super::unsure_words(&solidcraft_cam_sim::Unsure { places, deepest: deepest.clone() }, solidcraft_cam_sheet::DisplayUnits::Inches.into());
+    assert_eq!(line(3), "it couldn't be checked closer than 0.0025 in on 3 moves, the most on move 12");
+    assert_eq!(line(1), "it couldn't be checked closer than 0.0025 in on 1 move, the most on move 12");
+}
+
 #[test]
 fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one_is_asked() {
     // George, 2026-12-10: "We don't have to gouge check if we never gouge". A 3D strategy drops

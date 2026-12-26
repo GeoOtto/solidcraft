@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cutter;
+pub mod doubt;
 pub mod facet_columns;
 mod head;
 pub mod kinematics;
@@ -38,6 +39,7 @@ pub mod motion;
 pub mod obstacle;
 pub mod picture;
 pub mod playback;
+pub mod plunge;
 pub mod process;
 pub mod sim;
 pub mod solid;
@@ -55,14 +57,15 @@ pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
 pub use picture::StockPicture;
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
+pub use plunge::{Plunge, no_center_edge};
 pub use process::{
     ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut,
     snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
 pub use sim::{
-    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,
-    check_part_with_cuts, simulate,
+    EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, Unsure, check_part, check_part_cancellable, check_part_on_cores,
+    check_part_with_cuts, deepest_place, simulate,
 };
 pub use solid::ClosedMesh;
 pub use stock::{Against, DexelStock, StockMesh};

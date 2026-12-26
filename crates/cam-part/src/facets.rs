@@ -306,6 +306,15 @@ impl Loose {
         off_segment(p, self.line[0], self.line[1]).0 <= self.reach()
     }
 
+    /// Its tolerance at `foot`, a place on the body, where that is on it, or no further from it than
+    /// `share` of that tolerance.
+    pub(crate) fn at(&self, foot: Vec3, share: f64) -> Option<f64> {
+        let ([a, b], [ta, tb]) = (self.line, self.at);
+        let (off, along) = off_segment(foot, a, b);
+        let t = ta + (tb - ta) * along;
+        (off <= share * t + 2.0 * EDGE_CHORD).then_some(t)
+    }
+
     /// How far from it a node of the mesh on it may be.
     fn reach(&self) -> f64 {
         self.widest() + 2.0 * EDGE_CHORD
@@ -706,6 +715,128 @@ impl FacetSolid {
             Some(d) if !d.is_nan() => Ok(*d),
             _ => self.exact.signed_distance(p),
         }
+    }
+
+    /// What gave the signed distance at `p`, and what each way to it says there: for the log beside
+    /// a hit, so a false one can be read off a run on the part itself.
+    fn told_by(&self, p: Vec3) -> String {
+        let at = self.on_facets(p);
+        let open = [(p, at)];
+        let told = |d: Option<&f64>| d.copied().filter(|d| !d.is_nan());
+        let (by, d) = if let Some(d) = told(Some(&self.settled(at))) {
+            ("its triangles", d)
+        } else if let Some(d) = told(self.settled_by_the_bare(&open).first()) {
+            ("its faces without triangles", d)
+        } else if let Some(d) = told(Some(&self.settled_by_one_face(p, at))) {
+            ("the one face there", d)
+        } else if let Some(d) = told(self.settled_by_near_faces(&[p]).first()) {
+            ("the faces beside it", d)
+        } else {
+            ("the exact part", self.exact.signed_distance(p).unwrap_or(f64::NAN))
+        };
+        let mut said = format!("{d:.4} mm by {by}; its triangles say {:.4} to {:.4}", at.low, at.high);
+        for (i, (b, m)) in self.bodies.iter().zip(&self.exact.members).enumerate() {
+            let n = b.nearest(p);
+            let near: Vec<(usize, f64, Vec3)> = {
+                let boxed = m.bounds.iter().enumerate().filter(|(f, at)| box_gap(p, at.lo, at.hi) <= n.most + b.slack + b.past(*f));
+                let mut near: Vec<_> =
+                    boxed.filter_map(|(f, _)| self.exact.member_nearests(i, &[f], &[p]).pop()?.map(|(d, foot)| (f, d, foot))).collect();
+                near.sort_by(|a, b| a.1.total_cmp(&b.1));
+                near.truncate(3);
+                near
+            };
+            let side = |s: f64| {
+                if s < 0.0 {
+                    "inside"
+                } else if s > 0.0 {
+                    "outside"
+                } else {
+                    "on it"
+                }
+            };
+            said += &format!(
+                "; body {i}: the nearest triangle {:.4} off ({}), on {}, allowed {:.4} over the slack {:.4}, a ray says {}",
+                n.far,
+                side(n.side),
+                b.on.get(n.facet).map_or_else(|| "no face".into(), |&f| self.exact.face_words(i, f as usize)),
+                b.most_at(n.facet),
+                b.slack,
+                b.within(m, p).map_or("nothing", |w| if w { "inside" } else { "outside" })
+            );
+            for (f, d, foot) in near {
+                let bare = if b.bare.contains(&f) { ", without triangles" } else { "" };
+                // Stepped off that face along the way to it: which side the kernel says of either.
+                let class = |q: Vec3| {
+                    m.body.classify_point(q).map_or("nothing", |c| match c {
+                        PointClass::Inside => "inside",
+                        PointClass::Outside => "outside",
+                        PointClass::OnBoundary => "on it",
+                    })
+                };
+                let off = (p - foot).normalized().unwrap_or_default();
+                said += &format!(
+                    "; {} {d:.4} off{bare}, loose by {:.4}, the kernel says {} here, {} .5 mm off it this way, {} the other",
+                    self.exact.face_words(i, f),
+                    b.past(f),
+                    class(p),
+                    class(foot + off * 0.5),
+                    class(foot - off * 0.5)
+                );
+            }
+        }
+        said
+    }
+
+    /// On how many faces a triangle the check reads stands further off its face than is allowed for,
+    /// by kind, for the log.
+    fn drawn_words(&self) -> String {
+        let looked = self.drawn_off(4, 250);
+        let mut over: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for (face, ..) in looked.iter().filter(|(_, off, allowed)| off > allowed) {
+            *over.entry(self.exact.face_kind(0, *face)).or_default() += 1;
+        }
+        let kinds: Vec<String> = over.iter().map(|(kind, n)| format!(" ({kind}: {n})")).collect();
+        format!(
+            "the check's triangles stand further off than allowed on {} of {} faces{}",
+            over.values().sum::<usize>(),
+            looked.len(),
+            kinds.concat()
+        )
+    }
+
+    /// How far each triangle's own points stand off the face it is on, as the kernel solves it, over
+    /// what is allowed for there: the worst place of each face, `(face, off, allowed)`. For the log and
+    /// for tests.
+    pub(crate) fn drawn_off(&self, most_a_face: usize, most_faces: usize) -> Vec<(usize, f64, f64)> {
+        let (Some(b), Some(m)) = (self.bodies.first(), self.exact.members.first()) else { return Vec::new() };
+        let mut out = Vec::new();
+        let every = m.bounds.len().div_ceil(most_faces.max(1)).max(1);
+        for face in (0..m.bounds.len()).filter(|f| !b.bare.contains(f)).step_by(every) {
+            if crate::stopped() {
+                break;
+            }
+            let mut on: Vec<usize> = (0..b.triangles.len()).filter(|&t| b.on.get(t).is_some_and(|&f| f as usize == face)).collect();
+            // The largest say the most: a small one cannot stand far off.
+            on.sort_by(|&x, &y| longest_side(b.corners(y)).total_cmp(&longest_side(b.corners(x))));
+            on.truncate(most_a_face);
+            let (mut at, mut allowed) = (Vec::new(), Vec::new());
+            for t in on {
+                let ([p, q, r], [e, f, g]) = (b.corners(t), b.at_corners(t));
+                for i in 0..=5_u32 {
+                    for j in 0..=5 - i {
+                        let (u, v) = (f64::from(i) / 5.0, f64::from(j) / 5.0);
+                        at.push(p * (1.0 - u - v) + q * u + r * v);
+                        allowed.push(b.slack + e * (1.0 - u - v) + f * u + g * v);
+                    }
+                }
+            }
+            let off = self.exact.member_distances(0, &[face], &at);
+            let worst = off.into_iter().zip(allowed).filter_map(|(d, a)| Some((d?, a))).max_by(|x, y| (x.0 - x.1).total_cmp(&(y.0 - y.1)));
+            if let Some((d, a)) = worst {
+                out.push((face, d, a));
+            }
+        }
+        out
     }
 
     /// What the facets say at `p`, and whether they leave it to the exact part: for tests.
@@ -1830,7 +1961,7 @@ impl Facets {
 /// holds an edge's nodes to the faces within the edge's tolerance, and its end nodes and what it
 /// leaves out past a corner within the vertex's; a straight edge's nodes lie on the line between
 /// its two vertices, so they stand off by the share of each vertex's they are nearer to.
-fn loose_lines(body: &Body, tolerance: f64) -> Result<Vec<Loose>, String> {
+pub(crate) fn loose_lines(body: &Body, tolerance: f64) -> Result<Vec<Loose>, String> {
     let mut found = Vec::new();
     let mut corners = Vec::with_capacity(body.vertex_count());
     for v in 0..body.vertex_count() {
@@ -1950,7 +2081,7 @@ fn boxes_meet(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
 
 /// How far `p` is from the segment from `a` to `b`, and how far along it its nearest point is
 /// (0 at `a`, 1 at `b`).
-fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
+pub(crate) fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
     let ab = b - a;
     let len2 = ab.dot(ab);
     let s = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
@@ -2442,6 +2573,15 @@ impl Obstacle for FacetSolid {
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
         // The facets say it, but for a place in their slack.
         self.exact.corner_radius_where(tip, axis, radius, corner, depth, &|p| self.signed_distance(p).is_ok_and(|d| d < 0.0))
+    }
+
+    fn words_at(&self, p: Vec3) -> Option<String> {
+        let mut said = self.told_by(p);
+        let bare = |i: usize| self.bodies.get(i).map(|b| b.bare.clone()).unwrap_or_default();
+        if let Some(counted) = self.exact.sides_counted(&bare, &|q| self.signed_distance(q).ok()) {
+            said += &format!("; {counted}; {}", self.drawn_words());
+        }
+        Some(said)
     }
 
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {

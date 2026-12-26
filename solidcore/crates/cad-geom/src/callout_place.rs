@@ -806,6 +806,38 @@ pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Optio
     (!unsure).then_some(*best)
 }
 
+/// The round whose size the callout's own dimension line is drawn across, of those the sheet sees
+/// from the side: the line ends at both its walls, on it or off its end. None when no line says, or
+/// another round on another line has its walls there too, one behind the other.
+pub fn rim_drawn_across(rims: &[Rim], sheet: &Sheet, lines: &[Vec3]) -> Option<Rim> {
+    let n = sheet.toward();
+    let wall_to_wall = |rim: &Rim| {
+        let along = rim
+            .axis
+            .cross(n)
+            .normalized()
+            .filter(|_| edge_on(rim.axis, n))?;
+        let wall = |side: f64| End::of_axis(rim.center + along * (rim.radius * side));
+        let span = Span {
+            along,
+            a: wall(-1.0),
+            b: wall(1.0),
+        };
+        Some((*rim, span))
+    };
+    let (rims, spans): (Vec<Rim>, Vec<Span>) = rims.iter().filter_map(wall_to_wall).unzip();
+    let stand = drawn_span(sheet, &spans, lines)?.stand();
+    let mut there = rims
+        .iter()
+        .zip(&spans)
+        .filter(|(_, s)| same_place(&s.stand(), &stand))
+        .map(|(rim, _)| *rim);
+    let first = there.next()?;
+    there
+        .all(|r| parallel(r.axis, first.axis) && on_line(r.center, first.center, first.axis))
+        .then_some(first)
+}
+
 /// The print's zero as a callout counted from it has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Zero {
@@ -1621,5 +1653,42 @@ mod tests {
             None,
             "ends at nothing"
         );
+    }
+
+    #[test]
+    fn a_line_across_a_bore_seen_from_the_side_tells_which_one_it_is() {
+        // Bores along Y, so seen as two walls; the line is off their ends, the words over it.
+        let bore = |x: f64, z: f64, r: f64| Rim {
+            center: Vec3::new(x, -20.0, z),
+            axis: Vec3::Y,
+            radius: r,
+        };
+        let sheet = callout(40.0, 12.0);
+        let line = |from: f64, to: f64| [Vec3::new(from, 10.0, 0.0), Vec3::new(to, 10.0, 0.0)];
+        let of = |rims: &[Rim], lines: &[Vec3]| {
+            rim_drawn_across(rims, &sheet, lines).map(|r| (r.center.x, r.radius))
+        };
+        let two = [bore(40.0, 0.0, 12.0), bore(80.0, 0.0, 12.0)];
+        assert_eq!(of(&two, &line(28.0, 52.0)), Some((40.0, 12.0)));
+        // Its other end of the same bore is one place, however far along.
+        let mut far = bore(40.0, 0.0, 12.0);
+        far.center.y = 5.0;
+        let both_ends = [two[0], far, two[1]];
+        assert_eq!(of(&both_ends, &line(28.0, 52.0)), Some((40.0, 12.0)));
+        // Drawn to one wall only, to neither, or not drawn: it doesn't say.
+        assert_eq!(of(&two, &line(28.0, 40.0)), None);
+        assert_eq!(of(&two, &line(48.0, 72.0)), None);
+        assert_eq!(of(&two, &[]), None);
+        // One bore behind the other shows the same two walls.
+        assert_eq!(
+            of(&[two[0], bore(40.0, -30.0, 12.0)], &line(28.0, 52.0)),
+            None
+        );
+        // Seen end on, a circle has no walls to end at.
+        let round = Rim {
+            axis: Vec3::Z,
+            ..two[0]
+        };
+        assert_eq!(of(&[round], &line(28.0, 52.0)), None);
     }
 }

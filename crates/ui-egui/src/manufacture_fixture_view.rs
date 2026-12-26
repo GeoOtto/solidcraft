@@ -175,8 +175,39 @@ enum Answer {
     Done(Arc<Result<ShownFixtures, String>>),
 }
 
-/// The last setup worked out: its key and answer.
-static LAST: Mutex<Option<(String, Answer)>> = Mutex::new(None);
+/// What is drawn and being drawn, one for the window.
+struct Drawing {
+    /// The last setup worked out: its key and answer.
+    last: Mutex<Option<(String, Answer)>>,
+    /// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size
+    /// box doesn't start a read per key; the newest setup is started once it is done.
+    busy: AtomicBool,
+    /// The last drawing worked out, kept on screen while the next one is worked out.
+    shown: Mutex<Option<Arc<Result<ShownFixtures, String>>>>,
+    /// Whether the eye in the view's corner hides the fixtures. Off at the start.
+    hidden: AtomicBool,
+}
+
+impl Drawing {
+    const fn new() -> Self {
+        Self { last: Mutex::new(None), busy: AtomicBool::new(false), shown: Mutex::new(None), hidden: AtomicBool::new(false) }
+    }
+}
+
+#[cfg(not(test))]
+fn drawing() -> &'static Drawing {
+    static DRAWING: Drawing = Drawing::new();
+    &DRAWING
+}
+
+/// Tests run beside each other, each on its own thread: each has its own window's drawing.
+#[cfg(test)]
+fn drawing() -> &'static Drawing {
+    thread_local! {
+        static DRAWING: &'static Drawing = Box::leak(Box::new(Drawing::new()));
+    }
+    DRAWING.with(|d| *d)
+}
 
 /// The setup whose workholding is drawn: the one in the open setup form (its fixtures as picked
 /// there, once it has been made), else the picked setup, else the picked operation's.
@@ -245,13 +276,6 @@ fn followed(app: &SolveApp, setup: Setup) -> (Setup, Option<StockBox>) {
     now
 }
 
-/// Whether a drawing is being worked out on its thread now: one at a time, so typing in a size box
-/// doesn't start a read per key; the newest setup is started once it is done.
-static BUSY: AtomicBool = AtomicBool::new(false);
-
-/// The last drawing worked out, kept on screen while the next one is worked out.
-static SHOWN: Mutex<Option<Arc<Result<ShownFixtures, String>>>> = Mutex::new(None);
-
 /// The part as it is now, for a setup with soft jaws cut to it: the design and its revision, which
 /// change the drawing's key, and the model. `None` for every other setup, whose fixtures don't
 /// depend on the part.
@@ -276,8 +300,10 @@ fn answer(
     folder: String,
 ) -> Option<Arc<Result<ShownFixtures, String>>> {
     let key = key_of(app, &setup, stock_box.as_ref(), &folder)?;
-    let shown = || SHOWN.lock().ok().and_then(|s| s.clone());
-    let mut last = LAST.lock().ok()?;
+    // Taken once: the thread below fills the same one.
+    let drawing = drawing();
+    let shown = || drawing.shown.lock().ok().and_then(|s| s.clone());
+    let mut last = drawing.last.lock().ok()?;
     if let Some((k, a)) = last.as_ref()
         && *k == key
     {
@@ -286,7 +312,7 @@ fn answer(
             Answer::Done(r) => Some(r.clone()),
         };
     }
-    if BUSY.swap(true, Ordering::AcqRel) {
+    if drawing.busy.swap(true, Ordering::AcqRel) {
         drop(last);
         return shown();
     }
@@ -300,15 +326,15 @@ fn answer(
     };
     let store = move |r: Result<ShownFixtures, String>| {
         let r = Arc::new(r);
-        if let Ok(mut last) = LAST.lock()
+        if let Ok(mut last) = drawing.last.lock()
             && last.as_ref().is_some_and(|(k, _)| *k == key)
         {
             *last = Some((key, Answer::Done(r.clone())));
         }
-        if let Ok(mut s) = SHOWN.lock() {
+        if let Ok(mut s) = drawing.shown.lock() {
             *s = Some(r);
         }
-        BUSY.store(false, Ordering::Release);
+        drawing.busy.store(false, Ordering::Release);
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -318,10 +344,10 @@ fn answer(
             ctx.request_repaint();
         });
         if spawned.is_err() {
-            if let Ok(mut last) = LAST.lock() {
+            if let Ok(mut last) = drawing.last.lock() {
                 *last = None;
             }
-            BUSY.store(false, Ordering::Release);
+            drawing.busy.store(false, Ordering::Release);
         }
         shown()
     }
@@ -333,17 +359,14 @@ fn answer(
     }
 }
 
-/// Whether the fixtures are drawn: the eye in the view's corner. On at the start.
-static HIDDEN: AtomicBool = AtomicBool::new(false);
-
 /// Draws the fixtures again if the eye hid them: a click is about to be asked for on one.
 pub(crate) fn unhide() {
-    HIDDEN.store(false, Ordering::Release);
+    drawing().hidden.store(false, Ordering::Release);
 }
 
 /// Whether the fixtures are drawn: a click means one only where it is seen.
 pub(crate) fn drawn() -> bool {
-    !HIDDEN.load(Ordering::Acquire)
+    !drawing().hidden.load(Ordering::Acquire)
 }
 
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
@@ -351,12 +374,12 @@ pub(crate) fn drawn() -> bool {
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     let (setup, stock_box) = shown_setup(app).filter(|(s, _)| !s.workholding.is_empty())?;
     let key = key_of(app, &setup, stock_box.as_ref(), &library_folder(app, false))?;
-    if let Some((k, Answer::Done(r))) = LAST.lock().ok()?.as_ref()
+    if let Some((k, Answer::Done(r))) = drawing().last.lock().ok()?.as_ref()
         && *k == key
     {
         return Some(r.clone());
     }
-    SHOWN.lock().ok().and_then(|s| s.clone())
+    drawing().shown.lock().ok().and_then(|s| s.clone())
 }
 
 /// What of the shown fixtures is not drawn here, by use id.
@@ -422,7 +445,7 @@ pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec
 
 /// What the model scene's fixtures depend on, for its cache key.
 pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, NotDrawn) {
-    let hidden = HIDDEN.load(Ordering::Acquire);
+    let hidden = drawing().hidden.load(Ordering::Acquire);
     if hidden {
         return (true, 0, 0, NotDrawn::default());
     }
@@ -434,7 +457,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, NotDrawn) {
 /// own edges, and the parallels as boxes; all depth-tested, so the part hides what is behind it.
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     // A library fixture being edited is shown alone.
-    if HIDDEN.load(Ordering::Acquire) || crate::manufacture_fixture_library::model_alone(app) {
+    if drawing().hidden.load(Ordering::Acquire) || crate::manufacture_fixture_library::model_alone(app) {
         return;
     }
     let Some(answer) = current(app) else { return };
@@ -544,7 +567,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     let shown = answer(app, painter.ctx(), setup, library_folder(app, false));
     let tokens = Tokens::get();
-    let hidden = HIDDEN.load(Ordering::Acquire);
+    let hidden = drawing().hidden.load(Ordering::Acquire);
     // Clear of the panels, the History bar and the navigation bar that lie over the view: what is
     // not drawn is said here, so it must be where it can be read.
     let mut covers = crate::shell::covered_rects(app);
@@ -554,7 +577,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let label = if hidden { tr!("ui.cam.fix_view_show") } else { tr!("ui.cam.fix_view_hide") };
     let ink = hidden.then_some(tokens.text_dim);
     if crate::ui_kit::icon_button_colored(ui, eye, "eye", label, ink).clicked() {
-        HIDDEN.store(!hidden, Ordering::Release);
+        drawing().hidden.store(!hidden, Ordering::Release);
         ui.ctx().request_repaint();
     }
     if !hidden {

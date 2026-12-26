@@ -452,6 +452,12 @@ pub struct Band {
     pub radius: f64,
 }
 
+/// The furthest out any part of `tool` stands from its axis, its shank and holder too, mm.
+#[must_use]
+pub fn reach_of(tool: &Tool) -> f64 {
+    Column::of(tool).bands.iter().map(|b| b.radius).fold(0.0, f64::max)
+}
+
 /// What part of the tool a [`Band`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolBody {

@@ -446,7 +446,14 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
             matches!(
                 i.get("kind").and_then(Value::as_str),
                 Some(
-                    "gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock"
+                    "gouge"
+                        | "part_collision"
+                        | "fixture"
+                        | "drills_into_fixture"
+                        | "rapid_into_stock"
+                        | "holder_hits_stock"
+                        | "spindle_hits_stock"
+                        | "plunges_into_stock"
                 )
             )
         })
@@ -721,7 +728,7 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
             let kind = i.get("kind").and_then(Value::as_str);
             let may = i.get("may_touch").and_then(Value::as_bool).unwrap_or(false);
             // The holder or a rapid sure to go into the stock is as red here as in the list.
-            let red = matches!(kind, Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture"))
+            let red = matches!(kind, Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "plunges_into_stock"))
                 || (!may && matches!(kind, Some("rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock")));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
             let moves = i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok());

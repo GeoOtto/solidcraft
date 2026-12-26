@@ -9,9 +9,11 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
+use crate::doubt;
 use crate::head::Head;
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
+use crate::plunge::Plunge;
 use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
@@ -230,6 +232,10 @@ pub struct SimReport {
     /// only an earlier run cut never meets that stock, so its hits stay events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skin_brushes: Vec<SimEvent>,
+    /// Feed moves straight down into stock with a tool that has no cutting edge at its middle, one
+    /// per move, in move order ([`crate::plunge`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plunges: Vec<Plunge>,
 }
 
 impl SimReport {
@@ -324,6 +330,7 @@ pub(crate) fn simulate_asked(
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
+    let floor_skin = erode.all_round;
     let shrunk = if erode.all_round > 0.0 {
         Cutter::eroded_flutes(tool, erode_by)?
     } else if erode.across > 0.0 {
@@ -407,6 +414,8 @@ pub(crate) fn simulate_asked(
     let cut_from = origin.zip(at_start.as_ref());
     let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
+    // Only of the run that cuts: a second look asks about hits already found.
+    let middles = if asked.is_none() { crate::plunge::middles(tool, spans, stock.cell()) } else { Vec::new() };
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
         // The strip as it was when the run began (only under Conservative stock, the only run
@@ -415,11 +424,19 @@ pub(crate) fn simulate_asked(
         let mut removed = 0.0;
         let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             let near = hi >= y0 && lo <= y1;
+            // Before the move cuts, as the stock stands under the tool.
+            if near
+                && let Some(Some(middle)) = middles.get(k)
+                && let Some((met, _)) = strip.overlap(middle, span.to, span.axis_from, |_| true, None, None)
+            {
+                plunged.insert(k, met);
+            }
             if near
                 && !span.rapid
                 && let Some(c) = &shrunk
@@ -542,14 +559,18 @@ pub(crate) fn simulate_asked(
                 }
             }
         }
-        (removed * strip.cell() * strip.cell(), found)
+        (removed * strip.cell() * strip.cell(), found, plunged)
     });
     // The strips' answers put together: a move's event is as deep as its deepest strip's, within
     // the erosion only if every strip's is, and stands where the first pose that found it was.
     let mut removed = 0.0;
     let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
-    for (volume, hits) in walked {
+    let mut plunged: BTreeMap<usize, f64> = BTreeMap::new();
+    for (volume, hits, down) in walked {
         removed += volume;
+        for (k, met) in down {
+            plunged.entry(k).and_modify(|m| *m = m.max(met)).or_insert(met);
+        }
         for (key, hit) in hits {
             found
                 .entry(key)
@@ -589,7 +610,9 @@ pub(crate) fn simulate_asked(
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
-    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
+    // A skin kept all round lies over an earlier cut's floor too.
+    let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin)).collect();
+    Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes, plunges })
 }
 
 /// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
@@ -903,6 +926,21 @@ pub struct PartReport {
     /// problem (not checked), never as clear. The check went on past them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<MoveLeftOut>,
+    /// Where the part or a fixture could not surely say whether the tool is in it ([`crate::doubt`]):
+    /// must be shown as not checked closer than that, never as clear and never as a gouge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<Unsure>,
+}
+
+/// The places of a [`PartReport`] where the part or a fixture could not surely say on which side
+/// of it the tool is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unsure {
+    /// How many, one per move and kind of hit it would be.
+    pub places: usize,
+    /// The one where the tool would be deepest, and how deep it would be there at most: a hit
+    /// the events do not hold.
+    pub deepest: SimEvent,
 }
 
 impl PartReport {
@@ -1479,6 +1517,37 @@ pub fn check_part(
     check_part_cancellable(toolpath, tool, part, fixtures, options, &|| false)
 }
 
+/// The place on the flutes of `tool`, its tip at `tip` along unit `axis` and grown by the stock to
+/// leave in `options`, that is deepest in `part`, and the part's signed distance there: for the log
+/// beside a gouge. Looked for on a grid and then closer round the best of it, so another place may
+/// be a hair deeper. `None` for a tool or a part that cannot be measured.
+#[must_use]
+pub fn deepest_place(tool: &Tool, options: &PartCheckOptions, tip: [f64; 3], axis: [f64; 3], part: &dyn Obstacle) -> Option<(Vec3, f64)> {
+    const ALONG: u32 = 12;
+    const ROUND: u32 = 96;
+    let cutter = Cutter::from_tool(tool).ok()?;
+    let frame = Frame::new(Vec3::new(tip[0], tip[1], tip[2]), Vec3::new(axis[0], axis[1], axis[2]).normalized()?);
+    let mut best: Option<(Vec3, f64)> = None;
+    for surface in surfaces(&cutter, ToolPart::Flutes) {
+        let at =
+            |(s, t): (f64, f64)| surface_point(&surface, s.clamp(0.0, 1.0), t, options.radial_stock_to_leave, options.axial_stock_to_leave, &frame);
+        let (mut step_s, mut step_t) = (1.0 / f64::from(ALONG), std::f64::consts::TAU / f64::from(ROUND));
+        let mut grid: Vec<(f64, f64)> = (0..=ALONG).flat_map(|i| (0..ROUND).map(move |k| (f64::from(i) * step_s, f64::from(k) * step_t))).collect();
+        for _ in 0..4 {
+            let points: Vec<Vec3> = grid.iter().map(|&c| at(c)).collect();
+            let found = part.signed_distances(&points).ok()?;
+            let (i, d) = found.into_iter().enumerate().filter(|(_, d)| d.is_finite()).min_by(|a, b| a.1.total_cmp(&b.1))?;
+            let (&(s, t), &p) = (grid.get(i)?, points.get(i)?);
+            if best.is_none_or(|(_, b)| d < b) {
+                best = Some((p, d));
+            }
+            (step_s, step_t) = (step_s / 4.0, step_t / 4.0);
+            grid = (-4..=4).flat_map(|i| (-4..=4).map(move |k| (s + f64::from(i) * step_s, t + f64::from(k) * step_t))).collect();
+        }
+    }
+    best
+}
+
 /// How many poses [`check_part_cancellable`] checks between asking its `cancel`.
 pub const CANCEL_EVERY_POSES: usize = 16;
 
@@ -1740,6 +1809,10 @@ struct Found {
     /// Moves where the part or a fixture could not answer at some pose (the first reason).
     unanswered: BTreeMap<usize, String>,
     cancelled: bool,
+    /// The poses (span and step) looked at with a place in doubt taken as clear of the solid.
+    doubted: BTreeSet<(usize, usize)>,
+    /// What those hit with every such place taken as in it.
+    unsure: Events,
 }
 
 impl PartPlan {
@@ -2155,10 +2228,41 @@ impl PartPlan {
         out
     }
 
-    /// Checks every pose of `spans`, asking `cancel` before the first and every
+    /// Checks every pose of `poses`, asking `cancel` before the first and every
     /// [`CANCEL_EVERY_POSES`] after it. The part comes as modelled and as the flutes see it when
-    /// that is something else ([`PartSeen`]).
+    /// that is something else ([`PartSeen`]). A place whose side is in doubt ([`doubt`]) is first
+    /// taken as clear, so every hit is a sure one; the poses that asked one are then looked at
+    /// again with it taken as in the solid, and what they hit is [`Found::unsure`].
     fn check(
+        &self,
+        poses: &[(usize, usize, usize)],
+        seen: (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
+        fixtures: Option<&dyn Obstacle>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Found {
+        let mut found = {
+            let _clear = doubt::taken_as_clear(self.tol);
+            self.check_as_read(poses, seen, fixtures, cancel)
+        };
+        if !found.cancelled && !found.doubted.is_empty() {
+            let mut again: Vec<(usize, usize, usize)> = Vec::new();
+            for &(k, i) in &found.doubted {
+                match again.last_mut() {
+                    Some((span, _, last)) if *span == k && *last + 1 == i => *last = i,
+                    _ => again.push((k, i, i)),
+                }
+            }
+            let _in = doubt::taken_as_in();
+            let more = self.check_as_read(&again, seen, fixtures, cancel);
+            found.cells = found.cells.saturating_add(more.cells);
+            found.cancelled = more.cancelled;
+            found.unsure = more.events;
+        }
+        found
+    }
+
+    /// [`PartPlan::check`] with a place in doubt taken as the thread's reading has it.
+    fn check_as_read(
         &self,
         poses: &[(usize, usize, usize)],
         (part, to_flutes): (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
@@ -2174,6 +2278,7 @@ impl PartPlan {
         for &(k, first, last) in poses {
             let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
+            let doubts = doubt::read_as_clear();
             // A retract out of its own cut whose column the part misses: the part is not asked
             // along it (the fixtures still are).
             let climb_clear = matches!(
@@ -2181,6 +2286,9 @@ impl PartPlan {
                 (Some(o), Some((foot, length, radius))) if matches!(o.misses_cylinder(foot, Vec3::Z, 0.0, length, radius), Some(Ok(true)))
             );
             let last = last.min(n);
+            if doubt::read_as_clear() != doubts {
+                found.doubted.extend((first..=last).map(|i| (k, i)));
+            }
             // What was looked at by itself goes on being so into the next move: a finishing pass is
             // all short moves with the tool on the part.
             for a in &mut ahead {
@@ -2195,6 +2303,7 @@ impl PartPlan {
                 posed += 1;
                 let pose = span.at(i as f64 / n as f64);
                 let frame = Frame::new(pose.tip, pose.axis);
+                let doubts = doubt::read_as_clear();
                 for ((part_kind, surf), ahead) in self.by_part.iter().zip(&mut ahead) {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
@@ -2241,10 +2350,14 @@ impl PartPlan {
                         // one look (George's 3D Adaptive: a pose every .010 in of 16,000 in). The
                         // flutes' box is asked first, as their clearance is `limit` where it is off.
                         let far = close && *part_kind == ToolPart::Flutes && i >= ahead.next && clear();
+                        let before = doubt::read_as_clear();
                         let along = close
                             && !far
                             && shrunk
                             && self.clear_ahead(obstacle, span, n, i, last, ahead, *part_kind, (r, a), &allowed, &mut found.cells);
+                        if along && doubt::read_as_clear() != before {
+                            found.doubted.extend((i..ahead.next).map(|i| (k, i)));
+                        }
                         let near = close && !far && !along && (*part_kind == ToolPart::Flutes || !clear());
                         // Gouges only (Simulate's check): a pose whose flutes are cleared whole
                         // from a few points on the axis (along a wall at the stock to leave) needs
@@ -2308,6 +2421,9 @@ impl PartPlan {
                             found.events.add(&pose, kind, -d);
                         }
                     }
+                }
+                if doubt::read_as_clear() != doubts {
+                    found.doubted.insert((k, i));
                 }
             }
         }
@@ -2384,11 +2500,13 @@ impl PartPlan {
         let mut events = Events::default();
         let mut clearance: Vec<Option<f64>> = vec![None; toolpath.moves.len()];
         let mut unanswered: BTreeMap<usize, String> = BTreeMap::new();
+        let mut unsure = Events::default();
         let mut cells = 0u64;
         let mut cancelled = false;
         for run in runs {
             cells = cells.saturating_add(run.cells);
             events.take(run.events);
+            unsure.take(run.unsure);
             for (m, d) in run.clearance {
                 if let Some(c) = clearance.get_mut(m) {
                     *c = Some(c.map_or(d, |v: f64| v.min(d)));
@@ -2402,9 +2520,19 @@ impl PartPlan {
                 break;
             }
         }
+        // A sure hit of the same kind on the move that is as deep says all there is to say.
+        let mut places = 0usize;
+        let mut deepest: Option<SimEvent> = None;
+        for e in unsure.found.into_values().filter(|e| events.deepest(e.move_index, &e.kind).is_none_or(|sure| e.depth > sure + self.tol)) {
+            places += 1;
+            if deepest.as_ref().is_none_or(|d| e.depth > d.depth) {
+                deepest = Some(e);
+            }
+        }
+        let unsure = deepest.map(|deepest| Unsure { places, deepest });
         let (events, truncated) = events.listed(self.cap, &|m| on_rapid(toolpath, m));
         let left_out = merged(self.left_out.clone(), unanswered);
-        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out }
+        PartReport { events, truncated, min_clearance: clearance, cells_searched: cells, cancelled, left_out, unsure }
     }
 }
 

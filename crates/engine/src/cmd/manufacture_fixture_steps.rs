@@ -26,8 +26,9 @@ const VOLUME_TOL: f64 = 1e-6;
 /// Two sides this close are the same side, mm.
 const SAME: f64 = 1e-6;
 
-/// How many bodies' boxes are kept: a few setups of several vises, some thirty bodies each.
-const KEPT: usize = 256;
+/// How many bodies' boxes are kept: a few setups of several vises, some with a hundred bodies each.
+/// With too few, every vise of a setup is split again for each toolpath, never found.
+const KEPT: usize = 2048;
 /// Bodies split already, the oldest first: a toolpath is made again after each typed value, with
 /// its fixtures where they were.
 static SPLIT: Mutex<Vec<Split>> = Mutex::new(Vec::new());
