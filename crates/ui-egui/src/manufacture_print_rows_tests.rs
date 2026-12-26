@@ -744,6 +744,33 @@ fn a_size_in_two_places_says_it_went_on_one_of_them() {
     close(&mut h.app);
 }
 
+/// A chamfer two edges have, accepted as a note: the row says the size is in two places.
+#[test]
+fn a_chamfer_in_two_places_says_so_as_a_note() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[0, 0, 10], [60, 40, 10]], "distance": 1})).unwrap();
+    let params = json!({
+        "callouts": [{"number": 1, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": 45.0, "deviations": [0.1, -0.1], "lines": ["1.0 X 45\u{00B0}"]}],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996", "revision": "A"},
+        "print": {"file": "2-99996_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, Ask::Accept { plane, row: json!({"number": 1}) });
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
+    h.frames(3);
+    let shown = said(&h);
+    assert!(shown.contains("This size is in 2 places on the part") && !shown.contains("On 1 of 2"), "{shown}");
+    close(&mut h.app);
+}
+
 /// A print whose 0 is on a bore: the list and the line after the press name it, and the line names a
 /// body the print's sizes are not on (a weldment's other piece) as left where it was. Two rows with
 /// their 0s at different places say so.

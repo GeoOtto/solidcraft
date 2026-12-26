@@ -1,0 +1,26 @@
+{
+  "ar": {
+    "ui.print_rows.one_of_note": "هذا المقاس موجود في {places} مواضع على القطعة، والرسم لا يحدد أيها المقصود."
+  },
+  "de": {
+    "ui.print_rows.one_of_note": "Dieses Maß gibt es am Teil an {places} Stellen, und die Zeichnung sagt nicht, welche gemeint ist."
+  },
+  "en": {
+    "ui.print_rows.one_of_note": "This size is in {places} places on the part, and the print doesn't tell which one it means."
+  },
+  "he": {
+    "ui.print_rows.one_of_note": "המידה הזו נמצאת ב-{places} מקומות על החלק, והשרטוט לא אומר לאיזה מהם הכוונה."
+  },
+  "ja": {
+    "ui.print_rows.one_of_note": "この寸法は部品の {places} か所にあり、図面からはどれを指すか分かりません。"
+  },
+  "ko": {
+    "ui.print_rows.one_of_note": "이 치수는 부품의 {places}곳에 있으며, 도면에는 어느 곳인지 나와 있지 않습니다."
+  },
+  "vi": {
+    "ui.print_rows.one_of_note": "Kích thước này có ở {places} chỗ trên chi tiết, và bản vẽ không cho biết là chỗ nào."
+  },
+  "zh": {
+    "ui.print_rows.one_of_note": "该尺寸在零件上有 {places} 处，图纸没有说明是哪一处。"
+  }
+}
