@@ -3305,6 +3305,11 @@ fn a_cross_hole_beside_a_center_line_is_among_the_places_it_could_be() {
         .collect();
     across.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert!(across.contains(&[1.1, 1.5]) && across.contains(&[1.5, 1.9]) && across.contains(&[0.0, 0.4]), "{across:?}: {settled}");
+    // What its view shows of those, in letters from its words: they are all as long as each other.
+    let seen: Vec<&Value> = row["seen"].as_array().unwrap().iter().filter(|p| row["left"].as_array().unwrap().contains(&p["place"])).collect();
+    let up = |p: &Value| (p["ends"][0][1].as_f64().unwrap() - p["ends"][1][1].as_f64().unwrap()).abs();
+    let long: Vec<f64> = seen.iter().map(|p| up(p)).filter(|v| *v > 0.1).collect();
+    assert!(long.len() >= 3 && long.iter().all(|v| (v - long[0]).abs() < 1e-3), "{long:?}: {settled}");
 }
 
 /// Two equal bores seen from the side, and a diameter drawn across the walls of one, as a section

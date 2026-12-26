@@ -866,6 +866,24 @@ pub struct PrintSettledRow {
     /// The dimensions it clashes with, its own number with them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<u32>,
+    /// Where it waits for its place: its own lines on its view. Here and in `seen` a point is across
+    /// and up from the middle of its words, in the height of its letters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<[[f64; 2]; 2]>,
+    /// Where the places `left` that are lengths are on that view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<PrintPlaceSeen>,
+}
+
+/// A place a dimension could be for, on the dimension's own view.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlaceSeen {
+    /// Its number in `places`.
+    pub place: u32,
+    /// Its two ends, the points of them nearest to the dimension's words.
+    pub ends: [[f64; 2]; 2],
+    /// The view counts its sizes from one of them.
+    pub at_zero: bool,
 }
 
 /// A place on the part, mm.
