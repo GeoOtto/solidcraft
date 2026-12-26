@@ -502,6 +502,8 @@ pub struct OperationForm {
     pub(crate) shop: Option<ShopDefaults>,
     /// The More fold was opened once because a row in it is not at the shop default.
     pub(crate) more_opened: bool,
+    /// Its lines were drawn once: those opened for the form before it are closed again.
+    lines_drawn: bool,
     /// The operation types are shown to pick from, in place of the boxes.
     pub(crate) choosing: Choosing,
     pub(crate) find_type: String,
@@ -736,6 +738,8 @@ pub struct OperationForm {
     pub(crate) sides: BTreeMap<String, usize>,
     /// The picks whose side is settled: a loop picked after them gets its own from its walls.
     sided: BTreeSet<String>,
+    /// Those of them whose wall doesn't tell its air side, while nobody has looked at it.
+    unread_sides: BTreeSet<String>,
     /// Whether a person chose the contour's side, or it was saved: until then it is the air side
     /// of the loops picked.
     pub(crate) side_set: bool,
@@ -1162,6 +1166,7 @@ impl OperationForm {
         let mut form = OperationForm {
             shop: None,
             more_opened: false,
+            lines_drawn: false,
             choosing: Choosing::No,
             find_type: String::new(),
             at_top: None,
@@ -1276,6 +1281,7 @@ impl OperationForm {
             closed_side: None,
             sides: BTreeMap::new(),
             sided: BTreeSet::new(),
+            unread_sides: BTreeSet::new(),
             side_set: false,
             chamfer_width: len(small_chamfer(doc)),
             chamfer_width_saved_old: None,
@@ -5478,12 +5484,15 @@ fn sides_by_walls(app: &SolveApp, form: &mut OperationForm) {
     let picks: BTreeSet<&String> = form.geometry.iter().collect();
     form.sides.retain(|pick, _| picks.contains(pick));
     form.sided.retain(|pick| picks.contains(pick));
+    form.unread_sides.retain(|pick| picks.contains(pick));
     // A file names a loop by one of its picks, and a pick can join two: the first listed is the
-    // side of them all.
+    // side of them all, as it is for the cut.
     for row in &form.shown.rows {
         let picks = || row.refs.iter().filter_map(|i| form.geometry.get(*i));
-        if let Some(side) = picks().find_map(|pick| form.sides.get(pick)).copied() {
-            form.sides.extend(picks().map(|pick| (pick.clone(), side)));
+        let Some(first) = picks().next() else { continue };
+        match form.sides.get(first).copied() {
+            Some(side) => form.sides.extend(picks().map(|pick| (pick.clone(), side))),
+            None => picks().for_each(|pick| drop(form.sides.remove(pick))),
         }
     }
     if form.contour_open_chain {
@@ -5497,14 +5506,12 @@ fn sides_by_walls(app: &SolveApp, form: &mut OperationForm) {
         _ => None,
     };
     let new = |r: &PickRow| !form.side_set || !r.refs.iter().any(|i| form.geometry.get(*i).is_some_and(|pick| form.sided.contains(pick)));
-    let found: Vec<(usize, Option<usize>)> = form
-        .shown
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| new(r))
-        .map(|(i, r)| (i, if form.side == 2 && form.side_set { None } else { by_wall(r) }))
-        .collect();
+    let on = form.side == 2 && form.side_set;
+    let new: Vec<(usize, &PickRow)> = form.shown.rows.iter().enumerate().filter(|(_, r)| new(r)).collect();
+    let found: Vec<(usize, Option<usize>)> = new.iter().map(|(i, r)| (*i, if on { None } else { by_wall(r) })).collect();
+    let unread = new.iter().zip(&found).filter(|((_, r), (_, side))| !on && side.is_none() && matches!(r.kind, RowKind::Loop | RowKind::Ring));
+    let unread: Vec<String> = unread.flat_map(|((_, r), _)| r.refs.iter().filter_map(|i| form.geometry.get(*i)).cloned()).collect();
+    form.unread_sides.extend(unread);
     if !form.side_set {
         form.sides.clear();
         if let Some(first) = found.iter().find_map(|(_, side)| *side) {
@@ -5543,18 +5550,27 @@ fn pick_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     let chains = matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
     let ways = [tr!("ui.cam_op_pick_loop"), tr!("ui.cam_op_pick_edge"), tr!("ui.cam_op_pick_chain")];
     let ways = if chains { &ways[..] } else { &ways[..2] };
-    let was = match (chains && form.contour_open_chain, form.single_edges) {
+    // Edges that happen to leave an open chain are no Chain by hand: the pick stays as it was.
+    let was = match (chains && form.contour_open_chain && form.open_chain_set, form.single_edges) {
         (true, _) => 2,
         (false, single) => usize::from(single),
     };
     let mut now = was;
     ui_kit::row(ui, tr!("ui.cam_op_row_pick"), |ui| ui_kit::segmented(ui, &mut now, ways, ui_kit::Segments::default()));
     if now != was {
-        form.single_edges = now == 1;
-        if chains {
-            set_open_chain(form, now == 2);
-            form.open_chain_set = true;
-        }
+        choose_pick(form, now);
+    }
+}
+
+/// A click takes a whole loop (0), an edge alone (1) or a chain (2) from now on. Only Chain says by
+/// hand that the picks are open; with the others that goes by what is picked, so an edge picked
+/// alone is cut alone.
+pub(crate) fn choose_pick(form: &mut OperationForm, pick: usize) {
+    form.single_edges = pick == 1;
+    if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer) {
+        form.open_chain_set = pick == 2;
+        let open = pick == 2 || open_picks(&form.shown.rows);
+        set_open_chain(form, open);
     }
 }
 
@@ -5573,7 +5589,7 @@ fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
 /// it stops: the box stays, so nothing moves while the bottom is typed, and says so.
 fn bore_through_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     let (past, label) = (form.bores_past_the_end(), tr!("ui.cam_op_break_through"));
-    ui.add_enabled_ui(past, |ui| {
+    gray_unless(ui, past, tr!("ui.cam_op_tip_bore_through"), |ui| {
         tip(ui, tr!("ui.cam_op_tip_bore_through"), |ui| {
             if past {
                 ui_kit::hint_row_positive(ui, label, &mut form.bore_through, tr!("ui.cam_op_from_automatic"))
@@ -6888,6 +6904,14 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// Rows that are gray unless `on`, and then say `why` on hover: a gray box shows no hover of its own.
+fn gray_unless<R>(ui: &mut egui::Ui, on: bool, why: &str, add: impl FnOnce(&mut egui::Ui) -> R) {
+    let rect = ui.add_enabled_ui(on, add).response.rect;
+    if !on {
+        ui.interact(rect, ui.next_auto_id().with("cam_op_gray"), egui::Sense::hover()).backing_on_hover_text(why);
+    }
+}
+
 /// A button on a row of its own, which says on hover what it does (George, 2026-12-05).
 pub(crate) fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
     tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
@@ -6913,6 +6937,45 @@ fn compensation_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
         ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, &names)
     });
+}
+
+/// The pick rows of a contour's loops whose side is a guess, for their walls don't tell it.
+fn unread_loops(form: &OperationForm) -> Vec<usize> {
+    if form.strategy != StrategyChoice::Contour || form.contour_open_chain {
+        return Vec::new();
+    }
+    let unread = |r: &PickRow| r.refs.iter().filter_map(|i| form.geometry.get(*i)).any(|pick| form.unread_sides.contains(pick));
+    form.shown.rows.iter().enumerate().filter(|(_, r)| unread(r)).map(|(i, _)| i).collect()
+}
+
+/// Whether the section or line `key` has a line in orange or red in it, for its folded band to say.
+fn warns(doc: &Document, form: &OperationForm, key: &str) -> bool {
+    use crate::manufacture_height_from::lost;
+    let plane = || form.plane_out_of_reach || form.plane_note.is_some();
+    match key {
+        "tool" => form.shop_feeds.unreachable() || form.tap_feed_note(doc).is_some(),
+        "cut" => {
+            let fit = tool_fit_lines(doc, form).iter().any(|(_, tone)| *tone != ui_kit::StatusTone::Dim);
+            fit || form.note.is_some() || !unread_loops(form).is_empty() || orientation_on_form(doc, form) && plane()
+        }
+        "depth" if form.strategy == StrategyChoice::Drill => form.not_a_drill(doc).is_some() || !form.hole_chamfer && form.held_by_blind(doc) > 0,
+        "depth" => lost(form, Height::Top) || lost(form, Height::Bottom),
+        "size" => match form.strategy {
+            StrategyChoice::Chamfer => chamfer_angle_off(doc, form).is_some(),
+            StrategyChoice::ThreadMill => {
+                let thread = form.thread.trim();
+                !thread.is_empty() && named_thread(thread).is_none_or(|t| !on_side(&t, form.internal))
+            }
+            StrategyChoice::Engrave => form.engrave_warning(doc).is_some(),
+            _ => false,
+        },
+        "axis" => plane(),
+        "clearance" if form.strategy.has_passes() => {
+            let unsure = || form.clear.answer().is_some_and(|c| !crate::manufacture_clear_heights::unsure(c).is_empty());
+            lost(form, Height::Clearance) || lost(form, Height::Retract) || unsure()
+        }
+        _ => false,
+    }
 }
 
 /// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
@@ -6947,7 +7010,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // The box pointed at or typed in lights its size in the drawing, which is over the boxes: the
     // drawing shows the one of the frame before.
     let mut hot = None;
-    let rows = ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| draw_sections(app, ui, &p, form, &mut hot));
+    let unit = length_input::unit(&app.session.doc);
+    let rows =
+        ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| ui_kit::with_own_unit(ui, unit, |ui| draw_sections(app, ui, &p, form, &mut hot)));
     if form.hot != hot {
         form.hot = hot;
         ui.ctx().request_repaint();
@@ -6967,7 +7032,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 
     // Speeds and feeds change on nearly every toolpath, so they are at the top, by the tool they
     // go with (George, 2026-12-23).
-    if layout::band(ui, "tool", tr!("ui.cam_op_section_tool"), "", "") {
+    if layout::band(ui, "tool", tr!("ui.cam_op_section_tool"), "", warns(doc, form, "tool")) {
         // Probes for probing, anything else for cutting.
         let strategy = if form.kept_kind.is_some() { StrategyChoice::Face } else { form.strategy };
         match crate::manufacture_tool_choice::row(ui, doc, p, form, strategy) {
@@ -7000,7 +7065,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             _ => tr!("ui.cam_op_section_cut"),
         };
         let picked = if form.strategy.geometry() == Geometry::Edges { picked_words(form) } else { String::new() };
-        if layout::band(ui, "cut", what, &picked, "") {
+        if layout::band(ui, "cut", what, &picked, warns(doc, form, "cut")) {
             take(draw_geometry(app, ui, p, form));
             draw_cut_rows(ui, form);
             if form.strategy == StrategyChoice::Adaptive {
@@ -7013,7 +7078,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     }
 
     if form.strategy.has_passes() {
-        let (open, drawing) = layout::depth_band(ui, &layout::follows(doc, form));
+        let (open, drawing) = layout::depth_band(ui, &layout::follows(doc, form), warns(doc, form, "depth"));
         if open {
             if drawing {
                 layout::depth_drawing(ui, form, doc);
@@ -7023,11 +7088,11 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 bore_through_row(ui, form);
             }
         }
-        if layout::band(ui, "passes", tr!("ui.cam_op_section_passes"), "", "") {
+        if layout::band(ui, "passes", tr!("ui.cam_op_section_passes"), "", false) {
             draw_passes(doc, p, ui, form, hot);
         }
     } else if form.strategy == StrategyChoice::Drill {
-        let (open, drawing) = layout::depth_band(ui, "");
+        let (open, drawing) = layout::depth_band(ui, "", warns(doc, form, "depth"));
         if open {
             if drawing {
                 layout::depth_drawing(ui, form, doc);
@@ -7036,7 +7101,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
     } else {
         let how = if form.strategy.is_probe() { tr!("ui.cam_op_section_touch") } else { tr!("ui.cam_op_section_size") };
-        if layout::band(ui, "size", how, "", "") {
+        if layout::band(ui, "size", how, "", warns(doc, form, "size")) {
             draw_strategy(app, ui, p, form);
         }
     }
@@ -7046,7 +7111,12 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
 
 /// The line `key` of the form: closed it says what is in it, `summary`; true while it is open.
 fn fold_line(ui: &mut egui::Ui, key: &str, name: &str, summary: &str) -> bool {
-    crate::manufacture_rows::fold(ui, &format!("cam_op_{key}"), crate::manufacture_label_icons::for_label(name), name, summary)
+    fold_line_warned(ui, key, name, summary, false)
+}
+
+/// [`fold_line`] with a mark on it while it is closed, where something in it `warns`.
+fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, warns: bool) -> bool {
+    crate::manufacture_rows::fold(ui, &format!("cam_op_{key}"), crate::manufacture_label_icons::for_label(name), name, summary, warns)
 }
 
 /// Every line of the form opened, for the tests.
@@ -7090,9 +7160,12 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
     let mut press = Press::None;
     let s = form.strategy;
     let off = off_shop(doc, form);
+    if !std::mem::replace(&mut form.lines_drawn, true) {
+        crate::manufacture_rows::fold_once_opened(ui.ctx());
+    }
     if !form.more_opened && off.iter().any(|(rare, _)| *rare != Rare::Dwell) {
         for (rare, _) in off.iter().filter(|(rare, _)| *rare != Rare::Dwell) {
-            crate::manufacture_rows::unfold(ui.ctx(), &format!("cam_op_{}", rare.line()));
+            crate::manufacture_rows::unfold_once(ui.ctx(), &format!("cam_op_{}", rare.line()));
         }
         form.more_opened = true;
     }
@@ -7173,7 +7246,7 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
         }
     }
     if !axis_here
-        && fold_line(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"))
+        && fold_line_warned(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"), warns(doc, form, "axis"))
         && let Some(new) = orientation_rows(ui, form)
     {
         press = new;
@@ -7233,7 +7306,7 @@ fn clearance_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -
     };
     let name = if heights { tr!("ui.cam_op_line_clearance") } else { tr!("ui.cam_op_clearance") };
     let mut press = Press::None;
-    if fold_line(ui, "clearance", name, &summary) {
+    if fold_line_warned(ui, "clearance", name, &summary, warns(doc, form, "clearance")) {
         if heights && let Some(new) = clear_rows(doc, ui, form) {
             press = new;
         }
@@ -7400,6 +7473,12 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         if let Some((row, side)) = turned {
             form.put_side(row, side);
             form.side_set = true;
+            for pick in form.shown.rows.get(row).into_iter().flat_map(|r| &r.refs).filter_map(|i| form.geometry.get(*i)) {
+                form.unread_sides.remove(pick);
+            }
+        }
+        for row in unread_loops(form) {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_side_unread", row = &(row + 1).to_string()), ui_kit::StatusTone::Warning);
         }
         form.hover_row = hover;
         if form.geometry.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
@@ -7867,7 +7946,11 @@ fn contour_count_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
 /// A contour's stepover, and its finishing passes' own beside it once it takes any.
 fn contour_stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) {
     if !form.finish_passes.trim().parse::<u32>().is_ok_and(|n| n > 0) {
-        stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
+        // One pass steps over to no other.
+        let steps = form.rough_passes.trim() != "1";
+        gray_unless(ui, steps, tr!("ui.cam_op_stepover_one_pass"), |ui| {
+            stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
+        });
         return;
     }
     tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| {
@@ -8603,7 +8686,8 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
         if form.boundary_region.is_some() {
             boundaries.push(tr!("ui.cam_op_boundary_region"));
         }
-        let now = boundaries.get(form.boundary).copied().unwrap_or_default();
+        // "The part outline (plus a tool width)": the line says it short, the list in full.
+        let now = boundaries.get(form.boundary).copied().unwrap_or_default().split(['(', '\u{FF08}']).next().unwrap_or_default().trim();
         if fold_line(ui, "boundary", tr!("ui.cam_op_boundary"), now) {
             boundary_rows(ui, form, &boundaries, &mut press);
         }

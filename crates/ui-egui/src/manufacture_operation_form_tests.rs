@@ -5263,6 +5263,7 @@ fn narrow_panel_evidence() {
     let (mut app, setup) = job();
     app.preferences.default_units = "in".into();
     run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "document.units", json!({"units": "in"}));
     open(&mut app);
     let p = program(&mut app);
     let kinds = [
@@ -6127,6 +6128,15 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     set_open_chain(&mut form, false);
     let sides: Vec<usize> = form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect();
     assert_eq!(sides, [2, 0, 0], "Open chain on and off again changes none");
+    // Two picks of one loop, as a file can have them: the first listed is the side of both.
+    let mut twice = form.clone();
+    let other = twice.shown.rows.pop().unwrap().refs;
+    let theirs: Vec<(String, usize)> = other.iter().map(|i| (twice.geometry[*i].clone(), 1)).collect();
+    twice.sides.extend(theirs);
+    twice.shown.rows[1].refs.extend(&other);
+    super::sides_by_walls(&app, &mut twice);
+    let joined: Vec<usize> = twice.shown.rows[1].refs.iter().map(|i| twice.side_of(&twice.geometry[*i])).collect();
+    assert!(joined.len() > other.len() && joined.iter().all(|side| *side == 0), "{joined:?}");
     // Saved and opened again each loop is on its side: the file names only those off the toolpath's own.
     form.top = "20 mm".into();
     form.bottom = "10 mm".into();
@@ -6142,6 +6152,12 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     refresh_shown(&app, &mut back);
     let sides: Vec<usize> = back.shown.rows.iter().map(|r| back.side_of(&back.geometry[r.refs[0]])).collect();
     assert_eq!(sides, [2, 0, 0], "as saved: {:?}", back.sides);
+    // The first of a loop's picks taken out, which the file names it by: the others keep its side.
+    assert!(back.shown.rows[0].refs.len() > 1);
+    let first = back.shown.rows[0].refs[0];
+    back.geometry.remove(first);
+    refresh_shown(&app, &mut back);
+    assert_eq!(back.side_of(&back.geometry[back.shown.rows[0].refs[0]]), 2, "{:?}", back.sides);
     // A loop taken out takes its side with it.
     let gone: Vec<usize> = form.shown.rows[0].refs.clone();
     let mut at = 0;
@@ -6184,6 +6200,51 @@ fn a_contour_picked_by_the_top_edge_goes_down_to_its_walls_foot() {
     live_pick(&mut app, &mut form, false);
     measure(&mut app, &mut form);
     assert_eq!((form.geometry.len(), form.bottom.as_str()), (1, "10 mm"));
+}
+
+/// Pick on Edge and one edge clicked: that edge is cut and not its loop (Vera, 2026-12-26). It goes
+/// by what is picked, so after Chain, or after a chain that came by itself, a loop closes it again.
+#[test]
+fn an_edge_picked_with_edge_is_cut_alone_and_a_loop_after_it_whole() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for strategy in [StrategyChoice::Contour, StrategyChoice::Chamfer] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        let pick = |app: &mut SolveApp, form: &mut OperationForm| {
+            form.geometry.clear();
+            refresh_shown(app, form);
+            click_edge(app, |q: &Vec3| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+            live_pick(app, form, false);
+            refresh_shown(app, form);
+            (form.geometry.len(), form.contour_open_chain)
+        };
+        super::choose_pick(&mut form, 1);
+        assert_eq!(pick(&mut app, &mut form), (1, true), "{strategy:?}: Edge");
+        super::choose_pick(&mut form, 0);
+        assert_eq!(pick(&mut app, &mut form), (4, false), "{strategy:?}: Loop after it");
+        super::choose_pick(&mut form, 2);
+        assert!(form.contour_open_chain && form.open_chain_set);
+        super::choose_pick(&mut form, 1);
+        assert_eq!(pick(&mut app, &mut form), (1, true), "{strategy:?}: Edge after Chain");
+    }
+}
+
+/// A line opened for what one form holds is closed on the next, and one a person opened is not.
+#[test]
+fn a_line_opened_for_one_form_is_closed_on_the_next() {
+    use crate::manufacture_rows::{fold, fold_once_opened, unfold, unfold_once};
+    let ctx = egui::Context::default();
+    let open = |key: &str| {
+        let mut open = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| open = fold(ui, key, None, "Tabs", "4", true));
+        out.textures_delta.clear();
+        open
+    };
+    unfold_once(&ctx, "a");
+    unfold(&ctx, "b");
+    assert!(open("a") && open("b"));
+    fold_once_opened(&ctx);
+    assert!(!open("a") && open("b"));
 }
 
 /// The look-alike's walk, 2026-12-25: from straight above, all there is of a bore to click is its

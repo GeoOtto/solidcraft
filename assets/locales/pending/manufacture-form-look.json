@@ -1,5 +1,6 @@
 {
   "ar": {
+    "ui.cam_op_folded_warns": "شيء هنا يحتاج إلى نظرة",
     "ui.cam_op_line_clearance": "الأمان والتراجع",
     "ui.cam_op_line_direction": "الاتجاه والتفاوت",
     "ui.cam_op_line_groups": "التجنب أو المعاملة الخاصة",
@@ -26,6 +27,8 @@
     "ui.cam_op_row_size": "مقاس الثقب",
     "ui.cam_op_row_speed": "السرعة",
     "ui.cam_op_section_passes": "التمريرات",
+    "ui.cam_op_side_unread": "تحقّق من جهة الحلقة {row}: تعذّرت قراءة جدارها",
+    "ui.cam_op_stepover_one_pass": "تمريرة تخشين واحدة لا تحتاج إلى خطوة جانبية",
     "ui.cam_op_tip_drawing": "يُظهر رسم القطع أو يخفيه.",
     "ui.cam_op_unit_clear": "خلوص",
     "ui.cam_op_unit_cusp": "نتوء",
@@ -46,6 +49,7 @@
     "ui.cam_op_unit_wall": "جدار"
   },
   "de": {
+    "ui.cam_op_folded_warns": "Hier drin braucht etwas einen Blick",
     "ui.cam_op_line_clearance": "Sicherheit, Rückzug",
     "ui.cam_op_line_direction": "Richtung, Toleranz",
     "ui.cam_op_line_groups": "Meiden oder gesondert",
@@ -72,6 +76,8 @@
     "ui.cam_op_row_size": "Bohrungsgröße",
     "ui.cam_op_row_speed": "Drehzahl",
     "ui.cam_op_section_passes": "Durchgänge",
+    "ui.cam_op_side_unread": "Seite von Kontur {row} prüfen: ihre Wand ist nicht lesbar",
+    "ui.cam_op_stepover_one_pass": "Ein einzelner Schruppschnitt braucht keine seitliche Zustellung",
     "ui.cam_op_tip_drawing": "Zeigt oder verbirgt die Zeichnung des Schnitts.",
     "ui.cam_op_unit_clear": "Abstand",
     "ui.cam_op_unit_cusp": "Rille",
@@ -92,6 +98,7 @@
     "ui.cam_op_unit_wall": "Wand"
   },
   "en": {
+    "ui.cam_op_folded_warns": "Something in here needs a look",
     "ui.cam_op_line_clearance": "Clearance, retract",
     "ui.cam_op_line_direction": "Direction, tolerance",
     "ui.cam_op_line_groups": "Avoid or treat apart",
@@ -118,6 +125,8 @@
     "ui.cam_op_row_size": "Hole size",
     "ui.cam_op_row_speed": "Speed",
     "ui.cam_op_section_passes": "Passes",
+    "ui.cam_op_side_unread": "Check the side of loop {row}: its wall can't be read",
+    "ui.cam_op_stepover_one_pass": "One rough pass has no stepover",
     "ui.cam_op_tip_drawing": "Shows or hides the drawing of the cut.",
     "ui.cam_op_unit_clear": "clear",
     "ui.cam_op_unit_cusp": "cusp",
@@ -138,6 +147,7 @@
     "ui.cam_op_unit_wall": "wall"
   },
   "he": {
+    "ui.cam_op_folded_warns": "משהו כאן דורש בדיקה",
     "ui.cam_op_line_clearance": "מרווח, נסיגה",
     "ui.cam_op_line_direction": "כיוון, סבולת",
     "ui.cam_op_line_groups": "הימנעות או טיפול נפרד",
@@ -164,6 +174,8 @@
     "ui.cam_op_row_size": "מידת חור",
     "ui.cam_op_row_speed": "מהירות",
     "ui.cam_op_section_passes": "מעברים",
+    "ui.cam_op_side_unread": "בדקו את הצד של לולאה {row}: אי אפשר לקרוא את הדופן שלה",
+    "ui.cam_op_stepover_one_pass": "למעבר גס אחד אין צעד צד",
     "ui.cam_op_tip_drawing": "מציג או מסתיר את ציור החיתוך.",
     "ui.cam_op_unit_clear": "מרווח",
     "ui.cam_op_unit_cusp": "רכס",
@@ -184,6 +196,7 @@
     "ui.cam_op_unit_wall": "דופן"
   },
   "ja": {
+    "ui.cam_op_folded_warns": "この中に確認が必要なものがあります",
     "ui.cam_op_line_clearance": "クリアランス、退避",
     "ui.cam_op_line_direction": "方向、公差",
     "ui.cam_op_line_groups": "避ける面、別扱いの面",
@@ -210,6 +223,8 @@
     "ui.cam_op_row_size": "穴サイズ",
     "ui.cam_op_row_speed": "回転速度",
     "ui.cam_op_section_passes": "パス",
+    "ui.cam_op_side_unread": "ループ {row} の側を確認してください: 壁を読み取れません",
+    "ui.cam_op_stepover_one_pass": "荒加工パスが1回のときステップオーバーはありません",
     "ui.cam_op_tip_drawing": "切削の図を表示または非表示にします。",
     "ui.cam_op_unit_clear": "離し",
     "ui.cam_op_unit_cusp": "カスプ",
@@ -230,6 +245,7 @@
     "ui.cam_op_unit_wall": "壁"
   },
   "ko": {
+    "ui.cam_op_folded_warns": "이 안에 확인할 것이 있습니다",
     "ui.cam_op_line_clearance": "안전 높이, 후퇴",
     "ui.cam_op_line_direction": "방향, 공차",
     "ui.cam_op_line_groups": "피하거나 따로 처리",
@@ -256,6 +272,8 @@
     "ui.cam_op_row_size": "구멍 크기",
     "ui.cam_op_row_speed": "회전 속도",
     "ui.cam_op_section_passes": "패스",
+    "ui.cam_op_side_unread": "루프 {row}의 쪽을 확인하세요: 벽을 읽을 수 없습니다",
+    "ui.cam_op_stepover_one_pass": "황삭 패스가 1회이면 스텝오버가 없습니다",
     "ui.cam_op_tip_drawing": "절삭 그림을 표시하거나 숨깁니다.",
     "ui.cam_op_unit_clear": "여유",
     "ui.cam_op_unit_cusp": "커습",
@@ -276,6 +294,7 @@
     "ui.cam_op_unit_wall": "벽"
   },
   "vi": {
+    "ui.cam_op_folded_warns": "Trong này có mục cần xem lại",
     "ui.cam_op_line_clearance": "An toàn, rút dao",
     "ui.cam_op_line_direction": "Hướng, dung sai",
     "ui.cam_op_line_groups": "Tránh hoặc xử lý riêng",
@@ -302,6 +321,8 @@
     "ui.cam_op_row_size": "Cỡ lỗ",
     "ui.cam_op_row_speed": "Tốc độ",
     "ui.cam_op_section_passes": "Lượt cắt",
+    "ui.cam_op_side_unread": "Kiểm tra phía của vòng {row}: không đọc được thành của nó",
+    "ui.cam_op_stepover_one_pass": "Một đường phay thô thì không có bước ngang",
     "ui.cam_op_tip_drawing": "Hiện hoặc ẩn hình vẽ đường cắt.",
     "ui.cam_op_unit_clear": "hở",
     "ui.cam_op_unit_cusp": "gờ",
@@ -322,6 +343,7 @@
     "ui.cam_op_unit_wall": "vách"
   },
   "zh": {
+    "ui.cam_op_folded_warns": "其中有需要查看的内容",
     "ui.cam_op_line_clearance": "安全高度、退刀",
     "ui.cam_op_line_direction": "方向、公差",
     "ui.cam_op_line_groups": "避让或单独处理",
@@ -348,6 +370,8 @@
     "ui.cam_op_row_size": "孔径",
     "ui.cam_op_row_speed": "转速",
     "ui.cam_op_section_passes": "走刀",
+    "ui.cam_op_side_unread": "请检查环 {row} 的侧: 无法读取其壁",
+    "ui.cam_op_stepover_one_pass": "只有一次粗加工时没有步距",
     "ui.cam_op_tip_drawing": "显示或隐藏切削示意图。",
     "ui.cam_op_unit_clear": "间隙",
     "ui.cam_op_unit_cusp": "残高",

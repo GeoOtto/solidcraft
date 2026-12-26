@@ -19,6 +19,7 @@ const LABEL_ICONS: &str = "sc_label_icons";
 const LABEL_ABOVE: &str = "sc_label_above";
 const LABEL_ELSEWHERE: &str = "sc_label_elsewhere";
 const BOX_UNIT: &str = "sc_box_unit";
+const OWN_UNIT: &str = "sc_own_unit";
 
 /// What [`with_label_icons`] keeps on the UI stack.
 #[derive(Clone, Copy)]
@@ -121,6 +122,21 @@ fn label_elsewhere(ui: &Ui) -> bool {
 /// The unit [`boxes_row`] gives the box drawn here.
 pub(super) fn box_unit(ui: &Ui) -> Option<&str> {
     ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str).filter(|unit| !unit.is_empty())
+}
+
+/// The lengths in the rows `add` draws are in `unit` unless they say otherwise, so a box of a
+/// [`boxes_row`] too narrow for "0.0155 in" and its own unit leaves the "in" off. Tokens: the
+/// enclosed rows' tokens.
+pub fn with_own_unit<R>(ui: &mut Ui, unit: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(OWN_UNIT, unit.to_owned());
+    ui.scope_builder(egui::UiBuilder::new().id_salt("sc_own_unit").ui_stack_info(info), add).inner
+}
+
+/// `value` without the unit of [`with_own_unit`] after its number; `None` for anything else.
+pub(super) fn without_own_unit<'a>(ui: &Ui, value: &'a str) -> Option<&'a str> {
+    let own = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(OWN_UNIT))?;
+    let number = value.trim_end().strip_suffix(own.as_str())?.trim_end();
+    number.parse::<f64>().is_ok().then_some(number)
 }
 
 /// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or

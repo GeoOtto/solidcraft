@@ -128,22 +128,22 @@ pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
 }
 
 /// A section of the form, under a band that folds it: whether it is open. `count` is said dim after
-/// the title, `help` in the hover.
-pub(crate) fn band(ui: &mut egui::Ui, key: &str, title: &str, count: &str, help: &str) -> bool {
-    head(ui, key, title, count, help, None).0
+/// the title, and a mark on a folded one says that something in it `warns`.
+pub(crate) fn band(ui: &mut egui::Ui, key: &str, title: &str, count: &str, warns: bool) -> bool {
+    head(ui, key, title, count, "", None, warns).0
 }
 
 /// The Depth section, with the button that shows or hides the drawing of the cut (George,
 /// 2026-12-26: "keep the images as an option"): whether it is open, and whether the drawing shows.
-pub(crate) fn depth_band(ui: &mut egui::Ui, help: &str) -> (bool, bool) {
+pub(crate) fn depth_band(ui: &mut egui::Ui, help: &str, warns: bool) -> (bool, bool) {
     let drawing = rows::Switch { icon: "canvas", help: tr!("ui.cam_op_tip_drawing"), key: "cam:op-picture-switch" };
-    head(ui, "depth", tr!("ui.cam_op_section_depths"), "", help, Some(&drawing))
+    head(ui, "depth", tr!("ui.cam_op_section_depths"), "", help, Some(&drawing), warns)
 }
 
-fn head(ui: &mut egui::Ui, key: &str, title: &str, count: &str, help: &str, switch: Option<&rows::Switch<'_>>) -> (bool, bool) {
+fn head(ui: &mut egui::Ui, key: &str, title: &str, count: &str, help: &str, switch: Option<&rows::Switch<'_>>, warns: bool) -> (bool, bool) {
     let known = format!("cam_op_{key}");
     let icon = crate::manufacture_label_icons::for_label(title);
-    let band = rows::Band { key: &known, title, detail: count, ..rows::Band::default() };
+    let band = rows::Band { key: &known, title, detail: count, warns, ..rows::Band::default() };
     ui.add_space(solidcraft_theme::Tokens::get().space_6);
     let top = ui.cursor().min;
     let shown = rows::section(ui, band, icon, help, switch);
