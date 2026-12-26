@@ -24,6 +24,8 @@ const ROOM: &str = "sc_control_room";
 const MARK_PLACE: &str = "sc_mark_place";
 /// How many characters of a value a box of a [`boxes_row`] shows beside its unit: "0.0029", "12000".
 const BOX_CHARACTERS: usize = 6;
+/// How many characters of a value the box of a [`listed_signed_row`] shows: "0.826772 in".
+const LISTED_CHARACTERS: usize = 11;
 
 /// What [`with_control_room`] keeps on the UI stack.
 #[derive(Clone, Copy)]
@@ -694,9 +696,21 @@ pub struct RowList<'a> {
 }
 
 /// [`marked_signed_row`] whose box has an arrow in its right end that opens a list of what the value
-/// can come from, all on the one row. Published as `dialog:list:{row}`. Tokens: `marked_expr_row,
+/// can come from, all on the one row. In a narrow panel it starts nearer to its label, so a value
+/// keeps its unit. Published as `dialog:list:{row}`. Tokens: `marked_expr_row,
 /// input_fill, text_dim, form_ink, font_label, form_inset, control_radius; popup tokens`.
 pub fn listed_signed_row(ui: &mut Ui, label: &str, value: &mut String, list: RowList<'_>, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    let t = Tokens::get();
+    let value_wide = {
+        let value = "0".repeat(LISTED_CHARACTERS);
+        ui.painter().layout_no_wrap(value, egui::FontId::monospace(t.font_label), t.form_ink).size().x.ceil()
+    };
+    let list_and_mark = t.space_16 + t.space_4 + if mark.is_some() { t.control_height + t.space_4 } else { 0.0 };
+    let room = 2.0 * t.form_inset.round() + value_wide + list_and_mark;
+    with_control_room(ui, room, |ui| listed_in_row(ui, label, value, list, mark))
+}
+
+fn listed_in_row(ui: &mut Ui, label: &str, value: &mut String, list: RowList<'_>, mark: Option<RowMark<'_>>) -> (bool, bool) {
     scrub_row(ui, label, |ui, scrub| {
         if let Some(scrub) = scrub {
             super::fields::scrub(ui, scrub, value, false);

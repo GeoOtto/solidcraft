@@ -1303,3 +1303,35 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
     (0..3).for_each(|_| drop(paint(480.0, true, vec![])));
     assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
 }
+
+/// The box of a value that comes from a list, with the arrow of its list and a pick button: in a
+/// narrow panel it takes room beside its label, and with room it lines up with the others.
+#[test]
+fn a_value_with_a_list_and_a_button_keeps_its_unit_in_a_narrow_row() {
+    let ctx = crate::test_support::context();
+    let (mut top, mut other) = ("0.826772 in".to_owned(), "1".to_owned());
+    let mut starts = |width: f32| {
+        let mut wide = 0.0;
+        for _ in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() };
+            raw_frame(&ctx, input, |ui| {
+                ui.set_width(width);
+                scope(ui, |ui| {
+                    expr_row(ui, "Run past the stock", &mut other);
+                    let list = RowList { tip: "What it comes from", says: None, add: &mut |_| {} };
+                    listed_signed_row(ui, "Top", &mut top, list, Some(RowMark { icon: "delete", tip: "pick", button: true }));
+                    let t = Tokens::get();
+                    wide = ui.painter().layout_no_wrap(top.clone(), egui::FontId::monospace(t.font_label), t.form_ink).size().x;
+                });
+            });
+        }
+        let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+        let (control, arrow) = (rect("dialog:control:Top"), rect("dialog:list:Top"));
+        let room = arrow.left() - control.left() - Tokens::get().form_inset;
+        (room - wide, control.left() - rect("dialog:control:Run past the stock").left())
+    };
+    let (narrow, wide) = (starts(240.0), starts(480.0));
+    assert!(narrow.0 >= 0.0 && narrow.1 < 0.0, "{narrow:?}");
+    assert!(wide.0 >= 0.0 && wide.1 == 0.0, "{wide:?}");
+}
