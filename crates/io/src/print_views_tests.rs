@@ -145,6 +145,23 @@ fn a_plates_top_and_front_are_found_with_their_dimensions() {
 }
 
 #[test]
+fn a_number_far_out_on_its_line_is_its_views_to_its_far_end() {
+    let models = plate();
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Top, 1.0, [70.0, 134.0]);
+    draw(&mut page, &models, Side::Front, 1.0, [70.0, 81.0]);
+    // Off the front's right side (146.2): two sizes on long lines, the first starting 54 mm out and
+    // ending past the reach, the second starting past it; and a note as far out with no line to it.
+    page.lines.extend([[[150.0, 98.0], [199.0, 98.0]], [[150.0, 84.0], [205.0, 84.0]]]);
+    let spans = vec![text("12.875", 200.2, 96.5), text("4.125", 208.0, 82.5), text("DEBURR", 200.2, 110.0), text("SCALE 1:1", 366.0, 12.0)];
+    let found = find_views(&page, &spans, &models, &stated_scales(&spans));
+    let f = of(&found, Side::Front);
+    assert_eq!(f.owned.spans, [0]);
+    assert!((f.area[2] - 212.2).abs() < 0.01, "{:?}", f.area);
+    assert!(of(&found, Side::Top).owned.spans.is_empty());
+}
+
+#[test]
 fn a_view_alone_names_the_side_it_could_also_be() {
     // Through holes only, the same from above and below, and no second view to tell by.
     let models = plate();
