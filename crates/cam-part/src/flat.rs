@@ -21,6 +21,8 @@ pub(crate) struct Flat {
     /// Two directions along the plane, and the one square to it.
     axes: [Vec3; 3],
     runs: Vec<Run>,
+    /// What it holds.
+    area: f64,
 }
 
 /// Some lines of one edge, one after another.
@@ -95,7 +97,7 @@ impl Flat {
         let least = if normal.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let u = normal.cross(least).normalized()?;
         let axes = [u, normal.cross(u), normal];
-        let mut flat = Flat { origin, axes, runs: Vec::new() };
+        let mut flat = Flat { origin, axes, runs: Vec::new(), area: 0.0 };
         if record.edges.len() != lines.len() {
             return None;
         }
@@ -143,6 +145,7 @@ impl Flat {
         };
         let holds = area * its_normal.dot(normal) > 0.0;
         let whole = left == 0 && holds && (!straight || (reached(|v| v.x) && reached(|v| v.y) && reached(|v| v.z)));
+        flat.area = area.abs() / 2.0;
         whole.then_some(flat)
     }
 
@@ -185,6 +188,35 @@ impl Flat {
     fn at(&self, p: Vec3) -> (At, f64) {
         let d = p - self.origin;
         ([d.dot(self.axes[0]), d.dot(self.axes[1])], d.dot(self.axes[2]))
+    }
+
+    /// Where `p` is over the plane.
+    pub(crate) fn over(&self, p: Vec3) -> [f64; 2] {
+        self.at(p).0
+    }
+
+    /// What the face holds, by its edges.
+    pub(crate) fn area(&self) -> f64 {
+        self.area
+    }
+
+    /// The most the face may end from any of its edges as walked.
+    pub(crate) fn loosest(&self) -> f64 {
+        self.runs.iter().map(|r| r.off).fold(0.0, f64::max)
+    }
+
+    /// How far `p` is from the nearest of the face's edges as walked.
+    pub(crate) fn off_edges(&self, p: Vec3) -> f64 {
+        let (at, height) = self.at(p);
+        let mut least = f64::INFINITY;
+        for run in &self.runs {
+            let gap = |k: usize| (run.lo[k] - at[k]).max(at[k] - run.hi[k]).max(0.0);
+            if length(gap(0), gap(1)) < least {
+                let each = run.points.windows(2).map(|w| if let &[a, b] = w { off_line(at, a, b) } else { f64::INFINITY });
+                least = each.fold(least, f64::min);
+            }
+        }
+        length(height, least)
     }
 
     pub(crate) fn normal(&self) -> Vec3 {

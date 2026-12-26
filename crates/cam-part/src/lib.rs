@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 use solidcraft_cam_sim::doubt;
+use solidcraft_cam_sim::work;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -44,6 +45,7 @@ pub use crate::facets::{FacetSolid, Took};
 mod beside;
 mod bound;
 mod facets;
+mod fill;
 mod flat;
 mod loose;
 mod side_counts;
@@ -963,6 +965,7 @@ impl Obstacle for PartSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
+        work::add(self.work(1));
         self.told_here(&[p])?.first().map(|t| t.read()).ok_or_else(|| ObstacleError::Failed("no side told".into()))
     }
 
@@ -970,6 +973,7 @@ impl Obstacle for PartSolid {
         if let Some(p) = points.iter().find(|p| !p.is_finite()) {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
+        work::add(self.work(points.len()));
         // A large batch is spread over the cores, each piece with its own copies of the bodies
         // ([`PartSolid::lease`]); every point's distance is the same however it is batched.
         let pieces = solidcraft_cam_par::threads().min(points.len() / PAR_POINTS);
@@ -1069,6 +1073,18 @@ impl Obstacle for PartSolid {
 
 /// The fewest points a core is given when a batch of signed distances is spread over cores.
 const PAR_POINTS: usize = 512;
+
+/// How many faces of the exact part one point is held against for the work of one cell searched on
+/// facets ([`work`]): a shop part of some hundreds of faces takes about 7 ms a point.
+const FACES_A_CELL: u64 = 2;
+
+impl PartSolid {
+    /// What asking the exact part of so many `points` counts as in a check's work.
+    fn work(&self, points: usize) -> u64 {
+        let faces: usize = self.members.iter().map(|m| m.bounds.len()).sum();
+        (faces as u64).div_ceil(FACES_A_CELL).saturating_mul(points as u64)
+    }
+}
 
 /// The bodies one call measures with ([`PartSolid::lease`]): given back when the call ends.
 struct Lease<'a> {

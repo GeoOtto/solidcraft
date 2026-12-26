@@ -48,6 +48,7 @@ pub mod time;
 
 #[cfg(test)]
 mod tests;
+pub mod work;
 
 pub use cutter::{Cutter, Piece, SpindleRing, ToolPart};
 pub use facet_columns::ClosedFacets;

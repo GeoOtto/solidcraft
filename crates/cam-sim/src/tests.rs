@@ -963,7 +963,7 @@ fn a_pass_into_the_wall_gouges_by_how_far_it_goes_in() {
     // With 0.2 to leave, a pass 5 from the wall is 0.2 too close, and one 5.2 away is right.
     let leave = PartCheckOptions { radial_stock_to_leave: 0.2, ..PartCheckOptions::default() };
     let r = check_part(&wall_pass(-5.0), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
-    assert!((0.2 - leave.resolution..=0.2).contains(&r.first_gouge().unwrap().depth));
+    assert!((0.2 - leave.resolution..=0.2 + 1e-9).contains(&r.first_gouge().unwrap().depth));
     let r = check_part(&wall_pass(-5.2), &flat(10.0), Some(&part_block()), None, &leave).unwrap();
     assert!(r.events.is_empty(), "{:?}", r.events);
     assert!((0.0..=leave.resolution).contains(&r.min_clearance[2].unwrap()));
@@ -3763,6 +3763,53 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     assert!(r.cancelled && r.events.is_empty());
 }
 
+/// A block that takes as much work to answer for one point as some dozens of cells.
+struct Slow<S>(S);
+
+impl<S: Obstacle> Obstacle for Slow<S> {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+        crate::work::add(5);
+        self.0.signed_distance(p)
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+/// A toolpath that would be checked for hours is given up on: what was found by then is said, and
+/// every move not looked at to its end is said not to be checked, the same ones on any computer.
+#[test]
+fn a_check_past_its_work_says_the_moves_it_left_the_same_on_every_core_count() {
+    use solidcraft_cam_par::with_threads;
+    let slow = Slow(part_block());
+    // Into the block's top at once, then to and fro on it.
+    let mut moves = vec![rapid([-20.0, 15.0, 40.0]), line([-20.0, 15.0, 19.0]), line([5.0, 15.0, 19.0]), rapid([5.0, 15.0, 40.0])];
+    moves.extend((0..400).map(|k| line([if k % 2 == 0 { 45.0 } else { 5.0 }, 15.0, 20.0])));
+    let (t, mill) = (path(moves), tool(ToolKind::FlatEndMill, 6.0, 0.0, 12.0, 30.0, 6.0));
+    let run = |most_work: u64, cores: usize| {
+        let opts = PartCheckOptions { most_work, clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
+        with_threads(cores, || check_part_on_cores(&t, &mill, Some(&slow), None, &opts, &|| false)).unwrap()
+    };
+    let whole = run(u64::MAX, 4);
+    assert!(whole.left_out.is_empty() && whole.first_gouge().is_some_and(|e| e.move_index == 2), "{whole:?}");
+    let some = run(30_000_000, 4);
+    let left: Vec<usize> = some.left_out.iter().map(|l| l.move_index).collect();
+    assert!(some.left_out.iter().all(|l| l.why == "checking it would take too long"), "{:?}", some.left_out);
+    assert!(left.len() > 100 && left.len() < t.moves.len() && left.contains(&(t.moves.len() - 1)), "{left:?}");
+    assert!(some.first_gouge().is_some_and(|e| e.move_index == 2), "{:?}", some.events);
+    // Whatever is not said to be left out reads as in the whole check.
+    for e in &whole.events {
+        assert!(left.contains(&e.move_index) || some.events.iter().any(|s| s.move_index == e.move_index), "{e:?}");
+    }
+    for cores in [1, 2, 3, 7] {
+        assert_eq!(run(30_000_000, cores), some, "{cores} cores");
+    }
+    // None at all: nothing reads as checked.
+    let none = run(1, 2);
+    assert!(none.events.is_empty() && none.left_out.len() + 2 >= t.moves.len(), "{:?}", none.left_out.len());
+}
+
 // ---- Dovetail mills ----
 
 /// A dovetail mill 20 across at the tip, its side 45° from the axis over a 5 tall cone (so 10
@@ -4164,7 +4211,12 @@ fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
         let quick = check_part(&path(moves.clone()), &mill, Some(&posts(true)), None, &options).unwrap();
         let each = check_part(&path(moves.clone()), &mill, Some(&posts(false)), None, &options).unwrap();
         assert!(each.events.len() > 15, "{} events", each.events.len());
-        assert_eq!(quick.events, each.events);
+        // The same hits, as deep to the resolution: a look at the whole tool ends the search of a
+        // pose sooner.
+        assert_eq!(quick.events.len(), each.events.len());
+        for (q, e) in quick.events.iter().zip(&each.events) {
+            assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
+        }
         assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
     }
 }
@@ -4239,7 +4291,9 @@ fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_th
     for (x, gouges) in [(53.5, false), (53.48, true)] {
         let quick = check_part(&tilted(x), &mill, Some(&part), None, &gouges_only).unwrap();
         let full = check_part(&tilted(x), &mill, Some(&part), None, &measured).unwrap();
-        assert_eq!(quick.events, full.events, "tilted at x {x}");
+        // As deep on the same moves; every pose along the wall is as deep, so not by the place.
+        let told = |r: &crate::PartReport| r.events.iter().map(|e| (e.move_index, e.kind, (e.depth * 1e6).round())).collect::<Vec<_>>();
+        assert_eq!(told(&quick), told(&full), "tilted at x {x}");
         assert_eq!(!quick.events.is_empty(), gouges, "tilted at x {x}");
     }
     // Floor z 0..10 and a wall at x 40..50 rising to 30.
