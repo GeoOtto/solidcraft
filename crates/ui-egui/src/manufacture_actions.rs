@@ -879,7 +879,9 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let setup = started.run.setup.clone();
     let at = revision(app, &setup);
     let c = &mut app.manufacture_actions.check;
-    let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
+    // With "Check in the background" off, a change starts no check.
+    let text = if c.off { tr!("manufacture.output.check_stopped_for_good") } else { tr!("manufacture.output.check_stopped") };
+    let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, text.to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = (fingerprint(&toolpaths), c.files);
     let (every, files) = (started.every, c.files);

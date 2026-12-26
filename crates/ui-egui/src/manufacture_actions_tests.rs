@@ -736,6 +736,14 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     // There is no setup "s" here, so the new check ends at once and says so.
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_some() || c.done.as_ref().is_some_and(|d| d.outcome.text != stopped), "checked again");
+    // With the background check switched off, a change starts none, so the line doesn't say so.
+    assert!(stopped.contains("after the next change"), "{stopped}");
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    h.app.manufacture_actions.check.off = true;
+    check_stopped(&mut h.app, &ctx);
+    let stopped = h.app.manufacture_actions.check.done.as_ref().unwrap().outcome.text.clone();
+    assert!(stopped.contains("Simulate") && !stopped.contains("change"), "{stopped}");
 }
 
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
