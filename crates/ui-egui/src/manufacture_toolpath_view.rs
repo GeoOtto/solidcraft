@@ -452,7 +452,7 @@ const MAX_SCENE_POINTS: usize = 2_000_000;
 /// card, kept while the camera moves. Before 2026-12-17 every point of every shown toolpath was
 /// projected and its line re-made on the processor on every frame, so a 3D toolpath of a few
 /// hundred thousand points made each frame of an orbit, pan or zoom crawl (George, on
-/// 102936-3262-0002: "this is really choppy ... when trying to move the part around and zoom in
+/// the big plate: "this is really choppy ... when trying to move the part around and zoom in
 /// and out"). Rapids, dashed, went the same way on
 /// 2026-12-23: a finishing toolpath has thousands. Finding marks and the tool axis stay in
 /// [`paint`]: they are few.

@@ -504,7 +504,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         // The tool reaching only the thin layer the stock check keeps along cuts already made
         // (the eroded tool cleared everything, and every column it met is in a cut's skin):
         // that layer is the check's own extra material, so it is said in one plain note per
-        // operation, not a warning (Iggy, 2026-12-19: 102936's Steep and Shallow still listed
+        // operation, not a warning (Iggy, 2026-12-19: the big plate's Steep and Shallow still listed
         // 1000 moves at about 0.333 mm). Within the erosion but in stock no cut has touched, or
         // within the margin of the check's cells, "may touch" lines are folded into one line per
         // operation, each move still marked (Verify Vera, 2026-12-10 and 12-19).
@@ -685,7 +685,7 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, bool)], more: bool, e
 /// says whether it is in stock no cut has reached (`true`: the tool cleared by the check's thin
 /// layer, its depth how far it runs through that layer, not how far into the stock), else within
 /// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
-/// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
+/// own extra material (Iggy, 2026-12-20: Bill read "at most ... mm deep" on the big plate's Steep and
 /// Shallow rapids as a real depth).
 pub(crate) fn fold_may_touch(
     name: &str,
@@ -704,7 +704,7 @@ pub(crate) fn fold_may_touch(
     first.may_touch = true;
     let rest: Vec<SimulationIssue> = lines.collect();
     // In stock no cut has reached, the figure is how far along the move the tool runs through the
-    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on 102936,
+    // layer, not a depth: the line carries none, so no panel shows it as "deep" (Bill on the big plate,
     // 2026-12-20: the detail line read "0.4099 in deep").
     let depth = (!uncut).then_some(deepest);
     if rest.is_empty() {

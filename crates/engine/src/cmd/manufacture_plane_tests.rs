@@ -554,7 +554,7 @@ fn a_setup_tilted_from_faces_generates_and_posts_through_dwo_on_the_umc() {
     assert!(lines[..end].iter().rev().take(6).any(|l| l.contains("B0.") && l.contains("C0.")), "{text}");
 }
 
-/// Bill 2026-12-16 (2-10865, a closed slot): a straight wall of an imported part, flat but kept
+/// Bill 2026-12-16 (a closed slot): a straight wall of an imported part, flat but kept
 /// as a B-spline patch, picked nothing in a Bore. A flat wall is read by the kernel's flatness
 /// test whatever surface holds it: the plate's four sides, recorded again as bilinear B-spline
 /// patches through the same plane (with the side hole's floor, square to X), are walls to the

@@ -433,7 +433,7 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.run("cam.setup.create", p).unwrap();
 }
 
-/// 2-10865, 2026-12-25: the second side opened on G54 with no material, whatever the first had.
+/// 2026-12-25: the second side opened on G54 with no material, whatever the first had.
 #[test]
 fn a_later_setup_starts_with_the_last_ones_offset_and_material() {
     let mut h = Harness::new();
@@ -1080,7 +1080,7 @@ pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> b
 }
 
 /// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
-/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
+/// check runs after (Bill's test of Preview 3d7bb0a4 on the big plate, 2026-12-10: it sat on "Getting the
 /// simulation ready" for good).
 fn simulate_plays_the_setup(wait_for_live: bool) {
     let mut h = two_faces();
@@ -1605,7 +1605,7 @@ fn the_shops_defaults_are_read_beside_the_window() {
 }
 
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
-/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
+/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on the big plate, 2026-12-10:
 /// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
 /// cam-preview-sim-fix2, where the toolpaths come from live generation.
 #[test]
@@ -2322,7 +2322,7 @@ fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
     assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
 }
 
-/// George's 2-10865 (12-24): with bar left under the part to hold it by, the vise starts on that
+/// George, 2026-12-24: with bar left under the part to hold it by, the vise starts on that
 /// bar, and a deeper grip says the jaws are where the sides get cut.
 #[test]
 fn a_vise_starts_on_the_bar_under_the_part_and_a_deeper_grip_is_said() {

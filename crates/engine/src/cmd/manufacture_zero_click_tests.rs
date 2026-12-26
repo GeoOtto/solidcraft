@@ -7,7 +7,7 @@ use super::*;
 
 const IN: f64 = 25.4;
 
-/// George's 2-10865 (2026-12-24): a click on the vise's bed did nothing and said nothing.
+/// George, 2026-12-24: a click on the vise's bed did nothing and said nothing.
 #[test]
 fn a_click_on_a_fixtures_named_face_picks_it_and_any_other_face_picks_none() {
     let dir = tempfile::Builder::new().prefix("solidcraft-zero-click-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();

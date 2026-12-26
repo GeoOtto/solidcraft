@@ -1201,7 +1201,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if let Some(id) = setup
         && due
         // Not while the playback is still being read: run together, the check took every core
-        // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+        // and the playback sat on "Getting ready" for minutes (Bill's test on the big plate, 2026-12-10).
         && crate::manufacture_playback_view::check_may_start(ctx)
     {
         log::info!("the check in the background started by itself: the design and its toolpaths have been still for {CHECK_AFTER} s");

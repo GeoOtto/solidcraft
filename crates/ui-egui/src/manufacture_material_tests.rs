@@ -72,7 +72,7 @@ fn a_short_or_missing_file_says_so() {
     assert!(note.is_some(), "a file with a bad material says some were left out");
 }
 
-/// George's 2-10865 try (2026-12-24): the list held only "Not in the list" and didn't say why.
+/// George, 2026-12-24: the list held only "Not in the list" and didn't say why.
 #[test]
 fn an_empty_list_says_why_and_a_typed_grade_is_known() {
     crate::i18n::install();

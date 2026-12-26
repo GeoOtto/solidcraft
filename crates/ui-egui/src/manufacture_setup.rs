@@ -349,7 +349,7 @@ pub struct Placement {
     pub bodies: Vec<String>,
     pub part: Vec<String>,
     /// What the design is called, for the one body of a design with no other: a body out of a STEP
-    /// file is often named for the last feature cut in it (the 2-10865 try, 2026-12-24).
+    /// file is often named for the last feature cut in it (2026-12-24).
     pub called: Option<String>,
     /// What the part bodies were when the form opened, so an edit sends them only when changed.
     pub part_was: Option<Vec<String>>,
@@ -770,7 +770,7 @@ impl Placement {
     }
 
     /// A click on an upright bore's wall with Z ticked beside X or Y: its center on those, and Z
-    /// stays as it was, as a click on the bore's rim does (the 2-10865 try, 2026-12-24: it gave the
+    /// stays as it was, as a click on the bore's rim does (2026-12-24: it gave the
     /// spot clicked). `false` when `item` is no such wall.
     fn take_bore(&mut self, st: &solidcraft_engine::doc::ModelState, item: &Sel) -> Result<bool, String> {
         use solidcraft_engine::cmd::manufacture_zero;
@@ -1802,7 +1802,7 @@ mod tests {
         assert_eq!(axes_rows(&[json!({"on": "side", "of": "part", "axis": "x", "side": "min"})]), None, "every axis must be set");
     }
 
-    /// George's 2-10865 (2026-12-24): zero Z off the vise's bed, by its button or a click on the
+    /// George, 2026-12-24: zero Z off the vise's bed, by its button or a click on the
     /// vise, a typed distance from it, and a click that sets nothing saying why.
     #[test]
     fn z_goes_on_the_vise_bed_and_a_typed_distance_off_it() {
@@ -1868,7 +1868,7 @@ mod tests {
         assert_eq!(f.origin, Origin::Axes([part(0), part(1), AxisFrom::Spot(Some(bed))]));
     }
 
-    /// The 2-10865 try (2026-12-24): under Other, a click on a bore's wall gave the spot clicked.
+    /// 2026-12-24: under Other, a click on a bore's wall gave the spot clicked.
     #[test]
     fn a_spot_clicked_on_a_bores_wall_is_its_center() {
         crate::i18n::install();
