@@ -3418,12 +3418,12 @@ fn note_callouts_are_screen_facing_and_follow_the_anchor() {
     assert!(shot(&h).is_empty());
 }
 
-/// Notes anchored close together (a print's callouts on one part, George's 102936-1007-0010)
+/// Notes anchored close together (a print's callouts on one part)
 /// draw their boxes apart, each leader still to its own anchor.
 #[test]
 fn notes_close_together_never_draw_over_each_other() {
     let mut h = Harness::new();
-    for (k, text) in ["F1  34.29 [1.350]", "F2  R60.0 [R2.36]", "F3  \u{2300}10.0 DRILL THRU", "F4  48.50 [1.909]"].iter().enumerate() {
+    for (k, text) in ["F1  36.83 [1.450]", "F2  R55.0 [R2.17]", "F3  \u{2300}11.0 DRILL THRU", "F4  52.30 [2.059]"].iter().enumerate() {
         h.app.run("note.add", json!({"anchor": [10.0 + 0.2 * k as f64, 5.0, 20.0], "text": text})).unwrap();
     }
     h.settle();
@@ -3443,7 +3443,7 @@ fn notes_close_together_never_draw_over_each_other() {
 #[test]
 fn spreading_many_notes_on_one_spot_is_quick() {
     let mut h = Harness::new();
-    h.app.run("note.add", json!({"anchor": [10.0, 5.0, 20.0], "text": "F1  34.29 [1.350]"})).unwrap();
+    h.app.run("note.add", json!({"anchor": [10.0, 5.0, 20.0], "text": "F1  36.83 [1.450]"})).unwrap();
     h.settle();
     let proj = display_proj(&h.app);
     let mut out = Vec::new();
