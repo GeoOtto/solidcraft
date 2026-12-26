@@ -595,7 +595,7 @@ fn a_rebuilt_contour_in_a_tight_round_pocket_is_held_to_its_wall() {
     let around = |r: f64| {
         let at = |i: i32| {
             let a = std::f64::consts::TAU * f64::from(i) / 48.0;
-            [45.0 + r * a.cos(), 20.0 + r * a.sin(), 15.0]
+            [45.0 + r * cad_geom::det::cos(a), 20.0 + r * cad_geom::det::sin(a), 15.0]
         };
         let mut moves = vec![mv("rapid", [45.0 + r, 20.0, 30.0], 0.0)];
         moves.extend((0..=48).map(|i| mv("linear", at(i), 600.0)));
