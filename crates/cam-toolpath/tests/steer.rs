@@ -474,7 +474,7 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
     ];
     for case in cases() {
         let Some(&(_, over, lifts)) = most.iter().find(|m| m.0 == case.name) else { continue };
-        for degrees in [0.0, 9.0, 31.0] {
+        for degrees in [0.0, 9.0, 31.0, 77.0] {
             let (case, _, moves) = steered(&case, degrees);
             let j = judge(&case, &moves, -0.25 * IN);
             assert!(j.over <= over && j.missed == 0.0 && j.lifts <= lifts && j.tiny * 50 <= j.moves.max(100), "{} at {degrees}: {j:?}", case.name);
@@ -489,10 +489,10 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
 fn moves_between_passes_keep_far_enough_off_to_go_at_the_links_feed() {
     let case = Case {
         name: "block beside its part",
-        floor: vec![region(rect(-0.43, -0.565, 2.118, 1.69), vec![rect(-0.01, -0.01, 1.698, 1.135)])],
-        stock: vec![region(rect(-0.05, -0.1875, 1.738, 1.3125), vec![])],
+        floor: vec![region(rect(-0.43, -0.6, 2.63, 2.0), vec![rect(-0.01, -0.01, 2.21, 1.41)])],
+        stock: vec![region(rect(-0.05, -0.22, 2.25, 1.62), vec![])],
         radius: 0.1875,
-        load: 0.035,
+        load: 0.04,
     };
     for degrees in [0.0, 9.0, 45.0] {
         let (_, _, moves) = steered(&case, degrees);
