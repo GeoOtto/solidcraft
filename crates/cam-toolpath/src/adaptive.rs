@@ -6250,7 +6250,7 @@ pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
 /// other finding; the per-stretch list stays with [`findings`]. The one finding stands at the
 /// worst stretch's worst point, and counts the stretches (`spots`) and the longest of them, so
 /// many short bites where passes meet the walls read as that, not as one long overload (Iggy,
-/// 2026-12-17, on 102936: 190 bites of 1 to 3 mm read as "over the limit along 478 mm").
+/// 2026-12-17, on a plate: 190 bites of 1 to 3 mm read as "over the limit along 478 mm").
 pub fn grouped(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     let mut one: Option<usize> = None;

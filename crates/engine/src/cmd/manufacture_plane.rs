@@ -189,7 +189,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
 /// Whether face `face` of `body` is flat with its normal square to `z` (within [`WALL_LEAN`]
 /// and the kernel's proved bound). A plane is read as such; a face whose surface is not a plane
 /// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
-/// straight wall on 2-10865 picked nothing) by the kernel's own flatness test and normal.
+/// straight wall picked nothing) by the kernel's own flatness test and normal.
 pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bool {
     match true_shape::face_surface(body, face) {
         Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), z).abs() < WALL_LEAN,

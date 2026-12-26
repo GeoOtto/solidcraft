@@ -94,7 +94,7 @@ fn one_hole_gives_its_centre_and_four_give_their_middle() {
     assert!(near(one.frame.origin, [48.0, 48.0, 100.0]));
     assert!(near(one.frame.x_axis, [1.0, 0.0, 0.0]) && near(one.frame.z_axis, [0.0, 0.0, 1.0]));
     assert!(one.warnings.is_empty());
-    // George's 96 x 96 square of studs: the station is its middle.
+    // A 96 x 96 square of studs: the station is its middle.
     let four = station_from_holes(&top(), &[hole(48.0, 48.0), hole(144.0, 48.0), hole(144.0, -48.0), hole(48.0, -48.0)]).expect("four");
     assert!(near(four.frame.origin, [96.0, 0.0, 100.0]), "{:?}", four.frame.origin);
     assert!(four.warnings.is_empty(), "{:?}", four.warnings);

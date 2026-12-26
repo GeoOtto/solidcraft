@@ -618,9 +618,9 @@ fn passes_along_a_straight_wall_reach_a_boundary_across_it() {
 /// How far (mm) from a boundary a steep pass may end: half a cell of the grid it is planned on.
 const END_GAP: f64 = 0.8;
 
-/// A plate like George's 102936-61200039 (2026-12-08): holes, a through slot, a notch with
-/// rounded corners, side holes; 1/8 in ball, stepdown .05 in, stepover .06 in.
-fn george_plate() -> solidcraft_kernel::Body {
+/// A plate of made-up sizes: holes, a through slot, a notch with rounded corners, side holes; 1/8 in
+/// ball, stepdown .05 in, stepover .06 in.
+fn notched_plate() -> solidcraft_kernel::Body {
     use solidcraft_kernel::BoolOp;
     let up = Vec3::new(0.0, 0.0, 1.0);
     let mut b = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -19.0), Vec3::new(100.0, 75.0, 0.0)));
@@ -644,9 +644,9 @@ fn george_plate() -> solidcraft_kernel::Body {
 }
 
 #[test]
-#[ignore = "timing: George's plate, 1/8 in ball, coarse (2026-12-08)"]
-fn george_plate_timing() {
-    let part = Part3d::read(&[george_plate().record()], &Frame::IDENTITY).unwrap();
+#[ignore = "timing: a plate, 1/8 in ball, coarse (2026-12-08)"]
+fn notched_plate_timing() {
+    let part = Part3d::read(&[notched_plate().record()], &Frame::IDENTITY).unwrap();
     let stack = if std::env::var("GP_HOLDER").is_ok() {
         // A real tool: a 6 mm shank above the flutes and a 40 / 63 mm holder above that.
         let mut t = tool(ToolKind::BallEndMill, 3.175, 3.175 / 2.0);
@@ -685,7 +685,7 @@ fn george_plate_timing() {
     let facets;
     let surface: &dyn solidcraft_cam_surface::search::Surface = match std::env::var("GP_FACETS").ok().and_then(|v| v.parse::<f64>().ok()) {
         Some(chord) => {
-            facets = facets_of(&george_plate(), chord);
+            facets = facets_of(&notched_plate(), chord);
             eprintln!("facets: {} at chord {chord}, made in {:.3} s", facets.len(), t0.elapsed().as_secs_f64());
             &facets
         }
@@ -743,7 +743,7 @@ fn george_plate_timing() {
 #[ignore = "speed bench (scratch)"]
 fn speed_bench() {
     use solidcraft_cam_surface::search::{check_move, drop, fits};
-    let body = george_plate();
+    let body = notched_plate();
     let rec = body.record();
     let mut kinds = std::collections::BTreeMap::new();
     for f in &rec.faces {
@@ -815,7 +815,7 @@ fn facets_of(body: &solidcraft_kernel::Body, chord: f64) -> solidcraft_cam_surfa
 #[ignore = "speed bench (scratch)"]
 fn facets_bench() {
     use solidcraft_cam_surface::search::{MoveCheck, check_move, drop, fits};
-    let body = george_plate();
+    let body = notched_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
     for (name, stack) in [
         ("ball 3.175", ball(3.175)),
@@ -926,7 +926,7 @@ fn facets_bench() {
 #[test]
 fn facets_stand_between_the_tool_and_the_tool_grown_by_two_bounds() {
     use solidcraft_cam_surface::search::drop;
-    let body = george_plate();
+    let body = notched_plate();
     let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
     let bound = 0.0025;
     let facets = facets_of(&body, bound);
@@ -1251,7 +1251,7 @@ fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str, edit: impl Fn
 #[test]
 #[ignore = "timing (scratch)"]
 fn edge_node_timing() {
-    let body = through_step(&george_plate(), "0.01", |t| t);
+    let body = through_step(&notched_plate(), "0.01", |t| t);
     let t = std::time::Instant::now();
     let (worst, n) = edges_off_faces(&body);
     let took = t.elapsed().as_secs_f64();

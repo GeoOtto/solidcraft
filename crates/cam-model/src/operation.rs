@@ -243,7 +243,7 @@ pub enum Strategy {
         ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
-    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// plate match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
     /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
     /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
@@ -356,7 +356,7 @@ pub enum Strategy {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open_chain: bool,
     },
-    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
+    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; plate match):
     /// the cycle goes deeper than the hole's depth by the tool's point length
     /// (`(diameter / 2) / tan(tip_angle / 2)`) when `tip_through`, plus `break_through` (mm), so
     /// a through hole is drilled to its full diameter. Taps ignore `tip_through` (a tap's depth

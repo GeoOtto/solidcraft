@@ -29,7 +29,7 @@ pub struct ControlSmoothing {
     #[serde(default)]
     pub tolerance: Option<f64>,
     /// G187 P level for a whole facing operation (`Strategy::Face`, also on a 3+2 plane), its
-    /// finishing sections included: the shop's programs face at P1 (trial part 2-10865, OP50).
+    /// finishing sections included: the shop's programs face at P1 (a trial part's OP50).
     /// `None`: a facing operation is smoothed like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<u8>,
