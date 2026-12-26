@@ -295,6 +295,22 @@ impl ProgramForm {
         Some(ProgramForm { setup: p.setup, editing: Some(p.id), name, number, machine: p.machine, folder, left, post_as, standard })
     }
 
+    /// The program number typed: 0 when the box is as the standard fills it, `Err` with what is
+    /// typed when that is no number.
+    fn number(&self) -> Result<u32, String> {
+        let typed = self.number.trim();
+        if typed.is_empty() || typed == self.standard[1] {
+            return Ok(0);
+        }
+        typed.trim_start_matches(['O', 'o']).parse().map_err(|_| typed.to_string())
+    }
+
+    /// What to say while the number typed is another setup's; Post goes through all the same.
+    fn number_taken(&self, app: &SolveApp) -> Option<String> {
+        let number = self.number().ok().filter(|n| *n > 0)?;
+        solidcraft_engine::cmd::manufacture_nc_program::number_taken(&app.session, &self.setup, self.editing.as_deref(), number)
+    }
+
     /// What to say when there is no machine to post for, in the form or in its setup.
     fn no_machine(&self, app: &SolveApp) -> Option<String> {
         let setups = app.session.doc.manufacture.setup(&self.setup).and_then(|s| s.machine.as_ref());
@@ -303,16 +319,10 @@ impl ProgramForm {
 
     /// The command that saves the form and its parameters, or why it can't.
     fn save(&self, app: &SolveApp) -> Result<(&'static str, Value), String> {
-        let [name, number, folder] = &self.standard;
+        let [name, _, folder] = &self.standard;
         // As the box shows it is left to the standard: an empty text, or 0.
         let own = |typed: &str, standard: &str| if typed.trim() == standard { String::new() } else { typed.trim().to_string() };
-        let typed = own(&self.number, number);
-        let digits = typed.trim_start_matches(['O', 'o']);
-        let number: u32 = if typed.is_empty() {
-            0
-        } else {
-            digits.parse().map_err(|_| tr!("ui.cam_op_bad_value", field = tr!("ui.cam.nc.number"), reason = &typed).to_string())?
-        };
+        let number = self.number().map_err(|typed| tr!("ui.cam_op_bad_value", field = tr!("ui.cam.nc.number"), reason = &typed).to_string())?;
         let setup = app.session.doc.manufacture.setup(&self.setup).ok_or_else(|| tr!("ui.cam.no_setup").to_string())?;
         let ops: Vec<&str> = setup.operations.iter().map(|o| o.id.as_str()).filter(|o| !self.left.iter().any(|l| l == o)).collect();
         let mut p = json!({
@@ -410,6 +420,10 @@ pub(crate) fn show_form(
             }
         }
     });
+    // Over the buttons, so the boxes keep their place as it comes and goes.
+    if let Some(taken) = f.number_taken(app) {
+        ui_kit::text(ui, &taken, ui_kit::Text::Report("cam_nc_number_taken", true));
+    }
     crate::manufacture_actions::found_line(app, ui, &f.setup);
     let ready = crate::manufacture_actions::can_post(app, &f.setup);
     let mut run = None;

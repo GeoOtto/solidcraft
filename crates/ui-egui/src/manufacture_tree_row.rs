@@ -105,9 +105,13 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     let cut_short = name.elided;
     let taken = Rect::from_min_max(pos2(left, rect.top()), pos2(start + name.size().x, rect.bottom()));
     if row.two_lines {
-        let wrap = egui::text::TextWrapping::truncate_at_width((right - t.space_4 - start).max(0.0));
-        let mut detail = egui::text::LayoutJob { wrap, ..Default::default() };
-        for (words, ink) in [(row.tool, if row.tool_wrong { t.error } else { soft }), (row.kind, soft), (row.time, soft)] {
+        let room = (right - t.space_4 - start).max(0.0);
+        let small = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(t.font_small), soft).size().x;
+        // The kind of toolpath gives way first: the time it cuts is always whole.
+        let others: f32 = [row.tool, row.time].into_iter().filter(|w| !w.is_empty()).map(|w| small(w) + small(" · ")).sum();
+        let kind = shortened(row.kind, |k| small(k) + others <= room);
+        let mut detail = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width(room), ..Default::default() };
+        for (words, ink) in [(row.tool, if row.tool_wrong { t.error } else { soft }), (kind.as_str(), soft), (row.time, soft)] {
             let format = |ink| egui::TextFormat::simple(FontId::proportional(t.font_small), ink);
             if !words.is_empty() && !detail.is_empty() {
                 detail.append(" · ", 0.0, format(soft));
@@ -131,6 +135,15 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     }
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), slot.center());
     (if cut_short { response.on_hover_text(row.name) } else { response }, taken)
+}
+
+/// `words`, or as much of their start as `fits` with an ellipsis after it; empty when none does.
+fn shortened(words: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(words) {
+        return words.to_string();
+    }
+    let starts = words.char_indices().map(|(at, _)| words[..at].trim_end()).rev();
+    starts.filter(|s| !s.is_empty()).map(|s| format!("{s}…")).find(|s| fits(s)).unwrap_or_default()
 }
 
 /// The eye of a toolpath or a setup in `at`: shows and hides its lines in the view.

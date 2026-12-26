@@ -1061,7 +1061,7 @@ pub(crate) fn two_faces() -> Harness {
 }
 
 /// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
-fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+pub(crate) fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
     let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
         "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
     h.app
@@ -1245,23 +1245,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
         (at(&format!("cam:problems:{first}")), at(&format!("cam:{second}")))
     };
     let before = place(&mut h);
-    // A check that found one problem in the first toolpath as it is now.
-    let done = actions::Checked {
-        setup: setup.id.clone(),
-        revision: (h.app.session.uid, h.app.session.work_revision()),
-        toolpaths: h.app.manufacture_actions.check.now.clone(),
-        outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true})),
-        problems: vec![(first.clone(), 1)],
-        marks: Vec::new(),
-        marked_on: 0,
-        left: Default::default(),
-        every: true,
-        finished: true,
-        stopped: false,
-        so_far: false,
-    };
-    let check = &mut h.app.manufacture_actions.check;
-    (check.running, check.done) = (None, Some(done));
+    one_problem(&mut h, &first);
     let still = place(&mut h);
     assert!(still.0.is_some() && still.1.is_some(), "{still:?}");
     assert_eq!(still.1, before.1, "the check finished and nothing moved");
@@ -1279,6 +1263,88 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(seen > 3, "the change was made and checked again: {seen}");
+}
+
+/// A finished check of the first setup as it is now that found one problem, in toolpath `op`.
+fn one_problem(h: &mut Harness, op: &str) {
+    use crate::manufacture_actions as actions;
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let done = actions::Checked {
+        setup: setup.clone(),
+        revision: (h.app.session.uid, h.app.session.work_revision()),
+        toolpaths: h.app.manufacture_actions.check.now.clone(),
+        outcome: actions::simulated(&setup, &json!({"issues": [], "checked": true})),
+        problems: vec![(op.to_string(), 1)],
+        marks: Vec::new(),
+        marked_on: 0,
+        left: Default::default(),
+        every: true,
+        finished: true,
+        stopped: false,
+        so_far: false,
+    };
+    let check = &mut h.app.manufacture_actions.check;
+    (check.running, check.done) = (None, Some(done));
+}
+
+/// A setup's row counts the problems on its toolpaths too: folded, it showed nothing of them
+/// (Bill's look at small-53, 2026-12-26). Unfolding it moves nothing in the row, and a click opens the list.
+#[test]
+fn a_folded_setups_row_counts_the_problems_on_its_toolpaths() {
+    use crate::manufacture_warnings::{Of, opened};
+    let mut h = two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].clone();
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    wait_for(&mut h, "the toolpaths", &|h| all_made(h) && !making::busy(&h.app));
+    let mark = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        crate::scenario::handle_at(&format!("cam:setup-mark:{}", setup.id))
+    };
+    assert_eq!(mark(&mut h), None);
+    one_problem(&mut h, &setup.operations[1].id);
+    let open = mark(&mut h).expect("counted");
+    h.app.manufacture.as_mut().unwrap().folded.push(setup.id.clone());
+    assert_eq!(mark(&mut h), Some(open), "folded");
+    h.step(&json!({"click": {"handle": format!("cam:setup-mark:{}", setup.id)}})).unwrap();
+    h.frames(2);
+    assert_eq!(opened(&h.ctx), Some(Of::Setup(setup.id.clone())));
+}
+
+/// With two lines the kind of toolpath gives way to the time it cuts, which was cut to "3…" in the
+/// narrowest panel (Bill's look at small-53, 2026-12-26).
+#[test]
+fn a_rows_second_line_shortens_the_kind_and_never_the_time() {
+    let second_line = |width: f32| {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let row = crate::manufacture_tree_row::Row {
+                key: "op",
+                icon: "cam_setup",
+                name: "Rough",
+                tool: "T3",
+                tool_wrong: false,
+                kind: "3D Adaptive",
+                time: "3:21",
+                picked: true,
+                dim: false,
+                marks: 24.0,
+                two_lines: true,
+                cutting: false,
+            };
+            crate::manufacture_tree_row::toolpath(ui, &row, &mut true);
+        });
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("T3") => Some((t.galley.job.text.clone(), t.galley.elided)),
+            _ => None,
+        });
+        texts.last().expect("a second line")
+    };
+    assert_eq!(second_line(300.0), ("T3 · 3D Adaptive · 3:21".to_string(), false));
+    let (narrow, cut) = second_line(170.0);
+    assert!(narrow.contains('…') && narrow.ends_with(" · 3:21") && !cut, "{narrow}");
 }
 
 /// Each setup keeps its own check while what that check read is as it was: saving a second setup
