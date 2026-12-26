@@ -31,6 +31,22 @@ pub struct Toolpath {
     pub control_profile: Option<Vec<Move>>,
 }
 
+impl Toolpath {
+    /// How far below the tops of the webs and bosses it measures a probing toolpath's tip goes, mm,
+    /// the least where they differ: what a typed depth starts at. `None` where it measures none:
+    /// the moves on one wall don't say where its top is.
+    #[must_use]
+    pub fn probe_depth(&self) -> Option<f64> {
+        // The window asks each frame: a toolpath that cuts is passed over at its first cut.
+        let probing = self.moves.iter().take_while(|m| matches!(m.kind, MoveKind::Rapid | MoveKind::ProbeMove | MoveKind::Probe { .. }));
+        let depths = probing.filter_map(|m| match &m.kind {
+            MoveKind::Probe { cycle: crate::ProbeCycle::Web { z, .. } | crate::ProbeCycle::Boss { z, .. }, clearance, .. } => Some(m.to[2] - clearance - z),
+            _ => None,
+        });
+        depths.filter(|d| d.is_finite() && *d > 0.0).reduce(f64::min)
+    }
+}
+
 /// Whether `profile` can stand beside `moves` as a Control toolpath's posted moves: the same
 /// count, the same kind of move at each place (markers with the same side), and both lists'
 /// markers well placed ([`compensation_spans`]). Where the points sit is the post's to prove,

@@ -1050,11 +1050,14 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     // How far an operation's toolpath has got, why it could not be made, or what to check on it.
     // Between a typed value and its toolpath there is nothing to say, and the line keeps its room:
     // the form's rows moved under the pointer as it came and went (2026-12-23).
-    let checks = if let Some(Form::Operation(f)) = &w.form {
+    let checks = if let Some(Form::Operation(f)) = &mut w.form {
         let saved = f.editing.as_deref().filter(|_| w.live.shown().is_none());
         let saved = saved
-            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op))
-            .map(|t| t.cut_time);
+            .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op));
+        if !f.probe_depth_typed {
+            f.probe_depth_made = w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t).or(saved.as_ref()).and_then(|t| t.probe_depth);
+        }
+        let saved = saved.map(|t| t.cut_time);
         Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default() })
     } else {
         None

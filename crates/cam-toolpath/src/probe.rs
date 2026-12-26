@@ -24,7 +24,8 @@
 //!   beside it: a ledge there is a [`ProbeLeftOut::Collision`].
 //! - **A fixture under the ball** (the jaws that hold the bar) lifts a depth that is worked out
 //!   until the tip is [`FIXTURE_GAP`] over it, as far as the wall's top allows. A tip still closer
-//!   than that, or a typed [`Probe::depth`] that is, gets [`FindingKind::ProbeNearFixture`].
+//!   than that gets [`FindingKind::ProbeNearFixture`], and so does a typed [`Probe::depth`] with
+//!   less than [`FIXTURE_GAP_TYPED`] over it; from there to [`FIXTURE_GAP`] a typed one is a note.
 //! - **A typed depth** is where the tip goes, under the lowest top of the walls measured.
 //! - **A side surface** starts with the ball's centre on the face's normal `r + R` off the face
 //!   (plan; manual p. 3-3 gives R).
@@ -107,6 +108,11 @@ pub const EDGE_ROOM: f64 = 0.5;
 /// program passes .029 in over its vise's jaws; the depth worked out from the wall alone once
 /// probed .003 in over them.
 pub const FIXTURE_GAP: f64 = 1.0;
+
+/// How far, mm, a typed depth keeps the tip over a fixture for that to be a note and not a red
+/// line: .02 in. A guess at how far a real vise may stand from its model, not a maker's number.
+/// Between this and [`FIXTURE_GAP`] whoever typed the depth chose it.
+pub const FIXTURE_GAP_TYPED: f64 = 0.508;
 
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
@@ -209,18 +215,123 @@ pub struct ProbeTarget {
     pub feature: ProbeFeature,
 }
 
+/// The probing that measures `features` together, by their shapes alone: one wall or several facing
+/// one way are surfaces, two square to one axis a web or a pocket by the way they face, two square
+/// to each other a corner, and three or four a rectangle. An angle is measured on a wall a surface
+/// is measured on too, so it is never the answer. `None` where no one type measures them all.
+#[must_use]
+pub fn kind_for(features: &[ProbeFeature]) -> Option<ProbeKind> {
+    if features.iter().all(|f| matches!(f, ProbeFeature::Top { .. })) {
+        return (!features.is_empty()).then_some(ProbeKind::SurfaceZ);
+    }
+    for (inside, kind) in [(true, ProbeKind::Bore), (false, ProbeKind::Boss)] {
+        if features.iter().all(|f| matches!(f, ProbeFeature::Cylinder { internal, .. } if *internal == inside)) {
+            return Some(kind);
+        }
+    }
+    let (xs, ys) = (walls(features, ProbeAxis::X), walls(features, ProbeAxis::Y));
+    if xs.len() + ys.len() != features.len() {
+        return None;
+    }
+    match (&xs[..], &ys[..]) {
+        (many, []) if one_way(many) => Some(ProbeKind::SurfaceX),
+        ([], many) if one_way(many) => Some(ProbeKind::SurfaceY),
+        ([a, b], []) => Some(if face_away(a, b) { ProbeKind::WebX } else { ProbeKind::PocketX }),
+        ([], [a, b]) => Some(if face_away(a, b) { ProbeKind::WebY } else { ProbeKind::PocketY }),
+        // Which side of each wall's plane the other one runs on.
+        ([x], [y]) => match ((y.middle - x.at) * x.outward, (x.middle - y.at) * y.outward) {
+            (a, b) if a > 0.0 && b > 0.0 => Some(ProbeKind::CornerInternal),
+            (a, b) if a < 0.0 && b < 0.0 => Some(ProbeKind::CornerExternal),
+            _ => None,
+        },
+        ([a, b], [_]) | ([_], [a, b]) if !one_way(&[*a, *b]) => Some(if face_away(a, b) { ProbeKind::RectBoss } else { ProbeKind::RectPocket }),
+        ([a, b], [c, d]) if !one_way(&[*a, *b]) && !one_way(&[*c, *d]) => match (face_away(a, b), face_away(c, d)) {
+            (true, true) => Some(ProbeKind::RectBoss),
+            (false, false) => Some(ProbeKind::RectPocket),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `kind` measures `features`, or would with more of them picked: a type chosen by hand is
+/// kept while it does.
+#[must_use]
+pub fn takes(kind: ProbeKind, features: &[ProbeFeature]) -> bool {
+    use ProbeKind as K;
+    let (xs, ys) = (walls(features, ProbeAxis::X), walls(features, ProbeAxis::Y));
+    let flat = xs.len() + ys.len() == features.len();
+    let pair = |w: &[Side], away: bool| match w {
+        [] | [_] => true,
+        [a, b] => !one_way(w) && face_away(a, b) == away,
+        _ => false,
+    };
+    match kind {
+        K::SurfaceZ | K::Bore | K::Boss => features.is_empty() || kind_for(features) == Some(kind),
+        K::SurfaceX => flat && ys.is_empty(),
+        K::SurfaceY => flat && xs.is_empty(),
+        K::AngleX => flat && ys.is_empty() && xs.len() <= 1,
+        K::AngleY => flat && xs.is_empty() && ys.len() <= 1,
+        K::WebX | K::PocketX => flat && ys.is_empty() && pair(&xs, kind == K::WebX),
+        K::WebY | K::PocketY => flat && xs.is_empty() && pair(&ys, kind == K::WebY),
+        K::RectBoss | K::RectPocket => flat && pair(&xs, kind == K::RectBoss) && pair(&ys, kind == K::RectBoss),
+        K::CornerExternal | K::CornerInternal => {
+            flat && xs.len() <= 1 && ys.len() <= 1 && (features.len() < 2 || kind_for(features).is_none_or(|k| k == kind))
+        }
+    }
+}
+
+/// A flat wall square to X or Y, for [`kind_for`]: its plane, the way it faces, and its middle
+/// along the other axis.
+#[derive(Clone, Copy)]
+struct Side {
+    at: f64,
+    outward: f64,
+    middle: f64,
+}
+
+/// The walls among `features` square to `axis`.
+fn walls(features: &[ProbeFeature], axis: ProbeAxis) -> Vec<Side> {
+    let side = |f: &ProbeFeature| match f {
+        ProbeFeature::Side { axis: a, outward, at, along, .. } if *a == axis => {
+            Some(Side { at: *at, outward: *outward, middle: (along.0 + along.1) / 2.0 })
+        }
+        _ => None,
+    };
+    features.iter().filter_map(side).collect()
+}
+
+/// Whether all of `walls` (at least one) face the same way.
+fn one_way(walls: &[Side]) -> bool {
+    walls.first().is_some_and(|w| walls.iter().all(|x| x.outward * w.outward > 0.0))
+}
+
+/// Whether two walls that face opposite ways face away from each other.
+fn face_away(a: &Side, b: &Side) -> bool {
+    (b.at - a.at) * b.outward > 0.0
+}
+
 /// What an obstacle is: the part (or the stock) the probe measures, which touch moves may reach,
 /// the fixture it measures, which they may too, or anything else (a fixture), which nothing may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObstacleKind {
     Part,
-    /// A fixture with a face picked on it (`Probe::picks`), all of its bodies.
+    /// The fixture body a face was picked on (`Probe::picks`).
+    Touched,
+    /// The other bodies of that fixture. A touch may reach them as well, but the ball is told when
+    /// it comes close to one: a vise's bed under the jaw probed, or its other jaw.
     Picked,
     Fixture,
 }
 
 /// Every kind: what a move that touches nothing keeps clear of.
-const ANY: [ObstacleKind; 3] = [ObstacleKind::Part, ObstacleKind::Picked, ObstacleKind::Fixture];
+const ANY: [ObstacleKind; 4] = [ObstacleKind::Part, ObstacleKind::Touched, ObstacleKind::Picked, ObstacleKind::Fixture];
+
+/// What a touch may run into.
+const MEASURED: [ObstacleKind; 3] = [ObstacleKind::Part, ObstacleKind::Touched, ObstacleKind::Picked];
+
+/// What the ball is kept [`FIXTURE_GAP`] over, and told when it passes close beside.
+const NEAR: [ObstacleKind; 2] = [ObstacleKind::Picked, ObstacleKind::Fixture];
 
 /// A solid as a prism in the toolpath's frame: `regions` (XY) from `bottom` to `top` (Z). A solid
 /// that is not a prism is given as a stack of them.
@@ -724,7 +835,7 @@ impl<'a, K: Regions> Surroundings<'a, K> {
     fn fixture_under(&self, path: &[(Vec2, Vec2)], radius: f64, under: f64) -> Result<Option<&'a Obstacle>, ToolpathError> {
         let mut highest: Option<&Obstacle> = None;
         for (oi, o) in self.obstacles.iter().enumerate() {
-            if o.kind != ObstacleKind::Fixture || o.top > under || highest.is_some_and(|h| h.top >= o.top) {
+            if !NEAR.contains(&o.kind) || o.top > under || highest.is_some_and(|h| h.top >= o.top) {
                 continue;
             }
             for (ri, region) in o.regions.iter().enumerate() {
@@ -739,6 +850,34 @@ impl<'a, K: Regions> Surroundings<'a, K> {
             }
         }
         Ok(highest)
+    }
+
+    /// The fixture closest beside the ball of `r` on the tip's straight moves `path`, and how far
+    /// from its side, mm: one less than [`FIXTURE_GAP_TYPED`] from it there, and up to less than
+    /// that under the tip or higher. One right under the ball is [`Surroundings::fixture_under`]'s.
+    fn fixture_beside(&self, path: &[(Vec3, Vec3)], r: f64) -> Result<Option<(&'a Obstacle, f64)>, ToolpathError> {
+        let mut closest: Option<(&Obstacle, f64)> = None;
+        for (oi, o) in self.obstacles.iter().enumerate().filter(|(_, o)| NEAR.contains(&o.kind)) {
+            for (a, b) in path {
+                if o.top <= a[2].min(b[2]) - FIXTURE_GAP_TYPED + CLEAR {
+                    continue;
+                }
+                let (p, q) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+                for (ri, region) in o.regions.iter().enumerate() {
+                    let within = |gap: f64| self.meets((oi, ri), region, p, q, r + gap - CLEAR);
+                    let (mut clear, mut met) = (0.0, closest.map_or(FIXTURE_GAP_TYPED, |c| c.1));
+                    if !within(met)? || within(clear)? {
+                        continue;
+                    }
+                    while met - clear > CLEAR {
+                        let mid = (clear + met) / 2.0;
+                        if within(mid)? { met = mid } else { clear = mid }
+                    }
+                    closest = Some((o, met));
+                }
+            }
+        }
+        Ok(closest)
     }
 
     /// Whether the band of `radius` round the line from `p` to `q` overlaps `region`.
@@ -807,6 +946,11 @@ fn sides_in_band(region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Option<bool
     Some(false)
 }
 
+/// `name` for a note: its own braces would read as a length.
+fn plain(name: &str) -> String {
+    name.replace(['{', '}'], "")
+}
+
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -819,6 +963,24 @@ fn same(a: Vec3, b: Vec3) -> bool {
 /// [`WALL_MARGIN`], since the wall round the ball stops it there.
 fn checked_past(cycle: &ProbeCycle, q: f64) -> f64 {
     if matches!(cycle, ProbeCycle::Bore { .. }) { q.min(WALL_MARGIN) } else { q }
+}
+
+/// Ends each touch of an expanded cycle (a move the next one undoes) that starts at `from` `by`
+/// sooner.
+fn stop_short(run: &mut [Move], from: Vec3, by: f64) {
+    use solidcraft_math::prelude::*;
+    let mut here = from;
+    for k in 0..run.len() {
+        let Some(to) = run.get(k).map(|m| m.to) else { return };
+        if run.get(k + 1).is_some_and(|n| same(n.to, here))
+            && let Some(m) = run.get_mut(k)
+        {
+            let d = sub(to, here);
+            let back = (by / d[0].det_hypot(d[1]).det_hypot(d[2]).max(f64::MIN_POSITIVE)).min(1.0);
+            m.to = std::array::from_fn(|i| to[i] - d[i] * back);
+        }
+        here = to;
+    }
 }
 
 /// Whether the expanded cycle meets anything but its own touches, `q` the overtravel it was
@@ -844,8 +1006,8 @@ fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Mo
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             let back = (q + TOUCH_TOL) / len.max(f64::MIN_POSITIVE);
             let short = if back < 1.0 { [to[0] - d[0] * back, to[1] - d[1] * back, to[2] - d[2] * back] } else { from };
-            if around.hits(from, short, stylus, &[ObstacleKind::Part, ObstacleKind::Picked])?
-                || around.hits(from, to, body, &[ObstacleKind::Part, ObstacleKind::Picked])?
+            if around.hits(from, short, stylus, &MEASURED)?
+                || around.hits(from, to, body, &MEASURED)?
                 || around.hits(from, to, bands, &[ObstacleKind::Fixture])?
             {
                 return Ok(true);
@@ -897,8 +1059,10 @@ fn clear_fixtures<K: Regions>(
         }
     }
     let tip = p.level.map_or(tip, |l| l.equator - r);
+    // A typed depth is rounded where it is typed, to .0001 in.
+    let near = if settings.depth.is_some() { 0.005 } else { CLEAR };
     let close = around.fixture_under(&path, r, tip + CLEAR)?;
-    Ok(close.map(|o| (o.name.clone(), (tip - o.top).max(0.0))).filter(|(_, gap)| *gap < FIXTURE_GAP - CLEAR))
+    Ok(close.map(|o| (o.name.clone(), (tip - o.top).max(0.0))).filter(|(_, gap)| *gap < FIXTURE_GAP - near))
 }
 
 /// A bore probed with the tip past its wall's foot, in the toolpath's frame, mm.
@@ -1042,8 +1206,7 @@ pub fn probe<K: Regions>(
                 match named.filter(|_| !part) {
                     Some(o) => {
                         left_out(ProbeLeftOut::FixtureUnder);
-                        // A name's own braces would read as a length.
-                        let name = o.name.replace(['{', '}'], "");
+                        let name = plain(&o.name);
                         findings.push(Finding { at: p.at, kind: FindingKind::note(format!("{name} {UNDER_NOTE}"), &[WALL_MARGIN]) });
                     }
                     None => left_out(ProbeLeftOut::WallTooShort),
@@ -1067,7 +1230,12 @@ pub fn probe<K: Regions>(
             continue;
         }
         if let Some((_, fixture, gap)) = near.iter().find(|(names, ..)| *names == p.names) {
-            findings.push(Finding { at: p.at, kind: FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap } });
+            let kind = if settings.depth.is_some() && *gap >= FIXTURE_GAP_TYPED - CLEAR {
+                FindingKind::note(format!("At the typed depth the probe's tip passes {{}} above {}", plain(fixture)), &[*gap])
+            } else {
+                FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap }
+            };
+            findings.push(Finding { at: p.at, kind });
         }
         // Past the wall that stops the ball in a bore, the overtravel may still reach a fixture.
         if past < q {
@@ -1084,6 +1252,19 @@ pub fn probe<K: Regions>(
                 let name = o.name.replace(['{', '}'], "");
                 findings.push(Finding { at: p.at, kind: FindingKind::note(format!("{} {name} {}", BEYOND_NOTE[0], BEYOND_NOTE[1]), &[]) });
             }
+        }
+        // A vise's place is as uncertain sideways as in height. Up to that far short of the touch:
+        // what is flush with the wall, or behind a thin one, is not beside the ball.
+        let mut run = p.cycle.expanded(p.start, r, CLEAR, rc, feed).map_err(ToolpathError::Probe)?;
+        stop_short(&mut run, p.start, CLEAR + FIXTURE_GAP_TYPED);
+        let tips: Vec<Vec3> = [over, p.start].into_iter().chain(run.iter().map(|m| m.to)).collect();
+        let path: Vec<(Vec3, Vec3)> = tips.iter().copied().zip(tips.iter().copied().skip(1)).collect();
+        if let Some((o, gap)) = around.fixture_beside(&path, r)? {
+            let why = format!(
+                "The probe's ball passes only {{}} beside {}. Check where the fixture stands on the table, or type a smaller depth",
+                plain(&o.name)
+            );
+            findings.push(Finding { at: p.at, kind: FindingKind::ProbeWarning { why, lengths: vec![gap] } });
         }
         // One cycle corrects the tool: a second hole measured in the same operation reads the
         // same error again, so correcting from it too would move the offset twice. The rest are
@@ -1138,6 +1319,10 @@ pub fn tip_box<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget]
         }
     }
     low[2] -= WALL_MARGIN.max(FIXTURE_GAP);
+    for i in 0..2 {
+        low[i] -= FIXTURE_GAP_TYPED;
+        high[i] += FIXTURE_GAP_TYPED;
+    }
     low.iter().chain(&high).all(|v| v.is_finite()).then_some((low, high))
 }
 
