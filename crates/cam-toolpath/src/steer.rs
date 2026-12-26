@@ -1285,11 +1285,20 @@ impl<'a, K: Regions> Level<'a, K> {
 
     /// A pass from `from`, going along `way` to begin with, stock on its right.
     fn pass(&mut self, from: Vec2, way: Vec2, hold: Hold, stop: Stop, told: &dyn Fn(usize)) -> Result<Vec<Vec2>, ToolpathError> {
-        self.stepped(from, way, hold, false, stop, told)
+        self.stepped(from, way, hold, None, stop, told)
     }
 
-    /// [`Level::pass`]; with `undone`, all of it can be taken back.
-    fn stepped(&mut self, from: Vec2, way: Vec2, hold: Hold, undone: bool, stop: Stop, told: &dyn Fn(usize)) -> Result<Vec<Vec2>, ToolpathError> {
+    /// [`Level::pass`]; one that is only `tried` goes no farther than that, and all of it can be
+    /// taken back.
+    fn stepped(
+        &mut self,
+        from: Vec2,
+        way: Vec2,
+        hold: Hold,
+        tried: Option<f64>,
+        stop: Stop,
+        told: &dyn Fn(usize),
+    ) -> Result<Vec<Vec2>, ToolpathError> {
         let mut s = STEP * self.r;
         let mut calm = 0;
         let bend = s / hold.bend;
@@ -1300,7 +1309,7 @@ impl<'a, K: Regions> Level<'a, K> {
         let mut out = vec![from];
         let (mut kept, mut sure) = (1, 0);
         let before = self.taken;
-        let mut idle = 0.0;
+        let (mut idle, mut gone) = (0.0, 0.0);
         let no_bite = side_cut_angle(SKIN.min(self.r), self.r).max(NO_BITE);
         let mut turn = 0.0;
         let mut tight = 0.0;
@@ -1337,6 +1346,7 @@ impl<'a, K: Regions> Level<'a, K> {
             }
             self.mark(at);
             out.push(at);
+            gone += s;
             if took < no_bite {
                 idle += s;
                 if idle > 0.6 * self.r {
@@ -1348,9 +1358,12 @@ impl<'a, K: Regions> Level<'a, K> {
             if took > no_bite {
                 kept = out.len();
                 // From here on the pass is kept up to here at the least.
-                if kept > 2 && self.taken > before && !undone {
+                if kept > 2 && self.taken > before && tried.is_none() {
                     self.steps.clear();
                     sure = kept - 1;
+                }
+                if tried.is_some_and(|enough| gone >= enough) {
+                    break;
                 }
             }
         }
@@ -1380,7 +1393,9 @@ impl<'a, K: Regions> Level<'a, K> {
             }
         }
         for (k, way) in tries {
-            let long = length(&self.pass_undone(self.sq.at(k), way, hold, stop)?);
+            stop.check()?;
+            // A hair farther than asked, whatever its steps round to.
+            let long = length(&self.pass_undone(self.sq.at(k), way, hold, 1.01 * ALONG * self.r, stop)?);
             if long >= ALONG * self.r {
                 return Ok(Some((k, way)));
             }
@@ -1388,9 +1403,9 @@ impl<'a, K: Regions> Level<'a, K> {
         Ok(None)
     }
 
-    /// The pass [`Level::pass`] would make, with nothing cut.
-    fn pass_undone(&mut self, from: Vec2, way: Vec2, hold: Hold, stop: Stop) -> Result<Vec<Vec2>, ToolpathError> {
-        let points = self.stepped(from, way, hold, true, stop, &|_| {});
+    /// The pass [`Level::pass`] would make, as far as `enough`, with nothing cut.
+    fn pass_undone(&mut self, from: Vec2, way: Vec2, hold: Hold, enough: f64, stop: Stop) -> Result<Vec<Vec2>, ToolpathError> {
+        let points = self.stepped(from, way, hold, Some(enough), stop, &|_| {});
         self.unmark(0);
         points
     }
