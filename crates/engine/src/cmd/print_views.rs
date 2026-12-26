@@ -335,6 +335,10 @@ pub(super) struct Standing {
     pub laid: bool,
     /// Its own dimension line runs another way than every place found.
     pub elsewhere: bool,
+    /// Only the whole print's dimensions together tell the spot.
+    pub together: bool,
+    /// The dimensions it can't be at one place with, by their lines.
+    pub clash: Vec<u32>,
 }
 
 /// [`Standing`] of each asked row by balloon number. `asked` is each row's number and the size
@@ -352,9 +356,49 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
         let spot = on.as_ref().and_then(|(corners, told)| super::print_faces::stands_at(&st, &rims, row, *pick, *corners, told));
         let elsewhere =
             spot.is_none() && on.as_ref().is_some_and(|(corners, told)| super::print_faces::drawn_elsewhere(&st, &rims, row, *pick, *corners, told));
-        Some((*number, Standing { spot, places: super::print_faces::places_with(&st, &rims, row, *pick), laid, elsewhere }))
+        let places = super::print_faces::places_with(&st, &rims, row, *pick);
+        Some((*number, Standing { spot, places, laid, elsewhere, ..Default::default() }))
     };
     asked.iter().filter_map(stands).collect()
+}
+
+/// [`standing_at`], and for a row its own lines alone don't tell, what the whole print's dimensions
+/// settled together do. A size a person picked keeps to that one.
+pub(super) fn standing_together(s: &Session, record: &PrintRecord, asked: &[(u32, Option<usize>)]) -> std::collections::HashMap<u32, Standing> {
+    let mut standing = standing_at(s, record, asked);
+    // Its own lines were looked at for the first of the sizes that fit only: which of them it is, the
+    // whole print tells.
+    let several = |z: &solidcraft_doc::manufacture_print::PrintSize| z.status == "several" && !z.by_hand && !z.picked;
+    let several = |number: u32| record.rows.iter().any(|r| r.number == number && r.size.as_ref().is_some_and(several));
+    for (number, _) in asked.iter().filter(|(number, pick)| pick.is_none() && several(*number)) {
+        if let Some(stands) = standing.get_mut(number) {
+            stands.spot = None;
+        }
+    }
+    // One by one a row its own lines tell needs no other; all at once they are checked together.
+    let untold = |t: &Standing| t.laid && (t.spot.is_none() || asked.len() > 1);
+    let Some(st) = s.world_state().ok().filter(|_| standing.values().any(untold)) else { return standing };
+    let together = super::print_settle::together_kept(s, record).unwrap_or_else(|| super::print_settle::together(s, record));
+    let (views, rims) = (views_on(s, record), super::print_faces::Rims::of(&st));
+    for (number, pick) in asked {
+        let (Some(told), Some(stands)) = (together.get(number), standing.get_mut(number).filter(|t| t.laid)) else { continue };
+        let place = match told {
+            super::print_settle::Together::At(place) => place,
+            super::print_settle::Together::Clash(with) => {
+                stands.clash.clone_from(with);
+                continue;
+            }
+        };
+        if stands.spot.is_some() {
+            continue;
+        }
+        let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
+        let spot = box_on(&views, row).and_then(|(_, corners)| super::print_faces::spot_of(&st, &rims, row, corners, place));
+        stands.spot = spot.filter(|spot| pick.is_none_or(|k| k == spot.index));
+        stands.together = stands.spot.is_some();
+        stands.elsewhere &= !stands.together;
+    }
+    standing
 }
 
 /// Rows accepted before that may be on another place than the print means say so, and stay as they
@@ -1037,6 +1081,10 @@ mod desktop {
         // Laid, it may tell the sizes it couldn't before.
         print.rows.iter_mut().filter(|r| !r.accepted).for_each(|r| r.one_of = None);
         super::tell_doubts(s, index);
+        // Once here, for the list and Accept.
+        if let Some(record) = s.doc.manufacture.prints.get(index) {
+            super::super::print_settle::together(s, record);
+        }
         let switched_off = switch_off_others(s, index, &views);
         Ok(PrintViewsLaid { views, left: made.left.clone(), replaced, switched_off })
     }

@@ -168,6 +168,8 @@ pub(super) fn check_of(row: &Value, typed: bool, len: &dyn Fn(f64) -> String) ->
     }
     match row["status"].as_str() {
         Some("outside") => Check::Look,
+        // The print's dimensions together tell which of them it is.
+        Some("several") if row["confirmed"] == true => Check::Accept(None),
         Some("several") => match sizes_of(row, len).0[..] {
             [(k, _)] if typed || !needs_tolerance(row) => Check::Accept(Some(k)),
             _ => Check::Look,
@@ -1058,6 +1060,7 @@ fn pick(
             if !fits.is_empty() {
                 // One size, but on more than one thing: the check takes it, "Accept the N" doesn't.
                 let line = match fits[..] {
+                    _ if row["confirmed"] == true => tr!("ui.print_rows.told_together").to_string(),
                     [(_, mm)] => tr!("ui.print_rows.says_same_size", size = &len(mm)).to_string(),
                     _ => tr!("ui.print_rows.pick").to_string(),
                 };
