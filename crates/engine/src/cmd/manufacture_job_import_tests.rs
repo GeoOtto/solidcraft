@@ -150,7 +150,11 @@ fn a_toolpath_that_came_in_as_moves_only_says_why() {
     assert_eq!(why_locked(&mut s, &ops[0]), ["Can't be edited here, it came in as moves only: Face is limited to a picked area"]);
     let ours = why_locked(&mut s, &ops[1]);
     assert!(ours.len() == 1 && ours[0].contains("no such key") && !ours[0].contains("theirs"), "{ours:?}");
-    assert!(why_locked(&mut s, &ops[2]).is_empty(), "nobody said");
+    // Nobody said: it says that much, and the notes count such toolpaths in one line.
+    let none = "the export has its moves but no settings to make it again from";
+    assert_eq!(why_locked(&mut s, &ops[2]), [format!("Can't be edited here, it came in as moves only: {none}")]);
+    let line = format!("1 toolpath can't be edited: {none}");
+    assert_eq!(r["notes"].as_array().unwrap().iter().filter(|n| n.as_str() == Some(line.as_str())).count(), 1, "{r}");
     let said = |of: &str| {
         r["notes"].as_array().unwrap().iter().filter(|n| n.as_str().is_some_and(|n| n.contains(of) && n.contains("imported toolpath only"))).count()
     };

@@ -639,3 +639,31 @@ fn what_the_export_left_out_is_named_and_an_odd_list_is_passed_over() {
         assert!(named(odd).is_empty());
     }
 }
+
+/// A toolpath sent with its moves only came in locked without a word. Each says so, and the notes
+/// count them in one line; one with the exporter's own reason keeps that, and is named.
+#[test]
+fn a_toolpath_with_no_settings_to_rebuild_it_from_says_so() {
+    let files = [("moves/a.json", contour())];
+    let said = |own: usize| {
+        let mut ops: Vec<Value> = ["a", "b", "c"].iter().map(|id| op(id, "em", "moves/a.json")).collect();
+        for o in &mut ops[..own] {
+            o["settings"] = json!({"locked_reason": "a picked area"});
+        }
+        let r = read(&bundle(&job("inch", ops), &files)).unwrap();
+        let whys: Vec<String> = r
+            .operations
+            .iter()
+            .map(|o| match &o.operation.kind {
+                OperationKind::ThreeAxis(Strategy::Locked(l)) => l.why.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let lines: Vec<String> = r.notes.iter().map(ToString::to_string).filter(|n| n.contains("can't be edited")).collect();
+        (whys, lines)
+    };
+    let none = solidcraft_cam_import::NO_SETTINGS;
+    assert_eq!(said(0), (vec![none.to_string(); 3], vec![format!("3 toolpaths can't be edited: {none}")]));
+    assert_eq!(said(2), (vec!["a picked area".into(), "a picked area".into(), none.into()], vec![format!("1 toolpath can't be edited: {none}")]));
+    assert_eq!(said(3).1, Vec::<String>::new());
+}
