@@ -601,6 +601,44 @@ fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_ar
 }
 
 /// Two squares contoured by one operation, 16 passes at each of two depths. A pass is left out only
+/// A round pocket finished from the inside out: the first pass goes round a spot the tool never
+/// covers, narrower than the tool. It is said where stock stands on it, and not where the tool goes
+/// over the middle, where nothing is left there, or round a middle wider than the tool.
+#[test]
+fn a_spot_left_standing_in_the_middle_of_a_round_pocket_is_said() {
+    let passes = |stepover: f64| Passes { top: 0.13, bottom: 0.0, stepdown: 5.0, stepover, ramp_angle: None, lead_radius: 0.0, ..passes() };
+    let note = |wide: f64, stepover: f64, stock: &dyn Remaining| {
+        let cutter = Cutter { radius: 9.0, centre_cutting: Some(true), corner: 0.0 };
+        let (_, found) = contour_passes_around(
+            &K,
+            &[disc(0.0, 0.0, wide)],
+            cutter,
+            solidcraft_cam_model::Side::Inside,
+            &passes(stepover),
+            2,
+            0,
+            0.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(stock),
+            false,
+            &FEEDS,
+            Stop::NEVER,
+        )
+        .unwrap();
+        texts(&found).into_iter().find(|t| t.contains("standing in the middle"))
+    };
+    let film = |r: f64| Block { shape: vec![disc(0.0, 0.0, r)], low: 0.0, high: 0.13 };
+    // Passes with the tool's middle at 18 and 12 out: 3 out from the center is never cut.
+    assert!(note(27.0, 6.0, &film(27.0)).is_some());
+    assert_eq!(note(27.0, 9.5, &film(27.0)), None, "the tool goes over the middle");
+    assert_eq!(note(27.0, 6.0, &Nothing), None, "nothing stands there");
+    assert_eq!(note(45.0, 6.0, &film(45.0)), None, "a middle wider than the tool");
+}
+
 /// when it cuts nothing round either square, and is counted once at each depth, not once a square.
 #[test]
 fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() {

@@ -184,7 +184,8 @@ pub fn contour_passes<K: Regions>(
 /// that make the wall stay whole: every finishing pass, or with none the last roughing pass. Stock
 /// that can't be read leaves full laps, and a note says so. With `full_passes` every pass goes all
 /// the way round, whatever stock is there. Either way a roughing pass that cuts a lot wider than
-/// its stepover is said ([`crate::heavy`]).
+/// its stepover is said ([`crate::heavy`]), and so is a spot narrower than the tool that an inside
+/// contour's passes go round and never over ([`crate::middle`]).
 ///
 /// The finishing passes go round at the full depth, or, where the wall is deeper than the tool's
 /// `flutes` (mm; `None`: not known), at as few even depths as stay within them, each pass all the
@@ -401,6 +402,14 @@ pub fn contour_passes_around<K: Regions>(
         findings.push(Finding { at, kind: FindingKind::note(passes_without_stock(no_stock, roughing), &[]) });
     }
     findings.extend(heavy.finding());
+    // Only a warning: a middle that can't be read is not said.
+    if let (Side::Inside, Some(&z), Some(p)) = (side, levels.last(), rough.iter().chain(&finish).flatten().next()) {
+        match crate::middle::left_standing(kernel, &p.loops, cutter, z, remaining, stop) {
+            Ok(found) => findings.extend(found),
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            Err(_) => {}
+        }
+    }
     if let Some(&z) = levels.last()
         && !finish.is_empty()
     {

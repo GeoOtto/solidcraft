@@ -54,6 +54,7 @@ pub mod keep_clear;
 pub(crate) mod landing;
 pub mod link;
 pub mod offset;
+mod middle;
 mod open_floor;
 pub mod outline;
 pub mod open_chain;
