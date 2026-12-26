@@ -284,21 +284,21 @@ fn a_folder_inside_the_library_finds_it_one_folder_up() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// George's 2-10865 (12-24): .100 of bar under the part, and the vise came in .1875 deep, .125 on
-/// parallels, where the outside gets cut.
+/// George, 2026-12-24: with a little bar under the part, the vise came in deeper than that, where the
+/// outside gets cut.
 #[test]
 fn a_vise_starts_on_the_bar_under_the_part() {
     let doc = inch_doc();
-    let (stock, bar) = (Some(0.375 * 25.4), Some(2.54));
+    let (stock, bar) = (Some(0.5 * 25.4), Some(0.15 * 25.4));
     let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     u.parallels = false;
     follow_jaws(&doc, &mut u, stock, bar);
     let grip = length_input::eval(&doc, &u.grip, Kind::Length).unwrap();
-    assert!((grip - 0.09 * 25.4).abs() < 1e-3, "{}", u.grip);
+    assert!((grip - 0.14 * 25.4).abs() < 1e-3, "{}", u.grip);
     u.parallel_height.clear();
     tick_parallels(&doc, &mut u, "", stock, bar);
     let height = length_input::eval(&doc, &u.parallel_height, Kind::Length).unwrap();
-    assert!((height - (40.0 - 0.09 * 25.4)).abs() < 1e-3, "{}", u.parallel_height);
+    assert!((height - (40.0 - 0.14 * 25.4)).abs() < 1e-3, "{}", u.parallel_height);
     // Plenty of bar: as deep as without a part to mind.
     assert_eq!(starting_grip(40.0, 60.0, Some(100.0)), starting_grip(40.0, 60.0, None));
 }
@@ -525,18 +525,18 @@ fn the_grip_follows_the_jaws_picked() {
         replaces: vec![],
         grip_inset: None,
     }];
-    let thin = Some(0.375 * 25.4);
+    let thin = Some(0.4 * 25.4);
     for height in [thin, None] {
         let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
         follow_jaws(&doc, &mut u, thin, None);
-        assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "plain jaws: half of thin stock");
+        assert_eq!(u.grip, length_input::shown(&doc, 0.2 * 25.4), "plain jaws: half of thin stock");
         u.jaw_set = 1;
         follow_jaws(&doc, &mut u, height, None);
         assert_eq!(u.grip, length_input::shown(&doc, 2.5), "the grippers' own height ({height:?})");
         assert!(config_of(&doc, &u).unwrap().grip.is_none_or(|g| g <= 2.5), "sent no deeper than the jaws");
         u.jaw_set = 0;
         follow_jaws(&doc, &mut u, thin, None);
-        assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "and back");
+        assert_eq!(u.grip, length_input::shown(&doc, 0.2 * 25.4), "and back");
         u.gripper = true;
         follow_jaws(&doc, &mut u, thin, None);
         assert_eq!(u.grip, length_input::shown(&doc, 2.5), "Gripper ticked picks the same jaws");
@@ -680,7 +680,7 @@ fn stock_too_wide_for_the_jaws_is_told_how_far_they_open_reversed() {
     assert!(wide.len() == 1 && wide[0].starts_with(&plain[0]) && wide[0].contains("11"), "{wide:?}");
 }
 
-/// The shop's 2-10865, 2026-12-24: after the flip the jaws stayed as wide as the bar, with the part
+/// George, 2026-12-24: after the flip the jaws stayed as wide as the bar, with the part
 /// loose between them.
 #[test]
 fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {

@@ -261,7 +261,7 @@ fn zero_waits_for_a_click(root: &Path) -> Harness {
     h
 }
 
-/// George's 2-10865 (2026-12-24): zero wouldn't go on the vise's bed, and nothing said why. A click
+/// George, 2026-12-24: zero wouldn't go on the vise's bed, and nothing said why. A click
 /// on the bed sets Z there whichever axes are ticked, one on a jaw takes the jaws' top, and one on
 /// the vise's front says what can be used.
 #[test]

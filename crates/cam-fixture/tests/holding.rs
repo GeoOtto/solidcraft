@@ -271,18 +271,18 @@ fn jaws_above_the_stock_or_the_part_are_named_with_how_much() {
     assert!(over(30.05, None).is_empty(), "level, within the tolerance");
 }
 
-/// George's 2-10865 (12-24): a .375 bar with .100 under the part, held .1875 deep, put the jaws
-/// where the outside gets cut.
+/// A thin bar with a little of it under the part, held deeper than that, puts the jaws where the
+/// outside gets cut.
 #[test]
 fn jaws_up_the_side_of_a_part_with_bar_under_it_are_said() {
     let stock = long_stock();
     let over = |c: FixtureConfig, part: StockBox| holding(&[used("", vise(), c, None)], &stock).jaws_above(&LONG, Some(&part));
     let part = |under: f64, side: f64| ([5.0, side, -30.0 + under], [395.0, 60.0 - side, -1.0]);
-    let got = over(config(4.7625), part(2.54, 2.0));
-    assert!(matches!(&got[..], [a] if a.over == JawsOver::PartBottom && near(a.by, 4.7625 - 2.54)), "{got:?}");
-    assert!(over(config(2.5), part(2.54, 2.0)).is_empty(), "held by the bar alone");
+    let got = over(config(5.0), part(3.0, 2.0));
+    assert!(matches!(&got[..], [a] if a.over == JawsOver::PartBottom && near(a.by, 5.0 - 3.0)), "{got:?}");
+    assert!(over(config(2.5), part(3.0, 2.0)).is_empty(), "held by the bar alone");
     // Its sides are done: the jaws hold the part itself.
-    assert!(over(config(10.0), part(2.54, 0.0)).is_empty());
+    assert!(over(config(10.0), part(3.0, 0.0)).is_empty());
     // A skim under it is no bar to hold: how much of its sides is out of reach is said, never red.
     let got = over(config(10.0), part(0.5, 2.0));
     assert!(matches!(&got[..], [a] if a.over == JawsOver::PartSides && near(a.by, 9.5)), "{got:?}");
@@ -290,7 +290,7 @@ fn jaws_up_the_side_of_a_part_with_bar_under_it_are_said() {
     // Stock past the part only where no jaw is.
     assert!(over(config(10.0), ([5.0, 0.0, -20.0], [395.0, 60.0, -1.0])).is_empty());
     let cut = Some(JawCut { into: 1.5, clearance: 0.0, to: None });
-    assert!(over(FixtureConfig { cut, ..config(10.0) }, part(2.54, 2.0)).is_empty(), "jaws cut to the part");
+    assert!(over(FixtureConfig { cut, ..config(10.0) }, part(3.0, 2.0)).is_empty(), "jaws cut to the part");
 }
 
 /// On the sheet: the jaws above the stock or the part, and stock off the bed that no parallels
@@ -317,22 +317,22 @@ fn heights_worth_a_word_are_findings_for_the_sheet() {
     assert!(matches!(&part[0], SetupFinding::JawsAbovePart { by, .. } if near(*by, 3.0)), "{part:?}");
 }
 
-/// George's 2-10865 (12-24), its second side: a 1.25 bar cut to a 1.000 part, and the vise stayed
-/// open to the bar with the part loose in it.
+/// The second side of a bar an earlier setup cut to a narrower part: the vise stayed open to the bar
+/// with the part loose in it.
 #[test]
 fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
-    let bar = ([0.0, 0.0, -9.525], [57.15, 31.75, 0.0]);
-    let part = ([3.175, 3.175, -6.985], [53.975, 28.575, -2.54]);
+    let bar = ([0.0, 0.0, -10.0], [60.0, 36.0, 0.0]);
+    let part = ([4.0, 4.0, -7.0], [56.0, 32.0, -3.0]);
     let held = |opening: Opening, turn: QuarterTurn| on_the_part(&[used("", vise(), FixtureConfig { opening, turn, ..config(4.0) }, None)], bar, &part);
-    let on_part = ([3.175, 3.175, -6.985], [53.975, 28.575, 0.0]);
+    let on_part = ([4.0, 4.0, -7.0], [56.0, 32.0, 0.0]);
     assert_eq!(held(Opening::ToPart, QuarterTurn::R0), on_part, "its sides and bottom, the stock's top");
     assert_eq!(held(Opening::ToStock, QuarterTurn::R0), bar);
     // On what is left past the part's sides: never wider than the bar, never inside the part.
-    let left = ([3.175, 2.413, -6.985], [57.15, 28.575, 0.0]);
-    assert_eq!(held(Opening::ToLeft { past: [-1.0, 0.762, 99.0, f64::NAN] }, QuarterTurn::R0), left);
+    let left = ([4.0, 3.2, -7.0], [60.0, 32.0, 0.0]);
+    assert_eq!(held(Opening::ToLeft { past: [-1.0, 0.8, 99.0, f64::NAN] }, QuarterTurn::R0), left);
     // One typed round the part is the part's; one saved before that stays where it was.
-    assert_eq!(held(Opening::ValueOnPart { mm: 25.4 }, QuarterTurn::R90), on_part);
-    assert_eq!(held(Opening::Value { mm: 25.4 }, QuarterTurn::R0), bar);
+    assert_eq!(held(Opening::ValueOnPart { mm: 28.0 }, QuarterTurn::R90), on_part);
+    assert_eq!(held(Opening::Value { mm: 28.0 }, QuarterTurn::R0), bar);
     // Nothing of the part in the bar, or no vise that holds it.
     let away = ([100.0, 0.0, -5.0], [120.0, 20.0, -1.0]);
     let uses = [used("", vise(), FixtureConfig { opening: Opening::ToPart, ..config(4.0) }, None)];
@@ -341,13 +341,13 @@ fn a_vise_closes_on_the_part_an_earlier_setup_cut() {
     // Placed, both jaws are on the part and it is as wide as the opening.
     let stock = Stock::FromSetup { setup: "op50".into(), cuts: vec![] };
     let placed = place(&uses, &stock, Some(on_the_part(&uses, bar, &part))).unwrap();
-    assert!(placed.fixtures[0].opening.is_some_and(|mm| near(mm, 25.4)), "{:?}", placed.fixtures);
+    assert!(placed.fixtures[0].opening.is_some_and(|mm| near(mm, 28.0)), "{:?}", placed.fixtures);
     // A typed opening is where the jaws are: off the part, they don't hold it, and it says so.
-    for (mm, holds) in [(25.4, true), (28.0, false), (24.0, false)] {
+    for (mm, holds) in [(28.0, true), (31.0, false), (26.0, false)] {
         let uses = [used("", vise(), FixtureConfig { opening: Opening::ValueOnPart { mm }, ..config(4.0) }, None)];
         let held = on_the_part(&uses, bar, &part);
         let placed = place(&uses, &stock, Some(held)).unwrap();
-        let off = placed.findings.iter().any(|f| matches!(f, SetupFinding::OpeningNotOnStock { opening, stock, .. } if *opening == mm && near(*stock, 25.4)));
+        let off = placed.findings.iter().any(|f| matches!(f, SetupFinding::OpeningNotOnStock { opening, stock, .. } if *opening == mm && near(*stock, 28.0)));
         assert_eq!((off, stock_holding(&uses, &stock, Some(held), &placed).holds.is_empty()), (!holds, !holds), "{mm}: {:?}", placed.findings);
     }
 }

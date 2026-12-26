@@ -267,26 +267,26 @@ fn the_casting_is_a_component_of_its_own_and_one_undo_takes_it_back() {
 #[test]
 fn the_casting_is_named_for_the_part_and_not_for_a_hole_in_it() {
     let copied = |s: &mut Session| {
-        let made = run(s, "cam.stock.copy_part", json!({"bodies": ["M4 Clearance Hole1"]}));
+        let made = run(s, "cam.stock.copy_part", json!({"bodies": ["Hole Body1"]}));
         let copy = made["bodies"][0].as_str().unwrap().to_string();
         assert_eq!(component_of(s, &copy), copy);
         copy
     };
     let block = |s: &mut Session| {
-        run(s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [0, 0, 0], "operation": "new_body", "body_name": "M4 Clearance Hole1"}));
+        run(s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "corner": [0, 0, 0], "operation": "new_body", "body_name": "Hole Body1"}));
     };
     // In a component: the component's name.
     let mut s = Session::default();
-    run(&mut s, "component.create", json!({"name": "2-10865"}));
+    run(&mut s, "component.create", json!({"name": "TP-100"}));
     block(&mut s);
-    assert_eq!(copied(&mut s), "2-10865 casting");
-    assert_eq!(copied(&mut s), solidcraft_doc::copy_name("2-10865 casting", |n| n == "2-10865 casting"), "a second one beside it");
+    assert_eq!(copied(&mut s), "TP-100 casting");
+    assert_eq!(copied(&mut s), solidcraft_doc::copy_name("TP-100 casting", |n| n == "TP-100 casting"), "a second one beside it");
     // In the design itself: its file's name, or the body's while it has none.
     let mut s = Session::default();
     block(&mut s);
-    assert_eq!(copied(&mut s), "M4 Clearance Hole1 casting");
-    s.path = Some("C:/Parts/P-4142.sc".into());
-    assert_eq!(copied(&mut s), "P-4142 casting");
+    assert_eq!(copied(&mut s), "Hole Body1 casting");
+    s.path = Some("C:/Parts/TP-200.sc".into());
+    assert_eq!(copied(&mut s), "TP-200 casting");
 }
 
 #[test]
