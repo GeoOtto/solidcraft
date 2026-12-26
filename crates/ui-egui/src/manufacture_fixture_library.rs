@@ -658,7 +658,7 @@ fn stand_in(kind: FixtureKind) -> fn(&egui::Painter, egui::Rect) {
 /// What a line has room for beside a fixture's number: how far a vise opens, a riser's joint points.
 fn detail(app: &SolveApp, def: &FixtureDef) -> String {
     match (def.slide, def.stations.len()) {
-        (Some(s), _) if s.open_max > 0.0 => tr!("ui.cam.fixlib_opens", size = crate::length_input::shown(&app.session.doc, s.open_max).as_str()),
+        (Some(s), _) if s.open_max > 0.0 => tr!("ui.cam.fixlib_opens", size = crate::manufacture_window::tenths(&app.session.doc, s.open_max).as_str()),
         (_, 0) => String::new(),
         (_, n) => tr!("ui.cam.fixlib_joints", count = n.to_string().as_str()),
     }
@@ -923,7 +923,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) -> bool 
         }
         return open;
     }
-    ui_kit::text(ui, tr!("ui.cam.fixlib_heading"), ui_kit::Text::Heading("cam_fixlib_heading"));
     match &f.note {
         Some(Ok(said)) => {
             ui_kit::text(ui, said, ui_kit::Text::Note("cam_fixlib_said"));

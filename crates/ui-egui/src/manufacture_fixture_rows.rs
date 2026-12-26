@@ -11,7 +11,7 @@ use crate::manufacture_rows as rows;
 use crate::ui_kit;
 
 /// The least a tile is wide, points: two fit the library's panel as it opens.
-const TILE: f32 = 128.0;
+const TILE: f32 = 100.0;
 /// The same where a setup picks its fixtures: three across (George, 2026-12-26).
 const SMALL_TILE: f32 = 60.0;
 /// A tile's picture, as a part of its width.
