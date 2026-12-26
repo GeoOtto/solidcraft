@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind};
 use solidcraft_cam_toolpath::offset::offset_regions;
 use solidcraft_cam_toolpath::{Cutter, FREE_GAP, Feeds, Loop2, Region2, Seg2, Stop, Vec2, adaptive, steer};
 use solidcraft_kernel::backend::Solidcore;
@@ -426,6 +426,12 @@ fn arcs_close(name: &str, moves: &[Move]) {
 
 /// What the steered core makes of `case`, turned by `degrees`.
 fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
+    let (case, told, made) = steered_with_findings(case, degrees);
+    (case, told, made.moves)
+}
+
+/// [`steered`] with all it says.
+fn steered_with_findings(case: &Case, degrees: f64) -> (Case, steer::Told, adaptive::Cleared) {
     let turn = |r: &[Region2]| r.iter().map(|g| turned(g, degrees.to_radians())).collect::<Vec<_>>();
     let case = Case { name: case.name, floor: turn(&case.floor), stock: turn(&case.stock), radius: case.radius, load: case.load };
     let (area, air) = area_and_air(&case);
@@ -436,7 +442,18 @@ fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
         steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds(), &entry, Stop::NEVER, &air).expect(case.name);
     assert!(made.uncut.is_empty(), "{} at {degrees}: {} places left uncut", case.name, made.uncut.len());
     arcs_close(&format!("{} at {degrees}", case.name), &made.moves);
-    (case, told, made.moves)
+    (case, told, made)
+}
+
+/// How far (inches) the steered core's own warnings say it cuts over the load, and how far it goes
+/// at the cutting feed or under.
+fn over_and_cut(case: &Case, degrees: f64) -> (f64, f64) {
+    let (_, _, made) = steered_with_findings(case, degrees);
+    let over = |f: &Finding| if let FindingKind::EngagementOverLimit { length, .. } = f.kind { length } else { 0.0 };
+    (
+        made.findings.iter().map(over).sum::<f64>() / IN,
+        made.moves.windows(2).filter(|w| w[1].feed <= cut()).map(|w| along(w[0].to, &w[1], IN).0).sum::<f64>() / IN,
+    )
 }
 
 /// Every small shape, straight and turned: the load holds, no more is left than the tool can't
@@ -462,6 +479,25 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
             let j = judge(&case, &moves, -0.25 * IN);
             assert!(j.over <= over && j.missed == 0.0 && j.lifts <= lifts && j.tiny * 50 <= j.moves.max(100), "{} at {degrees}: {j:?}", case.name);
         }
+    }
+}
+
+/// Round and round a plain block at a light load the passes curve all the way: the bite is along the
+/// curve, not along each step, or a seventh of the cut runs over the load.
+#[test]
+fn a_light_load_holds_where_the_passes_curve() {
+    let (w, h) = (1.5, 1.0);
+    let past = 0.8;
+    let case = Case {
+        name: "open block, light load",
+        floor: vec![region(rect(-past, -past, w + past, h + past), vec![])],
+        stock: vec![region(rect(0.0, 0.0, w, h), vec![])],
+        radius: 0.375,
+        load: 0.007,
+    };
+    for degrees in [0.0, 9.0] {
+        let (over, cut) = over_and_cut(&case, degrees);
+        assert!(over < 0.01 * cut, "{over:.2} in over the load of {cut:.1} at {degrees}");
     }
 }
 
