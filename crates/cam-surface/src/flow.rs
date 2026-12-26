@@ -599,6 +599,43 @@ pub fn lines_on(guide: &Part3d, face: FlowFace, s: &Flow, cutters: &Cutters) -> 
         .collect()
 }
 
+/// How much of `cuts` (feed moves, each its two ends) runs along `face`'s own lines, U and V, mm.
+/// A move counts where its middle is within `reach` of the face and it runs within about 25 degrees
+/// of one of them.
+pub fn runs_along(part: &Part3d, face: FlowFace, cuts: &[[[f64; 3]; 2]], reach: f64) -> [f64; 2] {
+    const PLACES: usize = 24;
+    const ALONG: f64 = 0.9;
+    let Some(view) = FaceView::of(part, face) else { return [0.0; 2] };
+    let [u0, v0, u1, v1] = view.rect;
+    let at = |i: usize, j: usize| (u0 + (u1 - u0) * i as f64 / PLACES as f64, v0 + (v1 - v0) * j as f64 / PLACES as f64);
+    let unit = |d: [f64; 3]| Some(len(d)).filter(|l| l.is_finite() && *l > 1e-9).map(|l| [d[0] / l, d[1] / l, d[2] / l]);
+    let mut spots = Vec::with_capacity(PLACES * PLACES);
+    for i in 0..PLACES {
+        for j in 0..PLACES {
+            let ((u, v), (next_u, next_v)) = (at(i, j), at(i + 1, j + 1));
+            if view.trim.is_some_and(|t| crate::trim::winding(t, u, v) == Some(0)) {
+                continue;
+            }
+            let Some(p) = view.point(u, v) else { continue };
+            let along = |q: Option<[f64; 3]>| q.and_then(|q| unit(sub(q, p)));
+            spots.push((p, [along(view.point(next_u, v)), along(view.point(u, next_v))]));
+        }
+    }
+    let mut run = [0.0; 2];
+    for [a, b] in cuts {
+        let Some(way) = unit(sub(*b, *a)) else { continue };
+        let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+        let near = spots.iter().map(|(p, ways)| (len(sub(*p, middle)), ways)).min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, ways)) = near.filter(|(d, _)| *d <= reach) else { continue };
+        for (sum, w) in run.iter_mut().zip(ways) {
+            if w.is_some_and(|w| (w[0] * way[0] + w[1] * way[1] + w[2] * way[2]).abs() > ALONG) {
+                *sum += len(sub(*b, *a));
+            }
+        }
+    }
+    run
+}
+
 #[derive(Default)]
 struct Notes {
     undercut: bool,

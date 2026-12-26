@@ -655,6 +655,280 @@ fn an_imported_adaptive_keeps_its_floor_load_and_rest() {
     assert!(said("default").contains("optimal load") && !said("default").contains("step-over"), "{}", said("default"));
 }
 
+/// A top or a bottom off a face by an exported number's rounding is that face's height, and one
+/// that is really off it stays as it came.
+#[test]
+fn an_imported_height_a_hair_off_a_face_is_the_face_s_own() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let whole = |z: f64| joined(&[round(15.0, 15.0, 25.0, 25.0, z), json!([mv("linear", [20.0, 20.0, z], 600.0)])]);
+    let block = |top: f64, bottom: f64| json!({"kind": "pocket2d", "top": top, "bottom": bottom, "picks": {"faces": [{"samples": [[20, 20, 15]]}]}});
+    editable_of(
+        &mut s,
+        vec![("hair", "em", whole(14.999_995), block(20.000_004, 14.999_995), None), ("off", "em", whole(15.0), block(20.01, 15.01), None)],
+    );
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    let heights = |name: &str| {
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = &op.kind else { panic!("{:?}", op.kind) };
+        (passes.top, passes.bottom)
+    };
+    assert_eq!(heights("hair"), (20.0, 15.0));
+    assert_eq!(heights("off"), (20.01, 15.01));
+}
+
+/// A height that came with what it was measured from is that reference where it reads the same
+/// here, and follows the stock from then on; one that doesn't stays its number and says so.
+#[test]
+fn an_imported_height_keeps_what_it_was_measured_from() {
+    use crate::cmd::manufacture_toolpath::tests::{floor_face, plate};
+    use solidcraft_doc::manufacture::model::HeightFrom;
+    let (mut s, _) = plate();
+    let whole = joined(&[round(15.0, 15.0, 25.0, 25.0, 15.0), json!([mv("linear", [20.0, 20.0, 15.0], 600.0)])]);
+    let floor = json!({"samples": [[20, 20, 15]]});
+    // The stock of the job is 1 mm over the part.
+    let block = |stock_top: f64| {
+        json!({"kind": "pocket2d", "top": 21, "bottom": 15, "retract": 26, "clearance": 30, "picks": {"faces": [floor]},
+            "heights_from": {"top": {"from": "stock_top", "offset": stock_top}, "bottom": {"from": "pick", "face": floor},
+                "retract": {"from": "top", "offset": 5}, "clearance": {"from": "retract", "offset": 4}}})
+    };
+    editable_of(&mut s, vec![("same", "em", whole.clone(), block(0.0), None), ("other", "em", whole, block(2.0), None)]);
+    let read = |s: &Session, name: &str| {
+        let op = s.doc.manufacture.setups.last().unwrap().operations.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+        let OperationKind::ThreeAxis(Strategy::Pocket2d { passes, .. }) = op.kind else { panic!("{:?}", op.kind) };
+        let r = passes.height_refs.clone().unwrap();
+        let refs = [&r.top, &r.bottom, &r.retract, &r.clearance].map(|h| (h.from.clone(), (h.offset * 1e6).round() / 1e6));
+        (op.id, refs, [passes.top, passes.bottom, passes.retract_height, passes.clearance_height], op.imported.unwrap().gaps.join("; "))
+    };
+    let face = HeightFrom::Face { face: floor_face(&s) };
+    let (id, refs, heights, gaps) = read(&s, "same");
+    assert_eq!(refs, [(HeightFrom::StockTop, 0.0), (face.clone(), 0.0), (HeightFrom::Top, 5.0), (HeightFrom::Top, 9.0)]);
+    assert!(heights == [21.0, 15.0, 26.0, 30.0] && !gaps.contains("measured from"), "{heights:?} {gaps}");
+    let (_, refs, heights, gaps) = read(&s, "other");
+    assert_eq!(refs, [(HeightFrom::Absolute, 21.0), (face, 0.0), (HeightFrom::Top, 5.0), (HeightFrom::Top, 9.0)]);
+    assert!(heights == [21.0, 15.0, 26.0, 30.0] && gaps.contains("its top is the number it had"), "{heights:?} {gaps}");
+    let mut stock = serde_json::to_value(&s.doc.manufacture.setups.last().unwrap().stock).unwrap();
+    assert_eq!(stock["max"][2], json!(21.0), "{stock}");
+    stock["max"][2] = json!(23.0);
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.last_mut().unwrap().stock = serde_json::from_value(stock).unwrap();
+    run(&mut s, "cam.operation.resolve_heights", json!({"operation": id}));
+    assert_eq!(read(&s, "same").2, [23.0, 15.0, 28.0, 32.0]);
+}
+
+/// Picks alone don't show that a finish cuts as its original did: a rebuilt Flow comes in off with
+/// its original on, and only a compare that matches switches them round.
+#[test]
+fn a_rebuilt_flow_waits_for_a_compare_before_it_takes_over() {
+    use solidcraft_doc::manufacture::model::FlowLines;
+    let bar = || {
+        let mut s = Session::default();
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 10, "height": 60, "base": [0, 20, 10], "axis": [1, 0, 0], "operation": "new", "body_name": "Part"}),
+        );
+        s
+    };
+    let block = |more: Value| {
+        let mut b = json!({"kind": "flow3d", "top": 20, "bottom": 10, "stepover": 2, "tolerance": 0.01, "picks": {"faces": [{"samples": [[30, 17, 10.0 + 91f64.sqrt()]]}]}});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b
+    };
+    // Lengthwise over the top of the bar, and round it.
+    let along = json!([mv("rapid", [0.0, 20.0, 30.0], 0.0), mv("linear", [0.0, 20.0, 20.0], 200.0), mv("linear", [60.0, 20.0, 20.0], 600.0)]);
+    let over = |x: f64| (0..=20).map(move |i| [x, 15.0 + 0.5 * f64::from(i), 10.0 + (100.0 - (0.5 * f64::from(i) - 5.0).powi(2)).sqrt()]);
+    let mut round = vec![mv("rapid", [30.0, 15.0, 30.0], 0.0)];
+    round.extend(over(30.0).map(|p| mv("linear", p, 600.0)));
+    let mut s = bar();
+    editable_of(
+        &mut s,
+        vec![
+            ("along", "em", along.clone(), block(json!({})), None),
+            ("round", "em", Value::Array(round), block(json!({"cusp": 0.01})), None),
+            ("steep only", "em", along.clone(), block(json!({"slope_from": 30})), Some("range of slopes")),
+            ("in layers", "em", along, block(json!({"layers": true})), Some("several layers")),
+        ],
+    );
+    let pair = |s: &Session, name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let live = ops.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+        let original = live.imported.as_ref().unwrap().original.clone().unwrap();
+        let original = ops.iter().find(|o| o.id == original).unwrap().clone();
+        (live, original)
+    };
+    let lines = |s: &Session, name: &str| {
+        let (live, original) = pair(s, name);
+        assert!(live.suppressed && !original.suppressed && live.imported.as_ref().unwrap().waits, "{name}");
+        let OperationKind::ThreeAxis(Strategy::Flow3d { along, cusp, .. }) = live.kind else { panic!("{:?}", live.kind) };
+        (along, cusp)
+    };
+    let (a, b) = (lines(&s, "along"), lines(&s, "round"));
+    assert!(a.0 != b.0 && a.0 != FlowLines::Longer && b.0 != FlowLines::Longer, "{a:?} {b:?}");
+    assert_eq!((a.1, b.1), (None, Some(0.01)));
+
+    // One pass is not what the rebuilt one cuts: the original stays on.
+    let id = pair(&s, "along").0.id;
+    let c = run(&mut s, "cam.operation.compare_import", json!({"operation": id}));
+    assert_eq!(c["within_tolerance"], false, "{c}");
+    lines(&s, "along");
+    run(&mut s, "cam.operation.generate", json!({"operation": id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": id}));
+    let findings = t["toolpath"]["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["text"].as_str().is_some_and(|m| m.starts_with("Off until it's compared"))), "{findings:?}");
+
+    // Switched on by hand, uncompared: it takes over all the same.
+    let id = pair(&s, "round").0.id;
+    run(&mut s, "cam.operation.update", json!({"operation": id, "suppressed": false}));
+    let (live, original) = pair(&s, "round");
+    assert!(!live.suppressed && original.suppressed && !live.imported.unwrap().waits);
+
+    // The rebuilt one's own moves brought in as an original: the two match, and it takes over.
+    let mut same = bar();
+    editable_of(&mut same, vec![("same", "em", t["toolpath"]["moves"].clone(), block(json!({})), None)]);
+    let id = pair(&same, "same").0.id;
+    let c = run(&mut same, "cam.operation.compare_import", json!({"operation": id}));
+    assert_eq!(c["within_tolerance"], true, "{c}");
+    let (live, original) = pair(&same, "same");
+    assert!(!live.suppressed && original.suppressed && !live.imported.unwrap().waits);
+
+    // An original 1 mm lower, put first in the list: it is not stock already gone, so the two differ.
+    let mut low = bar();
+    let mut moves = t["toolpath"]["moves"].clone();
+    for m in moves.as_array_mut().unwrap() {
+        m["to"][2] = json!(m["to"][2].as_f64().unwrap() - 1.0);
+    }
+    editable_of(&mut low, vec![("low", "em", moves, block(json!({})), None)]);
+    let (live, original) = pair(&low, "low");
+    run(&mut low, "cam.operation.move", json!({"operation": original.id, "before": live.id}));
+    let c = run(&mut low, "cam.operation.compare_import", json!({"operation": live.id}));
+    assert!(c["within_tolerance"] == false && c["leaves"].as_f64().unwrap() > 0.5, "{c}");
+}
+
+/// A contour keeps its own passes, and an edge given as points is found like any other.
+#[test]
+fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let outline = |bow: f64| {
+        let mut e = rectangle(0.0, 0.0, 60.0, 40.0, 20.0);
+        e[0] = json!({"kind": "points", "points": [[60, 0, 20], [35, bow, 20], [0, 0, 20]]});
+        e
+    };
+    let block = |bow: f64| {
+        let mut b = contour_block(20.0, 10.0, outline(bow));
+        b.as_object_mut().unwrap().extend(json!({"roughing_passes": 3, "stepover": 2, "finish_passes": 1}).as_object().unwrap().clone());
+        b
+    };
+    let cut = round(-5.0, -5.0, 65.0, 45.0, 10.0);
+    editable_of(&mut s, vec![("passes", "em", cut.clone(), block(0.0), None), ("bowed", "em", cut, block(1.0), None)]);
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    let of = |name: &str| ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Contour2d { edges, stepovers, finish_passes, .. }) = &of("passes").kind else { panic!() };
+    assert_eq!((edges.len(), *stepovers, *finish_passes), (4, 3, 1));
+    let gaps = |name: &str| of(name).imported.as_ref().unwrap().gaps.join(" | ");
+    assert!(!gaps("passes").contains("not on this model") && gaps("bowed").contains("1 of 4 picked curves"), "{} {}", gaps("passes"), gaps("bowed"));
+}
+
+/// A roughing keeps the boundary, the faces to cut and the faces to keep off that it was picked
+/// with, and waits off beside its original as Flow does.
+#[test]
+fn a_rebuilt_3d_adaptive_keeps_its_boundary_and_the_faces_it_keeps_off() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{Boundary3d, SurfaceRole};
+    let (mut s, _) = plate();
+    let block = |boundary: Value, more: Value| {
+        let mut b = json!({"kind": "adaptive3d", "top": 20, "bottom": 15, "stepdown": 5, "optimal_load": 1, "tolerance": 0.1, "flats": true,
+            "picks": {"boundary": boundary, "surfaces": [
+                {"mode": "avoid", "whole_model": true}, {"mode": "machine", "faces": [{"samples": [[20, 20, 15]]}]},
+                {"mode": "avoid", "faces": [{"samples": [[50, 5, 20]]}], "wall_clearance": 1}]}});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b
+    };
+    let pocket = rectangle(10.0, 10.0, 30.0, 30.0, 20.0);
+    // Its lines out of order run backwards, and a loop inside another is a hole in it.
+    let mut backwards = pocket.as_array().unwrap().clone();
+    backwards.reverse();
+    let hole = json!([{"kind": "arc", "from": [50, 20, 20], "to": [50, 20, 20], "center": [45, 20, 20], "normal": [0, 0, 1]}]);
+    let around = rectangle(0.0, 0.0, 60.0, 40.0, 20.0);
+    let cut = round(15.0, 15.0, 25.0, 25.0, 15.0);
+    let inside = |chains: Value| json!({"chains": chains, "tool": "inside"});
+    // A line along the tool axis, by itself and in a loop that is good without it.
+    let line = |from: [f64; 3], to: [f64; 3]| json!({"kind": "line", "from": from, "to": to});
+    let (down, up) = (line([10.0, 10.0, 20.0], [10.0, 10.0, 15.0]), line([10.0, 10.0, 15.0], [10.0, 10.0, 20.0]));
+    let mut stepped = pocket.as_array().unwrap().clone();
+    stepped.splice(0..0, [up.clone()]);
+    stepped[1] = line([10.0, 10.0, 20.0], [30.0, 10.0, 20.0]);
+    stepped[4] = line([10.0, 30.0, 20.0], [10.0, 10.0, 15.0]);
+    let sawtooth: Vec<[f64; 3]> = (0..1000).map(|i| [10.0 + 0.01 * f64::from(i), f64::from(i % 2), 20.0]).collect();
+    let long = Value::Array(vec![json!({"kind": "points", "points": sawtooth}); 6]);
+    editable_of(
+        &mut s,
+        vec![
+            ("held", "em", cut.clone(), block(inside(json!([pocket])), json!({"fine_stepdown": 5})), None),
+            ("backwards", "em", cut.clone(), block(inside(json!([backwards])), json!({"fine_stepdown": 1})), None),
+            ("ring", "em", cut.clone(), block(json!({"chains": [hole, around], "offset": 1}), json!({})), None),
+            ("touching", "em", cut.clone(), block(json!({"chains": [pocket], "contact": true}), json!({})), None),
+            ("stepped", "em", cut.clone(), block(inside(json!([stepped])), json!({})), None),
+            ("no area", "em", cut.clone(), block(inside(json!([pocket, [down, up]])), json!({})), Some("has no area")),
+            ("long", "em", cut.clone(), block(inside(json!([long])), json!({})), Some("5000 lines")),
+            ("deep", "em", cut.clone(), block(inside(json!([pocket])), json!({"bottom": 12})), None),
+            ("open", "em", cut.clone(), block(inside(json!([[front_edge()]])), json!({})), Some("doesn't close")),
+            (
+                "too tight",
+                "em",
+                cut.clone(),
+                block(json!({"chains": [hole], "tool": "inside", "offset": -1}), json!({})),
+                Some("does not fit inside"),
+            ),
+            ("steep only", "em", cut, block(inside(json!([pocket])), json!({"slope_from": 30})), Some("range of slopes")),
+        ],
+    );
+    let box_of = |l: &[[f64; 2]]| {
+        l.iter()
+            .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+            .map(f64::round)
+    };
+    let read = |s: &Session, name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        assert!(op.suppressed && op.imported.as_ref().unwrap().waits, "{name}");
+        let OperationKind::ThreeAxis(Strategy::Adaptive3d {
+            faces,
+            boundary: Boundary3d::Region { loops },
+            surfaces,
+            flats: true,
+            fine_stepdown,
+            ..
+        }) = &op.kind
+        else {
+            panic!("{:?}", op.kind)
+        };
+        assert!(faces.len() == 1 && surfaces.len() == 1 && surfaces[0].role == SurfaceRole::Avoid { clearance: 1.0 }, "{faces:?} {surfaces:?}");
+        let fine = match name {
+            "held" => Some(5.0),
+            "backwards" => Some(1.0),
+            _ => None,
+        };
+        assert_eq!(*fine_stepdown, fine, "{name}");
+        (op.id.clone(), loops.iter().map(|l| box_of(l)).collect::<Vec<_>>())
+    };
+    assert_eq!(read(&s, "held").1, [[15.0, 15.0, 25.0, 25.0]]);
+    assert_eq!(read(&s, "backwards").1, [[15.0, 15.0, 25.0, 25.0]]);
+    assert_eq!(read(&s, "stepped").1, [[15.0, 15.0, 25.0, 25.0]]);
+    let gaps = |name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        ops.iter().find(|o| o.name == format!("{name} name")).unwrap().imported.as_ref().unwrap().gaps.join(" | ")
+    };
+    assert!(gaps("deep").contains("below the original's deepest cut") && !gaps("held").contains("deepest cut"), "{}", gaps("deep"));
+    assert_eq!(read(&s, "ring").1, [[-1.0, -1.0, 61.0, 41.0], [41.0, 16.0, 49.0, 24.0]]);
+    assert_eq!(read(&s, "touching").1, [[5.0, 5.0, 35.0, 35.0]]);
+    let id = read(&s, "held").0;
+    run(&mut s, "cam.operation.generate", json!({"operation": id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": id}));
+    let cuts: Vec<[f64; 2]> = t["toolpath"]["moves"].as_array().unwrap().iter().map(|m| [0, 1].map(|k| m["to"][k].as_f64().unwrap())).collect();
+    assert!(cuts.len() > 4 && cuts.iter().all(|p| p.iter().all(|v| (14.9..=25.1).contains(v))), "{cuts:?}");
+}
+
 /// In a round pocket little wider than the tool no place is an inside corner.
 #[test]
 fn a_rebuilt_contour_in_a_tight_round_pocket_is_held_to_its_wall() {
@@ -959,6 +1233,21 @@ fn an_open_contour_that_runs_on_past_its_original_says_how_far() {
     // The stock ends at X 100: the tool goes on to X 105, the original's cut ended at X 70.
     let said = runs_on(100.0).unwrap();
     assert!(said.contains("up to 1.3"), "{said}");
+}
+
+/// With a stock that can't be measured, the generated toolpath says what it ran out of instead.
+#[test]
+fn an_imported_open_contour_says_when_its_stock_could_not_be_measured() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    editable_of(&mut s, vec![("front", "em", pass(-5.0, -5.0, 65.0), contour_block(20.0, 10.0, json!([front_edge()])), None)]);
+    let setup = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.last_mut().unwrap();
+    setup.stock = solidcraft_doc::manufacture::model::Stock::Body { body: "Gone".into(), also: Vec::new() };
+    let op = setup.operations[0].id.clone();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let findings = t["toolpath"]["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["why"].as_str().is_some_and(|m| m.contains("could not be measured"))), "{findings:?}");
 }
 
 /// An outline cut from outside and a pocket's wall from inside, picked in one contour.

@@ -76,6 +76,18 @@ const STRIP_FILL: f64 = 0.85;
 /// About how many columns are cut between asking to stop: well under a second's work.
 const COLUMNS_PER_ASK: f64 = 2e7;
 
+/// One that waited off for a compare is on now, by a compare that matched or by hand: its original
+/// goes off, so only one of the two cuts, and it waits no longer.
+pub(super) fn takes_over(setup: &mut Setup, at: usize) {
+    let Some(op) = setup.operations.get_mut(at).filter(|o| !o.suppressed) else { return };
+    let Some(i) = op.imported.as_mut().filter(|i| i.waits) else { return };
+    i.waits = false;
+    let (original, own) = (i.original.clone(), op.id.clone());
+    for o in setup.operations.iter_mut().filter(|o| Some(&o.id) == original.as_ref() && o.id != own) {
+        o.suppressed = true;
+    }
+}
+
 /// The original operation `op` keeps beside it, when it is still in the setup as an imported
 /// toolpath.
 fn original_of<'a>(setup: &'a Setup, op: &Operation) -> Option<&'a Operation> {
@@ -98,7 +110,8 @@ const RULES: u32 = 2;
 /// air), under [`RULES`]. `None` when there is no original to compare with.
 pub(super) fn key(setup: &Setup, op: &Operation, tool: &Tool, original_tool: &Tool, toolpath: &Toolpath) -> Option<String> {
     let original = locked::locked_of(&original_of(setup, op)?.kind)?;
-    let before: Vec<&Operation> = setup.operations.iter().take_while(|o| o.id != op.id).collect();
+    let own = op.imported.as_ref().and_then(|i| i.original.as_deref());
+    let before: Vec<&Operation> = setup.operations.iter().take_while(|o| o.id != op.id).filter(|o| Some(o.id.as_str()) != own).collect();
     let bytes = serde_json::to_vec(&(RULES, &toolpath.moves, &original.moves_hash, tool, original_tool, &setup.stock, &before, &setup.wcs)).ok()?;
     Some(locked::sha256_hex(&bytes))
 }
@@ -302,12 +315,14 @@ fn chain_with(
 ) -> std::result::Result<Chain, String> {
     let m = &s.doc.manufacture;
     let si = m.setups.iter().position(|x| x.id == setup.id).ok_or("its setup is not in the program")?;
+    // Its own original stands for the same cut, not for one before it, wherever it is in the list.
+    let original = op.imported.as_ref().and_then(|i| i.original.as_deref());
     let mut chain = Vec::new();
     for k in super::manufacture_stock_check::stock_chain(m, si)? {
         let su = m.setups.get(k).ok_or("its setup is not in the program")?;
         let own = k == si;
         let mut paths = Vec::new();
-        for o in su.operations.iter().take_while(|o| !own || o.id != op.id).filter(|o| !o.suppressed) {
+        for o in su.operations.iter().take_while(|o| !own || o.id != op.id).filter(|o| !o.suppressed && Some(o.id.as_str()) != original) {
             let t = made(&o.id).map_err(|e| format!("{}: {e}", o.name))?;
             paths.push((o.id.clone(), t));
         }
@@ -809,8 +824,14 @@ fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
         notes,
     };
     let mut program = (*s.doc.manufacture).clone();
-    if let Some(i) = program.setups[si].operations[oi].imported.as_mut() {
+    let ours = &mut program.setups[si].operations[oi];
+    if let Some(i) = ours.imported.as_mut() {
         i.compared = Some(result);
+        // It cuts as its original does: it goes on in the original's place.
+        if out.within_tolerance && i.waits && op.suppressed && !original.suppressed {
+            ours.suppressed = false;
+            takes_over(&mut program.setups[si], oi);
+        }
     }
     s.doc_mut().manufacture = Arc::new(program);
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))

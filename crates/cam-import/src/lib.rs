@@ -76,7 +76,10 @@ use solidcraft_cam_model::{
 };
 
 pub use files::{BundleFiles, FolderBundle, MemoryBundle, file_in};
-pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
+pub use rebuild::{
+    Boundary, BoundaryTool, HeightLevel, HeightSource, HeightSources, MAX_CURVE_POINTS, MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole,
+    Rebuild, RebuildHeights, RebuildKind, SurfaceMode, SurfacePick,
+};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";

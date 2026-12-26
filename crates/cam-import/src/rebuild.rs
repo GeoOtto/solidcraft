@@ -12,13 +12,16 @@
 //! setup's WCS, or its work plane): the same frame as its moves. Picks are in the model's
 //! coordinates, like a setup's origin:
 //!
-//! - `edges`: the curves picked (a contour's chain), each a `line` (`from`, `to`) or an `arc`
-//!   (`from`, `to`, `center`, unit `normal`, turning anticlockwise about it from `from` to `to`).
+//! - `edges`: the curves picked (a contour's chain), each a `line` (`from`, `to`), an `arc`
+//!   (`from`, `to`, `center`, unit `normal`, turning anticlockwise about it from `from` to `to`),
+//!   or `points` along any other curve.
 //! - `faces`: the surfaces picked (a pocket's floor, a face op's top), each as points the
 //!   exporter sampled on it, inside its trim.
 //! - `holes`: one per hole drilled: the point on its axis where the cycle starts (`at`), the unit
 //!   `axis` pointing out of the hole, the `depth` drilled below `at`, and its `diameter` when
 //!   known.
+//! - `boundary`: what a 3D operation was held within, as closed `chains` of the same curves.
+//! - `surfaces`: faces a 3D operation keeps off (`avoid`) or cuts alone (`machine`).
 //!
 //! A block that can't be read never stops the operation: it imports locked, as a job without
 //! the block would, and the report says why.
@@ -32,8 +35,12 @@ use crate::{MAX_LENGTH, MAX_SOURCE_CHARS, dot, norm, scaled};
 pub const MAX_PICKS: usize = 10_000;
 /// At most this many sample points on one face.
 pub const MAX_FACE_SAMPLES: usize = 1_000;
+/// At most this many points along one curve.
+pub const MAX_CURVE_POINTS: usize = 1_000;
 /// At most this many gap lines and source settings in one block.
 pub const MAX_GAPS: usize = 200;
+/// The most roughing or finishing passes a contour takes.
+const MAX_PASSES: u32 = 50;
 /// How far an arc's end may be from its start's radius, mm.
 const ARC_TOLERANCE: f64 = 0.001;
 /// How far a direction's length may be from 1.
@@ -51,10 +58,60 @@ pub enum RebuildKind {
     Chamfer2d,
     /// As `Pocket2d`, with `optimal_load` in place of the step-over, and `rest`.
     Adaptive2d,
+    /// Passes that follow the picked faces' own lines.
+    Flow3d,
+    /// Roughing down in levels, each cleared as `Adaptive2d` is.
+    Adaptive3d,
+}
+
+/// Which way the tool stands to its boundary's curves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryTool {
+    /// The whole tool stays within them.
+    Inside,
+    /// The tool's center does.
+    #[default]
+    Center,
+    /// The tool goes just past them.
+    Outside,
+}
+
+/// The boundary a 3D operation was held within.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Boundary {
+    /// Closed loops, each its curves in order (any of them may run backwards).
+    pub chains: Vec<Vec<PickCurve>>,
+    pub tool: BoundaryTool,
+    /// How far out the boundary was moved, mm; below 0 it was moved in.
+    pub offset: f64,
+    /// It held where the tool touches the part, not where the tool is.
+    pub contact: bool,
+}
+
+/// What a 3D operation does with picked faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMode {
+    Avoid,
+    Machine,
+    Fixtures,
+}
+
+/// Faces a 3D operation treats their own way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfacePick {
+    pub mode: SurfaceMode,
+    /// Every face not in another group, in place of `faces`.
+    pub whole_model: bool,
+    /// Each face, as the points sampled on it.
+    pub faces: Vec<Vec<Vec3>>,
+    pub wall_clearance: f64,
+    pub floor_clearance: f64,
 }
 
 /// A picked curve, in model coordinates and millimetres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PickCurve {
     Line {
         from: Vec3,
@@ -67,6 +124,18 @@ pub enum PickCurve {
         center: Vec3,
         normal: Vec3,
     },
+    /// A curve that is neither, as points along it: straight from each to the next.
+    Points(Vec<Vec3>),
+}
+
+impl PickCurve {
+    /// Where it starts and ends.
+    pub fn ends(&self) -> [Vec3; 2] {
+        match self {
+            PickCurve::Line { from, to } | PickCurve::Arc { from, to, .. } => [*from, *to],
+            PickCurve::Points(p) => [p.first().copied().unwrap_or_default(), p.last().copied().unwrap_or_default()],
+        }
+    }
 }
 
 /// A picked hole, in model coordinates and millimetres.
@@ -92,6 +161,45 @@ pub struct RebuildHeights {
     pub feed_height: Option<f64>,
 }
 
+/// The level a height was measured from in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeightLevel {
+    StockTop,
+    StockBottom,
+    ModelTop,
+    ModelBottom,
+    Contour,
+    HoleTop,
+    HoleBottom,
+    /// The operation's own top, bottom, clearance or retract.
+    Top,
+    Bottom,
+    Clearance,
+    Retract,
+    Origin,
+    /// A picked face (`HeightSource::face`) or point.
+    Pick,
+}
+
+/// Where one height came from: `offset` (mm) above `from`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeightSource {
+    pub from: HeightLevel,
+    pub offset: f64,
+    /// The points sampled on the picked face. Empty: no face was picked.
+    pub face: Vec<Vec3>,
+}
+
+/// Where each of [`RebuildHeights`]' heights came from; `None` where the job doesn't say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeightSources {
+    pub top: Option<HeightSource>,
+    pub bottom: Option<HeightSource>,
+    pub clearance: Option<HeightSource>,
+    pub retract: Option<HeightSource>,
+}
+
 /// An operation's `rebuild` block, read and in millimetres.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rebuild {
@@ -99,6 +207,7 @@ pub struct Rebuild {
     /// The exporter's name for the source operation's type: shown, never parsed.
     pub source_type: String,
     pub heights: RebuildHeights,
+    pub heights_from: HeightSources,
     pub stepdown: Option<f64>,
     pub stepover: Option<f64>,
     /// How wide an adaptive's cut is held.
@@ -111,6 +220,10 @@ pub struct Rebuild {
     /// Radians. `None`: the source plunged (Millmold's default is no ramp either; George,
     /// 2026-12-08).
     pub ramp_angle: Option<f64>,
+    /// A contour's roughing passes and, after them, its finishing passes and how far apart those are.
+    pub roughing_passes: Option<u32>,
+    pub finish_passes: Option<u32>,
+    pub finish_stepover: Option<f64>,
     /// Which side of the picked edges a contour cuts.
     pub side: Option<Side>,
     pub cycle: Option<DrillCycle>,
@@ -118,6 +231,20 @@ pub struct Rebuild {
     /// edge (mm), as `Strategy::Chamfer2d` takes them.
     pub chamfer_width: Option<f64>,
     pub tip_offset: Option<f64>,
+    /// A scallop height to leave, in place of the step-over.
+    pub cusp: Option<f64>,
+    /// How far each pass carries on past the faces' edges.
+    pub extension: Option<f64>,
+    /// How far a 3D path may stand from the exact one.
+    pub tolerance: Option<f64>,
+    /// The source held the cut to a range of slopes.
+    pub slope_limits: bool,
+    /// The source cut in several layers down to the faces.
+    pub layers: bool,
+    /// The finer steps an adaptive goes back up in between its levels.
+    pub fine_stepdown: Option<f64>,
+    /// An adaptive adds a level at each flat.
+    pub flats: bool,
     /// The exporter's lines of what it could not map, in shop words.
     pub gaps: Vec<String>,
     /// The source's own setting names and values, shown on the sheet; never decide.
@@ -126,6 +253,8 @@ pub struct Rebuild {
     /// Each face picked, as the points sampled on it.
     pub faces: Vec<Vec<Vec3>>,
     pub holes: Vec<PickHole>,
+    pub boundary: Option<Boundary>,
+    pub surfaces: Vec<SurfacePick>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +268,8 @@ struct RebuildIn {
     clearance: Option<f64>,
     retract: Option<f64>,
     feed_height: Option<f64>,
+    #[serde(default)]
+    heights_from: HeightsFromIn,
     stepdown: Option<f64>,
     stepover: Option<f64>,
     optimal_load: Option<f64>,
@@ -148,16 +279,49 @@ struct RebuildIn {
     floor_stock: Option<f64>,
     /// Degrees from flat.
     ramp_angle: Option<f64>,
+    roughing_passes: Option<u32>,
+    finish_passes: Option<u32>,
+    finish_stepover: Option<f64>,
     side: Option<Side>,
     cycle: Option<DrillCycle>,
     chamfer_width: Option<f64>,
     tip_offset: Option<f64>,
+    cusp: Option<f64>,
+    extension: Option<f64>,
+    tolerance: Option<f64>,
+    /// Degrees from flat.
+    slope_from: Option<f64>,
+    slope_to: Option<f64>,
+    #[serde(default)]
+    layers: bool,
+    fine_stepdown: Option<f64>,
+    #[serde(default)]
+    flats: bool,
     #[serde(default)]
     gaps: Vec<String>,
     #[serde(default)]
     source_settings: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     picks: PicksIn,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeightsFromIn {
+    top: Option<HeightFromIn>,
+    bottom: Option<HeightFromIn>,
+    clearance: Option<HeightFromIn>,
+    retract: Option<HeightFromIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeightFromIn {
+    from: HeightLevel,
+    #[serde(default)]
+    offset: f64,
+    face: Option<FaceIn>,
+    point: Option<Vec3>,
 }
 
 #[derive(Default, Deserialize)]
@@ -169,6 +333,35 @@ struct PicksIn {
     faces: Vec<FaceIn>,
     #[serde(default)]
     holes: Vec<HoleIn>,
+    boundary: Option<BoundaryIn>,
+    #[serde(default)]
+    surfaces: Vec<SurfaceIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundaryIn {
+    chains: Vec<Vec<CurveIn>>,
+    #[serde(default)]
+    tool: BoundaryTool,
+    #[serde(default)]
+    offset: f64,
+    #[serde(default)]
+    contact: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SurfaceIn {
+    mode: SurfaceMode,
+    #[serde(default)]
+    whole_model: bool,
+    #[serde(default)]
+    faces: Vec<FaceIn>,
+    #[serde(default)]
+    wall_clearance: f64,
+    #[serde(default)]
+    floor_clearance: f64,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +369,7 @@ struct PicksIn {
 enum CurveIn {
     Line { from: Vec3, to: Vec3 },
     Arc { from: Vec3, to: Vec3, center: Vec3, normal: Vec3 },
+    Points { points: Vec<Vec3> },
 }
 
 #[derive(Deserialize)]
@@ -257,6 +451,16 @@ fn curve(c: CurveIn, k: f64) -> Result<PickCurve, String> {
             }
             Ok(PickCurve::Arc { from, to, center, normal })
         }
+        CurveIn::Points { points } => {
+            if !(2..=MAX_CURVE_POINTS).contains(&points.len()) {
+                return Err(format!("a picked curve gives 2 to {MAX_CURVE_POINTS} points"));
+            }
+            let points = points.into_iter().map(|p| point("a picked curve's point", p, k)).collect::<Result<Vec<_>, _>>()?;
+            if points.windows(2).any(|w| norm(&sub(w[1], w[0])) <= ARC_TOLERANCE) {
+                return Err("two points in a row on a picked curve are the same".into());
+            }
+            Ok(PickCurve::Points(points))
+        }
     }
 }
 
@@ -270,6 +474,50 @@ fn cycle(c: DrillCycle, k: f64) -> Result<DrillCycle, String> {
         DrillCycle::ChipBreak { peck: p } => DrillCycle::ChipBreak { peck: peck(p)? },
         DrillCycle::Tap { rigid } => DrillCycle::Tap { rigid },
     })
+}
+
+fn samples(f: FaceIn, k: f64) -> Result<Vec<Vec3>, String> {
+    if f.samples.is_empty() || f.samples.len() > MAX_FACE_SAMPLES {
+        return Err(format!("a picked face gives 1 to {MAX_FACE_SAMPLES} sample points"));
+    }
+    f.samples.into_iter().map(|p| point("a picked face's sample", p, k)).collect()
+}
+
+fn boundary(b: BoundaryIn, k: f64) -> Result<Boundary, String> {
+    if b.chains.is_empty() || b.chains.iter().any(Vec::is_empty) || b.chains.iter().map(Vec::len).sum::<usize>() > MAX_PICKS {
+        return Err(format!("its boundary gives 1 to {MAX_PICKS} curves, and none of its chains is empty"));
+    }
+    Ok(Boundary {
+        chains: b.chains.into_iter().map(|chain| chain.into_iter().map(|c| curve(c, k)).collect()).collect::<Result<_, _>>()?,
+        tool: b.tool,
+        offset: length("boundary's offset", Some(b.offset), k, Sign::Any)?.unwrap_or(0.0),
+        contact: b.contact,
+    })
+}
+
+fn surface(s: SurfaceIn, k: f64) -> Result<SurfacePick, String> {
+    if s.faces.len() > MAX_PICKS || s.whole_model != s.faces.is_empty() {
+        return Err(format!("a group of its surfaces is the whole model or 1 to {MAX_PICKS} faces"));
+    }
+    let clearance = |v: f64| Ok::<_, String>(length("clearance off a group of its surfaces", Some(v), k, Sign::NotNegative)?.unwrap_or(0.0));
+    Ok(SurfacePick {
+        mode: s.mode,
+        whole_model: s.whole_model,
+        wall_clearance: clearance(s.wall_clearance)?,
+        floor_clearance: clearance(s.floor_clearance)?,
+        faces: s.faces.into_iter().map(|f| samples(f, k)).collect::<Result<_, _>>()?,
+    })
+}
+
+fn height_source(h: Option<HeightFromIn>, k: f64) -> Result<Option<HeightSource>, String> {
+    let Some(h) = h else { return Ok(None) };
+    if (h.from == HeightLevel::Pick) != (h.face.is_some() != h.point.is_some()) || (h.face.is_some() && h.point.is_some()) {
+        return Err("a height measured from a pick gives its face or its point, and no other height gives one".into());
+    }
+    // A point is checked, and its height stays the number the job gave.
+    h.point.map(|p| point("a height's picked point", p, k)).transpose()?;
+    let face = h.face.map(|f| samples(f, k)).transpose()?.unwrap_or_default();
+    Ok(Some(HeightSource { from: h.from, offset: length("height's offset", Some(h.offset), k, Sign::Any)?.unwrap_or(0.0), face }))
 }
 
 /// Reads an operation's `rebuild` block, `k` mm to the job's unit.
@@ -314,22 +562,29 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         Some(d) if d.is_finite() && d > 0.0 && d <= 90.0 => Some(d.to_radians()),
         Some(_) => return Err("its ramp angle must be above 0 and at most 90 degrees".into()),
     };
+    if r.roughing_passes.is_some_and(|n| !(1..=MAX_PASSES).contains(&n)) || r.finish_passes.is_some_and(|n| n > MAX_PASSES) {
+        return Err(format!("it takes 1 to {MAX_PASSES} roughing passes and up to {MAX_PASSES} finishing passes"));
+    }
+    if r.finish_passes.is_some_and(|n| n > 1) && r.finish_stepover.is_none() {
+        return Err("it has more than one finishing pass, and not how far apart they are".into());
+    }
     let chamfer_width = length("chamfer width", r.chamfer_width, k, Sign::Positive)?;
     let tip_offset = length("tip offset", r.tip_offset, k, Sign::NotNegative)?;
     if r.kind == RebuildKind::Chamfer2d && chamfer_width.is_none() {
         return Err("its chamfer gives no chamfer_width".into());
     }
+    if [r.slope_from, r.slope_to].iter().flatten().any(|d| !(0.0..=90.0).contains(d)) {
+        return Err("its slope limits must be 0 to 90 degrees".into());
+    }
+    let slope_limits = r.slope_from.is_some_and(|d| d > 0.0) || r.slope_to.is_some_and(|d| d < 90.0);
     let picks = r.picks;
-    if picks.edges.len() > MAX_PICKS || picks.faces.len() > MAX_PICKS || picks.holes.len() > MAX_PICKS {
+    if picks.edges.len() > MAX_PICKS || picks.faces.len() > MAX_PICKS || picks.holes.len() > MAX_PICKS || picks.surfaces.len() > MAX_GAPS {
         return Err(format!("its picks hold more than {MAX_PICKS} curves, faces or holes"));
     }
     let edges = picks.edges.into_iter().map(|c| curve(c, k)).collect::<Result<Vec<_>, _>>()?;
     let mut faces = Vec::with_capacity(picks.faces.len());
     for f in picks.faces {
-        if f.samples.is_empty() || f.samples.len() > MAX_FACE_SAMPLES {
-            return Err(format!("a picked face gives 1 to {MAX_FACE_SAMPLES} sample points"));
-        }
-        faces.push(f.samples.into_iter().map(|p| point("a picked face's sample", p, k)).collect::<Result<Vec<_>, _>>()?);
+        faces.push(samples(f, k)?);
     }
     let mut holes = Vec::with_capacity(picks.holes.len());
     for h in picks.holes {
@@ -344,6 +599,12 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         kind: r.kind,
         source_type: r.source_type,
         heights,
+        heights_from: HeightSources {
+            top: height_source(r.heights_from.top, k)?,
+            bottom: height_source(r.heights_from.bottom, k)?,
+            clearance: height_source(r.heights_from.clearance, k)?,
+            retract: height_source(r.heights_from.retract, k)?,
+        },
         stepdown: length("step-down", r.stepdown, k, Sign::Positive)?,
         stepover: length("step-over", r.stepover, k, Sign::Positive)?,
         optimal_load: length("optimal load", r.optimal_load, k, Sign::Positive)?,
@@ -351,14 +612,26 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         wall_stock: length("wall stock to leave", r.wall_stock, k, Sign::Any)?,
         floor_stock: length("floor stock to leave", r.floor_stock, k, Sign::Any)?,
         ramp_angle,
+        roughing_passes: r.roughing_passes,
+        finish_passes: r.finish_passes,
+        finish_stepover: length("finishing step-over", r.finish_stepover, k, Sign::Positive)?,
         side: r.side,
         cycle: r.cycle.map(|c| cycle(c, k)).transpose()?,
         chamfer_width,
         tip_offset,
+        cusp: length("scallop height", r.cusp, k, Sign::Positive)?,
+        extension: length("extension", r.extension, k, Sign::NotNegative)?,
+        tolerance: length("tolerance", r.tolerance, k, Sign::Positive)?,
+        slope_limits,
+        layers: r.layers,
+        fine_stepdown: length("fine step-down", r.fine_stepdown, k, Sign::Positive)?,
+        flats: r.flats,
         gaps: r.gaps,
         source_settings: r.source_settings,
         edges,
         faces,
         holes,
+        boundary: picks.boundary.map(|b| boundary(b, k)).transpose()?,
+        surfaces: picks.surfaces.into_iter().map(|s| surface(s, k)).collect::<Result<_, _>>()?,
     })
 }

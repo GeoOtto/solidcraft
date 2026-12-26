@@ -134,32 +134,42 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 
 | Key | Type | Meaning |
 |---|---|---|
-| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"adaptive2d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
+| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"adaptive2d"`, `"flow3d"`, `"adaptive3d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, trace, slot, thread mill, parallel, probe, manual NC). |
 | `source_type` | string | The source's operation type name. Shown only. |
 | `top`, `bottom`, `clearance`, `retract`, `feed_height` | number | Heights along the op's tool axis, in its frame (the same frame as its moves), in the job's units. `bottom` ≤ `top`. `feed_height` is not negative. An out-of-date op **needs** `top` and `bottom`. |
+| `heights_from` | object | Where `top`, `bottom`, `clearance` and `retract` each come from, so the height follows a changed part or stock: `{"bottom": {"from": "stock_top", "offset": -0.5}}`. `from` is `stock_top`, `stock_bottom`, `model_top`, `model_bottom`, `contour`, `hole_top`, `hole_bottom`, `top`, `bottom`, `clearance`, `retract`, `origin` or `pick`; `offset` is signed (left out: 0). A `pick`, and only a `pick`, also gives `face` (`{"samples": [...]}`, as in `picks.faces`) or `point`. Still send the finished number beside it, not rounded: Millmold takes the reference only when it gives that number here too (within 0.0005 in), and otherwise keeps the number and says so. `contour`, `hole_top`, `hole_bottom` and a picked point always keep the number. Not read by `drill` and `chamfer2d`. |
 | `stepdown`, `stepover` | number | Above 0. |
-| `optimal_load` | number | `adaptive2d` only: how wide its cut is held, above 0. Left out: Millmold's default, named. |
-| `rest` | true or false | `adaptive2d` only: it cuts only what the toolpaths before it left. Left out: false. |
+| `optimal_load` | number | `adaptive2d` and `adaptive3d`: how wide its cut is held, above 0. Left out: Millmold's default, named. |
+| `rest` | true or false | `adaptive2d` and `adaptive3d`: it cuts only what the toolpaths before it left. Left out: false. |
 | `wall_stock`, `floor_stock` | number | May be negative. |
 | `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
+| `roughing_passes`, `finish_passes`, `finish_stepover` | whole numbers, 1 to 50 and 0 to 50; number | `contour2d` only: passes toward the wall, `stepover` apart, then finishing passes `finish_stepover` apart (above 0; needed for more than one) at the last depth. Left out: one pass and none. |
 | `side` | `"outside"`, `"inside"` or `"on"` | Contour side. Millmold reads each loop's own side from the moves, and uses this one where they don't show it. For an open chain `outside` is the air's side; the metal's side can't be cut, so such an op stays locked. With no moves and no side, the op is left out, never guessed. |
 | `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
 | `chamfer_width` | number | `chamfer2d` only, and **required** there: the chamfer's width on the top face, above 0. |
 | `tip_offset` | number | `chamfer2d` only: how far the tool's point runs below the chamfer's lower edge, 0 or more. Left out: Millmold's default (0.5 mm), named. |
+| `cusp`, `extension`, `tolerance` | number | `flow3d`: the scallop height to leave (above 0, in place of `stepover`), and how far each pass carries on past the faces' edges (0 or more). `flow3d` and `adaptive3d`: how far the path may stand from the exact one (above 0). |
+| `fine_stepdown`, `flats` | number; true or false | `adaptive3d` only: the finer steps it goes back up in between its levels (above 0; left out: none), and whether it adds a level at each flat (left out: false). |
+| `slope_from`, `slope_to` | number, degrees from flat | `flow3d` and `adaptive3d`, 0 to 90: the slopes the source held it to. Millmold has no such limits there yet, so anything tighter than 0 to 90 keeps the op locked, with that reason. |
+| `layers` | true or false | `flow3d` and `adaptive3d`: the source stepped down to the faces in several layers. True keeps the op locked, with that reason. |
 | `gaps` | [string], ≤ 200 | The exporter's own lines on what it could not map, in shop words. No empty lines, each ≤ 2000 chars. |
 | `source_settings` | object | The source's setting names and values. Shown only. At most 200 entries and 32,000 chars as JSON. |
-| `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`). |
+| `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`), or, for any other curve, `{"kind":"points","points":[[x,y,z], ...]}`: 2 to 1,000 points along it, no two in a row the same, so close that a straight line from each to the next is within 0.0001 in of the curve. |
 | `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
 | `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`, to the point of the tool. Model coordinates. |
+| `picks.boundary` | object | What the source held the op within: `chains`, each the curves of one closed loop in order, as in `picks.edges`, a loop inside another being a hole in it; `tool`: `"inside"` (the whole tool stays within them), `"center"` (left out: this one) or `"outside"` (it goes just past them); `offset`: how far **out** the boundary was moved before that, minus for in (left out: 0); `contact`: true when it limits where the tool touches the part, not where the tool is. Model coordinates. |
+| `picks.surfaces` | list, ≤ 200 | Faces the source treats their own way: `mode` (`"avoid"`, `"machine"` or `"fixtures"`), and either `whole_model: true` (every face in no other group) or `faces` (as `picks.faces`); `wall_clearance` and `floor_clearance`, 0 or more. |
 
 Each kind reads these fields and picks:
 
 | Kind | Picks | Fields it reads |
 |---|---|---|
 | `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
-| `contour2d` | `edges`, the chains cut, closed or open. One open chain makes an open contour of the op: each run of edges is cut from the side that is air, or down the line where the moves run on it | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
+| `contour2d` | `edges`, the chains cut, closed or open. One open chain makes an open contour of the op: each run of edges is cut from the side that is air, or down the line where the moves run on it | as `face`, plus `side`, `wall_stock`, `ramp_angle`, `roughing_passes`, `finish_passes`, `finish_stepover` |
 | `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
 | `adaptive2d` | `faces`, the floors | as `pocket2d`, with `optimal_load` in place of `stepover`, plus `rest` |
+| `flow3d` | `faces`, the faces followed, curved ones too: give each at least one sample inside it | `top`, `bottom`, heights, `stepover` or `cusp`, `wall_stock`, `floor_stock`, `extension`, `tolerance`. Which way the passes run is read from the moves. It comes in switched off with its original on: a compare of the two that matches switches them round, and a person can at any time. |
+| `adaptive3d` | `boundary`; `surfaces` | as `adaptive2d`, plus `fine_stepdown`, `flats`, `tolerance`. With `machine` faces only those are cut, the rest of the part kept clear of; `avoid` faces are kept off by the larger of their clearances. With no `boundary` it is held to the stock. `contact` is not in Millmold yet: the tool's center may then go a radius past the boundary, and the op says so. It comes in switched off, as `flow3d` does. |
 | `drill` | `holes` | `cycle`. Each hole's `depth` sets how deep: what it goes past the floor of the model's hole becomes the drill's point and break-through. A pointed tool (spot drill, countersink, chamfer mill) that stops above the floor comes in as the chamfer it leaves on the hole's top edge: send its holes with the depth it ran, like any other. The op stays locked, with the reason, when its holes go past their floors by different amounts, stop short of them with no chamfer, or are chamfered to different sizes. |
 | `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |
 

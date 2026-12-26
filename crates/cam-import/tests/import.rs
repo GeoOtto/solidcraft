@@ -412,11 +412,79 @@ fn an_adaptive_rebuild_reads_its_load_in_mm_and_its_rest() {
 }
 
 #[test]
+fn a_flow_block_reads_its_spacing_and_the_limits_millmold_lacks() {
+    let read = |block: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap()
+    };
+    let r = read(json!({ "kind": "flow3d", "cusp": 0.01, "extension": 0.1, "tolerance": 0.001, "slope_from": 0, "slope_to": 90 }));
+    let mm = [r.cusp, r.extension, r.tolerance].map(|v| (v.unwrap() * 1e6).round() / 1e6);
+    assert!(mm == [0.254, 2.54, 0.0254] && !r.slope_limits && !r.layers, "{mm:?}");
+    let r = read(json!({ "kind": "flow3d", "slope_to": 30, "layers": true }));
+    assert!(r.slope_limits && r.layers && r.cusp.is_none());
+}
+
+#[test]
+fn a_contour_block_reads_its_passes_and_curves_given_as_points() {
+    use solidcraft_cam_import::PickCurve;
+    let read = |block: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild
+    };
+    let curve = |points: Value| json!({ "edges": [{ "kind": "points", "points": points }] });
+    let r = read(json!({ "kind": "contour2d", "roughing_passes": 3, "finish_passes": 2, "finish_stepover": 0.01, "picks": curve(json!([[0, 0, 0], [1, 0, 0], [2, 1, 0]])) }))
+        .unwrap();
+    assert!((r.roughing_passes, r.finish_passes) == (Some(3), Some(2)) && (r.finish_stepover.unwrap() - 0.254).abs() < 1e-9);
+    assert!(matches!(&r.edges[0], PickCurve::Points(p) if p.len() == 3 && (p[2][1] - 25.4).abs() < 1e-9));
+    assert!(read(json!({ "kind": "contour2d", "finish_passes": 2 })).is_none());
+    assert!(read(json!({ "kind": "contour2d", "picks": curve(json!([[0, 0, 0], [0, 0, 0]])) })).is_none());
+}
+
+#[test]
+fn an_adaptive_block_reads_its_boundary_and_the_faces_it_keeps_off() {
+    use solidcraft_cam_import::{BoundaryTool, SurfaceMode};
+    let read = |picks: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = json!({ "kind": "adaptive3d", "fine_stepdown": 0.05, "flats": true, "picks": picks });
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild
+    };
+    let round = json!({ "kind": "arc", "from": [1, 0, 0], "to": [1, 0, 0], "center": [0, 0, 0], "normal": [0, 0, 1] });
+    let r = read(json!({
+        "boundary": { "chains": [[round]], "tool": "inside", "offset": -0.1, "contact": true },
+        "surfaces": [{ "mode": "avoid", "whole_model": true }, { "mode": "machine", "faces": [{ "samples": [[1, 1, 0]] }], "wall_clearance": 0.01 }]
+    }))
+    .unwrap();
+    let b = r.boundary.unwrap();
+    assert!(b.chains.len() == 1 && b.tool == BoundaryTool::Inside && b.contact && (b.offset + 2.54).abs() < 1e-9);
+    assert!(r.surfaces[0].whole_model && r.surfaces[1].mode == SurfaceMode::Machine && (r.surfaces[1].wall_clearance - 0.254).abs() < 1e-9);
+    assert!(r.flats && (r.fine_stepdown.unwrap() - 1.27).abs() < 1e-9);
+    // An empty chain, and a group that is neither the whole model nor faces.
+    assert!(read(json!({ "boundary": { "chains": [[]] } })).is_none());
+    assert!(read(json!({ "surfaces": [{ "mode": "avoid" }] })).is_none());
+}
+
+#[test]
+fn a_rebuild_block_says_what_each_height_was_measured_from() {
+    use solidcraft_cam_import::HeightLevel;
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "face", "heights_from": {
+        "top": { "from": "stock_top", "offset": -0.1 }, "bottom": { "from": "pick", "face": { "samples": [[1, 0, 0]] } },
+        "retract": { "from": "pick", "point": [0, 0, 1] } } });
+    let from = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap().heights_from;
+    let (top, bottom, retract) = (from.top.unwrap(), from.bottom.unwrap(), from.retract.unwrap());
+    assert!(top.from == HeightLevel::StockTop && (top.offset + 2.54).abs() < 1e-9 && top.face.is_empty());
+    assert!(bottom.from == HeightLevel::Pick && bottom.offset == 0.0 && (bottom.face[0][0] - 25.4).abs() < 1e-9);
+    assert!(retract.from == HeightLevel::Pick && retract.face.is_empty() && from.clearance.is_none());
+}
+
+#[test]
 fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
     let bad: Vec<(&str, Value)> = vec![
         ("an unknown kind", json!({ "kind": "swarf" })),
         ("bottom above top", json!({ "kind": "face", "top": 0.0, "bottom": 0.1 })),
-        ("a field we don't know", json!({ "kind": "face", "cusp": 0.001 })),
+        ("a field we don't know", json!({ "kind": "face", "swirl": 0.001 })),
         ("a step-down of 0", json!({ "kind": "pocket2d", "stepdown": 0.0 })),
         ("a steep ramp", json!({ "kind": "pocket2d", "ramp_angle": 95.0 })),
         ("a line with no length", json!({ "kind": "contour2d", "picks": { "edges": [{ "kind": "line", "from": [0, 0, 0], "to": [0, 0, 0] }] } })),
@@ -430,6 +498,9 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         ("a point out of reach", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [[1e9, 0, 0]] }] } })),
         ("an empty gap line", json!({ "kind": "face", "gaps": [" "] })),
         ("a negative peck", json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": -1 } })),
+        ("a picked height with no pick", json!({ "kind": "face", "heights_from": { "top": { "from": "pick" } } })),
+        ("a pick on another height", json!({ "kind": "face", "heights_from": { "top": { "from": "stock_top", "point": [0, 0, 0] } } })),
+        ("a slope past straight up", json!({ "kind": "flow3d", "slope_to": 91 })),
         ("an optimal load of 0", json!({ "kind": "adaptive2d", "optimal_load": 0 })),
         ("a chamfer with no width", json!({ "kind": "chamfer2d", "tip_offset": 0.03 })),
         ("a chamfer width of 0", json!({ "kind": "chamfer2d", "chamfer_width": 0.0 })),
