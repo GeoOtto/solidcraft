@@ -31,7 +31,7 @@ use solidcraft_cam_surface::{Frame as SurfaceFrame, Offset, Part3d, Stack, Stop,
 use solidcraft_cam_toolpath::finish_feed::{self, FeedTool, RawTop, StockTops, Unknown};
 use solidcraft_cam_toolpath::fixtures::{Fixtures, KeepOut};
 use solidcraft_cam_toolpath::floor_left::floor_left;
-use solidcraft_cam_toolpath::keep_clear::keep_moves_clear;
+use solidcraft_cam_toolpath::keep_clear::{keep_moves_clear, raise_low_hops};
 use solidcraft_cam_toolpath::outline::fit_band;
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
@@ -100,6 +100,16 @@ pub(crate) enum FinishFrom<'a> {
 /// conservative copy's skin: 3 × the 0.1 mm roughing tolerance (the fitted outline's most), and
 /// a hundredth for rounding.
 pub(crate) const WALL_LEFT: f64 = 0.31;
+
+/// Whether every fixture of the setup is known and minded by `op`. None given counts only where the
+/// setup has none: they are left out too where the operation's view can't be worked out.
+fn fixtures_known(setup: &Setup, op: &Operation, fixtures: Option<&(dyn Fixtures + Sync)>) -> bool {
+    op.fixtures_ignored.is_empty()
+        && match fixtures {
+            Some(f) => f.unchecked().is_empty(),
+            None => setup.workholding.is_empty() && setup.fixture_bodies.is_empty(),
+        }
+}
 
 /// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
 /// components to be avoided by default using avoid distances set in the setup"): links rise over
@@ -237,6 +247,11 @@ pub(crate) fn generate_3d_with(
         None => link_z,
     };
 
+    // Passes are joined just over the part only where everything a low hop could meet is known: the
+    // stock left before it, and every fixture of the setup. One that couldn't be read, or that this
+    // operation ignores, sends every link over the lot.
+    let low_links = matches!(finish, Some(FinishFrom::Left { .. })) && fixtures_known(setup, op, fixtures);
+
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
@@ -357,6 +372,7 @@ pub(crate) fn generate_3d_with(
                 feed: feeds.cutting,
                 plunge_feed: feeds.plunge,
                 smoothing: Some(smoothing),
+                low_links,
             };
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
@@ -467,6 +483,7 @@ pub(crate) fn generate_3d_with(
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
                 edge_band: (*edge_band > 0.0).then_some(EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                low_links,
             };
             let got = steep::steep_shallow(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             let mut findings = got.findings;
@@ -489,6 +506,12 @@ pub(crate) fn generate_3d_with(
             let plunge_from = match strategy {
                 Strategy::Adaptive3d { .. } => passes.stepdown + tolerance,
                 _ => PLUNGE_FROM,
+            };
+            let moves = if low_links {
+                let quit = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+                raise_low_hops(&Solidcore, f, tool, moves, link_z, plunge_from, quit).map_err(|e| e.to_string())?
+            } else {
+                moves
             };
             let (kept, taken) = keep_moves_clear(&Solidcore, f, tool, moves, link_z, plunge_from, feeds.plunge).map_err(|e| e.to_string())?;
             // One FixtureBlocked per fixture: the first, with every length taken added in.
@@ -515,7 +538,7 @@ pub(crate) fn generate_3d_with(
     if let Some(finish) = finish
         && matches!(strategy, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. })
     {
-        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, part, &stack, tolerance, feeds.plunge, stop)?;
+        feed_finishing(&mut moves, &mut findings, &finish, setup, work_plane.as_ref(), tool, part, &stack, tolerance, &feeds, stop)?;
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
@@ -659,10 +682,13 @@ fn feed_finishing(
     part: &dyn Surface,
     stack: &Stack,
     tolerance: f64,
-    plunge_feed: f64,
+    feeds: &Feeds,
     stop: Stop<'_>,
 ) -> Result<(), String> {
     let Some(first) = moves.first().map(|m| m.to) else { return Ok(()) };
+    let plunge_feed = feeds.plunge;
+    // Every finish ends over the part, at the height its links cross at.
+    let link_z = moves.iter().map(|m| m.to[2]).fold(first[2], f64::max);
     // The bare tool, its cutter, shank and holder.
     let bare = Stack::of(tool, 0.0).map_err(|e| e.to_string())?;
     let parts: Vec<(f64, f64)> = bare.pieces.iter().map(|p| (p.lift, p.radius)).collect();
@@ -683,6 +709,10 @@ fn feed_finishing(
         FinishFrom::Left { .. } => None,
     };
     let stop = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+    // The low hops first: over the stock left, or up over the lot where it can't be read.
+    let tops: &dyn finish_feed::StockTops = left.map_or(&Unknown, |(stock, _)| stock);
+    *moves =
+        finish_feed::hops_over_stock(std::mem::take(moves), tops, &feed_tool, link_z, PLUNGE_FROM, feeds.cutting, stop).map_err(|e| e.to_string())?;
     let fed = match (left, raw_top()) {
         (Some((stock, leftover)), _) => {
             let offset = stock.wall_skin() + WALL_LEFT + leftover.max(0.0);

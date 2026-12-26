@@ -3,7 +3,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
-use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_down, feed_into_stock};
+use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_down, feed_into_stock, hops_over_stock};
 use solidcraft_cam_toolpath::{Stop, ToolpathError};
 
 struct Given<F: Fn(f64, f64, f64) -> Option<Option<f64>>>(F);
@@ -345,4 +345,89 @@ fn a_holder_over_all_the_stock_is_not_looked_under() {
     let mut moves = vec![line([0.0, 0.0, 4.0]), rapid([0.0, 0.0, 90.0])];
     let fed = feed(&mut moves, &far, &WHOLE, 0.0);
     assert_eq!((moves[1].kind.clone(), moves[1].to[2], fed.through), (MoveKind::Linear, 90.0, Some([0.0, 0.0, 4.0])), "{moves:?}");
+}
+
+/// Low hops against the stock left: passes at z 0 ended at x 0 and x 4, joined at z 1 under a link
+/// height of 40, over a floor with .3 on it.
+fn hopped(tops: &dyn StockTops, parts: &[(f64, f64)]) -> Vec<Move> {
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let moves = vec![
+        rapid([-9.0, 0.0, 40.0]),
+        line([0.0, 0.0, 0.0]),
+        link([0.0, 0.0, 1.0]),
+        link([4.0, 0.0, 1.0]),
+        Move::linear([4.0, 0.0, 0.0], 300.0, MoveRole::Plunge),
+        line([-9.0, 9.0, 0.0]),
+        rapid([-9.0, 9.0, 40.0]),
+    ];
+    let ok = |_: [f64; 3], _: [f64; 3]| true;
+    hops_over_stock(moves, tops, &FeedTool { parts, part_clear: &ok }, 40.0, CLEAR, 1000.0, Stop::NEVER).unwrap()
+}
+
+/// How the tool gets from one pass to the next: each move's kind, height and feed.
+fn between(moves: &[Move]) -> Vec<(bool, f64, f64)> {
+    moves[2..moves.len() - 3].iter().map(|m| (m.kind == MoveKind::Rapid, m.to[2], m.feed)).collect()
+}
+
+/// A hop goes `CLEAR` over the stock an operation before left, anywhere under the whole tool, at
+/// three times the cutting feed, and in one lift; up over the lot where the stock is too tall to be
+/// worth it or can't be told.
+#[test]
+fn a_low_hop_goes_over_the_stock_left_by_the_tool_before() {
+    let across = |z: f64| vec![(true, z, 0.0), (false, z, 3000.0)];
+    let floor = Given(|_, _, _| Some(Some(0.3)));
+    // Over the start by more than the plunge height: a rapid down to it, too.
+    assert_eq!(between(&hopped(&floor, &ONE)), [across(0.3 + CLEAR), vec![(true, CLEAR, 0.0)]].concat());
+    assert_eq!(between(&hopped(&Given(|_, _, _| Some(None)), &ONE)), across(1.0), "no stock: as low as it was");
+    // A strip a hair wide between the passes, 5 tall: over that.
+    let strip = Given(|x: f64, _: f64, r: f64| Some(Some(if (x - 2.013).abs() <= r + 0.001 { 5.0 } else { 0.3 })));
+    assert_eq!(between(&hopped(&strip, &ONE)), [across(5.0 + CLEAR), vec![(true, CLEAR, 0.0)]].concat());
+    // The same strip 8 to the side is only under the holder, 6 over the tip and 10 round: nothing where
+    // the holder is over it all along, and as much higher as it stands over the holder's bottom.
+    let beside = |tall: f64| Given(move |_: f64, y: f64, r: f64| Some(Some(if (y - 8.0).abs() <= r { tall } else { 0.3 })));
+    let holder = [(0.0, 1.0), (6.0, 10.0)];
+    assert_eq!(between(&hopped(&beside(3.0), &holder)), [across(0.3 + CLEAR), vec![(true, CLEAR, 0.0)]].concat());
+    assert_eq!(between(&hopped(&beside(9.0), &holder)), [across(9.0 - 6.0 + CLEAR), vec![(true, CLEAR, 0.0)]].concat());
+    // Too tall, or not known: the way it always went.
+    let up = [(true, 40.0, 0.0), (true, 40.0, 0.0), (true, CLEAR, 0.0)];
+    let tall = Given(|x: f64, _: f64, r: f64| Some(Some(if (x - 2.0).abs() <= r { 38.0 } else { 0.3 })));
+    assert_eq!(between(&hopped(&tall, &ONE)), up);
+    assert_eq!(between(&hopped(&Unknown, &ONE)), up);
+    let hidden = Given(|x: f64, _: f64, _: f64| if (x - 2.0).abs() < 0.6 { None } else { Some(Some(0.3)) });
+    assert_eq!(between(&hopped(&hidden, &ONE)), up);
+}
+
+/// After a low hop the way on to a column beside a wall's leftover is fed, and not taken where it
+/// would meet the part or cut the corner of a pass that bends on the way.
+#[test]
+fn a_column_after_a_low_hop_is_fed_to_and_only_where_the_part_is_clear() {
+    // A wall 6 tall whose leftover the start at x 4 touches; 1 on along the pass it is clear.
+    let wall = Given(|x: f64, _: f64, r: f64| Some(Some(if x + r > 4.9 { 6.0 } else { 0.0 })));
+    let hop = |clear: bool, pass: &[Move]| {
+        let mut moves = vec![
+            rapid([-9.0, 0.0, 40.0]),
+            Move { role: MoveRole::Link, ..Move::linear([4.0, 0.0, 9.0], 3000.0, MoveRole::Link) },
+            rapid([4.0, 0.0, 2.6]),
+            Move::linear([4.0, 0.0, 0.0], 300.0, MoveRole::Plunge),
+        ];
+        moves.extend_from_slice(pass);
+        let part_clear = move |_: [f64; 3], _: [f64; 3]| clear;
+        feed_into_stock(&mut moves, &wall, &FeedTool { parts: &ONE, part_clear: &part_clear }, CLEAR, 0.0, 300.0, Stop::NEVER).unwrap();
+        moves
+    };
+    let straight = [line([3.8, 0.0, 0.0]), line([-4.0, 0.0, 0.0])];
+    let aside = hop(true, &straight);
+    assert_eq!((aside[2].kind.clone(), aside[2].feed, aside[2].role, aside[2].to[2]), (MoveKind::Linear, 3000.0, MoveRole::Link, 9.0), "{aside:?}");
+    assert!(aside[2].to[0] < 4.0 && aside[3].kind == MoveKind::Rapid && aside[3].to[2] == 2.6, "{aside:?}");
+    // Else down over the start, the wall's leftover fed through.
+    let down = hop(false, &straight);
+    assert!(down.iter().skip(2).take(2).all(|m| m.to[0] == 4.0), "{down:?}");
+    assert!(down[2].to[2] >= 6.0 + CLEAR - 1e-9, "{down:?}");
+    // A pass that bends on the way, by lines or an arc: a clamp may stand inside the bend.
+    let arc = MoveKind::Arc { center: [2.5, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true };
+    let bent = [vec![line([3.9, 0.3, 0.0]), line([-4.0, 4.0, 0.0])], vec![Move { kind: arc, ..line([2.5, 1.5, 0.0]) }, line([-4.0, 1.5, 0.0])]];
+    for pass in &bent {
+        let down = hop(true, pass);
+        assert!(down.iter().skip(2).take(2).all(|m| m.to[0] == 4.0 && m.to[1] == 0.0), "{down:?}");
+    }
 }

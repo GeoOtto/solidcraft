@@ -84,6 +84,7 @@ fn settings() -> SteepShallow {
         plunge_feed: 300.0,
         smoothing: None,
         edge_band: None,
+        low_links: false,
     }
 }
 
@@ -1426,5 +1427,33 @@ fn every_pass_runs_the_whole_wall_over_a_ledge_of_any_width() {
                 assert!(along.values().all(|l| *l > 2.0 * reach - 0.2), "ledge {ledge}, corner {corner}, to {reach}: {along:?}");
             }
         }
+    }
+}
+
+/// Low links join the shallow part's passes only: the steep contours, the way between them and the
+/// way up from the last of them come out move for move as without.
+#[test]
+fn low_links_leave_the_steep_contours_as_they_were() {
+    use solidcraft_cam_model::MoveRole;
+    let part = Part3d::read(&[ok(solidcraft_kernel::sphere(Vec3::ZERO, 20.0)).record()], &Frame::IDENTITY).unwrap();
+    let stack = ball(6.0);
+    let region = square(26.0);
+    for share in [0.0, 0.3] {
+        let set = SteepShallow { stepdown: 5.0, stepover: 5.0, ..band_settings(share) };
+        let high = steep_shallow(&part, &stack, &region, &set, Stop::NEVER).unwrap();
+        let low = steep_shallow(&part, &stack, &region, &SteepShallow { low_links: true, ..set }, Stop::NEVER).unwrap();
+        verify(&part, &stack, Some(&region), &low.moves, None, fine(), Stop::NEVER).unwrap();
+        // The steep part ends at the first marker after its own.
+        let marks: Vec<usize> = (0..high.moves.len()).filter(|&i| matches!(high.moves[i].kind, MoveKind::Section { .. })).collect();
+        let steep = marks.get(1).copied().expect("a steep and a shallow part");
+        assert!(steep > 20, "{marks:?}");
+        // With the marker, the lift, the way across and the way down after it.
+        assert_eq!(low.moves[..steep + 4], high.moves[..steep + 4]);
+        assert!(high.moves.iter().all(|m| m.role != MoveRole::Link));
+        let hops = low.moves.iter().filter(|m| m.role == MoveRole::Link).count();
+        assert!(hops > 5, "{hops} moves of low hops");
+        assert_eq!(low.findings, high.findings);
+        let cuts = |moves: &[Move]| moves.iter().filter(|m| m.kind != MoveKind::Rapid).cloned().collect::<Vec<_>>();
+        assert_eq!(cuts(&low.moves), cuts(&high.moves));
     }
 }

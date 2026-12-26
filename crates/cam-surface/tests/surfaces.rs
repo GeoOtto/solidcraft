@@ -583,6 +583,7 @@ fn parallel_passes_over_a_sphere_never_dip_below_it_and_link_above_it() {
             feed: 1000.0,
             plunge_feed: 300.0,
             smoothing: None,
+            low_links: false,
         };
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         assert!(plan.findings.is_empty(), "{:?}", plan.findings);
@@ -719,6 +720,7 @@ fn parallel_reports_progress_and_stops_at_the_next_pass_once_cancelled() {
         feed: 1000.0,
         plunge_feed: 300.0,
         smoothing: None,
+        low_links: false,
     };
     // Uncancelled: fractions rise from 0 to 1.
     let seen = RefCell::new(Vec::new());
@@ -787,6 +789,7 @@ fn the_last_check_stops_a_move_into_an_avoided_face_or_outside_the_boundary() {
         feed: 1000.0,
         plunge_feed: 300.0,
         smoothing: None,
+        low_links: false,
     };
     let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
     assert!(!plan.moves.is_empty());
@@ -907,6 +910,7 @@ fn smoothed_parallel_passes_on_a_sphere_and_in_a_cavity_are_fewer_moves_and_neve
         feed: 1000.0,
         plunge_feed: 300.0,
         smoothing,
+        low_links: false,
     };
     let s = 20.0;
     let sphere = sphere_part(s);
@@ -1006,6 +1010,7 @@ fn parallel_passes_beside_vertical_walls_down_to_the_floor_are_made_and_never_be
             feed: 1000.0,
             plunge_feed: 300.0,
             smoothing,
+            low_links: false,
         };
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         for p in densely(&plan.moves) {
@@ -1149,6 +1154,7 @@ fn parallel_passes_a_level_and_the_last_check_are_the_same_on_one_core_and_on_ma
             feed: 1000.0,
             plunge_feed: 300.0,
             smoothing,
+            low_links: false,
         };
         let one = with_threads(1, || parallel::parallel(&part, &ball(10.0), &square, &set, Stop::NEVER)).unwrap();
         assert!(one.moves.len() > 20);
@@ -1206,6 +1212,7 @@ fn parallel_passes_drop_into_a_pocket_that_lies_off_the_middle_of_the_pass() {
             feed: 1000.0,
             plunge_feed: 300.0,
             smoothing,
+            low_links: false,
         };
         let plan = parallel::parallel(&part, &stack, &square, &set, Stop::NEVER).unwrap();
         let pts = densely(&plan.moves);
@@ -1384,6 +1391,7 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         plunge_feed: 300.0,
         smoothing: Some(0.005),
         edge_band: None,
+        low_links: false,
     };
     for (axis, value) in [(0, -0.5 * lx), (0, 0.5 * lx), (1, -0.5 * ly), (1, 0.5 * ly)] {
         let mut face = whole.clone();
@@ -1409,4 +1417,118 @@ fn each_end_face_of_a_bar_picked_alone_gets_its_wall_passes() {
         let whole_wall = along.iter().filter(|(_, d)| *d > 0.99 * wide).count();
         assert!(whole_wall >= 5, "axis {axis} at {value}: {along:?}, {:?}", got.findings);
     }
+}
+
+/// The low hops of `moves`: where each starts from, its height, and where it comes down.
+fn low_hops(moves: &[solidcraft_cam_model::Move]) -> Vec<([f64; 3], f64, [f64; 3])> {
+    let mut found = Vec::new();
+    let settled = solidcraft_cam_surface::hop::settle(moves.to_vec(), 1e3, 2.0, |h| {
+        found.push((h.from, h.low, h.to));
+        Ok::<_, ()>(Some(h.low))
+    });
+    assert_eq!(settled.unwrap(), moves, "found again, they are the same moves");
+    found
+}
+
+/// Climb passes 1 apart along X over a block 24 x 12 with `on` it, y -3 to 3, a 4 mm ball: with low
+/// links or without.
+fn one_way_over(part: &Part3d, region: &[Vec<[f64; 2]>], low_links: bool) -> solidcraft_cam_surface::parallel::Planned {
+    use solidcraft_cam_surface::parallel::{self, Parallel};
+    let set = Parallel {
+        stepover: 1.0,
+        angle: 0.0,
+        floor: 0.0,
+        tolerance: TOL,
+        link_z: 30.0,
+        plunge_from: 2.0,
+        direction: solidcraft_cam_model::CutDirection::Climb,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: Some(0.5 * TOL),
+        low_links,
+    };
+    parallel::parallel(part, &ball(4.0), region, &set, Stop::NEVER).unwrap()
+}
+
+fn block_and(on: Option<solidcraft_kernel::Body>) -> Part3d {
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-12.0, -6.0, -5.0), Vec3::new(12.0, 6.0, 0.0)));
+    let body = match on {
+        Some(b) => ok(solidcraft_kernel::boolean(&block, &b, BoolOp::Union)).unwrap(),
+        None => block,
+    };
+    Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap()
+}
+
+/// The way back from a pass's end to the next one's start goes just over what stands between them,
+/// .02 in or more clear of it: a rib a hair thick, a round boss, or nothing. Over a rib taller than
+/// the lift is long, up as before.
+#[test]
+fn a_low_hop_goes_over_a_thin_rib_and_a_boss_between_two_passes() {
+    use solidcraft_cam_model::{MoveKind, MoveRole};
+    let region = vec![vec![[-5.0, -3.0], [5.0, -3.0], [5.0, 3.0], [-5.0, 3.0]]];
+    let rib = |x: f64, tall: f64| ok(solidcraft_kernel::box_solid(Vec3::new(x, -6.0, -1.0), Vec3::new(x + 0.02, 6.0, tall)));
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.3, 0.2, -1.0), Vec3::new(0.0, 0.0, 1.0), 1.5, 6.2));
+    // (what stands there, the least and the most height a hop goes across at): rises of 1, 2, 4, 8.
+    let cases =
+        [(None, 1.0, 1.0 + TOL), (Some(rib(0.13, 3.1)), 4.0, 4.0 + TOL), (Some(boss), 8.0, 8.0 + TOL), (Some(rib(0.13, 25.0)), f64::NAN, 0.0)];
+    for (k, (on, least, most)) in cases.into_iter().enumerate() {
+        let part = block_and(on);
+        let (high, low) = (one_way_over(&part, &region, false), one_way_over(&part, &region, true));
+        let hops = low_hops(&low.moves);
+        assert!(low_hops(&high.moves).is_empty());
+        if least.is_nan() {
+            assert_eq!(low, high, "over a rib that tall nothing changes");
+            continue;
+        }
+        assert_eq!(hops.len(), 6, "case {k}: one between each two of 7 passes");
+        let stack = ball(4.0);
+        for &(from, z, to) in &hops {
+            assert!(z >= least && z <= most, "case {k}: across at {z}");
+            let n = 2000;
+            for i in 0..=n {
+                let t = i as f64 / n as f64;
+                let (x, y) = (from[0] + t * (to[0] - from[0]), from[1] + t * (to[1] - from[1]));
+                // Never under the height the tool rests at.
+                let over = search::drop(&part, &stack, x, y, TOL, Stop::NEVER).unwrap().z.unwrap();
+                assert!(z >= over + solidcraft_cam_surface::hop::PART_CLEAR - TOL, "case {k}: at {z} over a tool resting at {over}");
+            }
+        }
+        // The cuts are the same ones, link for link.
+        let cuts = |p: &solidcraft_cam_surface::parallel::Planned| p.moves.iter().filter(|m| m.kind != MoveKind::Rapid).cloned().collect::<Vec<_>>();
+        assert_eq!(cuts(&low), cuts(&high), "case {k}");
+        assert!(low.moves.iter().all(|m| m.role != MoveRole::Link || m.kind == MoveKind::Rapid));
+    }
+}
+
+/// A face that can't be read is in the way with its whole box: the hop goes over all of that.
+#[test]
+fn a_low_hop_never_goes_through_the_box_of_a_face_that_cannot_be_read() {
+    use solidcraft_cam_surface::part::Unread;
+    // Two squares side by side, the box between them and out of the passes' reach.
+    let square = |x: f64| vec![[x, -2.0], [x + 2.0, -2.0], [x + 2.0, 2.0], [x, 2.0]];
+    let region = vec![square(-7.0), square(5.0)];
+    for (tall, at) in [(None, 1.0), (Some(1.0), 2.0), (Some(28.0), 30.0)] {
+        let mut part = block_and(None);
+        if let Some(tall) = tall {
+            part.unread.push(Unread { face: 99, group: 0, bounds: Box3 { min: [-0.5, -6.0, 0.0], max: [0.5, 6.0, tall] } });
+        }
+        let got = one_way_over(&part, &region, true);
+        let across = |h: &&([f64; 3], f64, [f64; 3])| h.0[0] * h.2[0] < 0.0;
+        let hops = low_hops(&got.moves);
+        if at < 30.0 {
+            assert!(hops.iter().filter(across).count() > 3, "{hops:?}");
+        }
+        assert!(hops.iter().filter(across).all(|h| h.1 >= at && h.1 < at + TOL), "{tall:?} tall: {hops:?}");
+    }
+}
+
+#[test]
+fn low_hops_are_the_same_on_one_core_and_on_many() {
+    use solidcraft_cam_par::with_threads;
+    let boss = ok(solidcraft_kernel::cylinder(Vec3::new(0.3, 0.2, -1.0), Vec3::new(0.0, 0.0, 1.0), 1.5, 6.2));
+    let part = block_and(Some(boss));
+    let region = vec![vec![[-5.0, -3.0], [5.0, -3.0], [5.0, 3.0], [-5.0, 3.0]]];
+    let one = with_threads(1, || one_way_over(&part, &region, true));
+    assert!(!low_hops(&one.moves).is_empty());
+    assert_eq!(with_threads(4, || one_way_over(&part, &region, true)), one);
 }

@@ -940,6 +940,58 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for Jaws {
     }
 }
 
+/// [`Jaws`] beside a clamp that could not be read.
+struct HalfRead(Jaws);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for HalfRead {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.0.section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.top()
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        vec![("clamp".to_string(), "its model is missing".to_string())]
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names()
+    }
+}
+
+/// A low hop that crosses a fixture, or starts or ends beside one, goes up to the link height in one
+/// lift; one clear of it stays. Every one goes up when a fixture could not be read.
+#[test]
+fn a_low_hop_goes_up_over_a_fixture_beside_it() {
+    use solidcraft_cam_model::{Move, MoveRole};
+    use solidcraft_cam_toolpath::keep_clear::raise_low_hops;
+    let tool = flat_tool(10.0);
+    let hop = |to: [f64; 3]| Move { role: MoveRole::Link, ..Move::rapid(to) };
+    let down = |to: [f64; 3]| Move::linear(to, 300.0, MoveRole::Plunge);
+    // From y 0 to -60 across a jaw 15 wide, then 5 along X, from z 5 at z 8; the jaw is 10 tall, and
+    // the tool's center is kept 7.54 off it.
+    let moves = |y: f64| {
+        let mut m = vec![Move::rapid([0.0, 0.0, 20.0]), down([0.0, 0.0, 5.0])];
+        for to in [[5.0, 0.0, 5.0], [5.0, y, 5.0]] {
+            let at = m.last().unwrap().to;
+            m.extend([hop([at[0], at[1], 8.0]), hop([to[0], to[1], 8.0]), down(to)]);
+        }
+        m
+    };
+    let jaw = || Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0])]);
+    let heights = |f: &dyn solidcraft_cam_toolpath::fixtures::Fixtures, y: f64| {
+        let got = raise_low_hops(&K, f, &tool, moves(y), 15.0, 2.54, solidcraft_cam_toolpath::Stop::NEVER).unwrap();
+        let off = |a: &Move, b: &Move| (a.to[0] - b.to[0]).det_hypot(a.to[1] - b.to[1]) > 1e-9;
+        let lifts = got.windows(3).filter(|w| !off(&w[0], &w[1]) && !off(&w[1], &w[2]) && w[0].to[2] < w[1].to[2] && w[1].to[2] < w[2].to[2]);
+        assert_eq!(lifts.count(), 0, "a lift in two: {got:?}");
+        got.windows(2).filter(|w| off(&w[0], &w[1])).map(|w| (w[0].to[2].min(w[1].to[2]), w[1].role == MoveRole::Link)).collect::<Vec<_>>()
+    };
+    assert_eq!(heights(&jaw(), -60.0), [(8.0, true), (15.0, false)], "across it");
+    assert_eq!(heights(&jaw(), -17.4), [(8.0, true), (8.0, true)], "just clear of it");
+    assert_eq!(heights(&jaw(), -17.6), [(8.0, true), (15.0, false)], "ending beside it");
+    assert_eq!(heights(&HalfRead(Jaws(Vec::new())), -17.4), [(15.0, false), (15.0, false)], "one not read");
+    assert_eq!(heights(&Jaws(Vec::new()), -60.0), [(8.0, true), (8.0, true)], "none");
+}
+
 /// How far `p` is from the box `(a, b)` seen from above.
 fn off_box(p: [f64; 3], (a, b): &([f64; 3], [f64; 3])) -> f64 {
     let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
