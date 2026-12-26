@@ -2277,6 +2277,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
+                    let moves = crate::joined::joined(self.kernel, moves, &area, crate::joined::straying(s.tolerance, s.ae), stop)?;
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
                     // outline, then left and named, so the rest of the toolpath is still made.
