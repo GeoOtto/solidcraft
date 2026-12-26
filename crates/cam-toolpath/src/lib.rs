@@ -2310,6 +2310,13 @@ fn face_around<K: Regions>(
     if let Some((clear, by)) = deepest
         && let Some(&last) = clear.checked_sub(1).and_then(|i| levels.get(i))
     {
+        // Before it stops over what stands there: the way across that is clear at every depth.
+        if clear < levels.len()
+            && let Some(made) = face_beside(kernel, [area, outline], cutter, &lifted, [ends, short], feeds, &keep, &levels, shortened.clone())?
+            && !made.1.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }))
+        {
+            return Ok(made);
+        }
         let sweep = sweep_of(by)?;
         let mut found = Vec::new();
         let mut cut = lifted.clone();
