@@ -3266,6 +3266,22 @@ fn a_height_many_holes_share_is_settled_by_its_own_line_from_the_zero() {
             let at = ["from", "to"].map(|end| place[end].as_f64().unwrap());
             assert!(at[0].abs() < 1e-6 && (at[1] - low * IN).abs() < 1e-6 && place["along"][1].as_f64().unwrap().abs() > 0.99, "{place}");
         }
+        // Accepted with another, as Accept all does it, it goes on there or stays waiting.
+        let before = reach(&s);
+        let asked = json!([{"number": ours["number"], "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+        assert_eq!(done["accepted"].as_array().map_or(0, Vec::len), usize::from(wants), "line {line}, {many} holes, step {step}: {done}");
+        if wants {
+            assert!(done["accepted"][0]["one_of"].is_null(), "{done}");
+            let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+            let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
+            assert!(got[0].abs() < 1e-6 && (got[1] - (low + 0.1)).abs() < 1e-6, "{got:?}: {done}");
+            // The views laid again don't put it in doubt.
+            run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+            let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+            let row = listed["prints"][0]["rows"].as_array().unwrap().iter().find(|r| r["number"] == ours["number"]).unwrap();
+            assert!(row["state"] == "accepted" && row["one_of"].is_null(), "{row}");
+        }
     }
 }
 

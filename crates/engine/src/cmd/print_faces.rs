@@ -349,6 +349,13 @@ impl Spans {
         self
     }
 
+    /// The spot of the span numbered `k`; none for one no size of the row's was measured at.
+    fn spot(&self, size: &PrintSize, k: usize) -> Option<Spot> {
+        let (span, of) = (self.spans.get(k)?, self.of.get(k).filter(|of| !of.beside)?);
+        let here = PrintCandidate { faces: of.faces.clone(), at: of.at.clone(), ..size.candidates.get(of.cand)?.clone() };
+        Some(Spot { index: of.cand, here, along: Some(span.along) })
+    }
+
     fn push(&mut self, span: Span, faces: Vec<PrintFace>, at: Vec<[f64; 3]>) {
         if self.spans.len() >= MAX_SPANS {
             self.more = true;
@@ -596,19 +603,11 @@ pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Opti
     let size = row.size.as_ref()?;
     let alike = Alike::as_printed(row, pick);
     let cand = size.candidates.get(pick.unwrap_or(0))?;
-    let spot = |k: usize, faces: &dyn Fn(&PrintFace) -> bool, at: &dyn Fn(&[f64; 3]) -> bool| {
-        let mut here = size.candidates.get(k)?.clone();
-        here.faces.retain(faces);
-        here.at.retain(at);
-        Some(Spot { index: k, here, along: None })
-    };
     // A length's place, told by the print; none when a place meant may be one not listed.
     let length = || {
         let all = Spans::of(st, rims, size, &alike, &sheet);
         let span = told.span(&sheet, &all.spans).filter(|_| !all.more)?;
-        let of = all.of.get(all.spans.iter().position(|s| std::ptr::eq(s, span))?)?;
-        let here = PrintCandidate { faces: of.faces.clone(), at: of.at.clone(), ..size.candidates.get(of.cand)?.clone() };
-        Some(Spot { index: of.cand, here, along: Some(span.along) })
+        all.spot(size, all.spans.iter().position(|s| std::ptr::eq(s, span))?)
     };
     if radius_of(cand).is_some() {
         // Taken for a round with no sign on the print, but drawn between two faces.
@@ -620,24 +619,44 @@ pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Opti
         if alike.cut {
             return None;
         }
-        let own = rounds_of(rims, size, &alike);
-        let rim = place::rim_pointed_at(&own, &sheet, &told.lines)?;
-        let on_rim = |p: Vec3, axis: Vec3| parallel(axis, rim.axis) && place::on_line(p, rim.center, rim.axis);
-        let there: Vec<place::Rim> = own.iter().filter(|r| on_rim(r.center, r.axis)).copied().collect();
-        // Two of the sizes on one axis: a leader's end doesn't tell them apart.
-        if count_rounds(there) > 1 {
-            return None;
-        }
-        // The size the row is matched to stays when it has that place.
-        let holds = |k: &usize| rounds_of(rims, size, &Alike { sizes: vec![*k], cut: false }).iter().any(|r| on_rim(r.center, r.axis));
-        let k = alike.sizes.iter().copied().find(holds)?;
-        let on_axis = |f: &PrintFace| axis_of(st, &f.body, f.index).is_some_and(|(o, a)| on_rim(o, a));
-        return spot(k, &on_axis, &|at| on_rim(Vec3::from(*at), rim.axis));
+        let rim = place::rim_pointed_at(&rounds_of(rims, size, &alike), &sheet, &told.lines)?;
+        return round_spot(st, rims, size, &alike, &rim);
     }
     if !is_linear(&cand.what) {
         return None;
     }
     length()
+}
+
+/// The [`Spot`] of one of the places [`could_be`] lists for a row, told by its whole print. None for a
+/// place none of its sizes was measured at, which has no faces to go on.
+pub(super) fn spot_of(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], place: &Stands) -> Option<Spot> {
+    let size = row.size.as_ref()?;
+    let alike = Alike::fitting(row);
+    match place {
+        Stands::Length(..) => {
+            let all = Spans::of(st, rims, size, &alike, &Sheet::of(corners.map(Vec3::from))?);
+            all.spot(size, all.spans.iter().position(|s| stands(s).is(place))?)
+        }
+        Stands::Round(rim) => round_spot(st, rims, size, &alike, rim),
+    }
+}
+
+/// The spot of the round whose axis `rim` is on.
+fn round_spot(st: &ModelState, rims: &Rims, size: &PrintSize, alike: &Alike, rim: &place::Rim) -> Option<Spot> {
+    let on_rim = |p: Vec3, axis: Vec3| parallel(axis, rim.axis) && place::on_line(p, rim.center, rim.axis);
+    let there: Vec<place::Rim> = rounds_of(rims, size, alike).into_iter().filter(|r| on_rim(r.center, r.axis)).collect();
+    // Two of the sizes on one axis: a leader's end doesn't tell them apart.
+    if count_rounds(there) > 1 {
+        return None;
+    }
+    // The size the row is matched to stays when it has that place.
+    let holds = |k: &usize| rounds_of(rims, size, &Alike { sizes: vec![*k], cut: false }).iter().any(|r| on_rim(r.center, r.axis));
+    let index = alike.sizes.iter().copied().find(holds)?;
+    let mut here = size.candidates.get(index)?.clone();
+    here.faces.retain(|f| axis_of(st, &f.body, f.index).is_some_and(|(o, a)| on_rim(o, a)));
+    here.at.retain(|at| on_rim(Vec3::from(*at), rim.axis));
+    Some(Spot { index, here, along: None })
 }
 
 /// Whether a row could be a length though it is matched to a round size: the print shows no

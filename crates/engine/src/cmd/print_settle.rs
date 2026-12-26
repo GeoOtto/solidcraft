@@ -1,12 +1,16 @@
 //! `print.compare_places`: where each dimension of a print goes when the print's dimensions are
 //! settled together (`solidcraft_feature_print_dims`), beside where today's matching, one at a time,
-//! puts it. It only lists: nothing on the model or the print changes, and nothing else uses the new
-//! answer until it is shown to put no dimension on a wrong place that today's leaves waiting.
+//! puts it. The command only lists: nothing on the model or the print changes. Accepting takes a
+//! dimension's place from here ([`together`]) when its own line or what its view counts from tells it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRecord, PrintRow, says_typical};
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture_print::{LaidView, PrintAnnotation, PrintFace, PrintRecord, PrintRow, says_typical};
 use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle, sharing};
 
 use super::CommandSpec;
@@ -80,7 +84,7 @@ impl Numbered {
 fn with_accepted(s: &Session, record: &PrintRecord) -> PrintRecord {
     let mut record = record.clone();
     let Ok(st) = s.world_state() else { return record };
-    let mut names: HashMap<String, std::sync::Arc<Vec<String>>> = HashMap::new();
+    let mut names: HashMap<String, Arc<Vec<String>>> = HashMap::new();
     // A changed model numbers its faces anew, so one is looked up by its name, where it was kept.
     let mut found = |f: &mut PrintFace| {
         let Some(name) = &f.name else { return true };
@@ -105,21 +109,113 @@ fn with_accepted(s: &Session, record: &PrintRecord) -> PrintRecord {
     record
 }
 
-fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
-    let record = &with_accepted(s, record);
-    let could = super::print_views::could_be(s, record);
-    let mut numbered = Numbered::default();
-    let mut dims = Vec::new();
-    let mut today = Vec::new();
-    for (number, view, could) in &could {
+/// A print's dimensions with every place each could be for, those numbered over the whole print.
+struct Gathered {
+    numbered: Numbered,
+    /// Each one's row number, places and their numbers, in the order of `dims`.
+    could: Vec<(u32, Could, Vec<Option<u32>>)>,
+    dims: Vec<Dim>,
+}
+
+/// `record` as [`with_accepted`] gives it. Ends early when a person presses Stop: the caller asks.
+fn gather(s: &Session, record: &PrintRecord) -> Gathered {
+    let mut all = Gathered { numbered: Numbered::default(), could: Vec::new(), dims: Vec::new() };
+    for (number, view, could) in super::print_views::could_be(s, record) {
         if print_progress::stopped() {
             break;
         }
-        let Some(row) = record.rows.iter().find(|r| r.number == *number) else { continue };
-        let ids: Vec<Option<u32>> = could.places.iter().map(|p| numbered.of(&p.stands)).collect();
-        today.push((row, goes_today(row, could, &ids), seen(could, &ids)));
-        dims.push(dim(row, *view, could, &ids));
+        let Some(row) = record.rows.iter().find(|r| r.number == number) else { continue };
+        let ids: Vec<Option<u32>> = could.places.iter().map(|p| all.numbered.of(&p.stands)).collect();
+        all.dims.push(dim(row, view, &could, &ids));
+        all.could.push((number, could, ids));
     }
+    all
+}
+
+/// What the whole print says of where a dimension goes.
+pub(super) enum Together {
+    /// Its own line ends there, or its view counts from there to its line.
+    At(Stands),
+    /// It and these others can't all be where their lines put them.
+    Clash(Vec<u32>),
+}
+
+/// A print's answers with what they were worked out from.
+struct Kept {
+    part: Weak<ModelState>,
+    plane: u64,
+    laid: Vec<LaidView>,
+    print_lines: bool,
+    /// The rows a person picked the faces of.
+    by_hand: Vec<u32>,
+    told: Rc<HashMap<u32, Together>>,
+}
+
+thread_local! {
+    /// The answers for the print looked at last, for the list to show without working them out.
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
+}
+
+/// [`Together`] of each dimension the print's lines tell one place or a clash of, by its number.
+/// Kept for [`together_kept`].
+pub(super) fn together(s: &Session, record: &PrintRecord) -> Rc<HashMap<u32, Together>> {
+    let all = gather(s, &with_accepted(s, record));
+    let of = |(dim, answer): (&Dim, Answer)| {
+        let told = match answer {
+            Answer::At { places, why: Why::Drawn | Why::Counted } => {
+                let [one] = places[..] else { return None };
+                Together::At(*all.numbered.places.get(usize::try_from(one).ok()?)?)
+            }
+            Answer::Waits { why: Waits::Clash(with), .. } => Together::Clash(with.into_iter().filter(|n| *n != dim.number).collect()),
+            _ => return None,
+        };
+        Some((dim.number, told))
+    };
+    let told: Rc<HashMap<_, _>> = Rc::new(all.dims.iter().zip(settle(&all.dims)).filter_map(of).collect());
+    if let Ok(st) = s.world_state()
+        && !print_progress::stopped()
+    {
+        let kept = Kept {
+            part: Arc::downgrade(&st),
+            plane: record.plane,
+            laid: record.laid.clone(),
+            print_lines: record.print_lines,
+            by_hand: by_hand(record),
+            told: told.clone(),
+        };
+        KEPT.with(|k| *k.borrow_mut() = Some(kept));
+    }
+    told
+}
+
+fn by_hand(record: &PrintRecord) -> Vec<u32> {
+    record.rows.iter().filter(|r| !r.accepted && r.size.as_ref().is_some_and(|z| z.by_hand)).map(|r| r.number).collect()
+}
+
+/// The last answers of [`together`], when they are of this print on this part, laid as it was.
+/// Accepting a row leaves the others' own lines as they are, so it doesn't end them.
+pub(super) fn together_kept(s: &Session, record: &PrintRecord) -> Option<Rc<HashMap<u32, Together>>> {
+    let st = s.world_state().ok()?;
+    KEPT.with(|k| {
+        let k = k.borrow();
+        let kept = k.as_ref()?;
+        let same = kept.plane == record.plane
+            && kept.print_lines == record.print_lines
+            && kept.laid == record.laid
+            && kept.by_hand == by_hand(record)
+            && kept.part.upgrade().is_some_and(|part| Arc::ptr_eq(&part, &st));
+        same.then(|| kept.told.clone())
+    })
+}
+
+fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
+    let record = &with_accepted(s, record);
+    let Gathered { numbered, could, dims } = gather(s, record);
+    let by_itself = |(number, could, ids): &(u32, Could, Vec<Option<u32>>)| {
+        let row = record.rows.iter().find(|r| r.number == *number)?;
+        Some((row, goes_today(row, could, ids), seen(could, ids)))
+    };
+    let today: Vec<_> = could.iter().filter_map(by_itself).collect();
     let answers = settle(&dims);
     let sharing = sharing(&dims, &answers);
     let rows = today.into_iter().zip(answers).map(|((row, today, seen), answer)| {
