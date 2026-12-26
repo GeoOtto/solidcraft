@@ -625,6 +625,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 tabs: None,
                 entry: None,
                 open_chain: false,
+                sides: vec![],
             }
         }
         RebuildKind::Pocket2d => {

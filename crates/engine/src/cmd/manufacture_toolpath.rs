@@ -547,13 +547,19 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
                 _ => (r, Side::Inside, None),
             }));
         }
-        Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
-            let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+        Strategy::Contour2d { edges, open_chain: false, .. } if !edges.is_empty() => {
+            let (by_side, _) = contour_by_side(st, bodies, frame, strategy).ok()?;
+            let mut used = Vec::new();
+            for one in if by_side.is_empty() { std::slice::from_ref(strategy) } else { &by_side } {
+                let Strategy::Contour2d { edges, side, .. } = one else { continue };
+                let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+                areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
+                used.extend(read.used);
+            }
             let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
-            let plate = read.used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
-            let outline = read.loops.iter().map(|(r, _, _)| outline_length(&r.outer)).fold(0.0, f64::max);
+            let plate = used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+            let outline = areas.iter().map(|(r, _, _)| outline_length(&r.outer)).fold(0.0, f64::max);
             tabs = Some(Tabs::starting(plate, outline));
-            areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         _ => return None,
     }
@@ -779,6 +785,8 @@ pub(crate) struct EdgeLoops {
     pub(crate) chamfers: Vec<([f64; 3], f64)>,
     /// How much of each of `loops` was picked (mm along its edges), index for index.
     picked_length: Vec<f64>,
+    /// The picks on each of `loops`, index for index.
+    picks: Vec<Vec<String>>,
 }
 
 /// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a moat
@@ -1023,11 +1031,15 @@ pub(crate) fn edge_loops(
                     if let Some(l) = found.picked_length.get_mut(i) {
                         *l += along;
                     }
+                    if let Some(p) = found.picks.get_mut(i) {
+                        p.push(reference.clone());
+                    }
                     continue;
                 }
                 found.picked_at.extend(along_it.map(|p| (picked.len(), p)));
                 picked.push(key);
                 found.picked_length.push(along);
+                found.picks.push(vec![reference.clone()]);
                 found.faces.push((li == 0 && face.is_some()).then(|| (b.name.clone(), region.clone())));
                 found.loops.push((alone, li > 0, loop_top));
                 found.modelled.push(modelled);
@@ -1093,6 +1105,9 @@ pub(crate) struct EdgeChains {
     /// Picks left out, with why.
     pub left_out: Vec<(String, String)>,
     pub notes: Vec<Finding>,
+    /// Each run of picked edges and each whole loop: a point on it, and the picks along it. Those
+    /// left out are not in it.
+    pub runs: Vec<([f64; 3], Vec<String>)>,
 }
 
 /// How far either side of an open chain [`edge_chains`] reads the material, and how far above and
@@ -1211,6 +1226,7 @@ fn edge_chains_read(
         closed_picks: Vec::new(),
         left_out: Vec::new(),
         notes: Vec::new(),
+        runs: Vec::new(),
     };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
@@ -1523,6 +1539,7 @@ fn edge_chains_read(
             let air_outside = right < left;
             outside_area = air_outside;
         }
+        out.runs.push(([s.x, s.y, z], names.clone()));
         if whole {
             // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
             if side == Side::Inside && outside_area {
@@ -2772,6 +2789,98 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
     (own, findings)
 }
 
+/// A 2D contour whose loops (open chain: runs) are cut on different sides, as one contour for each
+/// side with that side's picks, in the order picked, and what was found on the way. Empty where its
+/// own `side` serves every loop, and for any other strategy.
+pub(super) fn contour_by_side(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    strategy: &Strategy,
+) -> std::result::Result<(Vec<Strategy>, Vec<Finding>), String> {
+    use solidcraft_math::prelude::*;
+    let Strategy::Contour2d { edges, side, sides, open_chain, .. } = strategy else { return Ok(Default::default()) };
+    // One whose edge is no longer picked says nothing.
+    let listed: Vec<_> = sides.iter().filter(|s| edges.contains(&s.edge)).collect();
+    if listed.iter().all(|s| s.side == *side) {
+        return Ok(Default::default());
+    }
+    let loops: Vec<([f64; 3], Vec<String>)> = if *open_chain {
+        // On the line, so that no side is asked for: only which picks run on into each other.
+        edge_chains(st, bodies, frame, edges, Side::On, None)?.runs
+    } else {
+        let read = edge_loops(st, bodies, frame, edges, true)?;
+        let start = |(r, _, z): &(Region2, bool, f64)| r.outer.segs.first().map_or([0.0, 0.0, *z], |s| [s.start().x, s.start().y, *z]);
+        read.loops.iter().map(start).zip(read.picks).collect()
+    };
+    let mut of: Vec<(&String, Side)> = Vec::new();
+    let mut findings = Vec::new();
+    for (at, picks) in &loops {
+        let mut asked = listed.iter().filter(|s| picks.contains(&s.edge)).map(|s| s.side);
+        let Some(first) = asked.next() else { continue };
+        if asked.any(|s| s != first) {
+            let text = "Two sides are set for one outline: the first one is cut";
+            findings.push(Finding { at: *at, kind: FindingKind::note(text, &[]) });
+        }
+        of.extend(picks.iter().map(|p| (p, first)));
+    }
+    let mut groups: Vec<(Side, Vec<String>)> = Vec::new();
+    for edge in edges {
+        let on = of.iter().find(|(p, _)| *p == edge).map_or(*side, |(_, s)| *s);
+        match groups.iter_mut().find(|g| g.0 == on) {
+            Some(g) => g.1.push(edge.clone()),
+            None => groups.push((on, vec![edge.clone()])),
+        }
+    }
+    if groups.iter().all(|g| g.0 == *side) {
+        return Ok((Vec::new(), findings));
+    }
+    Ok((groups.into_iter().filter_map(|(on, picks)| strategy.contour_on(on, picks)).collect(), findings))
+}
+
+/// [`geometry`] of the contours [`contour_by_side`] gave: each side's own. One that can't be read is
+/// named, and the others are still cut.
+fn geometry_by_side(
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    parts: &[Strategy],
+    tool: Option<&Tool>,
+) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
+    let (mut g, mut used, mut findings) = (Geometry::default(), Vec::new(), Vec::new());
+    let mut refused = None;
+    for one in parts {
+        let Strategy::Contour2d { edges, side, .. } = one else { continue };
+        match geometry(st, setup, frame, one, tool) {
+            Ok((of_side, bodies, found)) => {
+                g.top = g.top.into_iter().chain(of_side.top).reduce(f64::max);
+                let body = bodies.first().cloned().unwrap_or_default();
+                g.by_side.push(solidcraft_cam_toolpath::SideGroup { side: *side, geometry: of_side, body });
+                used.extend(bodies);
+                for f in found {
+                    // What is said once for an operation is said once for all its sides.
+                    let again = matches!(f.kind, FindingKind::Note { .. } | FindingKind::PartNotKept { .. });
+                    if !(again && findings.iter().any(|had: &Finding| had.kind == f.kind)) {
+                        findings.push(f);
+                    }
+                }
+            }
+            Err(why) => {
+                let pick = edges.first().cloned().unwrap_or_default();
+                let words = why.replace(&format!("`{pick}`"), "this pick");
+                findings.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick, why: words } });
+                refused.get_or_insert(why);
+            }
+        }
+    }
+    if g.by_side.is_empty()
+        && let Some(why) = refused
+    {
+        return Err(why);
+    }
+    Ok((g, used, findings))
+}
+
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
 /// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
 /// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
@@ -2785,6 +2894,11 @@ fn geometry(
     tool: Option<&Tool>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
+    let (by_side, found) = contour_by_side(st, bodies, frame, strategy)?;
+    if !by_side.is_empty() {
+        let (g, used, read) = geometry_by_side(st, setup, frame, &by_side, tool)?;
+        return Ok((g, used, found.into_iter().chain(read).collect()));
+    }
     let mut used = Vec::new();
     let mut left = Vec::new();
     // Findings about picks that were read (not left out), added after the readers.
