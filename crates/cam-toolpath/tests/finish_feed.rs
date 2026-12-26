@@ -398,28 +398,36 @@ fn a_low_hop_goes_over_the_stock_left_by_the_tool_before() {
 }
 
 /// After a low hop the way on to a column beside a wall's leftover is fed, and not taken where it
-/// would meet the part.
+/// would meet the part or cut the corner of a pass that bends on the way.
 #[test]
 fn a_column_after_a_low_hop_is_fed_to_and_only_where_the_part_is_clear() {
     // A wall 6 tall whose leftover the start at x 4 touches; 1 on along the pass it is clear.
     let wall = Given(|x: f64, _: f64, r: f64| Some(Some(if x + r > 4.9 { 6.0 } else { 0.0 })));
-    let hop = |clear: bool| {
+    let hop = |clear: bool, pass: &[Move]| {
         let mut moves = vec![
             rapid([-9.0, 0.0, 40.0]),
             Move { role: MoveRole::Link, ..Move::linear([4.0, 0.0, 9.0], 3000.0, MoveRole::Link) },
             rapid([4.0, 0.0, 2.6]),
             Move::linear([4.0, 0.0, 0.0], 300.0, MoveRole::Plunge),
-            line([-4.0, 0.0, 0.0]),
         ];
+        moves.extend_from_slice(pass);
         let part_clear = move |_: [f64; 3], _: [f64; 3]| clear;
         feed_into_stock(&mut moves, &wall, &FeedTool { parts: &ONE, part_clear: &part_clear }, CLEAR, 0.0, 300.0, Stop::NEVER).unwrap();
         moves
     };
-    let aside = hop(true);
+    let straight = [line([3.8, 0.0, 0.0]), line([-4.0, 0.0, 0.0])];
+    let aside = hop(true, &straight);
     assert_eq!((aside[2].kind.clone(), aside[2].feed, aside[2].role, aside[2].to[2]), (MoveKind::Linear, 3000.0, MoveRole::Link, 9.0), "{aside:?}");
     assert!(aside[2].to[0] < 4.0 && aside[3].kind == MoveKind::Rapid && aside[3].to[2] == 2.6, "{aside:?}");
     // Else down over the start, the wall's leftover fed through.
-    let down = hop(false);
+    let down = hop(false, &straight);
     assert!(down.iter().skip(2).take(2).all(|m| m.to[0] == 4.0), "{down:?}");
     assert!(down[2].to[2] >= 6.0 + CLEAR - 1e-9, "{down:?}");
+    // A pass that bends on the way, by lines or an arc: a clamp may stand inside the bend.
+    let arc = MoveKind::Arc { center: [2.5, 0.0, 0.0], normal: [0.0, 0.0, 1.0], ccw: true };
+    let bent = [vec![line([3.9, 0.3, 0.0]), line([-4.0, 4.0, 0.0])], vec![Move { kind: arc, ..line([2.5, 1.5, 0.0]) }, line([-4.0, 1.5, 0.0])]];
+    for pass in &bent {
+        let down = hop(true, pass);
+        assert!(down.iter().skip(2).take(2).all(|m| m.to[0] == 4.0 && m.to[1] == 0.0), "{down:?}");
+    }
 }

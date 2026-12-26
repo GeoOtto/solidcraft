@@ -956,6 +956,21 @@ fn finish_after_roughing(strategy: &str, more: Value, clamp: bool) -> (Toolpath,
     (t.as_ref().clone(), low, rapids)
 }
 
+/// No fixtures handed over with one in the setup is not the same as none in it.
+#[test]
+fn fixtures_not_handed_over_are_not_taken_for_none() {
+    let (mut s, setup) = boss();
+    let id = add_op(&mut s, &setup, steep_shallow());
+    let known = |s: &Session| {
+        let setup = &s.doc.manufacture.setups[0];
+        fixtures_known(setup, setup.operations.iter().find(|o| o.id == id).unwrap(), None)
+    };
+    assert!(known(&s), "a setup with none");
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 30, "corner": [64, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    assert!(!known(&s), "a clamp nobody handed over");
+}
+
 /// Finishing passes are joined just over the part after a roughing, with a fixture out of the way or
 /// none; over the lot beside a fixture the operation ignores. No rapid goes through stock.
 #[test]

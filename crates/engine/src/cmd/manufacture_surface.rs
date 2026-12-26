@@ -101,6 +101,16 @@ pub(crate) enum FinishFrom<'a> {
 /// a hundredth for rounding.
 pub(crate) const WALL_LEFT: f64 = 0.31;
 
+/// Whether every fixture of the setup is known and minded by `op`. None given counts only where the
+/// setup has none: they are left out too where the operation's view can't be worked out.
+fn fixtures_known(setup: &Setup, op: &Operation, fixtures: Option<&(dyn Fixtures + Sync)>) -> bool {
+    op.fixtures_ignored.is_empty()
+        && match fixtures {
+            Some(f) => f.unchecked().is_empty(),
+            None => setup.workholding.is_empty() && setup.fixture_bodies.is_empty(),
+        }
+}
+
 /// [`generate_3d`] among the setup's `fixtures` (George, 2026-12-16: "i want the fixture
 /// components to be avoided by default using avoid distances set in the setup"): links rise over
 /// them by the axial avoid distance; 3D Adaptive keeps every level, and the column it comes down
@@ -240,8 +250,7 @@ pub(crate) fn generate_3d_with(
     // Passes are joined just over the part only where everything a low hop could meet is known: the
     // stock left before it, and every fixture of the setup. One that couldn't be read, or that this
     // operation ignores, sends every link over the lot.
-    let low_links =
-        matches!(finish, Some(FinishFrom::Left { .. })) && op.fixtures_ignored.is_empty() && fixtures.is_none_or(|f| f.unchecked().is_empty());
+    let low_links = matches!(finish, Some(FinishFrom::Left { .. })) && fixtures_known(setup, op, fixtures);
 
     let (moves, mut findings) = match strategy {
         Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {

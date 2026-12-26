@@ -309,7 +309,10 @@ pub fn feed_into_stock(
             // the part), else just off the start where the feed across keeps off the part.
             if from.is_some() && p[2] > to[2] {
                 let ahead = src.get(i + 1..).unwrap_or(&[]);
+                // After a low hop only where the pass runs straight to it: a straight way there
+                // cuts the corner a bend goes round, low enough to meet a fixture inside it.
                 let column = path_column(tops, tool, p, to, ahead, clearance)
+                    .filter(|(q, back)| came_low.is_none() || runs_straight(*q, back))
                     .or_else(|| offset_column(tops, tool, p, to, offset, clearance).map(|q| (q, vec![(MoveKind::Linear, to)])));
                 let aside = |q: &[f64; 2]| [q[0], q[1], p[2]];
                 if let Some((q, back)) = column.filter(|(q, _)| came_low.is_none() || (tool.part_clear)(p, aside(q))) {
@@ -371,6 +374,19 @@ pub fn feed_into_stock(
     }
     *moves = out;
     Ok(fed)
+}
+
+/// Whether the way `back` from `q` ([`path_column`]) is one straight line, to a thousandth of a mm.
+fn runs_straight(q: [f64; 2], back: &[(MoveKind, [f64; 3])]) -> bool {
+    let Some((_, to)) = back.last() else { return true };
+    let (ux, uy) = (to[0] - q[0], to[1] - q[1]);
+    let long = ux.det_hypot(uy);
+    let on = |p: &[f64; 3]| {
+        let (x, y) = (p[0] - q[0], p[1] - q[1]);
+        let along = (x * ux + y * uy) / long;
+        (x * uy - y * ux).abs() <= 1e-3 * long && (-1e-3..=long + 1e-3).contains(&along)
+    };
+    long > 1e-9 && back.iter().all(|(kind, end)| *kind == MoveKind::Linear && on(end))
 }
 
 /// A point on the pass after `to` (`ahead`), between [`COLUMN_FROM`] and [`COLUMN_TO`] tool radii
