@@ -800,8 +800,8 @@ pub struct OperationForm {
     pub ask_again: Option<String>,
     /// The red line this form's own Save put up: it goes when what it asks for is there.
     pub(crate) refused: Option<String>,
-    /// Save was pressed while the heights over the vise were being read.
-    save_waits: bool,
+    /// What Save was pressed on while the heights over the vise were being read.
+    save_waits: Option<PressedOn>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
@@ -994,6 +994,14 @@ impl SpeedBox {
             ShopField::Stepdown | ShopField::Stepover => None,
         }
     }
+}
+
+/// What a Save that waits was pressed on: [`OperationForm::pressed_on`].
+#[derive(Clone, Debug, PartialEq)]
+struct PressedOn {
+    /// What each box that follows a source holds, where a person typed it.
+    typed: Vec<Option<String>>,
+    call: Result<(&'static str, Value), String>,
 }
 
 /// The value behind a rounded speed or feed, for the box it was put in: a box whose text is still
@@ -1220,7 +1228,7 @@ impl OperationForm {
             drag_grab: None,
             ask_again: None,
             refused: None,
-            save_waits: false,
+            save_waits: None,
             measured: false,
             note: None,
             auto_name: String::new(),
@@ -2356,9 +2364,35 @@ impl OperationForm {
         self.clear.reading() && self.rapids_filled_in()
     }
 
+    /// Whether the clearance or the retract is the form's own and the vise was read for so long that
+    /// a Save goes ahead without it.
+    fn vise_not_read(&self) -> bool {
+        self.clear.too_long() && self.rapids_filled_in()
+    }
+
     /// Whether Save was pressed and waits for the heights: the line over the buttons says so.
     pub(crate) fn save_waits(&self) -> bool {
-        self.save_waits
+        self.save_waits.is_some()
+    }
+
+    /// What the form would save, less what it filled in by itself: that may still change while a
+    /// pressed Save waits for the vise. A box typed over counts.
+    fn pressed_on(&self, doc: &Document) -> PressedOn {
+        let mut form = self.clone();
+        let typed: Vec<Option<String>> = form.boxes_that_follow().map(|(text, last)| (last.as_ref() != Some(text)).then(|| text.clone())).into();
+        // Heights in their order, so nothing is refused for these.
+        for (text, last, z) in [
+            (&mut form.clearance, &form.filled.clearance, "4"),
+            (&mut form.retract, &form.filled.retract, "3"),
+            (&mut form.top, &form.filled.top, "2"),
+            (&mut form.bottom, &form.filled.bottom, "1"),
+            (&mut form.stepdown, &form.filled.stepdown, "1"),
+        ] {
+            if last.as_ref() == Some(&*text) {
+                *text = z.into();
+            }
+        }
+        PressedOn { typed, call: form.command(doc) }
     }
 
     /// Whether `height`, the clearance or the retract, is the form's own and has been waiting for the
@@ -4008,16 +4042,25 @@ pub(crate) fn show(
         open
     };
     // Pressed before the heights over the vise are in: saved as soon as they are.
-    form.save_waits |= run.is_some();
-    if form.save_waits && form.heights_not_final() {
+    // Changed in the meantime, it waits for the next press.
+    if form.heights_not_final() {
         if run.take().is_some() {
+            form.save_waits = Some(form.pressed_on(&app.session.doc));
             ui.ctx().request_repaint();
+        } else if form.save_waits.as_ref().is_some_and(|on| *on != form.pressed_on(&app.session.doc)) {
+            form.save_waits = None;
         }
-    } else if std::mem::take(&mut form.save_waits) && run.is_none() {
+    } else if let Some(on) = form.save_waits.take()
+        && run.is_none()
+        && on == form.pressed_on(&app.session.doc)
+    {
         match form.save_command(&app.session.doc) {
             Ok(call) => *run = Some(call),
             Err(e) => *error = Some(e),
         }
+    }
+    if run.is_some() && form.vise_not_read() {
+        app.set_localized_status(tr!("ui.cam_op_saved_unread").to_string(), true);
     }
     if *error != said {
         form.refused.clone_from(error);
