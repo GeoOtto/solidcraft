@@ -62,6 +62,7 @@ pub mod remaining;
 pub mod resolve;
 pub mod rest;
 pub mod rough3d;
+mod sides;
 pub mod slot;
 mod tabs;
 pub mod thread;
@@ -183,6 +184,8 @@ pub struct Geometry {
 pub struct SideGroup {
     pub side: Side,
     pub geometry: Geometry,
+    /// The part body they were picked on, named where its wall cuts another side's pass short.
+    pub body: String,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -754,8 +757,15 @@ fn made_by_side<K: Regions>(
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
-    let loops: Vec<Vec<&[Seg2]>> = geometry
-        .by_side
+    // Closed first: whether one outline stands inside another can't be told of a loose one.
+    let mut groups = geometry.by_side.clone();
+    for g in &mut groups {
+        if let Some(closed) = weld::geometry(&g.geometry) {
+            g.geometry = closed;
+        }
+    }
+    let mut findings = sides::keep_apart(kernel, &mut groups, op, tool);
+    let loops: Vec<Vec<&[Seg2]>> = groups
         .iter()
         .map(|g| {
             let closed = g.geometry.regions.iter().chain(&g.geometry.openings).flat_map(Region2::loops).map(|l| l.segs.as_slice());
@@ -767,9 +777,8 @@ fn made_by_side<K: Regions>(
         tabs::nearest_group(&loops, Vec2::new(q[0], q[1]))
     };
     let mut out: Option<Toolpath> = None;
-    let mut findings: Vec<Finding> = Vec::new();
     let mut refused = None;
-    for (k, group) in geometry.by_side.iter().enumerate() {
+    for (k, group) in groups.iter().enumerate() {
         let mut one = op.clone();
         if let OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } = &mut one.kind {
             let picks = if let Strategy::Contour2d { edges, .. } = &*s { edges.clone() } else { Vec::new() };
@@ -787,11 +796,8 @@ fn made_by_side<K: Regions>(
         if group.side == Side::On {
             one.compensation = solidcraft_cam_model::Compensation::Computer;
         }
-        // The setup's other part bodies are read once, for all of them; and outlines are closed.
-        let mut of_group = Geometry { other_parts: geometry.other_parts.clone(), ..group.geometry.clone() };
-        if let Some(closed) = weld::geometry(&of_group) {
-            of_group = closed;
-        }
+        // The setup's other part bodies are read once, for all of them.
+        let of_group = Geometry { other_parts: geometry.other_parts.clone(), ..group.geometry.clone() };
         let next = match made(kernel, setup, &one, tool, &of_group, remaining, fixtures, stop) {
             Ok(t) => t,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),

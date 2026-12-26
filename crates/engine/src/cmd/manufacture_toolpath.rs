@@ -3203,14 +3203,13 @@ fn geometry_by_side(
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let (mut g, mut used, mut findings) = (Geometry::default(), Vec::new(), Vec::new());
     let mut refused = None;
-    let mut bottom = 0.0;
     for one in parts {
-        let Strategy::Contour2d { edges, side, passes, .. } = one else { continue };
-        bottom = passes.bottom;
+        let Strategy::Contour2d { edges, side, .. } = one else { continue };
         match geometry(st, setup, frame, one, tool) {
             Ok((of_side, bodies, found)) => {
                 g.top = g.top.into_iter().chain(of_side.top).reduce(f64::max);
-                g.by_side.push(solidcraft_cam_toolpath::SideGroup { side: *side, geometry: of_side });
+                let body = bodies.first().cloned().unwrap_or_default();
+                g.by_side.push(solidcraft_cam_toolpath::SideGroup { side: *side, geometry: of_side, body });
                 used.extend(bodies);
                 for f in found {
                     // What is said once for an operation is said once for all its sides.
@@ -3233,68 +3232,7 @@ fn geometry_by_side(
     {
         return Err(why);
     }
-    findings.extend(keep_sides_apart(&mut g.by_side, used.first(), bottom, tool.diameter));
     Ok((g, used, findings))
-}
-
-/// An outline cut from outside that stands within one cut from inside (a boss in a pocket): the
-/// pass round the boss is kept out of the pocket's wall, and the pass along the wall out of the
-/// boss, down to `bottom`. The picks of one side say nothing of the other's by themselves.
-/// Gives the note for two outlines of different sides that touch.
-fn keep_sides_apart(groups: &mut [solidcraft_cam_toolpath::SideGroup], body: Option<&String>, bottom: f64, diameter: f64) -> Option<Finding> {
-    use solidcraft_math::prelude::*;
-    // Each whole outline: its group, whether it is cut from inside, itself, and its height.
-    let mut all: Vec<(usize, bool, Region2, f64)> = Vec::new();
-    for (k, group) in groups.iter().enumerate().filter(|(_, g)| g.side != Side::On) {
-        let g = &group.geometry;
-        let top = g.top.unwrap_or(0.0);
-        let inside = group.side == Side::Inside;
-        all.extend(g.regions.iter().enumerate().map(|(i, r)| (k, inside, r.clone(), g.region_tops.get(i).copied().unwrap_or(top))));
-        all.extend(g.openings.iter().map(|r| (k, true, r.clone(), top)));
-    }
-    let name = body.cloned().unwrap_or_default();
-    let mut touch = None;
-    for (k, _, boss, z) in all.iter().filter(|o| !o.1) {
-        for (j, _, pocket, over) in all.iter().filter(|o| o.1 && o.0 != *k) {
-            if solidcraft_cam_toolpath::contour::stands_inside(&Solidcore, boss, pocket).unwrap_or(false) {
-                let mut keep = |of: usize, regions: Vec<Region2>, top: f64| {
-                    if top - bottom >= THIN_SLAB
-                        && let Some(g) = groups.get_mut(of)
-                    {
-                        g.geometry.own_part.push(OwnSection { name: name.clone(), regions, bottom, top, over: None });
-                    }
-                };
-                keep(*j, vec![boss.clone()], *z);
-                keep(*k, wall_round(pocket, 2.0 * diameter).into_iter().collect(), *over);
-            } else if touch.is_none() {
-                let near = |p: Vec2| pocket.outer.segs.iter().any(|s| s.distance_to(p) < 1e-3);
-                let ends = boss.outer.segs.iter().flat_map(|s| [s.start(), s.point_at(0.5)]);
-                touch = ends.into_iter().find(|p| near(*p)).map(|p| {
-                    let text = "Two picked outlines cut on different sides touch here: check the wall between them";
-                    Finding { at: [p.x, p.y, *z], kind: FindingKind::note(text, &[]) }
-                });
-            }
-        }
-    }
-    touch
-}
-
-/// What stands round `pocket`'s outline, `wide` past it every way.
-fn wall_round(pocket: &Region2, wide: f64) -> Option<Region2> {
-    use solidcraft_math::prelude::*;
-    let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
-    for b in pocket.outer.segs.iter().map(Seg2::bounds) {
-        lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
-        hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
-    }
-    let (lo, hi) = (lo - Vec2::new(wide, wide), hi + Vec2::new(wide, wide));
-    if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
-        return None;
-    }
-    let at = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
-    let sides = at.iter().zip(at.iter().cycle().skip(1)).map(|(a, b)| Seg2::Line { a: *a, b: *b }).collect();
-    let hole = pocket.outer.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>()?;
-    Some(Region2 { outer: Loop2 { segs: sides }, holes: vec![Loop2 { segs: hole }] })
 }
 
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
