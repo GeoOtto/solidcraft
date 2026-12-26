@@ -681,8 +681,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     place.earlier = earlier_setups(program, None);
     // The next side usually runs on the same machine, off the same offset, in the same material.
     let last = program["setups"].as_array().and_then(|s| s.last()).unwrap_or(&Value::Null);
-    let material =
-        crate::manufacture_material::carried_fields(last).unwrap_or_else(|| crate::manufacture_material::new_fields(&app.session.doc, &place.part));
+    let material = crate::manufacture_material::next_fields(&app.session.doc, &place.part, last);
     SetupForm {
         editing: None,
         shop_reach: Default::default(),

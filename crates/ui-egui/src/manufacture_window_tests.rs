@@ -459,6 +459,12 @@ fn a_later_setup_starts_with_the_last_ones_offset_and_material() {
     // Cleared, a new setup sends no material at all.
     third.material.pick = 0;
     assert!(setup_params(&h.app.session.doc, &third).unwrap().get("material").is_none());
+    // Another part of the design comes with its own material, and without one the last setup's.
+    let last = program(&mut h.app)["setups"][1].clone();
+    h.app.session.doc_mut().materials.insert("Other".into(), "6061-T6".into());
+    let of = |part: &str| crate::manufacture_material::next_fields(&h.app.session.doc, &[part.to_string()], &last);
+    assert_eq!((of("Other").text.as_str(), of("Other").id()), ("6061-T6", None));
+    assert_eq!(of("Third").id(), Some("steel-1018"));
 }
 
 /// Verify Vera, 2026-12-25: a form that doesn't read said the last setup's sides were cut, and a

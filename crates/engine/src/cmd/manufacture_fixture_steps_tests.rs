@@ -73,13 +73,15 @@ fn a_jaw_split_before_is_not_split_again() {
     let whole = ([0.0; 3], [141.0, 43.0, 53.0]);
     // Stopped: the whole jaw, and that is not kept.
     assert_eq!(boxes(&jaw, whole, &|| true), vec![whole]);
-    assert!(kept(&jaw, whole).is_none());
+    assert!(kept(true, &jaw, whole).is_none());
     let found = boxes(&jaw, whole, &|| false);
     assert_eq!(found.len(), 2, "{found:?}");
-    assert_eq!(kept(&jaw, whole), Some(found));
+    assert_eq!(kept(true, &jaw, whole), Some(found));
+    // What it was as a jaw is no answer for it as a plain body.
+    assert!(kept(false, &jaw, whole).is_none());
     // Another jaw in the same box, its step deeper, is another jaw.
     let deeper = with(BoolOp::Cut, &block([0.0; 3], [141.0, 43.0, 53.0]), &block([-1.0, 20.0, 30.0], [142.0, 44.0, 54.0]));
-    assert!(kept(&deeper, whole).is_none());
+    assert!(kept(true, &deeper, whole).is_none());
 }
 
 /// `body` slid by `by`, as the setup puts a jaw where it stands.
@@ -103,7 +105,7 @@ fn a_jaw_with_bolt_holes_is_known_again_too() {
         [("placed", slid(&jaw, here), here, false), ("placed again", slid(&jaw, here), here, true), ("moved", slid(&jaw, there), there, false)]
     {
         let whole = at(by);
-        assert_eq!(kept(&body, whole).is_some(), known, "{name}");
+        assert_eq!(kept(true, &body, whole).is_some(), known, "{name}");
         let start = std::time::Instant::now();
         let n = boxes(&body, whole, &|| false).len();
         println!("{name}: {n} boxes in {:?}, {} faces", start.elapsed(), body.face_count());

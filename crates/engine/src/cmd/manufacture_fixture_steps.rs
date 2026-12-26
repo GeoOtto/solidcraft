@@ -34,6 +34,8 @@ static SPLIT: Mutex<Vec<Split>> = Mutex::new(Vec::new());
 
 /// A body as it was split, with the boxes found.
 struct Split {
+    /// Read as a jaw ([`boxes`]) and not as a plain body ([`body_boxes`]): the two may differ.
+    jaw: bool,
     body: Body,
     whole: Corners,
     boxes: Vec<Corners>,
@@ -42,13 +44,13 @@ struct Split {
 /// The boxes of `body`, whose box is `whole`: one per level and piece of a stepped body, `whole`
 /// alone for a plain block, for one that can't be split, and once stopped.
 pub(super) fn boxes(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Vec<Corners> {
-    if let Some(boxes) = kept(body, whole) {
+    if let Some(boxes) = kept(true, body, whole) {
         return boxes;
     }
     let boxes = split(body, whole, cancel).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole]);
     // A stopped split is no answer to keep.
     if !cancel() {
-        keep(body, whole, &boxes);
+        keep(true, body, whole, &boxes);
     }
     boxes
 }
@@ -61,7 +63,7 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     if levels.is_empty() {
         return vec![whole];
     }
-    if let Some(boxes) = kept(body, whole) {
+    if let Some(boxes) = kept(false, body, whole) {
         return boxes;
     }
     // A mesh, an open sheet and a body in several shells stay one box.
@@ -78,7 +80,7 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     if boxes.len() < 2 {
         boxes = vec![whole];
     }
-    keep(body, whole, &boxes);
+    keep(false, body, whole, &boxes);
     boxes
 }
 
@@ -121,9 +123,9 @@ fn edge_of(body: &Body, i: usize, tolerance: f64) -> Option<Edge> {
     Some(Edge::Within((center.map(|c| c - r), center.map(|c| c + r))))
 }
 
-fn keep(body: &Body, whole: Corners, boxes: &[Corners]) {
+fn keep(jaw: bool, body: &Body, whole: Corners, boxes: &[Corners]) {
     if let Ok(mut all) = SPLIT.lock() {
-        all.push(Split { body: body.clone(), whole, boxes: boxes.to_vec() });
+        all.push(Split { jaw, body: body.clone(), whole, boxes: boxes.to_vec() });
         if all.len() > KEPT {
             all.remove(0);
         }
@@ -131,9 +133,9 @@ fn keep(body: &Body, whole: Corners, boxes: &[Corners]) {
 }
 
 /// The boxes found before for the same body in the same place.
-fn kept(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
+fn kept(jaw: bool, body: &Body, whole: Corners) -> Option<Vec<Corners>> {
     let all = SPLIT.lock().ok()?;
-    all.iter().rev().find(|was| was.whole == whole && body.same_content(&was.body)).map(|was| was.boxes.clone())
+    all.iter().rev().find(|was| was.jaw == jaw && was.whole == whole && body.same_content(&was.body)).map(|was| was.boxes.clone())
 }
 
 fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<Corners>> {
