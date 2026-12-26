@@ -3470,16 +3470,17 @@ fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_
 fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
     const IN: f64 = 25.4;
     let fixture = |name: &'static str, [x0, y0, x1, y1]: [f64; 4], top: f64| (name, [x0 * IN, y0 * IN, -3.0 * IN], [x1 * IN, y1 * IN, top * IN]);
-    let made = |deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| {
+    let made_at = |step: f64, deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| {
         let mut su = setup();
         su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [5.0 * IN, deep * IN, 0.0], tenon: None };
         let mut mill = tool();
         (mill.kind, mill.diameter, mill.shaft_diameter) = (ToolKind::FaceMill, 2.0 * IN, 2.0 * IN);
-        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.05 * IN, 1.4 * IN) };
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, step * IN, 1.4 * IN) };
         let picked = face.map(|[a, b, c, d]| region(rect(a * IN, b * IN, (c - a) * IN, (d - b) * IN), vec![]));
         let geometry = Geometry { regions: picked.into_iter().collect(), ..Default::default() };
         generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, &geometry, None, Some(&Boxes(fx, vec![])), Stop::NEVER).unwrap()
     };
+    let made = |deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| made_at(0.05, deep, face, ends, fx);
     let says = |tp: &Toolpath, words: &str| {
         let note = |f: &Finding| if let FindingKind::Note { text, lengths } = &f.kind { text.contains(words).then(|| lengths.clone()) } else { None };
         tp.findings.iter().find_map(note)
@@ -3509,6 +3510,14 @@ fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
     let (least, most) = (xs.iter().copied().fold(9.0, f64::min), xs.iter().copied().fold(0.0, f64::max));
     assert!(least <= 1.0 && most >= 4.0, "{xs:?}");
     assert!(red(&tp).is_empty() && says(&tp, "rings").is_none() && says(&tp, "is left along it").is_none(), "{:?}", tp.findings);
+
+    // Their tops between the two depths: still the way that is clear at both, not a stop over them.
+    let between = |x0: f64, x1: f64| fixture("stop", [x0, 0.0, x1, 5.0], -0.035);
+    let tp = made_at(0.025, 5.0, None, None, vec![between(-1.0, -0.5), between(5.5, 6.0)]);
+    assert!(long(&tp).iter().all(|[a, b]| (a[0] - b[0]).abs() < 1e-9), "along Y: {:?}", long(&tp));
+    assert!(red(&tp).is_empty(), "{:?}", tp.findings);
+    let low = tp.moves.iter().map(|m| m.to[2]).fold(0.0, f64::min);
+    assert!((low + 0.05 * IN).abs() < 1e-9, "{low}");
 
     // 2. One jaw high, the other .050 under the face: over the low one, and how close is said.
     let low_jaw = || fixture("low jaw", [0.0, 4.7, 5.0, 7.0], -0.1);
