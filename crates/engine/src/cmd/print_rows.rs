@@ -62,6 +62,7 @@ pub static COMMANDS: &[CommandSpec] = &[
 
 fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
     let request: PrintRowsParams = crate::schema::read(ROWS, p)?;
+    let round = super::print_places::RoundFaces::default();
     let prints = s
         .doc
         .manufacture
@@ -71,7 +72,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|r| {
             let told = super::print_settle::together_kept(s, r);
             let rows: Vec<PrintRowListed> =
-                r.rows.iter().map(|row| listed(s, &r.laid, row, told.as_ref().and_then(|t| t.get(&row.number)))).collect();
+                r.rows.iter().map(|row| listed(s, &r.laid, &round, row, told.as_ref().and_then(|t| t.get(&row.number)))).collect();
             PrintListed {
                 plane: r.plane,
                 name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
@@ -90,8 +91,14 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// `laid`: the views of its print laid on the part. `told`: what the whole print says of its place.
-fn listed(s: &Session, laid: &[LaidView], row: &PrintRow, told: Option<&super::print_settle::Together>) -> PrintRowListed {
+/// `laid`: the views of its print laid on the part. `round`: the round faces of the model. `told`: what the whole print says of its place.
+fn listed(
+    s: &Session,
+    laid: &[LaidView],
+    round: &super::print_places::RoundFaces,
+    row: &PrintRow,
+    told: Option<&super::print_settle::Together>,
+) -> PrintRowListed {
     use super::print_settle::Together;
     let ready = match told {
         Some(Together::At(_)) => is_confirmed(row) || super::print_accept::waits_for_a_place(row),
@@ -161,14 +168,21 @@ fn listed(s: &Session, laid: &[LaidView], row: &PrintRow, told: Option<&super::p
             .map(|z| {
                 z.candidates
                     .iter()
-                    .map(|c| {
+                    .enumerate()
+                    .map(|(k, c)| {
+                        // Told which it is, it is on its own faces and no others of its size.
+                        let faces = if k == 0 && (state == "accepted" || z.status == "matched") {
+                            super::print_places::faces_meant(s, round, row, c)
+                        } else {
+                            c.faces.iter().map(|f| (f.body.clone(), f.index)).collect()
+                        };
                         let (how, also) = model.as_ref().map(|st| super::print_measure::ways(st, c, z)).unwrap_or_default();
                         PrintSizeListed {
                             what: c.what.clone(),
                             model_mm: c.size,
                             how: how.map(str::to_owned),
                             also,
-                            faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                            faces: faces.into_iter().map(|(body, index)| PrintFaceListed { body, index }).collect(),
                         }
                     })
                     .collect()
