@@ -161,14 +161,21 @@ fn listed(s: &Session, laid: &[LaidView], row: &PrintRow, told: Option<&super::p
             .map(|z| {
                 z.candidates
                     .iter()
-                    .map(|c| {
+                    .enumerate()
+                    .map(|(k, c)| {
+                        // Told which it is, it is on its own faces and no others of its size.
+                        let faces = if k == 0 && (state == "accepted" || z.status == "matched") {
+                            super::print_places::faces_meant(s, row, c)
+                        } else {
+                            c.faces.iter().map(|f| (f.body.clone(), f.index)).collect()
+                        };
                         let (how, also) = model.as_ref().map(|st| super::print_measure::ways(st, c, z)).unwrap_or_default();
                         PrintSizeListed {
                             what: c.what.clone(),
                             model_mm: c.size,
                             how: how.map(str::to_owned),
                             also,
-                            faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                            faces: faces.into_iter().map(|(body, index)| PrintFaceListed { body, index }).collect(),
                         }
                     })
                     .collect()

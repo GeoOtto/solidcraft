@@ -213,17 +213,24 @@ pub(super) fn own_size(s: &Session, size: &PrintCandidate, place: &PrintPlace) -
     })
 }
 
-/// A hole at each centre: its wall faces and the way its open end faces. Two holes from opposite
-/// sides on one axis each take the faces nearer their own end.
-fn holes(s: &Session, radius: f64, at: &[[f64; 3]]) -> Option<Vec<PrintPlace>> {
+/// A round face of a hole: which, a point on its axis at the middle of its run, the axis, and half
+/// the run.
+struct Wall {
+    body: String,
+    index: usize,
+    middle: [f64; 3],
+    axis: [f64; 3],
+    half: f64,
+}
+
+/// The round faces of `radius` on the axis of each centre, each with the centre nearest it.
+fn walls(s: &Session, radius: f64, at: &[[f64; 3]]) -> Option<Vec<Vec<Wall>>> {
     if at.is_empty() || at.len() > MAX_PLACES {
         return None;
     }
     let st = s.world_state().ok()?;
-    // Each centre's faces: the face, and a point on its axis within its run.
-    let mut walls: Vec<Vec<(PrintFace, [f64; 3], [f64; 3])>> = vec![Vec::new(); at.len()];
+    let mut walls: Vec<Vec<Wall>> = at.iter().map(|_| Vec::new()).collect();
     for b in st.bodies.iter().filter(|b| !b.body.is_mesh()) {
-        let names = std::cell::OnceCell::new();
         for index in 0..b.body.face_count().min(super::print_match::MAX_FACES) {
             let (origin, axis) = match solidcraft_kernel::face_surface(&b.body, index) {
                 Some(FaceSurface::Cylinder { origin, axis, radius: r }) if (r - radius).abs() <= SAME_MM => (arr(origin), arr(axis.into())),
@@ -246,18 +253,63 @@ fn holes(s: &Session, radius: f64, at: &[[f64; 3]]) -> Option<Vec<PrintPlace>> {
                 .filter(|k| off_line(at[*k], origin, axis) <= SAME_MM)
                 .min_by(|j, k| apart(at[*j], middle).total_cmp(&apart(at[*k], middle)));
             if let Some(k) = near {
-                let names = names.get_or_init(|| solidcraft_doc::naming::face_names(b));
-                let face = PrintFace { body: b.name.clone(), index, name: names.get(index).cloned() };
-                walls[k].push((face, middle, axis));
+                walls[k].push(Wall { body: b.name.clone(), index, middle, axis, half: 0.5 * (hi - lo) });
             }
         }
     }
-    let place = |(at, walls): (&[f64; 3], Vec<(PrintFace, [f64; 3], [f64; 3])>)| {
-        let (_, middle, axis) = walls.first()?;
-        let out = if along(*at, *axis, *middle) > 0.0 { turned(*axis) } else { *axis };
-        Some(PrintPlace { sub: 0, at: *at, out, faces: walls.into_iter().map(|(f, ..)| f).collect() })
+    Some(walls)
+}
+
+/// A hole at each centre: its wall faces and the way its open end faces. Two holes from opposite
+/// sides on one axis each take the faces nearer their own end.
+fn holes(s: &Session, radius: f64, at: &[[f64; 3]]) -> Option<Vec<PrintPlace>> {
+    let walls = walls(s, radius, at)?;
+    let st = s.world_state().ok()?;
+    let mut names: std::collections::HashMap<String, std::sync::Arc<Vec<String>>> = std::collections::HashMap::new();
+    let mut place = |(at, walls): (&[f64; 3], Vec<Wall>)| {
+        let first = walls.first()?;
+        let out = if along(*at, first.axis, first.middle) > 0.0 { turned(first.axis) } else { first.axis };
+        let mut faces = Vec::with_capacity(walls.len());
+        for w in walls {
+            let named = names.entry(w.body.clone()).or_insert_with(|| st.body(&w.body).map(solidcraft_doc::naming::face_names).unwrap_or_default());
+            faces.push(PrintFace { name: named.get(w.index).cloned(), body: w.body, index: w.index });
+        }
+        Some(PrintPlace { sub: 0, at: *at, out, faces })
     };
-    at.iter().zip(walls).map(place).collect()
+    at.iter().zip(walls).map(&mut place).collect()
+}
+
+/// The faces a row's own size is on, once it is told which, for lighting: its numbered places',
+/// else the ones it was measured on, else the round faces of each hole its centres say. A bore of
+/// the same size further along the same axis is another hole: only the one nearest its centre and
+/// what touches that count.
+pub(super) fn faces_meant(s: &Session, row: &PrintRow, size: &PrintCandidate) -> Vec<(String, usize)> {
+    let of = |f: &PrintFace| (f.body.clone(), f.index);
+    if !row.places.is_empty() {
+        return row.places.iter().flat_map(|p| &p.faces).map(of).collect();
+    }
+    if !size.faces.is_empty() || !matches!(size.what.as_str(), "hole" | "counterbore" | "countersink") {
+        return size.faces.iter().map(of).collect();
+    }
+    let walls = walls(s, size.size / 2.0, &size.at).unwrap_or_default();
+    size.at.iter().zip(walls).flat_map(|(at, walls)| one_bore(*at, walls)).map(|w| (w.body, w.index)).collect()
+}
+
+/// Of round faces on one axis, the one nearest `at` along it and those that touch it end to end.
+fn one_bore(at: [f64; 3], mut walls: Vec<Wall>) -> Vec<Wall> {
+    let gap = |from: [f64; 3], half: f64, w: &Wall| (along(w.middle, w.axis, from).abs() - w.half - half).max(0.0);
+    let off = |w: &Wall| (gap(at, 0.0, w), apart(at, w.middle));
+    let nearest = (0..walls.len()).min_by(|j, k| {
+        let (a, b) = (off(&walls[*j]), off(&walls[*k]));
+        // Two that end at the same point tell apart by which is mostly there.
+        if (a.0 - b.0).abs() <= SAME_MM { a.1.total_cmp(&b.1) } else { a.0.total_cmp(&b.0) }
+    });
+    let Some(nearest) = nearest else { return Vec::new() };
+    let mut bore = vec![walls.swap_remove(nearest)];
+    while let Some(k) = walls.iter().position(|w| bore.iter().any(|b| b.body == w.body && gap(b.middle, b.half, w) <= SAME_MM)) {
+        bore.push(walls.swap_remove(k));
+    }
+    bore
 }
 
 /// A place for each chamfer face, both halves of a round one as one.

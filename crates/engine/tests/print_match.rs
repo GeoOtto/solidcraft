@@ -3465,6 +3465,64 @@ fn a_diameter_drawn_across_a_bores_walls_goes_to_that_bore() {
             (place["center"][0].as_f64().unwrap() / IN * 1e4).round() / 1e4
         });
         assert_eq!(at, center, "drawn across {across}: {row} {settled}");
+        // Accepted, its row lights that bore's wall and not the other's.
+        if let Some(center) = center {
+            let number = row["number"].as_u64().unwrap();
+            let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number, "plus_mm": 0.1, "minus_mm": 0.1}]}));
+            assert!(done["left"] == json!([]) && done["accepted"][0]["kept_as_note"].is_null(), "{done}");
+            let lit = lit_axes(&mut s, plane, number);
+            assert!(!lit.is_empty() && lit.iter().all(|p| (p[0] / IN - center).abs() < 1e-6), "{center}: {lit:?}");
+        }
+    }
+}
+
+/// A point on the axis of each round face the row of this number lights, at the middle of its run.
+fn lit_axes(s: &mut Session, plane: u64, number: u64) -> Vec<[f64; 3]> {
+    let reply = run(s, "print.rows", json!({}));
+    let print = reply["prints"].as_array().unwrap().iter().find(|p| p["plane"] == plane).unwrap().clone();
+    let row = print["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).unwrap();
+    let state = s.model.state();
+    let faces = row["sizes"][0]["faces"].as_array().into_iter().flatten();
+    faces
+        .map(|f| {
+            let body = &state.bodies.iter().find(|b| b.name == f["body"].as_str().unwrap()).unwrap().body;
+            let index = usize::try_from(f["index"].as_u64().unwrap()).unwrap();
+            let Some(solidcraft_kernel::FaceSurface::Cylinder { origin, .. }) = solidcraft_kernel::face_surface(body, index) else {
+                panic!("not round: {f}")
+            };
+            let loops = body.topology().face_edge_loops(index).unwrap();
+            let heights: Vec<f64> = loops
+                .iter()
+                .flatten()
+                .filter_map(|(e, _)| body.edge_curve(usize::try_from(*e).unwrap()))
+                .flat_map(|c| c.interval().map(|t| c.point(t).unwrap().z))
+                .collect();
+            let (lo, hi) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(*z), hi.max(*z)));
+            [origin.x, origin.y, 0.5 * (lo + hi)]
+        })
+        .collect()
+}
+
+/// Two blind bores of one size on one axis, from the top and from below: a row accepted at the top
+/// one lights its wall, never the lower one's, which would read as the wrong hole.
+#[test]
+fn an_accepted_row_lights_its_own_bore_of_two_in_line() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 50}));
+    for base in [40.0, 0.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 6, "height": 10, "base": [30, 20, base], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let bore = json!({"number": 1, "page": 1, "kind": "hole", "value": 12.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["\u{00D8}12.0"]});
+    let plane = run(&mut s, "print.to_model", print_of(json!([bore]), "mm"))["plane"].as_u64().unwrap();
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert_eq!(done["left"], json!([]), "{done}");
+    // As it is kept once the print's own line has told which of the two it is.
+    for (from, middle) in [(50.0, 45.0), (0.0, 5.0)] {
+        let first = &mut row_of(&mut s, 1).size.as_mut().unwrap().candidates[0];
+        assert_eq!(first.what, "hole");
+        first.at = vec![[30.0, 20.0, from]];
+        let lit = lit_axes(&mut s, plane, 1);
+        assert!(!lit.is_empty() && lit.iter().all(|p| (p[2] - middle).abs() < 1e-6), "from {from}: {lit:?}");
     }
 }
 
