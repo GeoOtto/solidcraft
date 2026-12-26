@@ -3729,6 +3729,7 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: true,
+        bottom_face: None,
         feed_height: None,
     };
     let (g, used, left) = geometry(&st, su, &frame, &strategy, &serde_json::from_value::<Tool>(end_mill("T1")).unwrap()).unwrap();
@@ -3738,6 +3739,75 @@ fn a_hole_over_another_flange_is_not_drilled_on_to_the_stocks_bottom() {
     let depths: Vec<f64> =
         g.holes.iter().map(|h| (solidcraft_cam_toolpath::drill::to_stock_bottom(h, floor - 50.0).depth * 1e6).round() / 1e6).collect();
     assert_eq!(depths, [10.0, 60.0, 10.0, 10.0, 10.0], "{:?}", g.holes);
+}
+
+/// Holes in the upper flange of the same C shape, drilled down to a picked face: the lower
+/// flange's underside or its top, through the air between, and said where the lower one has no hole.
+#[test]
+fn holes_are_drilled_down_to_the_face_picked_for_their_bottom() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 60, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 50, "width": 40, "height": 40, "corner": [10, 0, 10], "operation": "cut", "targets": ["Part"]}));
+    for (x, height) in [(20, 10), (40, 60)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 3, "height": height, "base": [x, 10, 60], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    );
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let faces = |pick: &dyn Fn(&FaceSurface) -> bool| -> Vec<String> {
+        (0..names.len())
+            .filter(|i| solidcraft_kernel::face_surface(&b.body, *i).is_some_and(|f| pick(&f)))
+            .map(|i| format_geometry_ref("Part", &names[i]))
+            .collect()
+    };
+    let level =
+        |z: f64| faces(&|f| matches!(f, FaceSurface::Plane { normal, point } if normal.z.abs() > 0.99 && (point.z - z).abs() < 1e-9)).remove(0);
+    // The wall in the upper flange: the one that starts highest.
+    let wall_at = |x: f64| {
+        let walls = faces(&|f| matches!(f, FaceSurface::Cylinder { origin, .. } if (origin.x - x).abs() < 1e-6));
+        let top = |w: &String| drilled(&s, std::slice::from_ref(w), false).unwrap()[0].0;
+        walls.into_iter().max_by(|a, b| top(a).total_cmp(&top(b))).unwrap()
+    };
+    let holes = vec![wall_at(20.0), wall_at(40.0)];
+    let round = holes[0].clone();
+    let su = &s.doc.manufacture.setups[0];
+    let frame = Frame::of_wcs(&su.wcs).unwrap();
+    let to = |face: String| {
+        let strategy = Strategy::Drill {
+            holes: holes.clone(),
+            cycle: solidcraft_doc::manufacture::model::DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            bottom_face: Some(face),
+            feed_height: None,
+        };
+        let (g, _, left) = geometry(&st, su, &frame, &strategy, &serde_json::from_value::<Tool>(end_mill("T1")).unwrap()).unwrap();
+        let depths: Vec<f64> = g.holes.iter().map(|h| (h.depth * 1e6).round() / 1e6).collect();
+        let open: Vec<bool> = g.holes.iter().map(|h| h.open_depth > 0.0).collect();
+        (depths, open, serde_json::to_string(&left).unwrap())
+    };
+    let (depths, open, said) = to(level(0.0));
+    assert_eq!((depths, open), (vec![60.0, 60.0], vec![false, true]));
+    assert_eq!(said.matches("Drills on through the part under this hole").count(), 1, "{said}");
+    let (depths, open, said) = to(level(10.0));
+    assert_eq!((depths, open, said.as_str()), (vec![50.0, 50.0], vec![false, true], "[]"));
+    // The face over the holes, and one that isn't flat: each hole's own depth, and said.
+    let (depths, _, said) = to(level(60.0));
+    assert!(depths == [10.0, 10.0] && said.matches("is not under this hole").count() == 2, "{depths:?} {said}");
+    let (depths, _, said) = to(round);
+    assert!(depths == [10.0, 10.0] && said.contains("is not a flat face square to the tool"), "{depths:?} {said}");
 }
 
 /// Each hole a drill operation on `holes` reads: (top, depth).
@@ -3753,6 +3823,7 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
@@ -3822,6 +3893,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
         tip_through: false,
         break_through: 1.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();

@@ -1786,7 +1786,7 @@ pub(super) fn rebuild(
             };
             // A drill has no heights, step-downs or stock to leave: only the cycle can be a default.
             defaults.retain(|d| *d == "cycle");
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, feed_height: None }
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, bottom_face: None, feed_height: None }
         }
     };
     let waits = matches!(strategy, Strategy::Flow3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty();

@@ -663,6 +663,8 @@ pub struct OperationForm {
     /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
     /// then the point and this much past it.
     pub drill_depth: usize,
+    /// The flat face a saved drilling goes down to; kept as it was read.
+    pub drill_bottom_face: Option<String>,
     pub tip_through: bool,
     /// Drilling: how far (mm) the drill can go on under every picked hole before it meets the
     /// part; none where a hole can't be read, or while they are being read ([`refresh_under`]).
@@ -1286,6 +1288,7 @@ impl OperationForm {
             drill_feed_height: len(ShopDefaults::default().drill_feed_above),
             drill_feed_height_unset: false,
             drill_depth: 0,
+            drill_bottom_face: None,
             tip_through: false,
             open_under: PartRead::default(),
             under_metal: PartRead::default(),
@@ -1751,11 +1754,12 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height } => {
                 self.geometry = holes.clone();
                 self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
                 self.drill_feed_height_unset = feed_height.is_none();
                 self.drill_depth = usize::from(*to_stock_bottom);
+                self.drill_bottom_face.clone_from(bottom_face);
                 self.tip_through = *tip_through;
                 self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
@@ -3355,6 +3359,7 @@ impl OperationForm {
                     tip_through: self.tip_through,
                     break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
                     to_stock_bottom: self.drill_depth == 1,
+                    bottom_face: self.drill_bottom_face.clone(),
                     feed_height: (!as_saved).then_some(above),
                 }
             }

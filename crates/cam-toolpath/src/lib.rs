@@ -1341,7 +1341,7 @@ fn made<K: Regions>(
             findings.extend(off.note);
             moves
         }
-        Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, bottom_face, feed_height, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -1361,7 +1361,7 @@ fn made<K: Regions>(
             let stock_bottom = face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2];
             let reached: Vec<drill::Hole> = geometry_holes
                 .iter()
-                .map(|h| if *to_stock_bottom && chamfer.is_none() { drill::to_stock_bottom(h, stock_bottom) } else { *h })
+                .map(|h| if *to_stock_bottom && bottom_face.is_none() && chamfer.is_none() { drill::to_stock_bottom(h, stock_bottom) } else { *h })
                 .collect();
             // Rapids between holes run above the stock, and never below the highest R plane.
             let top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining)?;

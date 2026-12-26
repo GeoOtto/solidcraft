@@ -345,6 +345,7 @@ fn hole_strategies_hear_stop() {
         tip_through: false,
         break_through: 0.0,
         to_stock_bottom: false,
+        bottom_face: None,
         feed_height: None,
     };
     both("drill", drills, &tool(ToolKind::Drill, 0.125 * IN), &Geometry { holes, ..Geometry::default() });
