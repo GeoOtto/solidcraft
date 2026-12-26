@@ -64,7 +64,7 @@ pub(crate) fn vise_with_housing(dir: &std::path::Path) -> (FixtureDef, Session) 
     block("Housing", [-60.0, -90.0, 50.0], [120.0, 60.0, 28.5]);
     block("Fixed", [-60.0, -20.0, 50.0], [120.0, 20.0, 40.0]);
     block("Moving", [-60.0, 50.0, 50.0], [120.0, 20.0, 40.0]);
-    block("Nut", [-25.0, 10.0, 0.0], [50.0, 30.0, 71.6]);
+    block("Nut", [-60.0, 10.0, 0.0], [120.0, 30.0, 71.6]);
     run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
     let path = dir.join("vise.step");
     run("file.export", json!({"path": path.to_string_lossy()}));
