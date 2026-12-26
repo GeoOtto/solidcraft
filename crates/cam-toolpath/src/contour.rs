@@ -12,6 +12,7 @@ use crate::clip::{self, Fence, Run};
 use crate::comp::{self, Comp, CompLog};
 use crate::fixtures::KeepOut;
 use crate::geom2::{TOL, arc_meets_seg, check_regions, length, restart_loop, seg_meets_seg, split_full_circles};
+use crate::heavy::{Heavy, Standing};
 use crate::offset::offset_regions_until;
 use crate::remaining::{Remaining, grown, section_of};
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels};
@@ -152,6 +153,7 @@ pub fn contour_passes<K: Regions>(
         None,
         None,
         None,
+        false,
         feeds,
         stop,
     )
@@ -180,7 +182,9 @@ pub fn contour_passes<K: Regions>(
 /// ramp, which would leave a wedge under it. A gap so short that feeding across it is quicker
 /// than lifting and feeding down again is fed across. The passes
 /// that make the wall stay whole: every finishing pass, or with none the last roughing pass. Stock
-/// that can't be read leaves full laps, and a note says so.
+/// that can't be read leaves full laps, and a note says so. With `full_passes` every pass goes all
+/// the way round, whatever stock is there. Either way a roughing pass that cuts a lot wider than
+/// its stepover is said ([`crate::heavy`]).
 ///
 /// The finishing passes go round at the full depth, or, where the wall is deeper than the tool's
 /// `flutes` (mm; `None`: not known), at as few even depths as stay within them, each pass all the
@@ -201,6 +205,7 @@ pub fn contour_passes_around<K: Regions>(
     keep: Option<&KeepOut>,
     comp: Option<&Comp>,
     remaining: Option<&dyn Remaining>,
+    full_passes: bool,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -313,6 +318,7 @@ pub fn contour_passes_around<K: Regions>(
     let last = levels.len();
     let mut z_above = passes.top;
     let mut log = FenceLog::default();
+    let mut heavy = Heavy::new(stepovers, passes.stepover, cutter.radius, remaining.map_or(0.0, skin_of));
     // Roughing passes over every depth, and those of them no stock was there for.
     let (mut roughing, mut no_stock) = (0, 0);
     let fence_at = |z: f64| -> Result<Option<Vec<(String, Vec<Region2>)>>, ToolpathError> { keep.map(|k| k.at(kernel, z)).transpose() };
@@ -331,22 +337,18 @@ pub fn contour_passes_around<K: Regions>(
         // The stock from this depth up to the one above: what stood higher went at the depths
         // above, whose passes are the same.
         let band_top = if i == 0 { remaining.and_then(|r| r.top()).map_or(z_above, |t| t.max(z_above)) } else { z_above };
-        let read = |r: &dyn Remaining| {
-            // The last roughing pass before a finish leaves it nothing ([`stock_reach`]).
-            let to_finish = if finish.is_empty() { None } else { Some(stock_reach(kernel, r, z, band_top.max(z), cutter.radius, false, stop)?) };
-            Ok::<_, ToolpathError>((stock_reach(kernel, r, z, band_top.max(z), cutter.radius, true, stop)?, to_finish))
-        };
-        let reach = match remaining.map(read).transpose() {
-            Ok(reach) => reach,
+        let read = |r: &dyn Remaining| StockAt::read(kernel, r, (z, band_top.max(z)), cutter.radius, !finish.is_empty(), stop);
+        let at_depth = match remaining.map(read).transpose() {
+            Ok(at_depth) => at_depth,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(why) => {
                 remaining = None;
                 let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
-                let text = format!("Roughing passes cut full laps: the stock left could not be read ({why})");
-                findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                findings.push(Finding { at, kind: FindingKind::note(stock_unread(&why), &[]) });
                 None
             }
         };
+        let mut standing = at_depth.as_ref().map(|s| Standing::new(kernel, &s.section, cutter.radius, z));
         // Feeding across a gap this long takes no longer than the feed back down to depth: from the
         // feed height at the first depth, and below it from just over the depth cut before
         // ([`rapids_down`](crate::entry::rapids_down) rapids down to there).
@@ -363,10 +365,7 @@ pub fn contour_passes_around<K: Regions>(
                 let wall = finish.is_empty() && k + 1 == rough.len();
                 let tabs = tab_cut.as_ref().map(|t| (t, &mut dropped_tabs));
                 let more = rough[k + 1..].iter().any(Option::is_some);
-                let stock = reach.as_ref().filter(|_| !wall).map(|(skinned, to_finish)| {
-                    let (touch, reach) = to_finish.as_ref().filter(|_| !more).unwrap_or(skinned);
-                    clip::InStock { touch, reach, short }
-                });
+                let stock = at_depth.as_ref().filter(|_| !wall && !full_passes).map(|s| s.for_pass(more, short));
                 let round = Round {
                     lead_radius: passes.lead_radius,
                     z_above,
@@ -384,6 +383,10 @@ pub fn contour_passes_around<K: Regions>(
                     m.air |= log.met.air;
                     m.cut |= log.met.cut;
                 }
+                let ran = std::mem::take(&mut log.ran);
+                if let Some(standing) = standing.as_mut() {
+                    standing.cut(&ran, &mut heavy, stop)?;
+                }
             }
         }
         log.ended = None;
@@ -391,17 +394,13 @@ pub fn contour_passes_around<K: Regions>(
         no_stock += met.iter().filter(|m| m.air && !m.cut).count();
         z_above = z;
     }
-    // Said once, so a block bigger than the setup's stock is noticed before the wall pass meets
-    // all of it.
     if let Some(&z) = levels.last()
         && no_stock > 0
     {
         let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
-        let were = if roughing == 1 { "pass was" } else { "passes were" };
-        let text =
-            format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there");
-        findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+        findings.push(Finding { at, kind: FindingKind::note(passes_without_stock(no_stock, roughing), &[]) });
     }
+    findings.extend(heavy.finding());
     if let Some(&z) = levels.last()
         && !finish.is_empty()
     {
@@ -614,28 +613,79 @@ const STOCK_TOL: f64 = 0.1;
 /// depth is not stock: a tenth of what a machine can hold.
 const FLOOR_CUT: f64 = 1e-3;
 
-/// The tool centres where a tool of radius `radius` could touch `remaining` in the band
-/// `low..=high` (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. With `skin`,
+/// Said where the roughing passes can't be cut to the stock.
+pub(crate) fn stock_unread(why: &ToolpathError) -> String {
+    format!("Roughing passes cut full laps: the stock left could not be read ({why})")
+}
+
+/// Said once, so a block bigger than the setup's stock is noticed before the wall pass meets all
+/// of it.
+pub(crate) fn passes_without_stock(no_stock: usize, roughing: usize) -> String {
+    let were = if roughing == 1 { "pass was" } else { "passes were" };
+    format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there")
+}
+
+/// How much wider than the stock its reader may show it.
+pub(crate) fn skin_of(remaining: &dyn Remaining) -> f64 {
+    remaining.wall_skin() + remaining.section_spread(STOCK_TOL)
+}
+
+/// The stock at one depth, as the roughing passes there find it.
+pub(crate) struct StockAt {
+    /// The material from the depth up to the one above.
+    pub section: Vec<Region2>,
+    /// The tool centres that could touch it, and those near it, for a pass with another after it.
+    skinned: (Vec<Region2>, Vec<Region2>),
+    /// The same for the last roughing pass before a finish, which leaves it nothing
+    /// ([`stock_reach`]).
+    to_finish: Option<(Vec<Region2>, Vec<Region2>)>,
+}
+
+impl StockAt {
+    /// `remaining` between the heights `low` and `high`, for a tool of `radius`; `finish` when
+    /// finishing passes come after the roughing.
+    pub(crate) fn read<K: Regions>(
+        kernel: &K,
+        remaining: &dyn Remaining,
+        (low, high): (f64, f64),
+        radius: f64,
+        finish: bool,
+        stop: Stop,
+    ) -> Result<StockAt, ToolpathError> {
+        let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
+        let reach = |skin: bool| stock_reach(kernel, remaining, &section, radius, skin, stop);
+        let skinned = reach(true)?;
+        let to_finish = if finish { Some(reach(false)?) } else { None };
+        Ok(StockAt { section, skinned, to_finish })
+    }
+
+    /// Where a roughing pass is cut; `more` when another comes after it.
+    pub(crate) fn for_pass(&self, more: bool, short: f64) -> clip::InStock<'_> {
+        let (touch, reach) = self.to_finish.as_ref().filter(|_| !more).unwrap_or(&self.skinned);
+        clip::InStock { touch, reach, short }
+    }
+}
+
+/// The tool centres where a tool of radius `radius` could touch `section`, the material of
+/// `remaining` in a band of heights (outside them it cuts air), and the same with [`STOCK_MARGIN`] more. With `skin`,
 /// material no deeper than the stock's own excess (its skin and what a section adds) is not a touch,
 /// as it may not be there: a pass goes round no corner in the air, and the roughing pass after it
 /// takes what there was. A finish takes the wall's whole height at once, so nothing is left to it.
 fn stock_reach<K: Regions>(
     kernel: &K,
     remaining: &dyn Remaining,
-    low: f64,
-    high: f64,
+    section: &[Region2],
     radius: f64,
     skin: bool,
     stop: Stop,
 ) -> Result<(Vec<Region2>, Vec<Region2>), ToolpathError> {
-    let section = section_of(remaining, (low + FLOOR_CUT).min(high), high, STOCK_TOL)?;
     if section.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
     let skin = if skin { crate::rough3d::wall_skin_allowed(remaining.wall_skin(), remaining.section_spread(STOCK_TOL)) } else { 0.0 };
-    let touch = grown(kernel, &section, (radius - skin).max(0.5 * radius))?;
+    let touch = grown(kernel, section, (radius - skin).max(0.5 * radius))?;
     stop.check()?;
-    Ok((touch, grown(kernel, &section, radius + STOCK_MARGIN)?))
+    Ok((touch, grown(kernel, section, radius + STOCK_MARGIN)?))
 }
 
 /// Most roughing (or finishing) passes a contour takes (as `doc` caps them).
@@ -671,6 +721,8 @@ struct FenceLog {
     /// The loops cut without compensation.
     comp: CompLog,
     met: Met,
+    /// What a pass cut at its depth, stretch by stretch, less its leads.
+    ran: Vec<Vec<Seg2>>,
 }
 
 /// What a pass met: whether it left a stretch out for want of stock, and whether it cut any.
@@ -744,12 +796,13 @@ fn pass_round<K: Regions>(
                     } else {
                         // In no stock at all, left out; in any, cut whole.
                         if let Some(stock) = stock
-                            && clip::runs_in_stock(kernel, &segs, &[], stock, stop)?.iter().all(|r| !r.kept())
+                            && clip::runs_in_stock(kernel, &segs, true, &[], stock, stop)?.iter().all(|r| !r.kept())
                         {
                             log.met.air = true;
                             continue;
                         }
                         log.met.cut = true;
+                        log.ran.push(segs.clone());
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
                         comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;
@@ -763,12 +816,13 @@ fn pass_round<K: Regions>(
         if fence.is_some_and(|f| !f.is_empty()) || stock.is_some() {
             let f = fence.unwrap_or(&[]);
             let runs = match stock {
-                Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
+                Some(stock) => clip::runs_in_stock(kernel, &segs, true, f, stock, stop)?,
                 None => clip::runs(kernel, &segs, true, f, stop)?,
             };
             log.met.air |= runs.iter().any(|r| r.air);
             if runs.iter().any(|r| !r.kept()) {
                 log.met.cut |= runs.iter().any(|r| r.kept());
+                log.ran.extend(runs.iter().filter(|r| r.kept()).map(|r| r.segs.clone()));
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
@@ -783,6 +837,7 @@ fn pass_round<K: Regions>(
             }
         }
         log.met.cut = true;
+        log.ran.push(segs.clone());
         // On from the pass before, staying down.
         if steps_in
             && only.is_some()

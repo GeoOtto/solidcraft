@@ -1914,6 +1914,7 @@ mod tests {
             entry: None,
             open_chain: false,
             sides: given,
+            full_passes: false,
         };
         assert_eq!(check_strategy(&c(vec![])), Ok(()));
         assert_eq!(check_strategy(&c(vec![one("Part::e2")])), Ok(()));
@@ -1941,6 +1942,7 @@ mod tests {
             entry,
             open_chain: false,
             sides: vec![],
+            full_passes: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));

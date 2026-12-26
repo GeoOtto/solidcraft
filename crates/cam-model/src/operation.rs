@@ -290,6 +290,11 @@ pub enum Strategy {
         /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sides: Vec<LoopSide>,
+        /// Every roughing pass runs its whole length, over stock and air alike. False (older
+        /// files and the default): with two or more, each is cut only where stock stands. Left
+        /// out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full_passes: bool,
     },
     Pocket2d {
         faces: Vec<String>,

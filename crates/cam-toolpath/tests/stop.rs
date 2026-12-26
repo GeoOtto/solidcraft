@@ -281,6 +281,7 @@ fn contour_hears_stop() {
         tabs: None,
         entry: None,
         sides: vec![],
+        full_passes: false,
     };
     both("contour outside", st(Side::Outside, 20), &mill(), &of_regions());
     both("contour inside", st(Side::Inside, 20), &mill(), &of_regions());

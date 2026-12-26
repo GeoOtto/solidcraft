@@ -8117,3 +8117,34 @@ fn an_open_chain_on_a_step_narrower_than_the_tool_is_cut() {
         assert!(lo < -5.0 && hi > 85.0, "{wide} wide, {round} round: from {lo} to {hi}");
     }
 }
+
+/// Eight passes 2 apart along one side of a block with 5 of stock on it: the ones past the stock
+/// are left out, unless full passes are asked for.
+#[test]
+fn an_open_contours_roughing_passes_are_cut_where_the_stock_is() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 30, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let stock = json!({"side": 5.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": stock}));
+    let setup = setup["setup"].as_str().unwrap().to_string();
+    let side = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.z - 30.0).abs() < 1e-6);
+    let mut p = passes(30.0, 20.0);
+    p["stepover"] = json!(2.0);
+    let kind = |full: bool| json!({"kind": "three_axis", "strategy": "contour2d", "edges": [side], "passes": p, "side": "outside", "stepovers": 8, "open_chain": true, "full_passes": full});
+    let rows = |s: &mut Session, op: &str| {
+        let mut ys: Vec<i64> = cuts_at(s, op, 20.0).iter().map(|p| (p[1] * 100.0).round() as i64).collect();
+        ys.sort_unstable();
+        ys.dedup();
+        ys.len()
+    };
+    let left_out = |s: &mut Session, op: &str| {
+        let st = s.world_state().unwrap();
+        let (toolpath, _, _) = toolpath_with(s, &st, op, Stop::NEVER).unwrap();
+        toolpath.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("roughing passes were left out")))
+    };
+    let trimmed = add_op(&mut s, &setup, kind(false));
+    let full = add_op(&mut s, &setup, kind(true));
+    assert!(left_out(&mut s, &trimmed) && !left_out(&mut s, &full));
+    assert_eq!((rows(&mut s, &trimmed), rows(&mut s, &full)), (3, 8));
+}

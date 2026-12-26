@@ -29,11 +29,13 @@ use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::clip;
-use crate::contour::MAX_PASSES;
+use crate::contour::{self, MAX_PASSES, StockAt};
 use crate::fixtures::{KeepOut, PART_TOUCH};
 use crate::geom2::{TOL, restart_loop, split_full_circles};
 use crate::grow::{curves_meet, ending_at, moved_right, seg_gap, starting_at, winding};
+use crate::heavy::{Heavy, Standing};
 use crate::offset::{self, offset_regions_until};
+use crate::remaining::Remaining;
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels, probe};
 
 /// How far past the stock (beyond the tool's radius) an open chain's pass runs out (mm).
@@ -526,12 +528,26 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
 pub const PASS_LEFT_OUT_NOTE: &str =
     "The tool has no room for a pass farther off this edge, so it was left out: the next pass cuts its stock too, a heavier bite";
 
+/// How much of a roughing pass is cut.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// All of it: the pass that makes the wall.
+    Whole,
+    /// Where stock stands; `more` when another roughing pass comes after it.
+    ToStock { more: bool },
+}
+
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
 /// apart, at every depth of `passes`, then `finish_passes` `finish_stepover` apart, at the full depth
 /// or as few even depths as the tool's `flutes` (mm; `None`: not known) reach, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
 /// A pass away from an edge that the tool has no room for is left out with a note; an edge it does
 /// not fit beside at all is left out in red; no moves where that is all of them.
+///
+/// With `remaining`, the stock before the operation, roughing passes that step in toward the edge
+/// are cut only where it stands, as a closed contour's are
+/// ([`contour::contour_passes_around`]), unless `full_passes`; the pass that makes the wall stays
+/// whole. One that cuts a lot wider than its stepover is said ([`crate::heavy`]).
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -544,9 +560,13 @@ pub fn open_chain_passes<K: Regions>(
     flutes: Option<f64>,
     run: &RunOut<'_>,
     keep: Option<&KeepOut>,
+    remaining: Option<&dyn Remaining>,
+    full_passes: bool,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    // One roughing pass is not trimmed: only what steps in toward the edge.
+    let mut remaining = remaining.filter(|_| stepovers > 1);
     check_passes(passes)?;
     if chains.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -586,7 +606,7 @@ pub fn open_chain_passes<K: Regions>(
                     ),
                 });
             }
-            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?);
+            rough_paths.push((chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?, Cut::Whole));
             continue;
         }
         // Each pass with its run-out notes; `None` where the tool has no room for it.
@@ -616,7 +636,18 @@ pub fn open_chain_passes<K: Regions>(
             roughs = finishes.iter().find(|c| c.is_some()).cloned().into_iter().collect();
         }
         notes.extend(said_of(&roughs, &finishes));
-        rough_paths.extend(roughs.into_iter().flatten().map(|(cp, _)| cp));
+        let count = roughs.iter().flatten().count();
+        let to_finish = finishes.iter().any(Option::is_some);
+        rough_paths.extend(roughs.into_iter().flatten().enumerate().map(|(k, (cp, _))| {
+            let how = if k + 1 < count {
+                Cut::ToStock { more: true }
+            } else if to_finish {
+                Cut::ToStock { more: false }
+            } else {
+                Cut::Whole
+            };
+            (cp, how)
+        }));
         finish_paths.extend(finishes.into_iter().flatten().map(|(cp, _)| cp));
     }
     if rough_paths.is_empty() {
@@ -635,14 +666,30 @@ pub fn open_chain_passes<K: Regions>(
     // lead arcs left out because they would meet the part: each named once.
     let mut plunged: Vec<(Vec2, f64)> = Vec::new();
     let mut leads_dropped: Vec<Vec2> = Vec::new();
-    let mut cut = |path: &mut Path, cp: &ChainPath, z: f64, fence: Option<&Vec<(String, Vec<Region2>)>>, record: bool| -> Result<(), ToolpathError> {
+    // One pass, and what of it was cut: every stretch, or those over `stock`.
+    let mut cut = |path: &mut Path,
+                   cp: &ChainPath,
+                   z: f64,
+                   fence: Option<&Vec<(String, Vec<Region2>)>>,
+                   stock: Option<clip::InStock<'_>>,
+                   record: bool|
+     -> Result<Vec<Vec<Seg2>>, ToolpathError> {
         stop.check()?;
         let segs = &cp.segs[..];
-        let runs: Vec<clip::Run> = match fence {
-            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
+        let mut ran = Vec::new();
+        let runs: Vec<clip::Run> = match (stock, fence) {
+            (Some(stock), f) => clip::runs_in_stock(kernel, segs, false, f.map_or(&[], |f| f), stock, stop)?,
+            (None, Some(f)) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
-        for r in runs {
+        // A stretch cut out of the stock's air starts clear of it: straight down, then along the
+        // pass, which goes on past the stock at its other end.
+        let air_before: Vec<bool> = (0..runs.len()).map(|k| k > 0 && runs[k - 1].air).collect();
+        let air_after: Vec<bool> = (0..runs.len()).map(|k| runs.get(k + 1).is_some_and(|r| r.air)).collect();
+        for ((r, off_stock), into_air) in runs.into_iter().zip(air_before).zip(air_after) {
+            if r.air {
+                continue;
+            }
             match &r.dropped {
                 Some(fixture) => {
                     if record && let Some(p) = r.segs.first().map(|s| s.start()) {
@@ -663,7 +710,7 @@ pub fn open_chain_passes<K: Regions>(
                         None
                     };
                     let (lead_in, lead_out) = match arcs {
-                        Some((a, b)) => (keep_arc(a), keep_arc(b)),
+                        Some((a, b)) => (if off_stock { None } else { keep_arc(a) }, if into_air { None } else { keep_arc(b) }),
                         None => (None, None),
                     };
                     let mut all = Vec::with_capacity(r.segs.len() + 2);
@@ -682,25 +729,66 @@ pub fn open_chain_passes<K: Regions>(
                     path.retract_and_enter(start, passes.top, passes.retract_height, passes.clearance_height);
                     path.line([start.x, start.y, z], feeds.plunge);
                     path.segs_at(&all, z);
+                    ran.push(r.segs);
                 }
             }
         }
-        Ok(())
+        Ok(ran)
     };
+    let mut heavy = Heavy::new(stepovers, passes.stepover, cutter.radius, remaining.map_or(0.0, contour::skin_of));
+    let mut unread = None;
+    // Roughing passes over every depth, and those of them no stock was there for.
+    let (mut roughing, mut no_stock) = (0, 0);
+    let mut z_above = passes.top;
     for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == last && finish_paths.is_empty());
-        for cp in &rough_paths {
-            cut(&mut path, cp, z, fence.as_ref(), i + 1 == last)?;
+        // The stock from this depth up to the one above: what stood higher went at the depths
+        // above, whose passes are the same.
+        let band_top = if i == 0 { remaining.and_then(Remaining::top).map_or(z_above, |t| t.max(z_above)) } else { z_above };
+        let read = |r: &dyn Remaining| StockAt::read(kernel, r, (z, band_top.max(z)), cutter.radius, !finish_paths.is_empty(), stop);
+        let at_depth = match remaining.map(read).transpose() {
+            Ok(at_depth) => at_depth,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            Err(why) => {
+                remaining = None;
+                unread = Some(contour::stock_unread(&why));
+                None
+            }
+        };
+        let mut standing = at_depth.as_ref().map(|s| Standing::new(kernel, &s.section, cutter.radius, z));
+        // Feeding across a gap this long takes no longer than the feed back down to depth.
+        let short = (passes.top - z).max(0.0) * feeds.cutting / feeds.plunge;
+        for (cp, how) in &rough_paths {
+            let stock = match how {
+                Cut::ToStock { more } if !full_passes => at_depth.as_ref().map(|s| s.for_pass(*more, short)),
+                _ => None,
+            };
+            let trimmed = stock.is_some();
+            let ran = cut(&mut path, cp, z, fence.as_ref(), stock, i + 1 == last)?;
+            roughing += 1;
+            no_stock += usize::from(trimmed && ran.is_empty());
+            if let Some(standing) = standing.as_mut() {
+                standing.cut(&ran, &mut heavy, stop)?;
+            }
         }
+        z_above = z;
     }
     if !finish_paths.is_empty() {
         path.section("finish", true);
         for cp in &finish_paths {
             for (i, (&z, fence)) in finish_levels.iter().zip(&finish_fences).enumerate() {
-                cut(&mut path, cp, z, fence.as_ref(), i + 1 == finish_levels.len())?;
+                cut(&mut path, cp, z, fence.as_ref(), None, i + 1 == finish_levels.len())?;
             }
         }
     }
+    if let Some((cp, _)) = rough_paths.first() {
+        let p = cp.segs.first().map(|s| s.start()).unwrap_or_default();
+        let without = (no_stock > 0).then(|| contour::passes_without_stock(no_stock, roughing));
+        for text in unread.into_iter().chain(without) {
+            findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(text, &[]) });
+        }
+    }
+    findings.extend(heavy.finding());
     for (p, z) in plunged {
         let text = if cutter.centre_cutting == Some(false) {
             "Goes straight down into stock at this end of the open contour, beside the part that stops its run-out, with a tool that does not cut at its centre: check the entry"

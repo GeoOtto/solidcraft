@@ -276,6 +276,37 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     Ok(total)
 }
 
+/// How much (mm) of the tool's diameter along `across` (a unit vector) lies in `stock` less the
+/// sweeps of `cut`: the width of the cut where the tool runs square to it. Laid out as for
+/// [`engagement_in_grids`], with nothing in the second of `places`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn width_in_grids<K: Regions>(
+    kernel: &K,
+    stock: &[Region2],
+    walls: &SegGrid,
+    cut: &SegGrid,
+    places: &[Vec<Places<'_>>; 2],
+    centre: Vec2,
+    radius: f64,
+    across: Vec2,
+) -> Result<f64, ToolpathError> {
+    let near = cut.near(centre, 2.0 * radius);
+    let mut material = Material::of_checked(kernel, stock, &[], &near, centre, radius)?;
+    material.places = Some(places);
+    let line = Seg2::Line { a: centre - across * radius, b: centre + across * radius };
+    let mut points: Vec<Vec2> = walls.near(centre, radius + 1e-6).iter().flat_map(|w| seg_meets_seg(&line, w)).collect();
+    for s in &near {
+        points.extend(sweep_boundary(s, radius).iter().flat_map(|c| seg_meets_seg(&line, c)));
+    }
+    let mut width = 0.0;
+    for piece in split_at_points(&line, &points) {
+        if material.holds(piece.mid())? {
+            width += piece.length();
+        }
+    }
+    Ok(width)
+}
+
 /// The area (mm²) of the material of [`engagement_after`] inside the disc of `radius` round
 /// `centre`, exactly, by the shoelace integral round the material's boundary inside the disc:
 /// every curve that can carry that boundary (the disc's circle, the loops of `floor` and

@@ -719,6 +719,8 @@ pub struct OperationForm {
     /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
     /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
     pub contour_open_chain: bool,
+    /// Contour: roughing passes run their whole length instead of only where stock stands.
+    pub contour_full_passes: bool,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
     /// longer tick it.
     pub open_chain_set: bool,
@@ -1241,6 +1243,7 @@ impl OperationForm {
             face_ends: None,
             face_ends_tool: 0.0,
             contour_open_chain: false,
+            contour_full_passes: false,
             open_chain_set: false,
             closed_side: None,
             side_set: false,
@@ -1547,7 +1550,20 @@ impl OperationForm {
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
             }
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain, sides: _ } => {
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers,
+                finish_passes,
+                finish_stepover,
+                tabs,
+                entry,
+                open_chain,
+                sides: _,
+                full_passes,
+            } => {
+                self.contour_full_passes = *full_passes;
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -2794,6 +2810,7 @@ impl OperationForm {
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
                     sides: Vec::new(),
+                    full_passes: self.contour_full_passes,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },

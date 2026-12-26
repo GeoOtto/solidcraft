@@ -48,6 +48,7 @@ pub mod fixtures;
 pub mod floor_left;
 mod geom2;
 mod grow;
+mod heavy;
 pub use grow::moved_right;
 pub mod keep_clear;
 pub(crate) mod landing;
@@ -1081,7 +1082,7 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, .. }
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, full_passes, .. }
             if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
         {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
@@ -1106,6 +1107,8 @@ fn made<K: Regions>(
                     flutes_of(tool),
                     &run,
                     keep.as_ref(),
+                    remaining,
+                    *full_passes,
                     &feeds,
                     stop,
                 )?;
@@ -1174,6 +1177,7 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     comp.as_ref(),
                     remaining,
+                    *full_passes,
                     &feeds,
                     stop,
                 );
@@ -1195,7 +1199,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, full_passes, .. } => {
             let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
             comp_placed = true;
             let entry = entry.map(|p| {
@@ -1254,6 +1258,7 @@ fn made<K: Regions>(
                 keep.as_ref(),
                 comp.as_ref(),
                 remaining,
+                *full_passes,
                 &feeds,
                 stop,
             )?;
