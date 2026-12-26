@@ -234,8 +234,41 @@ pub fn face(area: Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds, feeds: 
     if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
         return Err(ToolpathError::NoGeometry);
     }
+    let rows = rows(area, cutter, passes.stepover, ends)?;
+    cut_rows(rows, passes.stepover, passes, ends, feeds)
+}
+
+/// The Y of the first and of the last row's centre in [`face`] over `area`.
+///
+/// # Errors
+/// As [`swept`].
+pub(crate) fn first_and_last(area: Rect, cutter: Cutter, stepover: f64) -> Result<[f64; 2], ToolpathError> {
+    let Rows { first, rows, .. } = rows(area, cutter, stepover, FaceEnds { extension: 0.0, arc_radius: 0.0 })?;
+    Ok([first, first + stepover * (rows - 1) as f64])
+}
+
+/// [`face`] over `area` with its rows' centres between the Ys `lo` and `hi` only, the first and the
+/// last right on them: what stands beside the area is in the way of the others.
+///
+/// # Errors
+/// As [`face`].
+pub(crate) fn face_between(area: Rect, [lo, hi]: [f64; 2], passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+    check_passes(passes)?;
     let s = passes.stepover;
-    let Rows { first, rows, xa, xb } = rows(area, cutter, s, ends)?;
+    if !(lo.is_finite() && hi >= lo && s.is_finite() && s > 0.0) {
+        return Err(ToolpathError::NoGeometry);
+    }
+    let gaps = ((hi - lo) / s - 1e-9).ceil().max(0.0);
+    if gaps + 1.0 > MAX_LEVELS as f64 {
+        return Err(ToolpathError::TooManyPasses);
+    }
+    let past = checked(ends)?.extension;
+    let rows = Rows { first: lo, rows: gaps as usize + 1, xa: area.0[0] - past, xb: area.1[0] + past };
+    cut_rows(rows, (hi - lo) / gaps.max(1.0), passes, ends, feeds)
+}
+
+/// The moves of [`face`] along `rows`, `s` apart.
+fn cut_rows(Rows { first, rows, xa, xb }: Rows, s: f64, passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
     let levels = depth_levels(passes)?;
     // The rows of one level, zigzag: (from x, to x, y).
     let mut order: Vec<(f64, f64, f64)> =

@@ -3407,6 +3407,64 @@ fn a_face_close_over_the_jaws_is_cut_in_rows_to_its_depth() {
     assert!(says(&inch_face(3.0, None, Some(&jaws(-0.2))), "Faced in rings").is_some());
 }
 
+/// Bill on small-49, 2026-12-26: jaws higher than the stock, and the face mill went round between them
+/// in rings, fed straight down onto the stock's edge. It runs straight passes between the jaws,
+/// along them whichever way they stand, comes down off the stock, and says what is left beside them.
+#[test]
+fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_it() {
+    const IN: f64 = 25.4;
+    let jaws = |across: bool, over: f64| {
+        let jaw = |a: [f64; 2], b: [f64; 2]| {
+            let (a, b) = if across { ([a[1], a[0]], [b[1], b[0]]) } else { (a, b) };
+            ("jaw", [a[0] * IN, a[1] * IN, -3.0 * IN], [b[0] * IN, b[1] * IN, 0.5 * IN])
+        };
+        Boxes(vec![jaw([0.0, -2.0], [5.0, over]), jaw([0.0, 5.0 - over], [5.0, 7.0])], vec![])
+    };
+    let made = |kind: ToolKind, fx: &Boxes| {
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [5.0 * IN, 5.0 * IN, 0.0], tenon: None };
+        let mut mill = tool();
+        (mill.kind, mill.diameter, mill.shaft_diameter) = (kind, 2.0 * IN, 2.0 * IN);
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.025 * IN, 1.4 * IN) };
+        let op = op(Strategy::Face { passes, ends: None });
+        generate_with(&K, &su, &op, &mill, &Geometry::default(), None, Some(fx), Stop::NEVER).unwrap()
+    };
+    let says = |tp: &Toolpath, words: &str| tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words)));
+    for across in [false, true] {
+        for over in [0.0, 0.3] {
+            let tp = made(ToolKind::FaceMill, &jaws(across, over));
+            assert!(!says(&tp, "rings"), "{:?}", tp.findings);
+            let (mut at, mut low) = (tp.moves[0].to, 0);
+            for m in &tp.moves {
+                // Along the jaws, and from one to the other.
+                let split = |p: [f64; 3]| if across { [p[1] / IN, p[0] / IN] } else { [p[0] / IN, p[1] / IN] };
+                let (from, to) = (split(at), split(m.to));
+                if m.to[2] < 0.0 {
+                    low += 1;
+                    assert!(to[1] > over + 1.1 - 1e-6 && to[1] < 3.9 - over + 1e-6, "{to:?} is nearer a jaw than the .1 kept off");
+                    // Down only where the whole tool is off the stock.
+                    let off = |p: [f64; 2]| p[0] < -1.0 + 1e-6 || p[0] > 6.0 - 1e-6;
+                    assert!(m.to[2] > at[2] - 1e-9 || (off(from) && off(to)), "down from {from:?} to {to:?}");
+                }
+                at = m.to;
+            }
+            assert!(low > 6, "{:?}", tp.moves);
+            // What the tool can't reach beside each jaw: the .1 kept off it, and what it stands over.
+            let left = tp.findings.iter().find_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text.contains("is left along it") => lengths.first().copied(),
+                _ => None,
+            });
+            assert!((left.expect("the strip is said") / IN - over - 0.1).abs() < 0.003, "{left:?}");
+            let red = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count();
+            assert_eq!(red, 2, "one beside each jaw: {:?}", tp.findings);
+        }
+    }
+    // An end mill can ramp in, and goes round as before; so does a face mill round a clamp in the middle.
+    assert!(says(&made(ToolKind::FlatEndMill, &jaws(false, 0.0)), "Faced in rings"));
+    let clamp = Boxes(vec![("clamp", [2.4 * IN, 2.4 * IN, -IN], [2.6 * IN, 2.6 * IN, 0.5 * IN])], vec![]);
+    assert!(says(&made(ToolKind::FaceMill, &clamp), "Faced in rings"));
+}
+
 /// A clamp beside the face, its top between the two depths: rows down to the depth over it, and in
 /// red that it stopped there. Going round it in rings below its top left the rest uncut anyway, with
 /// plunges.
