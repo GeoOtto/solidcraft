@@ -162,6 +162,22 @@ impl Check {
         }
     }
 
+    /// Makes `done` the last check of its setup, which isn't the one shown.
+    fn put_beside(&mut self, done: Checked) {
+        self.others.retain(|d| d.setup != done.setup);
+        match &mut self.done {
+            Some(d) if d.setup == done.setup => *d = done,
+            _ => self.others.push(done),
+        }
+    }
+
+    /// Whether the check of the shown `setup`, as it is at `at`, leaves the computer to the other
+    /// setups' checks: it is done, or there is none to make. Not once it was stopped.
+    fn shown_is_done(&self, setup: Option<&str>, has_operations: bool, at: Revision) -> bool {
+        let Some(setup) = setup else { return true };
+        !has_operations || !self.all_made || self.done.as_ref().is_some_and(|d| d.finished && is_current(d, setup, at, &self.now, self.every))
+    }
+
     /// Takes out `setup`'s check as the one shown, its marks to be handed in again: the playback
     /// may hold another setup's.
     fn show(&mut self, setup: &str) {
@@ -189,6 +205,8 @@ pub(crate) struct Started {
     pub(crate) toolpaths: Toolpaths,
     /// Whether it checks every operation (Preferences).
     pub(crate) every: bool,
+    /// It is of a setup that isn't the one shown.
+    pub(crate) beside: bool,
 }
 
 /// A background check that ended: finished, stopped or failed.
@@ -895,6 +913,17 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
         && check.seen.is_some_and(|(s, t)| s == seen && time - t >= CHECK_AFTER)
 }
 
+/// The first setup but the shown one whose check is still to be made, with all its toolpaths made:
+/// checked beside the shown one, every setup's rows tell how it is and not only those once shown.
+fn next_beside(app: &SolveApp, shown: Option<&str>) -> Option<String> {
+    let c = &app.manufacture_actions.check;
+    let to_check = |id: &str| {
+        let now = c.now_of(id);
+        has_operations(app, id) && all_have_one(app, id, now) && !c.last_of(id).is_some_and(|d| is_current(d, id, revision(app, id), now, c.every))
+    };
+    app.session.doc.manufacture.setups.iter().map(|s| s.id.as_str()).find(|id| Some(*id) != shown && to_check(id)).map(String::from)
+}
+
 /// The design as a check of `setup` reads it now: another revision once any of that changed, and
 /// the same one over a change to anything else, such as a later setup.
 pub(crate) fn revision(app: &SolveApp, setup: &str) -> Revision {
@@ -925,9 +954,9 @@ fn all_have_one(app: &SolveApp, setup: &str, now: &Toolpaths) -> bool {
 
 /// A check of `setup` ended with `answer`: it becomes the last check when the design is still the
 /// one it checked, and its marks go on the playback's timeline. `start`: the toolpaths it started
-/// on, and whether it checked every operation.
-fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, start: (&Toolpaths, bool), answer: Result<Value, String>) {
-    let (start, every) = start;
+/// on, whether it checked every operation, and whether its setup isn't the one shown.
+fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, start: (&Toolpaths, bool, bool), answer: Result<Value, String>) {
+    let (start, every, beside) = start;
     if at != revision(app, setup) {
         // What it reads changed while it ran: its findings are of another design.
         return;
@@ -947,7 +976,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    app.manufacture_actions.check.put(Checked {
+    let done = Checked {
         setup: setup.into(),
         revision: at,
         toolpaths,
@@ -959,7 +988,13 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         every,
         finished: ok,
         so_far: false,
-    });
+    };
+    if beside {
+        // The playback keeps the marks of the setup shown.
+        app.manufacture_actions.check.put_beside(done);
+        return;
+    }
+    app.manufacture_actions.check.put(done);
     // A check that failed found nothing either way: the playback keeps saying "Not checked".
     if ok {
         crate::manufacture_playback_view::set_marks(app, ctx, setup, marks, reasons);
@@ -971,22 +1006,28 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
 fn checked_so_far(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(started) = app.manufacture_actions.check.running.as_ref() else { return };
     let Some(found) = started.run.found.lock().ok().and_then(|mut f| f.take()) else { return };
-    let (setup, at, start, every) = (started.run.setup.clone(), started.revision, started.toolpaths.clone(), started.every);
+    let (setup, at, start) = (started.run.setup.clone(), started.revision, started.toolpaths.clone());
+    let (every, beside) = (started.every, started.beside);
     if at != revision(app, &setup) {
         return;
     }
-    checked(app, ctx, &setup, at, (&start, every), Ok(found));
+    checked(app, ctx, &setup, at, (&start, every, beside), Ok(found));
     let left = LeftUnchecked { operations: Vec::new(), all: Some(tr!("ui.cam.check_running").to_string()) };
-    left_so_far(app, ctx, left, true);
+    left_so_far(app, ctx, &setup, left, true);
 }
 
-/// Says why what the last check found is not all there is to find: in the tree and on the
+/// Says why what the last check of `setup` found is not all there is to find: in the tree and on the
 /// playback. `so_far`: its check is still running.
-fn left_so_far(app: &mut SolveApp, ctx: &egui::Context, left: LeftUnchecked, so_far: bool) {
-    let Some(d) = app.manufacture_actions.check.done.as_mut() else { return };
-    let (setup, marks, reasons) = (d.setup.clone(), d.marks.clone(), left.reasons());
+fn left_so_far(app: &mut SolveApp, ctx: &egui::Context, setup: &str, left: LeftUnchecked, so_far: bool) {
+    let c = &mut app.manufacture_actions.check;
+    if let Some(d) = c.others.iter_mut().find(|d| d.setup == setup) {
+        (d.left, d.finished, d.so_far) = (left, false, so_far);
+        return;
+    }
+    let Some(d) = c.done.as_mut() else { return };
+    let (marks, reasons) = (d.marks.clone(), left.reasons());
     (d.left, d.finished, d.so_far) = (left, false, so_far);
-    crate::manufacture_playback_view::set_marks(app, ctx, &setup, marks, reasons);
+    crate::manufacture_playback_view::set_marks(app, ctx, setup, marks, reasons);
 }
 
 /// Starts the check of `setup` on the design as it is now (Simulate, Check now, or the quiet
@@ -1001,12 +1042,12 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     app.manufacture_actions.check.running = None;
     app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params, true) {
-        Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every }),
+        Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every, beside: false }),
         Ok(None) => {
             let answer = app.run("cam.simulate", params);
-            checked(app, ctx, setup, at, (&toolpaths, every), answer);
+            checked(app, ctx, setup, at, (&toolpaths, every, false), answer);
         }
-        Err(e) => checked(app, ctx, setup, at, (&toolpaths, every), Err(e)),
+        Err(e) => checked(app, ctx, setup, at, (&toolpaths, every, false), Err(e)),
     }
 }
 
@@ -1041,18 +1082,24 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
             (d.toolpaths, d.marks) = (Vec::new(), Vec::new());
         }
     }
+    let shown_is_done = c.shown_is_done(setup, has_operations, at);
     let mut finished = None;
-    if let Some(started) = c.running.as_ref() {
+    if let Some(started) = c.running.as_mut() {
+        started.beside &= Some(started.run.setup.as_str()) != setup;
         let r = &started.run;
+        // Another setup's gives way to the shown one's.
+        let gone = if started.beside {
+            !shown_is_done || started.revision != c.reads.of(&app.session, &r.setup)
+        } else {
+            started.revision != at || Some(r.setup.as_str()) != setup
+        };
         match r.done.try_recv() {
             Ok(answer) => finished = Some(answer),
             Err(mpsc::TryRecvError::Disconnected) => finished = Some(Err(tr!("manufacture.output.lost").to_string())),
             // Dropping it stops its worker. A toolpath being made has the computer to itself: on a
             // small PC the check of the one before it made it take three times as long (ShopPC-01,
             // 2026-12-23). The check starts again once it is made.
-            Err(mpsc::TryRecvError::Empty)
-                if started.revision != at || Some(r.setup.as_str()) != setup || (every && !started.every) || (!c.asked && (c.off || making)) =>
-            {
+            Err(mpsc::TryRecvError::Empty) if gone || (every && !started.every) || (!c.asked && (c.off || making)) => {
                 c.running = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -1061,7 +1108,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if let Some(answer) = finished
         && let Some(started) = app.manufacture_actions.check.running.take()
     {
-        checked(app, ctx, &started.run.setup, started.revision, (&started.toolpaths, started.every), answer);
+        checked(app, ctx, &started.run.setup, started.revision, (&started.toolpaths, started.every, started.beside), answer);
     }
     checked_so_far(app, ctx);
     // A toolpath made again with no edit to the design (a library on the shared drive changed):
@@ -1090,14 +1137,19 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         && crate::manufacture_playback_view::check_may_start(ctx)
     {
         app.manufacture_actions.check_after = None;
-        if Some(id.as_str()) == setup && app.manufacture_actions.check.running.is_none() {
+        if Some(id.as_str()) == setup && app.manufacture_actions.check.running.as_ref().is_none_or(|r| r.beside) {
             check_now(app, ctx, &id);
             return;
         }
     }
     let c = &mut app.manufacture_actions.check;
     let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
-    if !due {
+    // In the browser a check holds up the window, so there only the shown setup's is made.
+    let free = !cfg!(target_arch = "wasm32") && !c.off && !making && c.running.is_none() && shown_is_done;
+    let still = c.seen.is_some_and(|(_, t)| time - t >= CHECK_AFTER);
+    let beside = if free { next_beside(app, setup) } else { None };
+    let c = &mut app.manufacture_actions.check;
+    if !due && beside.is_none() {
         c.waits = None;
     } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
         // A test doesn't hang on how much memory the computer it runs on has left.
@@ -1118,6 +1170,20 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         log::info!("the check in the background started by itself: the design and its toolpaths have been still for {CHECK_AFTER} s");
         check_now(app, ctx, id);
         app.manufacture_actions.check.asked = false;
+    } else if let Some(id) = beside {
+        if still && crate::manufacture_playback_view::check_may_start(ctx) {
+            log::info!("the check in the background goes on with a setup that isn't the one shown");
+            check_now(app, ctx, &id);
+            let c = &mut app.manufacture_actions.check;
+            c.asked = false;
+            if let Some(started) = c.running.as_mut() {
+                started.beside = true;
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_AFTER));
+    } else if c.running.as_ref().is_some_and(|r| r.beside) {
+        // Its rows have no line that asks for this, as the shown one's has.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     } else if !c.off && c.all_made && c.running.is_none() && has_operations {
         // Asked again once the quiet moment is over, so the check starts without a mouse move.
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_AFTER));
@@ -1140,7 +1206,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let left = LeftUnchecked { operations: Vec::new(), all: Some(outcome.text.clone()) };
     if let Some(d) = c.done.as_mut().filter(|d| d.so_far && still_holds(d, &setup, at, &toolpaths, every)) {
         d.outcome.text = outcome.text;
-        left_so_far(app, ctx, left, false);
+        left_so_far(app, ctx, &setup, left, false);
         return;
     }
     c.put(Checked {
@@ -1201,7 +1267,7 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
     }
     let covered = c.running.as_ref().is_some_and(|r| {
         r.revision == revision(app, &r.run.setup)
-            && path_of(&c.now, operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
+            && c.path_now(operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
     });
     if covered { OpCheck::Checking } else { OpCheck::NotChecked }
 }

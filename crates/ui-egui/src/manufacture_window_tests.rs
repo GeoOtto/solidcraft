@@ -1287,7 +1287,15 @@ fn a_second_setup_leaves_the_first_ones_checks_standing() {
     let now: Vec<OpCheck> = ops.iter().chain([&third]).map(|o| operation_check(&h.app, o)).collect();
     assert!(now.iter().all(|c| *c == OpCheck::NotChecked), "{now:?}");
     wait_for(&mut h, "the first setup checked again", &|h| checked(h, &ops));
-    assert_eq!(operation_check(&h.app, &third), OpCheck::NotChecked, "not shown, so not checked yet");
+    // The second is then checked too, with the first still picked and its own check as it was.
+    let shown = marks(&h);
+    wait_for(&mut h, "the check of the setup not picked", &|h| {
+        assert_eq!(marks(h), shown);
+        checked(h, std::slice::from_ref(&third))
+    });
+    assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.setup.as_str()), Some(first.id.as_str()));
+    h.frames_at_rest(3.0, 0.1);
+    assert!(h.app.manufacture_actions.check.running.is_none(), "both are checked, and nothing starts again");
     // After Finish Sketch the design is drawn with the old model in until the new one is worked
     // out, and that one comes in with no edit: the checks go with it (Vera, 2026-12-26).
     let old = h.app.session.model.clone();
