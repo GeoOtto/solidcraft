@@ -35,11 +35,12 @@ fn an_unchecked_simulation_says_why_and_is_not_called_done() {
 }
 
 #[test]
-fn problems_found_make_an_error_line_with_their_count() {
+fn problems_found_make_an_error_line_and_the_button_beside_it_counts_them() {
     crate::i18n::install();
-    let o = simulated("setup-1", &json!({"cycle_time": 60.0, "checked": true, "issues": [{}, {}], "warnings": []}));
-    assert_eq!(o.tone, Tone::Error);
-    assert!(o.text.contains('2'), "{}", o.text);
+    let o = simulated("setup-1", &json!({"cycle_time": 60.0, "checked": true, "issues": [{"kind": "gouge"}, {"kind": "gouge"}], "warnings": []}));
+    assert_eq!((o.tone, o.hits.len()), (Tone::Error, 2));
+    // Said once, on the button: the line itself doesn't repeat it.
+    assert!(o.text.contains("1:00") && !o.text.contains('2'), "{}", o.text);
 }
 
 #[test]
