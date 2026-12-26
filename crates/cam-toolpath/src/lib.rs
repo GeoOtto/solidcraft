@@ -2329,6 +2329,11 @@ fn face_around<K: Regions>(
         found.extend(over_stock(area, outline, cutter, passes, by));
         return Ok((face::face(area, cutter, &cut, by, feeds)?, found));
     }
+    if tool.kind == solidcraft_cam_model::ToolKind::FaceMill
+        && let Some(made) = face_beside(kernel, area, cutter, &lifted, [ends, short], feeds, &mut keep, &levels)?
+    {
+        return Ok(made);
+    }
     let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
@@ -2345,6 +2350,107 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
+}
+
+/// A face mill's rows between what stands beside the face, a vise's jaws higher than the stock:
+/// straight passes that start and end off the stock, along X or along Y, whichever leaves less, and
+/// in red what stands where the others would run. Rings go in by a plunge there, which a face mill
+/// can't do (2026-12-26). `None` where no such pass gets by: a clamp in the middle, or something at
+/// both ends of every way across.
+#[allow(clippy::too_many_arguments)]
+fn face_beside<K: Regions>(
+    kernel: &K,
+    area: face::Rect,
+    cutter: Cutter,
+    passes: &Passes,
+    ends: [FaceEnds; 2],
+    feeds: &Feeds,
+    keep: &mut fixtures::KeepOut<'_>,
+    levels: &[f64],
+) -> Result<Option<(Vec<Move>, Vec<Finding>)>, ToolpathError> {
+    // The keep-outs a hair off, so a row on the edge of one is clear of it.
+    const OFF: f64 = 1e-3;
+    let mut standing: Vec<(String, [[f64; 2]; 2])> = Vec::new();
+    for &z in levels {
+        for (name, k) in keep.at(kernel, z)? {
+            for r in &k {
+                let ([x0, y0], [x1, y1]) = face::regions_bounds(std::slice::from_ref(r))?;
+                standing.push((name.clone(), [[x0 - OFF, y0 - OFF], [x1 + OFF, y1 + OFF]]));
+            }
+        }
+    }
+    // A quarter turn, and back: rows along Y are rows along X of the area turned.
+    let turn = |[x, y]: [f64; 2]| [y, -x];
+    let back = |[x, y, z]: [f64; 3]| [-y, x, z];
+    let turned = |[a, b]: [[f64; 2]; 2]| {
+        let (a, b) = (turn(a), turn(b));
+        [[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]]
+    };
+    // What is left beside the rows (mm²), the way across, the ends, the rows, and who stands there.
+    let mut best: Option<(f64, bool, FaceEnds, [f64; 2], Vec<(&str, f64, f64)>)> = None;
+    for across in [false, true] {
+        let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
+        let [low, high] = of([area.0, area.1]);
+        let whole = face::first_and_last((low, high), cutter, passes.stepover)?;
+        'ends: for by in ends {
+            let ([x0, _], [x1, _]) = face::swept((low, high), cutter, passes.stepover, by)?;
+            let mut rows = whole;
+            let mut beside = Vec::new();
+            for (name, r) in &standing {
+                let [a, b] = of(*r);
+                if b[0] <= x0 || a[0] >= x1 || b[1] <= whole[0] || a[1] >= whole[1].max(whole[0] + SWEPT_OPENING) {
+                    continue;
+                }
+                // It takes the rows at the edge it stands at. In the middle, rows go by on neither side.
+                if a[1] > whole[0] && b[1] < whole[1] {
+                    continue 'ends;
+                }
+                if a[1] + b[1] < whole[0] + whole[1] {
+                    rows[0] = rows[0].max(b[1]);
+                    beside.push((name.as_str(), b[1] - cutter.radius - low[1], low[1]));
+                } else {
+                    rows[1] = rows[1].min(a[1]);
+                    beside.push((name.as_str(), high[1] - a[1] - cutter.radius, high[1]));
+                }
+            }
+            if beside.is_empty() || rows[1] < rows[0] {
+                continue;
+            }
+            let left = ((rows[0] - cutter.radius - low[1]).max(0.0) + (high[1] - rows[1] - cutter.radius).max(0.0)) * (high[0] - low[0]);
+            if best.as_ref().is_none_or(|b| left < b.0 - geom2::TOL) {
+                best = Some((left, across, by, rows, beside));
+            }
+        }
+    }
+    let Some((_, across, by, rows, beside)) = best else { return Ok(None) };
+    let of = |r: [[f64; 2]; 2]| if across { turned(r) } else { r };
+    let [low, high] = of([area.0, area.1]);
+    let mut moves = face::face_between((low, high), rows, passes, by, feeds)?;
+    if across {
+        for m in &mut moves {
+            m.to = back(m.to);
+            if let MoveKind::Arc { center, normal, .. } = &mut m.kind {
+                (*center, *normal) = (back(*center), back(*normal));
+            }
+        }
+    }
+    let z = levels.last().copied().unwrap_or(passes.bottom);
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut widest = 0.0_f64;
+    for (name, wide, y) in beside.into_iter().filter(|b| b.1 > geom2::TOL) {
+        widest = widest.max(wide);
+        let at = [0.5 * (low[0] + high[0]), y, z];
+        let at = if across { back(at) } else { at };
+        let kind = FindingKind::FixtureBlocked { fixture: name.to_string(), length: 0.0 };
+        if !findings.iter().any(|f| f.kind == kind && f.at == at) {
+            findings.push(Finding { at, kind });
+        }
+    }
+    let text = "Faced in straight passes between what stands beside the face: up to {} of the stock is left along it";
+    if widest > 0.0 {
+        findings.push(Finding { at: findings.first().map_or([0.0, 0.0, z], |f| f.at), kind: FindingKind::note(text, &[widest]) });
+    }
+    Ok(Some((moves, findings)))
 }
 
 /// What [`opened_ends`] gives a 2D contour inside: the area it may sweep, a point out on a
