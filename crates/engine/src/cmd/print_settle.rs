@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{LaidView, PrintAnnotation, PrintFace, PrintRecord, PrintRow, says_typical};
+use solidcraft_doc::manufacture_print::{LaidView, PrintAnnotation, PrintFace, PrintRecord, PrintRow, PrintSize, says_typical};
 use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle, sharing};
 
 use super::CommandSpec;
@@ -146,8 +146,8 @@ struct Kept {
     plane: u64,
     laid: Vec<LaidView>,
     print_lines: bool,
-    /// The rows a person picked the faces of.
-    by_hand: Vec<u32>,
+    /// The rows then waiting, as they were read and picked.
+    rows: Vec<Waiting>,
     told: Rc<HashMap<u32, Together>>,
 }
 
@@ -180,7 +180,7 @@ pub(super) fn together(s: &Session, record: &PrintRecord) -> Rc<HashMap<u32, Tog
             plane: record.plane,
             laid: record.laid.clone(),
             print_lines: record.print_lines,
-            by_hand: by_hand(record),
+            rows: waiting(record).map(Waiting::of).collect(),
             told: told.clone(),
         };
         KEPT.with(|k| *k.borrow_mut() = Some(kept));
@@ -188,12 +188,46 @@ pub(super) fn together(s: &Session, record: &PrintRecord) -> Rc<HashMap<u32, Tog
     told
 }
 
-fn by_hand(record: &PrintRecord) -> Vec<u32> {
-    record.rows.iter().filter(|r| !r.accepted && r.size.as_ref().is_some_and(|z| z.by_hand)).map(|r| r.number).collect()
+/// What a waiting row's answer comes from.
+#[derive(PartialEq)]
+struct Waiting {
+    number: u32,
+    text: String,
+    on_page: (Option<u32>, Option<[f64; 4]>),
+    /// Read from a scan, left off.
+    scan: bool,
+    left_off: bool,
+    pointed: Option<PrintFace>,
+    /// Its sizes and the faces they, or a person's pick, were measured on.
+    size: Option<PrintSize>,
+}
+
+impl Waiting {
+    fn of(row: &PrintRow) -> Self {
+        Self {
+            number: row.number,
+            text: row.text.clone(),
+            on_page: (row.page, row.area),
+            scan: row.scan,
+            left_off: row.left_off,
+            pointed: row.pointed.clone(),
+            size: row.size.clone(),
+        }
+    }
+
+    fn is(&self, row: &PrintRow) -> bool {
+        let read = self.number == row.number && self.text == row.text && self.on_page == (row.page, row.area);
+        read && self.scan == row.scan && self.left_off == row.left_off && self.pointed == row.pointed && self.size == row.size
+    }
+}
+
+fn waiting(record: &PrintRecord) -> impl Iterator<Item = &PrintRow> {
+    record.rows.iter().filter(|r| !r.accepted)
 }
 
 /// The last answers of [`together`], when they are of this print on this part, laid as it was.
-/// Accepting a row leaves the others' own lines as they are, so it doesn't end them.
+/// Accepting a row leaves the others' own lines as they are, so it doesn't end them; a waiting one
+/// read or picked anew does.
 pub(super) fn together_kept(s: &Session, record: &PrintRecord) -> Option<Rc<HashMap<u32, Together>>> {
     let st = s.world_state().ok()?;
     KEPT.with(|k| {
@@ -202,7 +236,8 @@ pub(super) fn together_kept(s: &Session, record: &PrintRecord) -> Option<Rc<Hash
         let same = kept.plane == record.plane
             && kept.print_lines == record.print_lines
             && kept.laid == record.laid
-            && kept.by_hand == by_hand(record)
+            && kept.rows.iter().all(|k| record.rows.iter().any(|r| r.accepted && r.number == k.number || k.is(r)))
+            && waiting(record).all(|r| kept.rows.iter().any(|k| k.number == r.number))
             && kept.part.upgrade().is_some_and(|part| Arc::ptr_eq(&part, &st));
         same.then(|| kept.told.clone())
     })

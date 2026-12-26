@@ -366,6 +366,15 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
 /// settled together do. A size a person picked keeps to that one.
 pub(super) fn standing_together(s: &Session, record: &PrintRecord, asked: &[(u32, Option<usize>)]) -> std::collections::HashMap<u32, Standing> {
     let mut standing = standing_at(s, record, asked);
+    // Its own lines were looked at for the first of the sizes that fit only: which of them it is, the
+    // whole print tells.
+    let several = |z: &solidcraft_doc::manufacture_print::PrintSize| z.status == "several" && !z.by_hand && !z.picked;
+    let several = |number: u32| record.rows.iter().any(|r| r.number == number && r.size.as_ref().is_some_and(several));
+    for (number, _) in asked.iter().filter(|(number, pick)| pick.is_none() && several(*number)) {
+        if let Some(stands) = standing.get_mut(number) {
+            stands.spot = None;
+        }
+    }
     // One by one a row its own lines tell needs no other; all at once they are checked together.
     let untold = |t: &Standing| t.laid && (t.spot.is_none() || asked.len() > 1);
     let Some(st) = s.world_state().ok().filter(|_| standing.values().any(untold)) else { return standing };

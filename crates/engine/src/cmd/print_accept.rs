@@ -109,6 +109,11 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     // laid on the part to tell.
     let picks: Vec<(u32, Option<usize>)> = asked.iter().map(|a| (a.number, a.pick)).collect();
     let mut standing = super::print_views::standing_together(s, &record, &picks);
+    // Stopped, only part of the print was looked at: a dimension that can't be right beside another
+    // may be missed.
+    if super::print_progress::stopped() {
+        return Err(bad(CMD, super::print_progress::PRINT_STOPPED));
+    }
     if request.confirmed {
         // One that waits for its place comes on when the print's dimensions together tell it.
         let named = |n: u32| by_number.contains(&n);
