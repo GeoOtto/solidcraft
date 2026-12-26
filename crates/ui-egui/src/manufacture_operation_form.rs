@@ -45,6 +45,7 @@ use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
+use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
 use solidcraft_engine::cmd::manufacture_toolpath::{
     BorePasses, FLUTE_SLACK, PicksRead, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made,
 };
@@ -889,8 +890,8 @@ pub struct OperationForm {
     pub ask_again: Option<String>,
     /// The red line this form's own Save put up: it goes when what it asks for is there.
     pub(crate) refused: Option<String>,
-    /// Save was pressed while the heights over the vise were being read.
-    save_waits: bool,
+    /// What Save was pressed on while the heights over the vise were being read.
+    save_waits: Option<PressedOn>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
@@ -1090,6 +1091,14 @@ impl SpeedBox {
             ShopField::Stepdown | ShopField::Stepover => None,
         }
     }
+}
+
+/// What a Save that waits was pressed on: [`OperationForm::pressed_on`].
+#[derive(Clone, Debug, PartialEq)]
+struct PressedOn {
+    /// What each box that follows a source holds, where a person typed it.
+    typed: Vec<Option<String>>,
+    call: Result<(&'static str, Value), String>,
 }
 
 /// The value behind a rounded speed or feed, for the box it was put in: a box whose text is still
@@ -1351,7 +1360,7 @@ impl OperationForm {
             text_face: None,
             ask_again: None,
             refused: None,
-            save_waits: false,
+            save_waits: None,
             measured: false,
             measured_for: None,
             note: None,
@@ -1896,6 +1905,7 @@ impl OperationForm {
             self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
+        self.cycle_by_tool(tool);
         if self.strategy.is_probe() {
             self.spindle_rpm = "0".into();
             self.coolant = 0;
@@ -1929,6 +1939,51 @@ impl OperationForm {
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
         self.speed_base = None;
+    }
+
+    /// The cycle of the tool just picked: a tap taps, since under any other cycle it is pulled out of
+    /// its thread without turning back (home PC, 2026-12-26), and chamfers no hole. Any other tool
+    /// after a tap drills; a cycle picked for it stays.
+    fn cycle_by_tool(&mut self, tool: &Tool) {
+        if self.strategy != StrategyChoice::Drill {
+            return;
+        }
+        let now = CYCLES.get(self.cycle).copied().unwrap_or("drill");
+        let its = match tool.kind {
+            ToolKind::Tap => "tap",
+            _ if now == "tap" => "drill",
+            _ => now,
+        };
+        self.cycle = CYCLES.iter().position(|c| *c == its).unwrap_or(0);
+        self.hole_chamfer &= tool.kind != ToolKind::Tap;
+    }
+
+    /// What a drilling does with a tool that is not for it, said under its cycle: picked by mistake,
+    /// a mill plunges down every hole, and a spot drill goes to its bottom.
+    pub(crate) fn not_a_drill(&self, doc: &Document) -> Option<&'static str> {
+        if self.strategy != StrategyChoice::Drill || self.kept_kind.is_some() {
+            return None;
+        }
+        match doc.manufacture.tool(&self.tool)?.kind {
+            ToolKind::ThreadMill => Some(tr!("ui.cam_op_drill_thread_mill")),
+            ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink => {
+                // A minus here stops it short of the bottom: a depth somebody gave it.
+                let short = length_input::eval_or_zero(doc, &self.break_through, ValueKind::Length).is_ok_and(|mm| mm < 0.0);
+                (!self.hole_chamfer && !short).then(|| tr!("ui.cam_op_drill_spot"))
+            }
+            ToolKind::FlatEndMill
+            | ToolKind::BallEndMill
+            | ToolKind::BullNoseEndMill
+            | ToolKind::ChamferMill
+            | ToolKind::FaceMill
+            | ToolKind::SlotMill
+            | ToolKind::LollipopMill
+            | ToolKind::TaperedMill
+            | ToolKind::DovetailMill => (!self.hole_chamfer).then(|| tr!("ui.cam_op_drill_mill")),
+            ToolKind::Drill | ToolKind::CounterBore | ToolKind::Reamer | ToolKind::BoringBar | ToolKind::Tap | ToolKind::Probe | ToolKind::Other => {
+                None
+            }
+        }
     }
 
     fn speed_text(&self, which: SpeedBox) -> &String {
@@ -2426,6 +2481,9 @@ impl OperationForm {
             b.shown.clone_from(&b.deepest);
         }
         self.strategy = choice;
+        if let Some(tool) = tool {
+            self.cycle_by_tool(tool);
+        }
         self.shop_as_saved = false;
         self.note = None;
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
@@ -2686,9 +2744,35 @@ impl OperationForm {
         self.clear.reading() && self.rapids_filled_in()
     }
 
+    /// Whether the clearance or the retract is the form's own and the vise was read for so long that
+    /// a Save goes ahead without it.
+    fn vise_not_read(&self) -> bool {
+        self.clear.too_long() && self.rapids_filled_in()
+    }
+
     /// Whether Save was pressed and waits for the heights: the line over the buttons says so.
     pub(crate) fn save_waits(&self) -> bool {
-        self.save_waits
+        self.save_waits.is_some()
+    }
+
+    /// What the form would save, less what it filled in by itself: that may still change while a
+    /// pressed Save waits for the vise. A box typed over counts.
+    fn pressed_on(&self, doc: &Document) -> PressedOn {
+        let mut form = self.clone();
+        let typed: Vec<Option<String>> = form.boxes_that_follow().map(|(text, last)| (last.as_ref() != Some(text)).then(|| text.clone())).into();
+        // Heights in their order, so nothing is refused for these.
+        for (text, last, z) in [
+            (&mut form.clearance, &form.filled.clearance, "4"),
+            (&mut form.retract, &form.filled.retract, "3"),
+            (&mut form.top, &form.filled.top, "2"),
+            (&mut form.bottom, &form.filled.bottom, "1"),
+            (&mut form.stepdown, &form.filled.stepdown, "1"),
+        ] {
+            if last.as_ref() == Some(&*text) {
+                *text = z.into();
+            }
+        }
+        PressedOn { typed, call: form.command(doc) }
     }
 
     /// Whether `height`, the clearance or the retract, is the form's own and has been waiting for the
@@ -4360,6 +4444,37 @@ pub(crate) fn tool_label(doc: &Document, tool: &Tool) -> String {
     tr!("ui.cam_op_tool_choice", number = &tool.number.to_string(), code = &tool_code(doc, tool))
 }
 
+/// What tells `tool` from another with the same number and code: a tap's or thread mill's pitch,
+/// how long its flutes are and how far it sticks out (`20 TPI, flutes .75, out 2`).
+pub(crate) fn tool_apart(doc: &Document, tool: &Tool) -> String {
+    let metric = metric_size(tool.diameter) || (length_input::unit(doc) != "in" && !inch_size(tool.diameter));
+    let size = |mm: f64| code_length(doc, mm, metric);
+    let mut said = Vec::new();
+    if let Some(pitch) = tool.thread_pitch.filter(|p| *p > 0.0) {
+        let tpi = 25.4 / pitch;
+        let whole = (tpi - tpi.round()).abs() < 1e-3 && !metric;
+        said.push(match whole {
+            true => tr!("ui.cam_op_tool_tpi", count = &tpi.round().to_string()).to_string(),
+            false => tr!("ui.cam_op_tool_pitch", value = &size(pitch)).to_string(),
+        });
+    }
+    if tool.flute_length > 0.0 {
+        said.push(tr!("ui.cam_op_tool_flutes", value = &size(tool.flute_length)).to_string());
+    }
+    if tool.body_length > 0.0 {
+        said.push(tr!("ui.cam_op_tool_out", value = &size(tool.body_length)).to_string());
+    }
+    said.join(", ")
+}
+
+/// Whether `find` is `tool`'s own code, or its start up to a space: `dr 1` is a 1 in drill, not a
+/// .125 one.
+pub(crate) fn is_code(doc: &Document, tool: &Tool, find: &str) -> bool {
+    let find = find.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let code = tool_code(doc, tool).to_lowercase();
+    !find.is_empty() && code.strip_prefix(&find).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
 /// A fresh press of Enter alone this frame, taken so nothing else acts on it too.
 pub(crate) fn enter_pressed(ui: &mut egui::Ui) -> bool {
     ui.input_mut(|i| {
@@ -4522,16 +4637,25 @@ pub(crate) fn show(
         open
     };
     // Pressed before the heights over the vise are in: saved as soon as they are.
-    form.save_waits |= run.is_some();
-    if form.save_waits && form.heights_not_final() {
+    // Changed in the meantime, it waits for the next press.
+    if form.heights_not_final() {
         if run.take().is_some() {
+            form.save_waits = Some(form.pressed_on(&app.session.doc));
             ui.ctx().request_repaint();
+        } else if form.save_waits.as_ref().is_some_and(|on| *on != form.pressed_on(&app.session.doc)) {
+            form.save_waits = None;
         }
-    } else if std::mem::take(&mut form.save_waits) && run.is_none() {
+    } else if let Some(on) = form.save_waits.take()
+        && run.is_none()
+        && on == form.pressed_on(&app.session.doc)
+    {
         match form.save_command(&app.session.doc) {
             Ok(call) => *run = Some(call),
             Err(e) => *error = Some(e),
         }
+    }
+    if run.is_some() && form.vise_not_read() {
+        app.set_localized_status(tr!("ui.cam_op_saved_unread").to_string(), true);
     }
     if *error != said {
         form.refused.clone_from(error);
@@ -5487,18 +5611,26 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
         Some(move |stop: &AtomicBool| solidcraft_engine::cmd::manufacture_toolpath::holes_under_metal(&st, &setup, plane.as_ref(), &holes, stop))
     });
     let Some(covered) = form.under_metal.read.as_ref().filter(|covered| covered.contains(&true)) else { return };
+    let first = covered.iter().zip(&form.geometry).find(|(c, _)| **c).map(|(_, r)| r);
+    let theirs = first.and_then(|r| form.diameters.iter().find(|(d, _)| d == r)).map(|(_, d)| *d);
     let mut each = covered.iter();
     form.geometry.retain(|_| each.next() != Some(&true));
     let gone = covered.iter().filter(|c| **c).count();
     measure(app, form);
-    let size = app.session.doc.manufacture.tool(&form.tool).map_or_else(String::new, |t| length_input::shown(&app.session.doc, t.diameter));
-    let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &size).to_string();
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    let tool = app.session.doc.manufacture.tool(&form.tool);
+    let taps = tool.is_some_and(|t| t.kind == ToolKind::Tap);
+    let size = tool.map_or_else(String::new, |t| shown(t.diameter));
+    // A tap's holes are smaller than the tap.
+    let hole = theirs.filter(|_| taps).map_or_else(|| size.clone(), shown);
+    let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &hole).to_string();
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
     if form.auto_holes {
-        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
+        form.auto_holes_said = said_for_tool(form, taps, &size);
     }
-    form.note = Some(left_out);
+    let guessed = tool.and_then(|t| picked_by_size(app, form, t));
+    form.note = Some(guessed.map_or_else(|| left_out.clone(), |line| format!("{left_out} {line}")));
 }
 
 /// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
@@ -6276,26 +6408,69 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     if !(form.auto_holes || form.geometry.is_empty() && (!turned || form.auto_holes_none)) {
         return;
     }
-    let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
-    form.geometry = all_holes(app, form).into_iter().filter(|(_, h)| (h - d).abs() <= DRILL_FITS).map(|(r, _)| r).collect();
+    let Some(tool) = app.session.doc.manufacture.tool(&form.tool).filter(|t| t.diameter > 0.0).cloned() else { return };
+    let taps = tool.kind == ToolKind::Tap;
+    // The holes' own size: a tap's is its tap drill's.
+    let sizes = if taps { tap_holes::tap_drill_range(&tool) } else { Some((tool.diameter - DRILL_FITS, tool.diameter + DRILL_FITS)) };
+    let holes = all_holes(app, form);
+    let st = app.session.world_state().ok();
+    let fits = |r: &str, h: f64| match &st {
+        Some(st) if taps => tap_holes::is_for(st, r, h, &tool),
+        _ => sizes.is_some_and(|(least, most)| (least..=most).contains(&h)),
+    };
+    form.geometry = holes.into_iter().filter(|(r, h)| fits(r, *h)).map(|(r, _)| r).collect();
+    drop(st);
     measure(app, form);
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
-    let size = length_input::shown(&app.session.doc, d);
-    // No hole its size is a thing to see; holes found are told in the hover.
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    // The ends of a tap's range are worked out: four places in inches, three in millimetres.
+    let step = if length_input::unit(&app.session.doc) == "in" { 25.4e-4 } else { 1e-3 };
+    let limit = |mm: f64| shown((mm / step).round() * step);
+    let size = shown(tool.diameter);
+    // No hole its size is a thing to see, and so is a tap's guess; holes found are told in the hover.
     if form.auto_holes {
-        form.note = None;
-        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
+        form.note = picked_by_size(app, form, &tool);
+        form.auto_holes_said = said_for_tool(form, taps, &size);
     } else {
-        let tilted = app
-            .session
-            .world_state()
-            .ok()
-            .and_then(|st| solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), d, DRILL_FITS));
-        form.note = Some(match tilted {
-            Some(t) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
-            None => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
+        let tilted = sizes.and_then(|(least, most)| {
+            let st = app.session.world_state().ok()?;
+            let (mid, within) = ((least + most) / 2.0, (most - least) / 2.0);
+            solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), mid, within)
         });
+        form.note = Some(match (tilted, sizes) {
+            (Some(t), Some((least, most))) if taps => {
+                let size = format!("{}–{}", limit(least), limit(most));
+                tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
+            }
+            (Some(t), _) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
+            (None, None) => tr!("ui.cam_op_tap_holes_no_pitch").to_string(),
+            (None, Some((least, most))) if taps => {
+                tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &limit(least), to = &limit(most)).to_string()
+            }
+            _ => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
+        });
+    }
+}
+
+/// What is said in sight of a tap's holes picked by their size and not by a thread marked in the
+/// design: a screw's clearance hole can be the next tap's drill size (a #6's free fit, #10-24).
+fn picked_by_size(app: &SolveApp, form: &OperationForm, tool: &Tool) -> Option<String> {
+    if tool.kind != ToolKind::Tap {
+        return None;
+    }
+    let st = app.session.world_state().ok()?;
+    let count = form.geometry.iter().filter(|r| tap_holes::marked_for(&st, r, tool).is_none()).count();
+    (count > 0).then(|| tr!("ui.cam_op_tap_holes_by_size", count = &count.to_string()).to_string())
+}
+
+/// What the picks' row says in its hover of the holes a new drilling picked by itself.
+fn said_for_tool(form: &OperationForm, taps: bool, size: &str) -> String {
+    let count = form.geometry.len().to_string();
+    if taps {
+        tr!("ui.cam_op_holes_for_tap", count = &count, size = size).to_string()
+    } else {
+        tr!("ui.cam_op_holes_for_tool", count = &count, size = size).to_string()
     }
 }
 
@@ -6374,8 +6549,19 @@ fn add_holes(app: &mut SolveApp, form: &mut OperationForm, keep: impl Fn(f64) ->
         }
     }
     let added = form.geometry.len() - before;
-    form.note = Some(tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string());
+    let mut note = tr!("ui.cam_op_holes_added", count = &added.to_string()).to_string();
     measure(app, form);
+    // A drill bigger than a hole opens it up: said, since a range typed too wide takes such holes.
+    let doc = &app.session.doc;
+    if let Some(tool) = doc.manufacture.tool(&form.tool).filter(|t| t.kind == ToolKind::Drill) {
+        let least = tool.diameter - DRILL_FITS;
+        let small = form.geometry[before..].iter().filter(|r| form.diameters.iter().any(|(d, mm)| d == *r && *mm < least)).count();
+        if small > 0 {
+            let size = length_input::shown(doc, tool.diameter);
+            note = format!("{note} {}", tr!("ui.cam_op_holes_added_small", count = &small.to_string(), size = &size));
+        }
+    }
+    form.note = Some(note);
 }
 
 /// What a Tool orientation button asks of the work plane.
@@ -6958,6 +7144,9 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
             tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| layout::picture_choice(ui, tr!("ui.cam_op_cycle"), &labels, &[], &mut at));
             form.cycle = shown.get(at).copied().unwrap_or(0);
+            if let Some(line) = form.not_a_drill(doc) {
+                ui_kit::status_line(ui, line, ui_kit::StatusTone::Warning);
+            }
             layout::beside_picture(ui, form, doc, |ui, form, hot| draw_drill_depths(doc, ui, form, hot));
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),

@@ -93,6 +93,11 @@ impl Held {
         self.waiting.as_ref().is_some_and(|w| w.since.elapsed() < SAVE_WAITS)
     }
 
+    /// Whether it is still being read and a Save no longer waits for it.
+    pub(crate) fn too_long(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() >= SAVE_WAITS)
+    }
+
     /// [`Self::reading`] for longer than a blink: worth saying.
     pub(crate) fn reading_long(&self) -> bool {
         self.reading() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_AFTER)
@@ -101,6 +106,14 @@ impl Held {
     #[cfg(test)]
     pub(crate) fn set_answer(&mut self, answer: ClearHeights) {
         self.answer = Some(answer);
+    }
+
+    /// What is being read, as if it was asked for longer ago than a Save waits.
+    #[cfg(test)]
+    pub(crate) fn waited_too_long(&mut self) {
+        if let Some((w, since)) = self.waiting.as_mut().and_then(|w| Some((w, web_time::Instant::now().checked_sub(SAVE_WAITS)?))) {
+            w.since = since;
+        }
     }
 
     /// The last question as if asked now and still being read; putting an answer in ends it.

@@ -4381,6 +4381,119 @@ fn a_tap_says_when_its_feed_is_not_its_pitch() {
     assert_eq!(form.tap_feed_note(doc).as_deref(), Some(tr!("ui.cam_op_tap_no_pitch")));
 }
 
+/// A tap sets the Cycle to Tap by itself and picks the holes of its tap drill's size, not those of
+/// its own (home PC, 2026-12-26: an M6 tap stayed on Drill, G81, and took 15 clearance holes and
+/// neither M6 hole). Another tool puts the Cycle back.
+#[test]
+fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
+    let (mut app, setup) = job();
+    let hole = |app: &mut SolveApp, d: f64, x: f64| {
+        run(app, "solid.cylinder", json!({"diameter": d, "height": 30, "base": [x, 8, -5], "operation": "cut", "targets": ["Part"]}));
+    };
+    for (d, x) in [(4.917, 5.0), (5.0, 13.0), (6.0, 21.0), (5.5, 30.0)] {
+        hole(&mut app, d, x);
+    }
+    let tool = |id: &str, number: u32, kind: &str, d: f64, pitch: Option<f64>| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["diameter"], t["thread_pitch"]) = (json!(id), json!(number), json!(kind), json!(d), json!(pitch));
+        t
+    };
+    let tools = [
+        tool("m6", 6, "tap", 6.0, Some(1.0)),
+        tool("bare", 7, "tap", 6.0, None),
+        tool("m12", 8, "tap", 12.0, Some(1.75)),
+        tool("dr6", 9, "drill", 6.0, None),
+    ];
+    run(&mut app, "cam.tools.add", json!({"tools": tools}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let take = |app: &mut SolveApp, form: &mut OperationForm, id: &str| {
+        let tool = app.session.doc.manufacture.tool(id).cloned().unwrap();
+        form.take_tool(&app.session.doc, &tool);
+        holes_for_tool(app, form);
+        let mut found: Vec<f64> = form.diameters.iter().map(|(_, d)| (d * 1e3).round() / 1e3).collect();
+        found.sort_by(f64::total_cmp);
+        (CYCLES[form.cycle], found)
+    };
+    form.hole_chamfer = true;
+    assert_eq!(take(&mut app, &mut form, "m6"), ("tap", vec![4.917, 5.0]));
+    assert!(!form.hole_chamfer);
+    assert_eq!(form.auto_holes_said, tr!("ui.cam_op_holes_for_tap", count = "2", size = "6 mm").to_string());
+    assert_eq!(form.note, Some(tr!("ui.cam_op_tap_holes_by_size", count = "2").to_string()), "a guess is said in sight");
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["cycle"]["cycle"], "tap");
+    assert_eq!(take(&mut app, &mut form, "dr6"), ("drill", vec![6.0]));
+    // A cycle picked by hand for a drill stays with the next drill.
+    form.cycle = 1;
+    assert_eq!(take(&mut app, &mut form, "dr6").0, "peck");
+    assert_eq!(take(&mut app, &mut form, "bare"), ("tap", vec![]));
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_tap_holes_no_pitch")));
+    assert_eq!(take(&mut app, &mut form, "m12"), ("tap", vec![]));
+    let none = tr!("ui.cam_op_no_hole_for_tap", size = "12 mm", from = "10.096 mm", to = "10.47 mm").to_string();
+    assert_eq!(form.note, Some(none));
+    app.session.doc_mut().units = "in".into();
+    assert_eq!(take(&mut app, &mut form, "dr6").0, "drill");
+    take(&mut app, &mut form, "m12");
+    let said = form.note.clone().unwrap_or_default();
+    assert!(said.contains(".3975 in") && said.contains(".4122 in"), "{said}");
+    app.session.doc_mut().units = "mm".into();
+
+    // Only the tap sets its cycle, and a tool that is not for holes says what it does.
+    let doc = &app.session.doc;
+    let mut pick = |kind: ToolKind| {
+        let tool = Tool { kind, ..doc.manufacture.tool("dr6").cloned().unwrap() };
+        form.take_tool(doc, &tool);
+        CYCLES[form.cycle]
+    };
+    let kinds = [ToolKind::Reamer, ToolKind::Drill, ToolKind::Tap, ToolKind::BoringBar, ToolKind::SpotDrill];
+    assert_eq!(kinds.map(&mut pick), ["drill", "drill", "tap", "drill", "drill"]);
+    let mut doc = solidcraft_engine::doc::Document::clone(doc);
+    let mut says = |kind: ToolKind, chamfer: bool| {
+        std::sync::Arc::make_mut(&mut doc.manufacture).tools.iter_mut().filter(|t| t.id == "dr6").for_each(|t| t.kind = kind);
+        form.hole_chamfer = chamfer;
+        let line = form.not_a_drill(&doc);
+        form.break_through = "-1".into();
+        let short = form.not_a_drill(&doc);
+        form.break_through = "0".into();
+        assert_eq!(short, line.filter(|_| kind != ToolKind::SpotDrill), "stopped short of the bottom");
+        line
+    };
+    assert_eq!(says(ToolKind::Drill, false), None);
+    assert_eq!(says(ToolKind::ThreadMill, false), Some(tr!("ui.cam_op_drill_thread_mill")));
+    assert_eq!(says(ToolKind::FaceMill, false), Some(tr!("ui.cam_op_drill_mill")));
+    assert_eq!(says(ToolKind::SpotDrill, false), Some(tr!("ui.cam_op_drill_spot")));
+    assert_eq!(says(ToolKind::SpotDrill, true), None, "the chamfer gives its depth");
+
+    // The type changed to Drill with the tap in it.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    form.tool = "m6".into();
+    let tap = app.session.doc.manufacture.tool("m6").cloned();
+    form.switch_strategy(&app.session.doc, tap.as_ref(), StrategyChoice::Drill);
+    assert_eq!(CYCLES[form.cycle], "tap");
+}
+
+/// A hole marked in the design as the tap's thread is picked whatever size it is drawn at, and one
+/// marked as another thread is not, though it is the tap drill's size.
+#[test]
+fn a_tap_picks_the_holes_marked_as_its_thread() {
+    let (mut app, setup) = job();
+    let holes = [(6.0, 5.0, "M6"), (5.0, 15.0, "M5x0.5")];
+    for (d, x, _) in holes {
+        run(&mut app, "solid.cylinder", json!({"diameter": d, "height": 30, "base": [x, 8, -5], "operation": "cut", "targets": ["Part"]}));
+    }
+    let mut tap = end_mill();
+    (tap["id"], tap["number"], tap["kind"], tap["diameter"], tap["thread_pitch"]) = (json!("m6"), json!(6), json!("tap"), json!(6.0), json!(1.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [tap]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    for (d, x, size) in holes {
+        run(&mut app, "solid.thread", json!({"face": [x + d / 2.0, 8, 10], "designation": size, "modeled": false}));
+    }
+    form.tool = "m6".into();
+    holes_for_tool(&mut app, &mut form);
+    let found: Vec<f64> = form.diameters.iter().map(|(_, d)| (d * 1e3).round() / 1e3).collect();
+    assert_eq!(found, [6.0]);
+}
+
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
 /// value back; a box holding the shop's value has the mark instead, which does nothing.
 #[test]

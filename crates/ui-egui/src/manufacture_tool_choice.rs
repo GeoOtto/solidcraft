@@ -3,7 +3,7 @@
 //! or picks a library before a toolpath; a shop tool joins the job when it is picked (George,
 //! 2026-12-23).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -11,7 +11,7 @@ use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Machine, Tool};
 
-use crate::manufacture_operation_form::{OperationForm, StrategyChoice, tool_label, tools_for};
+use crate::manufacture_operation_form::{OperationForm, StrategyChoice, is_code, tool_apart, tool_label, tools_for};
 use crate::manufacture_tool_shelf::{self as shelf, ShopTool};
 use crate::manufacture_tools::list;
 use crate::ui_kit;
@@ -60,7 +60,8 @@ struct Found {
 
 impl Found {
     fn look(shop: &Arc<Vec<ShopTool>>, find: &str, doc: &Document, p: &Manufacture, machine: Option<&Machine>, strategy: StrategyChoice) -> Found {
-        let all = offered(shop, p, machine, strategy, |record| list::finds(doc, record, find));
+        let mut all = offered(shop, p, machine, strategy, |t| found(doc, t, find));
+        all.sort_by_key(|(_, t)| !is_code(doc, &t.tool, find));
         Found {
             left: all.len().saturating_sub(LISTED),
             tools: all.into_iter().take(LISTED).map(|(rank, t)| (rank, t.clone())).collect(),
@@ -92,6 +93,18 @@ impl Found {
     }
 }
 
+/// Whether the find box's words are in the shop tool, or are its code.
+fn found(doc: &Document, t: &ShopTool, find: &str) -> bool {
+    list::finds(doc, &t.record, find) || is_code(doc, &t.tool, find)
+}
+
+/// The tool's label, with what tells it from the others where `alike` has more than one of it.
+fn told_apart(doc: &Document, tool: &Tool, alike: &BTreeMap<String, usize>) -> String {
+    let label = tool_label(doc, tool);
+    let more = if alike.get(&label).is_some_and(|n| *n > 1) { tool_apart(doc, tool) } else { String::new() };
+    if more.is_empty() { label } else { format!("{label}  {more}") }
+}
+
 /// The shop tools `strategy` may use that are not in the job, with their [`shelf::rank`]: the
 /// setup's machine's first, in each the ones suited to the strategy first, then by T number. A
 /// tool copied to a second library is there once.
@@ -100,11 +113,11 @@ pub(crate) fn offered<'a>(
     job: &Manufacture,
     machine: Option<&Machine>,
     strategy: StrategyChoice,
-    keep: impl Fn(&Value) -> bool,
+    keep: impl Fn(&ShopTool) -> bool,
 ) -> Vec<(u8, &'a ShopTool)> {
     let mut out: Vec<(u8, &ShopTool)> = shop
         .iter()
-        .filter(|t| strategy.takes_tool(&t.tool) && job.tool(&t.tool.id).is_none() && keep(&t.record))
+        .filter(|t| strategy.takes_tool(&t.tool) && job.tool(&t.tool.id).is_none() && keep(t))
         .map(|t| (shelf::rank(&t.library, machine), t))
         .collect();
     out.sort_by_key(|(rank, t)| (*rank == shelf::OTHER, !strategy.suits(&t.tool), *rank, t.tool.number));
@@ -165,22 +178,30 @@ pub(crate) fn row(ui: &mut egui::Ui, doc: &Document, p: &Manufacture, form: &mut
                         }
                     }
                 };
-                let found = |t: &Tool| serde_json::to_value(t).is_ok_and(|v| list::finds(doc, &v, &state.find));
+                let kept = state.found.take().filter(|f| f.holds(&tools, &state.find, doc, p, machine, strategy));
+                let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy));
+                // The same number and code more than once: each says what tells it apart.
+                let mut alike: BTreeMap<String, usize> = BTreeMap::new();
+                for t in suited.iter().chain(&others).copied().chain(shop.tools.iter().map(|(_, t)| &t.tool)) {
+                    *alike.entry(tool_label(doc, t)).or_default() += 1;
+                }
+                let its = |t: &Tool| is_code(doc, t, &state.find) || serde_json::to_value(t).is_ok_and(|v| list::finds(doc, &v, &state.find));
                 for (heading, id, tools) in
                     [(tr!("ui.cam_op_tools_suited"), "cam_op_tools_suited", &suited), (tr!("ui.cam_op_tools_other"), "cam_op_tools_other", &others)]
                 {
-                    let rows = tools.iter().filter(|t| found(t)).map(|t| (*t, tool_label(doc, t), None, Picked::Job(t.id.clone()))).collect();
+                    let mut shown: Vec<&Tool> = tools.iter().copied().filter(|t| its(t)).collect();
+                    shown.sort_by_key(|t| !is_code(doc, t, &state.find));
+                    let row = |t: &'_ Tool| (told_apart(doc, t, &alike), Picked::Job(t.id.clone()));
+                    let rows = shown.into_iter().map(|t| (t, row(t))).map(|(t, (label, what))| (t, label, None, what)).collect();
                     group(ui, heading, id, rows);
                 }
-                let kept = state.found.take().filter(|f| f.holds(&tools, &state.find, doc, p, machine, strategy));
-                let shop = kept.unwrap_or_else(|| Found::look(&tools, &state.find, doc, p, machine, strategy));
                 let left = shop.left;
                 let (its, rest): (Vec<_>, Vec<_>) = shop.tools.iter().partition(|(rank, _)| *rank != shelf::OTHER);
                 let rows = |tools: Vec<&(u8, ShopTool)>| {
                     let row = |(_, t): &(u8, ShopTool)| {
                         let hover = format!("{}\n{}", list::name_of(&t.record), t.shown);
                         let linked = crate::manufacture_tool_picker::linked(&t.record, &t.library);
-                        (t.tool.clone(), format!("{}  ({})", tool_label(doc, &t.tool), t.shown), hover, linked)
+                        (t.tool.clone(), format!("{}  ({})", told_apart(doc, &t.tool, &alike), t.shown), hover, linked)
                     };
                     tools.into_iter().map(row).collect::<Vec<_>>()
                 };

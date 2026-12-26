@@ -167,10 +167,29 @@ fn a_save_pressed_while_the_vise_is_read_waits_for_it() {
     assert!(saved.1["kind"]["passes"]["retract_height"].as_f64().is_some_and(|z| z > 28.0), "{}", saved.1);
     assert_eq!(frame(&mut form, vec![]).0, None, "once");
 
+    // A change after the press: it waits for the next one, also once the vise is read.
+    let known = form.clear.answer().cloned();
+    let read = form.clear.read_slowly();
+    assert_eq!(frame(&mut form, enter()), (None, None), "held");
+    assert!(form.save_waits());
+    form.axial_stock = "0.5 mm".into();
+    assert_eq!(frame(&mut form, vec![]), (None, None));
+    assert!(!form.save_waits(), "called off");
+    read.set(known).unwrap();
+    (0..3).for_each(|_| assert_eq!(frame(&mut form, vec![]).0, None, "nothing saved in the middle of a change"));
+
     // Typed heights have nothing to wait for.
-    (form.clearance, form.retract) = ("60 mm".into(), "50 mm".into());
-    let _ = form.clear.read_slowly();
-    assert!(frame(&mut form, enter()).0.is_some());
+    let mut typed = form.clone();
+    (typed.clearance, typed.retract) = ("60 mm".into(), "50 mm".into());
+    let _ = typed.clear.read_slowly();
+    assert!(frame(&mut typed, enter()).0.is_some());
+
+    // A drive that never answers: saved, and said.
+    let _never = form.clear.read_slowly();
+    assert_eq!(frame(&mut form, enter()), (None, None), "held");
+    form.clear.waited_too_long();
+    assert!(frame(&mut form, vec![]).0.is_some(), "saved without it");
+    assert_eq!(app.status.as_ref().map(|s| s.0.as_str()), Some(tr!("ui.cam_op_saved_unread")));
 }
 
 /// The offset is told apart from the name, so a narrow box cuts the name short and never the number.
