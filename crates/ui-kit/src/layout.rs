@@ -20,6 +20,47 @@ const LABEL_ABOVE: &str = "sc_label_above";
 const LABEL_ELSEWHERE: &str = "sc_label_elsewhere";
 const BOX_UNIT: &str = "sc_box_unit";
 const OWN_UNIT: &str = "sc_own_unit";
+const ROOM: &str = "sc_control_room";
+const MARK_PLACE: &str = "sc_mark_place";
+/// How many characters of a value a box of a [`boxes_row`] shows beside its unit: "0.0029", "12000".
+const BOX_CHARACTERS: usize = 6;
+
+/// What [`with_control_room`] keeps on the UI stack.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    /// The width the row's control wants.
+    pub control: f32,
+    /// The width kept free beside the row's label, for a mark.
+    pub beside_label: f32,
+}
+
+/// The room the row drawn here wants for its control.
+pub(super) fn room_wanted(ui: &Ui) -> Option<Room> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<Room>(ROOM)).copied()
+}
+
+/// Where a box of a [`boxes_row`] puts its mark: beside the row's label, and what clips the row.
+#[derive(Clone, Copy)]
+struct MarkPlace {
+    at: egui::Rect,
+    clip: egui::Rect,
+}
+
+fn mark_place(ui: &Ui) -> Option<MarkPlace> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<MarkPlace>(MARK_PLACE)).copied()
+}
+
+/// The control of the row `add` draws gets `width`: where the form's label column leaves less, in a
+/// narrow panel, the control starts nearer to its own label. Wide enough, the row lines up with the
+/// others. Tokens: the enclosed row's tokens.
+pub fn with_control_room<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    with_room(ui, Room { control: width, beside_label: 0.0 }, add)
+}
+
+fn with_room<R>(ui: &mut Ui, room: Room, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(ROOM, room);
+    ui.scope_builder(egui::UiBuilder::new().id_salt(ROOM).ui_stack_info(info), add).inner
+}
 
 /// What [`with_label_icons`] keeps on the UI stack.
 #[derive(Clone, Copy)]
@@ -71,17 +112,37 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// One row of the form with a box for each of `units`, side by side and as wide as each other:
 /// "Speed" with an rpm box and an SFM box. `add` draws each box with an ordinary row function,
 /// whose label is then not drawn but stays the box's name for the reader, the handles and the
-/// tests. The unit is dim in the box's right end, and gives way to a value that needs the room.
-/// Tokens: `row, space_6, font_small, form_dim`.
+/// tests. The unit is dim in the box's right end. In a narrow panel the boxes start nearer to the
+/// label, so a value of six characters keeps its unit; a longer one takes its room. A box's mark
+/// ([`marked_expr_row`]) is beside the label, so a box stays as wide while it is typed in.
+/// Tokens: `row, space_4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
 pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
+    let t = Tokens::get();
+    let (gap, count) = (t.space_6, units.len().max(1) as f32);
+    let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, t.form_dim).size().x.ceil();
+    // Units of three letters differ by a pixel or two: rows under each other start in line.
+    let unit = units.iter().map(|unit| wide(unit, egui::FontId::proportional(t.font_small))).fold(t.space_24, f32::max);
+    let value = wide(&"0".repeat(BOX_CHARACTERS), egui::FontId::monospace(t.font_label));
+    let least = 2.0 * t.form_inset.round() + value + t.space_4 + unit + 1.0;
+    let (side, clip) = (t.form_icon_size + t.space_4, ui.clip_rect());
+    let room = Room { control: least * count + gap * (count - 1.0), beside_label: side };
+    with_room(ui, room, |ui| boxes_in_row(ui, text, units, side, clip, &mut add));
+}
+
+fn boxes_in_row(ui: &mut Ui, text: &str, units: &[&str], side: f32, clip: egui::Rect, add: &mut dyn FnMut(&mut Ui, usize)) {
+    let row_width = dimension(ui.available_width());
     row(ui, text, |ui| {
         let (all, gap) = (ui.max_rect(), Tokens::get().space_6);
         let count = units.len().max(1) as f32;
+        let label_end = all.left() - super::metrics::label_gap(ui, row_width);
+        let at = egui::Rect::from_center_size(egui::pos2(label_end - side / 2.0, all.center().y), egui::Vec2::splat(side));
+        let place = MarkPlace { at, clip };
         let wide = ((all.width() - gap * (count - 1.0)) / count).max(0.0);
         for (i, unit) in units.iter().enumerate() {
             let left = all.left() + (wide + gap) * i as f32;
             let at = egui::Rect::from_min_size(egui::pos2(left, all.top()), vec2(wide, all.height()));
-            let info = egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE).with_tag_value(BOX_UNIT, (*unit).to_owned());
+            let info =
+                egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE).with_tag_value(BOX_UNIT, (*unit).to_owned()).with_tag_value(MARK_PLACE, place);
             ui.scope_builder(egui::UiBuilder::new().id_salt(i).max_rect(at).ui_stack_info(info), |ui| add(ui, i));
         }
     });
@@ -571,7 +632,7 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         if !label_elsewhere(ui) {
             return marked_box(ui, label, value, hint, mark);
         }
-        // Boxes side by side have no room for a mark that only says something: its words are the
+        // A box beside others has no mark that only says something: its words are the
         // box's. The box is as deep in the form with a mark, without and with a button, so it keeps
         // the cursor when typing changes which it has.
         let (note, button) = match mark {
@@ -593,14 +654,23 @@ fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
     let Some(mark) = mark else {
         return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
     };
+    let beside_label = mark_place(ui);
     let side = all.height().min(all.width());
     let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
     let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
+    let (end, field) = beside_label.map_or((end, field), |place| (place.at, all));
     let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
     let row = handle_tag(ui).unwrap_or(label).to_owned();
     solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
     if mark.button {
-        let pressed = ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner;
+        let pressed = ui
+            .push_id(("row_mark", label), |ui| {
+                if let Some(place) = beside_label {
+                    ui.set_clip_rect(place.clip);
+                }
+                super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()
+            })
+            .inner;
         return (accepted, pressed);
     }
     let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());

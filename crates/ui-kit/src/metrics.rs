@@ -177,7 +177,15 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, extra));
     }
-    column(widest)
+    let usual = column(widest);
+    // A control that would be cut short takes the room beside its own label, down to the label.
+    match super::layout::room_wanted(ui) {
+        Some(room) => {
+            let own = if natural > 0.0 { natural + t.space_4 } else { 0.0 } + room.beside_label;
+            usual.min(own.max(row_width - label_gap(ui, row_width) - room.control))
+        }
+        None => usual,
+    }
 }
 
 #[cfg(test)]

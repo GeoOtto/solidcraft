@@ -5362,6 +5362,10 @@ fn narrow_panel_evidence() {
             if all && matches!(kind, S::Adaptive3d | S::Parallel) {
                 form.tolerance = "0.0123".into();
             }
+            // Speeds typed over, so the button that puts them back is there too.
+            if width < 320.0 && !form.strategy.is_probe() {
+                (form.spindle_rpm, form.cutting_feed) = ("12000".into(), "118.5".into());
+            }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             if all {
