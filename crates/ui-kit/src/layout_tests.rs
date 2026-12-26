@@ -1316,12 +1316,12 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
     assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
 }
 
-/// A box too narrow for a value, its own unit and the box's word gives up the value's unit first, and
+/// A box too narrow for a value, its own unit and the box's word, if it has one, gives up the value's unit first, and
 /// then the word: what is left of the value is never cut in its unit ("0.393701 i").
 #[test]
 fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
     let ctx = crate::test_support::context();
-    let mut said = |width: f32, value: &str| {
+    let mut said = |width: f32, value: &str, one: bool| {
         let (mut from, mut to) = (value.to_owned(), value.to_owned());
         let mut words = Vec::new();
         for _ in 0..3 {
@@ -1331,6 +1331,9 @@ fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
                 ui.set_width(width);
                 scope(ui, |ui| {
                     with_own_unit(ui, "in", |ui| {
+                        if one {
+                            return drop(expr_row(ui, "Size", &mut from));
+                        }
                         boxes_row(ui, "Size", &["from", "to"], |ui, i| {
                             expr_row(ui, ["From", "To"][i], if i == 0 { &mut from } else { &mut to });
                         });
@@ -1342,9 +1345,12 @@ fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
         words.sort();
         words
     };
-    assert_eq!(said(480.0, "0.393701 in"), ["0.393701 in", "0.393701 in", "from", "to"]);
-    assert_eq!(said(232.0, "0.393701 in"), ["0.393701", "0.393701", "to"]);
-    assert_eq!(said(232.0, "0.5 in"), ["0.5 in", "0.5 in", "from", "to"]);
+    assert_eq!(said(480.0, "0.393701 in", false), ["0.393701 in", "0.393701 in", "from", "to"]);
+    assert_eq!(said(232.0, "0.393701 in", false), ["0.393701", "0.393701", "to"]);
+    assert_eq!(said(232.0, "0.5 in", false), ["0.5 in", "0.5 in", "from", "to"]);
+    // One box alone in its row the same: whole, or without the unit.
+    assert_eq!(said(232.0, "0.275591 in", true), ["0.275591 in"]);
+    assert_eq!(said(140.0, "0.275591 in", true), ["0.275591"]);
 }
 
 /// The box of a value that comes from a list, with the arrow of its list and a pick button: in a

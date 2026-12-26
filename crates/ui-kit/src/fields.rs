@@ -1544,22 +1544,20 @@ fn editor_with(
         .then(|| super::layout::without_own_unit(ui, value))
         .flatten()
         .map(str::to_owned);
-    let (mut shortened, mut before_unit) = (false, 0.0);
-    let unit = super::layout::box_unit(ui).and_then(|unit| {
-        before_unit = if unit.is_empty() { 0.0 } else { gap };
-        let unit = ui.painter().layout_no_wrap(unit.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
-        let fits = |shown: &str, unit: f32| {
-            let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
-            2.0 * f32::from(inset) + words + unit + reserve <= ui.available_width()
-        };
-        let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
-        let whole = fits(shown, beside);
-        let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
-        // Not even that: then the value alone, never cut off in the middle of its own unit.
-        shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
-        beside.then_some(unit)
-    });
-    let boxed = super::layout::box_unit(ui).is_some();
+    let named = super::layout::box_unit(ui).unwrap_or_default();
+    let before_unit = if named.is_empty() { 0.0 } else { gap };
+    let unit = ui.painter().layout_no_wrap(named.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
+    let fits = |shown: &str, unit: f32| {
+        let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
+        2.0 * f32::from(inset) + words + unit + reserve <= ui.available_width()
+    };
+    let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
+    let whole = fits(shown, beside);
+    let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
+    // Not even that: then the value alone, never cut off in the middle of its own unit.
+    let shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
+    let unit = (beside && !named.is_empty()).then_some(unit);
+    let watched = !named.is_empty() || super::layout::has_own_unit(ui);
     let short = short.filter(|_| shortened);
     let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
         let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
@@ -1575,7 +1573,7 @@ fn editor_with(
         edit = edit.layouter(&mut without_unit);
     }
     let mut response = show(ui, edit);
-    if boxed {
+    if watched {
         let has_focus = response.has_focus();
         ui.data_mut(|d| d.insert_temp(typed_in, has_focus));
     }

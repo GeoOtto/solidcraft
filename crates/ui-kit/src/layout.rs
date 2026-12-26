@@ -237,18 +237,26 @@ pub(super) fn box_unit(ui: &Ui) -> Option<&str> {
     ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str)
 }
 
-/// The lengths in the rows `add` draws are in `unit` unless they say otherwise, so a box of a
-/// [`boxes_row`] too narrow for "0.0155 in" and its own unit leaves the "in" off. Tokens: the
+/// The lengths in the rows `add` draws are in `unit` unless they say otherwise, so a box too narrow
+/// for "0.0155 in" (and a [`boxes_row`]'s own word) leaves the "in" off. Tokens: the
 /// enclosed rows' tokens.
 pub fn with_own_unit<R>(ui: &mut Ui, unit: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let info = egui::UiStackInfo::default().with_tag_value(OWN_UNIT, unit.to_owned());
     ui.scope_builder(egui::UiBuilder::new().id_salt("sc_own_unit").ui_stack_info(info), add).inner
 }
 
+fn own_unit(ui: &Ui) -> Option<&str> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(OWN_UNIT)).map(String::as_str)
+}
+
+/// Whether the row drawn here is in [`with_own_unit`].
+pub(super) fn has_own_unit(ui: &Ui) -> bool {
+    own_unit(ui).is_some()
+}
+
 /// `value` without the unit of [`with_own_unit`] after its number; `None` for anything else.
 pub(super) fn without_own_unit<'a>(ui: &Ui, value: &'a str) -> Option<&'a str> {
-    let own = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(OWN_UNIT))?;
-    let number = value.trim_end().strip_suffix(own.as_str())?.trim_end();
+    let number = value.trim_end().strip_suffix(own_unit(ui)?)?.trim_end();
     number.parse::<f64>().is_ok().then_some(number)
 }
 
