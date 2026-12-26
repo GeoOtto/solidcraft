@@ -3526,6 +3526,28 @@ fn an_accepted_row_lights_its_own_bore_of_two_in_line() {
     }
 }
 
+/// Places of a 2X hole kept with the number their faces had before an edit: the list lights the
+/// faces of that name, not whichever has the old number now.
+#[test]
+fn a_row_lights_its_places_by_name_once_the_faces_are_numbered_anew() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10}));
+    for x in [15.0, 45.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let holes = json!({"number": 1, "page": 1, "kind": "hole", "value": 6.0, "places": 1, "count": 2, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["2X \u{00D8}6.0"]});
+    let plane = run(&mut s, "print.to_model", print_of(json!([holes]), "mm"))["plane"].as_u64().unwrap();
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let before = lit_axes(&mut s, plane, 1);
+    let places = &mut row_of(&mut s, 1).places;
+    assert_eq!((places.len(), before.len() >= 2), (2, true), "{before:?}");
+    for face in places.iter_mut().flat_map(|p| &mut p.faces) {
+        assert!(face.name.is_some());
+        face.index = 0;
+    }
+    assert_eq!(lit_axes(&mut s, plane, 1), before);
+}
+
 /// "4X Ø.200" on a part with only two such holes is at both, and says that two are missing.
 #[test]
 fn a_note_for_more_holes_than_the_part_has_says_how_many_were_found() {

@@ -10900,14 +10900,19 @@ fn build_highlight_with_projection(app: &SolveApp, routes: &[(String, Vec<Vec3>)
     }
     // The faces of the print callout picked in the list: often the wall of a bore no side shows.
     if app.ui.visual_style != 2 && crate::manufacture_print_rows::lights(app) {
-        let fill = sc.color(c4(t.sel_profile));
+        let mut faces = std::collections::HashMap::<String, std::collections::HashSet<usize>>::new();
         for sel in crate::manufacture_print_rows::highlighted(app) {
-            if let Sel::Face { body: name, index, .. } = &sel
-                && through_face != Some((name.as_str(), *index))
-                && body_shown(app, name)
-                && let Some(body) = st.body(name)
+            if let Sel::Face { body, index, .. } = sel
+                && through_face != Some((body.as_str(), index))
+                && body_shown(app, &body)
             {
-                mesh_faces(&shown(body), |i| i as usize == *index, |p, n| sc.xray_tri(p, n, fill));
+                faces.entry(body).or_default().insert(index);
+            }
+        }
+        let fill = sc.color(c4(t.sel_profile));
+        for (name, indices) in faces {
+            if let Some(body) = st.body(&name) {
+                mesh_faces(&shown(body), |i| indices.contains(&(i as usize)), |p, n| sc.xray_tri(p, n, fill));
             }
         }
     }
