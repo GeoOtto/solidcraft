@@ -953,7 +953,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// starts a check after a quiet moment.
 pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
     app.manufacture_actions.check.reads.look(&app.session);
-    let at = setup.map_or_else(|| (app.session.uid, app.session.work_revision()), |id| revision(app, id));
+    let at = setup.map_or_else(|| app.manufacture_actions.check.reads.whole(&app.session), |id| revision(app, id));
     let time = ctx.input(|i| i.time);
     let (now, rest) = all_toolpaths(app, setup);
     let all_made = setup.is_some_and(|id| all_have_one(app, id, &now));

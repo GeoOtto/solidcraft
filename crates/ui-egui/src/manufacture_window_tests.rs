@@ -1239,6 +1239,20 @@ fn a_second_setup_leaves_the_first_ones_checks_standing() {
     assert!(now.iter().all(|c| *c == OpCheck::NotChecked), "{now:?}");
     wait_for(&mut h, "the first setup checked again", &|h| checked(h, &ops));
     assert_eq!(operation_check(&h.app, &third), OpCheck::NotChecked, "not shown, so not checked yet");
+    // After Finish Sketch the design is drawn with the old model in until the new one is worked
+    // out, and that one comes in with no edit: the checks go with it (Vera, 2026-12-26).
+    let old = h.app.session.model.clone();
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "body_name": "Later"})).unwrap();
+    let new = std::mem::replace(&mut h.app.session.model, old);
+    h.app.manufacture_actions.check.reads.look(&h.app.session);
+    let waiting = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert!(checked(&h, &ops), "the part checked is still the one shown");
+    h.app.session.model = new;
+    for _ in 0..2 {
+        assert_ne!(crate::manufacture_actions::revision(&h.app, &first.id), waiting);
+        assert!(ops.iter().all(|o| operation_check(&h.app, o) == OpCheck::NotChecked), "another part, not checked yet");
+        h.app.manufacture_actions.check.reads.look(&h.app.session);
+    }
     // And so is a tool that shares another's number, or the part itself.
     let before = crate::manufacture_actions::revision(&h.app, &first.id);
     let mut same_number = serde_json::to_value(&h.app.session.doc.manufacture.tools[0]).unwrap();

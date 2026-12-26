@@ -92,30 +92,47 @@ struct Since {
 
 /// [`Since`] of every setup of the design shown.
 #[derive(Default)]
-pub(crate) struct Reads(Vec<Since>);
+pub(crate) struct Reads {
+    setups: Vec<Since>,
+    /// The design last looked at: its session, its work revision and its model.
+    last: Option<(u64, u64, Weak<ModelState>)>,
+    /// How often another model came in with no edit: after Finish Sketch the design is drawn with
+    /// the old model in until the new one is worked out (Vera, 2026-12-26).
+    swaps: u64,
+}
 
 impl Reads {
     /// Looks at the design again when it changed, once a frame.
     pub(crate) fn look(&mut self, s: &Session) {
-        let now = whole(s);
+        let now = self.whole(s);
         let setups = &s.doc.manufacture.setups;
-        if self.0.len() == setups.len() && self.0.iter().zip(setups).all(|(a, b)| a.seen == now && a.setup == b.id) {
+        if self.setups.len() == setups.len() && self.setups.iter().zip(setups).all(|(a, b)| a.seen == now && a.setup == b.id) {
             return;
         }
         let design = Arc::new(Design::of(s));
         let since = setups.iter().map(|x| (x.id.clone(), self.of(s, &x.id))).collect::<Vec<_>>();
-        self.0 = since.into_iter().map(|(setup, since)| Since { setup, design: design.clone(), seen: now, since }).collect();
+        self.setups = since.into_iter().map(|(setup, since)| Since { setup, design: design.clone(), seen: now, since }).collect();
+        self.swaps = now.1.wrapping_sub(s.work_revision());
+        self.last = Some((s.uid, s.work_revision(), design.model.clone()));
     }
 
     /// The revision a check of `setup` goes by: the design's own as it was when what the check
     /// reads last changed. The design's own now for a setup not looked at yet.
     pub(crate) fn of(&self, s: &Session, setup: &str) -> Revision {
-        let now = whole(s);
-        self.0.iter().find(|x| x.setup == setup && x.seen.0 == now.0 && (x.seen == now || x.design.reads_the_same(s, setup))).map_or(now, |x| x.since)
+        let now = self.whole(s);
+        self.setups
+            .iter()
+            .find(|x| x.setup == setup && x.seen.0 == now.0 && (x.seen == now || x.design.reads_the_same(s, setup)))
+            .map_or(now, |x| x.since)
     }
-}
 
-/// The whole design's revision.
-fn whole(s: &Session) -> Revision {
-    (s.uid, s.work_revision())
+    /// The whole design's revision: another one too when its model is another with no edit.
+    pub(crate) fn whole(&self, s: &Session) -> Revision {
+        let work = s.work_revision();
+        let swapped = self
+            .last
+            .as_ref()
+            .is_some_and(|(uid, at, model)| *uid == s.uid && *at == work && !Weak::ptr_eq(model, &Arc::downgrade(&s.model.state())));
+        (s.uid, work.wrapping_add(self.swaps).wrapping_add(u64::from(swapped)))
+    }
 }
