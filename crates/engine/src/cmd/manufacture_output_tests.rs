@@ -3083,3 +3083,29 @@ fn a_spot_drill_past_its_point_and_sixty_tapped_holes() {
     assert_eq!(said(m, su, None, &path[1..], units).red.len(), 1);
     println!("60 tapped holes on the cone: {:?}", start.elapsed());
 }
+
+/// The check in the background stands still while it is told to, says the same afterwards, and a
+/// stop reaches it standing still too.
+#[test]
+fn a_check_in_the_background_stands_still_and_says_the_same() {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (s, setup, _) = session_with_setup("OP50");
+    let params = json!({"setup": setup});
+    let job = || begin_output(&s, "cam.simulate", &params).unwrap();
+    let plain = job().run(&AtomicBool::new(false), &|_| {}).unwrap();
+    let asked = Cell::new(0);
+    let twice = || {
+        asked.set(asked.get() + 1);
+        asked.get() % 3 != 0
+    };
+    let held = job().run_quietly(&AtomicBool::new(false), &twice, &|_| {}).unwrap();
+    assert!(asked.get() >= 3, "{}", asked.get());
+    assert_eq!((&held["issues"], &held["unchecked"], &held["checked"]), (&plain["issues"], &plain["unchecked"], &plain["checked"]));
+    let stop = AtomicBool::new(false);
+    let forever = || {
+        stop.store(true, Ordering::SeqCst);
+        true
+    };
+    let _ = job().run_quietly(&stop, &forever, &|_| {});
+}

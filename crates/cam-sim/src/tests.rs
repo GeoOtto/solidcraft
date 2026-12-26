@@ -6910,6 +6910,46 @@ fn a_tool_with_no_edge_at_its_middle_is_named_where_it_feeds_straight_down_into_
     }
 }
 
+/// A drill's point level with the bottom leaves its cone beside the middle and nothing at it: a
+/// tool with no edge there goes down it. A flat floor .012 in thick is no cone, on a fine grid or a
+/// coarse one, and is said as thick as it is.
+#[test]
+fn a_drills_cone_under_the_middle_is_no_floor() {
+    let end = Tool { centre_cutting: Some(false), ..flat(12.7) };
+    let drill = Tool { kind: ToolKind::Drill, tip_angle: Some(118.0), ..flat(9.525) };
+    let run = |tool: &Tool, to: f64, floor: f64, cell: f64| {
+        let block = SetupStockKind::Box { min: [0.0; 3], max: [60.0, 40.0, 20.0], tenon: None };
+        let mut stock = DexelStock::from_stock(&block, cell).unwrap();
+        let down = |z: f64| path(vec![rapid([30.0, 20.0, 30.0]), line([30.0, 20.0, z]), rapid([30.0, 20.0, 30.0])]);
+        let mut cut = |tool: &Tool, z: f64| crate::sim::simulate(&down(z), tool, &mut stock, &SimOptions::default()).unwrap().plunges;
+        cut(tool, to);
+        cut(&end, floor)
+    };
+    assert!(run(&drill, 0.0, 0.0, 0.25).is_empty());
+    for cell in [0.25, 0.5, 1.0] {
+        let floor = run(&flat(9.525), 5.0, 5.0 - 0.3048, cell);
+        assert!(floor.len() == 1 && near(floor[0].depth, 0.3048, 1e-9), "{cell}: {floor:?}");
+    }
+}
+
+/// The quick look measures to the move itself, not to spots along it: at nearly the tool's radius
+/// beside an earlier pass, halfway between two spots, there is nothing left to push on.
+#[test]
+fn the_quick_look_names_no_plunge_close_beside_an_earlier_pass() {
+    let tool = Tool { kind: ToolKind::FaceMill, ..flat(10.0) };
+    let top = |_: f64, _: f64| Some(20.0);
+    for step in 0..10 {
+        let at = |beside: f64| {
+            let (x, y) = (50.0 + 0.25 * f64::from(step), 20.0 + beside);
+            let slot = [rapid([-10.0, 20.0, 30.0]), rapid([-10.0, 20.0, 15.0]), line([80.0, 20.0, 15.0]), rapid([80.0, 20.0, 30.0])];
+            let down = [rapid([x, y, 30.0]), line([x, y, 15.0])];
+            crate::at_a_glance(&path(slot.into_iter().chain(down).collect()), &tool, &top)
+        };
+        assert!(at(4.95).is_empty(), "{step}: {:?}", at(4.95));
+        assert!(at(5.5).len() == 1 && near(at(5.5)[0].depth, 5.0, 1e-9), "{step}: {:?}", at(5.5));
+    }
+}
+
 /// Down a small pilot hole is how such a tool is meant to go down, also on a big part's coarse
 /// grid: the 3/16 in hole is 2.38 mm to its wall and kept 1.4 cells smaller, and the grid's
 /// columns stand anywhere about its middle.

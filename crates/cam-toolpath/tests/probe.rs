@@ -1160,11 +1160,14 @@ fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
             findings
         };
         for one_side in [false, true] {
-            let is_note = |f: &[Finding]| {
+            let is_note = |f: &[Finding], gap_in: f64| {
                 matches!(f, [f] if matches!(&f.kind, FindingKind::Note { text, lengths }
-                    if text.ends_with("above fixed jaw") && (lengths[0] - 0.0201 * 25.4).abs() < 1e-9))
+                    if text.ends_with("above fixed jaw") && (lengths[0] - gap_in * 25.4).abs() < 1e-9))
             };
-            assert!(is_note(&run(0.0201, one_side)), "{kind:?} {:?}", run(0.0201, one_side));
+            // Right at .020 too, also where the jaw's top is a rounding higher.
+            for gap in [0.0201, 0.02, 0.02 - 1e-9] {
+                assert!(is_note(&run(gap, one_side), gap), "{kind:?} {:?}", run(gap, one_side));
+            }
             let red = run(0.0199, one_side);
             assert!(red.len() == 1 && near_fixture(&red).is_some_and(|(jaw, _)| jaw == "fixed jaw"), "{kind:?} {red:?}");
             assert!(run(0.0394, one_side).is_empty(), "{kind:?}");

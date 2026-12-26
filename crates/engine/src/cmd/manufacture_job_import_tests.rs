@@ -122,6 +122,41 @@ fn with_a_part_in_the_design_a_job_with_no_stock_gets_a_box_around_it() {
     assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("no stock")), "{r}");
 }
 
+/// The one note on `op`'s toolpath that says why it can't be edited.
+fn why_locked(s: &mut Session, op: &Value) -> Vec<String> {
+    run(s, "cam.operation.generate", json!({"operation": op}));
+    let t = run(s, "cam.toolpath", json!({"operation": op}));
+    let notes = t["toolpath"]["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "note").cloned().collect::<Vec<_>>();
+    notes.iter().map(|f| f["text"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_toolpath_that_came_in_as_moves_only_says_why() {
+    let mut s = Session::default();
+    let dir = folder(&[("o1", "em"), ("o2", "em2"), ("o3", "em")], true);
+    let file = dir.path().join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["operations"][0]["settings"] = json!({"locked_reason": " Face is limited to a\npicked {area} "});
+    // A block that can't be read: this program's own reason counts, whatever the exporter said.
+    job["operations"][1]["settings"] = json!({"locked_reason": "theirs"});
+    job["operations"][1]["rebuild"] = json!({"kind": "face", "no such key": 1});
+    // The exporter names what it left out; an entry without a name is passed over.
+    job["mmt"] = json!({"skipped_operations": [{"id": "9", "name": "Probe Z", "why": "probing"}, {"why": "nameless"}, 5]});
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["left_out"], json!(["Probe Z was left out by the export: probing"]), "{r}");
+    let ops = r["operations"].as_array().unwrap().clone();
+    assert_eq!((ops.len(), r["locked"].as_array().unwrap().len()), (3, 3), "{r}");
+    assert_eq!(why_locked(&mut s, &ops[0]), ["Can't be edited here, it came in as moves only: Face is limited to a picked area"]);
+    let ours = why_locked(&mut s, &ops[1]);
+    assert!(ours.len() == 1 && ours[0].contains("no such key") && !ours[0].contains("theirs"), "{ours:?}");
+    assert!(why_locked(&mut s, &ops[2]).is_empty(), "nobody said");
+    let said = |of: &str| {
+        r["notes"].as_array().unwrap().iter().filter(|n| n.as_str().is_some_and(|n| n.contains(of) && n.contains("imported toolpath only"))).count()
+    };
+    assert_eq!((said("o1 name"), said("o2 name"), said("o3 name")), (1, 1, 0), "{r}");
+}
+
 #[test]
 fn an_imported_operation_generates_from_its_stored_moves_and_warns_until_checked() {
     let mut s = Session::default();

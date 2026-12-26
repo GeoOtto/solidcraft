@@ -1814,15 +1814,11 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
 /// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.
 pub use solidcraft_cam_sheet::part_stock;
 
-/// The name the shop's tools put on the folder of stock files. Not the app's own name, which is
-/// another one in a preview build.
-const PART_STOCK_APP: &str = "Millmold";
-
 /// Where ProShop's stock sizes for the open part would be: by the job's folder, else the design's.
 /// `customers_folder` is the preference; blank, the shop's usual one. Nothing is read here.
 pub fn part_stock_file(s: &Session, customers_folder: &str) -> Option<PathBuf> {
     let customers = if customers_folder.trim().is_empty() { super::print_find::CUSTOMERS_FOLDER } else { customers_folder };
-    part_stock::find(&s.cam_job, s.path.as_deref(), customers, PART_STOCK_APP)
+    part_stock::find(&s.cam_job, s.path.as_deref(), customers)
 }
 
 fn job_value(job: &JobContext) -> Value {
@@ -1901,19 +1897,30 @@ impl OutputJob {
         self.command
     }
 
-    /// Runs it, on any thread; `stop` is asked between pieces of work and `progress` told what
-    /// it is doing.
     /// [`OutputJob::run`] for work nobody is waiting on (the Manufacture window's check in the
     /// background): on half the cores CAM work may take, so the view stays smooth while it runs.
     /// On every core but one it held the PC at 100% and an orbit of the part stuttered (George,
-    /// 2026-12-17).
-    pub fn run_quietly(self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
+    /// 2026-12-17). It stands still, between two pieces of work, for as long as `hold` says so: a
+    /// moment at a time, as what it is in the middle of may be waited for.
+    pub fn run_quietly(self, stop: &std::sync::atomic::AtomicBool, hold: &dyn Fn() -> bool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
         let threads = (solidcraft_cam_par::threads() / 2).max(1);
-        solidcraft_cam_par::with_threads(threads, || self.run(stop, progress))
+        solidcraft_cam_par::with_threads(threads, || self.run_held(stop, hold, progress))
     }
 
-    pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
-        let cancel = || stop.load(std::sync::atomic::Ordering::SeqCst);
+    /// Runs it, on any thread; `stop` is asked between pieces of work and `progress` told what
+    /// it is doing.
+    pub fn run(self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
+        self.run_held(stop, &|| false, progress)
+    }
+
+    fn run_held(mut self, stop: &std::sync::atomic::AtomicBool, hold: &dyn Fn() -> bool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
+        let stopped = || stop.load(std::sync::atomic::Ordering::SeqCst);
+        let cancel = || {
+            while !stopped() && hold() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            stopped()
+        };
         let w = Watch { cancel: &cancel, progress };
         if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
     }

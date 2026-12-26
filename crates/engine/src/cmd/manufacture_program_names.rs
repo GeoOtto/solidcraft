@@ -153,7 +153,7 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
         // Typed for this program it comes before the others, which are then given the next free one:
         // the number is still theirs by the rule, or typed for them too.
         let by_rule = at.and_then(|at| job.get(at)).is_some_and(|x| x.standard == Ok(n));
-        let theirs = |x: &Named<'_>| !own(x) && (x.program.and_then(|p| p.number) == Some(n) || !by_rule && x.standard == Ok(n));
+        let theirs = |x: &Named<'_>| !own(x) && x.program.and_then(|p| p.number).map_or(!by_rule && x.standard == Ok(n), |typed| typed == n);
         if out.others.contains(&n) || job.iter().any(theirs) {
             out.alerts.push(format!("{} is another setup's program number in this job", filing::o_word(n)));
         }

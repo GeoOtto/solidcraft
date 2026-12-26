@@ -615,7 +615,8 @@ pub(crate) fn simulate_asked(
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     // A skin kept all round lies over an earlier cut's floor too.
-    let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin)).collect();
+    let cone = crate::plunge::cone(stock.cell());
+    let plunges = plunged.iter().filter_map(|(k, met)| crate::plunge::found(spans.get(*k)?, *met, floor_skin, cone)).collect();
     Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes, plunges })
 }
 

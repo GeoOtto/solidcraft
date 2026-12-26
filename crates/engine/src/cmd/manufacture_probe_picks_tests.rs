@@ -411,7 +411,7 @@ fn said(s: &Session, op: &Value, t: &Toolpath) -> usize {
 }
 
 /// A vise whose file is gone since the probing was made is said for it as for a cut, never read as
-/// clear (Verify Vera, 2026-12-26).
+/// clear.
 #[test]
 fn a_probing_beside_a_vise_that_cannot_be_read_any_more_is_not_clear() {
     let dir = folder();

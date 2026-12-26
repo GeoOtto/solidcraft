@@ -176,8 +176,8 @@ fn without_number(name: &str) -> &str {
 /// Brings a job read from its folder into the design's program. The design changes only when all of
 /// it has been taken in.
 fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Result<JobImported> {
-    let mut left_out: Vec<String> =
-        job.notes.iter().filter(|n| matches!(n, import::Note::OperationRefused { .. })).map(ToString::to_string).collect();
+    let missing = |n: &&import::Note| matches!(n, import::Note::OperationRefused { .. } | import::Note::NotExported { .. });
+    let mut left_out: Vec<String> = job.notes.iter().filter(missing).map(ToString::to_string).collect();
     let (mut editable, mut held_as_is) = (Vec::new(), Vec::new());
     let mut notes: Vec<String> = job.notes.iter().map(ToString::to_string).collect();
 
@@ -433,6 +433,9 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                             Ok(live) => Some(live),
                             Err(why) => {
                                 notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: {why}"));
+                                if let Some(l) = locked::locked_of_mut(&mut op.kind) {
+                                    l.why = why.chars().take(mfg::MAX_LOCKED_REASON_CHARS).collect();
+                                }
                                 None
                             }
                         }
@@ -446,6 +449,9 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                         let mut live = live;
                         live.suppressed = op.suppressed;
                         op.name = original_name(&op.name);
+                        if let Some(l) = locked::locked_of_mut(&mut op.kind) {
+                            l.why.clear();
+                        }
                         op.suppressed = true;
                         made_operations.push(live.id.clone());
                         rebuilt_operations.push(live.id.clone());

@@ -219,6 +219,10 @@ fn a_program_for_another_machine_or_with_a_taken_number_says_so() {
     run(&mut s, "cam.program.update", json!({"program": id, "machine": "other", "number": 5002}));
     let now = alerts(&mut s);
     assert!(now.contains("the spindle and head of Other Mill were not checked") && now.contains("another setup's program number"), "{now}");
+    // Not once the other setup's program is given another one.
+    let theirs = run(&mut s, "cam.program.create", json!({"setup": "second", "number": 5007}))["program"].clone();
+    assert!(!alerts(&mut s).contains("another setup's program number"));
+    run(&mut s, "cam.program.update", json!({"program": theirs, "number": 0}));
     // So is a name typed twice.
     let copy = run(&mut s, "cam.program.copy", json!({"program": id}))["program"].clone();
     run(&mut s, "cam.program.update", json!({"program": id, "name": "rough"}));

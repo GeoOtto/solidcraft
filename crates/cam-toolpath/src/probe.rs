@@ -1247,7 +1247,7 @@ pub fn probe<K: Regions>(
             continue;
         }
         if let Some((_, fixture, gap)) = near.iter().find(|(names, ..)| *names == p.names) {
-            let kind = if settings.depth.is_some() && *gap >= FIXTURE_GAP_TYPED {
+            let kind = if settings.depth.is_some() && *gap >= FIXTURE_GAP_TYPED - CLEAR {
                 FindingKind::note(format!("At the typed depth the probe's tip passes {{}} above {}", plain(fixture)), &[*gap])
             } else {
                 FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap }

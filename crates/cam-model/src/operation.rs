@@ -1069,6 +1069,11 @@ pub struct LockedToolpath {
     /// Z Rough, OP50"). Never parsed and never decides anything.
     #[serde(default)]
     pub source: String,
+    /// Why it came in as moves only and not as a toolpath that can be edited, in shop words: the
+    /// exporter's reason, or what this program found when it tried. Shown as a note on the
+    /// toolpath, never parsed. Empty when nobody said.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// The imported model a locked toolpath belongs to.
