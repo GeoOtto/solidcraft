@@ -2218,7 +2218,7 @@ fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hol
 }
 
 /// How high in `frame` the flat face `reference` lies, and the body it is on.
-fn level_face(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(f64, String), String> {
+fn picked_face_level(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(f64, String), String> {
     let (b, face) = locate(st, bodies, reference, RefKind::Face)?;
     match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => Ok((frame.height(point), b.name.clone())),
@@ -3932,7 +3932,7 @@ fn geometry(
         Strategy::Drill { holes, chamfer, to_stock_bottom, bottom_face, .. } => {
             // A hole chamfer's depth is the chamfer's own.
             let bottom_face = bottom_face.as_deref().filter(|_| chamfer.is_none());
-            let bottom = bottom_face.and_then(|reference| match level_face(st, bodies, frame, reference) {
+            let bottom = bottom_face.and_then(|reference| match picked_face_level(st, bodies, frame, reference) {
                 Ok((z, body)) => {
                     used.push(body);
                     Some(z)
