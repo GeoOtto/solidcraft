@@ -541,6 +541,9 @@ pub(crate) fn uncut_area_of<K: Regions>(
         let mut points = Vec::new();
         for (j, (b, bbox)) in curves.iter().zip(&boxes).enumerate() {
             if i != j && boxes_meet(abox, bbox) {
+                // Where a swept segment's side runs into the circle round its end the two only touch,
+                // and rounding can miss that they meet.
+                points.extend([b.start(), b.end()]);
                 points.extend(seg_meets_seg(a, b));
             }
         }
@@ -752,11 +755,12 @@ fn angle_gap(a: f64, b: f64) -> f64 {
 mod span_tests {
     use cad_values::Loop2;
     use solidcraft_kernel::backend::Solidcore;
+    use solidcraft_kernel_api::BoolOp;
 
     use super::*;
 
     /// Beside a rough edge with hundreds of sides under the tool, the bite asked about in grids is the
-    /// one of every side asked.
+    /// one of every side asked, and the uncut area is the area the kernel's own cuts leave.
     #[test]
     fn a_rough_edge_measures_the_same_in_grids_and_side_by_side() {
         let kernel = Solidcore;
@@ -785,6 +789,14 @@ mod span_tests {
                 let whole = engagement_after(&kernel, &floor, &prev, &sides, at, r, ahead).unwrap();
                 assert!((quick - whole).abs() < 1e-9, "at {at:?}: {quick} and {whole}");
                 bites += usize::from(quick > 0.05);
+            }
+            if k % 6 == 0 {
+                let quick = uncut_area_of(&kernel, &floor, &prev, Some(places), &sides, at, r, r).unwrap();
+                let disc = [Region2 { outer: Loop2::circle(at, r), holes: Vec::new() }];
+                let left = crate::remaining::combine(&kernel, &floor, &crate::remaining::grown(&kernel, &prev, r).unwrap(), BoolOp::Cut).unwrap();
+                let left = crate::remaining::meet(&kernel, &left, &disc).unwrap();
+                let exact: f64 = left.iter().map(crate::adaptive::area_of).sum();
+                assert!((quick - exact).abs() < 1e-3, "at {at:?}: {quick} and {exact}");
             }
         }
         assert!(bites > 10, "the tool stood in the stock at {bites} places only");
