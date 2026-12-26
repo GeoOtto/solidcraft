@@ -233,11 +233,15 @@ fn what_is_skipped_and_what_is_refused() {
     let (moves, findings) = run(&[BoreHole { full: false, ..hole(20.0, None) }], &spec(true), &passes(), &mill(10.0));
     assert!(rings(&moves).is_empty());
     assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Unreached));
-    // The holder would go below the top: skipped.
+    // The holder would go below the top: skipped, with how much the tool is short.
     let mut short = mill(10.0);
     short.body_length = 10.0;
     let (_, findings) = run(&[hole(20.0, None)], &spec(true), &passes(), &short);
-    assert!(matches!(findings.as_slice(), [f] if f.kind == FindingKind::Unreached));
+    let deep = passes().top - passes().bottom;
+    assert!(
+        matches!(findings.as_slice(), [f] if matches!(&f.kind, FindingKind::LeftUncut { lengths, .. } if *lengths == [deep - 10.0, deep, 10.0])),
+        "{findings:?}"
+    );
     // A drill, no depth, a zero pitch, no finishing pass: refused.
     let mut drill = mill(10.0);
     drill.kind = ToolKind::Drill;
@@ -781,7 +785,7 @@ fn a_tool_too_short_to_go_past_the_end_still_bores_the_hole() {
             FindingKind::Note { text, lengths } if text.contains("too short") => Some(lengths[0]),
             _ => None,
         });
-        let lost = findings.iter().any(|f| f.kind == FindingKind::Unreached);
+        let lost = findings.iter().any(|f| matches!(f.kind, FindingKind::LeftUncut { .. }));
         (moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), tight, lost)
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
