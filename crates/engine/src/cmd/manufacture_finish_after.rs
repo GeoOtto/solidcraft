@@ -18,7 +18,7 @@ use solidcraft_kernel::Solidcore;
 use solidcraft_kernel_api::regions::Regions as _;
 
 use super::manufacture_heights::{NO_FIXTURES, resolved_operation};
-use super::manufacture_toolpath::{Frame, edge_loops, floor_picks, open_sides, unsaved, wider_than_a_sliver};
+use super::manufacture_toolpath::{Frame, contour_by_side, edge_loops, floor_picks, open_sides, unsaved, wider_than_a_sliver};
 use crate::Session;
 
 /// How far off a later cut's wall a point of this one's may lie and still be the same wall (mm).
@@ -186,16 +186,20 @@ impl FinishAfterJob {
                 floors = read.regions;
                 passes
             }
-            Strategy::Contour2d { edges, passes, side: side @ (Side::Inside | Side::Outside), open_chain: false, tabs, .. } => {
-                let read = edge_loops(&self.st, bodies, &frame, edges, true).ok()?;
-                if !read.findings.is_empty() {
-                    return None;
-                }
-                for (r, _, z) in &read.loops {
-                    let inside = *side == Side::Inside;
-                    let open = if inside { open_sides(&self.st, bodies, &frame, std::slice::from_ref(r), *z).ok()? } else { Vec::new() };
-                    walls.extend(walls_of(r, inside, &open)?);
-                    areas.push((r.clone(), *side, open));
+            whole @ Strategy::Contour2d { passes, open_chain: false, tabs, .. } => {
+                let (by_side, _) = contour_by_side(&self.st, bodies, &frame, whole).ok()?;
+                for one in if by_side.is_empty() { std::slice::from_ref(whole) } else { &by_side } {
+                    let Strategy::Contour2d { edges, side: side @ (Side::Inside | Side::Outside), .. } = one else { return None };
+                    let read = edge_loops(&self.st, bodies, &frame, edges, true).ok()?;
+                    if !read.findings.is_empty() {
+                        return None;
+                    }
+                    for (r, _, z) in &read.loops {
+                        let inside = *side == Side::Inside;
+                        let open = if inside { open_sides(&self.st, bodies, &frame, std::slice::from_ref(r), *z).ok()? } else { Vec::new() };
+                        walls.extend(walls_of(r, inside, &open)?);
+                        areas.push((r.clone(), *side, open));
+                    }
                 }
                 tabs_left = tabs.is_some();
                 passes

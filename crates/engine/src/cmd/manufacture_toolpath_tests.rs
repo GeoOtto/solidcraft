@@ -7908,6 +7908,61 @@ fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
     assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));
 }
 
+/// George, 2026-12-26: "The side selection should be per loop." A pocket's wall from inside and the
+/// boss standing in it from outside, both picked by their top edges, in one contour. The boss
+/// stands .35 in off one wall, less than the tool: neither pass goes into the other's outline.
+#[test]
+fn a_contour_cuts_a_pockets_wall_from_inside_and_its_boss_from_outside() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 80, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 8, "corner": [20, 20, 12], "operation": "cut", "targets": ["Part"]}));
+    let round = json!({"radius": 6, "height": 8, "base": [35, 40, 12], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", round);
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let top = |p: &Vec3| (p.z - 20.0).abs() < 1e-6;
+    let wall = edge_where(&s, |p| top(p) && (p.x - 80.0).abs() < 1e-6 && p.y > 20.0 - 1e-6 && p.y < 60.0 + 1e-6);
+    let boss = edge_where(&s, |p| top(p) && ((p.x - 35.0).hypot(p.y - 40.0) - 6.0).abs() < 1e-3);
+    let outline = edge_where(&s, |p| top(p) && p.y.abs() < 1e-6);
+    let kind = |edges: &[&String], side: &str, sides: Value| {
+        json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(20.0, 12.0), "side": side, "sides": sides})
+    };
+    let op = add_op(&mut s, &setup, kind(&[&wall, &boss], "inside", json!([{"edge": boss, "side": "outside"}])));
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.by_side.iter().map(|b| (b.side, b.geometry.regions.len())).collect::<Vec<_>>(), [(Side::Inside, 1), (Side::Outside, 1)]);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let deep: Vec<[f64; 3]> = moves_of(&mut s, &op).iter().filter(|m| m.to[2] < 12.0 + 1e-6).map(|m| m.to).collect();
+    let off_boss = deep.iter().map(|p| (p[0] - 35.0).hypot(p[1] - 40.0)).fold(f64::MAX, f64::min);
+    let off_wall = deep.iter().map(|p| (p[0] - 20.0).min(80.0 - p[0]).min(p[1] - 20.0).min(60.0 - p[1])).fold(f64::MAX, f64::min);
+    // The 10 mm tool: beside both, into neither.
+    assert!((10.97..11.1).contains(&off_boss), "{off_boss} from the boss's middle");
+    assert!((4.97..5.1).contains(&off_wall), "{off_wall} from the pocket's wall");
+    let found = findings_of(&mut s, &op);
+    assert!(found.iter().any(|(kind, _)| kind == "part_blocked"), "what is left between the two is said: {found:?}");
+
+    // The same picks in one list with one side are one contour, as they were; a side for an edge no
+    // longer picked says nothing.
+    for sides in [json!([]), json!([{"edge": boss, "side": "inside"}]), json!([{"edge": outline, "side": "on"}])] {
+        let op = add_op(&mut s, &setup, kind(&[&wall, &boss], "inside", sides));
+        let g = geometry_of(&s, &op).unwrap();
+        assert!(g.by_side.is_empty() && g.regions.len() == 2, "{g:?}");
+    }
+    // Two sides for one loop: the first listed is cut, and it is said.
+    let far = edge_where(&s, |p| top(p) && (p.y - 80.0).abs() < 1e-6);
+    let both = json!([{"edge": far, "side": "on"}, {"edge": outline, "side": "inside"}]);
+    let op = add_op(&mut s, &setup, kind(&[&outline, &far, &boss], "outside", both));
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.by_side.iter().map(|b| b.side).collect::<Vec<_>>(), [Side::On, Side::Outside]);
+    let found = toolpath_with(&s, &s.world_state().unwrap(), &op, Stop::NEVER).unwrap().0.findings.clone();
+    assert_eq!(notes(&found, "Two sides are set for one outline"), 1, "{found:?}");
+    // Open runs too: one along the front edge on the line, one along the back from its air side.
+    let mut open = kind(&[&outline, &far], "outside", json!([{"edge": outline, "side": "on"}]));
+    open["open_chain"] = json!(true);
+    let op = add_op(&mut s, &setup, open);
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!(g.by_side.iter().map(|b| (b.side, b.geometry.open_chains.len())).collect::<Vec<_>>(), [(Side::On, 1), (Side::Outside, 1)]);
+}
+
 /// Bill on small-45, 2026-12-25: a hole bored up to the very height the other side is then faced
 /// to kept a layer as thick as a number's last digit, and was said to be covered.
 #[test]

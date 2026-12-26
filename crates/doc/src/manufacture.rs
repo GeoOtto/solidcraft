@@ -693,8 +693,11 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+        Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, sides, .. } => {
             refs("edges", edges)?;
+            if sides.len() > edges.len() || sides.iter().any(|s| s.edge.trim().is_empty()) {
+                return Err("`sides` must name picked edges, each once at most".into());
+            }
             check_passes(passes)?;
             if !(1..=MAX_CONTOUR_PASSES).contains(stepovers) {
                 return Err(format!("`stepovers` must be 1 to {MAX_CONTOUR_PASSES}"));
@@ -1903,6 +1906,35 @@ mod tests {
     }
 
     #[test]
+    fn a_contours_sides_name_edges_and_are_left_out_when_there_are_none() {
+        use solidcraft_cam_model::{LoopSide, Side};
+        let one = |edge: &str| LoopSide { edge: edge.into(), side: Side::Inside };
+        let c = |given: Vec<LoopSide>| Strategy::Contour2d {
+            edges: vec!["Part::e1".into(), "Part::e2".into()],
+            passes: passes(),
+            side: Side::Outside,
+            stepovers: 1,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+            open_chain: false,
+            sides: given,
+        };
+        assert_eq!(check_strategy(&c(vec![])), Ok(()));
+        assert_eq!(check_strategy(&c(vec![one("Part::e2")])), Ok(()));
+        for bad in [vec![one(" ")], vec![one("Part::e1"), one("Part::e2"), one("Part::e2")]] {
+            assert!(check_strategy(&c(bad)).is_err());
+        }
+        let saved = serde_json::to_value(c(vec![])).unwrap();
+        assert!(saved.get("sides").is_none(), "{saved}");
+        assert_eq!(serde_json::from_value::<Strategy>(saved).unwrap(), c(vec![]));
+        let saved = serde_json::to_value(c(vec![one("Part::e2")])).unwrap();
+        assert_eq!(saved["sides"], serde_json::json!([{"edge": "Part::e2", "side": "inside"}]));
+        assert_eq!(serde_json::from_value::<Strategy>(saved).unwrap(), c(vec![one("Part::e2")]));
+    }
+
+    #[test]
     fn a_contour_entry_must_be_a_finite_point() {
         let c = |entry| Strategy::Contour2d {
             edges: vec!["Part::e1".into()],
@@ -1914,6 +1946,7 @@ mod tests {
             tabs: None,
             entry,
             open_chain: false,
+            sides: vec![],
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
