@@ -1,34 +1,34 @@
 {
   "en": {
     "ui.cam_op_new_passes": "Try the new Adaptive passes (trial)",
-    "ui.cam_op_tip_new_passes": "Steers the tool by the stock left standing, so the load stays even. Untick it for today's passes."
+    "ui.cam_op_tip_new_passes": "Steers the tool by the stock left standing, so the load stays even. A trial: it can take longer to generate, and can cut slower in small pockets. Untick it for today's passes."
   },
   "ar": {
     "ui.cam_op_new_passes": "جرّب تمريرات Adaptive الجديدة (تجريبي)",
-    "ui.cam_op_tip_new_passes": "يوجّه الأداة حسب الخام المتبقي، فيبقى الحمل ثابتًا. أزل العلامة لاستخدام تمريرات اليوم."
+    "ui.cam_op_tip_new_passes": "يوجّه الأداة حسب الخام المتبقي، فيبقى الحمل ثابتًا. ميزة تجريبية: قد يستغرق إنشاء المسار وقتًا أطول، وقد يكون القطع أبطأ في الجيوب الصغيرة. أزل العلامة لاستخدام تمريرات اليوم."
   },
   "de": {
     "ui.cam_op_new_passes": "Neue Adaptive-Bahnen ausprobieren (Test)",
-    "ui.cam_op_tip_new_passes": "Führt das Werkzeug nach dem noch stehenden Material, sodass die Belastung gleichmäßig bleibt. Ohne Haken gelten die bisherigen Bahnen."
+    "ui.cam_op_tip_new_passes": "Führt das Werkzeug nach dem noch stehenden Material, sodass die Belastung gleichmäßig bleibt. Ein Test: Das Erzeugen kann länger dauern, und kleine Taschen können langsamer gefräst werden. Ohne Haken gelten die bisherigen Bahnen."
   },
   "he": {
     "ui.cam_op_new_passes": "לנסות את מעברי ה-Adaptive החדשים (ניסיון)",
-    "ui.cam_op_tip_new_passes": "מכוון את הכלי לפי החומר שנשאר, כך שהעומס נשאר אחיד. בטלו את הסימון כדי לקבל את המעברים הקיימים."
+    "ui.cam_op_tip_new_passes": "מכוון את הכלי לפי החומר שנשאר, כך שהעומס נשאר אחיד. ניסיון: היצירה עלולה לקחת יותר זמן, והחיתוך עלול להיות איטי יותר בכיסים קטנים. בטלו את הסימון כדי לקבל את המעברים הקיימים."
   },
   "ja": {
     "ui.cam_op_new_passes": "新しい Adaptive パスを試す(試用)",
-    "ui.cam_op_tip_new_passes": "残っている素材に合わせて工具を動かし、負荷を一定に保ちます。オフにすると今までのパスになります。"
+    "ui.cam_op_tip_new_passes": "残っている素材に合わせて工具を動かし、負荷を一定に保ちます。試用版のため、生成に時間がかかることや、小さなポケットで加工が遅くなることがあります。オフにすると今までのパスになります。"
   },
   "ko": {
     "ui.cam_op_new_passes": "새 Adaptive 패스 사용해 보기(시험용)",
-    "ui.cam_op_tip_new_passes": "남아 있는 소재에 맞춰 공구를 움직여 부하를 고르게 유지합니다. 선택을 해제하면 기존 패스를 사용합니다."
+    "ui.cam_op_tip_new_passes": "남아 있는 소재에 맞춰 공구를 움직여 부하를 고르게 유지합니다. 시험용이므로 생성이 더 오래 걸릴 수 있고, 작은 포켓에서는 가공이 더 느릴 수 있습니다. 선택을 해제하면 기존 패스를 사용합니다."
   },
   "vi": {
     "ui.cam_op_new_passes": "Thử các đường chạy Adaptive mới (dùng thử)",
-    "ui.cam_op_tip_new_passes": "Dẫn dao theo phôi còn lại để tải luôn đều. Bỏ chọn để dùng các đường chạy hiện nay."
+    "ui.cam_op_tip_new_passes": "Dẫn dao theo phôi còn lại để tải luôn đều. Bản dùng thử: có thể tạo lâu hơn và cắt chậm hơn trong các hốc nhỏ. Bỏ chọn để dùng các đường chạy hiện nay."
   },
   "zh": {
     "ui.cam_op_new_passes": "试用新的 Adaptive 刀路(试用)",
-    "ui.cam_op_tip_new_passes": "按剩余毛坯引导刀具,使负荷保持均匀。取消勾选则使用现有刀路。"
+    "ui.cam_op_tip_new_passes": "按剩余毛坯引导刀具,使负荷保持均匀。试用功能:生成可能更久,在小型腔中切削可能更慢。取消勾选则使用现有刀路。"
   }
 }
