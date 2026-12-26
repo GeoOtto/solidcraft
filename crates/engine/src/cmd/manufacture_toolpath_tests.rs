@@ -6368,7 +6368,7 @@ fn a_bore_starts_over_a_counterbore_not_cut_yet() {
 fn a_countersink_s_rapid_ends_over_the_stock_left_on_the_counterbore_s_wall() {
     const IN: f64 = 25.4;
     let (mut s, setup, hole, bore) = counterbored_inch_plate();
-    run(&mut s, "solid.chamfer", json!({"edges": [[1.133 * IN, IN, 0.704 * IN]], "distance": 0.075, "body": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[1.133 * IN, IN, 0.704 * IN]], "distance": 0.05, "body": "Part"}));
     let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
     let mut ball = end_mill("ball");
     ball["number"] = json!(3);
@@ -6392,10 +6392,10 @@ fn a_countersink_s_rapid_ends_over_the_stock_left_on_the_counterbore_s_wall() {
     };
     make("mill", &bore, 1.04, 0.704, 0.015);
     make("mill", &hole, 0.704, 0.0, 0.0);
-    let op = make("ball", &cone, 0.704, 0.629, 0.0);
+    let op = make("ball", &cone, 0.704, 0.654, 0.0);
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let moves = moves_of(&mut s, &op);
-    assert!(moves.iter().any(|m| m.to[2] < 0.65 * IN), "the countersink is cut");
+    assert!(moves.iter().any(|m| m.to[2] < 0.68 * IN), "the countersink is cut");
     let lowest_rapid = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
     assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, beside stock standing to 1.04");
 }

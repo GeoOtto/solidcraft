@@ -15,15 +15,15 @@ use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_cam_toolpath::{chamfer, resolve};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
-    ToolKind, Wcs, WorkOffset,
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, HoleChamfer, Leads, LoopSide, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side,
+    Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_kernel::{BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
-use super::manufacture_true_shape as true_shape;
 use super::manufacture_toolpath::{self, format_geometry_ref};
+use super::manufacture_true_shape as true_shape;
 
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
 pub(super) const MATCH_TOL: f64 = 0.0127;
@@ -161,9 +161,8 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
             let Some(curve) = b.body.edge_curve(e) else { continue };
             let [t0, t1] = curve.interval();
             let n = CURVE_SAMPLES - 1;
-            let lies = (0..=n).all(|i| {
-                curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL))
-            });
+            let lies = (0..=n)
+                .all(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL)));
             if lies {
                 on.push(e);
                 if let Some(n) = names.get(e) {
@@ -292,36 +291,45 @@ fn cutting_points(moves: &[Move], step: f64, most: usize) -> Vec<P> {
     out
 }
 
-/// Which side of the loops of `edges` the original cut on, read from its own cutting moves
-/// (Verify Vera, #345: a side is never guessed). The loops are the ones the engine itself cuts
-/// ([`manufacture_toolpath::edge_loops`]): each closed, level and judged on its own, exactly. A
-/// cutting point counts for a loop when it runs `offset` (the tool radius plus the wall stock) off
-/// that loop in the plane square to the tool axis; it is then inside or outside that loop. Each
-/// loop needs at least [`SIDE_MIN_POINTS`] such points, spread over at least half its length, all
-/// on one side, and every loop the same side. Otherwise `Err` says why.
-fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
+/// Which side of each loop of `edges` the original cut on, read from its own cutting moves
+/// (Verify Vera, #345: a side is never guessed), with one of the picks on that loop. The loops are
+/// the ones the engine itself cuts ([`manufacture_toolpath::edge_loops`]), in its order: each
+/// closed, level and judged on its own, exactly. A cutting point counts for a loop when it runs
+/// `offset` (the tool radius plus the wall stock) off that loop in the plane square to the tool
+/// axis; it is then inside or outside that loop. Each loop needs at least [`SIDE_MIN_POINTS`] such
+/// points, spread over at least half its length, all on one side. Otherwise `Err` says why.
+fn sides_from_moves(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    edges: &[String],
+    moves: &[Move],
+    offset: f64,
+) -> Result<Vec<(Side, String)>, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
+    let found =
+        manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
     // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
     if !found.findings.is_empty() {
         return Err("its picked edges don't close into level loops");
     }
     let mut loops = Vec::new();
-    for (region, _, _) in found.loops {
+    for ((region, _, _), picks) in found.loops.into_iter().zip(found.picks) {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
-        loops.push(LoopShape { region, length });
+        loops.push((LoopShape { region, length }, picks.into_iter().next().unwrap_or_default()));
     }
-    let total: f64 = loops.iter().map(|l| l.length).sum();
+    let total: f64 = loops.iter().map(|(l, _)| l.length).sum();
     if loops.is_empty() || !(total > 0.0) {
         return Err("its picked edges don't close into level loops");
     }
     let points = cutting_points(moves, (total / 512.0).max(0.05), 50_000);
-    let mut side: Option<Side> = None;
-    for l in &loops {
+    let mut sides = Vec::with_capacity(loops.len());
+    for (l, pick) in loops {
+        let mut side: Option<Side> = None;
         let mut bins = [false; SIDE_BINS];
         let mut count = 0;
         for p in &points {
-            let (d, along) = loop_near(l, [p[0], p[1]]).ok_or("its loops hold curves this check can't measure yet")?;
+            let (d, along) = loop_near(&l, [p[0], p[1]]).ok_or("its loops hold curves this check can't measure yet")?;
             if (d - offset).abs() > SIDE_TOL {
                 continue;
             }
@@ -341,8 +349,9 @@ fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: 
         if count < SIDE_MIN_POINTS || bins.iter().filter(|b| **b).count() * 2 < SIDE_BINS {
             return Err("its toolpath does not run along all of its picked edges");
         }
+        sides.push((side.ok_or("its toolpath does not run along its picked edges")?, pick));
     }
-    side.ok_or("its toolpath does not run along its picked edges")
+    Ok(sides)
 }
 
 /// The design faces the picked faces' samples lie on, and how many picked faces have a sample on
@@ -453,13 +462,70 @@ fn past_the_floor(
     if least < -MATCH_TOL {
         return Err(format!("it stops {} above the floor of its hole, and Millmold drills a hole to its floor", mm(-least)));
     }
-    if above > MATCH_TOL {
-        gaps.push(format!(
+    gaps.extend(starts_below(above));
+    Ok(most)
+}
+
+/// The line for a drill that starts `above` (mm) lower than the original did.
+fn starts_below(above: f64) -> Option<String> {
+    (above > MATCH_TOL).then(|| {
+        format!(
             "it starts at the top of the hole it is matched to, {} below where the original starts (higher where stock is still standing over it)",
             mm(above)
-        ));
+        )
+    })
+}
+
+/// The chamfer a pointed tool left on the top edge of every hole it went into, by how deep the
+/// original ran it: a spot drill or a countersink stops above the hole's floor on purpose. `None`
+/// when a hole was drilled to its floor, or past the tool's point. `Err` where no chamfer Millmold
+/// cuts goes as deep as the original did.
+fn chamfered(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    cycle: DrillCycle,
+    drilled: &[(String, &PickHole)],
+    gaps: &mut Vec<String>,
+) -> Result<Option<HoleChamfer>, String> {
+    let Some(angle) = tool.tip_angle.filter(|a| *a > 0.0 && *a < std::f64::consts::PI) else { return Ok(None) };
+    if matches!(cycle, DrillCycle::Tap { .. } | DrillCycle::Bore { .. }) {
+        return Ok(None);
     }
-    Ok(most)
+    let flat = tool.tip_diameter.unwrap_or(0.0).max(0.0);
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let mut cut = Vec::with_capacity(drilled.len());
+    let mut above = 0.0_f64;
+    for (name, h) in drilled {
+        let (start, tip) = (frame.height(vec3(h.at)), frame.height(vec3(h.at)) - h.depth);
+        let (hole, ..) = manufacture_toolpath::drill_hole(st, &setup.part_bodies, &frame, name, false)?;
+        if tip <= hole.top - hole.depth + MATCH_TOL {
+            return Ok(None);
+        }
+        // Its top where a countersink is modelled: the face above, as the chamfer is measured there.
+        let (hole, diameter, _) = manufacture_toolpath::drill_hole(st, &setup.part_bodies, &frame, name, true)?;
+        let across = flat + 2.0 * (hole.top - tip) * (angle / 2.0).tan();
+        if across > tool.diameter + MATCH_TOL {
+            return Ok(None);
+        }
+        if across <= diameter + MATCH_TOL || flat > diameter {
+            return Err("it only marks its holes (its point goes no wider than the hole), and Millmold has no toolpath for that yet".into());
+        }
+        above = above.max(start - hole.top);
+        cut.push((across, diameter));
+    }
+    let Some((across, diameter)) = cut.first().copied() else { return Ok(None) };
+    let width = |(a, d): (f64, f64)| (a - d) / 2.0;
+    let chamfer = if cut.iter().all(|(a, _)| (a - across).abs() <= MATCH_TOL) {
+        HoleChamfer::TopDiameter { diameter: across }
+    } else if cut.iter().all(|c| (width(*c) - width((across, diameter))).abs() <= MATCH_TOL) {
+        HoleChamfer::Width { width: width((across, diameter)) }
+    } else {
+        return Err("it chamfers its holes to different sizes, and Millmold cuts one size in a toolpath".into());
+    };
+    gaps.extend(starts_below(above));
+    Ok(Some(chamfer))
 }
 
 /// [`Strategy::Drill`]'s `tip_through` and `break_through` for a drill going `past` (mm) the floor
@@ -590,14 +656,9 @@ fn faced_all_of(
     (low, floor): (f64, f64),
     stock: Option<([f64; 3], [f64; 3])>,
 ) -> Result<(), String> {
-    let (min, max) = stock.ok_or("its stock can't be measured, so what it faces can't be held against its original")?;
-    let (wcs, frame) = (manufacture_toolpath::Frame::of_wcs(&setup.wcs)?, manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?);
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for corner in 0..8 {
-        let p = frame.point_in(wcs.point_out(std::array::from_fn(|i| if corner & (1 << i) == 0 { min[i] } else { max[i] })));
-        lo = std::array::from_fn(|i| lo[i].min(p[i]));
-        hi = std::array::from_fn(|i| hi[i].max(p[i]));
-    }
+    let stock = stock.ok_or("its stock can't be measured, so what it faces can't be held against its original")?;
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let (lo, hi) = stock_in(setup, original, stock)?;
     // A round bar's corners are air.
     let round = match (&setup.stock, &original.kind) {
         (Stock::Cylinder { center, radius, .. } | Stock::Tube { center, outer_radius: radius, .. }, OperationKind::ThreeAxis(_)) => {
@@ -739,11 +800,48 @@ fn cleared_all_of(
 
 /// Where the rebuilt tool's middle runs beside the loops it cuts along.
 enum Beside<'a> {
-    /// A wall cut: a tool radius and the `stock` left on the wall off it, on `side`.
-    Wall { side: Side, stock: f64 },
+    /// A wall cut: a tool radius and the `stock` left on the wall off it, each loop on its own of
+    /// `sides` (index for index as the engine reads the loops).
+    Wall { sides: &'a [Side], stock: f64 },
     /// A chamfer: where its width and tip offset put it beside its edge and below it. An open
     /// `chain` is cut only where it was picked.
     Edge { width: f64, tip_offset: f64, chain: Option<&'a [PickCurve]> },
+}
+
+/// A stretch of outline the rebuilt tool runs along, in the operation's plane.
+struct Walk {
+    segs: Vec<Seg2>,
+    /// The loop it is on, whole: another side of it may be nearer in an inside corner.
+    on: LoopShape,
+    /// 1 when the tool runs on the left of `segs`, -1 on the right.
+    left: f64,
+    /// How far off them its middle runs, and how low its tip when that is looked at.
+    off: f64,
+    tip: Option<f64>,
+    top: f64,
+}
+
+/// Said of an outline whose curves can't be walked yet.
+const CURVES: &str = "its loops hold curves that can't be held against its original yet";
+
+/// 1 when the closed loop `segs` goes round anticlockwise (its inside is on the left), else -1.
+fn turns(segs: &[Seg2], step: f64) -> Result<f64, String> {
+    let mut places = Vec::new();
+    for seg in segs {
+        places.extend(along(seg, step).ok_or(CURVES)?);
+    }
+    let ends = places.iter().zip(places.iter().cycle().skip(1));
+    Ok(ends.map(|((a, ..), (b, ..))| a[0] * b[1] - b[0] * a[1]).sum::<f64>().signum())
+}
+
+/// How the original ran beside some [`Walk`]s.
+struct Ran {
+    /// Beside every place of them.
+    along_all: bool,
+    /// No further off than the rebuilt tool would be.
+    as_near: bool,
+    /// As low as the rebuilt tip.
+    as_deep: bool,
 }
 
 /// `Err` unless the original's tool ran where Millmold's would, all along the loops it cuts for
@@ -759,15 +857,12 @@ fn ran_along_all(
     cuts: &CutPlaces,
     beside: &Beside,
 ) -> Result<(), String> {
-    const CURVES: &str = "its loops hold curves that can't be held against its original yet";
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
     let r = tool.diameter / 2.0;
-    let slack = tool.diameter * REACH_SLACK;
     let found = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, matches!(beside, Beside::Wall { .. }))?;
     if !found.findings.is_empty() || found.loops.is_empty() {
         return Err("its picked edges don't join into a closed loop here (a spline edge can't be used yet), so it would make no passes".into());
     }
-    let shapes: Vec<LoopShape> = found.loops.iter().map(|(region, ..)| LoopShape { region: region.clone(), length: 0.0 }).collect();
     let picked = |q: [f64; 2], z: f64| match beside {
         Beside::Edge { chain: Some(chain), .. } => {
             // Under a chamfer already modelled the edge is lower than the loop's height.
@@ -779,11 +874,11 @@ fn ran_along_all(
         }
         _ => true,
     };
-    let (mut along_all, mut as_near, mut as_deep) = (true, true, true);
+    let mut walks = Vec::with_capacity(found.loops.len());
     for (i, (region, hole, top)) in found.loops.iter().enumerate() {
         // How far off the loop the tool's middle runs, on which side, and how low its tip.
         let (off, inside, tip) = match beside {
-            Beside::Wall { side, stock } => (r + stock, *side == Side::Inside, None),
+            Beside::Wall { sides, stock } => (r + stock, sides.get(i).ok_or(CURVES)? == &Side::Inside, None),
             Beside::Edge { width, tip_offset, .. } => {
                 let modelled = found.modelled.get(i).copied().unwrap_or(0.0);
                 let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, modelled, true);
@@ -792,15 +887,43 @@ fn ran_along_all(
                 (off, *hole, Some(top - depth))
             }
         };
+        let left = turns(&region.outer.segs, tool.diameter / 4.0)? * if inside { 1.0 } else { -1.0 };
+        let on = LoopShape { region: region.clone(), length: 0.0 };
+        walks.push(Walk { segs: region.outer.segs.clone(), on, left, off, tip, top: *top });
+    }
+    let ran = ran_beside(&walks, tool, cuts, &picked)?;
+    if !ran.as_deep {
+        return Err("Millmold would cut its chamfer deeper than the original did".into());
+    }
+    if !ran.along_all {
+        return Err(ONLY_PART.into());
+    }
+    if !ran.as_near && matches!(beside, Beside::Edge { .. }) {
+        return Err("it stays further from the picked edges than Millmold's chamfer would, and Millmold would cut into what it left there".into());
+    }
+    if !ran.as_near {
+        return Err(FURTHER_OFF.into());
+    }
+    Ok(())
+}
+
+/// Said of an original that left some of its picked edges alone.
+const ONLY_PART: &str = "it runs along only part of its picked edges (trimmed in the other program), and Millmold would cut along all of them";
+/// Said of one that ran further off a wall.
+const FURTHER_OFF: &str = "at its bottom it stays further from the picked edges than Millmold would (a tapered wall, or an offset set in the other program), and Millmold would cut into what it left there";
+
+/// How the original ran beside `walks`, looked at every quarter of the tool's width where `picked`
+/// (a place and the height of its outline) holds.
+fn ran_beside(walks: &[Walk], tool: &Tool, cuts: &CutPlaces, picked: &dyn Fn([f64; 2], f64) -> bool) -> Result<Ran, String> {
+    let slack = tool.diameter * REACH_SLACK;
+    let mut ran = Ran { along_all: true, as_near: true, as_deep: true };
+    for walk in walks {
+        let (off, tip, left) = (walk.off, walk.tip, walk.left);
         let mut places = Vec::new();
-        for seg in &region.outer.segs {
+        for seg in &walk.segs {
             places.extend(along(seg, tool.diameter / 4.0).ok_or(CURVES)?);
         }
-        // Its inside is on the left when it goes round anticlockwise.
-        let ends = places.iter().zip(places.iter().cycle().skip(1));
-        let turns = ends.map(|((a, ..), (b, ..))| a[0] * b[1] - b[0] * a[1]).sum::<f64>().signum();
-        let left = turns * if inside { 1.0 } else { -1.0 };
-        for (q, n, to_left, to_right) in places.into_iter().filter(|(q, ..)| picked(*q, *top)) {
+        for (q, n, to_left, to_right) in places.into_iter().filter(|(q, ..)| picked(*q, walk.top)) {
             let n = [n[0] * left, n[1] * left];
             // At the rebuilt tip's depth: not a way on or over above it, nor another edge's pass.
             let level = |p: &P| tip.is_none_or(|z| (z - slack..=z + MATCH_TOL).contains(&p[2]));
@@ -810,13 +933,13 @@ fn ran_along_all(
             let room = off + SIDE_TOL;
             let square = [q[0] + n[0] * room, q[1] + n[1] * room];
             let mut corner = false;
-            for l in &shapes {
-                corner |= loop_near(l, square).ok_or(CURVES)?.0 < room - MATCH_TOL;
+            for l in walks {
+                corner |= loop_near(&l.on, square).ok_or(CURVES)?.0 < room - MATCH_TOL;
             }
             let wide = off * 1.5 + slack + cuts.half_step;
             if !cuts.any_near(q, wide, level) {
-                along_all = false;
-                as_deep &= tip.is_none_or(|z| !cuts.any_near(q, wide, |p| p[2] > z + MATCH_TOL && p[2] < *top));
+                ran.along_all = false;
+                ran.as_deep &= tip.is_none_or(|z| !cuts.any_near(q, wide, |p| p[2] > z + MATCH_TOL && p[2] < walk.top));
                 continue;
             }
             if corner {
@@ -835,23 +958,171 @@ fn ran_along_all(
             };
             if !beside_it(off + SIDE_TOL + between) {
                 // Beside it but further off, or not there at all.
-                if beside_it(f64::INFINITY) { as_near = false } else { along_all = false }
+                if beside_it(f64::INFINITY) { ran.as_near = false } else { ran.along_all = false }
             }
         }
     }
-    if !as_deep {
-        return Err("Millmold would cut its chamfer deeper than the original did".into());
+    Ok(ran)
+}
+
+/// An open contour's runs of `edges`, held against the original: the side the operation cuts them
+/// on (`Outside`, the air, or `On` the line), and the runs that differ from it. The engine reads
+/// which side of a run is air; the original must have run there, all along it, or on the line.
+/// Where it cut on the metal's side, or left some of a run alone, `Err` says so. Picks that close
+/// a loop are cut round as one, from the side of it that is air.
+#[allow(clippy::too_many_arguments)]
+fn open_contour(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    edges: &[String],
+    cuts: &CutPlaces,
+    wall_stock: f64,
+    stock: Option<([f64; 3], [f64; 3])>,
+    gaps: &mut Vec<String>,
+) -> Result<(Side, Vec<LoopSide>), String> {
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let everywhere = |_: [f64; 2], _: f64| true;
+    let step = tool.diameter / 4.0;
+    let chains = |side: Side, edges: &[String]| manufacture_toolpath::edge_chains(st, &setup.part_bodies, &frame, edges, side, None);
+    let walk = |segs: &[Seg2], area: &Region2, left: f64, off: f64| Walk {
+        segs: segs.to_vec(),
+        on: LoopShape { region: area.clone(), length: 0.0 },
+        left,
+        off,
+        tip: None,
+        top: 0.0,
+    };
+    let well = |ran: &Ran| ran.along_all && ran.as_near;
+    // On the line no side is asked for, so every run is read here: which of them the original ran on.
+    let lines = chains(Side::On, edges)?;
+    if let Some((_, why)) = lines.left_out.first() {
+        return Err(why.clone());
     }
-    if !along_all {
-        return Err("it runs along only part of its picked edges (trimmed in the other program), and Millmold would cut along all of them".into());
+    let mut on_line: Vec<&Vec<String>> = Vec::new();
+    for (_, picks) in &lines.runs {
+        let one = chains(Side::On, picks)?;
+        let (Some(run), true) = (one.chains.first(), one.closed.is_empty() && one.closed_openings.is_empty()) else { continue };
+        // Its middle on the line, seen from either side of it.
+        if [1.0, -1.0]
+            .into_iter()
+            .map(|left| ran_beside(&[walk(&run.chain, &run.area, left, 0.0)], tool, cuts, &everywhere))
+            .all(|r| r.is_ok_and(|r| well(&r)))
+        {
+            on_line.push(picks);
+        }
     }
-    if !as_near && matches!(beside, Beside::Edge { .. }) {
-        return Err("it stays further from the picked edges than Millmold's chamfer would, and Millmold would cut into what it left there".into());
+    let beside: Vec<String> = edges.iter().filter(|e| !on_line.iter().any(|picks| picks.contains(e))).cloned().collect();
+    if beside.is_empty() {
+        return Ok((Side::On, Vec::new()));
     }
-    if !as_near {
-        return Err("at its bottom it stays further from the picked edges than Millmold would (a tapered wall, or an offset set in the other program), and Millmold would cut into what it left there".into());
+    let read = chains(Side::Outside, &beside)?;
+    if let Some((_, why)) = read.left_out.first() {
+        return Err(why.clone());
     }
-    Ok(())
+    let off = tool.diameter / 2.0 + wall_stock;
+    // The area is on a run's left.
+    let mut walks: Vec<Walk> = read.chains.iter().map(|c| walk(&c.chain, &c.area, if c.outside_area { -1.0 } else { 1.0 }, off)).collect();
+    for (areas, inside) in [(&read.closed, -1.0), (&read.closed_openings, 1.0)] {
+        for area in areas {
+            walks.push(walk(&area.outer.segs, area, turns(&area.outer.segs, step)? * inside, off));
+        }
+    }
+    let ran = ran_beside(&walks, tool, cuts, &everywhere)?;
+    if !well(&ran) {
+        for w in &mut walks {
+            w.left = -w.left;
+        }
+        if well(&ran_beside(&walks, tool, cuts, &everywhere)?) {
+            return Err("it cuts on the metal's side of its picked edges, and Millmold cuts an open contour from the air".into());
+        }
+        return Err(if ran.along_all { FURTHER_OFF } else { ONLY_PART }.into());
+    }
+    let mut furthest = 0.0_f64;
+    for c in &read.chains {
+        furthest = furthest.max(runs_on(setup, original, tool, cuts, c, off, stock)?);
+    }
+    if furthest > 0.0 {
+        gaps.push(format!(
+            "past the ends of its picked edges it runs on until it is out of the stock, up to {} further than the original did: look at what stands there",
+            mm(furthest)
+        ));
+    }
+    let sides = on_line.iter().filter_map(|picks| Some(LoopSide { edge: picks.first()?.clone(), side: Side::On })).collect();
+    Ok((Side::Outside, sides))
+}
+
+/// The corners of the setup's stock box `stock` (in its WCS), as the least and the most in the
+/// operation's own plane.
+fn stock_in(setup: &Setup, original: &Operation, (min, max): ([f64; 3], [f64; 3])) -> Result<([f64; 2], [f64; 2]), String> {
+    let (wcs, frame) = (manufacture_toolpath::Frame::of_wcs(&setup.wcs)?, manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?);
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for corner in 0..8 {
+        let p = frame.point_in(wcs.point_out(std::array::from_fn(|i| if corner & (1 << i) == 0 { min[i] } else { max[i] })));
+        lo = std::array::from_fn(|i| lo[i].min(p[i]));
+        hi = std::array::from_fn(|i| hi[i].max(p[i]));
+    }
+    Ok((lo, hi))
+}
+
+/// Where `seg` starts, or ends with `last`, and the unit way it runs there. `None` for a curve that
+/// is neither a line nor an arc, or a line of no length.
+fn end_of(seg: &Seg2, last: bool) -> Option<([f64; 2], [f64; 2])> {
+    match seg {
+        Seg2::Line { a, b } => {
+            let (x, y) = (b.x - a.x, b.y - a.y);
+            let l = (x * x + y * y).sqrt();
+            let at = if last { b } else { a };
+            (l > 0.0).then(|| ([at.x, at.y], [x / l, y / l]))
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            let angle = if last { start + sweep } else { *start };
+            let (sin, cos) = (angle.sin(), angle.cos());
+            Some(([center.x + radius * cos, center.y + radius * sin], [-sin * sweep.signum(), cos * sweep.signum()]))
+        }
+        _ => None,
+    }
+}
+
+/// How far past the ends of the open run `c` the rebuilt tool cuts on through the stock box where
+/// the original never came (mm, 0 for not at all). It goes straight on until it is out of the
+/// stock, or up to where the outline itself stands in its way.
+fn runs_on(
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    cuts: &CutPlaces,
+    c: &solidcraft_cam_toolpath::open_chain::OpenChain,
+    off: f64,
+    stock: Option<([f64; 3], [f64; 3])>,
+) -> Result<f64, String> {
+    // No stock box: the engine runs on a set little way, and says so.
+    let (Some(stock), Some(first), Some(last)) = (stock, c.chain.first(), c.chain.last()) else { return Ok(0.0) };
+    let (from, to) = (end_of(first, false).ok_or(CURVES)?, end_of(last, true).ok_or(CURVES)?);
+    let (lo, hi) = stock_in(setup, original, stock)?;
+    let r = tool.diameter / 2.0;
+    let step = tool.diameter / 8.0;
+    let area = LoopShape { region: c.area.clone(), length: 0.0 };
+    let side = if c.outside_area { -1.0 } else { 1.0 };
+    let mut furthest = 0.0_f64;
+    for ((at, t), way) in [(from, -1.0), (to, 1.0)] {
+        let from = [at[0] - t[1] * off * side, at[1] + t[0] * off * side];
+        let mut reached = 0.0;
+        for i in 1..=AREA_PLACES as usize {
+            let far = i as f64 * step;
+            let q = [from[0] + t[0] * way * far, from[1] + t[1] * way * far];
+            let outside = (0..2).any(|k| q[k] < lo[k] - r || q[k] > hi[k] + r);
+            if outside || loop_near(&area, q).ok_or(CURVES)?.0 < off - SIDE_TOL {
+                break;
+            }
+            if cuts.any_near(q, r + cuts.half_step, |_| true) {
+                reached = far;
+            }
+            furthest = furthest.max(far - reached);
+        }
+    }
+    Ok(if furthest > r { furthest } else { 0.0 })
 }
 
 /// Where the original drilled, in its frame: each cycle's hole or straight way down, and how low.
@@ -966,11 +1237,16 @@ pub(super) fn rebuild(
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
     let share = if r.kind == RebuildKind::Face { 0.7 } else { 0.4 };
+    let load = preset.and_then(|p| p.stepover).unwrap_or(d * share);
     let passes = Passes {
         top,
         bottom,
         stepdown: take(r.stepdown, "step-down", stepdown_default),
-        stepover: take(r.stepover, "step-over", preset.and_then(|p| p.stepover).unwrap_or(d * share)),
+        stepover: match r.kind {
+            // An adaptive's width of cut is its optimal load.
+            RebuildKind::Adaptive2d => load,
+            _ => take(r.stepover, "step-over", load),
+        },
         radial_stock_to_leave: take(r.wall_stock, "wall stock to leave", 0.0),
         axial_stock_to_leave: take(r.floor_stock, "floor stock to leave", 0.0),
         // A default never sits below a height the job gave.
@@ -1001,12 +1277,6 @@ pub(super) fn rebuild(
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
             }
-            // Millmold's 2D contour cuts whole loops: an open chain would be cut all the way
-            // round (integrator, 2026-12-20). Kept as the imported toolpath until an open-chain
-            // contour is built; never made a Trace, which has no radius offset.
-            if open_ends(&r.edges) > 0 {
-                return Err("its picked edges are an open chain, and an open-chain contour is not supported yet".into());
-            }
             let (edges, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
                 return Err("none of its picked edges are on this model".into());
@@ -1014,19 +1284,37 @@ pub(super) fn rebuild(
             if unmatched > 0 {
                 gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
             }
+            let open_chain = open_ends(&r.edges) > 0;
+            let wall_stock = passes.radial_stock_to_leave;
             // Never guessed: a wrong side cuts into the part (Verify Vera, #345).
-            let side = match r.side {
-                Some(side) => side,
-                None => {
-                    let offset = tool.diameter / 2.0 + passes.radial_stock_to_leave;
-                    side_from_moves(st, setup, original, &edges, moves, offset)
-                        .map_err(|why| format!("the job did not say which side to cut, and {why}"))?
+            let (side, sides) = if open_chain {
+                match (moves.is_empty(), r.side) {
+                    (false, _) => {
+                        let cuts = CutPlaces::of(moves, tool, Some(low))?;
+                        open_contour(st, setup, original, tool, &edges, &cuts, wall_stock, stock, &mut gaps)?
+                    }
+                    (true, Some(side @ (Side::Outside | Side::On))) => (side, Vec::new()),
+                    (true, _) => return Err("its picked edges are open, and with no toolpath to look at the side it cuts them on isn't known".into()),
                 }
+            } else {
+                // Each loop's own side, as its toolpath shows it; else the job's for all of them.
+                let shown = sides_from_moves(st, setup, original, &edges, moves, tool.diameter / 2.0 + wall_stock);
+                let (side, sides, all) = match (shown, r.side) {
+                    (Ok(shown), _) => {
+                        let side = shown.first().map_or(Side::Outside, |(side, _)| *side);
+                        let all: Vec<Side> = shown.iter().map(|(side, _)| *side).collect();
+                        let others = shown.into_iter().filter(|(own, _)| *own != side);
+                        (side, others.map(|(side, edge)| LoopSide { edge, side }).collect(), all)
+                    }
+                    (Err(_), Some(side)) => (side, Vec::new(), vec![side; edges.len()]),
+                    (Err(why), None) => return Err(format!("the job did not say which side to cut, and {why}")),
+                };
+                if !moves.is_empty() {
+                    let cuts = CutPlaces::of(moves, tool, Some(low))?;
+                    ran_along_all(st, setup, original, tool, &edges, &cuts, &Beside::Wall { sides: &all, stock: wall_stock })?;
+                }
+                (side, sides)
             };
-            if !moves.is_empty() {
-                let cuts = CutPlaces::of(moves, tool, Some(low))?;
-                ran_along_all(st, setup, original, tool, &edges, &cuts, &Beside::Wall { side, stock: passes.radial_stock_to_leave })?;
-            }
             defaults.push("leads");
             Strategy::Contour2d {
                 edges,
@@ -1037,11 +1325,11 @@ pub(super) fn rebuild(
                 finish_stepover: 0.0,
                 tabs: None,
                 entry: None,
-                open_chain: false,
-                sides: vec![],
+                open_chain,
+                sides,
             }
         }
-        RebuildKind::Pocket2d => {
+        RebuildKind::Pocket2d | RebuildKind::Adaptive2d => {
             if r.faces.is_empty() {
                 return Err("the job gave no picked faces for its pocket".into());
             }
@@ -1056,8 +1344,16 @@ pub(super) fn rebuild(
                 let cuts = CutPlaces::of(moves, tool, Some(low))?;
                 cleared_all_of(st, setup, original, tool, &on, &cuts, passes.radial_stock_to_leave.max(0.0))?;
             }
-            defaults.push("leads");
-            Strategy::Pocket2d { faces, passes, rest: false }
+            if r.kind == RebuildKind::Adaptive2d {
+                let optimal_load = r.optimal_load.unwrap_or_else(|| {
+                    defaults.push("optimal load");
+                    load
+                });
+                Strategy::Adaptive2d { faces, passes, optimal_load, from_outside: false, heavy_bite: Default::default(), rest: r.rest }
+            } else {
+                defaults.push("leads");
+                Strategy::Pocket2d { faces, passes, rest: false }
+            }
         }
         RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, moves, r, gaps),
         RebuildKind::Drill => {
@@ -1125,10 +1421,14 @@ pub(super) fn rebuild(
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            let (tip_through, break_through) = through(cycle, tool, past_the_floor(st, setup, original, &drilled, &mut gaps)?);
+            let chamfer = chamfered(st, setup, original, tool, cycle, &drilled, &mut gaps)?;
+            let (tip_through, break_through) = match chamfer {
+                Some(_) => (false, 0.0),
+                None => through(cycle, tool, past_the_floor(st, setup, original, &drilled, &mut gaps)?),
+            };
             // A drill has no heights, step-downs or stock to leave: only the cycle can be a default.
             defaults.retain(|d| *d == "cycle");
-            Strategy::Drill { holes, cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None }
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, feed_height: None }
         }
     };
     finish(original, strategy, gaps, &defaults)
@@ -1141,7 +1441,9 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
     }
     let kind = match &original.kind {
         OperationKind::ThreeAxis(_) => OperationKind::ThreeAxis(strategy),
-        OperationKind::Positional { origin, x_axis, z_axis, .. } => OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy },
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => {
+            OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
+        }
         OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })

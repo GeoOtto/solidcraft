@@ -49,6 +49,8 @@ pub enum RebuildKind {
     Drill,
     /// A chamfer on the picked top edges with a pointed tool: needs `chamfer_width`.
     Chamfer2d,
+    /// As `Pocket2d`, with `optimal_load` in place of the step-over, and `rest`.
+    Adaptive2d,
 }
 
 /// A picked curve, in model coordinates and millimetres.
@@ -99,6 +101,10 @@ pub struct Rebuild {
     pub heights: RebuildHeights,
     pub stepdown: Option<f64>,
     pub stepover: Option<f64>,
+    /// How wide an adaptive's cut is held.
+    pub optimal_load: Option<f64>,
+    /// An adaptive cuts only what the toolpaths before it left.
+    pub rest: bool,
     /// Stock left on walls (radial) and floors (axial); may be negative.
     pub wall_stock: Option<f64>,
     pub floor_stock: Option<f64>,
@@ -135,6 +141,9 @@ struct RebuildIn {
     feed_height: Option<f64>,
     stepdown: Option<f64>,
     stepover: Option<f64>,
+    optimal_load: Option<f64>,
+    #[serde(default)]
+    rest: bool,
     wall_stock: Option<f64>,
     floor_stock: Option<f64>,
     /// Degrees from flat.
@@ -337,6 +346,8 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         heights,
         stepdown: length("step-down", r.stepdown, k, Sign::Positive)?,
         stepover: length("step-over", r.stepover, k, Sign::Positive)?,
+        optimal_load: length("optimal load", r.optimal_load, k, Sign::Positive)?,
+        rest: r.rest,
         wall_stock: length("wall stock to leave", r.wall_stock, k, Sign::Any)?,
         floor_stock: length("floor stock to leave", r.floor_stock, k, Sign::Any)?,
         ramp_angle,
