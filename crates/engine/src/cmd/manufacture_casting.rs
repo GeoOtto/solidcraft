@@ -14,10 +14,12 @@
 //! where the walls lean and material comes off.
 
 use cad_geom::vec_geom::Vec3Geom;
+use solidcraft_doc::appearance::{FaceLook, Look};
 use solidcraft_doc::display_units::{length_number, unit_scale};
 use solidcraft_doc::ids::ObjectId;
 use solidcraft_doc::manufacture::model::{Setup, Stock};
-use solidcraft_doc::{FeatureKind, ModelBody, ModelState};
+use solidcraft_doc::persistent_name::made_by;
+use solidcraft_doc::{Feature, FeatureKind, ModelBody, ModelState};
 use solidcraft_kernel::probe::probe;
 use solidcraft_kernel::{FaceSurface, axes, face_surface};
 use solidcraft_kernel_api::Vec3;
@@ -233,6 +235,44 @@ fn on_axis(p: Vec3, origin: Vec3, axis: Vec3) -> bool {
 
 fn along(a: Vec3, b: Vec3) -> bool {
     a.dot(b).abs() >= 1.0 - SAME_DIRECTION
+}
+
+/// Gives the faces made since `before` the color most of the casting's own faces wear. A model that
+/// comes in with a color on every face has none for a new one, which would then be drawn in the
+/// app's dark gray and look like an open hole.
+fn wear_its_color(scratch: &mut Session, before: &std::collections::BTreeSet<u64>, body: &str) {
+    let mut fresh = Vec::new();
+    {
+        let st = scratch.model.state();
+        let Some(b) = st.body(body) else { return };
+        let worn = scratch.doc.face_colors(b);
+        let mut counted: Vec<(&Look, usize)> = Vec::new();
+        for (_, look) in &worn {
+            match counted.iter_mut().find(|(l, _)| *l == look) {
+                Some((_, n)) => *n += 1,
+                None => counted.push((look, 1)),
+            }
+        }
+        let Some((look, n)) = counted.into_iter().max_by_key(|(_, n)| *n) else { return };
+        let bare: Vec<usize> = (0..b.body.face_count()).filter(|f| !worn.iter().any(|(w, _)| w == f)).collect();
+        let names = solidcraft_doc::naming::face_names(b);
+        let is_new = |f: &usize| names.get(*f).and_then(|n| made_by(n)).is_some_and(|id| !before.contains(&id));
+        // Where most faces go by the body's own color, a new face has the right one already.
+        if n < bare.iter().filter(|f| !is_new(f)).count() {
+            return;
+        }
+        for face in bare.into_iter().filter(is_new).filter_map(|f| face_of(&st, b, f)) {
+            fresh.push(FaceLook {
+                body: b.definition_name().to_string(),
+                point: face.point,
+                look: look.clone(),
+                name: Some(face.name),
+                strict_name: false,
+                certificate: None,
+            });
+        }
+    }
+    scratch.doc_mut().appearances.faces.extend(fresh);
 }
 
 /// Puts the features made since `before` in one folder named in words, and answers with it.
@@ -555,6 +595,7 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         left.insert(0, closed_along(&units, lost));
     }
     let name = fill_name(&units, &filled, &plugged);
+    wear_its_color(&mut scratch, &before, &body);
     let out = folder(&mut scratch, &before, &name, left, CMD)?;
     accept(s, scratch)?;
     reply(CMD, out)
@@ -742,6 +783,7 @@ fn move_face(s: &mut Session, p: &Value) -> Result<Value> {
     }
     sound(&scratch, &body, CMD)?;
     let name = move_name(&units, b, &picked, extra);
+    wear_its_color(&mut scratch, &before, &body);
     let out = folder(&mut scratch, &before, &name, notes, CMD)?;
     accept(s, scratch)?;
     reply(CMD, out)
@@ -844,11 +886,13 @@ fn face_size(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The bodies a feature changes, when it is one of the kinds a change is made of; `Some(empty)`
 /// for the helpers a change makes for itself.
-fn changed(kind: &FeatureKind) -> Option<Vec<String>> {
-    match kind {
+fn changed(feature: &Feature) -> Option<Vec<String>> {
+    match &feature.kind {
         FeatureKind::DeleteFace { body, .. } => Some(body.iter().map(|b| b.to_string()).collect()),
         FeatureKind::OffsetFace { body, .. } => Some(body.iter().map(|b| b.to_string()).collect()),
         FeatureKind::Extrude { targets, .. } | FeatureKind::Thicken { targets, .. } => Some(targets.iter().map(|b| b.to_string()).collect()),
+        // A plug: joined to the bodies it was told to, never to whatever it touches.
+        FeatureKind::Cylinder { .. } if !feature.participants.is_empty() => Some(feature.participants.clone()),
         FeatureKind::Sketch { .. } | FeatureKind::SurfaceOffset { .. } | FeatureKind::Remove { .. } => Some(Vec::new()),
         _ => None,
     }
@@ -1033,7 +1077,7 @@ pub fn casting_changes(s: &Session, asked: &[String]) -> CastingChanges {
     for g in &s.doc.timeline_groups {
         // Only a folder made wholly of changes to the copies: one the user made round other work
         // is theirs.
-        let kinds: Option<Vec<Vec<String>>> = g.features.iter().map(|id| s.doc.feature(*id).and_then(|f| changed(&f.kind))).collect();
+        let kinds: Option<Vec<Vec<String>>> = g.features.iter().map(|id| s.doc.feature(*id).and_then(changed)).collect();
         let bodies: Vec<String> = kinds.unwrap_or_default().into_iter().flatten().collect();
         if !g.joints.is_empty() || bodies.is_empty() || !bodies.iter().all(|b| asked.contains(b)) {
             continue;
@@ -1050,6 +1094,21 @@ pub fn casting_changes(s: &Session, asked: &[String]) -> CastingChanges {
         short: Vec::new(),
         unchecked: Vec::new(),
     }
+}
+
+/// Whether every one of `bodies` is a copy of the part that is still the part: nothing changed the
+/// copy, nor the part since it was copied. A stock like that leaves nothing to cut.
+pub fn still_the_part(s: &Session, bodies: &[String]) -> bool {
+    let parts: Vec<Option<String>> = bodies.iter().map(|b| copied_from(s, b)).collect();
+    if parts.is_empty() || parts.iter().any(Option::is_none) {
+        return false;
+    }
+    let built = s.body_features();
+    let at = |id: &u64| s.doc.features.iter().position(|f| f.id == *id);
+    bodies.iter().zip(parts.iter().flatten()).all(|(copy, part)| match (built.get(copy).map(Vec::as_slice), built.get(part)) {
+        (Some([made]), Some(part)) => part.iter().all(|f| at(f) < at(made)),
+        _ => false,
+    })
 }
 
 /// The changes that no longer work in the stock of `setup`, or of the earlier setups its stock

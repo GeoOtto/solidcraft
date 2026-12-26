@@ -127,6 +127,9 @@ pub struct StockFields {
     /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
     pub picked: Vec<String>,
+    /// Whether the stock's bodies are still exact copies of the part, and the design revision and
+    /// the bodies that was read for.
+    pub still_part: Option<(u64, Vec<String>, bool)>,
     /// A casting or weldment: the part's copy and its changes.
     pub casting: crate::manufacture_casting_form::CastingFields,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
@@ -312,6 +315,22 @@ impl StockFields {
             StockType::Casting => &self.casting.copies,
             _ => &[],
         }
+    }
+
+    /// Reads [`Self::still_part`] again when the design or the bodies are others.
+    pub fn read_still_part(&mut self, s: &solidcraft_engine::Session) {
+        let bodies = self.stock_bodies();
+        let now = s.doc_revision();
+        if self.still_part.as_ref().is_some_and(|(at, of, _)| *at == now && of == bodies) {
+            return;
+        }
+        let same = solidcraft_engine::cmd::manufacture_casting::still_the_part(s, bodies);
+        self.still_part = Some((now, bodies.to_vec(), same));
+    }
+
+    /// Whether the stock is made of copies nothing was changed on: it leaves nothing to cut.
+    pub fn nothing_to_cut(&self) -> bool {
+        self.still_part.as_ref().is_some_and(|(_, of, same)| *same && of == self.stock_bodies())
     }
 
     pub fn is_casting(&self) -> bool {
@@ -1135,6 +1154,7 @@ pub fn room_for_tenon(doc: &Document, f: &mut StockFields, before: StockType) {
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let before = f.stock_type();
     pick_shape(ui, f);
+    f.read_still_part(&app.session);
     room_for_tenon(&app.session.doc, f, before);
     drive_tenon_width(&app.session.doc, f);
     let t = f.stock_type();

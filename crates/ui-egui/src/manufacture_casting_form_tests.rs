@@ -139,6 +139,20 @@ fn holes_fill_faces_move_and_the_setup_takes_the_copy() {
     crate::manufacture_window::close_form(&mut h.app);
     h.frames(2);
     assert!(!h.app.session.body_visible("Part casting") && h.app.session.body_visible("Part"));
+    // Picked as a body like any other, the changed copy is as good; one with nothing changed says
+    // there is nothing to cut.
+    let mut f = form(&h);
+    f.stock.kind = crate::manufacture_stock::index_of(crate::manufacture_stock::StockType::Body);
+    f.stock.picked = vec!["Part casting".into()];
+    f.stock.read_still_part(&h.app.session);
+    assert!(!f.stock.nothing_to_cut());
+    let bare = h.app.run("cam.stock.copy_part", json!({"bodies": ["Part"]})).unwrap();
+    f.stock.picked = vec![bare["bodies"][0].as_str().unwrap().to_string()];
+    assert!(!f.stock.nothing_to_cut(), "not read yet");
+    f.stock.read_still_part(&h.app.session);
+    assert!(f.stock.nothing_to_cut());
+    let (checks, lines) = crate::manufacture_window::setup_checks(&h.app.session.doc, &f);
+    assert!(lines.iter().any(|l| l.text == tr!("ui.cam.stock_still_part")), "{}", checks.line);
     // Opened again, the setup shows the casting and its changes.
     let made = h.app.run("cam.setup.create", p).unwrap();
     let stock = serde_json::to_value(h.app.session.doc.manufacture.setup(made["setup"].as_str().unwrap()).unwrap()).unwrap();
