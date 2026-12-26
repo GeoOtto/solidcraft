@@ -231,7 +231,7 @@ fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() 
 #[test]
 fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     use solidcraft_cam_model::{HeightFrom as F, HeightLevels, HeightRef, HeightRefs, ResolvedHeights, UnresolvedHeight};
-    let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
+    let r = |from: F, offset: f64| HeightRef { from, offset, follows: false, lost_over_top: None };
     let refs = HeightRefs {
         top: r(F::StockTop, -0.5),
         bottom: r(F::Top, -6.0),
@@ -244,15 +244,43 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), refs);
 
     let face = |f: &str| (f == "Part::f3").then_some(12.0);
-    let levels = HeightLevels { model_top: Some(20.0), model_bottom: Some(0.0), stock_top: Some(21.0), stock_bottom: Some(-1.0), face: &face };
-    assert_eq!(refs.resolve(&levels), Ok(ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 }));
+    let jaw = || F::FixtureFace { fixture: "vise-2".into(), body: "Fixed jaw".into(), face: "f5".into() };
+    let fixture = |from: &F| if *from == jaw() { Some(25.0) } else { Some(30.0) };
+    let levels = HeightLevels {
+        model_top: Some(20.0),
+        model_bottom: Some(0.0),
+        stock_top: Some(21.0),
+        stock_bottom: Some(-1.0),
+        fixture: &fixture,
+        face: &face,
+    };
+    let last = ResolvedHeights { top: 9.0, bottom: 1.0, clearance: 8.0, retract: 7.0 };
+    let found = ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 };
+    assert_eq!(refs.resolve(&levels, last), (found, vec![]));
 
-    // A face that is gone, or a level that isn't known, names the height it stops.
+    // A face that is gone, or a level that isn't known, names the height that keeps its last number;
+    // the others go on, from that number where they are measured from it.
     let gone = |_: &str| None;
     let no_face = HeightLevels { face: &gone, ..levels };
-    assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
+    let lost = |height: &'static str, from: F| vec![UnresolvedHeight { height, from }];
+    assert_eq!(refs.resolve(&no_face, last), (ResolvedHeights { retract: 7.0, ..found }, lost("retract", F::Face { face: "Part::f3".into() })));
     let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
-    assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+    assert_eq!(refs.resolve(&no_stock, last), (ResolvedHeights { top: 9.0, bottom: 3.0, ..found }, lost("top", F::StockTop)));
+
+    let over_vise =
+        HeightRefs { top: r(F::Absolute, 0.0), bottom: r(F::FixtureTop, 1.5), clearance: r(F::Absolute, 50.0), retract: r(F::Absolute, 40.0) };
+    assert_eq!(serde_json::to_value(&over_vise).unwrap()["bottom"]["from"], serde_json::json!({"kind": "fixture_top"}));
+    assert_eq!(over_vise.resolve(&no_stock, last).0.bottom, 31.5);
+    let on_jaw = HeightRefs { bottom: r(jaw(), 0.5), ..over_vise.clone() };
+    let json = serde_json::to_value(&on_jaw).unwrap();
+    let named = serde_json::json!({"kind": "fixture_face", "fixture": "vise-2", "body": "Fixed jaw", "face": "f5"});
+    assert_eq!(json["bottom"]["from"], named);
+    assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), on_jaw);
+    assert_eq!(on_jaw.resolve(&no_stock, last).0.bottom, 25.5);
+    let none = |_: &F| None;
+    let no_vise = HeightLevels { fixture: &none, ..no_stock };
+    let (heights, gone) = over_vise.resolve(&no_vise, last);
+    assert_eq!((heights.bottom, heights.retract, gone), (1.0, 40.0, lost("bottom", F::FixtureTop)));
 }
 
 #[test]

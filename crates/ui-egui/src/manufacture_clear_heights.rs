@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_clear_top::{ClearAsk, begin_clear_heights};
+use solidcraft_engine::cmd::manufacture_height_levels::HeightLevelsNow;
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::schema::manufacture_toolpath::{ClearHeights, Highest, StandsHighest, StockRead};
@@ -19,6 +20,13 @@ const SAME: f64 = 2e-3;
 
 /// How long the form's toolpath waits for its heights before it is made with the ones it has.
 const WAIT_FOR_HEIGHTS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long a pressed Save waits for the heights being read: a vise's model comes off the shop
+/// drive in some 10 s the first time. A drive that answers no more doesn't hold it forever.
+const SAVE_WAITS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the heights are read before the boxes say so.
+const SAY_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// What an answer was asked for: asked again when one of these changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +42,8 @@ struct Waiting {
     /// [`toolpaths_made`] as it was asked.
     made: u64,
     since: web_time::Instant,
+    /// The levels, ready before the rest.
+    levels: Arc<OnceLock<Option<HeightLevelsNow>>>,
     slot: Arc<OnceLock<Option<ClearHeights>>>,
     _stop: Arc<StopWhenDropped>,
 }
@@ -54,6 +64,8 @@ pub(crate) struct Held {
     asked: Option<Asked>,
     made: u64,
     answer: Option<ClearHeights>,
+    /// The levels the heights can be measured from.
+    levels: Option<HeightLevelsNow>,
     waiting: Option<Waiting>,
     /// The form's toolpath is made, or being made, from the heights as they are.
     pub(crate) in_use: bool,
@@ -64,6 +76,11 @@ impl Held {
         self.answer.as_ref()
     }
 
+    /// The levels the form's heights can be measured from, once read.
+    pub(crate) fn levels(&self) -> Option<&HeightLevelsNow> {
+        self.levels.as_ref()
+    }
+
     /// How much longer the form's toolpath should wait for the heights being read: made before they
     /// are in, it would be made a second time.
     pub(crate) fn wait(&self) -> Option<std::time::Duration> {
@@ -71,9 +88,34 @@ impl Held {
         (!left.is_zero()).then_some(left)
     }
 
+    /// Whether what stands highest is still being read, not too long for a Save to wait for.
+    pub(crate) fn reading(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() < SAVE_WAITS)
+    }
+
+    /// [`Self::reading`] for longer than a blink: worth saying.
+    pub(crate) fn reading_long(&self) -> bool {
+        self.reading() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_AFTER)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_answer(&mut self, answer: ClearHeights) {
         self.answer = Some(answer);
+    }
+
+    /// The last question as if asked now and still being read; putting an answer in ends it.
+    #[cfg(test)]
+    pub(crate) fn read_slowly(&mut self) -> Arc<OnceLock<Option<ClearHeights>>> {
+        let slot = Arc::new(OnceLock::new());
+        self.waiting = self.asked.clone().map(|asked| Waiting {
+            asked,
+            made: self.made,
+            since: web_time::Instant::now(),
+            levels: Arc::default(),
+            slot: Arc::clone(&slot),
+            _stop: Arc::new(StopWhenDropped(Arc::default())),
+        });
+        slot
     }
 
     /// Ask for `ask` once each time what it depends on changes. With `ctx` a thread works it out
@@ -82,18 +124,25 @@ impl Held {
     pub(crate) fn read_once(&mut self, app: &SolveApp, ctx: Option<&egui::Context>, ask: ClearAsk) -> bool {
         let asked = Asked { ask, design: app.session.work_revision(), folder: app.session.cam_fixture_folder.clone() };
         let mut came = false;
+        let levels = self.waiting.as_ref().filter(|w| w.asked == asked).and_then(|w| w.levels.get().copied());
+        if let Some(levels) = levels {
+            self.levels = levels;
+        }
         if let Some(w) = self.waiting.take() {
             if let Some(answer) = w.slot.get().filter(|_| w.asked == asked) {
                 came = true;
                 (self.asked, self.made, self.answer) = (Some(w.asked), w.made, answer.clone());
             } else if w.asked == asked {
+                if let Some(ctx) = ctx.filter(|_| w.since.elapsed() <= SAY_AFTER) {
+                    ctx.request_repaint_after(SAY_AFTER);
+                }
                 self.waiting = Some(w);
                 return false;
             }
         }
         let same_frame = |a: &Asked| a.ask.setup == asked.ask.setup && a.ask.work_plane == asked.ask.work_plane;
         if !self.asked.as_ref().is_some_and(same_frame) {
-            self.answer = None;
+            (self.answer, self.levels) = (None, None);
         }
         // The stock left is known once the toolpaths before it are made. It is never over the raw
         // stock, so it only brings the retract down: no reason to make a good toolpath again. It is
@@ -108,8 +157,15 @@ impl Held {
         if let Some(ctx) = ctx {
             let stop = Arc::new(AtomicBool::new(false));
             let set = Arc::clone(&stop);
-            if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, move || job.run(&set).ok()) {
-                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), slot, _stop: Arc::new(StopWhenDropped(stop)) });
+            let levels = Arc::new(OnceLock::new());
+            let (say, wake) = (Arc::clone(&levels), ctx.clone());
+            let work = move || {
+                let _ = say.set(job.levels(&set));
+                wake.request_repaint();
+                job.run(&set).ok()
+            };
+            if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, work) {
+                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), levels, slot, _stop: Arc::new(StopWhenDropped(stop)) });
             } else {
                 // As many as may run are out: asked again shortly.
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -118,6 +174,7 @@ impl Held {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = ctx;
+        self.levels = job.levels(&AtomicBool::new(false));
         let answer = job.run(&AtomicBool::new(false)).ok();
         (self.asked, self.made, self.answer) = (Some(asked), made, answer);
         true

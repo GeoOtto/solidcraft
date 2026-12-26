@@ -150,6 +150,18 @@ pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) 
     length_input::with_unit(&unit, || f(app))
 }
 
+/// Whether a drag in the view is moving something of the open form: an engraving's text, a saw
+/// cut's plane, a fixture on the table or a height. The drag is that thing's alone, so the view
+/// draws no selection box for it.
+pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
+    let of_form = match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Operation(f)) => f.drag_grab.is_some(),
+        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some(),
+        _ => false,
+    };
+    of_form || crate::manufacture_height_view::dragging()
+}
+
 /// Open the window on the design (or bring it back if it is open).
 pub fn open(app: &mut SolveApp) {
     if app.manufacture.as_ref().is_some_and(|w| w.document == app.session.document_id) {
@@ -1058,7 +1070,12 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             f.probe_depth_made = w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t).or(saved.as_ref()).and_then(|t| t.probe_depth);
         }
         let saved = saved.map(|t| t.cut_time);
-        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default() })
+        let checks = if f.save_waits() {
+            Checks { line: tr!("ui.cam_op_save_waits").to_string(), ..Checks::default() }
+        } else {
+            w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default()
+        };
+        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..checks })
     } else {
         None
     };

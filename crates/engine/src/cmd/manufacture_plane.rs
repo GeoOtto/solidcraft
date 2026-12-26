@@ -150,6 +150,76 @@ pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
     }
 }
 
+/// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
+/// the tool faces, floors and tops, lowest first: where a height dragged in the view snaps to.
+/// Read from each face's exact plane.
+pub fn facing_heights(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>) -> Vec<f64> {
+    let Some(su) = s.doc.manufacture.setup(setup) else { return Vec::new() };
+    let Some(f) = frame_of(su, plane) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in su.part_bodies.iter().filter_map(|name| st.body(name)) {
+        for face in 0..b.body.face_count() {
+            if let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, face)
+                && dot(arr(normal.vec()), f.z) > 1.0 - LEVEL
+            {
+                let z = f.point_in(arr(point))[2];
+                if z.is_finite() {
+                    out.push(z);
+                }
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() <= LEVEL_MM);
+    out
+}
+
+/// What a person clicks to say which way passes run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunsAlong {
+    Edge(usize),
+    Face(usize),
+}
+
+/// The way passes run to follow `pick` of `body`, as an angle from `plane`'s X (in `setup`; `None` =
+/// its WCS), radians over minus to plus a quarter turn: along a straight edge as seen down the
+/// tool axis; along a flat wall or a slope, level across it; along the axis of a round face lying
+/// down; along the longest straight edge of a face the tool faces. `None` when that gives no way:
+/// a curve, or what stands along the tool axis.
+pub fn pass_angle(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, pick: RunsAlong) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    let edges = b.edge_points();
+    // Where a straight edge goes, from end to end.
+    let straight = |points: &[Vec3]| {
+        let (a, e) = (arr(*points.first()?), arr(*points.last()?));
+        let along = sub(e, a);
+        let way = unit(along, TINY)?;
+        let off = |q: &Vec3| flatten(sub(arr(*q), a), way);
+        points.iter().all(|q| dot(off(q), off(q)) <= TINY * TINY).then_some(along)
+    };
+    let way = match pick {
+        RunsAlong::Edge(i) => straight(&edges.get(i)?.1)?,
+        RunsAlong::Face(i) => match true_shape::face_surface(&b.body, i)? {
+            FaceSurface::Plane { normal, .. } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => {
+                let own = edges.iter().filter(|(on, _)| on.iter().any(|x| *x as usize == i)).filter_map(|(_, points)| straight(points));
+                own.fold(None, |best: Option<[f64; 3]>, w| match best {
+                    Some(b) if dot(w, w) <= dot(b, b) * (1.0 + LEVEL_MM) => Some(b),
+                    _ => Some(w),
+                })?
+            }
+            FaceSurface::Plane { normal, .. } => cross(f.z, arr(normal.vec())),
+            FaceSurface::Cylinder { axis, .. } => arr(axis.vec()),
+            _ => return None,
+        },
+    };
+    let flat = unit(flatten(unit(way, TINY)?, f.z), TINY)?;
+    // Passes run both ways along a line: one angle for the two.
+    let (x, y) = (dot(flat, f.x), dot(flat, f.y));
+    let turn = if x.abs() < LEVEL { std::f64::consts::FRAC_PI_2 } else { (y / x).det_atan() };
+    Some(if turn.abs() < LEVEL { 0.0 } else { turn })
+}
+
 /// Whether face `face` of `body` is a flat wall along `plane`'s tool axis (in `setup`; `None` =
 /// its WCS): its normal square to the axis, as a slot's or pocket's straight side is. Bore takes
 /// these as well as round walls.
@@ -261,6 +331,18 @@ pub struct ChainEnds {
     pub side: Option<i8>,
 }
 
+impl ChainEnds {
+    /// Whether the edge ends where it starts, as a whole circle does.
+    fn comes_round(&self) -> bool {
+        same_vertex(self.at[0], self.at[1])
+    }
+}
+
+/// Whether two edge ends are one vertex ([`JOIN_MM`]).
+fn same_vertex(a: [f64; 3], b: [f64; 3]) -> bool {
+    dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM
+}
+
 /// One click's chain of edges ([`walk_chain`], [`edge_chain`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chain {
@@ -340,12 +422,11 @@ fn smooth(arrive: [f64; 3], leave: [f64; 3]) -> bool {
 /// ends, `None` for one that can't be read or is never to be taken (a seam). Clicking either
 /// end of a chain gives the same edges.
 pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) -> bool) -> Chain {
-    let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
     let Some(Some(first)) = edges.get(start) else { return Chain::one(start) };
     let mut seen = vec![false; edges.len()];
     seen[start] = true;
     let mut count = 1;
-    let (mut closed, mut capped) = (near(first.at[0], first.at[1]), false);
+    let (mut closed, mut capped) = (first.comes_round(), false);
     // Each half: (edge, whether the chain runs along it end to start).
     let mut ways: [Vec<(usize, bool)>; 2] = [Vec::new(), Vec::new()];
     for (way, end) in [(0, 1usize), (1, 0usize)] {
@@ -358,11 +439,11 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
             let mut smooth_ways = 0;
             for (c, ends) in edges.iter().enumerate() {
                 let Some(ends) = ends else { continue };
-                if c == cur || near(ends.at[0], ends.at[1]) {
+                if c == cur || ends.comes_round() {
                     continue;
                 }
                 for s in 0..2 {
-                    if near(ends.at[s], point) && smooth(arrive, ends.out[s]) {
+                    if same_vertex(ends.at[s], point) && smooth(arrive, ends.out[s]) {
                         smooth_ways += 1;
                         next = Some((c, s));
                     }
@@ -427,6 +508,17 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
         return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
     }
     let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
+    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
+    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
+    if level && hi0 - lo0 > LEVEL_MM {
+        return Chain::one(edge);
+    }
+    let ends_of = |e: usize| chain_ends(&q, all.get(e).map(|(_, p)| p), e);
+    // A whole circle goes nowhere, so the body's other edges aren't read for it: a plate has
+    // hundreds of holes, each asked about by itself.
+    if ends_of(edge).is_some_and(|c| c.comes_round()) {
+        return Chain { closed: true, ..Chain::one(edge) };
+    }
     let seam = |e: usize| {
         let mut fs = q.edge_faces(e);
         let n = fs.len();
@@ -439,18 +531,13 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
             if e != edge && seam(e) {
                 return None;
             }
-            let mut c = chain_ends(&q, all.get(e).map(|(_, p)| p), e)?;
+            let mut c = ends_of(e)?;
             if level {
                 c.side = wall_side(&q, e, &f);
             }
             Some(c)
         })
         .collect();
-    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
-    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
-    if level && hi0 - lo0 > LEVEL_MM {
-        return Chain::one(edge);
-    }
     let z0 = lo0;
     walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
 }

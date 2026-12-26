@@ -327,11 +327,12 @@ pub type Outline = Result<Vec<Vec<Point>>, String>;
 /// What the view of a probing's picks goes by, taken off the design so it can be read away from the
 /// window's thread: a fixture's model may have to come from the shop drive first (Gus, 2026-12-24).
 pub struct ProbeLook {
-    st: Arc<ModelState>,
-    setup: Setup,
+    pub(super) st: Arc<ModelState>,
+    /// Its joined vises where they stand now.
+    pub(super) setup: Setup,
     bar: Bar,
-    folder: Option<String>,
-    stock_box: Option<StockBox>,
+    pub(super) folder: Option<String>,
+    pub(super) stock_box: Option<StockBox>,
 }
 
 /// The read of [`probe_pick`], [`stock_edges`] and [`pick_outlines`], not made yet. `library`: the
@@ -407,6 +408,22 @@ impl ProbeLook {
         match library {
             Some(FixtureClick { unusable: Some(why), .. }) => Err(why),
             hit => Ok(hit.map(|h| ZeroPick::Fixture { fixture: h.fixture, body: h.body, geometry: h.geometry })),
+        }
+    }
+
+    /// A point and the normal of the flat fixture face `pick` names, as it stands now, in design
+    /// coordinates; `None` when it is gone, not flat or can't be read. `as_drawn`: a model unchanged
+    /// on disk is not read again.
+    pub(super) fn flat_face(&self, pick: &ZeroPick, as_drawn: bool, cancel: &dyn Fn() -> bool) -> Option<(Vec3, Vec3)> {
+        let standing = if as_drawn {
+            Standing::of_picks(self, std::slice::from_ref(pick), cancel)
+        } else {
+            Standing::new(&self.st, &self.setup, &self.bar, self.folder.as_deref().map(Path::new), self.stock_box, cancel)
+        };
+        let f = standing.find(pick).ok()?;
+        match solidcraft_kernel::face_surface(&f.body.body, f.face)? {
+            FaceSurface::Plane { normal, point } => Some((point, normal.vec())),
+            _ => None,
         }
     }
 

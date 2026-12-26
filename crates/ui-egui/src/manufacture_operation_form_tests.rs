@@ -737,7 +737,11 @@ fn heights_come_from_the_measured_geometry() {
                          "part_top": 20.0, "stock_top": 21.0, "stock_bottom": 0.0});
     let mut pocket = OperationForm::new(doc, &p, &setup, StrategyChoice::Pocket);
     pocket.take_heights(doc, &measure);
-    assert_eq!((pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()), ("20 mm", "8 mm", "25 mm"));
+    assert_eq!(
+        (pocket.top.as_str(), pocket.bottom.as_str(), pocket.retract.as_str()),
+        ("20 mm", "8 mm", "26 mm"),
+        "5 over the stock, which stands over the part"
+    );
     let mut face = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
     face.take_heights(doc, &measure);
     assert_eq!((face.top.as_str(), face.bottom.as_str()), ("21 mm", "20 mm"));
@@ -762,7 +766,7 @@ fn a_height_the_person_typed_stays_when_the_picks_change() {
     pocket.retract = "30 mm".into();
     pocket.take_heights(doc, &floors(8.0));
     assert_eq!((pocket.top.as_str(), pocket.retract.as_str()), ("19 mm", "30 mm"), "typed heights stay");
-    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "30 mm"), "the others follow the picks");
+    assert_eq!((pocket.bottom.as_str(), pocket.clearance.as_str()), ("8 mm", "31 mm"), "the others follow the picks");
     // A typed bottom stays too.
     pocket.bottom = "5 mm".into();
     pocket.take_heights(doc, &floors(10.0));
@@ -2658,11 +2662,17 @@ fn a_bore_s_holes_each_go_to_their_own_bottom_until_one_is_typed() {
     let (bottom, own, _) = saved(&edit, &app);
     assert!((bottom + 1.0).abs() < 1e-6 && !own && edit.bottom == "-1");
     edit.bottom.clear();
-    edit.own_bottoms_back();
+    edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.bottom, each);
-    // Another type of toolpath gets the height, not the words.
-    form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
-    assert_eq!(form.bottom, deep);
+    // Another type of toolpath gets the height, not the words, and keeps it as the form goes on,
+    // whether the holes stay picked or not.
+    for kind in [StrategyChoice::ThreadMill, StrategyChoice::Pocket] {
+        let mut form = form.clone();
+        form.switch_strategy(&app.session.doc, None, kind);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, deep, "{kind:?}");
+    }
 }
 
 #[test]
@@ -2859,6 +2869,60 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     crate::manufacture_toolpath_view::hide_while_picking(&ctx);
     assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
+}
+
+/// "Pick on the model" at Pass angle: one click on an edge or a face says which way the passes run;
+/// one that gives no way leaves the angle and waits for another.
+#[test]
+fn the_pass_angle_is_picked_on_the_model() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Parallel);
+    let was = form.parallel_angle.clone();
+    form.pick_into = PickInto::PassAngle;
+    // An edge standing up.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::PassAngle && form.parallel_angle == was);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_angle_need_pick")));
+    // One along Y.
+    click_edge(&mut app, |q: &Vec3| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(form.pick_into == PickInto::Geometry && form.note.is_none() && form.geometry.is_empty());
+    assert_eq!(form.parallel_angle, "90 deg");
+}
+
+/// A height cleared and left goes back to what the picks give; one being typed in stays as it is
+/// (an empty Bottom height while it waited for a click).
+#[test]
+fn a_height_left_blank_is_filled_again() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    for kind in [StrategyChoice::Pocket, StrategyChoice::Adaptive3d, StrategyChoice::Face] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind);
+        form.take_heights(&app.session.doc, &json!({"items": [], "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.follow_values(&app.session.doc, false);
+        let was = (form.top.clone(), form.bottom.clone());
+        assert!(!was.0.is_empty() && !was.1.is_empty(), "{kind:?}: {was:?}");
+        (form.top, form.bottom) = Default::default();
+        form.follow_values(&app.session.doc, true);
+        assert!(form.top.is_empty() && form.bottom.is_empty(), "{kind:?}: someone is typing");
+        form.follow_values(&app.session.doc, false);
+        assert_eq!((form.top.clone(), form.bottom.clone()), was, "{kind:?}");
+        // A typed one is kept.
+        form.bottom = "3".into();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, "3", "{kind:?}");
+    }
+    // With its picks taken away, it is the part's bottom, not theirs.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    for (items, bottom) in [(json!([{"z_min": 12.0, "z_max": 20.0}]), 12.0), (json!([]), 0.0)] {
+        form.take_heights(&app.session.doc, &json!({"items": items, "part_top": 20.0, "part_bottom": 0.0, "stock_top": 21.0, "stock_bottom": 0.0}));
+        form.bottom.clear();
+        form.follow_values(&app.session.doc, false);
+        assert_eq!(form.bottom, shown(bottom));
+    }
 }
 
 /// The built-in shop defaults are the numbers a new form started with before the shop file
@@ -4534,7 +4598,7 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
 
     // All typed: plain heights again, as an older build saves them.
-    edit.retract = "35 mm".into();
+    (edit.top, edit.bottom, edit.retract) = ("21.5 mm".into(), "19 mm".into(), "35 mm".into());
     let (_, params) = edit.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
 

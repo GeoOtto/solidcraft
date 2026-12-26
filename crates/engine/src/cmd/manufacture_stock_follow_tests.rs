@@ -144,7 +144,7 @@ fn set_heights(s: &mut Session, op: usize, top: f64, nobody_typed: bool) {
     use solidcraft_doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs};
     let kind = &mut program(s).setups[0].operations[op].kind;
     let p = super::super::manufacture_heights::passes_mut(kind).unwrap();
-    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows, lost_over_top: None };
     p.height_refs = Some(Box::new(HeightRefs {
         top: at(top, false),
         bottom: at(top - 0.05, false),
@@ -348,7 +348,7 @@ fn face_op(s: &mut Session, setup: &Value, [top, bottom, clearance, retract]: [f
     let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 1000.0, "cutting_feed": 250.0, "plunge_feed": 100.0});
     let id = run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
     let op = program(s).setups.iter_mut().flat_map(|x| &mut x.operations).find(|o| o.id == id).unwrap();
-    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows, lost_over_top: None };
     super::super::manufacture_heights::passes_mut(&mut op.kind).unwrap().height_refs = Some(Box::new(HeightRefs {
         top: at(top, false),
         bottom: at(bottom, false),
@@ -379,6 +379,25 @@ fn a_cut_that_no_longer_goes_through_the_part_is_said() {
     let bottoms = [0, 1, 2].map(|i| heights(&s, i)[1]);
     assert!(bottoms.iter().zip([-1.02, -2.0, -0.5]).all(|(a, b)| (a - b).abs() < 1e-6), "{bottoms:?}");
     assert_eq!(not_followed(&s, 0), [through]);
+}
+
+/// Rapids measured from a vise face go up with the stock, in case the face is gone. The toolpath is
+/// named all the same: the face may still be there, and then they are under the new stock.
+#[test]
+fn rapids_from_a_vise_face_go_up_with_the_stock_and_are_said() {
+    use solidcraft_doc::manufacture::model::HeightFrom;
+    let (mut s, feature) = plate();
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"top": 1.27}}))["setup"].clone();
+    let id = face_op(&mut s, &setup, [1.05, 1.0, 1.65, 1.25], true);
+    let refs =
+        super::super::manufacture_heights::passes_mut(&mut program(&mut s).setups[0].operations[0].kind).unwrap().height_refs.as_mut().unwrap();
+    for r in [&mut refs.clearance, &mut refs.retract] {
+        r.from = HeightFrom::FixtureFace { fixture: "vise-1".into(), body: "Jaw".into(), face: "f1".into() };
+    }
+    let was = heights(&s, 0);
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 50.8}}));
+    assert!(at_heights(&s, 0, was.map(|z| z + 1.0)), "{:?}", heights(&s, 0));
+    assert_eq!(not_followed(&s, 0), [id]);
 }
 
 /// The second setup cuts what the first left. Its stock grew up to 1 in, so its rapids nobody typed

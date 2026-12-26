@@ -1169,12 +1169,17 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
-    /// Nobody typed this height: it was worked out. On a bore's bottom each hole goes to its own,
-    /// and `offset` is the deepest. A clearance or a retract stands over the part, the stock and
-    /// the fixtures, and the form fills it in again when the operation is opened. The height itself is `from` and `offset`. Older files have
-    /// none: typed.
+    /// The height as the form filled it in: nobody typed it. A bore's bottom: each hole goes to its
+    /// own, and `offset` is the deepest. The top and any other bottom: from the picks, the part and the
+    /// stock; the clearance or the retract: over the part, the stock and the fixtures. The form fills
+    /// them in again when the operation is opened.
+    /// The height itself is `from` and `offset`. Older files have none: typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follows: bool,
+    /// Of a clearance or a retract whose `from` can't be found any more and that went up with the
+    /// top: how far over the top it was when it was last known (mm). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_over_top: Option<f64>,
 }
 
 /// What a height is measured from.
@@ -1192,9 +1197,20 @@ pub enum HeightFrom {
     ModelBottom,
     StockTop,
     StockBottom,
+    /// The highest point of everything that holds the part in the setup: its workholding and its
+    /// fixture bodies, those the operation ignores too.
+    FixtureTop,
     /// A face picked on the part (`"<body>::<persistent name>"`): its highest point for a flat
     /// face, as `cam.geometry.measure` gives `z_max`.
     Face {
+        face: String,
+    },
+    /// A flat face picked on a library fixture of the setup, named as `ZeroPick::Fixture` names
+    /// one: the fixture by its `FixtureUse::use_id`, the body in its model and the face's
+    /// persistent name. A moving jaw's is where the jaw stands.
+    FixtureFace {
+        fixture: String,
+        body: String,
         face: String,
     },
 }
@@ -1206,6 +1222,8 @@ pub struct HeightLevels<'a> {
     pub model_bottom: Option<f64>,
     pub stock_top: Option<f64>,
     pub stock_bottom: Option<f64>,
+    /// The level of [`HeightFrom::FixtureTop`] or of a [`HeightFrom::FixtureFace`].
+    pub fixture: &'a dyn Fn(&HeightFrom) -> Option<f64>,
     /// A picked face's level, by its reference.
     pub face: &'a dyn Fn(&str) -> Option<f64>,
 }
@@ -1229,10 +1247,11 @@ pub struct UnresolvedHeight {
 
 impl HeightRefs {
     /// The four heights against `levels`: the top first, since the others may be measured from
-    /// it. The first height that can't be resolved is the error; the caller keeps its last
-    /// absolute values and says which.
-    pub fn resolve(&self, levels: &HeightLevels<'_>) -> Result<ResolvedHeights, UnresolvedHeight> {
-        let level = |name: &'static str, r: &HeightRef, top: Option<f64>| -> Result<f64, UnresolvedHeight> {
+    /// it. One that can't be resolved keeps its number in `last` and is named beside them; the
+    /// others go on.
+    pub fn resolve(&self, levels: &HeightLevels<'_>, last: ResolvedHeights) -> (ResolvedHeights, Vec<UnresolvedHeight>) {
+        let mut lost = Vec::new();
+        let mut level = |name: &'static str, r: &HeightRef, top: Option<f64>, last: f64| -> f64 {
             let base = match &r.from {
                 HeightFrom::Absolute => Some(0.0),
                 HeightFrom::Top => top,
@@ -1240,20 +1259,25 @@ impl HeightRefs {
                 HeightFrom::ModelBottom => levels.model_bottom,
                 HeightFrom::StockTop => levels.stock_top,
                 HeightFrom::StockBottom => levels.stock_bottom,
+                from @ (HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }) => (levels.fixture)(from),
                 HeightFrom::Face { face } => (levels.face)(face),
             };
             match base {
-                Some(z) if z.is_finite() && r.offset.is_finite() => Ok(z + r.offset),
-                _ => Err(UnresolvedHeight { height: name, from: r.from.clone() }),
+                Some(z) if z.is_finite() && r.offset.is_finite() => z + r.offset,
+                _ => {
+                    lost.push(UnresolvedHeight { height: name, from: r.from.clone() });
+                    last
+                }
             }
         };
-        let top = level("top", &self.top, None)?;
-        Ok(ResolvedHeights {
+        let top = level("top", &self.top, None, last.top);
+        let heights = ResolvedHeights {
             top,
-            bottom: level("bottom", &self.bottom, Some(top))?,
-            clearance: level("clearance", &self.clearance, Some(top))?,
-            retract: level("retract", &self.retract, Some(top))?,
-        })
+            bottom: level("bottom", &self.bottom, Some(top), last.bottom),
+            clearance: level("clearance", &self.clearance, Some(top), last.clearance),
+            retract: level("retract", &self.retract, Some(top), last.retract),
+        };
+        (heights, lost)
     }
 }
 

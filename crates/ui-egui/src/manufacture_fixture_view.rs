@@ -202,6 +202,11 @@ pub(crate) fn unhide() {
     HIDDEN.store(false, Ordering::Release);
 }
 
+/// Whether the fixtures are drawn: a click means one only where it is seen.
+pub(crate) fn drawn() -> bool {
+    !HIDDEN.load(Ordering::Acquire)
+}
+
 /// The answer drawn now, without starting any work: for the shown setup when it is in, else the
 /// last one while that is worked out; `None` with no setup or no workholding shown.
 fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
@@ -371,4 +376,4 @@ fn notes(shown: &ShownFixtures) -> Vec<String> {
 
 #[cfg(test)]
 #[path = "manufacture_fixture_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

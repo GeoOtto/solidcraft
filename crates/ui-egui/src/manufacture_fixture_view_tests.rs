@@ -7,7 +7,7 @@ use super::*;
 use crate::scenario::Harness;
 
 /// A vise of three boxes exported to STEP in `dir` and added to the library there; its id.
-fn library_with_a_vise(dir: &Path) -> serde_json::Value {
+pub(crate) fn library_with_a_vise(dir: &Path) -> serde_json::Value {
     let mut s = solidcraft_engine::Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]

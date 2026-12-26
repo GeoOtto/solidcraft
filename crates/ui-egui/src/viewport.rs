@@ -13631,6 +13631,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         && !crate::sketch_text_handles::dragging(app)
         && !crate::plane_resize::dragging()
         && !crate::feature_dims::dragging()
+        && !crate::manufacture_window::dragging_in_view(app)
     {
         // The release frame (#26394) moves a running box to where the button went up, from the
         // press kept beside it; it never starts one, so a box dropped earlier stays dropped.
@@ -13694,6 +13695,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Not the click that closes a menu lying over the view.
     let probe_click = (resp.clicked() && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
     crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
+    crate::manufacture_height_pick::view(app, ui.ctx(), &proj, probe_click);
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);

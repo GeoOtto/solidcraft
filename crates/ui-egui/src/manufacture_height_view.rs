@@ -4,19 +4,26 @@
 //! with a handle. A drag on a handle slides that plane along the tool axis and puts the new value
 //! in the form's box, as if typed (so a refill from picks leaves it); a value typed in the box
 //! moves the plane. The engine places the WCS and the work plane in the design
-//! (`plane_to_design`) and gives the stock's box (`saw_cut_box`), so nothing here measures the
-//! model.
+//! (`plane_to_design`), gives the stock's box (`saw_cut_box`) and the part's floors and tops
+//! (`facing_heights`), so nothing here measures the model.
+//!
+//! A dragged value is a clean number: it snaps to a floor or top of the part, the stock's top or
+//! bottom or the zero when the handle passes near one, and otherwise rounds to a step that the
+//! zoom makes a few points long. The view names what it sits on; Alt or Ctrl held drags past it.
+//! Let go on a level the height's list has (the stock's top, say), it is measured from that.
 
 use cad_geom::det::DetMath;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use egui::{Pos2, Shape, Stroke};
-use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
+use solidcraft_engine::cmd::manufacture_plane::{facing_heights, plane_to_design};
 use solidcraft_engine::cmd::manufacture_saw_cut::saw_cut_box;
 use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::doc::manufacture::model::HeightFrom;
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
+use crate::manufacture_height_from::{let_go_on, level_name};
 use crate::manufacture_operation_form::OperationForm;
 use crate::manufacture_saw_cut_view::dragged_at;
 use crate::manufacture_window::Form;
@@ -27,6 +34,25 @@ const GRAB_RADIUS: f32 = 9.0;
 
 /// How far past the stock (a share of its size) a plane is drawn.
 const MARGIN: f64 = 0.1;
+
+/// How near (screen points) a dragged handle comes to a face's height before it snaps there.
+const SNAP_POINTS: f64 = 6.0;
+
+/// The shortest step (screen points) a dragged value rounds to: finer than this, a drag would
+/// type digits the hand can't place.
+const STEP_POINTS: f64 = 3.0;
+
+/// The steps a dragged value rounds to, finest first: in inches for an inch design, in mm for a
+/// metric one.
+const INCH_STEPS: [f64; 8] = [0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0];
+const MM_STEPS: [f64; 7] = [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
+
+/// Two snaps this close (mm) are one.
+const SAME_LEVEL: f64 = 1e-3;
+
+/// Below this (screen points per mm along the tool axis) the planes face the view and a handle
+/// can't be dragged: the view says to turn it.
+const FACE_ON: f64 = 0.05;
 
 /// One of the form's heights.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +67,7 @@ pub(crate) enum Height {
 pub(crate) const HEIGHTS: [Height; 4] = [Height::Clearance, Height::Retract, Height::Top, Height::Bottom];
 
 impl Height {
-    fn text(self, f: &OperationForm) -> &str {
+    pub(crate) fn text(self, f: &OperationForm) -> &str {
         match self {
             Height::Clearance => &f.clearance,
             Height::Retract => &f.retract,
@@ -50,12 +76,32 @@ impl Height {
         }
     }
 
-    fn text_mut(self, f: &mut OperationForm) -> &mut String {
+    pub(crate) fn text_mut(self, f: &mut OperationForm) -> &mut String {
         match self {
             Height::Clearance => &mut f.clearance,
             Height::Retract => &mut f.retract,
             Height::Top => &mut f.top,
             Height::Bottom => &mut f.bottom,
+        }
+    }
+
+    /// What the form last filled its box with.
+    pub(crate) fn filled_mut(self, f: &mut OperationForm) -> &mut Option<String> {
+        match self {
+            Height::Clearance => &mut f.filled.clearance,
+            Height::Retract => &mut f.filled.retract,
+            Height::Top => &mut f.filled.top,
+            Height::Bottom => &mut f.filled.bottom,
+        }
+    }
+
+    /// Whether its box still holds what the form filled in.
+    pub(crate) fn is_filled(self, f: &OperationForm) -> bool {
+        match self {
+            Height::Clearance => f.filled.clearance.as_ref() == Some(&f.clearance),
+            Height::Retract => f.filled.retract.as_ref() == Some(&f.retract),
+            Height::Top => f.filled.top.as_ref() == Some(&f.top),
+            Height::Bottom => f.filled.bottom.as_ref() == Some(&f.bottom),
         }
     }
 
@@ -83,16 +129,96 @@ impl Height {
     }
 }
 
-/// A drag in progress: the height, its value at the press (mm) and where the press was.
+/// How far (screen points) the pointer goes from the press before the height moves with it: a plain
+/// click on a handle changes nothing.
+const START_POINTS: f32 = 3.0;
+
+/// A height a drag snaps to.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    /// mm along the tool axis.
+    z: f64,
+    /// What it is, as the view names it.
+    name: &'static str,
+    /// What a height let go here is measured from; `None` for one that stays a plain number.
+    from: Option<HeightFrom>,
+}
+
+/// A drag in progress: the height, its value at the press (mm), where the press was, whether the
+/// pointer went on from there, and which of [`SNAPS`] the value now sits on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drag {
     height: Height,
     from: f64,
     press: [f32; 2],
+    moved: bool,
+    on: Option<usize>,
 }
 
 thread_local! {
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+    /// The heights a drag snaps to, read once as it starts.
+    static SNAPS: RefCell<Vec<Snap>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What the height dragged by `d` sits on now.
+fn snapped_on(d: Drag) -> Option<Snap> {
+    SNAPS.with(|s| s.borrow().get(d.on?).cloned())
+}
+
+/// Whether a height is being dragged now: the view draws no selection box for it.
+pub(crate) fn dragging() -> bool {
+    DRAG.with(Cell::get).is_some()
+}
+
+/// Where a dragged value lands: on a snap height within [`SNAP_POINTS`] of it, else rounded to the
+/// finest step of the design's unit that is at least [`STEP_POINTS`] long on the screen. `per_mm`
+/// is screen points per mm along the tool axis. Which of `snaps` it landed on comes with it.
+fn settle(raw: f64, per_mm: f64, snaps: &[Snap], inch: bool) -> (f64, Option<usize>) {
+    if !(per_mm.is_finite() && per_mm > 0.0) {
+        return (raw, None);
+    }
+    let off = |s: &Snap| (s.z - raw).abs();
+    let near = snaps.iter().enumerate().filter(|(_, s)| s.z.is_finite()).min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
+    if let Some((i, s)) = near.filter(|(_, s)| off(s) * per_mm <= SNAP_POINTS) {
+        return (s.z, Some(i));
+    }
+    let (steps, mm): (&[f64], f64) = if inch { (&INCH_STEPS, 25.4) } else { (&MM_STEPS, 1.0) };
+    let step = steps.iter().map(|s| s * mm).find(|s| s * per_mm >= STEP_POINTS).unwrap_or(steps[steps.len() - 1] * mm);
+    let rounded = (raw / step).round() * step;
+    // Round off what dividing by a step that is not a whole number of mm leaves behind.
+    ((rounded / mm * 1e6).round() / 1e6 * mm, None)
+}
+
+/// The heights a drag of `f`'s planes snaps to: the levels its lists have, the stock's top and
+/// bottom (in the WCS) while those are read, the zero, and the part's floors and tops. Of two at one
+/// height the first stands.
+fn snap_heights(app: &SolveApp, f: &OperationForm) -> Vec<Snap> {
+    let mut out: Vec<Snap> = Vec::new();
+    let mut add = |z: f64, name: &'static str, from: Option<HeightFrom>| {
+        if z.is_finite() && !out.iter().any(|s| (s.z - z).abs() < SAME_LEVEL) {
+            out.push(Snap { z, name, from });
+        }
+    };
+    if let Some(levels) = f.clear.levels() {
+        for from in [HeightFrom::StockTop, HeightFrom::ModelTop, HeightFrom::StockBottom, HeightFrom::ModelBottom, HeightFrom::FixtureTop] {
+            if let Some(z) = levels.of(&from) {
+                add(z, level_name(&from), Some(from));
+            }
+        }
+    } else if f.plane().is_none()
+        && let Some((min, max)) = saw_cut_box(&app.session, &f.setup)
+    {
+        add(max[2], level_name(&HeightFrom::StockTop), None);
+        add(min[2], level_name(&HeightFrom::StockBottom), None);
+    }
+    add(0.0, tr!("ui.cam_height_snap_zero"), None);
+    if let Ok(st) = app.session.world_state() {
+        for z in facing_heights(&st, &app.session, &f.setup, f.plane()) {
+            add(z, tr!("ui.cam_height_snap_face"), None);
+        }
+    }
+    out
 }
 
 /// The open operation form, when it has heights to draw: a strategy with passes, in the WCS or a
@@ -168,7 +294,9 @@ pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
 /// Start dragging the height whose handle is under the press at `p`; whether there was one.
 pub(crate) fn start_drag(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((height, from)) = grabbed(app, proj, p) else { return false };
-    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y] })));
+    let snaps = form(app).map(|f| snap_heights(app, f)).unwrap_or_default();
+    SNAPS.with(|s| *s.borrow_mut() = snaps);
+    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y], moved: false, on: None })));
     true
 }
 
@@ -188,6 +316,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         DRAG.with(|d| d.set(None));
         return;
     };
+    let inch = crate::length_input::unit(&app.session.doc) == "in";
     let Some(e) = extent(app, f) else { return };
     let drag = DRAG.with(Cell::get);
 
@@ -197,9 +326,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         if let (true, Some(p)) = (down, at) {
             let h0 = handle(app, f, e, proj, d.from);
             let h1 = handle(app, f, e, proj, d.from + 1.0);
-            if let (Some(h0), Some(h1)) = (h0, h1)
-                && let Some(value) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
+            let moved = d.moved || p.distance(egui::pos2(d.press[0], d.press[1])) > START_POINTS;
+            if let (true, Some(h0), Some(h1)) = (moved, h0, h1)
+                && let Some(raw) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
             {
+                let per_mm = f64::from(h0.distance(h1));
+                let free = ui.input(|i| i.modifiers.alt || i.modifiers.command || i.modifiers.ctrl);
+                let (value, on) = SNAPS.with(|s| if free { settle(raw, per_mm, &[], inch) } else { settle(raw, per_mm, &s.borrow(), inch) });
+                DRAG.with(|c| c.set(Some(Drag { moved, on, ..d })));
                 move_height(app, d.height, value);
             }
             // The toolpath would hide the planes it runs between (Fern: as while picking a height).
@@ -207,6 +341,13 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else {
             DRAG.with(|d| d.set(None));
+            // Let go on a level of the height's list: measured from it from here on.
+            if let Some(Snap { z, from: Some(from), .. }) = snapped_on(d) {
+                let doc = app.session.doc.clone();
+                if let Some(f) = form_mut(app) {
+                    let_go_on(&doc, f, d.height, z, from);
+                }
+            }
         }
     }
 
@@ -215,7 +356,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let tk = Tokens::get();
     let hover = ui.input(|i| i.pointer.hover_pos());
     let hot = if drag.is_none() { hover.and_then(|p| grabbed(app, proj, p)).map(|(h, _)| h) } else { None };
-    for (height, z) in heights(app, f) {
+    let shown = heights(app, f);
+    let mut names = Vec::new();
+    for &(height, z) in &shown {
         let corners: Vec<Pos2> =
             [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().filter_map(|(u, v)| screen(app, f, proj, on_plane(e, z, *u, *v))).collect();
         if corners.len() != 4 {
@@ -234,14 +377,65 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         painter.add(Shape::closed_line(corners, Stroke::new(if lit { 2.0 } else { 1.0 }, colour)));
         if let Some(h) = handle(app, f, e, proj, z) {
             painter.circle_filled(h, if lit { 5.5 } else { 4.5 }, colour);
-            let label = format!("{} {}", height.label(), height.text(f).trim());
-            painter.text(h + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(tk.font_small), colour);
+            let mut label = format!("{} {}", height.label(), height.text(f).trim());
+            // A ring round the handle says the value sits on something, and its name says on what.
+            if let Some(on) = drag.filter(|d| d.height == height).and_then(snapped_on) {
+                painter.circle_stroke(h, 9.0, Stroke::new(1.5, colour));
+                label = format!("{label} \u{b7} {}", on.name);
+            }
+            names.push((h + egui::vec2(10.0, 0.0), label, colour));
             crate::scenario::publish_handle(height.handle_name(), h);
         }
+    }
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(tk.font_small)));
+    let rows = one_under_another(&names.iter().map(|(at, _, _)| at.y).collect::<Vec<_>>(), line);
+    let below = rows.iter().copied().fold(f32::NEG_INFINITY, f32::max) + line;
+    for ((at, label, colour), y) in names.into_iter().zip(rows) {
+        halo_text(painter, egui::pos2(at.x, y), egui::Align2::LEFT_CENTER, label, colour);
     }
     if hot.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
+    // While it sits on something: how to get off it.
+    if let Some(d) = drag.filter(|d| d.on.is_some())
+        && let Some((_, z)) = shown.iter().find(|(h, _)| *h == d.height)
+        && let Some(h) = handle(app, f, e, proj, *z)
+    {
+        let at = egui::pos2(h.x + 10.0, below.max(h.y + 18.0));
+        halo_text(painter, at, egui::Align2::LEFT_CENTER, tr!("ui.cam_height_snap_free").to_string(), tk.text_dim);
+    }
+    // Looking straight down the tool axis, the planes lie on top of each other and a drag can't
+    // move them: one line says to turn the view, under the heights' names.
+    if let Some(&(_, z)) = shown.first()
+        && let (Some(h0), Some(h1)) = (handle(app, f, e, proj, z), handle(app, f, e, proj, z + 1.0))
+        && f64::from(h0.distance(h1)) < FACE_ON
+    {
+        let at = egui::pos2(h0.x + 10.0, below.max(h0.y + 18.0));
+        halo_text(painter, at, egui::Align2::LEFT_CENTER, tr!("ui.cam_height_turn_view").to_string(), tk.text_dim);
+    }
+}
+
+/// Where lines of text wanted at the heights `wanted` go so that none lies over another: each at its
+/// own, or `line` under the one above it. Two wanted at one height keep their order.
+fn one_under_another(wanted: &[f32], line: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let mut placed = wanted.to_vec();
+    let mut free = f32::NEG_INFINITY;
+    for i in order {
+        placed[i] = placed[i].max(free);
+        free = placed[i] + line;
+    }
+    placed
+}
+
+/// Text on a soft backing of the panel's colour, so it reads over the part and the toolpaths.
+fn halo_text(painter: &egui::Painter, at: Pos2, align: egui::Align2, text: String, colour: egui::Color32) {
+    let tk = Tokens::get();
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(tk.font_small), colour);
+    let rect = align.anchor_size(at, galley.size());
+    painter.rect_filled(rect.expand2(egui::vec2(4.0, 2.0)), tk.radius_sm, tk.panel.gamma_multiply(0.85));
+    painter.galley(rect.min, galley, colour);
 }
 
 #[cfg(test)]

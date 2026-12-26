@@ -806,4 +806,58 @@ fn a_chain_never_runs_up_a_seam() {
     for e in &seams {
         assert!(!edge_chain(&st, &s, &setup, None, "Part", top, false).edges.contains(e), "seam {e} taken");
     }
+    // The circle is a loop of itself, which a contour runs inside; seen from the side it isn't level.
+    let ring = Chain { edges: vec![top], reversed: vec![false], closed: true, capped: false };
+    for level in [true, false] {
+        assert_eq!(edge_chain(&st, &s, &setup, None, "Part", top, level), ring);
+    }
+    assert_eq!(contours_inside(&st, &s, &setup, None, "Part", top), Some(true));
+    let side: Plane = ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, true), Chain::one(top));
+    assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, false), ring);
+}
+
+/// The faces a dragged height snaps to: the plate's top (20) and the blind hole's floor (10) in
+/// the WCS, its bottom face facing away; on the right side's plane, that face (0) and the side
+/// hole's floor 8 in (-8).
+#[test]
+fn a_dragged_height_snaps_to_the_floors_and_tops_the_tool_faces() {
+    let (s, setup) = plate();
+    let st = s.world_state().unwrap();
+    let near = |got: Vec<f64>, want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+    let wcs = facing_heights(&st, &s, &setup, None);
+    assert!(near(wcs.clone(), &[10.0, 20.0]), "{wcs:?}");
+    let plane: Plane = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = facing_heights(&st, &s, &setup, Some(&plane));
+    assert!(near(side.clone(), &[-8.0, 0.0]), "{side:?}");
+    assert!(facing_heights(&st, &s, "no such setup", None).is_empty());
+}
+
+/// The way passes run by what is clicked: along the edge, the wall or the hole.
+#[test]
+fn passes_run_along_the_edge_or_face_clicked() {
+    let (mut s, setup) = plate();
+    let degrees = |s: &Session, body: &str, plane: Option<&Plane>, pick: RunsAlong| {
+        pass_angle(&s.world_state().unwrap(), s, &setup, plane, body, pick).map(|a| a.to_degrees())
+    };
+    let is = |got: Option<f64>, want: f64| assert!(got.is_some_and(|g| (g - want).abs() < 1e-6), "{got:?}, not {want}");
+    // The plate's edges along X and Y; the one standing up and a hole's rim give none.
+    let edge = |s: &Session, on: fn(&Vec3) -> bool| RunsAlong::Edge(edge_where(s, on).1);
+    is(degrees(&s, "Part", None, edge(&s, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
+    is(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 90.0);
+    assert_eq!(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9)), None);
+    let rim = edge(&s, |q| ((q.x - 45.0).det_hypot(q.y - 20.0) - 3.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-9);
+    assert_eq!(degrees(&s, "Part", None, rim), None);
+    // A wall: along it. The top: along its longest side. The hole lying down: along it; the one standing: none.
+    let face = |s: &Session, pick: &dyn Fn(&FaceSurface) -> bool| RunsAlong::Face(face_index(s, pick));
+    is(degrees(&s, "Part", None, face(&s, &plane_facing([1.0, 0.0, 0.0]))), 90.0);
+    is(degrees(&s, "Part", None, face(&s, &plane_facing([0.0, 0.0, 1.0]))), 0.0);
+    is(degrees(&s, "Part", None, face(&s, &|f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.x.abs() > 0.9))), 0.0);
+    assert_eq!(degrees(&s, "Part", None, face(&s, &|f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.z.abs() > 0.9))), None);
+    // On a plane looking along X, with Y for its X: the top's edge along Y is at 0.
+    let side = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    is(degrees(&s, "Part", Some(&side), edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
+    // A zero turned a quarter: X runs along the design's Y.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
+    is(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
 }
