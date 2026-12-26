@@ -5642,6 +5642,96 @@ fn a_contour_of_touching_outlines_says_the_wall_between_them_is_not_cut() {
     assert!(near.len() == 1 && near[0].1 && near[0].0.contains("closer together than the tool"), "{near:?}");
 }
 
+/// "Hole depth" drills down to full size where the model shows a drill's point under the wall, never
+/// past the model's own, and no deeper where the hole is modelled flat; the tap after it stops one
+/// pitch above full size, and says how much thread that costs. A typed depth stays.
+#[test]
+fn a_blind_hole_is_drilled_to_full_size_and_tapped_a_pitch_above_it() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // Two holes 5 across and 10 deep, the second a hair wider so its wall can be told: one with a
+    // 118 degree point under it, one flat.
+    for (x, radius) in [(20, 2.5), (40, 2.51)] {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": radius, "height": 10, "base": [x, 20, 10], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    let point = 2.5 / 59f64.to_radians().tan();
+    run(
+        &mut s,
+        "solid.cone",
+        json!({"base": [20, 20, 10], "axis": [0, 0, -1], "radius": 2.5, "height": point, "operation": "cut", "targets": ["Part"]}),
+    );
+    let (mut drill, mut sharp, mut tap) = (tool_of("drill", 1, "drill", 5.0), tool_of("sharp", 2, "drill", 5.0), tool_of("tap", 3, "tap", 6.0));
+    (drill["tip_angle"], sharp["tip_angle"], tap["thread_pitch"]) = (json!(118f64.to_radians()), json!(90f64.to_radians()), json!(1.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [drill, sharp, tool_of("bare", 4, "drill", 5.0), tap]}));
+    let around = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let wall = |s: &Session, r: f64| face_named(s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-9));
+    let holes = [wall(&s, 2.5), wall(&s, 2.51)];
+    let plain = json!({"cycle": "drill", "dwell_s": 0.0});
+    let tapping = json!({"cycle": "tap", "rigid": true});
+    let kind = |cycle: &Value, more: Value| {
+        let mut k = json!({"kind": "three_axis", "strategy": "drill", "holes": holes, "cycle": cycle});
+        for (name, v) in more.as_object().unwrap() {
+            k[name.as_str()] = v.clone();
+        }
+        k
+    };
+    // How deep the pointed and the flat hole go, and the notes about it.
+    let made = |s: &mut Session, op: &str| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let deep = |s: &mut Session, x: f64| {
+            let at = moves_of(s, op).into_iter().find(|m| matches!(m.kind, MoveKind::Cycle { .. }) && (m.to[0] - x).abs() < 1e-6).unwrap();
+            let MoveKind::Cycle { depth, .. } = at.kind else { unreachable!() };
+            depth
+        };
+        let depths = [deep(s, 20.0), deep(s, 40.0)];
+        (depths, found.iter().filter(|f| format!("{:?}", f.kind).contains("less thread")).count())
+    };
+    let near = |got: [f64; 2], want: [f64; 2]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+    let through = json!({"tip_through": true});
+    for (tool, more, want) in [
+        ("drill", json!({}), [10.0 + point, 10.0]),
+        ("sharp", json!({}), [10.0 + point, 10.0]),
+        ("bare", json!({}), [10.0 + point, 10.0]),
+        ("drill", through.clone(), [10.0 + point, 10.0 + point]),
+        ("drill", json!({"break_through": 0.5}), [10.5, 10.5]),
+        ("tap", json!({"cycle": tapping}), [9.0, 9.0]),
+    ] {
+        let k = kind(&plain, more.clone());
+        let told = drill_depths(&s, &setup, None, tool, &serde_json::from_value(k.clone()).unwrap()).unwrap();
+        let op = add_op_with(&mut s, &setup, tool, k);
+        let (got, notes) = made(&mut s, &op);
+        assert!(near(got, want) && notes == 0, "{tool} {more}: {got:?}, not {want:?}");
+        assert!(near([told.1, told.0], [want[0].max(want[1]), want[0].min(want[1])]), "the form says {told:?} for {want:?}");
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+    // Tapped after the drill: full size to the pointed hole's foot, a point above the flat one's.
+    let first = add_op_with(&mut s, &setup, "drill", kind(&plain, json!({})));
+    let k = kind(&tapping, json!({}));
+    let tapped = add_op_with(&mut s, &setup, "tap", k.clone());
+    let told = |s: &Session| drill_depths(s, &setup, Some(&tapped), "tap", &serde_json::from_value(k.clone()).unwrap());
+    assert_eq!(told(&s), None, "the drill's toolpath isn't made yet");
+    let (got, notes) = made(&mut s, &tapped);
+    assert!(near(got, [9.0, 9.0 - point]) && notes == 1, "{got:?} {notes}");
+    let form = told(&s).unwrap();
+    assert!(near([form.0, form.1], [9.0 - point, 9.0]), "{form:?}");
+    let lines = run(&mut s, "cam.simulate", json!({"setup": setup}))["alerts"].to_string();
+    assert!(!lines.contains("drills full size"), "{lines}");
+    // The drill let through: the tap is out of date with it, and made again it goes as deep.
+    run(&mut s, "cam.operation.update", json!({"operation": first, "kind": kind(&plain, through)}));
+    let (got, notes) = made(&mut s, &tapped);
+    assert!(near(got, [9.0, 9.0]) && notes == 0, "{got:?} {notes}");
+    // A depth typed past the bottom stays as typed.
+    run(&mut s, "cam.operation.update", json!({"operation": tapped, "kind": kind(&tapping, json!({"break_through": 0.5}))}));
+    assert!(near(made(&mut s, &tapped).0, [10.5, 10.5]));
+}
+
 #[test]
 fn a_contour_cut_below_both_picks_into_a_shelf_is_a_gouge_simulate_names() {
     // Verify Vera, 2026-12-23: a shelf at .2 beside the higher pick stands over neither, so the

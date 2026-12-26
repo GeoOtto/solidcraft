@@ -2250,7 +2250,11 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     // Typed where vise-2 stands, 8 in along X from the holding vise: nothing said; 0.002 in off
     // in Y: said, with both places (Verify Vera on #639).
     use crate::cmd::manufacture_machine_check::places_off_spacing;
-    assert!(places_off_spacing(&s, &setup, DisplayUnits::Inches.into()).is_empty(), "{:?}", places_off_spacing(&s, &setup, DisplayUnits::Inches.into()));
+    assert!(
+        places_off_spacing(&s, &setup, DisplayUnits::Inches.into()).is_empty(),
+        "{:?}",
+        places_off_spacing(&s, &setup, DisplayUnits::Inches.into())
+    );
     setup.run_on[0].offset_place = typed([at[0] + 203.2, at[1] + 0.0508, at[2]]);
     let off = places_off_spacing(&s, &setup, DisplayUnits::Inches.into());
     assert!(
@@ -2454,4 +2458,283 @@ fn a_manual_nc_entry_is_never_said_to_use_a_missing_tool() {
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     assert!(!r["alerts"].to_string().contains("not in the program") && !r["unchecked"].to_string().contains("not in the program"), "{r}");
     assert!(r["warnings"].to_string().contains("the machine stops here"), "{r}");
+}
+
+/// An M6 tap left on the plain drill cycle posts as `G98 G81`: with nothing said it would
+/// come straight out of the thread. Any cycle but tapping, another tool tapping, a feed that is not
+/// the pitch, and a tool that can't go down a hole that way are red in Simulate and in Post, checks
+/// left out or not; the program is written.
+#[test]
+fn a_tool_wrong_for_its_drilling_cycle_is_red_in_simulate_and_post() {
+    use crate::cmd::manufacture_toolpath::tests::{hole_face, plate};
+    let (mut s, setup) = plate();
+    with_machine(&mut s, &setup);
+    let tool = |id: &str, number: u32, kind: &str, pitch: Option<f64>| {
+        let mut t = end_mill();
+        for (key, v) in [("id", json!(id)), ("number", json!(number)), ("length_offset", json!(number)), ("diameter_offset", json!(number))] {
+            t[key] = v;
+        }
+        (t["kind"], t["diameter"], t["shaft_diameter"], t["thread_pitch"]) = (json!(kind), json!(6.0), json!(6.0), json!(pitch));
+        t
+    };
+    let mut tools = vec![tool("tap", 5, "tap", Some(1.0)), tool("bare", 6, "tap", None), tool("drill", 7, "drill", None)];
+    tools.extend([tool("mill", 8, "thread_mill", Some(1.0)), tool("ream", 9, "reamer", None), tool("spot", 10, "spot_drill", None)]);
+    tools[5]["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": tools}));
+    let hole = hole_face(&s);
+    let dir = scratch("tap-cycle");
+    let path = dir.join("a.nc");
+    // What is said about the tool in red, or as a plain note, the same from Simulate and Post, and
+    // the program's cycle line.
+    let mut said = |tool: &str, cycle: Value, feed: f64| -> (Vec<String>, Vec<String>, String) {
+        let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle});
+        let p = json!({"setup": setup, "tool": tool, "name": "M6", "kind": kind, "spindle_rpm": 162.0, "cutting_feed": feed, "plunge_feed": feed});
+        let op = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+        let about = |r: &Value, list: &str| -> Vec<String> {
+            let lines = r[list].as_array().unwrap().iter().filter_map(Value::as_str);
+            let ours = |a: &&str| {
+                let words =
+                    ["is a tap", "tapping cycle", "no pitch, so the program", "taps at the pitch", "thread mill in", "reamer in", "spot drill and"];
+                words.iter().any(|w| a.contains(w))
+            };
+            lines.filter(ours).map(str::to_string).collect()
+        };
+        let simulated = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        // While a setup has one of these, none of its rows gets the green check.
+        let marked = simulated["unchecked"].to_string();
+        let quick = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true, "found": []}));
+        let checked = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        assert!(quick["held"] == json!(false) && checked["held"] == json!(false), "{checked}");
+        let (lines, notes) = (about(&simulated, "alerts"), about(&simulated, "warnings"));
+        for posted in [&quick, &checked] {
+            assert!(lines == about(posted, "alerts") && notes == about(posted, "warnings"), "{lines:?} {notes:?} {posted}");
+        }
+        // A line as it stands in the JSON, where an inch mark is escaped.
+        let there = |l: &String| marked.contains(json!(l).to_string().trim_matches('"'));
+        assert!(lines.iter().all(there), "no green check beside it: {marked}");
+        assert!(!notes.iter().any(there), "a note leaves the green check: {marked}");
+        let program = std::fs::read_to_string(&path).unwrap();
+        let cycle = program.lines().find(|l| ["G81", "G83", "G73", "G85", "G84"].iter().any(|g| l.contains(g))).unwrap_or_default().to_string();
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        (lines, notes, cycle)
+    };
+    let tap = json!({"cycle": "tap", "rigid": true});
+    // As the casting had it, at the tapping feed already.
+    for (cycle, code, words) in [
+        (json!({"cycle": "drill", "dwell_s": 0.0}), "G81", "plain drilling"),
+        (json!({"cycle": "peck", "peck": 2.0}), "G83", "peck drilling"),
+        (json!({"cycle": "chip_break", "peck": 2.0}), "G73", "chip breaking"),
+        (json!({"cycle": "bore", "dwell_s": 0.0}), "G85", "boring"),
+    ] {
+        let (lines, _, line) = said("tap", cycle, 162.0);
+        assert!(line.contains(code), "{line}");
+        assert!(lines.len() == 1 && lines[0].contains("T5 is a tap") && lines[0].contains(words), "{code}: {lines:?}");
+    }
+    // Tapped at its pitch: nothing, also with the feed rounded; the program feeds pitch times rpm.
+    for feed in [162.0, 161.0] {
+        let (lines, notes, line) = said("tap", tap.clone(), feed);
+        assert!(lines.is_empty() && notes.is_empty() && line.contains("G84"), "{feed}: {lines:?} {line}");
+        assert!(line.contains("F162.") || line.contains("F6.3779") || line.contains("F6.378"), "{line}");
+    }
+    // Off the pitch: the program taps at the pitch all the same, so a note.
+    let (lines, notes, _) = said("tap", tap.clone(), 200.0);
+    assert!(lines.is_empty() && notes.len() == 1 && notes[0].contains("T5's pitch"), "{lines:?} {notes:?}");
+    let (lines, ..) = said("bare", tap.clone(), 162.0);
+    assert!(lines.len() == 1 && lines[0].contains("T6 has no pitch"), "{lines:?}");
+    let (lines, _, line) = said("drill", tap, 162.0);
+    assert!(lines.len() == 1 && lines[0].contains("T7") && line.contains("G84"), "{lines:?} {line}");
+    let drill = json!({"cycle": "drill", "dwell_s": 0.0});
+    for (tool, words) in [("mill", Some("T8 is a thread mill")), ("spot", Some("T10 is a spot drill")), ("ream", None), ("drill", None)] {
+        let (lines, ..) = said(tool, drill.clone(), 162.0);
+        assert!(lines.len() == usize::from(words.is_some()) && lines.iter().all(|l| words.is_some_and(|w| l.contains(w))), "{tool}: {lines:?}");
+    }
+    let (lines, ..) = said("ream", json!({"cycle": "peck", "peck": 2.0}), 162.0);
+    assert!(lines.len() == 1 && lines[0].contains("T9 is a reamer"), "{lines:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tap taken as deep as the tip of the drill before it runs onto the cone the drill's point left
+/// (the same casting). Red with how far; not with the drill's point let through, nor in a hole
+/// nothing here drilled. A tap before its drill is red too.
+#[test]
+fn a_tap_down_onto_the_drills_cone_is_red() {
+    use crate::cmd::manufacture_toolpath::tests::{hole_face, plate};
+    // Typed a hair past the bottom, so it goes as deep as typed: a tap at "Hole depth" stops short
+    // of the cone by itself.
+    const PAST: f64 = 0.04;
+    let (mut s, setup) = plate();
+    let mut tap = end_mill();
+    (tap["id"], tap["number"], tap["kind"], tap["diameter"], tap["thread_pitch"]) = (json!("tap"), json!(5), json!("tap"), json!(6.0), json!(1.0));
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["diameter"]) = (json!("drill"), json!(7), json!("drill"), json!(5.0));
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut s, "cam.tools.add", json!({"tools": [tap, drill]}));
+    let hole = hole_face(&s);
+    let add = |s: &mut Session, tool: &str, cycle: Value, through: bool, past: f64| {
+        let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "tip_through": through, "break_through": past});
+        let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 162.0, "cutting_feed": 162.0, "plunge_feed": 162.0});
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    let red = |s: &mut Session| -> Vec<String> {
+        let r = run(s, "cam.simulate", json!({"setup": setup}));
+        r["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|a| a.contains("drills full size") || a.contains("goes in before"))
+            .map(str::to_string)
+            .collect()
+    };
+    let plain = json!({"cycle": "drill", "dwell_s": 0.0});
+    let tapping = json!({"cycle": "tap", "rigid": true});
+    let tapped = add(&mut s, "tap", tapping.clone(), false, PAST);
+    assert!(red(&mut s).is_empty(), "nothing here drilled it");
+    // Drilled after it is tapped.
+    let drilled = add(&mut s, "drill", plain.clone(), true, 0.0);
+    let lines = red(&mut s);
+    assert!(lines.len() == 1 && lines[0].contains("T5 goes in before T7 drills the hole"), "{lines:?}");
+    run(&mut s, "cam.operation.delete", json!({"operation": tapped}));
+    run(&mut s, "cam.operation.delete", json!({"operation": drilled}));
+    // 2.5 / tan 59 = 1.502 mm of point and the .04 typed, given or taken; none left with the point let through.
+    for (angle, through, count) in [(Some(118f64.to_radians()), false, 1), (Some(118f64.to_radians()), true, 0), (None, false, 1)] {
+        for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
+            if t.number == 7 {
+                t.tip_angle = angle;
+            }
+        }
+        let drilled = add(&mut s, "drill", plain.clone(), through, 0.0);
+        let tapped = add(&mut s, "tap", tapping.clone(), false, PAST);
+        let lines = red(&mut s);
+        let past = |l: &String| l.contains("T5 goes") && l.contains("where T7 drills") && (l.contains("1.542 mm") || l.contains("0.0607"));
+        assert!(lines.len() == count && lines.iter().all(past), "{lines:?}");
+        assert!(lines.iter().all(|l| l.contains("taken as 118 degrees") == angle.is_none()), "{lines:?}");
+        run(&mut s, "cam.operation.delete", json!({"operation": tapped}));
+        run(&mut s, "cam.operation.delete", json!({"operation": drilled}));
+    }
+}
+
+/// A through hole drilled .020 in past the part and tapped .100 past it: under it is only air, so
+/// nothing is said. With .250 of bar left under the part the drill's cone is real, so red, only as
+/// far as the bar goes. A stock that can't be measured: a note. The same tilted.
+#[test]
+fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
+    use crate::cmd::manufacture_drill_tools::said;
+    use solidcraft_doc::manufacture::model::{DrillCycle, Stock, ToolKind};
+    let (mut s, setup, _) = session_with_setup("OP20");
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    // A part 12.7 (1/2 in) thick with its top at 0; the drill's full size .508 through it.
+    let point = 2.5 / 59f64.to_radians().tan();
+    let deep = [
+        (40, ToolKind::Drill, 5.0, 12.7 + 0.508 + point),
+        (41, ToolKind::Tap, 6.0, 12.7 + 2.54),
+        (42, ToolKind::Drill, 5.0, 8.0),
+        (43, ToolKind::FlatEndMill, 5.0, 12.7),
+    ];
+    let mut paths: Vec<(String, Arc<Toolpath>)> = Vec::new();
+    for (number, kind, diameter, depth) in deep {
+        let id = format!("T{number}");
+        let mut tool = m.tools[0].clone();
+        (tool.id, tool.number, tool.kind, tool.diameter) = (id.clone(), number, kind, diameter);
+        tool.thread_pitch = (kind == ToolKind::Tap).then_some(1.0);
+        tool.tip_angle = (kind == ToolKind::Drill).then_some(118f64.to_radians());
+        m.tools.push(tool);
+        let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+        let mut op = su.operations[0].clone();
+        (op.id, op.tool, op.name) = (id.clone(), id.clone(), id.clone());
+        su.operations.push(op);
+        let cycle = if kind == ToolKind::Tap { DrillCycle::Tap { rigid: true } } else { DrillCycle::Drill { dwell_s: 0.0 } };
+        let cut = if kind == ToolKind::FlatEndMill { MoveKind::Linear } else { MoveKind::Cycle { cycle, depth, retract: 2.0 } };
+        let to = [0.0, 0.0, if kind == ToolKind::FlatEndMill { -depth } else { 0.0 }];
+        let moves = vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0), mv(cut, to, 100.0)];
+        paths.push((id.clone(), Arc::new(Toolpath { tool: id.clone(), spindle_rpm: 100.0, moves, ..hand_path(&id) })));
+    }
+    let units: SheetUnits = DisplayUnits::Millimetres.into();
+    let mut told = |stock: Stock, paths: &[(String, Arc<Toolpath>)]| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.setups.iter_mut().find(|x| x.id == setup).unwrap().stock = stock;
+        let found = said(m, m.setup(&setup).unwrap(), None, paths, units);
+        (found.red.into_iter().map(|(_, l)| l).collect::<Vec<_>>(), found.notes)
+    };
+    // Drilled short, then opened right through by an end mill and tapped past it into the air.
+    let [through, tapped, short, mill] = <[_; 4]>::try_from(paths).unwrap();
+    let paths = [through, tapped.clone()];
+    let block = |under: f64| Stock::Box { min: [-20.0, -20.0, -12.7 - under], max: [20.0, 20.0, 1.0], tenon: None };
+    let (red, notes) = told(block(0.0), &paths);
+    assert!(red.is_empty() && notes.is_empty(), "{red:?} {notes:?}");
+    assert_eq!(told(block(0.0), &[short.clone(), tapped.clone()]).0.len(), 1);
+    let (red, notes) = told(block(0.0), &[short, mill, tapped]);
+    assert!(red.is_empty() && notes.is_empty(), "{red:?} {notes:?}");
+    // 2.54 - .508 = 2.032 onto the cone, or down to the bar's own end when that comes first.
+    for (under, past) in [(6.35, "2.032 mm"), (1.508, "1.000 mm")] {
+        let (red, notes) = told(block(under), &paths);
+        assert!(red.len() == 1 && red[0].contains(&format!("goes {past} past")) && notes.is_empty(), "{under}: {red:?} {notes:?}");
+    }
+    let (red, notes) = told(Stock::Body { body: "Gone".into(), also: Vec::new() }, &paths);
+    assert!(red.is_empty() && notes.len() == 1 && notes[0].contains("drills full size"), "{red:?} {notes:?}");
+    // Looking along +X of the setup, the bar's end is at X = 12.7: the same hole from the side.
+    let tilted: Vec<_> = paths
+        .iter()
+        .map(|(id, t)| (id.clone(), Arc::new(Toolpath { work_plane: Some(([0.0; 3], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0])), ..(**t).clone() })))
+        .collect();
+    let side = |x: f64| Stock::Box { min: [-1.0, -20.0, -20.0], max: [x, 20.0, 20.0], tenon: None };
+    assert!(told(side(12.7), &tilted).0.is_empty());
+    assert_eq!(told(side(12.7 + 6.35), &tilted).0.len(), 1);
+}
+
+/// A spot drill a little past its point is a note, far past it red; and 60 holes tapped after a
+/// long toolpath that reached each of them add next to nothing to a check.
+#[test]
+fn a_spot_drill_past_its_point_and_sixty_tapped_holes() {
+    use crate::cmd::manufacture_drill_tools::said;
+    use solidcraft_doc::manufacture::model::{DrillCycle, Stock, ToolKind};
+    let (mut s, setup, _) = session_with_setup("OP20");
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let made = |m: &mut Manufacture, number: u32, kind: ToolKind, moves: Vec<Move>| -> (String, Arc<Toolpath>) {
+        let id = format!("T{number}");
+        let mut tool = m.tools[0].clone();
+        (tool.id, tool.number, tool.kind, tool.diameter, tool.tip_angle) = (id.clone(), number, kind, 6.0, None);
+        (tool.thread_pitch, tool.tip_angle) = match kind {
+            ToolKind::Tap => (Some(1.0), None),
+            ToolKind::Drill => (None, Some(118f64.to_radians())),
+            ToolKind::SpotDrill => (None, Some(std::f64::consts::FRAC_PI_2)),
+            _ => (None, None),
+        };
+        m.tools.push(tool);
+        let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
+        let mut op = su.operations[0].clone();
+        (op.id, op.tool, op.name) = (id.clone(), id.clone(), id.clone());
+        su.operations.push(op);
+        (id.clone(), Arc::new(Toolpath { tool: id.clone(), spindle_rpm: 100.0, moves, ..hand_path(&id) }))
+    };
+    let holes = |cycle: DrillCycle, depth: f64| -> Vec<Move> {
+        (0..60).map(|k| mv(MoveKind::Cycle { cycle, depth, retract: 2.0 }, [10.0 * f64::from(k), 0.0, 0.0], 100.0)).collect()
+    };
+    let plain = DrillCycle::Drill { dwell_s: 0.0 };
+    // A 90 degree point, 6 across, is 3 long: half the diameter past it is 6.
+    let spots: Vec<_> = [(20, 2.9), (21, 4.0), (22, 7.0)].map(|(n, depth)| made(m, n, ToolKind::SpotDrill, holes(plain, depth))).to_vec();
+    let mill = (0..200_000).map(|k| mv(MoveKind::Linear, [f64::from(k % 600), f64::from(k % 7), -12.0], 100.0)).collect();
+    let path = [
+        made(m, 30, ToolKind::FlatEndMill, mill),
+        made(m, 31, ToolKind::Drill, holes(plain, 10.0)),
+        made(m, 32, ToolKind::Tap, holes(DrillCycle::Tap { rigid: true }, 10.0)),
+    ];
+    // Bar enough under the holes for the drill's cones.
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().stock = Stock::Box { min: [-10.0, -10.0, -30.0], max: [600.0, 10.0, 0.0], tenon: None };
+    let m = &s.doc.manufacture;
+    let su = m.setup(&setup).unwrap();
+    let units: SheetUnits = DisplayUnits::Millimetres.into();
+    let found = said(m, su, None, &spots, units);
+    assert!(
+        found.red.len() == 1 && found.red[0].0 == "T22" && found.notes.len() == 1 && found.notes[0].contains("T21"),
+        "{:?} {:?}",
+        found.red,
+        found.notes
+    );
+    let start = std::time::Instant::now();
+    assert!(said(m, su, None, &path, units).red.is_empty(), "the end mill was down there first");
+    println!("60 tapped holes the end mill opened: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    assert_eq!(said(m, su, None, &path[1..], units).red.len(), 1);
+    println!("60 tapped holes on the cone: {:?}", start.elapsed());
 }

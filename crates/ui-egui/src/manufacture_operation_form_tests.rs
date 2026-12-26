@@ -1021,9 +1021,11 @@ fn a_new_chamfer_starts_at_a_round_width_in_inches_too() {
 #[test]
 fn a_typed_probe_depth_starts_at_a_round_number_in_inches() {
     let (mut app, _) = job();
-    for (unit, depth) in [("mm", "7 mm"), ("in", "0.28 in")] {
+    for (unit, depth, made) in [("mm", "7 mm", "7 mm"), ("in", "0.28 in", "0.2756 in")] {
         run(&mut app, "document.units", json!({"units": unit}));
         assert_eq!(crate::manufacture_operation_form::typed_depth_start(&app.session.doc, 6.0), depth, "{unit}");
+        // From the depth Automatic made, 7 mm here, it is no longer than anyone would type.
+        assert_eq!(crate::manufacture_operation_form::made_depth_start(&app.session.doc, 7.0), made, "{unit}");
     }
 }
 
@@ -4581,4 +4583,52 @@ fn an_answer_about_other_picks_never_shows_on_the_form() {
         refresh_tool_fit(&app, Some(&ctx), &mut form);
         assert!(form.tool_fit.read.is_none());
     }
+}
+
+/// The first `depth` anywhere in a saved move.
+fn find_depth(v: &Value) -> f64 {
+    match v {
+        Value::Object(m) => {
+            m.get("depth").and_then(Value::as_f64).unwrap_or_else(|| m.values().map(find_depth).find(|d| d.is_finite()).unwrap_or(f64::NAN))
+        }
+        _ => f64::NAN,
+    }
+}
+
+/// Drill to says how deep the tool goes: the same as Generate cuts, with the point and Break through,
+/// read again when a value changes and not on every frame.
+#[test]
+fn drill_to_says_how_deep_the_tool_goes() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr6"), json!(9), json!("drill"), json!(118f64.to_radians()));
+    (drill["diameter"], drill["shaft_diameter"]) = (json!(6.0), json!(6.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    run(&mut app, "solid.cylinder", json!({"diameter": 6, "height": 30, "base": [21, 8, -5], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    refresh_drill_deep(&app, &mut form);
+    assert_eq!(form.drill_deep.read, None, "nothing picked");
+    let tool = app.session.doc.manufacture.tool("dr6").cloned().unwrap();
+    form.take_tool(&app.session.doc, &tool);
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    form.break_through = "0".into();
+    refresh_drill_deep(&app, &mut form);
+    let (least, most) = form.drill_deep.read.unwrap();
+    assert_eq!(least, most, "one hole");
+    form.break_through = "1.5 mm".into();
+    refresh_drill_deep(&app, &mut form);
+    let deeper = form.drill_deep.read.unwrap().1;
+    assert!((deeper - most - 1.5).abs() < 1e-9, "{most} {deeper}");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    let path = run(&mut app, "cam.toolpath", json!({"operation": op}))["toolpath"].clone();
+    let cycle = path["moves"].as_array().unwrap().iter().find(|m| m.to_string().contains("\"cycle\"")).unwrap();
+    assert!((find_depth(cycle) - deeper).abs() < 1e-6, "{cycle} {deeper}");
+    // A value that can't be read takes the old number away.
+    form.break_through = "x".into();
+    refresh_drill_deep(&app, &mut form);
+    assert_eq!(form.drill_deep.read, None);
 }

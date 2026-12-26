@@ -323,6 +323,7 @@ mod manufacture;
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
+mod manufacture_drill_tools;
 mod manufacture_feeds;
 pub use manufacture_feeds::keep_shop_feeds;
 mod manufacture_filing;
