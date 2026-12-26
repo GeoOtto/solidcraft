@@ -23,6 +23,8 @@ pub(crate) enum Of {
     Operation(String),
     /// What the background check and the last Post found in a setup.
     Output(String),
+    /// The red lines a saved NC program was last posted with.
+    Program(String),
     /// What is off with a setup's own stock, zero or heights.
     Setup(String),
     /// What there is to know of the shown setup's fixtures.
@@ -320,6 +322,7 @@ pub(crate) fn summary_words(app: &SolveApp, ui: &mut egui::Ui, of: Of, words: &s
         &match &of {
             Of::Operation(op) => format!("cam:warnings:{op}"),
             Of::Output(setup) => format!("cam:found:{setup}"),
+            Of::Program(id) => format!("cam:nc-found:{id}"),
             Of::Setup(setup) => format!("cam:setup-warnings:{setup}"),
             Of::Fixtures => "cam:fixture-warnings".to_string(),
             Of::Draft => "cam:warnings-draft".to_string(),
@@ -353,6 +356,11 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         Of::Output(id) => {
             let name = app.session.doc.manufacture.setup(id)?.name.clone();
             Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
+        }
+        Of::Program(id) => {
+            let last = crate::manufacture_nc_program::find(app, id)?.last_post.as_ref()?;
+            let lines = last.alerts.iter().map(|a| Line { red: true, ..Line::of_toolpath(a.clone(), None, None) }).collect();
+            Some((tr!("ui.cam.warnings.title", name = &last.name).to_string(), lines))
         }
         Of::Setup(id) => {
             let at = app.session.doc.manufacture.setups.iter().position(|s| s.id == *id)?;

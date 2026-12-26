@@ -3508,3 +3508,40 @@ fn points_about_a_loose_corner_are_told_further_off_than_it_is_loose() {
         assert!(told.doubt.is_none_or(|d| d.off < 0.06), "{p:?} is told {told:?}");
     }
 }
+
+#[test]
+fn a_face_a_file_states_the_wrong_way_round_makes_no_clear_place_a_hit() {
+    // The faces' word is read off the way each faces. The reader puts right one a file states turned
+    // round, flat or round, and all of them together.
+    let bore = cylinder(Vec3::new(12.0, 22.0, -1.0), Vec3::Z, 5.0, 22.0).unwrap();
+    let body = solidcraft_kernel::boolean(&block_with_an_inside_corner(), &bore, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let sound = PartSolid::new(vec![body.clone()]).unwrap();
+    let faces = body.face_count();
+    let turned = |which: Option<usize>| {
+        through_step_edited(&body, "0.01", |text| {
+            assert_eq!(text.matches("ADVANCED_FACE").count(), faces);
+            let mut parts = text.split("ADVANCED_FACE");
+            let mut out = parts.next().unwrap().to_string();
+            for (k, part) in parts.enumerate() {
+                let (face, rest) = part.split_once(';').unwrap();
+                let other = if face.contains(",.T.)") { face.replace(",.T.)", ",.F.)") } else { face.replace(",.F.)", ",.T.)") };
+                assert_ne!(face, other);
+                let said = if which.is_none_or(|w| w == k) { &other } else { face };
+                out.push_str(&format!("ADVANCED_FACE{said};{rest}"));
+            }
+            out
+        })
+    };
+    let mut asked = Vec::new();
+    for (x, y, z) in (0..9).flat_map(|x| (0..13).flat_map(move |y| (0..10).map(move |z| (x, y, z)))) {
+        asked.push(Vec3::new(-1.3 + 5.1 * f64::from(x), -1.2 + 2.7 * f64::from(y), -1.1 + 2.4 * f64::from(z)));
+    }
+    let truly = sound.told_here(&asked).unwrap();
+    for which in (0..faces).map(Some).chain([None]) {
+        let part = PartSolid::new(vec![turned(which)]).unwrap();
+        for ((p, told), truly) in asked.iter().zip(part.told_here(&asked).unwrap()).zip(&truly) {
+            assert!(told.doubt.is_none() && truly.doubt.is_none(), "face {which:?} turned: {p:?} is told {told:?}");
+            assert!(truly.sure.abs() < 0.0105 || (told.sure < 0.0) == (truly.sure < 0.0), "face {which:?} turned: {p:?} is told {told:?}, truly {truly:?}");
+        }
+    }
+}

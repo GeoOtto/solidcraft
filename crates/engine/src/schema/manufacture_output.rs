@@ -160,6 +160,10 @@ pub enum PostAsParam {
 pub struct PostParams {
     /// The setup's id.
     pub setup: String,
+    /// One of the setup's saved programs, by id: its toolpaths, machine, name, number and folder.
+    /// Without it: all of the setup's toolpaths, as the setup says.
+    #[serde(default)]
+    pub program: Option<String>,
     /// The program file to write. Without it: `<sheet folder>/OP<n>/<part>_OP<n>-1A.nc` (the shop's
     /// program name, proshop-project #14: the part is the K: part folder's name, stage and revision
     /// from the setup's name), from the job's sheet folder (`cam.job`) and the setup's op number.
@@ -259,6 +263,10 @@ pub struct PostResult {
     /// The lines shown in red at the top of the result, and first on the setup sheet: hits, what
     /// was not checked, operations left out of the program. They hold nothing back.
     pub alerts: Vec<String>,
+    /// What to keep with the setup's saved program (`cam.program.posted`); `null` when no program
+    /// was written.
+    #[schemars(with = "Option<Value>")]
+    pub posted: Option<solidcraft_doc::manufacture_program::LastPost>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

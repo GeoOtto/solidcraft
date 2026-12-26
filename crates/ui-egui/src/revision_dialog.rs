@@ -43,6 +43,34 @@ impl Date {
     }
 }
 
+/// `at` (ISO 8601 UTC, as a post writes it) on this computer's clock, as the shop writes it: `10:42 AM`
+/// for today, `12/26/2026 10:42 AM` for another day. `None` for a text that is no such time.
+pub(crate) fn local_time_words(at: &str) -> Option<String> {
+    let number = |from: usize, to: usize| at.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute) = (number(11, 13)?, number(14, 16)?);
+    if !((1..=12).contains(&month) && (1..=31).contains(&day) && (0..24).contains(&hour) && (0..60).contains(&minute)) {
+        return None;
+    }
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60;
+    let local = seconds + offset_at(seconds).unwrap_or(0);
+    let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+    let minutes = local.rem_euclid(86_400) / 60;
+    let (hour, half) = (minutes / 60, if minutes < 12 * 60 { "AM" } else { "PM" });
+    let clock = format!("{}:{:02} {half}", (hour + 11) % 12 + 1, minutes % 60);
+    let today = Date::today();
+    Some(if (today.year, today.month, today.day) == (year, month, day) { clock } else { format!("{month}/{day}/{year} {clock}") })
+}
+
+/// Days since 1970-01-01 of a date: the way back of [`civil_from_days`].
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
 /// The app's way of reading the local zone's offset (seconds east of UTC at a time in seconds since
 /// 1970), on a system with no zone file to read.
 static LOCAL_OFFSET: std::sync::OnceLock<fn(i64) -> Option<i64>> = std::sync::OnceLock::new();

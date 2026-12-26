@@ -1087,23 +1087,66 @@ fn one_operations_stop_stops_it_alone() {
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
 }
 
+pub(crate) fn out_of_date(s: &Session) -> Vec<String> {
+    statuses(s).iter().filter(|o| matches!(o.has, Has::OutOfDate { .. })).map(|o| o.operation.clone()).collect()
+}
+
 /// A stopped worker minutes from hearing its stop doesn't hold up the next Generate of the same
 /// toolpath (George, 2026-12-24), and its end frees only what it still holds itself.
 #[test]
 fn a_toolpath_let_go_of_can_be_made_by_the_next() {
     const UID: u64 = u64::MAX - 7;
-    let ops = ["one".to_string()];
-    let (deaf, other) = (Making::start(UID, "one").unwrap(), Making::start(UID, "two").unwrap());
-    assert!(Making::start(UID, "one").is_none(), "made once at a time");
-    let_go_of(UID - 1, &ops);
-    assert!(Making::start(UID, "one").is_none(), "another design's");
-    let_go_of(UID, &ops);
-    let next = Making::start(UID, "one").expect("free");
-    assert!(Making::start(UID, "two").is_none(), "not let go of");
+    let [deaf_ones, others, nexts] = [(); 3].map(|()| [AtomicBool::new(false), AtomicBool::new(false)]);
+    let start = |op: &str, stop: &AtomicBool| Making::start(UID, op, Some(1), Some(stop));
+    // Asked for "two", the worker is still at "one", which "two" reads.
+    let (deaf, other) = (start("one", &deaf_ones[1]).unwrap(), start("three", &others[0]).unwrap());
+    assert!(start("one", &nexts[0]).is_none(), "made once at a time");
+    let_go_of(&nexts);
+    assert!(start("one", &nexts[0]).is_none(), "another worker's");
+    let_go_of(&deaf_ones);
+    let next = start("one", &nexts[0]).expect("free");
+    assert!(start("three", &nexts[1]).is_none(), "not let go of");
     drop(deaf);
-    assert!(Making::start(UID, "one").is_none(), "the next one's own");
+    assert!(start("one", &nexts[1]).is_none(), "the next one's own");
     drop((next, other));
-    assert!(Making::start(UID, "one").is_some());
+    assert!(start("one", &nexts[0]).is_some());
+}
+
+/// A toolpath edited in an open form is another one than that of its values before: the form's is
+/// made while a Generate is still making the old one for a toolpath that rests on it.
+#[test]
+fn a_forms_edited_toolpath_does_not_wait_for_the_one_of_its_old_values() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = |bottom: f64| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)});
+    let a = add_op(&mut s, &setup, pocket(15.0));
+    let key = |s: &Session| key_kept(s, &a, &Files::now(s)).map(|(key, _)| key);
+    let old = Making::start(s.uid, &a, key(&s), None).unwrap();
+    assert!(Making::start(s.uid, &a, key(&s), None).is_none(), "the same one is made once");
+    let was = key(&s);
+    run(&mut s, "cam.operation.update", json!({"operation": a, "kind": pocket(14.0)}));
+    assert_ne!(key(&s), was);
+    // Would wait for ever, with the old one still held.
+    let stop = AtomicBool::new(false);
+    let made = begin_generate_operations(&s, std::slice::from_ref(&a)).unwrap().run(&stop, &|_, _| {});
+    assert!(made.answer.is_ok() && made.stopped.is_empty() && current_toolpath(&s, &a).is_some());
+    drop(old);
+}
+
+/// A closed design's toolpaths go, and those of the designs still open stay.
+#[test]
+fn a_design_closed_lets_go_of_its_own_toolpaths() {
+    let made = || {
+        let (mut s, setup) = plate();
+        add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        assert_eq!(shown_toolpaths(&s).len(), 1);
+        s
+    };
+    let (closed, open) = (made(), made());
+    design_closed(closed.uid);
+    assert!(store().iter().all(|e| e.session != closed.uid));
+    assert_eq!(shown_toolpaths(&open).len(), 1);
 }
 
 #[test]
@@ -1142,9 +1185,9 @@ fn a_new_clearance_on_the_setup_makes_only_the_toolpaths_that_follow_it_again() 
     for op in [&follows, &own, &bore] {
         run(&mut s, "cam.operation.generate", json!({"operation": op}));
     }
-    assert!(out_of_date_operations(&s).is_empty());
+    assert!(out_of_date(&s).is_empty());
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_avoid": avoid(0.5)}));
-    assert_eq!(out_of_date_operations(&s), vec![follows, bore]);
+    assert_eq!(out_of_date(&s), vec![follows, bore]);
 }
 
 #[test]
@@ -1154,21 +1197,21 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": made}));
-    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    assert!(out_of_date(&s).is_empty(), "made is current; never was never generated");
     // Live updates also make what was never generated: a design opened from a file has none.
     assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
     run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
-    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    assert_eq!(out_of_date(&s), vec![made.clone()]);
     let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
     assert!(done.answer.is_ok() && done.stopped.is_empty());
-    assert!(out_of_date_operations(&s).is_empty());
+    assert!(out_of_date(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
     // The depth of the passes follows the flutes (George, 2026-12-23): a tool with shorter ones is
     // another toolpath.
     let mut shorter = end_mill("T1");
     shorter["flute_length"] = json!(shorter["flute_length"].as_f64().unwrap() / 2.0);
     run(&mut s, "cam.tools.add", json!({"tools": [shorter]}));
-    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    assert_eq!(out_of_date(&s), vec![made.clone()]);
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
 }
@@ -1834,11 +1877,11 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
 
 /// A 3+2 operation tilted to come at the plate's front face (y = 0) from -Y: plane X is the
 /// design's X, plane Y the design's Z, plane Z the design's -Y.
-fn front_plane() -> Value {
+pub(crate) fn front_plane() -> Value {
     json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -1.0, 0.0]})
 }
 
-fn positional(strategy: Value) -> Value {
+pub(crate) fn positional(strategy: Value) -> Value {
     let mut k = front_plane();
     k["kind"] = json!("positional");
     k["strategy"] = strategy;

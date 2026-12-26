@@ -198,6 +198,10 @@ fn clearance_of(
     if let Some(l) = report.left_out.first() {
         return Err(format!("this move could not be checked: {}", l.why));
     }
+    // Nor has one where which side of the part the tool is on can't be told.
+    if report.unsure.is_some() {
+        return Err("this move could not be checked: the part can't tell which side of it the tool is on, right beside a corner its file states loosely".into());
+    }
     let c = report.min_clearance.first().copied().flatten().ok_or_else(|| "the check found no position of the tool on this move".to_string())?;
     // Between two poses checked a point of the tool travels at most `pose_step`, so the clearance
     // there is at most half that below the nearer pose's.

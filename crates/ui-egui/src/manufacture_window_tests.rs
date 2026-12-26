@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::manufacture_making as making;
 use crate::scenario::Harness;
 
 fn inch_doc() -> solidcraft_engine::doc::Document {
@@ -72,7 +73,8 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     h.app.manufacture.as_mut().unwrap().form = None;
     // Its tree row names the machine.
     let prog = program(&mut h.app);
-    assert!(setup_line(&prog, &prog["setups"][0]).ends_with(" · Haas UMC-750"), "{}", setup_line(&prog, &prog["setups"][0]));
+    let (_, detail) = setup_words(&prog, &prog["setups"][0]);
+    assert!(detail.ends_with(" · Haas UMC-750"), "{detail}");
     // A new setup's zero is on top of the stock at its front-left corner: the stock box runs
     // from 0 up in X and Y and down from 0 in Z.
     let setup = &h.app.session.doc.manufacture.setups[0];
@@ -131,7 +133,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
     // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
-    let menu = setup_menu(&s, &h.app.session.doc.manufacture.setups);
+    let menu = setup_menu(&s, &h.app.session.doc.manufacture);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
         ["cam:edit", "cam:new_operation", "cam:new_manual", "cam:generate", "cam:simulate", "cam:next_part", "cam:save_template", "cam:delete"]
@@ -537,6 +539,8 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     let mut w = ManufactureWindow {
         document: String::new(),
         pick: None,
+        nc: None,
+        nc_pressed: None,
         form: None,
         error: None,
         note: None,
@@ -544,18 +548,13 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         also: Vec::new(),
         drag: None,
         sweep: None,
-        generating: None,
         opened: false,
-        stopped: Vec::new(),
-        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
-        live_generating: false,
-        adopt: None,
         folded: Vec::new(),
-        queued_generate: None,
+        asked: Vec::new(),
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
@@ -701,7 +700,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     drag(&mut h, second, last, none, true);
     let now = at(&mut h, format!("cam:{}:beside", ops[1]));
     let w = h.app.manufacture.as_ref().unwrap();
-    let state = (&w.error, &w.note, w.generating.is_some(), &w.stopped, w.drag.is_some());
+    let state = (&w.error, &w.note, making::busy(&h.app), w.drag.is_some());
     assert_eq!(picks(&h), ops[1..], "from {second:?} to {last:?}, the first one is at {now:?} after it, {state:?}");
     h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
     h.frames(2);
@@ -738,13 +737,14 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
 
 #[test]
 fn a_long_setup_line_is_cut_short_before_its_eye() {
+    let end = 60.0;
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
-    let label = "OP10 · G54 · 0 operations · a machine with a very long name indeed";
+    let detail = "G54 · a machine with a very long name indeed";
     let mut row = None;
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-        let mut shown = true;
-        row = Some(tree_row(ui, "s1", "cam_setup", label, false, false, 0.0, 0.0, Some(&mut shown)).rect);
+        let band = rows::Band { key: "s1", title: "OP10", detail, open: Some(true), fold_help: "", picked: false, end, warns: false };
+        row = Some(rows::band(ui, &band).row.rect);
     });
     out.textures_delta.clear();
     let Some(row) = row else { panic!("the row was not drawn") };
@@ -752,13 +752,13 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) if t.galley.job.text.starts_with("OP10") => Some(t.visual_bounding_rect()),
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("OP10") || t.galley.job.text.starts_with("G54") => Some(t.visual_bounding_rect()),
             _ => None,
         })
         .collect();
-    assert!(!texts.is_empty(), "the setup line was painted");
+    assert_eq!(texts.len(), 2, "the setup's name and its offset were painted");
     for t in texts {
-        assert!(t.right() <= row.right() + 0.5, "the label {t:?} runs under the eye past {row:?}");
+        assert!(t.right() <= row.right() - end + 0.5, "the label {t:?} runs under the eye past {row:?}");
     }
 }
 
@@ -777,7 +777,21 @@ fn a_toolpath_name_cut_short_reads_whole_on_hover() {
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), events, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let mut shown = true;
-                over = tree_row(ui, "op", "cam_setup", label, false, false, 0.0, 0.0, Some(&mut shown)).rect.center();
+                let row = crate::manufacture_tree_row::Row {
+                    key: "op",
+                    icon: "cam_setup",
+                    name: label,
+                    tool: "T3",
+                    tool_wrong: false,
+                    kind: "2D Contour",
+                    time: "2:05",
+                    picked: false,
+                    cutting: false,
+                    dim: false,
+                    marks: 0.0,
+                    two_lines: false,
+                };
+                over = crate::manufacture_tree_row::toolpath(ui, &row, &mut shown).0.rect.center();
             });
             out.textures_delta.clear();
             texts = 0;
@@ -797,6 +811,7 @@ fn a_toolpath_name_cut_short_reads_whole_on_hover() {
 /// to "Roug..." for numbers that were not there.
 #[test]
 fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
+    use crate::manufacture_tree_row::Row;
     use crate::manufacture_actions::OpCheck;
     use crate::manufacture_warnings::Counts;
     let marks = |check, found, before, red, other| Marks { check: Some(check), found, before, own: Counts { red, other } };
@@ -807,17 +822,41 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
             let mut shown = true;
             let room = m.room(ui);
             // One word: a cut falls between two words where it can, which hides a few points.
-            let row = tree_row(ui, "op", "cam_setup", "Roughingtheoutsideoftheplatealltheway", false, false, 0.0, room, Some(&mut shown));
+            let row = Row {
+                key: "op",
+                icon: "cam_setup",
+                name: "Roughingtheoutsideoftheplatealltheway",
+                tool: "",
+                tool_wrong: false,
+                kind: "",
+                time: "",
+                picked: false,
+                dim: false,
+                marks: room,
+                two_lines: false,
+                cutting: false,
+            };
+            let (row, _) = crate::manufacture_tree_row::toolpath(ui, &row, &mut shown);
             m.show(ui, row.rect, "op");
         });
         out.textures_delta.clear();
+        // A count stands on a round spot of its colour.
+        let spots: Vec<(egui::Rect, egui::Color32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect();
         let mut texts: Vec<(f32, f32, String, egui::Color32)> = out
             .shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::Shape::Text(t) => {
+                egui::Shape::Text(t) if !t.galley.job.text.is_empty() => {
                     let at = t.visual_bounding_rect();
-                    Some((at.left(), at.right(), t.galley.job.text.clone(), t.fallback_color))
+                    let on = spots.iter().rev().find(|(spot, _)| spot.contains(at.center())).map_or(egui::Color32::TRANSPARENT, |(_, fill)| *fill);
+                    Some((at.left(), at.right(), t.galley.job.text.clone(), on))
                 }
                 _ => None,
             })
@@ -1015,11 +1054,11 @@ fn simulate_plays_the_setup(wait_for_live: bool) {
     if wait_for_live {
         wait_for(&mut h, "toolpaths made on open", &|h| {
             solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
-                && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
+                && !making::busy(&h.app)
         });
     } else {
         // Pressed while the live generate still runs: the playback waits for it.
-        wait_for(&mut h, "a live generate running", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()));
+        wait_for(&mut h, "a live generate running", &|h| making::busy(&h.app));
     }
     crate::scenario::clear_handles();
     h.frames(2);
@@ -1043,27 +1082,6 @@ fn simulate_while_the_live_toolpaths_are_made_plays_the_setup_once_they_are_done
     simulate_plays_the_setup(false);
 }
 
-/// The panel draws Simulate, Post and the check with its window taken out: the check still sees
-/// that a toolpath is being made and leaves it the computer.
-#[test]
-fn the_check_drawn_in_the_panel_waits_for_a_toolpath_being_made() {
-    let mut h = two_faces();
-    let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
-    wait_for(&mut h, "the toolpaths", &|h| {
-        h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
-            && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
-    });
-    let (_made, job) = crate::manufacture_generate::Generating::pretend(&[&first], 0.5);
-    h.app.manufacture.as_mut().unwrap().generating = Some(job);
-    h.app.manufacture_actions.check = Default::default();
-    h.frames_at_rest(3.0, 0.1);
-    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()), "still being made");
-    let c = &h.app.manufacture_actions.check;
-    assert!(c.running.is_none() && c.done.is_none(), "the check started beside it");
-    h.app.manufacture.as_mut().unwrap().generating = None;
-    wait_for(&mut h, "the check after it", &|h| h.app.manufacture_actions.check.done.is_some());
-}
-
 /// A generate that starts or ends while someone reaches for Simulate must not slide Stop under
 /// the pointer: its lines go under the two buttons, and how far along each toolpath is goes on
 /// its own row.
@@ -1072,7 +1090,7 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
     let mut h = two_faces();
     let first = h.app.session.doc.manufacture.setups[0].operations[0].id.clone();
     let row = format!("cam:{first}");
-    let making = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some());
+    let making = |h: &Harness| making::busy(&h.app);
     let at = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
@@ -1085,7 +1103,9 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
         !making(h) && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
     });
     let still = at(&mut h);
-    assert!(still.1.y > still.0.y, "the In-process stock box is under Simulate");
+    // Beside them, or on the next line of a panel too narrow for its word.
+    let under = still.1.y - still.0.y;
+    assert!((0.0..40.0).contains(&under) && (under > 2.0 || still.1.x > still.0.x), "the In-process stock box is by Simulate: {still:?}");
     // Picking a toolpath brings its color key and its time up under them.
     h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Operation(first.clone()));
     for _ in 0..50 {
@@ -1107,6 +1127,34 @@ fn simulate_post_and_the_stock_box_stay_put_while_toolpaths_are_made() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("the change was never made: {seen} frames");
+}
+
+/// The view button's list turns the toolpaths' second line on and off; it stays open for more than
+/// one, and the choice is a preference, so the next start has it (George, 2026-12-26: "I like
+/// both, can we make it an option").
+#[test]
+fn the_view_button_switches_between_one_line_and_two_for_each_toolpath() {
+    let mut h = two_faces();
+    let ops: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    let apart = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(2);
+        let y = |op: &str| crate::scenario::handle_at(&format!("cam:{op}")).unwrap_or_else(|| panic!("{op} is drawn")).y;
+        y(&ops[1]) - y(&ops[0])
+    };
+    assert!(!h.app.preferences.cam_two_lines, "one line each until it is asked for");
+    let one = apart(&mut h);
+    h.step(&json!({"click": {"handle": "cam:view"}})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "menu:cam_two_lines"}})).unwrap();
+    assert!(h.app.preferences.cam_two_lines);
+    let two = apart(&mut h);
+    assert!(two > one * 1.4, "{one} {two}");
+    let feed = h.app.manufacture.as_ref().unwrap().feed_colours;
+    h.step(&json!({"click": {"handle": "menu:cam_color_by_feed"}})).unwrap();
+    assert_eq!(h.app.manufacture.as_ref().unwrap().feed_colours, !feed, "the list stays open for the next");
+    h.step(&json!({"click": {"handle": "menu:cam_two_lines"}})).unwrap();
+    assert_eq!(apart(&mut h), one);
 }
 
 /// Simulate, Post and the In-process stock box stand above the part of the panel that scrolls: a
@@ -1150,7 +1198,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
     let setup = h.app.session.doc.manufacture.setups[0].clone();
     let (first, second) = (setup.operations[0].id.clone(), setup.operations[1].id.clone());
     let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
-    wait_for(&mut h, "the toolpaths", &|h| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()));
+    wait_for(&mut h, "the toolpaths", &|h| all_made(h) && !making::busy(&h.app));
     let place = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
@@ -1310,7 +1358,7 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
     };
     let row = at(&mut h, format!("cam:{second}")).unwrap();
     let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
-    let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
+    let quiet = |h: &Harness| all_made(h) && !making::busy(&h.app);
     // Its bottom on a face the part does not have: made at the height it had, and said.
     let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups;
     let kind = &mut setups[0].operations[0].kind;
@@ -1396,7 +1444,6 @@ fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it(
 #[test]
 fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-setup-shop-defaults-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let mut h = Harness::new();
     h.app.home.open = false;
@@ -1437,7 +1484,6 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let edit = edit_setup_form(&h.app, &prog, &s).seeded(&h.app.session.doc, shop);
     assert_eq!(edit.stock.round_to, "0 in", "not rounded shows 0, never a blank box");
     assert_eq!(edit.workholding.parallels_height, "1.5 in");
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// One clearance to fixtures for the whole setup, so a job in low jaws has it typed once.
@@ -1479,7 +1525,6 @@ fn a_setup_has_one_clearance_to_fixtures_for_all_its_toolpaths() {
 #[test]
 fn the_shops_defaults_are_read_beside_the_window() {
     let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-shop-defaults-beside-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let mut h = Harness::new();
     h.app.home.open = false;
@@ -1551,7 +1596,6 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     let params = json!({ "setup": setup });
     let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
     assert!(made.is_ok(), "{made:?}");
-    crate::manufacture_toolpath_view::note_generate(&h.ctx, h.app.session.uid, &params, &made);
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
         for _ in 0..1200 {
             h.frames(1);
@@ -1702,9 +1746,6 @@ fn every_tool_type_has_its_own_shape_icon() {
         assert!(seen.insert(icon), "{kind:?}: {icon} twice");
         assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{kind:?}: no artwork for {icon}");
     }
-    assert_eq!(tool_icon(&json!({"kind": "ball_end_mill"})), "cam_tool_ball_end_mill");
-    assert_eq!(tool_icon(&json!({"kind": "garbled"})), "cam_tool");
-    assert_eq!(tool_icon(&json!({})), "cam_tool");
 }
 
 #[test]

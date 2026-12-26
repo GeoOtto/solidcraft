@@ -1,0 +1,58 @@
+{
+  "en": {
+    "help.cam.playback_view_none": "With a machine picked in the setup, the machine and the program lines can be shown or hidden here.",
+    "ui.cam.playback_clear": "No gouges or collisions",
+    "ui.cam.playback_clock": "{at} of {total}",
+    "ui.cam.playback_program_lines": "Show the program lines",
+    "ui.cam.playback_unchecked": "Not all checked"
+  },
+  "ar": {
+    "help.cam.playback_view_none": "عند اختيار آلة في الإعداد، يمكن إظهار الآلة وأسطر البرنامج أو إخفاؤها هنا.",
+    "ui.cam.playback_clear": "لا حفر زائد ولا تصادم",
+    "ui.cam.playback_clock": "{at} من {total}",
+    "ui.cam.playback_program_lines": "إظهار أسطر البرنامج",
+    "ui.cam.playback_unchecked": "لم يُفحص كل شيء"
+  },
+  "de": {
+    "help.cam.playback_view_none": "Ist im Setup eine Maschine gewählt, lassen sich hier Maschine und Programmzeilen ein- und ausblenden.",
+    "ui.cam.playback_clear": "Keine Konturverletzungen oder Kollisionen",
+    "ui.cam.playback_clock": "{at} von {total}",
+    "ui.cam.playback_program_lines": "Programmzeilen anzeigen",
+    "ui.cam.playback_unchecked": "Nicht alles geprüft"
+  },
+  "he": {
+    "help.cam.playback_view_none": "כאשר נבחרה מכונה בהגדרה, אפשר להציג או להסתיר כאן את המכונה ואת שורות התוכנית.",
+    "ui.cam.playback_clear": "אין חיתוך יתר או התנגשויות",
+    "ui.cam.playback_clock": "{at} מתוך {total}",
+    "ui.cam.playback_program_lines": "הצג את שורות התוכנית",
+    "ui.cam.playback_unchecked": "לא הכול נבדק"
+  },
+  "ja": {
+    "help.cam.playback_view_none": "セットアップで機械を選ぶと、ここで機械とプログラムの行の表示を切り替えられます。",
+    "ui.cam.playback_clear": "食い込みや衝突なし",
+    "ui.cam.playback_clock": "{at} / {total}",
+    "ui.cam.playback_program_lines": "プログラムの行を表示",
+    "ui.cam.playback_unchecked": "未確認あり"
+  },
+  "ko": {
+    "help.cam.playback_view_none": "셋업에서 기계를 선택하면 여기서 기계와 프로그램 줄을 표시하거나 숨길 수 있습니다.",
+    "ui.cam.playback_clear": "과절삭이나 충돌 없음",
+    "ui.cam.playback_clock": "{at} / {total}",
+    "ui.cam.playback_program_lines": "프로그램 줄 표시",
+    "ui.cam.playback_unchecked": "일부 미확인"
+  },
+  "vi": {
+    "help.cam.playback_view_none": "Khi đã chọn máy trong thiết lập, có thể hiện hoặc ẩn máy và các dòng chương trình tại đây.",
+    "ui.cam.playback_clear": "Không có cắt lẹm hay va chạm",
+    "ui.cam.playback_clock": "{at} trên {total}",
+    "ui.cam.playback_program_lines": "Hiện các dòng chương trình",
+    "ui.cam.playback_unchecked": "Chưa kiểm tra hết"
+  },
+  "zh": {
+    "help.cam.playback_view_none": "在设置中选择机床后，可在此显示或隐藏机床和程序行。",
+    "ui.cam.playback_clear": "没有过切或碰撞",
+    "ui.cam.playback_clock": "{at} / {total}",
+    "ui.cam.playback_program_lines": "显示程序行",
+    "ui.cam.playback_unchecked": "未全部检查"
+  }
+}

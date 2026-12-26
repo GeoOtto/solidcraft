@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
+use solidcraft_engine::doc::manufacture_program::NcProgram;
 
 use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
@@ -44,10 +45,36 @@ pub(crate) struct State {
     pub(crate) check: Check,
     /// The setup whose check Simulate asked for, started once its playback is read.
     pub(crate) check_after: Option<String>,
-    /// What was being made when the panel last took its window out to draw it.
-    pub(crate) making: crate::manufacture_generate::MakingNow,
+    /// What is being made in the open designs.
+    pub(crate) making: crate::manufacture_making::Making,
+    /// A Simulate that waited for a toolpath which was then stopped: the setup and that toolpath.
+    pub(crate) simulate_off: Option<(String, String)>,
     /// What the next post is for, and the short part name being typed.
     pub(crate) post_as: crate::manufacture_post_as::State,
+    /// What a finished post wrote, until it is kept with its saved program.
+    to_keep: Option<ToKeep>,
+    /// The saved program whose post `last` is, once it is kept.
+    pub(crate) posted: Option<String>,
+    /// The folder picked for the open program form.
+    pub(crate) folder_picked: Option<String>,
+}
+
+/// What a post of a saved program wrote (`cam.post`'s `posted`).
+#[derive(Clone, Debug)]
+struct ToKeep {
+    document: String,
+    setup: String,
+    program: String,
+    posted: Value,
+}
+
+impl ToKeep {
+    /// Of `answer` to a post of `program` (its id, and the design's); `None` when it wrote none.
+    fn of(setup: &str, program: Option<&(String, String)>, answer: &Result<Value, String>) -> Option<Self> {
+        let (document, program) = program.cloned()?;
+        let posted = answer.as_ref().ok()?.get("posted").filter(|p| !p.is_null())?.clone();
+        Some(Self { document, setup: setup.to_string(), program, posted })
+    }
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -244,6 +271,8 @@ pub(crate) struct Running {
     pub(crate) setup: String,
     /// `cam.simulate` or `cam.post`.
     pub(crate) command: String,
+    /// The saved program a post is of: its design's id and its own.
+    program: Option<(String, String)>,
     stop: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
@@ -579,14 +608,25 @@ pub(crate) fn posted(setup: &str, v: &Value) -> Outcome {
 }
 
 fn failed(setup: &str, error: String) -> Outcome {
-    Outcome { setup: setup.into(), text: error, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), time: None }
+    let text = crate::manufacture_window::shop_error(&error).to_string();
+    Outcome { setup: setup.into(), text, tone: Tone::Error, hits: Vec::new(), held: false, alerts: Vec::new(), notes: Vec::new(), time: None }
 }
 
 /// The ending a program for `setup`'s machine is saved with: the shop standard (ProShop issue
 /// #14) files Mazak programs as `.eia` and Haas programs as `.nc`, as `cam.post` names them.
 pub(crate) fn program_ext(app: &SolveApp, setup: &str) -> &'static str {
+    ext_for(app, setup, None)
+}
+
+/// [`program_ext`] of a saved program, which can be for another machine than its setup.
+pub(crate) fn ext_of(app: &SolveApp, program: &NcProgram) -> &'static str {
+    ext_for(app, &program.setup, program.machine.as_deref())
+}
+
+fn ext_for(app: &SolveApp, setup: &str, machine: Option<&str>) -> &'static str {
     let m = &app.session.doc.manufacture;
-    let post = m.setup(setup).and_then(|s| s.machine.as_deref()).and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
+    let machine = machine.or_else(|| m.setup(setup).and_then(|s| s.machine.as_deref()));
+    let post = machine.and_then(|id| m.machines.iter().find(|x| x.id == id)).map(|x| x.post.as_str());
     if post == Some("mazak-smooth") { "eia" } else { "nc" }
 }
 
@@ -671,12 +711,26 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, found, writing, work }));
+            let program = program_of(app, params);
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), program, stop, done: rx, step, found, writing, work }));
         }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (app, setup, command, params, quiet);
     Ok(None)
+}
+
+/// The saved program `params` are a post of: the shown design's id and the program's.
+fn program_of(app: &SolveApp, params: &Value) -> Option<(String, String)> {
+    Some((app.session.document_id.clone(), params["program"].as_str()?.to_string()))
+}
+
+/// Takes the answer to a post for the program it is of.
+fn post_answered(state: &mut State, setup: &str, program: Option<&(String, String)>, answer: &Result<Value, String>) {
+    if let Some((_, id)) = program {
+        crate::manufacture_post_as::answered(&mut state.post_as, id, answer);
+    }
+    state.to_keep = ToKeep::of(setup, program, answer);
 }
 
 /// Starts `command` with `params` beside the window; in the browser, or when no thread can
@@ -688,9 +742,10 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
     match spawn(app, setup, command, &params, false) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
+            let program = program_of(app, &params);
             let answer = app.run(command, params);
             if command == "cam.post" {
-                crate::manufacture_post_as::answered(&mut app.manufacture_actions.post_as, setup, &answer);
+                post_answered(&mut app.manufacture_actions, setup, program.as_ref(), &answer);
             }
             app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
         }
@@ -709,7 +764,7 @@ pub(crate) fn tick(state: &mut State) {
     };
     if let Some(r) = state.running.take() {
         if r.command == "cam.post" {
-            crate::manufacture_post_as::answered(&mut state.post_as, &r.setup, &answer);
+            post_answered(state, &r.setup, r.program.as_ref(), &answer);
         }
         state.last = Some(outcome_of(&r.setup, &r.command, answer));
     }
@@ -966,7 +1021,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     let all_made = setup.is_some_and(|id| all_have_one(app, id, &now));
     let program = app.session.doc.manufacture.clone();
     let every = app.preferences.cam_check_every_operation;
-    let making = crate::manufacture_generate::making_any(app);
+    let making = crate::manufacture_making::making_any(app);
     let c = &mut app.manufacture_actions.check;
     c.every = every;
     let seen = (at, fingerprint(&now));
@@ -1077,7 +1132,9 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let (setup, every) = (started.run.setup.clone(), started.every);
     let at = revision(app, &setup);
     let c = &mut app.manufacture_actions.check;
-    let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
+    // With "Check in the background" off, a change starts no check.
+    let text = if c.off { tr!("manufacture.output.check_stopped_for_good") } else { tr!("manufacture.output.check_stopped") };
+    let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, text.to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
     let left = LeftUnchecked { operations: Vec::new(), all: Some(outcome.text.clone()) };
@@ -1179,21 +1236,49 @@ fn has_sheet_folder(app: &SolveApp) -> bool {
     app.session.cam_job.sheet_folder.is_some()
 }
 
-/// Runs `cam.post` on `setup`: into the job's folder, or where the person saves it.
-pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
-    if has_sheet_folder(app) {
-        post_to(app, setup, None);
+/// Whether `setup` can be posted now: it has a toolpath, none of them is being made, and nothing
+/// else runs.
+pub(crate) fn can_post(app: &SolveApp, setup: &str) -> bool {
+    has_operations(app, setup) && app.manufacture_actions.running.is_none() && !crate::manufacture_making::making_setup(app, setup)
+}
+
+fn has_operations(app: &SolveApp, setup: &str) -> bool {
+    app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed))
+}
+
+/// Posts saved program `program` again with its own choices, or this once as `only_now`: into its
+/// folder or the job's, else over its last file, or the first time where the person saves it.
+pub(crate) fn post_program(app: &mut SolveApp, program: &str, only_now: Option<&'static str>) {
+    let Some(p) = crate::manufacture_nc_program::find(app, program).filter(|p| can_post(app, &p.setup)).cloned() else { return };
+    if has_sheet_folder(app) || p.folder.is_some() {
+        post_to(app, &p, None, only_now);
         return;
     }
-    let setup = setup.to_string();
-    let name: String = setup_name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
+    let ext = ext_of(app, &p);
+    if let Some(path) = same_file(&p, ext) {
+        post_to(app, &p, Some(path), None);
+        return;
+    }
+    let setup_name = || app.session.doc.manufacture.setup(&p.setup).map(|s| s.name.clone());
+    let name = p.name.clone().or_else(setup_name).unwrap_or_default();
+    let name: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
     let name = if name.trim().is_empty() { "program".to_string() } else { name.trim().to_string() };
-    let ext = program_ext(app, &setup);
     app.pick_save(&format!("{name}.{ext}"), &[ext, "txt"], move |app, path| {
         if let Some(path) = path {
-            post_to(app, &setup, Some(path));
+            post_to(app, &p, Some(path), None);
         }
     });
+}
+
+/// The file `p` was last posted to, while it still goes there: a name typed since, or another
+/// machine's kind of file, asks where to save it and never writes over that one.
+pub(crate) fn same_file(p: &NcProgram, ext: &str) -> Option<String> {
+    let last = p.last_post.as_ref()?;
+    let file = last.files.first()?;
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
+    let kept = p.name.as_deref().is_none_or(|typed| typed == last.name || typed == stem);
+    (kept && [ext, "txt"].iter().any(|e| kind.eq_ignore_ascii_case(e))).then(|| file.clone())
 }
 
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
@@ -1202,17 +1287,34 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
 /// It never waits on the part and stock checks (George, 2026-12-22: "why cant i post without
 /// checking the stock"): what the background check found on these same toolpaths goes on the
 /// program's sheet, and with no such check the post says in red that they were not checked.
-fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true });
-    if let Some(found) = found_for_post(app, setup) {
+fn post_to(app: &mut SolveApp, program: &NcProgram, path: Option<String>, only_now: Option<&'static str>) {
+    let mut params = json!({
+        "setup": program.setup, "program": program.id,
+        "check_every_operation": app.preferences.cam_check_every_operation, "skip_checks": true,
+    });
+    if let Some(found) = found_for_post(app, &program.setup) {
         params["found"] = json!(found);
     }
     if let Some(path) = &path {
         params["path"] = json!(path);
     } else {
-        crate::manufacture_post_as::add_to(app, setup, &mut params);
+        crate::manufacture_post_as::add_to(app, &program.id, only_now, &mut params);
     }
-    launch(app, setup, "cam.post", params);
+    app.manufacture_actions.posted = None;
+    launch(app, &program.setup, "cam.post", params);
+}
+
+/// Keeps what the last post wrote with its saved program, in the design it was posted from. One
+/// deleted while it was posted stays deleted.
+fn keep_posted(app: &mut SolveApp) {
+    let Some(p) = app.manufacture_actions.to_keep.take_if(|p| p.document == app.session.document_id) else { return };
+    if crate::manufacture_nc_program::find(app, &p.program).is_none() {
+        return;
+    }
+    match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted })) {
+        Ok(_) => app.manufacture_actions.posted = Some(p.program),
+        Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
+    }
 }
 
 /// The red lines the background check found on `setup` as it is now, or `None` when no check that
@@ -1250,20 +1352,22 @@ fn since_id() -> egui::Id {
 }
 
 /// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
-/// picked (several setups, none chosen) the buttons are greyed and say to pick one.
-pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
-    let found = setup.and_then(|id| app.session.doc.manufacture.setup(id));
-    let setup_name = found.map(|s| s.name.clone()).unwrap_or_default();
-    let has_operations = found.is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
+/// picked (several setups, none chosen) the buttons are greyed and say to pick one. Post posts the
+/// setup's saved program again: the `picked` one when it is the setup's, else its first. Given back
+/// is the form Post opens in place of that, and what it says
+/// ([`first_asked`](crate::manufacture_nc_program::first_asked)).
+pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, picked: Option<&str>) -> Option<(crate::manufacture_nc_program::ProgramForm, Option<String>)> {
+    let has_operations = setup.is_some_and(|id| has_operations(app, id));
     tick(&mut app.manufacture_actions);
+    keep_posted(app);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
-    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
+    let making = setup.is_some_and(|id| crate::manufacture_making::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
         // While a simulation is open the same button is the way out of it (George, 2026-12-24),
         // whatever is picked by then. It is as wide either way, so Post beside it stays put.
-        let (simulate_words, exit_words) = (tr!("manufacture.output.simulate"), tr!("ui.cam.playback_close"));
+        let (simulate_words, exit_words) = (tr!("manufacture.output.simulate"), tr!("ui.cam.playback_exit"));
         let wide = |words: &str, icon: &str| ui_kit::icon_label_width(ui, words, Some(icon), false);
         let width = wide(simulate_words, "cam_simulate").max(wide(exit_words, "close"));
         if crate::manufacture_playback_view::active(ui.ctx()) {
@@ -1292,18 +1396,23 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
             // Posting now would make the toolpaths a second time on the window's thread.
             post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
-        if let Some(id) = setup
-            && post_button.clicked()
-        {
-            post(app, id, &setup_name);
+        crate::scenario::publish_target("cam:post", post_button.rect);
+        let id = setup.filter(|_| post_button.clicked())?;
+        let program = crate::manufacture_nc_program::to_post(app, id, picked);
+        let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref());
+        if let Some(program) = program.filter(|_| asked.is_none()) {
+            post_program(app, &program, None);
         }
-    });
+        asked
+    })
+    .inner
 }
 
 /// Draws what goes under [`buttons`]: a running Simulate or Post with its Stop (also with no
 /// setup picked), what the background check found on `setup`, and the last post's answer.
-pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
-    let has_operations = setup.and_then(|id| app.session.doc.manufacture.setup(id)).is_some_and(|s| s.operations.iter().any(|o| !o.suppressed));
+/// `picked` is the saved program picked in the list.
+pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, picked: Option<&str>) {
+    let has_operations = setup.is_some_and(|id| has_operations(app, id));
     if let Some(r) = app.manufacture_actions.running.as_ref() {
         // Asked again while it runs, so the answer shows as soon as it comes.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -1340,20 +1449,46 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
-    let files_into_job = has_sheet_folder(app);
-    crate::manufacture_post_as::show(app, ui, setup, files_into_job);
-    if let Some(job) = app.session.cam_job.title() {
-        ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
+    if crate::manufacture_making::simulate_waits(app, setup) {
+        ui_kit::status_line(ui, tr!("ui.cam.playback_waiting_generate"), ui_kit::StatusTone::Dim);
     }
+    if let Some((_, op)) = app.manufacture_actions.simulate_off.as_ref().filter(|(id, _)| id == setup)
+        && crate::manufacture_making::stopped(app, op)
+    {
+        let name = crate::manufacture_generate::names(app, std::slice::from_ref(op));
+        ui_kit::status_line(ui, &tr!("ui.cam.simulate_off", operation = &name), ui_kit::StatusTone::Warning);
+    }
+    crate::manufacture_post_as::show(app, ui, setup);
     // One line for each answer and one for all the problems: the list itself is in a pop-up. A
     // long one here ran off the panel and hid everything under it (George, 2026-12-22 and 23).
     check_lines(app, ui, setup);
-    if let Some(last) = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup) {
-        answer_line(ui, last);
-        if let Some(time) = &last.time {
-            time_lines(app, ui, setup, time);
+    let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
+    // The saved program shown: the picked one, else the one just posted. Its row says when it was
+    // posted and under what name, so a line with its path is not needed too.
+    let posted = app.manufacture_actions.posted.as_deref().filter(|_| last.is_some());
+    if let Some(id) = picked.or(posted) {
+        crate::manufacture_nc_program::detail(app, ui, id, posted == Some(id) && last.is_some_and(|l| l.time.is_some()));
+    }
+    if let Some(last) = last {
+        if posted.is_none() {
+            answer_line(ui, last);
+        }
+        // The posted program's times and the job it is filed for fold to a line.
+        let summary = last.time.as_ref().map(|t| clock(t.total)).unwrap_or_default();
+        if last.time.is_some() && crate::manufacture_rows::fold(ui, "cam_post_times", None, tr!("ui.cam.post_times"), &summary, false) {
+            if let Some(job) = app.session.cam_job.title() {
+                ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
+            }
+            if let Some(time) = &last.time {
+                time_lines(app, ui, setup, time);
+            }
         }
     }
+    found_line(app, ui, setup);
+}
+
+/// The line that counts what the check and the last post found in `setup`; a press lists it.
+pub(crate) fn found_line(app: &SolveApp, ui: &mut egui::Ui, setup: &str) {
     let found = found_counts(app, setup);
     crate::manufacture_warnings::summary_line(app, ui, crate::manufacture_warnings::Of::Output(setup.to_string()), found);
 }
@@ -1367,8 +1502,17 @@ pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
 /// menu); the check covers the whole setup, as the operations before it shape its stock.
 pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
-    // Opened through `start`: while toolpaths are still being generated it waits for them,
-    // and plays as soon as they are read.
+    app.manufacture_actions.simulate_off = None;
+    // While Generate makes its toolpaths, it waits: reading the setup now would make the same
+    // toolpaths a second time (Ben, #460).
+    if !crate::manufacture_making::simulate_after(app, setup, operation) {
+        play_from(app, ctx, setup, operation);
+    }
+}
+
+/// Opens the playback of `setup` at `operation`, and its check beside it.
+pub(crate) fn play_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
+    // Opened through `start`: it plays as soon as it is read.
     crate::manufacture_playback_view::start(ctx, setup, operation);
     let at = revision(app, setup);
     let c = &app.manufacture_actions.check;
@@ -1386,16 +1530,9 @@ pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str
     }
 }
 
-/// The background check's switch and its lines for `setup`: running (with Stop), what it found,
+/// The background check's lines for `setup` (its switch is under the panel's view button): running (with Stop), what it found,
 /// or that it waits for the next quiet moment.
 fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
-    let mut on = !app.manufacture_actions.check.off;
-    if ui_kit::checkbox(ui, tr!("manufacture.output.check_background"), &mut on)
-        .on_hover_text(tr!("manufacture.output.check_background_hover").to_string())
-        .changed()
-    {
-        app.manufacture_actions.check.off = !on;
-    }
     let c = &app.manufacture_actions.check;
     if let Some(r) = c.running.as_ref().map(|r| &r.run).filter(|r| r.setup == setup) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));

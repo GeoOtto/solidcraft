@@ -14,6 +14,11 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.name", "rename"),
     ("ui.cam.op_number", "cam_op_number"),
     ("ui.cam.machine", "cam_machine"),
+    // An NC program's form.
+    ("ui.cam.nc.number", "cam_op_number"),
+    ("manufacture.post_as.label", "cam_post"),
+    ("ui.cam.nc.folder", "folder"),
+    ("ui.cam.nc.toolpaths", "cam_trace"),
     ("ui.cam.section_part", "body"),
     ("ui.cam.section_stock", "cam_stock"),
     ("ui.cam.section_part_stock", "cam_stock"),
@@ -61,8 +66,6 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam.work_offset", "cam_work_offset"),
     ("ui.cam.offset_place", "cam_work_offset"),
     // The Manufacture panel's own sections.
-    ("ui.cam.tools", "cam_tool"),
-    ("ui.cam.toolpaths", "cam_generate"),
     // Operation forms.
     ("ui.cam_op_name", "rename"),
     ("ui.cam_op_strategy", "cam"),

@@ -150,6 +150,7 @@ pub mod manufacture_job;
 pub mod manufacture_job_import;
 pub mod manufacture_machines;
 pub mod manufacture_materials;
+pub mod manufacture_nc_program;
 pub mod manufacture_output;
 pub mod manufacture_plane;
 pub mod manufacture_saw_cut;

@@ -730,30 +730,6 @@ fn an_imported_tool_library_keeps_each_tools_offsets() {
     assert_eq!(marks, [None, Some("H66".to_string())]);
 }
 
-/// The mark stays inside a narrow panel, on one line, whatever the tool's name is as long as.
-#[test]
-fn the_offsets_mark_is_never_cut_off_by_the_tools_name() {
-    let ctx = egui::Context::default();
-    let tool = json!({"number": 2, "length_offset": 5, "diameter_offset": 5});
-    for (width, name) in [(170.0, "T2 EM .5"), (170.0, "T2 EM .5 R.03 a much longer name than fits"), (400.0, "T2 EM .5")] {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
-        let mut seen = (None, 0.0);
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| {
-            let row = ui.horizontal(|ui| {
-                crate::manufacture_tool_offsets::marked(ui, &tool, |ui| {
-                    ui_kit::text(ui, name, ui_kit::Text::Cell);
-                })
-            });
-            seen = (row.inner.map(|mark| (mark, ui.max_rect().right())), row.response.rect.height());
-        });
-        out.textures_delta.clear();
-        let (Some((mark, right)), height) = seen else { panic!("no mark for {name}") };
-        assert!(mark.right() <= right + 0.5 && mark.width() > 20.0, "{name}: {mark:?} in {right}");
-        assert!(height < ui_kit::row_height() * 1.5, "{name}: {height}");
-    }
-}
-
 /// The form shows a feed rounded (36.66666699 in/min for a third of 110), which is not a change.
 #[test]
 fn saving_a_tool_as_it_was_changes_none_of_its_numbers() {

@@ -10,11 +10,11 @@ use solidcraft_doc::manufacture::model::{Coolant, Move, MoveKind, Stock, Toolpat
 use super::*;
 use crate::Session;
 
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
+pub(crate) fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn refused(s: &mut Session, id: &str, params: Value) -> String {
+pub(crate) fn refused(s: &mut Session, id: &str, params: Value) -> String {
     match s.execute(id, &params) {
         Ok(v) => panic!("{id} {params} should be refused, gave {v}"),
         Err(e) => e.to_string(),
@@ -32,7 +32,7 @@ fn end_mill() -> Value {
     })
 }
 
-fn face() -> Value {
+pub(crate) fn face() -> Value {
     json!({"kind": "three_axis", "strategy": "face", "passes": {"top": 0.0, "bottom": -1.0, "stepdown": 1.0, "stepover": 7.0,
         "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 15.0, "retract_height": 5.0,
         "ramp_angle": null, "lead_radius": 1.0}})
@@ -42,7 +42,7 @@ fn face() -> Value {
 /// setup's and the operation's ids. The setup checks against no part body: the exact part check
 /// takes minutes in a test build, and these tests are about the rest (the plate tests below
 /// check the part).
-fn session_with_setup(name: &str) -> (Session, String, String) {
+pub(crate) fn session_with_setup(name: &str) -> (Session, String, String) {
     let (mut s, setup, op) = session_with_part(name);
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     if let Some(su) = m.setups.iter_mut().find(|x| x.id == setup) {
@@ -69,7 +69,7 @@ fn session_with_part(name: &str) -> (Session, String, String) {
 }
 
 /// Puts the VF-2SS in the design and on `setup`, so it can be posted and timed.
-fn with_machine(s: &mut Session, setup: &str) {
+pub(crate) fn with_machine(s: &mut Session, setup: &str) {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(vf2());
     run(s, "cam.setup.update", json!({"setup": setup, "machine": "vf2ss"}));
 }
@@ -97,7 +97,7 @@ fn hand_path(op: &str) -> Toolpath {
 }
 
 /// A folder of its own under the system's temp folder, empty.
-fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("solidcraft-cam-post-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -235,7 +235,7 @@ fn job_folder(s: &mut Session, name: &str) -> PathBuf {
 }
 
 /// A second setup like the first, called `name`.
-fn second_setup(s: &mut Session, setup: &str, name: &str) -> String {
+pub(crate) fn second_setup(s: &mut Session, setup: &str, name: &str) -> String {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let mut second = m.setups.iter().find(|x| x.id == setup).unwrap().clone();
     second.id = "second".into();
@@ -323,7 +323,7 @@ fn a_hand_loaded_tools_program_never_takes_another_setups_number() {
     by_hand.tool = "big".into();
     first.operations.push(by_hand);
     let su = s.doc.manufacture.setup(&setup).unwrap().clone();
-    let names = crate::cmd::manufacture_program_names::program_names(&s, &su, None).unwrap();
+    let names = crate::cmd::manufacture_program_names::program_names(&s, &su, None, None).unwrap();
     assert_eq!(names.numbers, vec![5001, 5003], "OP50-2 keeps O05002");
     assert!(names.others.contains(&5002) && names.alerts.is_empty(), "{names:?}");
     let mut hand = hand_path("by-hand");
@@ -332,9 +332,9 @@ fn a_hand_loaded_tools_program_never_takes_another_setups_number() {
     assert_eq!(programs.iter().map(|p| p.number).collect::<Vec<_>>(), vec![5001, 5003]);
     assert!(programs[1].text.contains("O05003"), "{}", programs[1].text);
     // A number typed for this post that is another setup's is said in red; the 9000s are refused.
-    let typed = crate::cmd::manufacture_program_names::program_names(&s, &su, Some(5002)).unwrap();
+    let typed = crate::cmd::manufacture_program_names::program_names(&s, &su, None, Some(5002)).unwrap();
     assert!(typed.alerts.iter().any(|a| a.contains("O05002")), "{typed:?}");
-    assert!(crate::cmd::manufacture_program_names::program_names(&s, &su, Some(9810)).is_err());
+    assert!(crate::cmd::manufacture_program_names::program_names(&s, &su, None, Some(9810)).is_err());
 }
 
 #[test]
@@ -550,7 +550,7 @@ fn a_setup_with_no_op_number_still_posts() {
     other.id = "second".into();
     other.name = "Setup 2".into();
     let names = |s: &Session, x: &solidcraft_doc::manufacture::model::Setup| {
-        super::super::manufacture_program_names::program_names(s, x, None).unwrap().numbers
+        super::super::manufacture_program_names::program_names(s, x, None, None).unwrap().numbers
     };
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups.push(other.clone());
     let first = s.doc.manufacture.setups[0].clone();
@@ -666,7 +666,7 @@ fn the_sheet_is_stamped_in_utc() {
 }
 
 /// A Haas VF-2SS as the post's own tests describe it (three linear axes, `haas-ngc`).
-fn vf2() -> solidcraft_doc::manufacture::model::Machine {
+pub(crate) fn vf2() -> solidcraft_doc::manufacture::model::Machine {
     use solidcraft_doc::manufacture::model::{Axis, AxisKind, Machine, RotaryLimits};
     let axis = |address, direction| Axis {
         address,
@@ -1343,7 +1343,7 @@ fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     assert!(!lines.iter().any(|w| w.contains("not checked against the part")), "{r}");
     // A folder chosen since, with no edit to the design: toolpaths made without the fixture are
     // out of date at once.
-    let stale = crate::cmd::manufacture_toolpath::out_of_date_operations;
+    let stale = crate::cmd::manufacture_toolpath::tests::out_of_date;
     assert!(stale(&s).is_empty());
     s.cam_fixture_folder = Some("a-folder-that-is-not-there".into());
     assert!(!stale(&s).is_empty());

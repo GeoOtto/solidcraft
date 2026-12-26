@@ -151,7 +151,7 @@ fn the_ribbon_and_the_right_click_menus_open_the_manual_nc_form_and_it_saves() {
     let setup = p["program"]["setups"][0]["id"].as_str().unwrap().to_string();
     let id = op["id"].as_str().unwrap().to_string();
     assert!(
-        crate::manufacture_window::setup_menu(&setup, &h.app.session.doc.manufacture.setups)
+        crate::manufacture_window::setup_menu(&setup, &h.app.session.doc.manufacture)
             .iter()
             .any(|(_, a)| matches!(a, crate::manufacture_window::RowAction::NewManual { after: None, .. }))
     );
@@ -207,9 +207,8 @@ fn an_entry_the_engine_named_follows_its_action_and_its_row_shows_no_tool() {
     assert_eq!(f.default_name(&p), tr!("ui.cam.manual.name_break_check_tool", tool = "3"));
     assert!(!ManualForm::edit(&doc, &p, "m2").unwrap().name_typed);
     assert!(ManualForm::edit(&doc, &p, "m3").unwrap().name_typed, "a name only starting like the engine's was typed");
-    let row = crate::manufacture_window::operation_line(&p, &p["setups"][0]["operations"][1]);
-    assert_eq!(row, tr!("ui.cam.operation_line_manual", name = "Manual NC 1"));
-    assert!(!row.contains("T?"));
-    let face = crate::manufacture_window::operation_line(&p, &p["setups"][0]["operations"][0]);
-    assert_eq!(face, tr!("ui.cam.operation_line", name = "Face", tool = "3"));
+    let row = crate::manufacture_window::operation_words(&p, &p["setups"][0]["operations"][1]);
+    assert_eq!(row, ("Manual NC 1".to_string(), String::new()), "it has no tool of its own");
+    let face = crate::manufacture_window::operation_words(&p, &p["setups"][0]["operations"][0]);
+    assert_eq!(face, ("Face".to_string(), "T3".to_string()));
 }

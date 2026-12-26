@@ -1184,6 +1184,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let m = manufacture(s);
     let gone = m.setups.remove(i);
+    m.nc_programs.retain(|p| p.setup != gone.id);
     // A setup whose stock it made keeps its own box and tenon; only the link goes.
     for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
         x.made_by = None;

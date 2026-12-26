@@ -57,11 +57,15 @@ use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
 use super::manufacture_generate_order::Order;
-use super::manufacture_same_part::same_part;
+use super::manufacture_same_part::{Picks, same_part};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
+
+#[path = "manufacture_status.rs"]
+mod status;
+pub use status::{Has, MadeFrom, MadeFromAll, Status, Statuses, ToPost, made_from, statuses, statuses_to_post};
 
 const GENERATE: TypedContract<GenerateParams> = TypedContract::new();
 const TOOLPATH: TypedContract<ToolpathParams> = TypedContract::new();
@@ -4922,8 +4926,7 @@ fn holes_made(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Fr
             let Ok((toolpath, _, _)) = made else { continue };
             toolpath
         } else {
-            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return None };
-            toolpath
+            held_for_view(s, st, &earlier.id)?
         };
         // Each hole it made: the middle of its full diameter's foot, and that diameter.
         let feet: Vec<([f64; 3], f64)> = if bored {
@@ -5487,7 +5490,7 @@ struct Entry {
     stock: Option<u64>,
     /// What else it was made from, when it reads that stock: how a stock that did change may
     /// still leave this toolpath, or most of the work in it, as it is.
-    from: Option<Arc<MadeFrom>>,
+    from: Option<Arc<StockFrom>>,
     /// A 3D finishing toolpath before its plunges were fed down to the stock, with the bodies it
     /// read: on another stock only the feeding is done again, while every hole it asked about is
     /// as full or as empty as it was.
@@ -5500,6 +5503,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
+    /// What its picks, and those of the toolpaths and setups it reads, named then.
+    picks: Picks,
     /// What it was last found current at.
     checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
@@ -5514,7 +5519,7 @@ struct Entry {
 }
 
 /// What a toolpath that reads the stock before it was made from, besides what [`own_key`] names.
-struct MadeFrom {
+struct StockFrom {
     /// The operation with its heights worked out, the setup as the strategy was given it, the
     /// note on its stock and the operations before it that were left out ([`inputs_of`]).
     inputs: super::manufacture_surface::Digest,
@@ -5546,7 +5551,7 @@ fn trim_unfed(kept: &mut [Entry], most: usize) {
 struct StockUse {
     /// [`stock_read`].
     stock: Option<u64>,
-    from: Option<Arc<MadeFrom>>,
+    from: Option<Arc<StockFrom>>,
     unfed: Option<Arc<Unfed>>,
 }
 
@@ -5556,13 +5561,18 @@ fn is_draft(s: &Session) -> bool {
     s.doc_revision() > u64::MAX / 2
 }
 
-/// Toolpaths kept, for every open design together; the oldest go first.
-const MAX_KEPT: usize = 256;
+/// Toolpaths kept, for every open design together ([`status::make_room`]). The tests share one
+/// store and close no design, so theirs has room for all of them.
+const MAX_KEPT: usize = if cfg!(test) { 1 << 14 } else { 256 };
 
 static STORE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
 /// The next [`Entry::made`].
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often [`STORE`] has changed: counted while it is held, so what was worked out from it is
+/// known to be still so ([`status`]).
+static STORE_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -6191,7 +6201,7 @@ pub(crate) fn kept_process(
     let options = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
-    let from = made_from(mfg, made);
+    let from = simulated_from(mfg, made);
     if let Some((setups, runs)) = &from {
         let mut kept = stocks();
         let found = kept.iter().position(|e| {
@@ -6281,7 +6291,7 @@ pub(crate) fn kept_process(
 
 /// What a stock of `made` is made from, as a [`KeptStock`] holds it: each setup whole but for its
 /// operations, and those simulated. `None` when a part of it cannot be written out.
-fn made_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec<CurrentRun<'_>>)]) -> Option<(Vec<String>, Vec<SimulatedRuns>)> {
+fn simulated_from(mfg: &solidcraft_doc::manufacture::Manufacture, made: &[(usize, Vec<CurrentRun<'_>>)]) -> Option<(Vec<String>, Vec<SimulatedRuns>)> {
     let mut setups = Vec::new();
     let mut runs = Vec::new();
     for (k, ops) in made {
@@ -6368,7 +6378,7 @@ fn kept_stock_after(s: &Session, id: &str) -> Option<Arc<ProcessEnds>> {
     let st = s.world_state().ok()?;
     let chain = stock_chain(mfg, si);
     let (made, _) = current_runs(s, &st, &chain, si, mfg.setups.get(si)?.operations.len())?;
-    let (setups, runs) = made_from(mfg, &made)?;
+    let (setups, runs) = simulated_from(mfg, &made)?;
     let mut shapes = Vec::new();
     for &k in &chain {
         shapes.extend(super::manufacture_stock_check::stock_shapes(&st, &mfg.setups.get(k)?.stock));
@@ -6468,8 +6478,33 @@ fn edits_of(s: &Session, op_id: &str) -> Option<u64> {
     Some(h.finish())
 }
 
-fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
-    bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| same_part(&b.body, shape)))
+/// The setups and the operations [`key_in`] reads for operation `oi` of setup `si`, itself among
+/// them: what `picks` its toolpath goes by. All of a setup its stock comes from, whichever of the
+/// two chains ([`rest_chain`], [`setups_before`]) names it: more than it reads, never less.
+fn read_for(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> (Vec<&Setup>, Vec<&Operation>) {
+    let Some(setup) = mfg.setups.get(si) else { return (Vec::new(), Vec::new()) };
+    let chain = rest_chain(mfg, si, oi);
+    let earlier = reads_earlier(setup, oi);
+    let mut setups: Vec<&Setup> = chain.iter().flatten().filter(|k| **k != si).filter_map(|k| mfg.setups.get(*k)).collect();
+    if earlier {
+        setups.extend(setups_before(mfg, setup));
+    }
+    let mut operations: Vec<&Operation> = setups.iter().flat_map(|su| &su.operations).collect();
+    let own = setup.operations.get(oi);
+    if chain.is_some() || earlier {
+        operations.extend(setup.operations.iter().take(oi));
+    } else if let Some(id) = own.and_then(|o| o.imported.as_ref()).and_then(|i| i.original.as_deref()) {
+        operations.extend(setup.operations.iter().find(|o| o.id == id));
+    }
+    operations.extend(own);
+    setups.push(setup);
+    (setups, operations)
+}
+
+/// Whether the bodies a toolpath was made from are the same part now, with its `picks` on the same
+/// faces, edges and corners of them.
+fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)], picks: &Picks) -> bool {
+    bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| same_part(&b.body, shape))) && picks.hold(st)
 }
 
 /// The fixture library's files as an answer about toolpaths takes them. Got before the store is
@@ -6534,7 +6569,7 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation, files), e)
-        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies, &e.picks))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok && files.read {
         e.checked = Some(Checked::now(s, files.stamps.clone()));
@@ -6604,7 +6639,7 @@ fn matches_key(key: &Option<(u64, String)>, e: &Entry) -> bool {
 /// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
 /// `key`: its operation's, as it is now.
 fn strategy_current(st: Option<&ModelState>, e: &Entry, key: &Option<(u64, String)>) -> bool {
-    matches_key(key, e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+    matches_key(key, e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies, &e.picks))
 }
 
 /// The current toolpath of `op_id` (hand edits run), when there is one.
@@ -6629,17 +6664,13 @@ pub(crate) fn current_toolpath_in(s: &Session, st: &ModelState, op_id: &str) -> 
 /// Toolpaths only: a check that reads anything else (the machine, the tool holders, the stock
 /// body, fixture library files, the setup's zero) must add those to its own key.
 pub fn setup_toolpaths_key(s: &Session, setup: &str) -> Option<u64> {
-    let su = s.doc.manufacture.setup(setup)?;
-    let st = s.world_state().ok();
-    let files = Files::now(s);
-    let mut kept = store();
+    s.doc.manufacture.setup(setup)?;
+    let read = statuses_to_post(s);
     let mut h = DefaultHasher::new();
     setup.hash(&mut h);
-    for op in su.operations.iter().filter(|o| !o.suppressed) {
-        let made =
-            kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).find_map(|e| current(s, st.as_deref(), e, &files).then_some(e.made))?;
-        op.id.hash(&mut h);
-        made.hash(&mut h);
+    for op in read.statuses().iter().filter(|o| o.setup == setup && o.has != Has::Off) {
+        op.operation.hash(&mut h);
+        op.has.made()?.hash(&mut h);
     }
     Some(h.finish())
 }
@@ -6661,24 +6692,16 @@ pub(crate) fn current_made(s: &Session, st: Option<&ModelState>, op_id: &str) ->
     kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e, &files).then_some(e.made))
 }
 
+/// Whether the design has any operation: the view asks for its toolpaths in every frame, and one
+/// without any must not have its bodies placed for that (a dragged joint moves them on the GPU).
+fn has_toolpaths(s: &Session) -> bool {
+    s.doc.manufacture.setups.iter().any(|su| !su.operations.is_empty())
+}
+
 /// Every generated toolpath of this session's design that is still current, in program order.
 pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    let mut out = statuses(s).current().to_vec();
     let st = s.world_state().ok();
-    let files = Files::held(s);
-    let mut kept = store();
-    let mut out: Vec<(usize, ShownToolpath)> = Vec::new();
-    let order: Vec<String> =
-        s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone())).collect();
-    for e in kept.iter_mut().filter(|e| e.session == s.uid) {
-        let Some(at) = order.iter().position(|id| *id == e.operation) else { continue };
-        if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e, &files) {
-            continue;
-        }
-        out.push((at, shown_of(s, e)));
-    }
-    drop(kept);
-    out.sort_by_key(|(i, _)| *i);
-    let mut out: Vec<ShownToolpath> = out.into_iter().map(|(_, t)| t).collect();
     if let Some(st) = st.as_deref() {
         let ops: Vec<&str> = out.iter().map(|t| t.operation.as_str()).collect();
         let old = super::manufacture_import_compare::old_compares(s, st, &ops);
@@ -6911,6 +6934,11 @@ const MAKING_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 struct Making {
     session: u64,
     operation: String,
+    /// What it is made from ([`key_kept`]): one edited in an open form is another toolpath than the
+    /// one of its values before, and neither waits for the other.
+    key: Option<u64>,
+    /// The stop its thread listens to, by its address: whose work it is part of ([`let_go_of`]).
+    stop: Option<usize>,
     /// Which claim it is: one let go ([`let_go_of`]) may have been taken by another thread since.
     claim: u64,
 }
@@ -6919,18 +6947,19 @@ struct Making {
 struct Claim(u64);
 
 impl Making {
-    /// Marks `operation` of `session` as being made here, or (another thread making it) waits a
-    /// little and gives `None`: the caller looks at the kept toolpaths and its stop again.
-    fn start(session: u64, operation: &str) -> Option<Claim> {
+    /// Marks `operation` of `session`, made from `key`, as being made here for the work that `stop`
+    /// ends, or (another thread making it) waits a little and gives `None`: the caller looks at the
+    /// kept toolpaths and its stop again.
+    fn start(session: u64, operation: &str, key: Option<u64>, stop: Option<&AtomicBool>) -> Option<Claim> {
         static CLAIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        if making.iter().any(|m| m.session == session && m.operation == operation) {
+        if making.iter().any(|m| m.session == session && m.operation == operation && m.key == key) {
             let _ = woken.wait_timeout(making, MAKING_LOOK);
             return None;
         }
         let claim = CLAIMS.fetch_add(1, Ordering::Relaxed);
-        making.push(Making { session, operation: operation.to_string(), claim });
+        making.push(Making { session, operation: operation.to_string(), key, stop: stop.map(address), claim });
         Some(Claim(claim))
     }
 }
@@ -6944,13 +6973,19 @@ impl Drop for Claim {
     }
 }
 
-/// The toolpaths of `operations` that a stopped worker of session `uid` may still hold are free
-/// to be made again: the next Generate doesn't wait for a worker that is minutes from hearing its
-/// stop (George, 2026-12-24). Whatever that worker makes after its stop is never kept.
-pub fn let_go_of(uid: u64, operations: &[String]) {
+fn address(stop: &AtomicBool) -> usize {
+    std::ptr::from_ref(stop).addr()
+}
+
+/// The toolpaths that the worker told to stop by `stops` ([`GenerateJob::run_each`]) still holds
+/// are free to be made again, those it was making on the way to one it was asked for included: the
+/// next Generate doesn't wait for a worker that is minutes from hearing its stop (George,
+/// 2026-12-24). Whatever that worker makes after its stop is never kept.
+pub fn let_go_of(stops: &[AtomicBool]) {
+    let theirs: Vec<usize> = stops.iter().map(address).collect();
     let (list, woken) = &MAKING;
     let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-    making.retain(|m| !(m.session == uid && operations.contains(&m.operation)));
+    making.retain(|m| m.stop.is_none_or(|s| !theirs.contains(&s)));
     woken.notify_all();
 }
 
@@ -6971,7 +7006,8 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
         if stopped(stop) {
             return Err(STOPPED.into());
         }
-        if let Some(making) = Making::start(s.uid, op_id) {
+        let key = key_kept(s, op_id, &Files::now(s)).map(|(key, _)| key);
+        if let Some(making) = Making::start(s.uid, op_id, key, stop.flag()) {
             break making;
         }
     };
@@ -7074,6 +7110,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     }
     if let (Some((key, setup_id)), Some(edits)) = (key_in(s, mfg, op_id, files.as_deref()), edits_of(s, op_id)) {
         let own = key_with(s, mfg, op_id, false, files.as_deref()).map(|(k, _)| k);
+        let (setups, operations) = read_for(mfg, si, oi);
+        let picks = Picks::named(st, &setups, &operations, bodies.iter().map(|(name, _)| name.as_str()));
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
@@ -7085,10 +7123,8 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             let mfg = &s.doc.manufacture;
             kept.retain(|e| !(e.session == s.uid && e.draft && mfg.find_operation(&e.operation).is_none()));
         }
-        if kept.len() >= MAX_KEPT {
-            let extra = kept.len() + 1 - MAX_KEPT;
-            kept.drain(..extra);
-        }
+        status::make_room(&mut kept, s.uid, op_id, draft, MAX_KEPT);
+        STORE_CHANGES.fetch_add(1, Ordering::Release);
         // One unfed toolpath an operation is enough, the last one used: a long one is many megabytes.
         kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).for_each(|e| e.unfed = None);
         let StockUse { stock, from, unfed } = stock;
@@ -7105,6 +7141,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             edits,
             raw,
             bodies,
+            picks,
             checked: Some(Checked::now(s, files)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
@@ -7284,7 +7321,7 @@ fn strategy_toolpath(
             kept.iter()
                 .rev()
                 .filter(|e| e.session == s.uid && e.operation == op_id && e.own == Some(own))
-                .filter(|e| e.from.as_ref().is_some_and(|f| f.inputs == inputs) && bodies_unchanged(st, &e.bodies))
+                .filter(|e| e.from.as_ref().is_some_and(|f| f.inputs == inputs) && bodies_unchanged(st, &e.bodies, &e.picks))
         };
         // One made from this very stock first, else the newest.
         let e = same().find(|e| e.stock == stock).or_else(|| same().next())?;
@@ -7509,7 +7546,7 @@ fn strategy_toolpath(
         let mb = (u.0.moves.len() * size_of::<solidcraft_doc::manufacture::model::Move>()) as f64 / 1e6;
         solidcraft_cam_surface::stage_times::print(&format!("kept before feeding: {} moves, {mb:.1} MB", u.0.moves.len()), 0.0);
     }
-    let from = chain.is_some().then(|| Arc::new(MadeFrom { inputs, asked: left.as_ref().filter(|_| !finishing).and_then(|l| l.asked()) }));
+    let from = chain.is_some().then(|| Arc::new(StockFrom { inputs, asked: left.as_ref().filter(|_| !finishing).and_then(|l| l.asked()) }));
     Ok((Arc::new(raw), used, None, StockUse { stock, from, unfed }))
 }
 
@@ -8734,6 +8771,12 @@ pub struct GenerateDone {
     pub stopped: Vec<String>,
 }
 
+/// The operations `cam.operation.generate` with `params` makes, in the program's order: refused, like
+/// the command, when it asks for none.
+pub fn operations_to_generate(s: &Session, params: &Value) -> Result<Vec<String>> {
+    operations_asked(s, &crate::schema::read("cam.operation.generate", params)?)
+}
+
 /// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the
 /// command, when it asks for no operation.
 pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
@@ -8788,64 +8831,12 @@ impl GenerateJob {
     }
 }
 
-/// The operations whose toolpath was generated in this session but is out of date now (something
-/// it depends on changed), not suppressed, in program order: what live toolpath updates make
-/// again after an edit. An operation never generated is left for Generate.
-pub fn out_of_date_operations(s: &Session) -> Vec<String> {
-    let st = s.world_state().ok();
-    let files = Files::held(s);
-    let mut kept = store();
-    let mut out = Vec::new();
-    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
-        let mut made_once = false;
-        let mut now = false;
-        for e in kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id) {
-            made_once = true;
-            if current(s, st.as_deref(), e, &files) {
-                now = true;
-                break;
-            }
-        }
-        if made_once && !now {
-            out.push(op.id.clone());
-        }
-    }
-    out
-}
-
 /// The last toolpath made for each operation that has one but none current now (something it
 /// depends on changed), not suppressed, in program order: drawn faded, as out of date, while its
 /// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
 /// open form's unsaved values is never one: it was not the saved operation's.
 pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
-    let st = s.world_state().ok();
-    let files = Files::held(s);
-    let mut kept = store();
-    let mut out = Vec::new();
-    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
-        let mut last: Option<(usize, u64)> = None;
-        let mut now = false;
-        for i in 0..kept.len() {
-            let Some(e) = kept.get_mut(i) else { continue };
-            if e.session != s.uid || e.operation != op.id {
-                continue;
-            }
-            if current(s, st.as_deref(), e, &files) {
-                now = true;
-                break;
-            }
-            if !e.draft && last.is_none_or(|(_, made)| made < e.made) {
-                last = Some((i, e.made));
-            }
-        }
-        if now {
-            continue;
-        }
-        if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
-            out.push(shown_of(s, e));
-        }
-    }
-    out
+    statuses(s).faded().to_vec()
 }
 
 /// The operations live toolpath updates make: every live operation whose toolpath is not
@@ -8853,18 +8844,9 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
 /// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
 /// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
 /// on making them).
+/// One let go of only to make room is not among them ([`Has::LetGo`]).
 pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
-    let st = s.world_state().ok();
-    let files = Files::held(s);
-    let mut kept = store();
-    let mut out = Vec::new();
-    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
-        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e, &files));
-        if !now {
-            out.push(op.id.clone());
-        }
-    }
-    out
+    statuses(s).iter().filter(|o| o.has.due()).map(|o| o.operation.clone()).collect()
 }
 
 /// [`begin_generate`] for the operations `ops` (ids, in program order), as live toolpath updates
@@ -8963,7 +8945,7 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
             && e.key == key
             && e.edits == edits
             && e.setup == setup
-            && bodies_unchanged(&st, &e.bodies)
+            && bodies_unchanged(&st, &e.bodies, &e.picks)
     }) else {
         return false;
     };
@@ -8977,6 +8959,7 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     e.checked = None;
     e.draft = false;
     kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
     kept.push(e);
     true
 }
@@ -9000,6 +8983,19 @@ pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
     let mut at = newest.into_iter();
     kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
     kept.iter_mut().filter(|e| !theirs(e.session)).for_each(|e| e.unfed = None);
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
+    drop(kept);
+    status::forget();
+}
+
+/// The design of session `uid` was closed: its toolpaths go, with all that is remembered of them.
+pub fn design_closed(uid: u64) {
+    let mut kept = store();
+    kept.retain(|e| e.session != uid);
+    STORE_CHANGES.fetch_add(1, Ordering::Release);
+    drop(kept);
+    KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|k| k.session != uid);
+    status::design_closed(uid);
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
@@ -9014,7 +9010,7 @@ pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownT
     let e = kept
         .iter()
         .rev()
-        .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies))?;
+        .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies, &e.picks))?;
     Some(shown_of(s, e))
 }
 

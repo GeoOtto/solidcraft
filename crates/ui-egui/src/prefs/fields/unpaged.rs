@@ -81,6 +81,9 @@ macro_rules! unpaged_preferences {
             /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
             /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
             cam_jobs_folder: String = String::new();
+            /// The Manufacture panel's toolpaths take two lines each: the name, and under it the tool,
+            /// the kind of toolpath and its time (George, 2026-12-26). Set by the panel's view button.
+            cam_two_lines: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.

@@ -1,0 +1,164 @@
+use super::super::manufacture_output::tests::{face, refused, run, scratch, second_setup, session_with_setup, with_machine};
+use super::*;
+
+/// The design's job, filed in the G-code folder of a made-up part.
+fn job_folder(s: &mut Session, name: &str) -> std::path::PathBuf {
+    let gcode = scratch(name).join("700001").join("G-Code");
+    std::fs::create_dir_all(&gcode).unwrap();
+    run(s, "cam.job.set", json!({"op": 50, "sheet_folder": gcode.to_string_lossy()}));
+    gcode
+}
+
+/// The state of the design's only, or first, saved program.
+fn state(s: &Session) -> ProgramState {
+    states(s)[0]
+}
+
+fn states(s: &Session) -> Vec<ProgramState> {
+    program_rows(s).iter().map(|r| r.state).collect()
+}
+
+/// Posts saved program `program` of `setup` (none: all of the setup) and keeps what came of it.
+fn post(s: &mut Session, setup: &str, program: Option<&str>) -> Value {
+    let mut p = json!({ "setup": setup });
+    if let Some(id) = program {
+        p["program"] = json!(id);
+    }
+    let r = run(s, "cam.post", p.clone());
+    p["posted"] = r["posted"].clone();
+    run(s, "cam.program.posted", p);
+    r
+}
+
+fn file_of(r: &Value) -> String {
+    std::path::Path::new(r["program"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// George, 2026-12-26: "What happened to the nc program style posting".
+#[test]
+fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-first");
+    assert!(states(&s).is_empty());
+    let r = post(&mut s, &setup, None);
+    let saved = s.doc.manufacture.nc_programs.clone();
+    assert_eq!((saved.len(), saved[0].setup.as_str(), saved[0].operations.clone()), (1, setup.as_str(), None));
+    let last = saved[0].last_post.clone().unwrap();
+    assert_eq!((last.name.as_str(), last.number), ("700001_OP50-1A", 5001));
+    assert_eq!(last.files[0], r["program"].as_str().unwrap());
+    assert!(last.files[1].ends_with(".sheet.json") && last.runs.is_some_and(|t| t > 0.0) && last.left_out.is_empty(), "{last:?}");
+    assert!(!last.unchecked && last.alerts.iter().any(|a| a.contains("no part body")), "{last:?}");
+    assert_eq!(state(&s), ProgramState::Posted);
+    let shown = program_rows(&s)[0].clone();
+    assert_eq!((shown.name.as_deref(), shown.number), (Some("700001_OP50-1A"), 5001));
+    assert_eq!(shown.folder.as_deref(), r["folder"].as_str());
+    // Posted again it is the same one, and it is saved and read back with the design.
+    let id = saved[0].id.clone();
+    post(&mut s, &setup, Some(&id));
+    assert_eq!((s.doc.manufacture.nc_programs.len(), state(&s)), (1, ProgramState::Posted));
+    let json = serde_json::to_string(&*s.doc.manufacture).unwrap();
+    assert_eq!(serde_json::from_str::<Manufacture>(&json).unwrap().nc_programs, s.doc.manufacture.nc_programs);
+    // A feed is only in the program, not in the way the tool goes: it is a change all the same.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0}));
+    assert_eq!(state(&s), ProgramState::Changed);
+    post(&mut s, &setup, Some(&id));
+    assert_eq!(state(&s), ProgramState::Posted);
+    // A new name for the setup that gives the program the same name changes nothing in it.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP50-1"}));
+    assert_eq!(state(&s), ProgramState::Posted);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "name": "OP50-1B"}));
+    assert_eq!(state(&s), ProgramState::Changed);
+    // The setup deleted, its program goes with it.
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert!(s.doc.manufacture.nc_programs.is_empty());
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+#[test]
+fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-copy");
+    let second = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "em10", "name": "Finish", "kind": face(),
+        "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
+    let copy = run(&mut s, "cam.program.copy", json!({"program": first}))["program"].as_str().unwrap().to_string();
+    assert_eq!(states(&s).as_slice(), [ProgramState::NotPosted; 2]);
+    run(&mut s, "cam.program.update", json!({"program": first, "operations": [op]}));
+    run(&mut s, "cam.program.update", json!({"program": copy, "operations": [second]}));
+    let (a, b) = (post(&mut s, &setup, Some(&first)), post(&mut s, &setup, Some(&copy)));
+    assert_eq!((file_of(&a).as_str(), file_of(&b).as_str()), ("700001_OP50-1A.nc", "700001_OP50-2A.nc"));
+    let numbers: Vec<u32> = s.doc.manufacture.nc_programs.iter().map(|p| p.last_post.as_ref().unwrap().number).collect();
+    assert_eq!(numbers, [5001, 5002]);
+    let text = |r: &Value| std::fs::read_to_string(r["program"].as_str().unwrap()).unwrap();
+    assert!(text(&a).contains("O05001") && !text(&a).contains("FINISH") && text(&b).contains("O05002"), "{}", text(&b));
+    assert!(a["alerts"].as_array().unwrap().iter().all(|x| !x.as_str().unwrap().contains("same program name")), "{a}");
+    // Another setup of the op never takes the copy's number, and one more copy takes neither's.
+    let other = second_setup(&mut s, &setup, "OP50-3");
+    let third = run(&mut s, "cam.program.copy", json!({"program": copy}))["program"].as_str().unwrap().to_string();
+    assert_eq!(s.doc.manufacture.nc_programs.iter().find(|p| p.id == third).unwrap().stage, Some(4));
+    let of = |s: &Session, id: &str, p: Option<&str>| {
+        let x = s.doc.manufacture.setup(id).unwrap().clone();
+        super::super::manufacture_program_names::program_names(s, &x, p, None).unwrap().numbers
+    };
+    assert_eq!((of(&s, &other, None), of(&s, &setup, Some(&third)), of(&s, &setup, Some(&copy))), (vec![5003], vec![5004], vec![5002]));
+    // All ticked again, those added later go in too; the other program is as it was posted.
+    run(&mut s, "cam.program.update", json!({"program": first, "operations": [op, second]}));
+    assert_eq!(s.doc.manufacture.nc_programs[0].operations, None);
+    assert_eq!(states(&s)[..2], [ProgramState::Changed, ProgramState::Posted]);
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
+#[test]
+fn what_is_typed_for_a_program_is_what_it_posts_with() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-typed");
+    // The form that makes the first one shows what it would post under.
+    let first = first_program(&s, &setup);
+    assert_eq!((first.name.as_deref(), first.number), (Some("700001_OP50-1A"), 5001));
+    assert_eq!(first.folder, Some(gcode.join("OP50").to_string_lossy().into_owned()));
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup, "name": "", "number": 1233}))["program"].as_str().unwrap().to_string();
+    assert_eq!((s.doc.manufacture.nc_programs[0].name.clone(), s.doc.manufacture.nc_programs[0].number), (None, Some(1233)));
+    let other = gcode.parent().unwrap().join("Elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    run(&mut s, "cam.program.update", json!({"program": id, "name": "first article", "number": 1234, "folder": other.to_string_lossy()}));
+    let r = post(&mut s, &setup, Some(&id));
+    assert_eq!(r["program"], json!(other.join("first article.nc").to_string_lossy()), "{r}");
+    let text = std::fs::read_to_string(other.join("first article.nc")).unwrap();
+    assert!(text.contains("O01234") && text.to_ascii_lowercase().contains("first article"), "{text}");
+    // A name of the standard still takes a try's mark.
+    run(&mut s, "cam.program.update", json!({"program": id, "name": "700001_OP50-7C"}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "program": id, "post_as": "try_rough"}));
+    assert_eq!(file_of(&r), "700001_OP50-7CR1.nc");
+    // Cleared, they follow the setup again.
+    run(&mut s, "cam.program.update", json!({"program": id, "name": "", "number": 0, "folder": ""}));
+    let r = post(&mut s, &setup, Some(&id));
+    assert_eq!(r["program"], json!(gcode.join("OP50").join("700001_OP50-1A.nc").to_string_lossy()));
+    for (what, p) in [
+        ("macros", json!({"program": id, "number": 9001})),
+        ("no machine", json!({"program": id, "machine": "lathe"})),
+        ("name", json!({"program": id, "name": "a/b"})),
+        ("at least one", json!({"program": id, "operations": []})),
+        ("no toolpath", json!({"program": id, "operations": ["nope"]})),
+        ("no NC program", json!({"program": "nope"})),
+    ] {
+        let why = refused(&mut s, "cam.program.update", p);
+        assert!(why.contains(what), "{what}: {why}");
+    }
+    let why = refused(&mut s, "cam.program.create", json!({"setup": setup, "number": 9001}));
+    assert!(why.contains("macros") && s.doc.manufacture.nc_programs.len() == 1, "{why}");
+    let why = refused(&mut s, "cam.post", json!({"setup": setup, "program": "nope"}));
+    assert!(why.contains("no NC program"), "{why}");
+    run(&mut s, "cam.program.delete", json!({"program": id}));
+    assert!(s.doc.manufacture.nc_programs.is_empty());
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}

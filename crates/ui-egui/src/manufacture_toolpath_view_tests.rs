@@ -392,24 +392,6 @@ fn a_setup_eye_is_open_while_any_of_its_toolpaths_is_shown() {
 }
 
 #[test]
-fn the_last_generate_marks_the_operations_it_could_not_make() {
-    let ctx = egui::Context::default();
-    let failed = Ok(json!({"generated": [{"operation": "op-1"}], "failed": [{"operation": "op-2", "error": "pick the holes"}]}));
-    note_generate(&ctx, 1, &json!({"setup": "setup-1"}), &failed);
-    assert_eq!(failure(&ctx, 1, "op-2").as_deref(), Some("pick the holes"));
-    assert_eq!(failure(&ctx, 1, "op-1"), None);
-    note_generate(&ctx, 1, &json!({"operation": "op-1"}), &Err("its tool is not in the program".into()));
-    assert_eq!(failure(&ctx, 1, "op-1").as_deref(), Some("its tool is not in the program"));
-    note_generate(&ctx, 1, &json!({"operation": "op-2"}), &Ok(json!({"generated": [{"operation": "op-2"}], "failed": []})));
-    assert_eq!(failure(&ctx, 1, "op-2"), None);
-    assert!(failure(&ctx, 1, "op-1").is_some());
-    // Another open design has an operation of the same id: neither shows the other's.
-    assert_eq!(failure(&ctx, 2, "op-1"), None);
-    note_generate(&ctx, 2, &json!({"operation": "op-1"}), &Ok(json!({"generated": [{"operation": "op-1"}], "failed": []})));
-    assert!(failure(&ctx, 1, "op-1").is_some());
-}
-
-#[test]
 fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     use solidcraft_engine::doc::manufacture::model::FindingKind;
     // Angles in whole degrees, lengths in millimetres to two places.

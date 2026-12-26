@@ -14034,7 +14034,7 @@ fn quick_measure_readout(app: &mut SolveApp, ui: &egui::Ui, viewport: Rect) -> O
 }
 
 /// Window messages clear every tile's bottom navigation, independent of the last tile painted.
-fn window_message_rect(app: &SolveApp, viewport: Rect) -> Rect {
+pub(crate) fn window_message_rect(app: &SolveApp, viewport: Rect) -> Rect {
     let mut view = crate::shell::bottom_readout_rect(app, crate::shell::content_rect(app, viewport));
     if app.preferences.navigation_bar.edge == crate::ui_kit::NavigationEdge::Bottom {
         let clearance = crate::ui_kit::NavigationMetrics::for_size(app.preferences.navigation_bar.size).height()
@@ -14099,6 +14099,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
     obstacles.extend(readout);
     obstacles.extend(app.operations.rect);
     obstacles.extend(crate::manufacture_rev_compare::card_rect(app, ui.ctx()));
+    obstacles.extend(crate::manufacture_playback_view::bar::card_rect(ui.ctx()));
     let view = window_message_rect(app, viewport);
     let mut free = crate::viewport_layout::free_rect(view, &obstacles).shrink(t.space_8);
     if ToastPlace::current(ui.ctx()) == ToastPlace::Corner {
