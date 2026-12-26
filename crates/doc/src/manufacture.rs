@@ -1915,6 +1915,7 @@ mod tests {
             entry: None,
             open_chain: false,
             sides: given,
+            spring_pass: false,
             full_passes: false,
         };
         assert_eq!(check_strategy(&c(vec![])), Ok(()));
@@ -1943,6 +1944,7 @@ mod tests {
             entry,
             open_chain: false,
             sides: vec![],
+            spring_pass: false,
             full_passes: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));

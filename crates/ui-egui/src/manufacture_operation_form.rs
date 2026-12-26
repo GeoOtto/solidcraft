@@ -721,6 +721,8 @@ pub struct OperationForm {
     pub contour_open_chain: bool,
     /// Contour: roughing passes run their whole length instead of only where stock stands.
     pub contour_full_passes: bool,
+    /// 2D contour: the last finishing pass once more. Its own box: the shop's starting value is for bores.
+    pub contour_spring_pass: bool,
     /// How deep a Face's last pass is, mm (0: as deep as the others).
     pub face_finish_depth: f64,
     /// Which way a Face's passes run.
@@ -1248,6 +1250,7 @@ impl OperationForm {
             face_ends_tool: 0.0,
             contour_open_chain: false,
             contour_full_passes: false,
+            contour_spring_pass: false,
             face_finish_depth: 0.0,
             face_direction: FaceDirection::Automatic,
             open_chain_set: false,
@@ -1569,9 +1572,11 @@ impl OperationForm {
                 entry,
                 open_chain,
                 sides: _,
+                spring_pass,
                 full_passes,
             } => {
                 self.contour_full_passes = *full_passes;
+                self.contour_spring_pass = *spring_pass;
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -2823,6 +2828,7 @@ impl OperationForm {
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
                     sides: Vec::new(),
+                    spring_pass: self.contour_spring_pass,
                     full_passes: self.contour_full_passes,
                 }
             }

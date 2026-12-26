@@ -1144,9 +1144,19 @@ fn made<K: Regions>(
         // Only the picked edges, as open chains (Verify Vera, 2026-12-20); picks that closed a
         // whole loop come as `regions`, and those with their air inside as `openings` (a hole):
         // each is cut round as a closed contour on its own air side (Verify Vera on #577).
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain: true, full_passes, .. }
-            if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) =>
-        {
+        Strategy::Contour2d {
+            passes,
+            side,
+            stepovers,
+            finish_passes,
+            finish_stepover,
+            tabs,
+            entry,
+            open_chain: true,
+            spring_pass,
+            full_passes,
+            ..
+        } if !geometry.open_chains.is_empty() || !(geometry.openings.is_empty() || geometry.regions.is_empty()) => {
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
@@ -1170,7 +1180,7 @@ fn made<K: Regions>(
                     &run,
                     keep.as_ref(),
                     remaining,
-                    *full_passes,
+                    contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                     Some(&beside),
                     &feeds,
                     stop,
@@ -1240,7 +1250,7 @@ fn made<K: Regions>(
                     keep.as_ref(),
                     comp.as_ref(),
                     remaining,
-                    *full_passes,
+                    contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                     &feeds,
                     stop,
                 );
@@ -1262,7 +1272,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, full_passes, .. } => {
+        Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, spring_pass, full_passes, .. } => {
             let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
             comp_placed = true;
             let entry = entry.map(|p| {
@@ -1324,7 +1334,7 @@ fn made<K: Regions>(
                 keep.as_ref(),
                 comp.as_ref(),
                 remaining,
-                *full_passes,
+                contour::Laps { full_passes: *full_passes, repeat_finish: *spring_pass },
                 &feeds,
                 stop,
             )?;

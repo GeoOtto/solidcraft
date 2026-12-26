@@ -402,6 +402,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 entry: None,
                 open_chain: false,
                 sides: vec![],
+                spring_pass: false,
                 full_passes: false,
             },
         ),

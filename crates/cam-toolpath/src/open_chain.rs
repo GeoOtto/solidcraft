@@ -606,11 +606,12 @@ pub fn open_chain_passes<K: Regions>(
     run: &RunOut<'_>,
     keep: Option<&KeepOut>,
     remaining: Option<&dyn Remaining>,
-    full_passes: bool,
+    laps: impl Into<contour::Laps>,
     beside: Option<&dyn Fn(Vec2, f64) -> Result<bool, ToolpathError>>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    let contour::Laps { full_passes, repeat_finish } = laps.into();
     // One roughing pass is not trimmed: only what steps in toward the edge.
     let mut remaining = remaining.filter(|_| stepovers > 1);
     check_passes(passes)?;
@@ -633,7 +634,10 @@ pub fn open_chain_passes<K: Regions>(
     let finish_band = f64::from(finish_passes) * finish_stepover;
     // Stock each pass leaves, outermost first: roughing at every depth, finishing at the last (or as the flutes reach).
     let rough: Vec<f64> = (0..stepovers).rev().map(|k| stock + finish_band + f64::from(k) * passes.stepover).collect();
-    let finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
+    let mut finish: Vec<f64> = (0..finish_passes).rev().map(|j| stock + f64::from(j) * finish_stepover).collect();
+    if repeat_finish {
+        finish.push(stock);
+    }
     let levels = depth_levels(passes)?;
     let mut notes = Vec::new();
     let mut rough_paths = Vec::new();
@@ -652,7 +656,9 @@ pub fn open_chain_passes<K: Regions>(
                     ),
                 });
             }
-            rough_paths.push((chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?, Cut::Whole));
+            let on = chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?;
+            finish_paths.extend(repeat_finish.then(|| on.clone()));
+            rough_paths.push((on, Cut::Whole));
             continue;
         }
         // Each pass with its run-out notes; `None` where the tool has no room for it.

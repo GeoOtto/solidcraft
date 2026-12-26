@@ -297,6 +297,10 @@ pub enum Strategy {
         /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sides: Vec<LoopSide>,
+        /// The last finishing pass is run a second time at the same size (with no finishing pass,
+        /// the one on the edge). Left out of the file when false, as in older files.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        spring_pass: bool,
         /// Every roughing pass runs its whole length, over stock and air alike. False (older
         /// files and the default): with two or more, each is cut only where stock stands. Left
         /// out of the file when false.
@@ -489,6 +493,7 @@ pub enum Strategy {
     /// mill's flank on the curve at `width`, the tip `tip_offset` below it, as `Chamfer2d`.
     /// Same plan.
     Trace {
+        #[serde(default)]
         curves: Vec<String>,
         passes: Passes,
         #[serde(default)]
@@ -1527,7 +1532,7 @@ impl Strategy {
     #[must_use]
     pub fn contour_on(&self, on: Side, picks: Vec<String>) -> Option<Strategy> {
         let mut one = self.clone();
-        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, sides, .. } = &mut one else { return None };
+        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, spring_pass, sides, .. } = &mut one else { return None };
         *edges = picks;
         *side = on;
         sides.clear();
@@ -1535,6 +1540,7 @@ impl Strategy {
             passes.radial_stock_to_leave = 0.0;
             *stepovers = 1;
             *finish_passes = 0;
+            *spring_pass = false;
         }
         Some(one)
     }

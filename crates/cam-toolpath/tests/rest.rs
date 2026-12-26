@@ -1,8 +1,8 @@
 //! 2.5D rest machining on hand-made stock: every expected value follows from the shapes.
 
-use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind, Passes};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind, MoveRole, Passes, Side};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
-use solidcraft_cam_toolpath::contour::contour_passes_around;
+use solidcraft_cam_toolpath::contour::{Laps, contour_passes_around};
 use solidcraft_cam_toolpath::offset::offset_regions;
 use solidcraft_cam_toolpath::open_chain::{OpenChain, RunOut, open_chain_passes};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
@@ -752,4 +752,72 @@ fn a_floor_a_hair_over_the_bottom_is_no_wall_at_the_ends_of_an_open_edge() {
     }
     let (long, said) = run(0.0254);
     assert!(long < 60.0 + 1e-6 && said == 2, "{long} long, said {said} times");
+}
+
+/// The repeat of the finish: the last pass once more on the very same line at the full depth, with
+/// finishing passes and without, on a closed contour and an open one, inside, outside and on it.
+#[test]
+fn a_repeated_finish_runs_the_last_pass_twice() {
+    let cutter = Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 };
+    let laps = |repeat_finish: bool| Laps { full_passes: false, repeat_finish };
+    // The feed moves at the full depth, by where they end.
+    let deep = |moves: &[Move]| -> Vec<[i64; 2]> {
+        let low = moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        moves
+            .iter()
+            .filter(|m| m.role == MoveRole::Cut && (m.to[2] - low).abs() < 1e-9)
+            .map(|m| [m.to[0], m.to[1]].map(|v| (v * 1e6).round() as i64))
+            .collect()
+    };
+    let check = |what: &str, once: &[Move], twice: &[Move]| {
+        let (one, two) = (deep(once), deep(twice));
+        let more = &two[one.len()..];
+        assert!(two.starts_with(&one) && !more.is_empty() && one.ends_with(more), "{what}: {one:?} {two:?}");
+        assert!(twice.len() > once.len(), "{what}");
+    };
+    for lead_radius in [0.0, 1.0] {
+        let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius, ..passes() };
+        for (stepovers, finish) in [(1, 0), (3, 0), (1, 1), (3, 2)] {
+            let what = format!("lead {lead_radius}, {stepovers} and {finish}");
+            for side in [Side::Outside, Side::Inside] {
+                let run = |repeat: bool| {
+                    let r = [arc_end()];
+                    contour_passes_around(
+                        &K,
+                        &r,
+                        cutter,
+                        side,
+                        &p,
+                        stepovers,
+                        finish,
+                        0.1,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        laps(repeat),
+                        &FEEDS,
+                        Stop::NEVER,
+                    )
+                    .unwrap()
+                    .0
+                };
+                check(&format!("{side:?}, {what}"), &run(false), &run(true));
+            }
+            let area = arc_end();
+            let run = RunOut { stock: Some(([0.0, 0.0], [101.6, 50.8])), part: &[], whole_part: true, floor: p.bottom };
+            for on in [false, true] {
+                let oc = OpenChain { chain: area.outer.segs[..3].to_vec(), area: area.clone(), outside_area: true, on };
+                let open = |repeat: bool| {
+                    let oc = std::slice::from_ref(&oc);
+                    open_chain_passes(&K, oc, cutter, &p, stepovers, finish, 0.1, None, &run, None, None, laps(repeat), None, &FEEDS, Stop::NEVER)
+                        .unwrap()
+                        .0
+                };
+                check(&format!("open, on {on}, {what}"), &open(false), &open(true));
+            }
+        }
+    }
 }
