@@ -701,7 +701,11 @@ impl<'a> Mazak<'a> {
         if self.tool != Some(tool.number) {
             self.tool_change(tool, next);
         }
-        self.w.comment(crate::op_name(&self.job.setups, &tp.operation));
+        let name = crate::op_name(&self.job.setups, &tp.operation);
+        self.w.comment(name);
+        if let Some(text) = crate::made_here_comment(tp, name) {
+            self.w.long_comment(&text);
+        }
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.flat_plane();
         self.approach(tp, tool, &frame, first_move, offset)?;

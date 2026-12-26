@@ -924,6 +924,84 @@ fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
     }
 }
 
+/// `part_placement` counts down the file's assembly, a copy inside a sub-assembly where the file has
+/// it: the design's own list counted it last, or two such copies the wrong way round, and the
+/// wrong one was the part with nothing said (Lou, proshop-project #40).
+#[test]
+fn a_part_inside_a_sub_assembly_is_counted_where_the_file_has_it() {
+    use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, api::record::Vec3, box_solid, step_export_products};
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    let part = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let at = |x: f64| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.0, 0.0, 1.0]];
+    let plate = || ExportProduct {
+        name: "Plate".into(),
+        bodies: vec![ExportBody { name: "Part".into(), body: &part, color: None }],
+        children: Vec::new(),
+    };
+    let holds = |name: &str, children: Vec<(usize, _, String)>| ExportProduct { name: name.into(), bodies: Vec::new(), children };
+    let placed = |x: f64, name: &str| (1, at(x), name.to_string());
+    let sub = |i: usize, x: f64, name: &str| (i, at(x), name.to_string());
+    let cases = [
+        // One nested and first in the file, then two in the root.
+        (
+            vec![
+                holds("Job", vec![sub(2, 1000.0, "Left:1"), placed(300.0, "Plate:2"), placed(100.0, "Plate:3")]),
+                plate(),
+                holds("Left", vec![placed(10.0, "Plate:1")]),
+            ],
+            vec![1010.0, 300.0, 100.0],
+        ),
+        // Between the two.
+        (
+            vec![
+                holds("Job", vec![placed(300.0, "Plate:1"), sub(2, 1000.0, "Left:1"), placed(100.0, "Plate:3")]),
+                plate(),
+                holds("Left", vec![placed(10.0, "Plate:2")]),
+            ],
+            vec![300.0, 1010.0, 100.0],
+        ),
+        // One in each of two sub-assemblies.
+        (
+            vec![
+                holds("Job", vec![sub(2, 1000.0, "Left:1"), sub(3, 2000.0, "Right:1")]),
+                plate(),
+                holds("Left", vec![placed(10.0, "Plate:1")]),
+                holds("Right", vec![placed(20.0, "Plate:2")]),
+            ],
+            vec![1010.0, 2020.0],
+        ),
+        // A sub-assembly of two, placed twice, with one in the root between them.
+        (
+            vec![
+                holds("Job", vec![sub(2, 1000.0, "Left:1"), placed(300.0, "Plate:3"), sub(2, 2000.0, "Left:2")]),
+                plate(),
+                holds("Left", vec![placed(10.0, "Plate:1"), placed(20.0, "Plate:2")]),
+            ],
+            vec![1010.0, 1020.0, 300.0, 2010.0, 2020.0],
+        ),
+    ];
+    let file = folder.join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["bodies"] = json!([{"name": "Part", "role": "part"}]);
+    job["setups"][0]["part_bodies"] = json!(["Part"]);
+    let mut got = Vec::new();
+    for (products, _) in &cases {
+        std::fs::write(folder.join("model.step"), step_export_products(products, 0, &StepHeader::default()).unwrap()).unwrap();
+        let mut order = Vec::new();
+        for n in 1..=cases[got.len()].1.len() {
+            job["setups"][0]["part_placement"] = json!(n);
+            std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+            let mut s = Session::default();
+            run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
+            let part = &s.doc.manufacture.setups[0].part_bodies;
+            order.push(s.world_state().unwrap().body(&part[0]).unwrap().body.exact_bounds().unwrap().min.x);
+        }
+        got.push(order);
+    }
+    assert_eq!(got, cases.map(|c| c.1));
+}
+
 /// A drilling job on [`plate`](crate::cmd::manufacture_toolpath::tests::plate)'s 6 mm hole, its
 /// floor at z 10 and the drill 117 degrees at the point, going `depth` below `at` each.
 fn drill_job(holes: &[([f64; 3], f64)]) -> Value {

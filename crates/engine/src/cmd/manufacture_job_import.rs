@@ -149,7 +149,18 @@ impl Placements {
     fn of_design(s: &Session, listed: &[import::ImportedBody]) -> Result<Placements> {
         let is_listed = |name: &str| listed.iter().any(|b| b.name == name);
         let mut by_solid: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for body in &s.world_state()?.bodies {
+        // In the model file's order, which the job counts in: down the assembly, each branch to its
+        // end before the next. The design lists its bodies level by level, so a copy inside a
+        // sub-assembly came after one beside it that the file has later (Lou, proshop-project #40).
+        // Opening the file makes its occurrences in its own order.
+        let place_in: BTreeMap<u64, usize> = s.doc.occurrences.iter().enumerate().rev().map(|(i, o)| (o.id, i)).collect();
+        let branch = |path: &[u64]| -> Vec<usize> { path.iter().map(|o| place_in.get(o).copied().unwrap_or(usize::MAX)).collect() };
+        let branches: BTreeMap<String, Vec<usize>> =
+            s.doc.body_frames(&s.model.state()).into_iter().map(|(name, _, path, _)| (name, branch(&path))).collect();
+        let world = s.world_state()?;
+        let mut bodies: Vec<_> = world.bodies.iter().collect();
+        bodies.sort_by_key(|b| branches.get(&b.name));
+        for body in bodies {
             // A body the job lists under its whole name is that one, never a numbered other.
             let whole = [body.name.as_str(), body.definition_name()].into_iter().find(|n| is_listed(n));
             let solid = whole.unwrap_or_else(|| without_number(body.definition_name()));
@@ -158,7 +169,7 @@ impl Placements {
         Ok(Placements(by_solid))
     }
 
-    /// The design's names for the solid `name`, in the model's order.
+    /// The design's names for the solid `name`, in the model file's order.
     fn of(&self, name: &str) -> &[String] {
         self.0.get(name).map_or(&[], Vec::as_slice)
     }
@@ -517,7 +528,7 @@ fn out_of_date_op(
     if let Some(imported) = &mut live.imported {
         imported.original = None;
         if imported.gaps.len() < model::ImportedFrom::MAX_GAPS {
-            imported.gaps.push("its toolpath was out of date in the other program, so there is nothing to compare it with".into());
+            imported.gaps.push(model::ImportedFrom::OUT_OF_DATE.into());
         }
     }
     mfg::check_operation(&mut live)?;

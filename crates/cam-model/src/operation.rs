@@ -86,6 +86,10 @@ pub struct ImportedFrom {
 }
 
 impl ImportedFrom {
+    /// The gap line of an operation whose toolpath in the other program was out of date: none came
+    /// over, and what is cut was made here from the settings alone
+    /// ([`crate::made_without_original`]).
+    pub const OUT_OF_DATE: &str = "its toolpath was out of date in the other program, so there is nothing to compare it with";
     /// At most this many gap lines are kept.
     pub const MAX_GAPS: usize = 200;
     /// Longest `source` or gap line, in characters.

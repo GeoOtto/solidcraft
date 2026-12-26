@@ -4370,3 +4370,34 @@ fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
     let text = run(&vf2(), &[manual_nc("Air", ManualAction::PassThrough { lines: vec!["M50".into()] }), cut("Face", "em")]);
     assert!(!text.contains("M01") && text.lines().filter(|l| l.starts_with("(T")).count() == 1, "{text}");
 }
+
+/// Lou, proshop-project #40: a toolpath out of date in the other program came in with no moves,
+/// Millmold made it, and nothing in the program said so.
+#[test]
+fn an_operation_made_here_for_one_that_was_out_of_date_says_so_over_its_moves() {
+    use solidcraft_cam_model::{Finding, FindingKind, ImportedFrom};
+    let with_gap = |op: &str, text: &str| {
+        let mut tp = cut(op, "em");
+        tp.findings.push(Finding { at: p(0.0, 0.0, 0.0), kind: FindingKind::ImportGap { text: text.into() } });
+        tp
+    };
+    let paths = [cut("Face", "em"), with_gap("Contour", ImportedFrom::OUT_OF_DATE), with_gap("Pocket", "2 of 5 picked edges are not on this model")];
+    // The rest of the program is what it is without the line.
+    let plain = [cut("Face", "em"), cut("Contour", "em"), cut("Pocket", "em")];
+    let haas = |paths: &[Toolpath]| run_warned(&vf2(), &setup(54), &tools(), paths, PostOptions::default(), None).unwrap().0;
+    let mazak = |paths: &[Toolpath]| mazak_job_text(paths).0;
+    for (nc, without) in [(haas(&paths), haas(&plain)), (mazak(&paths), mazak(&plain))] {
+        let lines: Vec<&str> = nc.lines().map(str::trim).collect();
+        let comment = |i: usize| lines[i].strip_prefix('(').and_then(|l| l.strip_suffix(')'));
+        let first = lines.iter().position(|l| l.starts_with("(WARNING CONTOUR:")).unwrap();
+        let said: Vec<&str> = (first..lines.len()).map_while(comment).collect();
+        let whole = "WARNING CONTOUR: ITS TOOLPATH WAS OUT OF DATE, THIS ONE WAS MADE NEW. CHECK IT BEFORE IT CUTS";
+        assert!(said.join(" ").starts_with(whole), "{said:?}");
+        assert_eq!(comment(first - 1), Some("CONTOUR"), "{nc}");
+        assert_eq!(nc.matches("WARNING").count(), 1, "{nc}");
+        let kept: Vec<&str> = lines.iter().enumerate().filter(|(i, _)| !(first..first + 2).contains(i)).map(|(_, l)| *l).collect();
+        let bare = |l: &str| l.split_once(' ').filter(|(n, _)| n.starts_with('N')).map_or(l, |x| x.1).to_string();
+        let same = |a: Vec<&str>| a.into_iter().map(bare).collect::<Vec<_>>();
+        assert_eq!(same(kept), same(without.lines().map(str::trim).collect()), "{nc}");
+    }
+}
