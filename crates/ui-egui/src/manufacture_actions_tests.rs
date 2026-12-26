@@ -285,6 +285,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             step: Arc::default(),
             found: Arc::default(),
             writing: Arc::default(),
+            hold: Arc::default(),
             work: Work::new("a test's".into()),
         }
     };
@@ -311,6 +312,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             step: Arc::default(),
             found: Arc::default(),
             writing: Arc::default(),
+            hold: Arc::default(),
             work: Work::new("a test's".into()),
         }),
         ..State::default()
@@ -327,7 +329,7 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
     let stop = Arc::new(AtomicBool::new(false));
     let work = Work::new("a test's".into());
     let (step, found, writing) = (Arc::default(), Arc::default(), Arc::default());
-    (Running { setup: "s".into(), command: command.into(), program: None, stop, done: rx, step, found, writing, work }, tx)
+    (Running { setup: "s".into(), command: command.into(), program: None, stop, done: rx, step, found, writing, hold: Arc::default(), work }, tx)
 }
 
 #[test]
@@ -599,7 +601,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
     let (run, _tx) = waiting("cam.simulate");
     let c = &mut h.app.manufacture_actions.check;
     c.now = vec![("op1".into(), a.clone())];
-    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false });
+    c.running = Some(Started { run, revision: at, toolpaths: c.now.clone(), every: false, beside: false });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Checking);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::NotChecked);
     // Finished: clear where it found nothing, problems where it found some.
@@ -819,6 +821,36 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
     h.app.session.execute("edit.undo", &json!({})).unwrap();
     assert_ne!(revision(&h.app, "s"), at);
     assert!(checked_now(&h.app, "s").is_none(), "and not for the one undo put back");
+}
+
+/// On a small laptop the check took from the view while it was turned, and from what was typed.
+#[test]
+fn a_background_check_stands_still_while_the_view_turns_or_something_is_typed() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app, "s");
+    let (run, _tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false, beside: false });
+    let mut held = |h: &mut crate::scenario::Harness| {
+        let hold = h.app.manufacture_actions.check.running.as_ref().unwrap().run.hold.clone();
+        *hold.lock().unwrap() = None;
+        check_tick(&mut h.app, &ctx, Some("s"), true);
+        ctx.input_mut(|i| i.events.clear());
+        let until = *hold.lock().unwrap();
+        until.is_some_and(|t| t > web_time::Instant::now())
+    };
+    held(&mut h);
+    assert!(!held(&mut h), "nothing is touched: it goes on");
+    h.app.cam.yaw += 0.1;
+    assert!(held(&mut h));
+    assert!(!held(&mut h), "the view is at rest");
+    ctx.input_mut(|i| i.events.push(egui::Event::Text("5".into())));
+    assert!(held(&mut h));
+    // One a person asked for is waited for, so it goes on.
+    h.app.manufacture_actions.check.asked = true;
+    h.app.cam.yaw += 0.1;
+    assert!(!held(&mut h));
 }
 
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is

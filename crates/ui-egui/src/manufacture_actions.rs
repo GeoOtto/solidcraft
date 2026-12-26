@@ -124,6 +124,9 @@ pub(crate) struct Check {
     /// The next check waits for memory, and when (frame time) that was last looked at: on a
     /// computer low on it the check would take what the window and the toolpaths need.
     pub(crate) waits: Option<f64>,
+    /// The view as last seen, and when (frame time) it last turned or something was typed or
+    /// pressed.
+    pub(crate) used: Option<(solidcraft_viewport::Camera, f64)>,
 }
 
 impl Check {
@@ -196,6 +199,13 @@ impl Check {
 
 /// How often, s, a check waiting for memory looks again.
 const MEMORY_LOOK_S: f64 = 1.0;
+
+/// How long, s, a check nobody asked for stands still after the view turned or a key or the
+/// pointer was pressed. The next frame that sees it sets it anew, and it ends by itself.
+const HOLD_S: f64 = 0.5;
+
+/// Until when a check in the background stands still.
+type Hold = Arc<Mutex<Option<web_time::Instant>>>;
 
 /// A background check that is running, and what it was started on.
 pub(crate) struct Started {
@@ -299,6 +309,8 @@ pub(crate) struct Running {
     found: Arc<Mutex<Option<Value>>>,
     /// A post has begun writing its files ([`OutputStep::Writing`]).
     writing: Arc<AtomicBool>,
+    /// Until when it stands still, so the window has the computer.
+    pub(crate) hold: Hold,
     /// The worker's work, followed to its end after the window has let it go.
     work: Arc<Work>,
 }
@@ -707,6 +719,8 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         let worker_found = found.clone();
         let writing = Arc::new(AtomicBool::new(false));
         let worker_writing = writing.clone();
+        let hold = Hold::default();
+        let worker_hold = hold.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
             let said = |s: OutputStep| {
@@ -723,14 +737,15 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
                     *now = Some(s);
                 }
             };
-            let answer = if quiet { job.run_quietly(&worker_stop, &said) } else { job.run(&worker_stop, &said) };
+            let held = || worker_hold.lock().is_ok_and(|h| h.is_some_and(|until| web_time::Instant::now() < until));
+            let answer = if quiet { job.run_quietly(&worker_stop, &held, &said) } else { job.run(&worker_stop, &said) };
             // Ended before it answers: the window that takes the answer has nothing to follow.
             drop(ends);
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
             let program = program_of(app, params);
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), program, stop, done: rx, step, found, writing, work }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), program, stop, done: rx, step, found, writing, hold, work }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -1063,7 +1078,18 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     let program = app.session.doc.manufacture.clone();
     let every = app.preferences.cam_check_every_operation;
     let making = crate::manufacture_making::making_any(app);
+    let pressed = ctx.input(|i| i.pointer.any_down() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))));
+    let view = app.cam;
     let c = &mut app.manufacture_actions.check;
+    if pressed || c.used.is_none_or(|(was, _)| was != view) {
+        c.used = Some((view, time));
+        if !c.asked
+            && let Some(started) = &c.running
+            && let Ok(mut hold) = started.run.hold.lock()
+        {
+            *hold = Some(web_time::Instant::now() + std::time::Duration::from_secs_f64(HOLD_S));
+        }
+    }
     c.every = every;
     let seen = (at, fingerprint(&now));
     if c.seen.map(|(s, _)| s) != Some(seen) {
@@ -1146,7 +1172,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
     // In the browser a check holds up the window, so there only the shown setup's is made.
     let free = !cfg!(target_arch = "wasm32") && !c.off && !making && c.running.is_none() && shown_is_done;
-    let still = c.seen.is_some_and(|(_, t)| time - t >= CHECK_AFTER);
+    let still = [c.seen.map(|(_, t)| t), c.used.map(|(_, t)| t)].iter().flatten().all(|t| time - t >= CHECK_AFTER);
     let beside = if free { next_beside(app, setup) } else { None };
     let c = &mut app.manufacture_actions.check;
     if !due && beside.is_none() {
