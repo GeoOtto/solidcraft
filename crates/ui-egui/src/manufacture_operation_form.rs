@@ -29,9 +29,9 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
-    Leads, LoopSide, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs,
-    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceDirection, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs,
+    HoleChamfer, Leads, LoopSide, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup,
+    SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -737,6 +737,12 @@ pub struct OperationForm {
     /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
     /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
     pub contour_open_chain: bool,
+    /// Contour: roughing passes run their whole length instead of only where stock stands.
+    pub contour_full_passes: bool,
+    /// How deep a Face's last pass is, mm (0: as deep as the others).
+    pub face_finish_depth: f64,
+    /// Which way a Face's passes run.
+    pub face_direction: FaceDirection,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
     /// longer tick it.
     pub open_chain_set: bool,
@@ -1294,6 +1300,9 @@ impl OperationForm {
             face_ends: None,
             face_ends_tool: 0.0,
             contour_open_chain: false,
+            contour_full_passes: false,
+            face_finish_depth: 0.0,
+            face_direction: FaceDirection::Automatic,
             open_chain_set: false,
             closed_side: None,
             sides: BTreeMap::new(),
@@ -1604,12 +1613,27 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes, ends } => {
+            Strategy::Face { passes, ends, finish_depth, direction } => {
                 self.face_ends = *ends;
+                self.face_finish_depth = *finish_depth;
+                self.face_direction = *direction;
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
             }
-            Strategy::Contour2d { edges, passes, side, sides, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers,
+                finish_passes,
+                finish_stepover,
+                tabs,
+                entry,
+                open_chain,
+                sides,
+                full_passes,
+            } => {
+                self.contour_full_passes = *full_passes;
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -3037,7 +3061,12 @@ impl OperationForm {
         };
         let geometry = self.geometry.clone();
         let strategy = match self.strategy {
-            StrategyChoice::Face => Strategy::Face { passes: passes()?, ends: self.own_face_ends(doc) },
+            StrategyChoice::Face => Strategy::Face {
+                passes: passes()?,
+                ends: self.own_face_ends(doc),
+                finish_depth: self.face_finish_depth,
+                direction: self.face_direction,
+            },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
                     text.trim().parse::<u32>().map_err(|_| tr!("ui.cam_op_bad_value", field = label, reason = text.trim()))
@@ -3056,6 +3085,7 @@ impl OperationForm {
                     tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
+                    full_passes: self.contour_full_passes,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },

@@ -135,13 +135,21 @@ pub(crate) struct InStock<'a> {
     pub short: f64,
 }
 
-/// The closed chain `segs` as [`runs`] splits it, and also where it cuts air ([`Run::air`]),
+/// The chain `segs` (closed when `closed`) as [`runs`] splits it, and also where it cuts air ([`Run::air`]),
 /// whether or not a fixture stands there: outside every region of `stock.reach`, and any stretch
 /// inside them that meets none of `stock.touch` (it only passes near stock, as a pass going round
 /// a square corner does). An air stretch no longer than `stock.short`, clear of every fixture, is
-/// kept: feeding across it is quicker than lifting over it. A chain with nothing left out comes
-/// back as one run from its own start.
-pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence, stock: InStock, stop: Stop) -> Result<Vec<Run>, ToolpathError> {
+/// kept: feeding across it is quicker than lifting over it (at an open chain's ends there is
+/// nothing to feed across to). A chain with nothing left out comes back as one run from its own
+/// start.
+pub(crate) fn runs_in_stock<K: Regions>(
+    kernel: &K,
+    segs: &[Seg2],
+    closed: bool,
+    keep: &Fence,
+    stock: InStock,
+    stop: Stop,
+) -> Result<Vec<Run>, ToolpathError> {
     let InStock { touch, reach, short } = stock;
     struct Piece {
         seg: Seg2,
@@ -179,10 +187,10 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
             at += len;
         }
     }
-    // Start where stock gives way to air (or back), so no stretch is cut in two by the chain's
-    // own start.
+    // Start where stock gives way to air (or back), so no stretch is cut in two by a closed
+    // chain's own start. An open one starts where it starts.
     let n = pieces.len();
-    let change = |pieces: &[Piece]| (0..n).find(|&i| pieces[i].air != pieces[(i + n - 1) % n].air);
+    let change = |pieces: &[Piece]| if closed { (0..n).find(|&i| pieces[i].air != pieces[(i + n - 1) % n].air) } else { Some(0).filter(|_| n > 0) };
     let first = change(&pieces).unwrap_or(0);
     pieces.rotate_left(first);
     for group in pieces.chunk_by_mut(|a, b| a.air == b.air) {
@@ -192,9 +200,12 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
     }
     if let Some(i) = change(&pieces) {
         pieces.rotate_left(i);
+        let mut done = 0;
         for group in pieces.chunk_by_mut(|a, b| a.air == b.air) {
+            let at_an_end = !closed && (done == 0 || done + group.len() == n);
+            done += group.len();
             let len: f64 = group.iter().map(|p| p.seg.length()).sum();
-            if group.iter().all(|p| p.air && p.fixture.is_none()) && len <= short {
+            if group.iter().all(|p| p.air && p.fixture.is_none()) && len <= short && !at_an_end {
                 group.iter_mut().for_each(|p| p.air = false);
             }
         }
@@ -202,11 +213,11 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
     if pieces.iter().all(|p| !p.air && p.fixture.is_none()) {
         return Ok(vec![Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }]);
     }
-    // Where the fixture stretch each piece is part of starts, round the loop.
+    // Where the fixture stretch each piece is part of starts, round a loop.
     let starts: Vec<Option<Vec2>> = (0..n)
         .map(|i| {
             pieces[i].fixture.as_ref()?;
-            let back = (0..n).take_while(|k| pieces[(i + n - k) % n].fixture == pieces[i].fixture).last().unwrap_or(0);
+            let back = (0..if closed { n } else { i + 1 }).take_while(|k| pieces[(i + n - k) % n].fixture == pieces[i].fixture).last().unwrap_or(0);
             Some(pieces[(i + n - back) % n].seg.start())
         })
         .collect();
@@ -217,6 +228,9 @@ pub(crate) fn runs_in_stock<K: Regions>(kernel: &K, segs: &[Seg2], keep: &Fence,
             Some(last) if last.air == p.air && last.dropped == dropped => last.segs.push(p.seg),
             _ => out.push(Run { segs: vec![p.seg], from: p.from, dropped, air: p.air, blocked_from }),
         }
+    }
+    if !closed {
+        return Ok(out);
     }
     // The last run and the first meet: one run if alike.
     if out.len() > 1

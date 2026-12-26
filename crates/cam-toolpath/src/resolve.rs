@@ -231,7 +231,7 @@ pub fn frame_plane(origin: [f64; 3], x_axis: [f64; 3], z_axis: [f64; 3], z: f64)
 
 /// The regions of the upward-facing planar faces of `body` lying in `plane` (pocket floors,
 /// a face's top), only those in `faces` when given, in the plane's coordinates, free-form outlines
-/// as the lines and arcs they are ([`lines_and_arcs`]).
+/// as the lines and arcs they are ([`lines_and_arcs`]), their corners [`closed`].
 pub fn floor_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, faces: Option<&[usize]>) -> Result<Vec<Region2>, ToolpathError> {
     let normal = plane.x.cross(plane.y);
     let on = kernel.planar_faces_on(body, plane, ON_PLANE).map_err(ToolpathError::kernel)?;
@@ -241,14 +241,21 @@ pub fn floor_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, face
         .filter(|f| f.outward.dot(normal) > 0.5)
         .flat_map(|f| f.regions)
         .collect();
-    Ok(lines_and_arcs(regions, TRUE_SHAPE))
+    Ok(lines_and_arcs(closed(regions), TRUE_SHAPE))
+}
+
+/// `regions` with every corner that misses by a hair closed, as a surface model stitched into a
+/// solid has them: the kernel's area tools refuse everything given with such a loop, so one bad
+/// corner anywhere on a part cost toolpaths nowhere near it.
+pub fn closed(regions: Vec<Region2>) -> Vec<Region2> {
+    crate::weld::welded(&regions).unwrap_or(regions)
 }
 
 /// `body`'s cross-section by `plane`: the material at that height, for an outside contour, its
-/// free-form outlines as the lines and arcs they are ([`lines_and_arcs`]).
+/// free-form outlines as the lines and arcs they are ([`lines_and_arcs`]), its corners [`closed`].
 pub fn section_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane) -> Result<Vec<Region2>, ToolpathError> {
     let regions = kernel.plane_section_regions(body, plane, ON_PLANE).map_err(ToolpathError::kernel)?;
-    Ok(lines_and_arcs(regions, TRUE_SHAPE))
+    Ok(lines_and_arcs(closed(regions), TRUE_SHAPE))
 }
 
 /// [`section_regions`] with the ends of the section's curves joined when within `join` (mm), for a
@@ -257,7 +264,7 @@ pub fn section_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane) ->
 /// body's flat faces.
 pub fn section_regions_joined<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, join: f64) -> Result<Vec<Region2>, ToolpathError> {
     let regions = kernel.plane_section_regions(body, plane, join).map_err(ToolpathError::kernel)?;
-    Ok(lines_and_arcs(crate::weld::welded(&regions).unwrap_or(regions), TRUE_SHAPE))
+    Ok(lines_and_arcs(closed(regions), TRUE_SHAPE))
 }
 
 /// A level edge as one segment in the frame's XY plane, for a trace: `points` are the edge's

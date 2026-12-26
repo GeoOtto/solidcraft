@@ -1184,7 +1184,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
                 length(*run, units, true)
             ),
         ),
-        FindingKind::StraightIntoStock { depth } => (
+        FindingKind::StraightIntoStock { depth, no_ramp: true } => (
+            "straight_into_stock",
+            format!(
+                "Comes straight down into stock {place}, {} deep: no ramp is set and there is no open way in. Drill there first or set a ramp angle",
+                length(*depth, units, true)
+            ),
+        ),
+        FindingKind::StraightIntoStock { depth, no_ramp: false } => (
             "straight_into_stock",
             format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),
         ),

@@ -778,7 +778,7 @@ fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red
     let mut told = path.clone();
     told.findings.push(solidcraft_doc::manufacture::model::Finding {
         at: [10.0, 10.0, 18.0],
-        kind: solidcraft_doc::manufacture::model::FindingKind::StraightIntoStock { depth: 2.0 },
+        kind: solidcraft_doc::manufacture::model::FindingKind::StraightIntoStock { depth: 2.0, no_ramp: false },
     });
     assert!(said(&s, &told).is_empty() && glance(&s, &setup, &told).is_none());
     center(&mut s, true);

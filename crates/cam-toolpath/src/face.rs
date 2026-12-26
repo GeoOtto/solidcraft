@@ -5,7 +5,7 @@
 //! facing (no return rapids).
 
 use cad_values::{Region2, Seg2};
-use solidcraft_cam_model::{FaceEnds, Move, Passes, Stock};
+use solidcraft_cam_model::{FaceEnds, Finding, FindingKind, Move, MoveKind, Passes, Stock};
 use solidcraft_math::Aabb2;
 use solidcraft_math::prelude::*;
 
@@ -156,6 +156,14 @@ struct Rows {
     xb: f64,
 }
 
+impl Rows {
+    /// Whether the cutter is clear of `stock` at the rows' low end and at their high one.
+    fn off(&self, stock: Option<Rect>, cutter: Cutter) -> [bool; 2] {
+        let clear = cutter.radius - crate::geom2::TOL;
+        stock.map_or([false; 2], |([x0, _], [x1, _])| [x0 - self.xa >= clear, self.xb - x1 >= clear])
+    }
+}
+
 /// `ends` checked: finite, not negative.
 fn checked(ends: FaceEnds) -> Result<FaceEnds, ToolpathError> {
     for (name, value) in [("pass extension", ends.extension), ("arc radius", ends.arc_radius)] {
@@ -223,19 +231,89 @@ fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
 
 /// Facing moves over `area`: rows along X spaced by the stepover, the first one taking a full
 /// stepover of the area's low-Y edge and the last one's cutter reaching a little past its high-Y
-/// edge (one row alone runs down its middle). Each depth is come down onto and gone up off on an
-/// arc past the rows' ends, so the tool never goes straight down to a depth or stops at one.
+/// edge (one row alone runs down its middle). The first depth is come down onto and the last gone up
+/// off on an arc past the rows' ends. Where the cutter is off `area`, the stock, at the rows' end,
+/// it feeds straight down to the next depth and runs back; elsewhere the arcs are at every depth, so
+/// the tool never goes straight down onto stock.
 ///
 /// # Errors
 /// Passes, a stepover or `ends` that can't be used, and too many rows or depths.
 pub fn face(area: Rect, cutter: Cutter, passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+    face_in(area, Some(area), cutter, passes, &depth_levels(passes)?, ends, feeds)
+}
+
+/// The depths of a face whose last pass takes `finish` (mm; 0: none of its own): the ones above it
+/// as [`depth_levels`] has them. A finish as deep as the whole cut is the one pass there is.
+///
+/// # Errors
+/// As [`depth_levels`], and for a `finish` that is no depth.
+pub(crate) fn levels(passes: &Passes, finish: f64) -> Result<Vec<f64>, ToolpathError> {
+    if !(finish.is_finite() && finish >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "finish depth", value: finish });
+    }
+    let mut even = depth_levels(passes)?;
+    let Some(&last) = even.last() else { return Ok(even) };
+    if finish > solidcraft_math::EPS {
+        let above = Passes { bottom: passes.bottom + finish, ..passes.clone() };
+        even = if passes.top - last > finish + solidcraft_math::EPS { depth_levels(&above)? } else { Vec::new() };
+        even.push(last);
+    }
+    Ok(even)
+}
+
+/// [`face`] at the depths `levels` over an area in `stock`, the outline of all the metal there is; `None`: not known, and
+/// every depth has its arcs.
+pub(crate) fn face_in(
+    area: Rect,
+    stock: Option<Rect>,
+    cutter: Cutter,
+    passes: &Passes,
+    levels: &[f64],
+    ends: FaceEnds,
+    feeds: &Feeds,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     let ([x0, y0], [x1, y1]) = area;
     if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 < x0 || y1 < y0 {
         return Err(ToolpathError::NoGeometry);
     }
     let rows = rows(area, cutter, passes.stepover, ends)?;
-    cut_rows(rows, passes.stepover, passes, ends, feeds)
+    let off = rows.off(stock, cutter);
+    cut_rows(rows, passes.stepover, passes, levels, ends, off, feeds)
+}
+
+/// A rapid's rate (mm/min) where two ways to face are weighed: an ordinary machine's, as nothing
+/// here knows which one it is.
+const RAPID_RATE: f64 = 15_000.0;
+
+/// The better of a face's rows along X and along Y: the one that leaves less undone, then the one
+/// that doesn't come down on the stock, then the one that takes less time. Along X where they are alike, or where the other can't be made.
+pub(crate) fn quicker(x: (Vec<Move>, Vec<Finding>), y: Result<(Vec<Move>, Vec<Finding>), ToolpathError>) -> (Vec<Move>, Vec<Finding>) {
+    let faults = |found: &[Finding]| {
+        let of = |is: fn(&FindingKind) -> bool| found.iter().filter(|f| is(&f.kind)).count();
+        let on_stock = |k: &FindingKind| matches!(k, FindingKind::Note { text, .. } if crate::DOWN_ON_STOCK.contains(&text.as_str()));
+        (of(|k| matches!(k, FindingKind::LeftUncut { .. } | FindingKind::FixtureBlocked { .. })), of(on_stock))
+    };
+    // An arc by its chord: both ways have as many of them, all small.
+    let minutes = |moves: &[Move]| -> f64 {
+        let way = |w: &[Move]| match w {
+            [a, b] => {
+                let d = [0, 1, 2].map(|k| b.to[k] - a.to[k]);
+                let long = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                long / if b.kind == MoveKind::Rapid || b.feed <= 0.0 { RAPID_RATE } else { b.feed }
+            }
+            _ => 0.0,
+        };
+        moves.windows(2).map(way).sum()
+    };
+    let Ok(y) = y else { return x };
+    let order = |w: &(Vec<Move>, Vec<Finding>)| (w.0.is_empty(), faults(&w.1));
+    match order(&y).cmp(&order(&x)) {
+        std::cmp::Ordering::Less => y,
+        // A hair quicker is no reason to turn it.
+        std::cmp::Ordering::Equal if minutes(&y.0) < 0.999 * minutes(&x.0) => y,
+        _ => x,
+    }
 }
 
 /// The Y of the first and of the last row's centre in [`face`] over `area`.
@@ -253,7 +331,16 @@ pub(crate) fn first_and_last(area: Rect, cutter: Cutter, stepover: f64) -> Resul
 ///
 /// # Errors
 /// As [`face`].
-pub(crate) fn face_between(area: Rect, [start, end]: [f64; 2], passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+pub(crate) fn face_between(
+    area: Rect,
+    stock: Option<Rect>,
+    [start, end]: [f64; 2],
+    cutter: Cutter,
+    passes: &Passes,
+    levels: &[f64],
+    ends: FaceEnds,
+    feeds: &Feeds,
+) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     let s = passes.stepover;
     if !(start.is_finite() && end.is_finite() && s.is_finite() && s > 0.0) {
@@ -265,18 +352,28 @@ pub(crate) fn face_between(area: Rect, [start, end]: [f64; 2], passes: &Passes, 
     }
     let past = checked(ends)?.extension;
     let rows = Rows { first: start, rows: gaps as usize + 1, xa: area.0[0] - past, xb: area.1[0] + past };
-    cut_rows(rows, (end - start) / gaps.max(1.0), passes, ends, feeds)
+    let off = rows.off(stock, cutter);
+    cut_rows(rows, (end - start) / gaps.max(1.0), passes, levels, ends, off, feeds)
 }
 
 /// The moves of [`face`] along `rows`, `s` apart (less than nothing: each lower in Y than the last).
-fn cut_rows(Rows { first, rows, xa, xb }: Rows, s: f64, passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
-    let levels = depth_levels(passes)?;
+/// `off`: whether the cutter is clear of the stock at the rows' low end and at their high one.
+fn cut_rows(
+    Rows { first, rows, xa, xb }: Rows,
+    s: f64,
+    passes: &Passes,
+    levels: &[f64],
+    ends: FaceEnds,
+    off: [bool; 2],
+    feeds: &Feeds,
+) -> Result<Vec<Move>, ToolpathError> {
     // The rows of one level, zigzag: (from x, to x, y).
     let mut order: Vec<(f64, f64, f64)> =
         (0..rows).map(|k| (first + s * k as f64, k % 2 == 0)).map(|(y, ahead)| if ahead { (xa, xb, y) } else { (xb, xa, y) }).collect();
     let mut path = Path::new(*feeds);
     // Which way is out past the rows' ends at `x`.
     let out = |x: f64| if (x - xb).abs() < 1e-9 { 1.0 } else { -1.0 };
+    let straight_down = |x: f64| off[usize::from(out(x) > 0.0)];
     for (i, &z) in levels.iter().enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
         // The arc never starts above the retract height, which the tool comes down from.
@@ -287,12 +384,14 @@ fn cut_rows(Rows { first, rows, xa, xb }: Rows, s: f64, passes: &Passes, ends: F
             // Each level after the first steps down where the last one ended, past the area's
             // end, and runs back the other way (a look-alike of the trial part: the
             // shop's facing zigzags down at one Y instead of rapiding back each step).
-            if i > 0 {
+            if i > 0 && straight_down(x) {
+                path.line([x, y, z], feeds.cutting);
+            } else if i > 0 {
                 path.line(above, feeds.plunge);
             } else {
                 path.retract_and_enter(cad_values::Vec2::new(above[0], y), above[2], passes.retract_height, passes.clearance_height);
             }
-            if radius > 0.0 {
+            if radius > 0.0 && !(i > 0 && straight_down(x)) {
                 path.upright_arc([x, y, z], out(x), radius, true, feeds.cutting);
             }
         }
@@ -310,6 +409,7 @@ fn cut_rows(Rows { first, rows, xa, xb }: Rows, s: f64, passes: &Passes, ends: F
         }
         if let Some((x, y)) = last
             && radius > 0.0
+            && (i + 1 == levels.len() || !straight_down(x))
         {
             path.upright_arc([x, y, z], out(x), radius, false, feeds.cutting);
         }

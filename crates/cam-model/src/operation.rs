@@ -247,10 +247,17 @@ impl OperationKind {
 pub enum Strategy {
     /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
     /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
+    /// `finish_depth` (mm): a last pass over the whole face this deep, the depths above it as even as
+    /// ever. 0 (older files and the default, left out of the file): none.
+    /// `direction`: which way the passes run. Older files have none and run along X.
     Face {
         passes: Passes,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ends: Option<FaceEnds>,
+        #[serde(default, skip_serializing_if = "crate::probe::is_zero")]
+        finish_depth: f64,
+        #[serde(default, skip_serializing_if = "FaceDirection::is_along_x")]
+        direction: FaceDirection,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// plate match): `stepovers` roughing passes `passes.stepover` apart, working in toward
@@ -295,6 +302,11 @@ pub enum Strategy {
         /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sides: Vec<LoopSide>,
+        /// Every roughing pass runs its whole length, over stock and air alike. False (older
+        /// files and the default): with two or more, each is cut only where stock stands. Left
+        /// out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full_passes: bool,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -1190,6 +1202,23 @@ pub struct FaceEnds {
     pub extension: f64,
     /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
     pub arc_radius: f64,
+}
+
+/// Which way a face's passes run, in the operation's frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceDirection {
+    #[default]
+    AlongX,
+    AlongY,
+    /// The quicker of the two.
+    Automatic,
+}
+
+impl FaceDirection {
+    fn is_along_x(&self) -> bool {
+        *self == FaceDirection::AlongX
+    }
 }
 
 /// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.

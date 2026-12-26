@@ -29,11 +29,13 @@ use solidcraft_math::prelude::*;
 
 use crate::build::Path;
 use crate::clip;
-use crate::contour::MAX_PASSES;
+use crate::contour::{self, MAX_PASSES, StockAt};
 use crate::fixtures::{KeepOut, PART_TOUCH};
 use crate::geom2::{TOL, restart_loop, split_full_circles};
 use crate::grow::{curves_meet, ending_at, moved_right, seg_gap, starting_at, winding};
+use crate::heavy::{Heavy, Standing};
 use crate::offset::{self, offset_regions_until};
+use crate::remaining::Remaining;
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels, probe};
 
 /// How far past the stock (beyond the tool's radius) an open chain's pass runs out (mm).
@@ -64,6 +66,8 @@ pub struct RunOut<'a> {
     pub stock: Option<crate::face::Rect>,
     /// The part's prisms the run-outs must stay off.
     pub part: &'a [&'a probe::Obstacle],
+    /// Whether `part` has every body of the part: not with one that couldn't be read.
+    pub whole_part: bool,
     /// The contour's floor: prisms whose top is above it stand in the way.
     pub floor: f64,
 }
@@ -290,7 +294,15 @@ pub fn chain_path<K: Regions>(
     notes: &mut Vec<Finding>,
 ) -> Result<ChainPath, ToolpathError> {
     let side = |t: Vec2| side_of(oc, t);
-    let mut segs = match beside(kernel, oc, d, stop) {
+    // On a floor (the air inside its outline) only the walls that stand over it are in the way: its
+    // other edges are open, and the tool may hang out over them. Kept whole inside the outline, a
+    // tool wider than a step had no pass along the step's wall, and one along a floor that narrows
+    // stopped where it did. Without all of the part's walls the outline is what there is to keep to.
+    let over_open_edges = || {
+        let alone = if oc.on || oc.outside_area || d <= TOL || !run.whole_part || run.part.is_empty() { None } else { beside_alone(oc, d) };
+        alone.filter(|way| way.iter().all(|s| clear_of_part(s, d, run)))
+    };
+    let mut segs = match over_open_edges().map_or_else(|| beside(kernel, oc, d, stop), Ok) {
         // The rest of the outline stops the offset: the picked edges alone give the pass.
         Err(refused @ ToolpathError::Kernel(_)) => {
             stop.check()?;
@@ -490,9 +502,11 @@ fn run_out(p: Vec2, t: Vec2, away: Option<Vec2>, tool_radius: f64, run: &RunOut<
 /// Whether the tool sweeping along `seg` stays off every part prism above the floor. Measured
 /// from its path to the prisms' outlines, one at a time: a prism's regions may overlap one another
 /// (a face's box over the section beside it), which the booleans refuse (George's bar, 2026-12-23).
+/// A floor no more than [`PART_TOUCH`] over the bottom height is what the pass runs on, not a wall:
+/// an imported height is rounded, and .000005 mm under a slot's floor ended the pass at both ends.
 fn clear_of_part(seg: &Seg2, tool_radius: f64, run: &RunOut<'_>) -> bool {
     let reach = (tool_radius - PART_TOUCH).max(TOL);
-    let mut regions = run.part.iter().filter(|o| o.top > run.floor + TOL).flat_map(|o| &o.regions);
+    let mut regions = run.part.iter().filter(|o| o.top > run.floor + PART_TOUCH).flat_map(|o| &o.regions);
     !regions.any(|r| r.loops().flat_map(|l| &l.segs).any(|s| seg_gap(seg, s) < reach) || stands_in(r, seg.start()))
 }
 
@@ -518,12 +532,67 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
 pub const PASS_LEFT_OUT_NOTE: &str =
     "The tool has no room for a pass farther off this edge, so it was left out: the next pass cuts its stock too, a heavier bite";
 
+/// How much of a roughing pass is cut.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// All of it: the pass that makes the wall.
+    Whole,
+    /// Where stock stands; `more` when another roughing pass comes after it.
+    ToStock { more: bool },
+}
+
+/// Steps (mm) a pass is lengthened by to start where the tool may come down at rapid, and the most
+/// of them.
+const START_STEP: f64 = 0.254;
+const START_STEPS: u32 = 50;
+
+/// `segs` begun further out on its own first straight line, by as little as lets the tool, with its
+/// lead of `lead`, come down at rapid (`beside`), where the stretch added is `clear`. As it is where
+/// it need not be, or can't.
+fn started_out(
+    segs: &[Seg2],
+    lead: f64,
+    beside: &dyn Fn(Vec2) -> Result<bool, ToolpathError>,
+    clear: &dyn Fn(&[Seg2]) -> Result<bool, ToolpathError>,
+) -> Result<Vec<Seg2>, ToolpathError> {
+    let whole = || segs.to_vec();
+    let Some(Seg2::Line { a, b }) = segs.first().copied() else { return Ok(whole()) };
+    let Some(along) = (b - a).normalized() else { return Ok(whole()) };
+    // Where the lead arc begins, from where the pass does.
+    let lead = if lead > MIN_LEAD { along.perp() * lead - along * lead } else { Vec2::new(0.0, 0.0) };
+    for k in 0..=START_STEPS {
+        let from = a - along * (f64::from(k) * START_STEP);
+        if !beside(from + lead)? {
+            continue;
+        }
+        let added = Seg2::Line { a: from, b: a };
+        if k == 0 || !clear(&[added])? {
+            break;
+        }
+        let mut out = whole();
+        if let Some(first) = out.first_mut() {
+            *first = Seg2::Line { a: from, b };
+        }
+        return Ok(out);
+    }
+    Ok(whole())
+}
+
 /// Contour passes along every open chain of `chains`: `stepovers` roughing passes `stepover`
 /// apart, at every depth of `passes`, then `finish_passes` `finish_stepover` apart, at the full depth
 /// or as few even depths as the tool's `flutes` (mm; `None`: not known) reach, the tool
 /// lifting between passes. Among fixtures (`keep`) each pass is cut where it is clear of them.
 /// A pass away from an edge that the tool has no room for is left out with a note; an edge it does
 /// not fit beside at all is left out in red; no moves where that is all of them.
+///
+/// With `remaining`, the stock before the operation, roughing passes that step in toward the edge
+/// are cut only where it stands, as a closed contour's are
+/// ([`contour::contour_passes_around`]), unless `full_passes`; the pass that makes the wall stays
+/// whole. One that cuts a lot wider than its stepover is said ([`crate::heavy`]).
+///
+/// `beside` says whether the tool may come down at rapid over a place to a height
+/// ([`crate::open_air::open_beside`]): a pass that starts on a straight line starts far enough out
+/// for that where the way is clear.
 #[allow(clippy::too_many_arguments)]
 pub fn open_chain_passes<K: Regions>(
     kernel: &K,
@@ -536,9 +605,14 @@ pub fn open_chain_passes<K: Regions>(
     flutes: Option<f64>,
     run: &RunOut<'_>,
     keep: Option<&KeepOut>,
+    remaining: Option<&dyn Remaining>,
+    full_passes: bool,
+    beside: Option<&dyn Fn(Vec2, f64) -> Result<bool, ToolpathError>>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+    // One roughing pass is not trimmed: only what steps in toward the edge.
+    let mut remaining = remaining.filter(|_| stepovers > 1);
     check_passes(passes)?;
     if chains.is_empty() {
         return Err(ToolpathError::NoGeometry);
@@ -578,7 +652,7 @@ pub fn open_chain_passes<K: Regions>(
                     ),
                 });
             }
-            rough_paths.push(chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?);
+            rough_paths.push((chain_path(kernel, oc, 0.0, cutter.radius, run, stop, &mut notes)?, Cut::Whole));
             continue;
         }
         // Each pass with its run-out notes; `None` where the tool has no room for it.
@@ -608,7 +682,18 @@ pub fn open_chain_passes<K: Regions>(
             roughs = finishes.iter().find(|c| c.is_some()).cloned().into_iter().collect();
         }
         notes.extend(said_of(&roughs, &finishes));
-        rough_paths.extend(roughs.into_iter().flatten().map(|(cp, _)| cp));
+        let count = roughs.iter().flatten().count();
+        let to_finish = finishes.iter().any(Option::is_some);
+        rough_paths.extend(roughs.into_iter().flatten().enumerate().map(|(k, (cp, _))| {
+            let how = if k + 1 < count {
+                Cut::ToStock { more: true }
+            } else if to_finish {
+                Cut::ToStock { more: false }
+            } else {
+                Cut::Whole
+            };
+            (cp, how)
+        }));
         finish_paths.extend(finishes.into_iter().flatten().map(|(cp, _)| cp));
     }
     if rough_paths.is_empty() {
@@ -627,14 +712,30 @@ pub fn open_chain_passes<K: Regions>(
     // lead arcs left out because they would meet the part: each named once.
     let mut plunged: Vec<(Vec2, f64)> = Vec::new();
     let mut leads_dropped: Vec<Vec2> = Vec::new();
-    let mut cut = |path: &mut Path, cp: &ChainPath, z: f64, fence: Option<&Vec<(String, Vec<Region2>)>>, record: bool| -> Result<(), ToolpathError> {
+    // One pass, and what of it was cut: every stretch, or those over `stock`.
+    let mut cut = |path: &mut Path,
+                   cp: &ChainPath,
+                   z: f64,
+                   fence: Option<&Vec<(String, Vec<Region2>)>>,
+                   stock: Option<clip::InStock<'_>>,
+                   record: bool|
+     -> Result<Vec<Vec<Seg2>>, ToolpathError> {
         stop.check()?;
         let segs = &cp.segs[..];
-        let runs: Vec<clip::Run> = match fence {
-            Some(f) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
+        let mut ran = Vec::new();
+        let runs: Vec<clip::Run> = match (stock, fence) {
+            (Some(stock), f) => clip::runs_in_stock(kernel, segs, false, f.map_or(&[], |f| f), stock, stop)?,
+            (None, Some(f)) if !f.is_empty() => clip::runs(kernel, segs, false, f, stop)?,
             _ => vec![clip::Run { segs: segs.to_vec(), from: 0.0, dropped: None, air: false, blocked_from: None }],
         };
-        for r in runs {
+        // A stretch cut out of the stock's air starts clear of it: straight down, then along the
+        // pass, which goes on past the stock at its other end.
+        let air_before: Vec<bool> = (0..runs.len()).map(|k| k > 0 && runs[k - 1].air).collect();
+        let air_after: Vec<bool> = (0..runs.len()).map(|k| runs.get(k + 1).is_some_and(|r| r.air)).collect();
+        for ((mut r, off_stock), into_air) in runs.into_iter().zip(air_before).zip(air_after) {
+            if r.air {
+                continue;
+            }
             match &r.dropped {
                 Some(fixture) => {
                     if record && let Some(p) = r.segs.first().map(|s| s.start()) {
@@ -642,6 +743,13 @@ pub fn open_chain_passes<K: Regions>(
                     }
                 }
                 None => {
+                    if let Some(beside) = beside {
+                        let clear = |added: &[Seg2]| {
+                            let part = added.iter().all(|s| clear_of_part(s, cutter.radius, run));
+                            Ok(part && fence.map_or(Ok(true), |f| clip::clear_of(kernel, added, f, stop))?)
+                        };
+                        r.segs = started_out(&r.segs, if off_stock { 0.0 } else { lead }, &|p| beside(p, z), &clear)?;
+                    }
                     let arcs = if lead > MIN_LEAD { leads(&r.segs, lead) } else { None };
                     // A lead arc beside the part (where a run-out was stopped) is left out.
                     let mut keep_arc = |arc: Seg2| -> Option<Seg2> {
@@ -655,7 +763,7 @@ pub fn open_chain_passes<K: Regions>(
                         None
                     };
                     let (lead_in, lead_out) = match arcs {
-                        Some((a, b)) => (keep_arc(a), keep_arc(b)),
+                        Some((a, b)) => (if off_stock { None } else { keep_arc(a) }, if into_air { None } else { keep_arc(b) }),
                         None => (None, None),
                     };
                     let mut all = Vec::with_capacity(r.segs.len() + 2);
@@ -674,25 +782,66 @@ pub fn open_chain_passes<K: Regions>(
                     path.retract_and_enter(start, passes.top, passes.retract_height, passes.clearance_height);
                     path.line([start.x, start.y, z], feeds.plunge);
                     path.segs_at(&all, z);
+                    ran.push(r.segs);
                 }
             }
         }
-        Ok(())
+        Ok(ran)
     };
+    let mut heavy = Heavy::new(stepovers, passes.stepover, cutter.radius, remaining.map_or(0.0, contour::skin_of));
+    let mut unread = None;
+    // Roughing passes over every depth, and those of them no stock was there for.
+    let (mut roughing, mut no_stock) = (0, 0);
+    let mut z_above = passes.top;
     for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
         path.section(&format!("depth {}", i + 1), i + 1 == last && finish_paths.is_empty());
-        for cp in &rough_paths {
-            cut(&mut path, cp, z, fence.as_ref(), i + 1 == last)?;
+        // The stock from this depth up to the one above: what stood higher went at the depths
+        // above, whose passes are the same.
+        let band_top = if i == 0 { remaining.and_then(Remaining::top).map_or(z_above, |t| t.max(z_above)) } else { z_above };
+        let read = |r: &dyn Remaining| StockAt::read(kernel, r, (z, band_top.max(z)), cutter.radius, !finish_paths.is_empty(), stop);
+        let at_depth = match remaining.map(read).transpose() {
+            Ok(at_depth) => at_depth,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            Err(why) => {
+                remaining = None;
+                unread = Some(contour::stock_unread(&why));
+                None
+            }
+        };
+        let mut standing = at_depth.as_ref().map(|s| Standing::new(kernel, &s.section, cutter.radius, z));
+        // Feeding across a gap this long takes no longer than the feed back down to depth.
+        let short = (passes.top - z).max(0.0) * feeds.cutting / feeds.plunge;
+        for (cp, how) in &rough_paths {
+            let stock = match how {
+                Cut::ToStock { more } if !full_passes => at_depth.as_ref().map(|s| s.for_pass(*more, short)),
+                _ => None,
+            };
+            let trimmed = stock.is_some();
+            let ran = cut(&mut path, cp, z, fence.as_ref(), stock, i + 1 == last)?;
+            roughing += 1;
+            no_stock += usize::from(trimmed && ran.is_empty());
+            if let Some(standing) = standing.as_mut() {
+                standing.cut(&ran, &mut heavy, stop)?;
+            }
         }
+        z_above = z;
     }
     if !finish_paths.is_empty() {
         path.section("finish", true);
         for cp in &finish_paths {
             for (i, (&z, fence)) in finish_levels.iter().zip(&finish_fences).enumerate() {
-                cut(&mut path, cp, z, fence.as_ref(), i + 1 == finish_levels.len())?;
+                cut(&mut path, cp, z, fence.as_ref(), None, i + 1 == finish_levels.len())?;
             }
         }
     }
+    if let Some((cp, _)) = rough_paths.first() {
+        let p = cp.segs.first().map(|s| s.start()).unwrap_or_default();
+        let without = (no_stock > 0).then(|| contour::passes_without_stock(no_stock, roughing));
+        for text in unread.into_iter().chain(without) {
+            findings.push(Finding { at: [p.x, p.y, passes.bottom], kind: FindingKind::note(text, &[]) });
+        }
+    }
+    findings.extend(heavy.finding());
     for (p, z) in plunged {
         let text = if cutter.centre_cutting == Some(false) {
             "Goes straight down into stock at this end of the open contour, beside the part that stops its run-out, with a tool that does not cut at its centre: check the entry"
@@ -770,6 +919,46 @@ mod tests {
         let said = said_of(&roughs, &finishes);
         assert_eq!(said.len(), 3, "{said:?}");
         assert!([&run_out, &alone, &red].iter().all(|f| said.contains(f)), "{said:?}");
+    }
+
+    #[test]
+    fn a_pass_along_a_steps_wall_hangs_over_its_open_edge() {
+        let at = |x: f64, y: f64| Vec2::new(x, y);
+        let block = |name: &str, pts: &[(f64, f64)]| probe::Obstacle {
+            name: name.into(),
+            kind: probe::ObstacleKind::Part,
+            regions: vec![Region2 { outer: Loop2::polygon(&pts.iter().map(|(x, y)| at(*x, *y)).collect::<Vec<_>>()), holes: Vec::new() }],
+            bottom: 0.0,
+            top: 9.0,
+        };
+        // A step's floor at Z0, 7 deep up to x 50 and 19 from there on, its wall behind it at y 0.
+        let floor = [(0.0, 0.0), (0.0, -7.0), (50.0, -7.0), (50.0, -19.0), (90.0, -19.0), (90.0, 0.0)];
+        let area = Region2 { outer: Loop2::polygon(&floor.map(|(x, y)| at(x, y))), holes: Vec::new() };
+        let oc = OpenChain { chain: vec![area.outer.segs[5]], area, outside_area: false, on: false };
+        let wall = block("wall", &[(0.0, 0.0), (90.0, 0.0), (90.0, 30.0), (0.0, 30.0)]);
+        let across = block("across", &[(0.0, -15.0), (45.0, -15.0), (45.0, -7.0), (0.0, -7.0)]);
+        let stock = Some(([0.0, -19.0], [90.0, 30.0]));
+        let mut notes = Vec::new();
+        // A 12 mm tool, wider than the narrow end, along the whole wall and out past both ends.
+        let run = RunOut { stock, part: &[&wall], whole_part: true, floor: 0.0 };
+        let cp = chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).unwrap();
+        let xs: Vec<f64> = cp.segs.iter().flat_map(|s| [s.start().x, s.end().x]).collect();
+        assert!(xs.iter().any(|x| *x < -6.0) && xs.iter().any(|x| *x > 96.0), "{:?}", cp.segs);
+        assert!(cp.segs.iter().all(|s| (s.start().y + 6.0).abs() < 1e-9 && (s.end().y + 6.0).abs() < 1e-9), "{:?}", cp.segs);
+        assert!(notes.is_empty(), "{notes:?}");
+        // With another body of the part unread nobody knows what stands over the open edges: the pass
+        // keeps to the whole outline, as it does with no walls at all.
+        let to_outline = |run: &RunOut| chain_path(&Solidcore, &oc, 6.0, 6.0, run, Stop::NEVER, &mut Vec::new()).map(|cp| cp.segs);
+        let unread = to_outline(&RunOut { whole_part: false, ..run });
+        assert_eq!(unread, to_outline(&RunOut { part: &[], ..run }));
+        assert_ne!(unread, Ok(cp.segs));
+        // The narrow end alone, and a second wall across it: no room there, and none is made up.
+        let narrow =
+            Region2 { outer: Loop2::polygon(&[(0.0, 0.0), (0.0, -7.0), (45.0, -7.0), (45.0, 0.0)].map(|(x, y)| at(x, y))), holes: Vec::new() };
+        let oc = OpenChain { chain: vec![narrow.outer.segs[3]], area: narrow, outside_area: false, on: false };
+        assert!(chain_path(&Solidcore, &oc, 6.0, 6.0, &run, Stop::NEVER, &mut notes).is_ok());
+        let slot = RunOut { stock, part: &[&wall, &across], whole_part: true, floor: 0.0 };
+        assert_eq!(chain_path(&Solidcore, &oc, 6.0, 6.0, &slot, Stop::NEVER, &mut notes), Err(ToolpathError::ToolDoesNotFit));
     }
 
     #[test]

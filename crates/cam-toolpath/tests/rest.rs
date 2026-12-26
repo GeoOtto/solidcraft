@@ -1,8 +1,10 @@
 //! 2.5D rest machining on hand-made stock: every expected value follows from the shapes.
 
-use solidcraft_cam_model::{Coolant, Move, MoveKind, Passes};
+use solidcraft_cam_model::{Coolant, Finding, FindingKind, Move, MoveKind, Passes};
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
+use solidcraft_cam_toolpath::contour::contour_passes_around;
 use solidcraft_cam_toolpath::offset::offset_regions;
+use solidcraft_cam_toolpath::open_chain::{OpenChain, RunOut, open_chain_passes};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rest::{adaptive_rest, pocket_rest};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Stop, Vec2};
@@ -391,7 +393,7 @@ fn arc_end() -> Region2 {
 /// just holds the part.
 fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32) -> (Vec<Move>, Vec<String>) {
     let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
-    let (moves, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
+    let (moves, found) = contour_passes_around(
         &K,
         &[arc_end()],
         Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 },
@@ -406,15 +408,31 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
         None,
         None,
         remaining,
+        false,
         &FEEDS,
         Stop::NEVER,
     )
     .unwrap();
-    let texts = found.iter().map(|f| match &f.kind {
-        solidcraft_cam_model::FindingKind::Note { text, .. } => text.clone(),
+    (moves, texts(&found))
+}
+
+fn texts(found: &[Finding]) -> Vec<String> {
+    let text = |f: &Finding| match &f.kind {
+        FindingKind::Note { text, .. } => text.clone(),
         other => format!("{other:?}"),
-    });
-    (moves, texts.collect())
+    };
+    found.iter().map(text).collect()
+}
+
+/// The arc end's two sides and its end as one open run, cut as [`arc_end_contour`] cuts it whole.
+fn arc_end_open(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32, full_passes: bool) -> (Vec<Move>, Vec<Finding>) {
+    let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
+    let area = arc_end();
+    let oc = OpenChain { chain: area.outer.segs[..3].to_vec(), area, outside_area: true, on: false };
+    let run = RunOut { stock: Some(([0.0, 0.0], [101.6, 50.8])), part: &[], whole_part: true, floor: p.bottom };
+    let cutter = Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 };
+    open_chain_passes(&K, &[oc], cutter, &p, stepovers, finish_passes, 0.1, None, &run, None, remaining, full_passes, None, &FEEDS, Stop::NEVER)
+        .unwrap()
 }
 
 /// The stock the arc end is cut from: nothing past its sides, square corners round its arc.
@@ -453,15 +471,26 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
     let (full, _) = arc_end_contour(None, 16, 0);
     let (trimmed, notes) = arc_end_contour(Some(&stock), 16, 0);
     assert!(notes.is_empty(), "every pass cuts some of the corners: {notes:?}");
-    let (long, short) = (feed_at(&full, -6.0), feed_at(&trimmed, -6.0));
+    trimmed_as_full(&full, &trimmed, &arc_end_contour(None, 1, 0).0);
+    // The same of the open run: its sides and its end, off both ends of the stock.
+    let (full, _) = arc_end_open(None, 16, 0, false);
+    let (trimmed, notes) = arc_end_open(Some(&stock), 16, 0, false);
+    assert!(notes.is_empty(), "{notes:?}");
+    trimmed_as_full(&full, &trimmed, &arc_end_open(None, 1, 0, false).0);
+    assert_eq!(arc_end_open(Some(&stock), 16, 0, true).0, full, "asked for full passes");
+}
+
+/// `trimmed`, 16 passes round the arc end cut only where the stock is, is far shorter than `full`,
+/// leaves nothing `full` clears and comes down off the stock; `one` is the wall pass alone.
+fn trimmed_as_full(full: &[Move], trimmed: &[Move], one: &[Move]) {
+    let (long, short) = (feed_at(full, -6.0), feed_at(trimmed, -6.0));
     // One whole lap is left: the last, which makes the wall.
-    let (one, _) = arc_end_contour(None, 1, 0);
-    let lap = feed_at(&one, -6.0);
+    let lap = feed_at(one, -6.0);
     assert!(long > 15.0 * lap, "{long} {lap}");
     assert!(short < 0.45 * long, "{short} of {long}");
     // Every point of the stock the full laps clear, the trimmed passes clear: 0.4 mm grid.
     let clears = |cuts: &[Vec2], p: Vec2| cuts.iter().any(|c| c.dist(p) <= 6.35 + 0.01);
-    let (whole, kept) = (cut_points_at(&full, -6.0), cut_points_at(&trimmed, -6.0));
+    let (whole, kept) = (cut_points_at(full, -6.0), cut_points_at(trimmed, -6.0));
     let (mut cleared, mut missed) = (0, 0);
     for i in 0..=254 {
         for j in 0..=127 {
@@ -492,6 +521,59 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
     }
 }
 
+/// Too few passes for the stock: the first takes the square corners in one bite, and it is said with
+/// its width, whether the contour is picked whole or as an open run.
+#[test]
+fn a_contour_pass_that_bites_far_more_than_its_stepover_is_said() {
+    let stock = arc_end_stock();
+    let heavy = |found: &[Finding]| -> Vec<([f64; 3], Vec<f64>)> {
+        let of = |f: &Finding| match &f.kind {
+            FindingKind::Note { text, lengths } if text.starts_with("A roughing pass cuts up to") => Some((f.at, lengths.clone())),
+            _ => None,
+        };
+        found.iter().filter_map(of).collect()
+    };
+    // The corners stand 25.4 √2 from the arc's centre, and the outer one of 5 passes cuts to
+    // 25.4 + 0.254 + 4 x 0.635 from it: 7.73 is left for it there.
+    let width = 25.4 * std::f64::consts::SQRT_2 - 28.194;
+    let (_, open) = arc_end_open(Some(&stock), 5, 0, false);
+    let (_, full) = arc_end_open(Some(&stock), 5, 0, true);
+    for found in [&open, &full] {
+        let said = heavy(found);
+        assert!(said.len() == 1 && found.len() == 1, "{found:?}");
+        let (at, lengths) = &said[0];
+        assert!((lengths[0] - width).abs() < 0.05 && lengths[1] == 0.635, "{lengths:?} for {width}");
+        // Heavy past twice the stepover: from 30.4 to 59.6 degrees round each corner, both of them.
+        assert!((lengths[2] - 35.2).abs() < 3.2, "{lengths:?}");
+        assert!(at[0] > 85.0, "at a corner: {at:?}");
+        // Passes 0 to 16 meet the corner (below): 17 of them.
+        assert!(texts(found)[0].ends_with("17 roughing passes would keep it to its stepover"), "{found:?}");
+    }
+    let (_, closed) = arc_end_contour(Some(&stock), 5, 0);
+    assert!(closed.len() == 1 && closed[0].starts_with("A roughing pass cuts up to"), "{closed:?}");
+    // Passes enough, and stock nobody can say anything of: nothing said.
+    assert!(heavy(&arc_end_open(Some(&stock), 16, 0, false).1).is_empty());
+    assert!(heavy(&arc_end_open(None, 5, 0, false).1).is_empty());
+}
+
+/// More passes than the open run's stock needs: the ones that meet none are left out.
+#[test]
+fn an_open_contours_passes_past_the_stock_are_left_out() {
+    let why = "roughing passes were left out: the setup's stock, less what the toolpaths before cut, doesn't reach there";
+    // Pass k (0 at the wall) cuts to 25.654 + 0.635 k from the arc's centre, and the corner stands
+    // 35.92 from it: passes 0 to 16 meet it, 17 to 29 don't.
+    let (_, found) = arc_end_open(Some(&arc_end_stock()), 30, 0, false);
+    assert_eq!(texts(&found), [format!("13 of 30 {why}")]);
+    // No stock left: the wall pass alone, or the finishing ones.
+    let lap = feed_at(&arc_end_open(None, 1, 0, false).0, -6.0);
+    let (gone, found) = arc_end_open(Some(&Nothing), 9, 0, false);
+    assert_eq!(texts(&found), [format!("8 of 9 {why}")]);
+    assert!((feed_at(&gone, -6.0) - lap).abs() < 1e-6);
+    let (finish, found) = arc_end_open(Some(&Nothing), 9, 2, false);
+    assert_eq!(texts(&found), [format!("9 of 9 {why}")]);
+    assert!((feed_at(&finish, -6.0) / lap - 2.0).abs() < 0.05);
+}
+
 #[test]
 fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_are_whole() {
     let (one, _) = arc_end_contour(None, 1, 0);
@@ -509,7 +591,7 @@ fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_ar
     let all = Block { shape: vec![rect(-100.0, -100.0, 200.0, 200.0)], low: -6.0, high: 0.0 };
     let (cut, said) = arc_end_contour(Some(&all), 16, 1);
     assert_eq!(cut, arc_end_contour(None, 16, 1).0);
-    assert!(said.is_empty(), "{said:?}");
+    assert!(said.len() == 1 && said[0].starts_with("A roughing pass cuts up to"), "a slot, the first one: {said:?}");
     // Stock 5 mm past the part all round. Its square corner stands 30.4 √2 = 42.99 from the arc's
     // centre, and pass k (0 at the wall) runs 25.4 + 6.35 + 0.254 + 0.635 k from it: it touches the
     // corner while that is under 42.99 + 6.35, so passes 0 to 27 do and 12 of 40 don't.
@@ -519,6 +601,44 @@ fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_ar
     assert_eq!(arc_end_contour(Some(&Nothing), 1, 0).0, one);
 }
 
+/// A round pocket finished from the inside out: the first pass goes round a spot the tool never
+/// covers, narrower than the tool. It is said where stock stands on it, and not where the tool goes
+/// over the middle, where nothing is left there, or round a middle wider than the tool.
+#[test]
+fn a_spot_left_standing_in_the_middle_of_a_round_pocket_is_said() {
+    let passes = |stepover: f64| Passes { top: 0.13, bottom: 0.0, stepdown: 5.0, stepover, ramp_angle: None, lead_radius: 0.0, ..passes() };
+    let note = |wide: f64, stepover: f64, stock: &dyn Remaining| {
+        let cutter = Cutter { radius: 9.0, centre_cutting: Some(true), corner: 0.0 };
+        let (_, found) = contour_passes_around(
+            &K,
+            &[disc(0.0, 0.0, wide)],
+            cutter,
+            solidcraft_cam_model::Side::Inside,
+            &passes(stepover),
+            2,
+            0,
+            0.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(stock),
+            false,
+            &FEEDS,
+            Stop::NEVER,
+        )
+        .unwrap();
+        texts(&found).into_iter().find(|t| t.contains("standing in the middle"))
+    };
+    let film = |r: f64| Block { shape: vec![disc(0.0, 0.0, r)], low: 0.0, high: 0.13 };
+    // Passes with the tool's middle at 18 and 12 out: 3 out from the center is never cut.
+    assert!(note(27.0, 6.0, &film(27.0)).is_some());
+    assert_eq!(note(27.0, 9.5, &film(27.0)), None, "the tool goes over the middle");
+    assert_eq!(note(27.0, 6.0, &Nothing), None, "nothing stands there");
+    assert_eq!(note(45.0, 6.0, &film(45.0)), None, "a middle wider than the tool");
+}
+
 /// Two squares contoured by one operation, 16 passes at each of two depths. A pass is left out only
 /// when it cuts nothing round either square, and is counted once at each depth, not once a square.
 #[test]
@@ -526,7 +646,7 @@ fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() 
     let said = |stock: Vec<Region2>| {
         let p = Passes { stepdown: 3.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
         let stock = Block { shape: stock, low: -6.0, high: 0.0 };
-        let (_, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
+        let (_, found) = contour_passes_around(
             &K,
             &[rect(0.0, 0.0, 20.0, 20.0), rect(100.0, 0.0, 120.0, 20.0)],
             Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 },
@@ -541,6 +661,7 @@ fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() 
             None,
             None,
             Some(&stock),
+            false,
             &FEEDS,
             Stop::NEVER,
         )
@@ -548,9 +669,11 @@ fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() 
         found.iter().map(|f| format!("{:?}", f.kind)).collect::<Vec<_>>()
     };
     let round_both = vec![rect(-30.0, -30.0, 150.0, 50.0)];
-    assert!(said(round_both).is_empty());
+    // The first pass is a slot, and that is all there is to say.
+    let slot = |found: Vec<String>| found.len() == 1 && found[0].contains("A roughing pass cuts up to");
+    assert!(slot(said(round_both)));
     // Stock all round the first square and none round the second: every pass cuts something.
-    assert!(said(vec![rect(-30.0, -30.0, 50.0, 50.0)]).is_empty());
+    assert!(slot(said(vec![rect(-30.0, -30.0, 50.0, 50.0)])));
     // Stock 5 mm past the first square only. Its corner stands 5 √2 = 7.07 from the part's, and
     // pass k goes round that at 6.35 + 0.254 + 0.635 k: passes 0 to 10 touch it, 11 to 15 don't.
     let near = said(vec![rect(-5.0, -5.0, 25.0, 25.0)]);
@@ -576,4 +699,57 @@ fn a_contour_whose_stock_cannot_be_read_cuts_full_laps_and_says_so() {
     assert_eq!(moves, full);
     assert!(none.is_empty());
     assert!(notes.len() == 1 && notes[0].contains("full laps"), "{notes:?}");
+}
+
+/// A pocket's outline in the face an open edge is picked on, its corner drawn as a spline that
+/// misses the next side by a hair: the kernel refuses the whole face for it, though the pick is
+/// nowhere near. Closed, it is read.
+#[test]
+fn one_corner_that_misses_by_a_hair_does_not_lose_the_whole_face() {
+    let corner = |miss: f64| Seg2::Cubic { p0: v(10.0, 14.0), p1: v(10.0, 11.8), p2: v(11.8, 10.0), p3: v(14.0 + miss, 10.0) };
+    let round = |miss: f64| {
+        let ends = [v(14.0, 10.0), v(30.0, 10.0), v(30.0, 25.0), v(10.0, 25.0), v(10.0, 14.0)];
+        let sides = ends.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] });
+        Loop2 { segs: sides.chain([corner(miss)]).collect() }
+    };
+    let face = |miss: f64| vec![Region2 { outer: rect(0.0, 0.0, 60.0, 40.0).outer, holes: vec![round(miss)] }];
+    let strip = [rect(0.5, -0.5, 5.0, 0.5)];
+    let met = |of: &[Region2]| K.region_boolean(&strip, of, BoolOp::Intersect, 1e-7).map(|r| r.len()).map_err(|e| e.to_string());
+    assert_eq!(met(&face(0.0)), Ok(1));
+    assert!(met(&face(1.7e-6)).is_err_and(|e| e.contains("does not close")), "the kernel closes it itself now");
+    for miss in [1.7e-6, 1e-4, 5e-3] {
+        assert_eq!(met(&solidcraft_cam_toolpath::resolve::closed(face(miss))), Ok(1), "{miss} open");
+    }
+}
+
+/// A bottom height a rounding under the floor it stands for is on that floor: the passes run out
+/// past both ends of the edge, and nothing is said. A floor a thousandth over it is part.
+#[test]
+fn a_floor_a_hair_over_the_bottom_is_no_wall_at_the_ends_of_an_open_edge() {
+    use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind};
+    let run = |over: f64| {
+        let area = rect(0.0, 0.0, 60.0, 40.0);
+        let oc = OpenChain { chain: vec![area.outer.segs[0]], area, outside_area: true, on: false };
+        let p = Passes { top: 5.0, bottom: 0.0, ..passes() };
+        // The floor the edge stands on, past it on every side.
+        let floor = Obstacle {
+            name: "Part".into(),
+            kind: ObstacleKind::Part,
+            regions: vec![rect(-30.0, -30.0, 120.0, 100.0)],
+            bottom: -10.0,
+            top: p.bottom + over,
+        };
+        let run = RunOut { stock: Some(([0.0, 0.0], [60.0, 40.0])), part: &[&floor], whole_part: true, floor: p.bottom };
+        let cutter = Cutter { radius: 5.0, centre_cutting: Some(true), corner: 0.0 };
+        let (moves, found) = open_chain_passes(&K, &[oc], cutter, &p, 1, 0, 0.1, None, &run, None, None, false, None, &FEEDS, Stop::NEVER).unwrap();
+        let xs = || moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Cut).map(|m| m.to[0]);
+        let ends = xs().fold(f64::NEG_INFINITY, f64::max) - xs().fold(f64::INFINITY, f64::min);
+        (ends, texts(&found).iter().filter(|t| t.contains("stands past this end")).count())
+    };
+    for over in [0.0, 5e-6, 2e-3] {
+        let (long, said) = run(over);
+        assert!(long > 60.0 && said == 0, "{over} over: {long} long, said {said} times");
+    }
+    let (long, said) = run(0.0254);
+    assert!(long < 60.0 + 1e-6 && said == 2, "{long} long, said {said} times");
 }

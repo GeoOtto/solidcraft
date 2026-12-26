@@ -2673,7 +2673,7 @@ fn cleared<K: Regions>(
             if !early {
                 entered[g] = true;
             }
-            let (c, h) = match crate::adaptive::entry(&pieces[g], r, &radii, stop) {
+            let (c, h) = match crate::adaptive::entry(&pieces[g], r, crate::adaptive::Ways::of(&radii), stop) {
                 Ok(e) => e,
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
                 Err(_) if early => {

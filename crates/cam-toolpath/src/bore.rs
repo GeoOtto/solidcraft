@@ -236,6 +236,14 @@ fn finite(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
 }
 
+/// A wall left out because the tool's holder would come down past `top` before the tool is at
+/// `bottom`: how far down it is, how far the tool sticks out and how much is missing.
+fn too_short(at: Vec2, top: f64, bottom: f64, tool: &Tool) -> Finding {
+    let (deep, out) = (top - bottom, tool.body_length);
+    let why = "The tool is {} too short, so this is not bored: it goes {} deep and {} of the tool is out of the holder".to_string();
+    Finding { at: [at.x, at.y, top - out], kind: FindingKind::LeftUncut { why, lengths: vec![deep - out, deep, out] } }
+}
+
 /// Less of a hole than this left tight at its end (mm) is not worth a word.
 const SHORT_END: f64 = 1e-3;
 
@@ -390,7 +398,7 @@ pub fn bore(
         let turns = turns as usize;
         // The holder must stay above the top.
         if tool.body_length > 0.0 && bottom + tool.body_length < top {
-            findings.push(Finding { at: [hole.at.x, hole.at.y, top - tool.body_length], kind: FindingKind::Unreached });
+            findings.push(too_short(hole.at, top, bottom, tool));
             continue;
         }
         // Inside, the hole that is there now, used only when it goes from the top to the bottom
@@ -739,7 +747,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
         let at3 = [at.x, at.y, top];
         // The holder must stay above the top.
         if tool.body_length > 0.0 && bottom + tool.body_length < top {
-            findings.push(Finding { at: [at.x, at.y, top - tool.body_length], kind: FindingKind::Unreached });
+            findings.push(too_short(at, top, bottom, tool));
             continue;
         }
         let end = r + stock;

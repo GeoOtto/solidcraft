@@ -399,7 +399,7 @@ impl ProbePrint {
     }
 }
 
-fn is_zero(v: &f64) -> bool {
+pub(crate) fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 fn default_overtravel() -> f64 {
