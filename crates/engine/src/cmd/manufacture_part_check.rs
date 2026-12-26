@@ -498,13 +498,8 @@ fn check_inner(
     if super::manufacture_soft_jaws::wanted(&su.workholding) {
         shapes.extend(super::manufacture_soft_jaws::held(su, &st).bodies);
     }
-    let bare = {
-        // Its name touches nothing (a rename, or OP50 becoming OP50-1).
-        let mut bare = su.clone();
-        bare.name.clear();
-        bare.operations.clear();
-        serde_json::to_string(&bare).ok()
-    };
+    // Its name touches nothing (a rename, or OP50 becoming OP50-1).
+    let bare = serde_json::to_string(&super::manufacture_toolpath::without_name(su)).ok();
     // The solids are read only when an operation is not kept: Simulate after the background
     // check asks nothing new.
     let mut read: Option<(Solid, Option<Solid>)> = None;

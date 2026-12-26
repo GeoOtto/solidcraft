@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use solidcraft_doc::manufacture::model::{FixtureAvoid, FixtureUse, Setup, Stock, StockAxis, Tenon, ZeroPick};
+use solidcraft_doc::manufacture::model::{FixtureAvoid, FixtureUse, Setup, SetupFinding, Stock, StockAxis, Tenon, ZeroPick};
 
 use super::*;
 use crate::Session;
@@ -293,6 +293,31 @@ fn a_new_name_keeps_the_toolpaths_and_the_stock_the_next_op_starts_from() {
         run(&mut s, "cam.setup.update", json!({"setup": setup, "name": name}));
         assert!(now(&s) == made, "{name}");
     }
+}
+
+/// The line that a piece came over without its change by hand says the first part's name: the
+/// second part's toolpaths don't follow it, nor does the stock already simulated for them.
+#[test]
+fn a_new_name_in_the_line_about_a_piece_keeps_the_second_parts_toolpaths_and_stock() {
+    use crate::cmd::manufacture_toolpath::{setup_toolpaths_key, stock_left};
+    let (mut s, first) = job("OP50");
+    let op = face(&mut s, &first);
+    let second = run(&mut s, "cam.setup.next_part", json!({"setup": first}))["setup"].as_str().unwrap().to_string();
+    let next = face(&mut s, &second);
+    let line = |from: &str| SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: from.into(), component: None };
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].findings.push(line("OP50-1"));
+    for o in [&op, &next] {
+        run(&mut s, "cam.operation.generate", json!({"operation": o}));
+    }
+    for setup in [&first, &second] {
+        run(&mut s, "cam.simulate", json!({"setup": setup}));
+    }
+    let cut = |s: &Session| stock_left(s, &setups(s)[1]).map(|l| l.cut);
+    let made = setup_toolpaths_key(&s, &second);
+    assert!(made.is_some() && cut(&s) == Some(true), "{:?}", cut(&s));
+    run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50-1 rough"}));
+    assert_eq!(setups(&s)[1].findings, [line("OP50-1 rough")]);
+    assert_eq!((setup_toolpaths_key(&s, &second), cut(&s)), (made, Some(true)));
 }
 
 #[test]
