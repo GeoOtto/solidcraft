@@ -7162,6 +7162,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         if layout::band(ui, "passes", tr!("ui.cam_op_section_passes"), "", || false) {
             draw_passes(doc, p, ui, form, hot);
+            single_rows(doc, p, ui, form);
         }
     } else if form.strategy == StrategyChoice::Drill {
         let (open, drawing) = layout::depth_band(ui, "", || warns(doc, form, "depth"));
@@ -7170,14 +7171,16 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 layout::depth_drawing(ui, form, doc);
             }
             draw_drill_depths(doc, ui, form, hot);
+            single_rows(doc, p, ui, form);
         }
     } else {
         let how = if form.strategy.is_probe() { tr!("ui.cam_op_section_touch") } else { tr!("ui.cam_op_section_size") };
         if layout::band(ui, "size", how, "", || warns(doc, form, "size")) {
             draw_strategy(app, ui, p, form);
+            single_rows(doc, p, ui, form);
         }
     }
-    take(draw_lines(doc, p, ui, form, axis_here));
+    take(draw_lines(doc, ui, form, axis_here));
     press
 }
 
@@ -7196,29 +7199,7 @@ fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, war
 /// Every line of the form opened, for the tests.
 #[cfg(test)]
 pub(crate) fn open_lines(ctx: &egui::Context) {
-    for key in [
-        "tabs",
-        "hole_chamfer",
-        "rigid",
-        "dwell",
-        "tip_offset",
-        "thread",
-        "bore_pitch",
-        "bore_finish",
-        "spring",
-        "boundary",
-        "groups",
-        "holes",
-        "tolerance",
-        "new_passes",
-        "heavy_bite",
-        "sharp",
-        "lead",
-        "comp",
-        "axis",
-        "probe",
-        "clearance",
-    ] {
+    for key in ["tabs", "comp", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance"] {
         crate::manufacture_rows::unfold(ctx, &format!("cam_op_{key}"));
     }
 }
@@ -7230,18 +7211,18 @@ fn on_off(on: bool) -> &'static str {
 
 /// Everything rarely changed, each on a line of its own that opens. One holding a value that is not
 /// the shop's opens by itself, once (lean forms plan).
-fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, axis_here: bool) -> Press {
+fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, axis_here: bool) -> Press {
     let mut press = Press::None;
     let s = form.strategy;
     let off = off_shop(doc, form);
     if !std::mem::replace(&mut form.lines_drawn, true) {
         crate::manufacture_rows::fold_once_opened(ui.ctx());
     }
-    if !form.more_opened && off.iter().any(|(rare, _)| *rare != Rare::Dwell) {
-        for (rare, _) in off.iter().filter(|(rare, _)| *rare != Rare::Dwell) {
-            crate::manufacture_rows::unfold_once(ui.ctx(), &format!("cam_op_{}", rare.line()));
+    if !form.more_opened {
+        for line in off.iter().filter_map(|(rare, _)| rare.line()) {
+            crate::manufacture_rows::unfold_once(ui.ctx(), &format!("cam_op_{line}"));
+            form.more_opened = true;
         }
-        form.more_opened = true;
     }
     if s == StrategyChoice::Contour {
         let count = match (&form.contour_tabs.picked, form.contour_tabs.on) {
@@ -7253,44 +7234,12 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
             crate::manufacture_contour_tabs::draw(ui, form);
         }
     }
-    if s == StrategyChoice::Drill {
-        let size = if form.hole_chamfer { form.hole_chamfer_size.trim() } else { on_off(false) }.to_string();
-        if fold_line(ui, "hole_chamfer", tr!("ui.cam_op_hole_chamfer"), &size) {
-            hole_chamfer_rows(ui, form);
-        }
-        // Folded away or not, a chamfer is no tapping.
-        if form.hole_chamfer && CYCLES.get(form.cycle) == Some(&"tap") {
-            form.cycle = 0;
-        }
-        if CYCLES.get(form.cycle) == Some(&"tap") && fold_line(ui, "rigid", tr!("ui.cam_op_rigid"), on_off(form.rigid)) {
-            my_defaults::row(doc, ui, form, Own::RigidTap, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid))
-            });
-            shop_note(ui, &off, Rare::RigidTap);
-        }
-        if dwells(form) && fold_line(ui, "dwell", tr!("ui.cam_op_dwell"), form.dwell.trim()) {
-            my_defaults::row(doc, ui, form, Own::Dwell, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell))
-            });
-            shop_note(ui, &off, Rare::Dwell);
-        }
-    }
-    if s == StrategyChoice::Chamfer && fold_line(ui, "tip_offset", tr!("ui.cam_op_tip_offset"), form.tip_offset.trim()) {
-        my_defaults::row(doc, ui, form, Own::TipOffset, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset))
-        });
-        shop_note(ui, &off, Rare::TipOffset);
+    // Folded away or not, a chamfer is no tapping.
+    if s == StrategyChoice::Drill && form.hole_chamfer && CYCLES.get(form.cycle) == Some(&"tap") {
+        form.cycle = 0;
     }
     if s == StrategyChoice::ThreadMill && fold_line(ui, "thread", tr!("ui.cam_op_line_thread"), form.major.trim()) {
         draw_thread_more(doc, ui, form, &off);
-    }
-    if s == StrategyChoice::Bore {
-        bore_lines(doc, p, ui, form, &off);
-    }
-    if s == StrategyChoice::Engrave && fold_line(ui, "sharp", tr!("ui.cam_op_sharp_corners"), on_off(form.sharp_corners)) {
-        my_defaults::row(doc, ui, form, Own::SharpCorners, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_sharp_corners"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners))
-        });
     }
     if s.is_3d() {
         let more = lines_3d(doc, ui, form, &off);
@@ -7298,19 +7247,10 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
             press = more;
         }
     }
-    if s == StrategyChoice::Adaptive {
-        let bites = [tr!("ui.cam_op_heavy_bite_slow"), tr!("ui.cam_op_heavy_bite_even")];
-        if fold_line(ui, "heavy_bite", tr!("ui.cam_op_heavy_bite"), bites.get(form.heavy_bite).copied().unwrap_or_default()) {
-            my_defaults::row(doc, ui, form, Own::HeavyBite, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_heavy_bite"), |ui| {
-                    ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
-                })
-            });
-        }
-    }
-    if s.has_passes() || s == StrategyChoice::Chamfer {
+    if s.has_passes() {
         lead_line(doc, ui, form);
     }
+    // Folded away until it is needed (George, 2026-12-23).
     let comps = compensation_names(s);
     if comps.len() > 1 {
         form.compensation = form.compensation.min(comps.len() - 1);
@@ -7339,18 +7279,28 @@ fn draw_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Ope
 
 /// How the tool goes into and out of the cut.
 fn lead_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
-    let ramps = form.strategy.has_passes();
     let radius = form.lead_radius.trim();
-    let (name, summary) = if !ramps {
-        (tr!("ui.cam_op_lead_radius"), radius.to_string())
-    } else if form.ramp {
-        (tr!("ui.cam_op_line_lead"), tr!("ui.cam_op_line_lead_ramp", radius = radius, angle = form.ramp_angle.trim()).to_string())
+    let summary = if form.ramp {
+        tr!("ui.cam_op_line_lead_ramp", radius = radius, angle = form.ramp_angle.trim())
     } else {
-        (tr!("ui.cam_op_line_lead"), tr!("ui.cam_op_line_lead_plain", radius = radius).to_string())
-    };
-    if !fold_line(ui, "lead", name, &summary) {
+        tr!("ui.cam_op_line_lead_plain", radius = radius)
+    }
+    .to_string();
+    if !fold_line(ui, "lead", tr!("ui.cam_op_line_lead"), &summary) {
         return;
     }
+    lead_radius_row(doc, ui, form);
+    my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp))
+    });
+    if form.ramp {
+        my_defaults::row(doc, ui, form, Own::RampAngle, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle))
+        });
+    }
+}
+
+fn lead_radius_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     my_defaults::row(doc, ui, form, Own::LeadRadius, |ui, form| {
         let hover = match form.strategy {
             StrategyChoice::Chamfer => tr!("ui.cam_op_tip_chamfer_lead_radius"),
@@ -7358,16 +7308,6 @@ fn lead_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         };
         tip(ui, hover, |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
     });
-    if ramps {
-        my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp))
-        });
-        if form.ramp {
-            my_defaults::row(doc, ui, form, Own::RampAngle, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle))
-            });
-        }
-    }
 }
 
 /// How far the tool stays off everything it does not cut.
@@ -8202,16 +8142,12 @@ impl OperationForm {
 }
 
 impl Rare {
-    /// The line of the form it is on.
-    fn line(self) -> &'static str {
+    /// The line of the form it is folded in; `None` for a row of its own.
+    fn line(self) -> Option<&'static str> {
         match self {
-            Self::TipOffset => "tip_offset",
-            Self::Dwell => "dwell",
-            Self::RigidTap => "rigid",
-            Self::BoreFinish => "bore_finish",
-            Self::SpringPass => "spring",
-            Self::Tolerance => "tolerance",
-            Self::RadialPasses => "thread",
+            Self::Tolerance => Some("tolerance"),
+            Self::RadialPasses => Some("thread"),
+            Self::TipOffset | Self::Dwell | Self::RigidTap | Self::BoreFinish | Self::SpringPass => None,
         }
     }
 }
@@ -8285,47 +8221,103 @@ pub(crate) fn off_shop(doc: &Document, form: &OperationForm) -> Vec<(Rare, Strin
     off
 }
 
-/// The "not the shop default" note under `rare`'s row, when it is off. The row keeps its room
-/// when it is not, so typing a value never moves the rows under it.
+/// A box whose value the shop has a default for: another value says the shop's in the box's end, so
+/// typing never moves the rows under it.
+fn shop_box(ui: &mut egui::Ui, off: &[(Rare, String)], rare: Rare, label: &str, mut add: impl FnMut(&mut egui::Ui)) {
+    let shop = off.iter().find(|(r, _)| *r == rare).map(|(_, shop)| tr!("ui.cam_op_shop_has", value = shop).to_string());
+    ui_kit::boxes_row(ui, label, &[shop.as_deref().unwrap_or_default()], |ui, _| add(ui));
+}
+
+/// The same for a tick square, which has no room of its own: said under it.
 fn shop_note(ui: &mut egui::Ui, off: &[(Rare, String)], rare: Rare) {
-    match off.iter().find(|(r, _)| *r == rare) {
-        Some((_, shop)) => {
-            ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+    if let Some((_, shop)) = off.iter().find(|(r, _)| *r == rare) {
+        ui_kit::status_line(ui, &tr!("ui.cam_op_not_shop_default", value = shop), ui_kit::StatusTone::Warning);
+    }
+}
+
+/// What is rarely changed and is one box or one tick square: a row of its own at the end of the
+/// section it belongs to. A line that opens would say its name twice and take more height.
+fn single_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let off = off_shop(doc, form);
+    match form.strategy {
+        StrategyChoice::Drill => {
+            if CYCLES.get(form.cycle) == Some(&"tap") {
+                my_defaults::row(doc, ui, form, Own::RigidTap, |ui, form| {
+                    tip(ui, tr!("ui.cam_op_tip_rigid"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_rigid"), &mut form.rigid))
+                });
+                shop_note(ui, &off, Rare::RigidTap);
+            }
+            if dwells(form) {
+                my_defaults::row(doc, ui, form, Own::Dwell, |ui, form| {
+                    tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| {
+                        shop_box(ui, &off, Rare::Dwell, tr!("ui.cam_op_dwell"), |ui| {
+                            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell);
+                        });
+                    })
+                });
+            }
+            hole_chamfer_rows(ui, form);
         }
-        None => note_room(ui),
+        StrategyChoice::Chamfer => {
+            my_defaults::row(doc, ui, form, Own::TipOffset, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_tip_offset"), |ui| {
+                    shop_box(ui, &off, Rare::TipOffset, tr!("ui.cam_op_tip_offset"), |ui| {
+                        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tip_offset"), &mut form.tip_offset);
+                    });
+                })
+            });
+            lead_radius_row(doc, ui, form);
+        }
+        StrategyChoice::Bore => bore_rows(doc, p, ui, form, &off),
+        StrategyChoice::Engrave => {
+            my_defaults::row(doc, ui, form, Own::SharpCorners, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_sharp_corners"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_sharp_corners"), &mut form.sharp_corners))
+            });
+        }
+        StrategyChoice::Adaptive => {
+            let bites = [tr!("ui.cam_op_heavy_bite_slow"), tr!("ui.cam_op_heavy_bite_even")];
+            my_defaults::row(doc, ui, form, Own::HeavyBite, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_heavy_bite"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_heavy_bite"), "cam_op_heavy_bite", &mut form.heavy_bite, &bites)
+                })
+            });
+        }
+        StrategyChoice::Adaptive3d => {
+            tolerance_row(doc, ui, form, &off);
+            // A trial: no default of its own, so no toolpath is on it unless it was ticked there.
+            tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
+        }
+        _ => {}
     }
 }
 
-/// The room of a one-line note there is nothing to say in now.
-fn note_room(ui: &mut egui::Ui) {
-    let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
-    let tall = ui.fonts_mut(|fonts| fonts.row_height(&font));
-    ui.allocate_exact_size(egui::vec2(0.0, tall), egui::Sense::hover());
+fn tolerance_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
+    my_defaults::row(doc, ui, form, Own::Tolerance, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| {
+            shop_box(ui, off, Rare::Tolerance, tr!("ui.cam_op_tolerance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance);
+            });
+        })
+    });
 }
 
-/// A bore's pitch, finishing turns and spring pass, on lines of their own.
-fn bore_lines(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
+/// A bore's pitch, finishing turns and spring pass.
+fn bore_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, off: &[(Rare, String)]) {
     let pitch_hint = bore_pitch_hint(doc, p, form);
-    let pitch = if form.bore_pitch.trim().is_empty() { pitch_hint.as_str() } else { form.bore_pitch.trim() }.to_string();
-    if fold_line(ui, "bore_pitch", tr!("ui.cam_op_bore_pitch"), &pitch) {
-        my_defaults::row(doc, ui, form, Own::BorePitch, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_bore_pitch"), |ui| {
-                ui_kit::hint_row_positive(ui, tr!("ui.cam_op_bore_pitch"), &mut form.bore_pitch, &pitch_hint)
-            })
-        });
-    }
-    if fold_line(ui, "bore_finish", tr!("ui.cam_op_bore_finish"), form.bore_finish.trim()) {
-        my_defaults::row(doc, ui, form, Own::BoreFinish, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, ""))
-        });
-        shop_note(ui, off, Rare::BoreFinish);
-    }
-    if fold_line(ui, "spring", tr!("ui.cam_op_spring_pass"), on_off(form.spring_pass)) {
-        my_defaults::row(doc, ui, form, Own::SpringPass, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass))
-        });
-        shop_note(ui, off, Rare::SpringPass);
-    }
+    my_defaults::row(doc, ui, form, Own::BorePitch, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_bore_pitch"), |ui| ui_kit::hint_row_positive(ui, tr!("ui.cam_op_bore_pitch"), &mut form.bore_pitch, &pitch_hint))
+    });
+    my_defaults::row(doc, ui, form, Own::BoreFinish, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_bore_finish"), |ui| {
+            shop_box(ui, off, Rare::BoreFinish, tr!("ui.cam_op_bore_finish"), |ui| {
+                ui_kit::text_row(ui, tr!("ui.cam_op_bore_finish"), &mut form.bore_finish, "");
+            });
+        })
+    });
+    my_defaults::row(doc, ui, form, Own::SpringPass, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass))
+    });
+    shop_note(ui, off, Rare::SpringPass);
 }
 
 /// Speed, feeds and coolant: filled from the tool, so they sit in the fold.
@@ -8801,35 +8793,23 @@ fn lines_3d(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off: &[
             });
         }
     }
-    let finishing = form.strategy != StrategyChoice::Adaptive3d;
-    let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
-    let way = directions.get(form.cut_direction).copied().unwrap_or_default();
-    let (name, summary) = if finishing {
-        (tr!("ui.cam_op_line_direction"), format!("{way}, {}", form.tolerance.trim()))
-    } else {
-        (tr!("ui.cam_op_tolerance"), form.tolerance.trim().to_string())
-    };
-    if fold_line(ui, "tolerance", name, &summary) {
-        if finishing {
+    // Roughing cuts one way or both by its own box, and has its tolerance with the passes.
+    if form.strategy != StrategyChoice::Adaptive3d {
+        let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
+        let way = directions.get(form.cut_direction).copied().unwrap_or_default();
+        if fold_line(ui, "tolerance", tr!("ui.cam_op_line_direction"), &format!("{way}, {}", form.tolerance.trim())) {
             my_defaults::row(doc, ui, form, Own::CutDirection, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {
                     ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
                 })
             });
+            if matches!(form.strategy, StrategyChoice::SteepShallow | StrategyChoice::Contour3d) {
+                my_defaults::row(doc, ui, form, Own::Spiral, |ui, form| {
+                    tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral))
+                });
+            }
+            tolerance_row(doc, ui, form, off);
         }
-        if matches!(form.strategy, StrategyChoice::SteepShallow | StrategyChoice::Contour3d) {
-            my_defaults::row(doc, ui, form, Own::Spiral, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_spiral"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spiral"), &mut form.spiral))
-            });
-        }
-        my_defaults::row(doc, ui, form, Own::Tolerance, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance))
-        });
-        shop_note(ui, off, Rare::Tolerance);
-    }
-    // A trial: no default of its own, so no toolpath is on it unless it was ticked there.
-    if !finishing && fold_line(ui, "new_passes", tr!("ui.cam_op_new_passes"), on_off(form.new_passes)) {
-        tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
     }
     press
 }
@@ -8926,9 +8906,12 @@ fn draw_thread_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm,
         })
     });
     my_defaults::row(doc, ui, form, Own::RadialPasses, |ui, form| {
-        tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, ""))
+        tip(ui, tr!("ui.cam_op_tip_radial_passes"), |ui| {
+            shop_box(ui, off, Rare::RadialPasses, tr!("ui.cam_op_radial_passes"), |ui| {
+                ui_kit::text_row(ui, tr!("ui.cam_op_radial_passes"), &mut form.radial_passes, "");
+            });
+        })
     });
-    shop_note(ui, off, Rare::RadialPasses);
     my_defaults::row(doc, ui, form, Own::SpringPass, |ui, form| {
         tip(ui, tr!("ui.cam_op_tip_spring_pass"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_spring_pass"), &mut form.spring_pass))
     });

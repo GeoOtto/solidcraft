@@ -8,7 +8,7 @@
     "ui.cam_op_drill_to_deep": "{to}, {depth}",
     "ui.cam_op_drill_to_deepest": "{to}, up to {depth}",
     "ui.cam_op_drill_to_hole": "Hole depth",
-    "ui.cam_op_drill_to_stock": "Bottom of the stock",
+    "ui.cam_op_drill_to_stock": "Stock bottom",
     "ui.cam_op_tip_break_through": "How much farther the tool goes past the bottom.",
     "ui.cam_op_tip_drill_feed_height": "R plane: where the canned cycle starts feeding, measured up from each hole's top.",
     "ui.cam_op_tip_drill_to": "How deep a through hole goes: to the end of the hole in the part, or on through the stock left under it. A blind hole always keeps its own depth. The number is how deep the tool goes below the top of the hole, with its point and Break through.",

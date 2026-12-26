@@ -3858,13 +3858,18 @@ fn a_saved_operation_with_a_row_off_the_shop_default_opens_the_more_fold() {
     chamfer.tip_offset = "1 mm".into();
     assert_eq!(off_shop(doc, &chamfer).first().map(|o| o.0), Some(Rare::TipOffset));
 
+    let mut parallel = OperationForm::new(doc, &p, &setup, StrategyChoice::Parallel).seeded(doc, &p, Some(shop));
+    assert!(off_shop(doc, &parallel).is_empty());
+    parallel.tolerance = "0.7 mm".into();
+    assert_eq!(off_shop(doc, &parallel).first().map(|o| o.0), Some(Rare::Tolerance));
+
     // Drawn: the fold opens once for a row in it that is off, and a new one stays closed. A
-    // drill's dwell is by its speeds, in sight, so it opens nothing.
+    // drill's dwell and a chamfer's tip offset are rows in sight, so they open nothing.
     let mut h = crate::scenario::Harness::new();
     *h.app = app;
     h.app.home.open = false;
     crate::manufacture_window::open(&mut h.app);
-    for (form, opens) in [(new, false), (saved, false), (chamfer, true)] {
+    for (form, opens) in [(new, false), (saved, false), (chamfer, false), (parallel, true)] {
         h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
         h.frames(2);
         let opened = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
@@ -4399,7 +4404,7 @@ fn a_tap_says_when_its_feed_is_not_its_pitch() {
 fn drill_to_says_how_deep_the_tool_goes() {
     let (mut app, setup) = job();
     let mut drill = end_mill();
-    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr6"), json!(9), json!("drill"), json!(118.0));
+    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr6"), json!(9), json!("drill"), json!(118f64.to_radians()));
     (drill["diameter"], drill["shaft_diameter"]) = (json!(6.0), json!(6.0));
     run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
     run(&mut app, "solid.cylinder", json!({"diameter": 6, "height": 30, "base": [21, 8, -5], "operation": "cut", "targets": ["Part"]}));
@@ -5295,11 +5300,12 @@ fn no_row_name_is_cut_short_in_a_narrow_panel() {
 }
 
 /// Pictures of every form in narrow panels, its lines closed and open, for a person to look at: set
-/// the folder to write them to. The 2D Contour has two loops picked.
+/// the folder to write them to. The 2D Contour has two loops picked, the Drill a hole.
 #[test]
 fn narrow_panel_evidence() {
     use crate::manufacture_window::{Form, form_content, open};
     use StrategyChoice as S;
+    use cad_geom::det::DetMath;
     let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
     let (mut app, setup) = job();
     app.preferences.default_units = "in".into();
@@ -5340,6 +5346,11 @@ fn narrow_panel_evidence() {
                     live_pick(&mut app, &mut form, false);
                     refresh_shown(&app, &mut form);
                 }
+            }
+            if kind == S::Drill {
+                click_edge(&mut app, |q| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && q.z > 19.9);
+                live_pick(&mut app, &mut form, false);
+                (form.drill_depth, form.dwell) = (usize::from(all), "0.5".into());
             }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
@@ -6208,6 +6219,45 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     });
     refresh_shown(&app, &mut form);
     assert!(form.sides.keys().all(|pick| form.geometry.contains(pick)), "{:?}", form.sides);
+}
+
+/// A loop whose side is a guess says so until a person has looked: a press on the side it is on
+/// already is a look too (Vera, 2026-12-26).
+#[test]
+fn a_press_on_the_side_a_loop_is_on_settles_a_guessed_one() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    form.unread_sides = form.geometry.iter().cloned().collect();
+    assert_eq!((super::unread_loops(&form), form.side), (vec![0], 0));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut time = 0.0;
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            show(&mut app, ui, &p, form, &mut None, &mut None);
+        });
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree").nodes
+    };
+    for _ in 0..3 {
+        frame(&mut form, vec![]);
+    }
+    let nodes = frame(&mut form, vec![]);
+    let out = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_pick_out"))).and_then(|(_, n)| n.bounds()).expect("Out on the loop's line");
+    let at = egui::pos2(((out.x0 + out.x1) / 2.0) as f32, ((out.y0 + out.y1) / 2.0) as f32);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+        frame(&mut form, events);
+    }
+    assert!(super::unread_loops(&form).is_empty(), "{:?}", form.unread_sides);
+    assert_eq!((form.side, form.side_set), (0, true));
 }
 
 /// The same part's slot, 2026-12-25: from straight above the edge under the mouse is the wall's top
