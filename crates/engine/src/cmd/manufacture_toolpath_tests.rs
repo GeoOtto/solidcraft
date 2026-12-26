@@ -5826,8 +5826,187 @@ fn a_counterbore_bored_with_its_through_hole_keeps_its_floor_until_a_bottom_is_t
         let low = wide.map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
         assert!((low - counterbore).abs() < 1e-6, "{low} not {counterbore}");
         let through = moves.iter().map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
-        assert!(through.abs() < 1e-6, "the hole goes through: {through}");
+        // Left to its own bottom the through hole is gone past, .5 mm with a flat mill.
+        let past = if counterbore > 0.0 { 0.5 / IN } else { 0.0 };
+        assert!((through + past).abs() < 1e-6, "the hole goes through: {through}");
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+}
+
+/// The lowest a bore of `holes` with `tool` goes (mm), and what it says of ends left tight or blocked:
+/// each hole left to its own bottom, `past` its `break_through`.
+fn bored_past(s: &mut Session, setup: &str, tool: &str, holes: &Value, past: Option<f64>) -> (f64, Vec<(String, Vec<f64>)>) {
+    let mut kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "passes": each_to_its_own(passes(25.4, 0.0))});
+    if let Some(past) = past {
+        kind["break_through"] = json!(past);
+    }
+    let op = add_op_with(s, setup, tool, kind);
+    let made = run(s, "cam.operation.generate", json!({"operation": op}));
+    assert!(made.is_object());
+    let low = moves_of(s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    let said = findings_of_bore(s, &op);
+    run(s, "cam.operation.delete", json!({"operation": op}));
+    (low, said)
+}
+
+fn findings_of_bore(s: &Session, op: &str) -> Vec<(String, Vec<f64>)> {
+    let st = s.world_state().unwrap();
+    let (toolpath, _, _) = toolpath_with(s, &st, op, Stop::NEVER).unwrap();
+    let notes = toolpath.findings.iter().filter_map(|f| match &f.kind {
+        FindingKind::Note { text, lengths } if text.contains("stays tight") || text.contains("closer than") => Some((text.clone(), lengths.clone())),
+        _ => None,
+    });
+    notes.collect()
+}
+
+/// The plate of [`counterbored_inch_plate`] with mills of .02 corner and ball ends beside its tools.
+fn plate_with_round_mills() -> (Session, String, String, String) {
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let mut round: Vec<Value> = vec![end_mill("bull"), end_mill("ball")];
+    for (k, t) in round.iter_mut().enumerate() {
+        t["number"] = json!(20 + k);
+        for size in ["diameter", "shaft_diameter"] {
+            t[size] = json!(4.7625);
+        }
+        for length in ["flute_length", "shoulder_length", "body_length"] {
+            t[length] = json!(50.0);
+        }
+    }
+    round[0]["kind"] = json!("bull_nose_end_mill");
+    round[0]["corner_radius"] = json!(0.508);
+    round[1]["kind"] = json!("ball_end_mill");
+    run(&mut s, "cam.tools.add", json!({"tools": round}));
+    (s, setup, hole, bore)
+}
+
+/// A through hole bored to its very end kept the tool's corner radius: .004 a side tight over the
+/// last .012, and nothing said so (George's trial part, 2026-12-25). It goes past the end now, and a
+/// typed number too small for the corner is said. The counterbore over it keeps its floor.
+#[test]
+fn a_bore_goes_past_a_through_holes_end_by_the_tools_corner() {
+    let (mut s, setup, hole, bore) = plate_with_round_mills();
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} not {b}");
+    for (tool, past) in [("mill", 0.5), ("bull", 1.008), ("ball", 2.88125)] {
+        let (low, said) = bored_past(&mut s, &setup, tool, &json!([hole]), None);
+        near(low, -past);
+        assert!(said.is_empty(), "{tool}: {said:?}");
+        let floor = 0.704 * 25.4;
+        for typed in [None, Some(9.525)] {
+            let (low, said) = bored_past(&mut s, &setup, tool, &json!([bore]), typed);
+            near(low, floor);
+            assert!(said.is_empty(), "{tool}: a counterbore's floor is no through hole's end: {said:?}");
+        }
+    }
+    near(bored_past(&mut s, &setup, "bull", &json!([hole]), Some(9.525)).0, -9.525);
+    for (typed, tight) in [(0.0, 0.508), (0.1, 0.408), (0.4, 0.108)] {
+        let (low, said) = bored_past(&mut s, &setup, "bull", &json!([hole]), Some(typed));
+        near(low, -typed);
+        let [(text, lengths)] = &said[..] else { panic!("{said:?}") };
+        assert!(text.contains("a through hole stays tight") && text.contains("Break through"), "{text}");
+        near(lengths[0], tight);
+        near(lengths[1], 0.508);
+    }
+    for typed in [0.508, 0.6] {
+        assert!(bored_past(&mut s, &setup, "bull", &json!([hole]), Some(typed)).1.is_empty());
+    }
+    assert!(bored_past(&mut s, &setup, "mill", &json!([hole]), Some(0.0)).1.is_empty(), "a flat mill leaves nothing");
+    // A bottom typed for all is kept to, and said where it leaves the corner in the hole.
+    for (bottom, tight) in [(0.0, Some(0.508)), (-0.3, Some(0.208)), (-0.508, None), (-3.0, None), (5.0, None)] {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": passes(25.4, bottom)});
+        let op = add_op_with(&mut s, &setup, "bull", kind);
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        near(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), bottom);
+        let said = findings_of_bore(&s, &op);
+        assert_eq!(said.len(), usize::from(tight.is_some()), "{bottom}: {said:?}");
+        if let (Some(tight), Some((text, lengths))) = (tight, said.first()) {
+            assert!(text.contains("Clear the Bottom box"), "{text}");
+            near(lengths[0], tight);
+        }
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+}
+
+/// Another body of the part right under a hole is its floor; one a little lower is said where the
+/// typed number would go into it.
+#[test]
+fn a_bore_does_not_go_past_its_end_into_another_body_of_the_part() {
+    for (gap, open) in [(0.0, false), (2.0, true)] {
+        let (mut s, _, hole, _) = plate_with_round_mills();
+        let base = json!({"length": 3, "width": 2, "height": 0.5, "corner": [0, 0, -12.7 - gap], "operation": "new", "body_name": "Base"});
+        run(&mut s, "solid.box", base);
+        let around = json!({"side": 2.54, "top": 1.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 60, "part_bodies": ["Part", "Base"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let (low, said) = bored_past(&mut s, &setup, "bull", &json!([hole]), None);
+        assert!((low + if open { 1.008 } else { 0.0 }).abs() < 1e-6, "{gap}: {low}");
+        assert!(said.is_empty(), "{said:?}");
+        let (low, said) = bored_past(&mut s, &setup, "bull", &json!([hole]), Some(9.525));
+        assert!(low.abs() < 1e-6, "{gap}: {low}");
+        assert_eq!(said.len(), usize::from(open), "{gap}: {said:?}");
+    }
+}
+
+/// A parallel under the hole: the bore past the hole's end goes into it, and that is said in red with
+/// how far, as for a drill. One lower than the bore goes says nothing.
+#[test]
+fn a_bore_past_its_end_into_a_parallel_is_said() {
+    for (gap, hit) in [(0.0, true), (3.0, false)] {
+        let (mut s, _, hole, _) = plate_with_round_mills();
+        let parallel = json!({"length": 3, "width": 2, "height": 0.5, "corner": [0, 0, -12.7 - gap], "operation": "new", "body_name": "Parallel"});
+        run(&mut s, "solid.box", parallel);
+        let around = json!({"side": 2.54, "top": 1.0, "bottom": 0.0});
+        let p = json!({"op_number": 60, "part_bodies": ["Part"], "fixture_bodies": ["Parallel"], "stock_around": around});
+        let setup = run(&mut s, "cam.setup.create", p)["setup"].as_str().unwrap().to_string();
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": each_to_its_own(passes(25.4, 0.0))});
+        let op = add_op_with(&mut s, &setup, "bull", kind);
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        assert!(!moves_of(&mut s, &op).is_empty(), "it is cut all the same");
+        let st = s.world_state().unwrap();
+        let (toolpath, _, _) = toolpath_with(&s, &st, &op, Stop::NEVER).unwrap();
+        let depth = |f: &Finding| if let FindingKind::DrillsIntoFixture { depth, .. } = &f.kind { Some(*depth) } else { None };
+        let into: Vec<f64> = toolpath.findings.iter().filter_map(depth).collect();
+        assert_eq!(into.len(), usize::from(hit), "{gap}: {:?}", toolpath.findings);
+        assert!(into.iter().all(|d| (d - 1.008).abs() < 0.05), "{into:?}");
+    }
+}
+
+/// A hole drilled to the part's own end is still what a bore going past that end starts from: under
+/// it is air, or only a skin of the stock.
+#[test]
+fn a_bore_past_its_end_starts_from_the_hole_drilled_to_that_end() {
+    for (under, tip, open) in [(0.0, 0.0, true), (6.0, 0.0, true), (6.0, -3.0, false)] {
+        let (mut s, _, hole, _) = plate_with_round_mills();
+        let mut small = end_mill("small");
+        for size in ["diameter", "shaft_diameter"] {
+            small[size] = json!(6.0);
+        }
+        small["number"] = json!(30);
+        small["kind"] = json!("drill");
+        small["tip_angle"] = json!(118.0_f64.to_radians());
+        for length in ["flute_length", "shoulder_length", "body_length"] {
+            small[length] = json!(60.0);
+        }
+        run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+        let around = json!({"side": 2.54, "top": 1.0, "bottom": under});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 60, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": tip == 0.0});
+        let drill = add_op_with(&mut s, &setup, "small", drill);
+        run(&mut s, "cam.operation.generate", json!({"operation": drill}));
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [hole], "passes": each_to_its_own(passes(25.4, 0.0))});
+        let op = add_op_with(&mut s, &setup, "bull", kind);
+        let st = s.world_state().unwrap();
+        let program = s.doc.manufacture.clone();
+        let setup = program.setups.iter().find(|x| x.id == setup).unwrap();
+        let oi = setup.operations.iter().position(|o| o.id == op).unwrap();
+        let frame = Frame::of_wcs(&setup.wcs).unwrap();
+        let strategy = strategy_of(&setup.operations[oi]).unwrap();
+        let (mut g, _, _) = geometry(&st, setup, &frame, strategy, program.tool("bull").unwrap()).unwrap();
+        assert!(bore_starts(&s, &st, setup, oi, &frame, strategy, true, &mut g, Stop::NEVER));
+        let b = &g.bores[0];
+        assert!((b.past_end - 1.008).abs() < 1e-9);
+        assert_eq!(b.start_diameter, Some(6.0));
+        assert_eq!(b.start_bottom.is_none(), open, "{under} {tip}: {:?}", b.start_bottom);
     }
 }
 
@@ -7546,13 +7725,14 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         let g = geometry_of(&s, &op).unwrap();
         assert!(g.paths.len() == pieces && g.paths.iter().flatten().all(|q| matches!(q, Seg2::Arc { .. })), "{:?}", g.paths);
     }
-    // Counterbore and through holes in one Bore, nobody having typed a bottom: each to its own
+    // Counterbore and through holes in one Bore, nobody having typed a bottom: each to its own,
+    // the through holes .5 mm past it for the sharp cutter (Bore's break through, 2026-12-25)
     // (Bill's check, 2026-12-23: all went to Z-1 and the part check showed 50 gouges).
     let picks = [walls(1.0, 0.3125, 0.0, -0.375), walls(1.0, 0.203125, -0.375, -1.0), walls(2.0, 0.125, 0.0, -1.0)].concat();
     let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": each_to_its_own(heights(0.0, -1.0))});
     let op = add_op(&mut s, &setup, kind);
     let ends: Vec<f64> = geometry_of(&s, &op).unwrap().bores.iter().map(|b| b.bottom.unwrap() / i).collect();
-    assert!(ends.len() == 3 && ends.iter().zip([-0.375, -1.0, -1.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{ends:?}");
+    assert!(ends.len() == 3 && ends.iter().zip([-0.375, -1.0 - 0.5 / i, -1.0 - 0.5 / i]).all(|(a, b)| (a - b).abs() < 1e-4), "{ends:?}");
     // The section read for a loosely written file has the round holes as arcs too.
     let halfway = solidcraft_math::Plane { origin: Vec3::new(0.0, 0.0, -0.7 * i), x: Vec3::X, y: Vec3::Y };
     let joined = resolve::section_regions_joined(&Solidcore, &b.body, &halfway, 1e-4).unwrap();

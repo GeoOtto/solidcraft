@@ -1976,6 +1976,16 @@ fn lowest_of(frame: &Frame, b: &ModelBody) -> f64 {
     })
 }
 
+/// The highest `b` can reach along the tool axis: its box's corners. Over any number when the box
+/// can't be read.
+fn highest_of(frame: &Frame, b: &ModelBody) -> f64 {
+    let z = |p: [f64; 3]| frame.height(Vec3::from(p));
+    b.body.exact_bounds().map_or(f64::INFINITY, |b| {
+        let (lo, hi) = (arr(b.min), arr(b.max));
+        (0..8).map(|i| z([0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))).fold(f64::NEG_INFINITY, f64::max)
+    })
+}
+
 /// Whether the four points round the axis at 0.95 of the radius are all outside `b` at height `z`.
 fn air_round(frame: &Frame, b: &ModelBody, at: [f64; 2], z: f64, radius: f64) -> bool {
     let r = OPEN_RADIUS * radius;
@@ -3500,7 +3510,7 @@ fn geometry(
                 }
             }
         }
-        Strategy::Bore { holes, internal, passes, .. } => {
+        Strategy::Bore { holes, internal, passes, break_through, .. } => {
             // The form filled the bottom in and nobody typed one: each wall is bored to its own
             // foot, so a counterbore picked with the through holes keeps its floor.
             let own = passes.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
@@ -3523,21 +3533,34 @@ fn geometry(
                 let walls: Vec<_> = located.iter().map(|l| l.as_ref().ok().copied()).collect();
                 bored_into_the_part(frame, &walls, passes.bottom + passes.axial_stock_to_leave, tool)
             });
+            // Past the end of each hole that is open below, so the tool's corner leaves it no tight ring.
+            let past_ends = if *internal {
+                let walls: Vec<_> = located.iter().map(|l| l.as_ref().ok().copied()).collect();
+                let bottom = (!own).then_some(passes.bottom);
+                let (past_ends, tight) = past_open_ends(st, bodies, frame, &walls, bottom, *break_through, tool);
+                read_notes.extend(tight);
+                past_ends
+            } else {
+                vec![0.0; holes.len()]
+            };
             for (n, (reference, located)) in holes.iter().zip(located).enumerate() {
                 let mut past = past_each.get_mut(n).and_then(Option::take);
                 let found = located.and_then(|(b, i)| {
-                    let ends = foot(b, i);
+                    let past_end = past_ends.get(n).copied().unwrap_or(0.0);
+                    let ends = foot(b, i).map(|z| z - past_end);
                     let bottom = ends.unwrap_or(passes.bottom) + passes.axial_stock_to_leave;
                     // A whole round hole is bored as before; inside, any other wall (a slot's
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
                     match bore_hole(frame, b, i, reference, *internal, bottom) {
-                        Ok(h) if h.full || !*internal => Ok((Some(BoreHole { bottom: ends, ..h }), None, ends, b.name.clone())),
+                        Ok(h) if h.full || !*internal => Ok((Some(BoreHole { bottom: ends, past_end, ..h }), None, ends, b.name.clone())),
                         Ok(h) if h.cone.is_some() => Err(format!("`{reference}`: the cone does not go all the way round, so it can't be bored")),
                         Ok(h) => {
                             let w = wall_loop(frame, b, i, reference)?;
                             // A hole whose wall is in free-form halves is one whole hole.
                             Ok(match round_loop(&w) {
-                                Some((at, diameter)) => (Some(BoreHole { at, diameter, full: true, bottom: ends, ..h }), None, ends, b.name.clone()),
+                                Some((at, diameter)) => {
+                                    (Some(BoreHole { at, diameter, full: true, bottom: ends, past_end, ..h }), None, ends, b.name.clone())
+                                }
                                 None => (None, Some(w), ends, b.name.clone()),
                             })
                         }
@@ -3945,7 +3968,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
     let floor = internal
         && (bottom > foot + UNDER_FLOOR
             || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
-    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None })
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None, past_end: 0.0 })
 }
 
 /// How far a bore may go past its wall's foot without a word (mm, about .002 in): a typed depth is
@@ -3983,47 +4006,163 @@ fn bored_into_the_part(frame: &Frame, walls: &[Option<(&ModelBody, usize)>], bot
         let lowest = lowest_of(frame, b);
         for (n, wall) in walls.iter().enumerate() {
             let Some((_, face)) = wall.filter(|(o, _)| std::ptr::eq(*o, b)) else { continue };
-            let round = pieces.get(face).into_iter().flatten().copied().filter(|p| *p != face);
-            let faces: Vec<usize> = std::iter::once(face).chain(round).collect();
-            let of_wall = |fs: &[u32]| fs.iter().any(|f| faces.contains(&(*f as usize)));
-            let points: Vec<[f64; 3]> = edges.iter().filter(|(fs, _)| of_wall(fs)).flat_map(|(_, pts)| pts.iter().map(|p| arr(*p))).collect();
+            let points = wall_points(&edges, &pieces, face);
             digs.extend(under_wall(frame, b, face, &points, bottom, lowest, tool).map(|u| (n, u)));
         }
-        // One point a wall finds nearly every floor; the rest are asked only where it didn't.
-        for (from, to) in [(0, 1), (1, usize::MAX)] {
-            let asked: Vec<(usize, usize)> = digs
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, u))| !u.into)
-                .flat_map(|(d, (_, u))| (from..to.min(u.starts.len())).map(move |k| (d, k)))
-                .collect();
-            let points: Vec<Vec3> = asked.iter().map(|(d, k)| Vec3::from(digs[*d].1.starts[*k].at)).collect();
-            for ((d, k), class) in asked.into_iter().zip(classes_of(b, &points)) {
-                let u = &mut digs[d].1;
-                u.into |= class == Some(solidcraft_kernel::PointClass::Inside);
-                u.starts[k].air = class == Some(solidcraft_kernel::PointClass::Outside);
-            }
-        }
-        // Air just under the foot: what the tool comes to further down.
-        let down = Vec3::from([0, 1, 2].map(|i| -frame.z[i]));
-        let asked: Vec<(usize, f64, Vec3)> = digs
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, u))| !u.into)
-            .flat_map(|(d, (_, u))| u.starts.iter().filter(|p| p.air && p.deepest).map(move |p| (d, p.reach, Vec3::from(p.at))))
-            .collect();
-        let rays: Vec<(Vec3, Vec3)> = asked.iter().map(|(_, _, from)| (*from, down)).collect();
-        // The kernel reads the whole body for a call, one with no rays too.
-        let hits = if rays.is_empty() { Vec::new() } else { b.body.fire_rays(&rays) };
-        for ((d, reach, _), hit) in asked.into_iter().zip(hits) {
-            digs[d].1.into |= matches!(hit, Ok(Some(hit)) if hit.depth + OFF_THE_WALL < reach);
-        }
+        meets(frame, b, &mut digs);
         for (n, u) in digs.into_iter().filter(|(_, u)| u.into) {
             let text = "Goes {} deeper than this pick's own bottom, into the part: the Bottom typed is for every pick. Clear the Bottom box and each stops at its own.";
             all[n] = Some(Past { deeper: u.deeper, said: Finding { at: u.foot, kind: FindingKind::note(text, &[u.deeper]) } });
         }
     }
     all
+}
+
+/// Marks which of `digs` (each with its wall's place in the picks) run into the metal of `b`.
+fn meets(frame: &Frame, b: &ModelBody, digs: &mut [(usize, UnderWall)]) {
+    // One point a wall finds nearly every floor; the rest are asked only where it didn't.
+    for (from, to) in [(0, 1), (1, usize::MAX)] {
+        let asked: Vec<(usize, usize)> = digs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, u))| !u.into)
+            .flat_map(|(d, (_, u))| (from..to.min(u.starts.len())).map(move |k| (d, k)))
+            .collect();
+        let points: Vec<Vec3> = asked.iter().map(|(d, k)| Vec3::from(digs[*d].1.starts[*k].at)).collect();
+        for ((d, k), class) in asked.into_iter().zip(classes_of(b, &points)) {
+            let u = &mut digs[d].1;
+            u.into |= class == Some(solidcraft_kernel::PointClass::Inside);
+            u.starts[k].air = class == Some(solidcraft_kernel::PointClass::Outside);
+        }
+    }
+    // Air just under the foot: what the tool comes to further down.
+    let down = Vec3::from([0, 1, 2].map(|i| -frame.z[i]));
+    let asked: Vec<(usize, f64, Vec3)> = digs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, u))| !u.into)
+        .flat_map(|(d, (_, u))| u.starts.iter().filter(|p| p.air && p.deepest).map(move |p| (d, p.reach, Vec3::from(p.at))))
+        .collect();
+    let rays: Vec<(Vec3, Vec3)> = asked.iter().map(|(_, _, from)| (*from, down)).collect();
+    // The kernel reads the whole body for a call, one with no rays too.
+    let hits = if rays.is_empty() { Vec::new() } else { b.body.fire_rays(&rays) };
+    for ((d, reach, _), hit) in asked.into_iter().zip(hits) {
+        digs[d].1.into |= matches!(hit, Ok(Some(hit)) if hit.depth + OFF_THE_WALL < reach);
+    }
+}
+
+/// The least reach (mm) a hole's end is read to be open below: a break through of less is asked as
+/// this much, so a floor right under the wall is met.
+const LEAST_REACH: f64 = 0.2;
+
+/// Less of a hole than this left tight at its end (mm) is not worth a word.
+const TIGHT: f64 = 1e-3;
+
+/// How far (mm) past its own foot each of `walls` (a body and a face of it) is bored, 0 for one that
+/// is not open below for that far (a blind hole, a counterbore, one that ends on another of the
+/// part's `bodies`), and what to say where the tool's corner radius leaves the end of an open one
+/// tight. `typed`: the `break_through` asked for, else [`Tool::bore_break_through`]. `bottom`: one
+/// typed for every pick, which is kept to: nothing goes past, and only the line is made.
+fn past_open_ends(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    walls: &[Option<(&ModelBody, usize)>],
+    bottom: Option<f64>,
+    typed: Option<f64>,
+    tool: &Tool,
+) -> (Vec<f64>, Vec<Finding>) {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let past = typed.unwrap_or_else(|| tool.bore_break_through());
+    let round = tool.round_end().clamp(0.0, 0.5 * tool.diameter.max(0.0));
+    let mut ends = vec![0.0; walls.len()];
+    let mut owners: Vec<&ModelBody> = Vec::new();
+    for (b, _) in walls.iter().flatten() {
+        if !owners.iter().any(|o| std::ptr::eq(*o, *b)) {
+            owners.push(b);
+        }
+    }
+    let mut tight: Vec<(f64, [f64; 3])> = Vec::new();
+    let mut blocked: Vec<usize> = Vec::new();
+    for b in owners {
+        let (edges, pieces) = (b.edge_points(), b.face_pieces());
+        let lowest = lowest_of(frame, b);
+        let (mut at_the_end, mut higher): (Vec<(usize, UnderWall)>, Vec<(usize, UnderWall)>) = Default::default();
+        for (n, wall) in walls.iter().enumerate() {
+            let Some((_, face)) = wall.filter(|(o, _)| std::ptr::eq(*o, b)) else { continue };
+            let points = wall_points(&edges, &pieces, face);
+            let Some((foot, _)) = span(points.iter().map(|p| frame.height(Vec3::from(*p)))) else { continue };
+            // A bottom typed well short of the hole's end was not meant to go through it, and one
+            // the whole corner past it leaves nothing.
+            let reach = match bottom {
+                Some(z) if foot - z < -PAST_FOOT || foot - z >= round - TIGHT => continue,
+                Some(_) => round,
+                None => past.max(round),
+            };
+            // Every place under it is asked, also where the wall ends as low as its body.
+            let Some(u) = under_wall(frame, b, face, &points, foot - reach.max(LEAST_REACH), f64::NEG_INFINITY, tool) else { continue };
+            if foot - lowest <= OFF_THE_WALL { at_the_end.push((n, u)) } else { higher.push((n, u)) }
+        }
+        if !higher.is_empty() {
+            meets(frame, b, &mut higher);
+        }
+        let mut digs = at_the_end;
+        digs.append(&mut higher);
+        // The part's other bodies: one right under the hole is its floor.
+        for other in bodies.iter().filter_map(|name| st.body(name)).filter(|o| !std::ptr::eq(*o, b) && !o.body.is_mesh()) {
+            let (low, high) = (lowest_of(frame, other), highest_of(frame, other));
+            if digs.iter().any(|(_, u)| !u.into && low < u.foot[2] && high > u.foot[2] - u.deeper) {
+                meets(frame, other, &mut digs);
+            }
+        }
+        for (n, u) in digs {
+            if u.into {
+                blocked.push(n);
+                continue;
+            }
+            let goes = bottom.map_or(past, |z| u.foot[2] - z);
+            if bottom.is_none() {
+                ends[n] = past;
+            }
+            if round - goes > TIGHT {
+                tight.push((goes.max(0.0), [u.foot[0], u.foot[1], u.foot[2]]));
+            }
+        }
+    }
+    // Asked to go so far, and open below for only some of it: said, for the number isn't kept to.
+    let mut said = Vec::new();
+    if let Some(past) = typed.filter(|past| bottom.is_none() && *past > LEAST_REACH && !blocked.is_empty()) {
+        let only: Vec<_> = (0..walls.len()).map(|n| walls[n].filter(|_| blocked.contains(&n))).collect();
+        let flat = Tool { corner_radius: 0.0, kind: ToolKind::FlatEndMill, ..tool.clone() };
+        let (open, _) = past_open_ends(st, bodies, frame, &only, None, Some(LEAST_REACH), &flat);
+        if let Some(at) = open.iter().position(|z| *z > 0.0).and_then(|n| walls[n]).and_then(|(b, face)| {
+            let points = wall_points(&b.edge_points(), &b.face_pieces(), face);
+            points.into_iter().map(|p| frame.point_in(p)).min_by(|p, q| p[2].total_cmp(&q[2]))
+        }) {
+            let text = "The part is closer than {} under a picked hole's end, so the Break through is not used there: it is bored to its own end.";
+            said.push(Finding { at, kind: FindingKind::note(text, &[past]) });
+        }
+    }
+    said.extend(tight.iter().copied().reduce(|a, b| if b.0 < a.0 { b } else { a }).map(|(goes, at)| {
+        let many = match tight.len() {
+            1 => "The last {} of a through hole stays tight".to_string(),
+            n => format!("The last {{}} of {n} through holes stays tight"),
+        };
+        let fix =
+            if bottom.is_some() { "Clear the Bottom box and it goes through by itself" } else { "A Break through of {} or more cuts it to size" };
+        let text = format!("{many}: the tool's corner radius ends inside it. {fix}.");
+        let lengths = [round - goes, round];
+        Finding { at, kind: FindingKind::note(text, &lengths[..if bottom.is_some() { 1 } else { 2 }]) }
+    }));
+    (ends, said)
+}
+
+/// The points of the edges of wall `face` and of the other faces it is drawn in.
+fn wall_points(edges: &[(Vec<u32>, Vec<Vec3>)], pieces: &[Vec<usize>], face: usize) -> Vec<[f64; 3]> {
+    let round = pieces.get(face).into_iter().flatten().copied().filter(|p| *p != face);
+    let faces: Vec<usize> = std::iter::once(face).chain(round).collect();
+    let of_wall = |fs: &[u32]| fs.iter().any(|f| faces.contains(&(*f as usize)));
+    edges.iter().filter(|(fs, _)| of_wall(fs)).flat_map(|(_, pts)| pts.iter().map(|p| arr(*p))).collect()
 }
 
 /// A wall whose foot the typed bottom is under, and where to look for the part there.
@@ -4398,6 +4537,10 @@ const PICKED_UP_AGAIN: f64 = 0.254;
 /// far from parallel (the sine) their axes, and still be one: the arithmetic between frames.
 const SAME_AXIS: f64 = 1e-6;
 
+/// The most stock (mm) an earlier hole may leave under the part's own end where the bore goes past
+/// it, and still count as open: the bore's way out shaves it at feed.
+const PILOT_SKIN: f64 = 1.3;
+
 /// A hole a drilling cycle made, in the frame of the bore that reads it.
 struct HoleMade {
     at: Vec2,
@@ -4535,9 +4678,13 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     let top = passes.top;
+    // A bore that goes past the end of its hole still starts from a hole made to that end: what is
+    // under the part there is air, or no more than a skin of the stock.
+    let under = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).map_or(f64::NEG_INFINITY, |(lo, _)| lo[2]);
     let through = |m: &HoleMade, bottom: f64| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
         let bottom = b.down_to(passes);
+        let bottom = (bottom + b.past_end).min((bottom + PILOT_SKIN).max(under)).max(bottom);
         let there = made
             .iter()
             .filter(|m| {
@@ -4553,7 +4700,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
             // ring is left to cut.
             b.start_diameter = Some(m.diameter.min(b.diameter));
-            b.start_bottom = m.bottom;
+            b.start_bottom = m.bottom.filter(|z| b.past_end == 0.0 || *z > bottom + 1e-9);
             b.start_top = m.top;
         }
     }

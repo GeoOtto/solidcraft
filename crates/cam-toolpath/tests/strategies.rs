@@ -987,6 +987,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             full: true,
             cone: None,
             bottom: None,
+            past_end: 0.0,
         }],
         ..Default::default()
     };
@@ -999,6 +1000,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let kinds = shown(&tp.moves);
@@ -3223,6 +3225,41 @@ fn a_face_pass_stops_short_of_a_clamp_past_the_stock_before_it_goes_to_rings() {
     let rings = tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Faced in rings")));
     assert!(short && !rings, "{:?}", tp.findings);
     assert!((farthest(&tp) - run).abs() < 1e-9, "{}", farthest(&tp));
+}
+
+/// Low jaws under a face mill, closer than the distance kept off but not touched: straight rows all
+/// the way down, and how close they run said. Rings stopped over the jaws and plunged, which a face
+/// mill can't do (the trial part, 2026-12-25). It stops over a jaw it would touch.
+#[test]
+fn a_face_close_over_the_jaws_is_cut_in_rows_to_its_depth() {
+    const IN: f64 = 25.4;
+    let says = |tp: &Toolpath, words: &str| {
+        let note = |f: &Finding| if let FindingKind::Note { text, lengths } = &f.kind { text.contains(words).then(|| lengths.clone()) } else { None };
+        tp.findings.iter().find_map(note)
+    };
+    let free = inch_face(3.0, None, None);
+    let floor = free.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    let jaws = |under: f64| {
+        let top = floor - under * IN;
+        Boxes(vec![("jaw", [-IN, -IN, -3.0 * IN], [9.0 * IN, 0.3 * IN, top]), ("jaw", [-IN, 2.7 * IN, -3.0 * IN], [9.0 * IN, 4.0 * IN, top])], vec![])
+    };
+    let cuts = |tp: &Toolpath| -> Vec<_> { tp.moves.iter().filter(|m| m.kind != MoveKind::Rapid).map(|m| (m.to, m.kind.clone())).collect() };
+    let close = inch_face(3.0, None, Some(&jaws(0.05)));
+    assert_eq!(cuts(&close), cuts(&free), "the same rows as with nothing under them");
+    let said = says(&close, "closer than").expect("how close is said");
+    assert!((said[0] / IN - 0.05).abs() < 0.0035 && said[0] <= 0.05 * IN && (said[1] / IN - 0.1).abs() < 1e-9, "{said:?}");
+    assert!(says(&close, "rings").is_none(), "{:?}", close.findings);
+    let far = inch_face(3.0, None, Some(&jaws(0.12)));
+    assert_eq!(cuts(&far), cuts(&free));
+    assert!(says(&far, "closer than").is_none());
+    // It would touch: straight rows to the depth over it, and in red that it stopped there.
+    let into = inch_face(3.0, None, Some(&jaws(-0.01)));
+    let low = into.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((low + 0.05 * IN).abs() < 1e-9, "{low}");
+    assert!(into.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", into.findings);
+    assert!(says(&into, "rings").is_none(), "{:?}", into.findings);
+    // Jaws as high as the stock: no row clears them at any depth, so the face goes round them.
+    assert!(says(&inch_face(3.0, None, Some(&jaws(-0.2))), "Faced in rings").is_some());
 }
 
 /// Beside a jaw the short ends of a small cutter are its own run-out, never longer (Verify Vera):
@@ -7002,6 +7039,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             full: true,
             cone: None,
             bottom: None,
+            past_end: 0.0,
         }],
         ..Default::default()
     };
@@ -7014,6 +7052,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
         finishing_passes: 1,
         spring_pass: false,
         direction,
+        break_through: None,
     };
     let tp = generate(&K, &setup(), &op(bore(CutDirection::Climb)), &tool(), &geo).unwrap();
     let reach = |m: &Move| (m.to[0] - 30.0).hypot(m.to[1] - 20.0);
@@ -7289,6 +7328,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
     let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
@@ -7318,6 +7358,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
             finishing_passes: 1,
             spring_pass: false,
             direction: solidcraft_cam_model::CutDirection::Climb,
+            break_through: None,
         };
         let geo = Geometry { bore_material_top: over, ..geo.clone() };
         let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
@@ -7874,9 +7915,10 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }],
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None, past_end: 0.0 }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
@@ -7944,6 +7986,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -7957,6 +8000,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     for x in [30.0, 80.0] {
@@ -8490,6 +8534,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
@@ -8542,6 +8587,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 finishing_passes: 1,
                 spring_pass: false,
                 direction: CutDirection::Climb,
+                break_through: None,
             },
             Geometry { bores: vec![bore(20.0), bore(50.0)], ..Default::default() },
             middle,
@@ -8653,6 +8699,7 @@ fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
         finishing_passes: 1,
         spring_pass: false,
         direction: solidcraft_cam_model::CutDirection::Climb,
+        break_through: None,
     };
     let make = |x: f64| {
         let geo = Geometry {

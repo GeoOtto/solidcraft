@@ -441,6 +441,10 @@ pub enum Strategy {
     /// `passes.stepover` apart (at least 1; None = as many as clear everything from the hole
     /// already there); a middle left standing is named (`FindingKind::CoreLeft`). Decided
     /// 2026-12-23 (integrator, comparison part 7).
+    /// `break_through` is how far past the end of a hole that is open below it goes (mm), so the
+    /// tool's corner radius leaves no tight ring there: None = [`crate::Tool::bore_break_through`]. Each hole
+    /// is judged on its own; a blind one, a cone and a boss stop at their own end, and a typed bottom
+    /// (`HeightRef::follows` off) wins. Decided 2026-12-25 (integrator).
     /// `direction` is Climb or Conventional (Both is refused). Plan
     /// `cam-plan/Plan - Bore and Trace (2026-12-06).md`; decided 2026-12-06 (integrator).
     Bore {
@@ -458,6 +462,8 @@ pub enum Strategy {
         spring_pass: bool,
         #[serde(default)]
         direction: CutDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        break_through: Option<f64>,
     },
     /// The tool's centre along picked edges and curves (`<owner>::<name>` refs, as Scribe), joined
     /// into chains, at each depth from `passes.top` to `passes.bottom` by `passes.stepdown`.

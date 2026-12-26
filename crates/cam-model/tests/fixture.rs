@@ -254,6 +254,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         finishing_passes: 1,
         spring_pass: false,
         direction: Default::default(),
+        break_through: None,
     });
     // So do the 3D finishing passes: their heights stay where they were on the part.
     let finish = |id: &str, strategy: &str, more: &str| {
