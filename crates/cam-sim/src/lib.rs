@@ -89,6 +89,9 @@ pub enum SimError {
     /// A cap on work was reached (too many poses or columns for the given tolerance).
     #[error("too much work: {0}")]
     TooMuchWork(String),
+    /// Stopped by the caller part way through a toolpath: what was cut so far is no stock to use.
+    #[error("stopped part way through")]
+    Stopped,
 }
 
 /// The largest number of poses one toolpath may expand to before the simulation refuses.

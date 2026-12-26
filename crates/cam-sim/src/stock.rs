@@ -287,11 +287,11 @@ impl DexelStock {
     /// `f` on each strip of the stock (rows of columns, the same strips whatever the machine: the
     /// grid alone decides them), every strip on its own core at once; what each answered, in strip
     /// order. A strip changes only its own columns, so the stock afterwards is the same as going
-    /// through the strips one after another.
-    pub(crate) fn in_strips<R: Send>(&mut self, f: impl Fn(&mut Strip<'_>) -> R + Sync) -> Vec<R> {
+    /// through the strips one after another. `poll` is called on this thread all the while.
+    pub(crate) fn in_strips<R: Send>(&mut self, poll: &mut dyn FnMut(), f: impl Fn(&mut Strip<'_>) -> R + Sync) -> Vec<R> {
         let g = self.layout();
         let rows = self.ny.div_ceil(STRIPS).max(MIN_STRIP_ROWS);
-        solidcraft_cam_par::map_chunks_mut(&mut self.columns, rows * g.nx, |k, columns| {
+        solidcraft_cam_par::map_chunks_mut(&mut self.columns, rows * g.nx, poll, |k, columns| {
             let tops = Some(Tops::new(columns.len() / g.nx.max(1), g.nx));
             f(&mut Strip { g, j0: k * rows, columns, tops })
         })
@@ -351,7 +351,7 @@ impl DexelStock {
             let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         };
-        let removed = self.in_strips(|strip| {
+        let removed = self.in_strips(&mut || (), |strip| {
             let (y0, y1) = strip.y_extent();
             let mut removed = 0.0;
             for (k, span) in spans.iter().enumerate() {
@@ -377,7 +377,7 @@ impl DexelStock {
         if spans.iter().any(|s| !s.fixed_axis()) {
             return false;
         }
-        self.in_strips(|strip| {
+        self.in_strips(&mut || (), |strip| {
             for span in spans {
                 // The flutes as they are cut elsewhere, then all of the tool.
                 strip.cut_span(cutter, span);

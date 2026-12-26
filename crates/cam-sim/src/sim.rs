@@ -3,6 +3,7 @@
 
 use cad_geom::det::DetMath;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Move, MoveKind, Tool, Toolpath};
@@ -285,12 +286,13 @@ pub(crate) fn simulate_eroded(
     options: &SimOptions,
     erode: Erosion,
 ) -> Result<SimReport, SimError> {
-    simulate_eroded_from(toolpath, tool, stock, options, erode, None)
+    simulate_eroded_from(toolpath, tool, stock, options, erode, None, &|| false)
 }
 
 /// [`simulate_eroded`] with `origin`, the setup's stock before any operation cut it (on the same
 /// grid as `stock`): with it a stock event within the erosion is also said to be in a cut's skin
-/// when it is ([`SimEvent::in_cut_skin`]); without it (or on another grid) never.
+/// when it is ([`SimEvent::in_cut_skin`]); without it (or on another grid) never. Once `cancel`
+/// answers true it stops inside the toolpath with [`SimError::Stopped`], `stock` cut part way.
 pub(crate) fn simulate_eroded_from(
     toolpath: &Toolpath,
     tool: &Tool,
@@ -298,8 +300,9 @@ pub(crate) fn simulate_eroded_from(
     options: &SimOptions,
     erode: Erosion,
     origin: Option<First<'_>>,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<SimReport, SimError> {
-    simulate_asked(toolpath, tool, stock, options, erode, origin, None)
+    simulate_asked(toolpath, tool, stock, options, erode, origin, None, cancel)
 }
 
 /// Which moves [`simulate_asked`] checks, and how far inside the tool a hit must reach.
@@ -313,6 +316,7 @@ pub(crate) struct Asked<'a> {
 
 /// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
 /// drawn in by its `inside` (the cuts are not).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_asked(
     toolpath: &Toolpath,
     tool: &Tool,
@@ -321,6 +325,7 @@ pub(crate) fn simulate_asked(
     erode: Erosion,
     origin: Option<First<'_>>,
     asked: Option<Asked<'_>>,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
@@ -393,7 +398,14 @@ pub(crate) fn simulate_asked(
     let cut_from = origin.zip(at_start.as_ref());
     let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
-    let walked = stock.in_strips(|strip| {
+    // `cancel` can be asked on this thread alone, and a long 3D toolpath takes seconds.
+    let stop = AtomicBool::new(false);
+    let ask = &mut || {
+        if !stop.load(Ordering::Relaxed) && cancel() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let walked = stock.in_strips(ask, |strip| {
         let (y0, y1) = strip.y_extent();
         // The strip as it was when the run began (only under Conservative stock, the only run
         // with a skin): where an eroded part met it, this run's own cut took that material away.
@@ -407,6 +419,10 @@ pub(crate) fn simulate_asked(
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             if hi < y0 || lo > y1 {
                 continue;
+            }
+            // What is found once it stops is dropped, so it may end anywhere.
+            if stop.load(Ordering::Relaxed) {
+                break;
             }
             if !span.rapid
                 && let Some(c) = &shrunk
@@ -451,7 +467,9 @@ pub(crate) fn simulate_asked(
                 if first <= n {
                     stretches.push((first, n));
                 }
-                while let Some((from, to)) = stretches.pop() {
+                while let Some((from, to)) = stretches.pop()
+                    && !stop.load(Ordering::Relaxed)
+                {
                     if upright && to - from >= STRETCH {
                         if !strip.clear_along(&cutter, at(from).tip, at(to).tip, |q| q == part) {
                             let mid = from + (to - from) / 2;
@@ -494,6 +512,9 @@ pub(crate) fn simulate_asked(
         }
         (removed * strip.cell() * strip.cell(), found)
     });
+    if stop.load(Ordering::Relaxed) {
+        return Err(SimError::Stopped);
+    }
     // The strips' answers put together: a move's event is as deep as its deepest strip's, within
     // the erosion only if every strip's is, and stands where the first pose that found it was.
     let mut removed = 0.0;
