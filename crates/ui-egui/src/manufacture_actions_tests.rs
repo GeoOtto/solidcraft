@@ -835,7 +835,7 @@ fn a_background_check_stands_still_while_the_view_turns_or_something_is_typed() 
     let at = revision(&h.app, "s");
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false, beside: false });
-    let mut held = |h: &mut crate::scenario::Harness| {
+    let held = |h: &mut crate::scenario::Harness| {
         let hold = h.app.manufacture_actions.check.running.as_ref().unwrap().run.hold.clone();
         *hold.lock().unwrap() = None;
         check_tick(&mut h.app, &ctx, Some("s"), true);
@@ -889,6 +889,69 @@ fn another_setups_check_gives_way_to_simulate_and_post() {
     assert!(runs(&mut h, &ctx, Some("s")));
     let hold = h.app.manufacture_actions.check.running.as_ref().unwrap().run.hold.clone();
     assert!(hold.lock().unwrap().is_none(), "the view turned, but the post may wait for it");
+}
+
+/// Picking another setup lets the running check end the toolpath it is on, whose answer is kept,
+/// and no more: not the next one, not longer than it had taken by then, and not once a person
+/// waits for something.
+#[test]
+fn picking_another_setup_lets_the_check_end_the_toolpath_it_is_on() {
+    struct Picked {
+        h: crate::scenario::Harness,
+        ctx: egui::Context,
+        _tx: std::sync::mpsc::Sender<Result<Value, String>>,
+    }
+    impl Picked {
+        fn on(&self, done: usize) {
+            let run = &self.h.app.manufacture_actions.check.running.as_ref().unwrap().run;
+            *run.step.lock().unwrap() = Some(OutputStep::Part { done, of: 4, operation: "Contour 2".into() });
+        }
+
+        /// Whether the check of `s` still runs after a look at `time` with `shown` picked.
+        fn runs(&mut self, time: f64, shown: &str) -> bool {
+            self.ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {}).textures_delta.clear();
+            check_tick(&mut self.h.app, &self.ctx, Some(shown), true);
+            self.h.app.manufacture_actions.check.running.as_ref().is_some_and(|r| r.run.setup == "s")
+        }
+    }
+    crate::i18n::install();
+    // The check of `s` runs from 100 s on and gets to its second toolpath; then `other`, which has
+    // no check yet, is picked 30 s later.
+    let picked = || {
+        let mut h = crate::scenario::Harness::new();
+        for id in ["s", "other"] {
+            let stock = json!({"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]});
+            h.app.run("cam.setup.create", json!({"name": id, "stock": stock})).unwrap();
+            let doc = Arc::make_mut(&mut h.app.session.doc);
+            Arc::make_mut(&mut doc.manufacture).setups.last_mut().unwrap().id = id.into();
+        }
+        let (run, _tx) = waiting("cam.simulate");
+        let revision = revision(&h.app, "s");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision, toolpaths: Vec::new(), every: false, beside: false });
+        h.app.manufacture_actions.check.asked = true;
+        let mut p = Picked { h, ctx: egui::Context::default(), _tx };
+        p.on(1);
+        assert!(p.runs(100.0, "s") && p.runs(130.0, "other"), "it ends the toolpath it is on");
+        let c = &p.h.app.manufacture_actions.check;
+        assert!(c.running.as_ref().is_some_and(|r| r.beside) && !c.asked);
+        p
+    };
+    let mut p = picked();
+    assert!(p.runs(155.0, "other"));
+    p.on(2);
+    assert!(!p.runs(156.0, "other"), "that toolpath is done: the picked setup's turn");
+    // It had taken 30 s: it gets 30 more.
+    assert!(!picked().runs(161.0, "other"), "too long");
+    // Picked again, it goes on to the end.
+    let mut p = picked();
+    assert!(p.runs(140.0, "s"));
+    p.on(2);
+    assert!(p.runs(500.0, "s") && !p.h.app.manufacture_actions.check.running.as_ref().unwrap().beside);
+    // A post waits for nothing.
+    let mut p = picked();
+    let (post, _post) = waiting("cam.post");
+    p.h.app.manufacture_actions.running = Some(post);
+    assert!(!p.runs(131.0, "other"));
 }
 
 /// A setup whose check failed leaves the computer to the others' checks; one it was stopped on
