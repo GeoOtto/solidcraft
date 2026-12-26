@@ -720,6 +720,11 @@ fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) 
 
 /// The list (or the tool form, or the library picker, when one is open) in `ui`.
 fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
+    // The tool form's labels carry their pictures, as the other Manufacture forms do.
+    ui_kit::with_label_icons(ui, crate::manufacture_label_icons::for_label, |ui| body_rows(app, ui, w, pass));
+}
+
+fn body_rows(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
     if let Some(e) = &w.error {
         ui_kit::text(ui, e, ui_kit::Text::Error("cam_tools_error"));
     }

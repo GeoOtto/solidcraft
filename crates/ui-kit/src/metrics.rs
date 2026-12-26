@@ -97,9 +97,11 @@ pub(super) fn note_row_need(ui: &Ui, width: f32) {
     }
 }
 
-/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row.
+/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row, and a
+/// picture's room.
 fn note_label_need(ui: &Ui, label: f32) {
-    note_row_need(ui, label * 2.0);
+    let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
+    note_row_need(ui, (label - room) * 2.0);
 }
 
 /// Allocate exactly one control-height row. Long labels elide; controls cannot widen the card.
@@ -118,7 +120,7 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     // Wide manager cards use the approved 104 pt label column; compact cards retain room
     // for their existing controls. Both sizes derive from the same form/spacing tokens.
     let base = if row_width >= t.form_card_width + t.space_24 * 2.0 { t.form_label_width + t.space_24 + t.space_10 } else { t.form_label_width };
-    let natural = label_width(ui, text);
+    let natural = label_width(ui, text) + if super::layout::label_icon(ui, text).is_some() { super::layout::label_icon_room() } else { 0.0 };
     note_label_need(ui, natural + t.space_4);
     // The widest label the form's rows above this one were given room for in this pass; None
     // for its first row of the pass.
@@ -142,16 +144,19 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
         None => natural,
     };
     let grow = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(super::layout::GROW_LABEL)).copied();
+    // A form whose labels carry pictures gives the column the pictures' room on top, so a label
+    // that fitted before still fits beside its picture.
+    let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
     let measured = ui.stack().iter().any(|node| node.tags().contains(super::layout::ROWS_MEASURED));
     let column = |widest: f32| {
         let needed = widest + t.space_4;
         if measured {
             // The form gives these rows the width their labels need, so no label stops at the cap.
-            needed.max(base).min(row_width * 0.5)
+            needed.max(base).min(row_width * 0.5 + room)
         } else if grow.is_some() {
             needed.max(base).min(row_width * 0.7)
         } else {
-            needed.clamp(base, base * LABEL_COLUMN_MAX).min(row_width * 0.5)
+            needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room)
         }
     };
     // #32529: this label widens the column, but the rows above it are already laid out with
@@ -172,7 +177,15 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, extra));
     }
-    column(widest)
+    let usual = column(widest);
+    // A control that would be cut short takes the room beside its own label, down to the label.
+    match super::layout::room_wanted(ui) {
+        Some(room) => {
+            let own = if natural > 0.0 { natural + t.space_4 } else { 0.0 } + room.beside_label;
+            usual.min(own.max(row_width - label_gap(ui, row_width) - room.control))
+        }
+        None => usual,
+    }
 }
 
 #[cfg(test)]

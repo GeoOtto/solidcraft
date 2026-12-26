@@ -1056,6 +1056,7 @@ pub(super) fn rebuild(
                 tabs: None,
                 entry: None,
                 open_chain: false,
+                sides: vec![],
             }
         }
         RebuildKind::Pocket2d => {

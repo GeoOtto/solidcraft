@@ -565,6 +565,18 @@ pub fn list_picker(ui: &mut Ui, key: &str, text: &str, selected: bool) -> egui::
 
 /// Intrinsic-width selection chip for horizontal lists, sharing list-picker styling.
 pub fn choice_chip(ui: &mut Ui, key: &str, text: &str, selected: bool) -> egui::Response {
+    let widest = Tokens::get().form_card_width;
+    chip_up_to(ui, key, text, selected, widest)
+}
+
+/// A [`choice_chip`] whose words are never cut while they fit the row: for a line that has to be
+/// read whole.
+pub fn wide_choice_chip(ui: &mut Ui, key: &str, text: &str, selected: bool) -> egui::Response {
+    let widest = ui.max_rect().width().max(Tokens::get().form_card_width);
+    chip_up_to(ui, key, text, selected, widest)
+}
+
+fn chip_up_to(ui: &mut Ui, key: &str, text: &str, selected: bool, widest: f32) -> egui::Response {
     super::settings_search::note_unlabelled(ui, &[text]);
     if super::settings_search::querying(ui) && !super::settings_search::visible(ui, &[text]) {
         return super::settings_search::hidden_response(ui);
@@ -603,7 +615,7 @@ pub fn choice_chip(ui: &mut Ui, key: &str, text: &str, selected: bool) -> egui::
         return response;
     }
     let width = (ui.painter().layout_no_wrap(text.to_owned(), crate::type_face::semibold(t.font_label), t.text).size().x + t.space_24)
-        .clamp(t.control_height * 2.0, t.form_card_width);
+        .clamp(t.control_height * 2.0, widest);
     let response = ui.add_sized(vec2(width, super::row_height()), egui::Button::selectable(selected, text).truncate());
     solidcraft_ui_registry::publish_target(&format!("dialog:list:{key}"), response.rect);
     response

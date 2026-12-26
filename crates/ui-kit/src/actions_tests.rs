@@ -267,3 +267,24 @@ fn positioned_shared_buttons_center_text_and_respect_disabled_clicks_in_both_the
     }
     solidcraft_theme::set_dark(previous);
 }
+
+/// In a wrapping row, a button that doesn't fit beside the one before it starts the next line, on
+/// or greyed (New Setup's saw cut buttons ran past a narrow Manufacture panel).
+#[test]
+fn icon_label_buttons_wrap_in_a_narrow_wrapping_row() {
+    for enabled in [true, false] {
+        let ctx = context();
+        for _ in 0..2 {
+            raw_frame(&ctx, egui::RawInput::default(), |ui| {
+                ui.set_width(200.0);
+                let right = ui.max_rect().right();
+                ui.horizontal_wrapped(|ui| {
+                    let first = icon_label_button(ui, "Add Cut", "plus", enabled, false).rect;
+                    let second = icon_label_button(ui, "Cut at Selected Face", "", enabled, false).rect;
+                    assert!(second.top() >= first.bottom(), "on its own line: {first:?}, {second:?}");
+                    assert!(second.right() <= right + 0.5, "{second:?} past {right}");
+                });
+            });
+        }
+    }
+}

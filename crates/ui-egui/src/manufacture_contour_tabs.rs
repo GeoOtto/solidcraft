@@ -129,10 +129,20 @@ pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
 /// The picked places in the view, a numbered dot on each, while the form is open.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     let Some(crate::manufacture_window::Form::Operation(form)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
-    if form.strategy != StrategyChoice::Contour || !form.contour_tabs.on {
+    if form.strategy != StrategyChoice::Contour {
         return;
     }
     let tk = solidcraft_theme::Tokens::get();
+    // Each loop's number, as its line in the form has it.
+    let font = crate::ui_kit::type_face::semibold(tk.font_small);
+    for (i, row) in form.shown.rows.iter().enumerate() {
+        let Some(at) = row.at.and_then(|p| proj.to_screen(p)) else { continue };
+        painter.circle(at, 8.0, tk.control_fill, egui::Stroke::new(1.0, tk.accent));
+        painter.text(at, egui::Align2::CENTER_CENTER, (i + 1).to_string(), font.clone(), tk.form_ink);
+    }
+    if !form.contour_tabs.on {
+        return;
+    }
     for (i, p) in form.contour_tabs.picked.iter().flatten().enumerate() {
         let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2])) else { continue };
         painter.circle_filled(at, 8.0, tk.accent);

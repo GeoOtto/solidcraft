@@ -1952,6 +1952,11 @@ pub const ELEMENTS: &[Element] = &[
             checked_field(ui, &mut s.value, "Length", s.checked);
         });
     }),
+    element!("listed_field", "dialog:row:Gallery", Some("dialog:Gallery"), |ui, s| {
+        row(ui, "Gallery", |ui| {
+            listed_field(ui, &mut s.value, RowList { tip: "What it comes from", says: None, add: &mut |_| {} });
+        });
+    }),
     element!("checked_row", "dialog:row:Gallery", Some("dialog:Gallery"), |ui, s| {
         checked_row(ui, "Gallery", &mut s.value, "Length", Some("Too small"));
     }),

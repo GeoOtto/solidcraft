@@ -63,6 +63,7 @@ pub mod remaining;
 pub mod resolve;
 pub mod rest;
 pub mod rough3d;
+mod sides;
 pub mod slot;
 pub mod steer;
 mod tabs;
@@ -175,6 +176,18 @@ pub struct Geometry {
     /// For a 2D chamfer: the top each of `open_chains` is cut from and the width of the chamfer
     /// modelled on it, index for index, as `region_tops` and `region_chamfers`.
     pub chain_levels: Vec<(f64, f64)>,
+    /// For a 2D contour whose loops are not all cut on its `side`: the picks in groups, each cut on
+    /// one side by itself, one after the other. The rest of this geometry is then empty.
+    pub by_side: Vec<SideGroup>,
+}
+
+/// Loops (or open runs) of a 2D contour cut on one side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideGroup {
+    pub side: Side,
+    pub geometry: Geometry,
+    /// The part body they were picked on, named where its wall cuts another side's pass short.
+    pub body: String,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -573,6 +586,7 @@ fn nothing_read(g: &Geometry) -> bool {
         && g.wall_loops.is_empty()
         && g.open_slots.is_empty()
         && g.open_chains.is_empty()
+        && g.by_side.iter().all(|s| nothing_read(&s.geometry))
 }
 
 /// The empty toolpath of `op` (no moves, spindle 0, coolant off, the op's work plane) with one
@@ -590,6 +604,7 @@ pub fn nothing_made(op: &Operation, tool: &Tool, geometry: &Geometry, why: Strin
     let at = geometry
         .regions
         .first()
+        .or_else(|| geometry.by_side.iter().find_map(|s| s.geometry.regions.first()))
         .and_then(|r| r.outer.segs.first())
         .map(|s| s.start())
         .or_else(|| geometry.holes.first().map(|h| h.at))
@@ -663,6 +678,9 @@ fn made_to_floors<K: Regions>(
     fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
+    if !geometry.by_side.is_empty() {
+        return made_by_side(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
+    }
     let asked = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => {
             let stock_known = !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
@@ -703,12 +721,102 @@ fn made_to_floors<K: Regions>(
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
             Err(e) => {
                 // One floor that can't be cut is said, and the others are still cut.
-                let (why, lengths) = not_made(&one, tool, &of_group, &e)
-                    .findings
-                    .into_iter()
-                    .find_map(|f| if let FindingKind::NotMade { why, lengths } = f.kind { Some((why, lengths)) } else { None })
-                    .unwrap_or_default();
-                findings.push(Finding { at, kind: FindingKind::LeftUncut { why, lengths } });
+                findings.push(group_left_uncut(&one, tool, &of_group, &e, at));
+                refused = refused.or(Some(e));
+                continue;
+            }
+        };
+        match &mut out {
+            None => out = Some(next),
+            Some(all) => add_group(all, next),
+        }
+    }
+    match (out, refused) {
+        (Some(mut t), _) => {
+            findings.append(&mut t.findings);
+            t.findings = findings;
+            Ok(t)
+        }
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(ToolpathError::NoGeometry),
+    }
+}
+
+/// In red at `at`: the group of `op`'s picks in `geometry` that `e` stopped.
+fn group_left_uncut(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError, at: [f64; 3]) -> Finding {
+    let said = |f: Finding| if let FindingKind::NotMade { why, lengths } = f.kind { Some((why, lengths)) } else { None };
+    let (why, lengths) = not_made(op, tool, geometry, e).findings.into_iter().find_map(said).unwrap_or_default();
+    Finding { at, kind: FindingKind::LeftUncut { why, lengths } }
+}
+
+/// [`made`] for a 2D contour whose loops are cut on different sides: each group as a contour of its
+/// own, one after the other. The picked start and each picked tab go to the group they are nearest;
+/// a loop cut on the line takes no cutter compensation (there is no wall).
+#[expect(clippy::too_many_arguments, reason = "the same inputs as generate_with, which it serves")]
+fn made_by_side<K: Regions>(
+    kernel: &K,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    geometry: &Geometry,
+    remaining: Option<&dyn remaining::Remaining>,
+    fixtures: Option<&dyn fixtures::Fixtures>,
+    stop: Stop,
+) -> Result<Toolpath, ToolpathError> {
+    use solidcraft_math::prelude::*;
+    let work_plane = match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    };
+    // Closed first: whether one outline stands inside another can't be told of a loose one.
+    let mut groups = geometry.by_side.clone();
+    for g in &mut groups {
+        if let Some(closed) = weld::geometry(&g.geometry) {
+            g.geometry = closed;
+        }
+    }
+    let mut findings = sides::keep_apart(kernel, &mut groups, op, tool);
+    let loops: Vec<Vec<&[Seg2]>> = groups
+        .iter()
+        .map(|g| {
+            let closed = g.geometry.regions.iter().chain(&g.geometry.openings).flat_map(Region2::loops).map(|l| l.segs.as_slice());
+            closed.chain(g.geometry.open_chains.iter().map(|c| c.chain.as_slice())).collect()
+        })
+        .collect();
+    let nearest = |p: [f64; 3]| {
+        let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
+        tabs::nearest_group(&loops, Vec2::new(q[0], q[1]))
+    };
+    let mut out: Option<Toolpath> = None;
+    let mut refused = None;
+    for (k, group) in groups.iter().enumerate() {
+        let mut one = op.clone();
+        if let OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } = &mut one.kind {
+            let picks = if let Strategy::Contour2d { edges, .. } = &*s { edges.clone() } else { Vec::new() };
+            *s = s.contour_on(group.side, picks).ok_or(ToolpathError::Unsupported("a side for each loop (a 2D contour's only)"))?;
+            if let Strategy::Contour2d { tabs, entry, .. } = s {
+                *entry = entry.filter(|p| nearest(*p) == Some(k));
+                if let Some(solidcraft_cam_model::Tabs { placement: TabPlacement::At { points }, .. }) = tabs {
+                    points.retain(|p| nearest(*p) == Some(k));
+                    if points.is_empty() {
+                        *tabs = None;
+                    }
+                }
+            }
+        }
+        if group.side == Side::On {
+            one.compensation = solidcraft_cam_model::Compensation::Computer;
+        }
+        // The setup's other part bodies are read once, for all of them.
+        let of_group = Geometry { other_parts: geometry.other_parts.clone(), ..group.geometry.clone() };
+        let next = match made(kernel, setup, &one, tool, &of_group, remaining, fixtures, stop) {
+            Ok(t) => t,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            Err(e) => {
+                // One group that can't be cut is said, and the others are still cut.
+                let z = group.geometry.top.unwrap_or(0.0);
+                let at = loops.get(k).and_then(|l| l.first()?.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
+                findings.push(group_left_uncut(&one, tool, &of_group, &e, at));
                 refused = refused.or(Some(e));
                 continue;
             }
@@ -744,7 +852,9 @@ fn add_group(all: &mut Toolpath, next: Toolpath) {
     all.moves.extend(next.moves);
     for f in next.findings {
         let again = match &f.kind {
-            FindingKind::Note { .. } | FindingKind::FixtureUnchecked { .. } => all.findings.iter().any(|had| had.kind == f.kind),
+            FindingKind::Note { .. } | FindingKind::FixtureUnchecked { .. } | FindingKind::DeeperThanFlutes { .. } => {
+                all.findings.iter().any(|had| had.kind == f.kind)
+            }
             _ => all.findings.contains(&f),
         };
         if !again {
