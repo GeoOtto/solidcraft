@@ -49,6 +49,32 @@ pub(crate) fn write_vise_less(dir: &std::path::Path, cuts: &[(&str, [i32; 3], [i
     sha256_hex(&std::fs::read(&path).unwrap())
 }
 
+/// A vise whose bed and the housing behind its fixed jaw are one body, with a nut on the bed
+/// between the jaws, written into `dir`; with the design it is drawn in.
+pub(crate) fn vise_with_housing(dir: &std::path::Path) -> (FixtureDef, Session) {
+    let mut s = Session::default();
+    let mut run = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    let mut block = |name: &str, corner: [f64; 3], size: [f64; 3]| {
+        let size = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run("solid.box", size);
+    };
+    // Bed at z 50 with the housing 28.5 over it behind the fixed jaw, and a nut standing 21.6 up
+    // between the jaws, from y 10.
+    block("Body", [-60.0, -90.0, 0.0], [120.0, 200.0, 50.0]);
+    block("Housing", [-60.0, -90.0, 50.0], [120.0, 60.0, 28.5]);
+    block("Fixed", [-60.0, -20.0, 50.0], [120.0, 20.0, 40.0]);
+    block("Moving", [-60.0, 50.0, 50.0], [120.0, 20.0, 40.0]);
+    block("Nut", [-60.0, 10.0, 0.0], [120.0, 30.0, 71.6]);
+    run("solid.combine", json!({"operation": "join", "target": "Body", "tools": ["Housing"]}));
+    let path = dir.join("vise.step");
+    run("file.export", json!({"path": path.to_string_lossy()}));
+    let mut def = vise(&sha256_hex(&std::fs::read(&path).unwrap()));
+    if let Some(part) = def.parts.iter_mut().find(|p| p.role == PartRole::Base) {
+        part.bodies.push("Nut".into());
+    }
+    (def, s)
+}
+
 pub(crate) fn vise(sha256: &str) -> FixtureDef {
     FixtureDef {
         proshop: None,
@@ -767,8 +793,7 @@ fn write_stepped_vise(dir: &std::path::Path) -> String {
 fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
     let dir = folder();
     let hash = write_stepped_vise(dir.path());
-    let mut s = Session::default();
-    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
     run(&mut s, "solid.box", json!({"length": 60, "width": 210, "height": 30, "body_name": "Part"}));
     // 210 wide: more than the 200 the vise opens as made.
     let mut workholding = serde_json::to_value(FixtureUse {

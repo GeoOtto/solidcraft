@@ -693,6 +693,8 @@ pub struct OperationForm {
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
+    /// How far past the end of a through hole a Bore goes; follows the tool until typed.
+    pub bore_through: String,
     pub bore_finish: String,
     /// A round hole's number of passes counted in from the wall, or the word All (or blank): as
     /// many as clear the hole.
@@ -809,6 +811,8 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
+    /// 3D Adaptive: the trial switch, cut by the new passes. Off on every new toolpath.
+    pub new_passes: bool,
     /// Steep and Shallow: spiral down the steep walls.
     pub spiral: bool,
     pub parallel_angle: String,
@@ -885,6 +889,8 @@ pub struct OperationForm {
     pub ask_again: Option<String>,
     /// The red line this form's own Save put up: it goes when what it asks for is there.
     pub(crate) refused: Option<String>,
+    /// Save was pressed while the heights over the vise were being read.
+    save_waits: bool,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
@@ -948,6 +954,7 @@ pub struct Filled {
     /// The boxes [`OperationForm::drive_defaults`] keeps filled, as it last filled them.
     pub stepdown: Option<String>,
     pub bore_pitch: Option<String>,
+    pub bore_through: Option<String>,
     pub hole_from: Option<String>,
     pub hole_to: Option<String>,
     /// Wall and floor stock, of a new operation only.
@@ -966,7 +973,7 @@ pub struct Filled {
 /// ([`OperationForm::keep_typed`]).
 struct Followers {
     of: (String, StrategyChoice),
-    held: [Option<String>; 21],
+    held: [Option<String>; 22],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1214,6 +1221,7 @@ impl OperationForm {
             wall_cusp: String::new(),
             wall_cusp_typed: false,
             bore_pitch: String::new(),
+            bore_through: String::new(),
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
@@ -1306,6 +1314,7 @@ impl OperationForm {
             step_up: true,
             fine_stepdown: len(0.508),
             flats: true,
+            new_passes: false,
             spiral: false,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
@@ -1342,6 +1351,7 @@ impl OperationForm {
             text_face: None,
             ask_again: None,
             refused: None,
+            save_waits: false,
             measured: false,
             measured_for: None,
             note: None,
@@ -1587,10 +1597,11 @@ impl OperationForm {
                 self.from_outside_set = true;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
             }
-            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction } => {
+            Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction, break_through } => {
                 self.geometry = holes.clone();
                 self.internal = *internal;
                 self.read_passes(doc, passes);
+                self.bore_through = break_through.map(len).unwrap_or_default();
                 self.bore_pitch = pitch.map(len).unwrap_or_default();
                 self.bore_passes = radial_passes.map_or_else(|| tr!("ui.cam_op_bore_passes_all").to_string(), |n| n.to_string());
                 self.bore_finish = finishing_passes.to_string();
@@ -1692,7 +1703,7 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest, new_passes } => {
                 self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
@@ -1700,6 +1711,7 @@ impl OperationForm {
                     self.fine_stepdown = len(*f);
                 }
                 self.flats = *flats;
+                self.new_passes = *new_passes;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
             Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled } => {
@@ -2169,8 +2181,14 @@ impl OperationForm {
         self.follow_values(doc, false);
     }
 
+    /// Whether a Bore goes past the end of its through holes: a boss has no far side, and a bottom
+    /// somebody set is where it stops.
+    pub(crate) fn bores_past_the_end(&self) -> bool {
+        self.internal && self.filled.bottom.as_ref() == Some(&self.bottom)
+    }
+
     /// Every box that follows a source, with what it holds and what the form last put in it.
-    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 21] {
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 22] {
         let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
         let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
         let f = &mut self.filled;
@@ -2186,6 +2204,7 @@ impl OperationForm {
             (&self.retract, &mut f.retract),
             (&self.stepdown, &mut f.stepdown),
             (&self.bore_pitch, &mut f.bore_pitch),
+            (&self.bore_through, &mut f.bore_through),
             (&self.hole_from, &mut f.hole_from),
             (&self.hole_to, &mut f.hole_to),
             (&self.radial_stock, &mut f.radial_stock),
@@ -2265,6 +2284,9 @@ impl OperationForm {
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
+            if let Some(tool) = doc.manufacture.tool(&self.tool) {
+                drive(&mut self.bore_through, &mut self.filled.bore_through, shown(tool.bore_break_through()), typing);
+            }
         }
         if self.strategy.geometry() == Geometry::Holes {
             drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d), typing);
@@ -2609,9 +2631,11 @@ impl OperationForm {
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
             if !self.take_clear(doc, true) && self.editing.is_none() {
+                // Until what stands highest is read: over the stock and the part at least.
+                let over = [z("stock_top"), z("part_top")].into_iter().flatten().fold(t, f64::max);
                 let (clearance, retract) = self.above(doc);
-                refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
-                refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+                refill(&mut self.clearance, &mut self.filled.clearance, len(over + clearance));
+                refill(&mut self.retract, &mut self.filled.retract, len(over + retract));
             }
         }
         // Those of picks taken away are not gone back to.
@@ -2645,10 +2669,33 @@ impl OperationForm {
             return Some(std::time::Duration::from_millis(200));
         }
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
-        let ours = filled(&self.clearance, &self.filled.clearance)
-            || filled(&self.retract, &self.filled.retract)
-            || ((self.stock_over_picks().is_some() || self.on_unsized_stock(doc)) && filled(&self.top, &self.filled.top));
+        let ours =
+            self.rapids_filled_in() || ((self.stock_over_picks().is_some() || self.on_unsized_stock(doc)) && filled(&self.top, &self.filled.top));
         self.clear.wait().filter(|_| (ours || self.heights_from.waits()) && self.strategy.has_passes())
+    }
+
+    /// Whether the clearance or the retract is the form's own.
+    fn rapids_filled_in(&self) -> bool {
+        let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
+        self.strategy.has_passes() && (filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract))
+    }
+
+    /// Whether the clearance or the retract on show may still go up over what is being read (a vise
+    /// off the shop drive): saved now, a rapid could run lower than the stock or the jaws stand.
+    pub(crate) fn heights_not_final(&self) -> bool {
+        self.clear.reading() && self.rapids_filled_in()
+    }
+
+    /// Whether Save was pressed and waits for the heights: the line over the buttons says so.
+    pub(crate) fn save_waits(&self) -> bool {
+        self.save_waits
+    }
+
+    /// Whether `height`, the clearance or the retract, is the form's own and has been waiting for the
+    /// vise long enough to say so.
+    pub(crate) fn still_reading(&self, height: Height) -> bool {
+        let filled = if height == Height::Clearance { &self.filled.clearance } else { &self.filled.retract };
+        self.clear.reading_long() && filled.as_deref() == Some(height.text(self))
     }
 
     /// The clearance and retract over what the engine says stands highest, where nobody typed one
@@ -2662,6 +2709,11 @@ impl OperationForm {
         let (clearance, retract) = self.above(doc);
         let retract = height(over.1, retract);
         let clearance = height(over.0, clearance).max(retract);
+        // A clearance someone typed or measured from a jaw brings the retract down with it, as long
+        // as it still clears what stands there: over it nothing would be cut (2026-12-26).
+        let own = self.filled.clearance.as_deref() != Some(self.clearance.as_str()) || self.heights_from.chosen(Height::Clearance);
+        let own = own.then(|| self.eval(doc, &self.clearance, ValueKind::Length).ok()).flatten();
+        let retract = own.filter(|c| *c > height(over.1, 0.0)).map_or(retract, |c| c.min(retract));
         drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
         drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
         true
@@ -2831,6 +2883,13 @@ impl OperationForm {
                 } else {
                     Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?)
                 };
+                // The driven one is saved as none, so it keeps following the tool.
+                let driven = self.filled.bore_through.as_deref() == Some(self.bore_through.as_str());
+                let break_through = if driven || !self.bores_past_the_end() || self.bore_through.trim().is_empty() {
+                    None
+                } else {
+                    Some(len(&self.bore_through, tr!("ui.cam_op_break_through").to_string())?)
+                };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -2840,6 +2899,7 @@ impl OperationForm {
                     finishing_passes,
                     spring_pass: self.spring_pass,
                     direction: BORE_DIRECTIONS.get(self.bore_direction).copied().unwrap_or_default(),
+                    break_through,
                 }
             }
             StrategyChoice::Trace => {
@@ -2884,6 +2944,7 @@ impl OperationForm {
                     rest: self.rough_rest,
                     fine_stepdown,
                     flats: self.flats,
+                    new_passes: self.new_passes,
                 }
             }
             StrategyChoice::Parallel => {
@@ -4236,16 +4297,16 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Op
         }
     };
     let mut press = my_defaults::row(doc, ui, form, Own::Clearance, |ui, form| {
-        height_row(ui, form, HeightPick::Clearance, tr!("ui.cam_op_clearance"), &hover(tr!("ui.cam_op_tip_clearance"), over(false), None))
+        height_row(doc, ui, form, HeightPick::Clearance, tr!("ui.cam_op_clearance"), &hover(tr!("ui.cam_op_tip_clearance"), over(false), None))
     });
     warn(ui, form, &form.clearance, false);
-    crate::manufacture_height_from::rows(doc, ui, form, Height::Clearance);
+    crate::manufacture_height_from::lost_line(ui, form, Height::Clearance);
     let retract = my_defaults::row(doc, ui, form, Own::Retract, |ui, form| {
-        height_row(ui, form, HeightPick::Retract, tr!("ui.cam_op_retract"), &hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref()))
+        height_row(doc, ui, form, HeightPick::Retract, tr!("ui.cam_op_retract"), &hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref()))
     });
     press = retract.or(press);
     warn(ui, form, &form.retract, true);
-    crate::manufacture_height_from::rows(doc, ui, form, Height::Retract);
+    crate::manufacture_height_from::lost_line(ui, form, Height::Retract);
     for (line, why) in clear.as_ref().map(unsure).unwrap_or_default() {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
     }
@@ -4460,6 +4521,18 @@ pub(crate) fn show(
         }
         open
     };
+    // Pressed before the heights over the vise are in: saved as soon as they are.
+    form.save_waits |= run.is_some();
+    if form.save_waits && form.heights_not_final() {
+        if run.take().is_some() {
+            ui.ctx().request_repaint();
+        }
+    } else if std::mem::take(&mut form.save_waits) && run.is_none() {
+        match form.save_command(&app.session.doc) {
+            Ok(call) => *run = Some(call),
+            Err(e) => *error = Some(e),
+        }
+    }
     if *error != said {
         form.refused.clone_from(error);
     }
@@ -6900,6 +6973,20 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_bore_direction", &mut form.bore_direction, &directions)
                 })
             });
+            // A boss has no far side to go through. A bottom somebody set is where it stops: the box
+            // stays, so nothing moves while the bottom is typed, and says so.
+            if form.internal {
+                let (past, label) = (form.bores_past_the_end(), tr!("ui.cam_op_break_through"));
+                ui.add_enabled_ui(past, |ui| {
+                    tip(ui, tr!("ui.cam_op_tip_bore_through"), |ui| {
+                        if past {
+                            ui_kit::hint_row_positive(ui, label, &mut form.bore_through, tr!("ui.cam_op_from_automatic"))
+                        } else {
+                            ui_kit::hint_row_positive(ui, label, &mut String::new(), tr!("ui.cam_op_bore_through_bottom"))
+                        }
+                    })
+                });
+            }
         }
         StrategyChoice::Trace => {
             tip(ui, tr!("ui.cam_op_tip_axial_offset"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_offset"), &mut form.axial_offset));
@@ -7059,10 +7146,10 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             _ if form.strategy == StrategyChoice::Bore => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bore_bottom")),
             _ => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bottom")),
         };
-        if let Some(p) = layout::watch(ui, hot, dim, |ui| height_row(ui, form, which, label, help)) {
+        if let Some(p) = layout::watch(ui, hot, dim, |ui| height_row(doc, ui, form, which, label, help)) {
             press = p;
         }
-        crate::manufacture_height_from::rows(doc, ui, form, which.height());
+        crate::manufacture_height_from::lost_line(ui, form, which.height());
     }
     match form.strategy {
         StrategyChoice::Parallel | StrategyChoice::Flow | StrategyChoice::Blend | StrategyChoice::Bore => {}
@@ -7186,11 +7273,10 @@ fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
 }
 
 /// A height, with a button to pick it on the model. While picking, what to click and a way back.
-fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, which: HeightPick, label: &str, help: &str) -> Option<Press> {
+fn height_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, which: HeightPick, label: &str, help: &str) -> Option<Press> {
     let picking = form.pick_into == PickInto::Height(which);
-    let text = which.height().text_mut(form);
     let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
-    let (_, pressed) = tip(ui, help, |ui| ui_kit::marked_signed_row(ui, label, text, "", (!picking).then_some(mark)));
+    let pressed = crate::manufacture_height_from::row(doc, ui, form, which.height(), (label, help), (!picking).then_some(mark));
     if picking {
         let says = if form.height_click.reading() { tr!("ui.cam_op_probe_reading_fixture") } else { tr!("ui.cam_op_height_picking") };
         ui_kit::status_line(ui, says, ui_kit::StatusTone::Dim);
@@ -7893,7 +7979,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
         tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance))
     });
     shop_note(ui, off, Rare::Tolerance);
-    if form.strategy != StrategyChoice::Adaptive3d {
+    if form.strategy == StrategyChoice::Adaptive3d {
+        // A trial: no default of its own, so no toolpath is on it unless it was ticked there.
+        tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
+    } else {
         let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
         my_defaults::row(doc, ui, form, Own::CutDirection, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {

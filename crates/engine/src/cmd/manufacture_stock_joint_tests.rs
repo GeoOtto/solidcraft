@@ -510,6 +510,10 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
             .filter_map(|f| if let SetupFinding::StockLeftWhereHeld { on_bed, by, .. } = f { Some((*on_bed, by.map(|by| (by * 1e3).round() / 1e3))) } else { None })
             .collect();
         assert!(now.findings.iter().filter(|f| matches!(f, SetupFinding::StockLeftWhereHeld { .. })).all(|f| !f.is_red()));
+        // Post says it when the jaws aren't on what is left, plain and not in red.
+        let on_post = crate::cmd::manufacture_output::jaw_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches);
+        assert_eq!(on_post.len(), now.findings.iter().filter(|f| matches!(f, SetupFinding::JawsNotOnStockLeft { .. }) && !f.is_red()).count());
+        assert!(on_post.iter().all(|l| l.contains("not closed on the width the last setup leaves now") && l.contains("press Save")), "{on_post:?}");
         // The setup form reads the same beside the window.
         let left = |f: &&SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { .. });
         let shown = crate::cmd::manufacture_stock_holding::begin_left_in_view(s, later).and_then(|job| job.run(&Default::default())).map(|left| left.findings).unwrap_or_default();

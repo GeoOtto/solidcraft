@@ -17,6 +17,7 @@ pub mod built;
 pub mod edit;
 pub mod holding;
 pub mod left_on;
+pub mod levels;
 pub mod number;
 pub mod place;
 pub mod reversed;

@@ -149,11 +149,13 @@ pub(crate) struct SegGrid {
     size: f64,
     buckets: std::collections::HashMap<(i64, i64), Vec<usize>>,
     pub(crate) segs: Vec<Seg2>,
+    /// The corners of the box round each.
+    boxes: Vec<[Vec2; 2]>,
 }
 
 impl SegGrid {
     pub(crate) fn new(size: f64) -> SegGrid {
-        SegGrid { size: size.max(1e-6), buckets: Default::default(), segs: Vec::new() }
+        SegGrid { size: size.max(1e-6), buckets: Default::default(), segs: Vec::new(), boxes: Vec::new() }
     }
 
     fn key(&self, p: Vec2) -> (i64, i64) {
@@ -166,6 +168,7 @@ impl SegGrid {
         let (i0, j0) = self.key(b.min);
         let (i1, j1) = self.key(b.max);
         self.segs.push(sg);
+        self.boxes.push([b.min, b.max]);
         if (i1 - i0 + 1).saturating_mul(j1 - j0 + 1) > 1_000_000 {
             self.buckets.entry((i64::MIN, i64::MIN)).or_default().push(i);
             return;
@@ -179,6 +182,7 @@ impl SegGrid {
 
     pub(crate) fn pop(&mut self) {
         let Some(sg) = self.segs.pop() else { return };
+        self.boxes.pop();
         let i = self.segs.len();
         let b = sg.bounds();
         let (i0, j0) = self.key(b.min);
@@ -202,21 +206,36 @@ impl SegGrid {
 
     /// Every segment within `d` of `p` (`d` no more than the bucket size), each once.
     pub(crate) fn near(&self, p: Vec2, d: f64) -> Vec<Seg2> {
+        self.about(p, d, usize::MAX).into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
+    }
+
+    /// Which of the first `count` segments pushed may be within `d` of `p`, by their boxes.
+    fn about(&self, p: Vec2, d: f64, count: usize) -> Vec<usize> {
         let (kx, ky) = self.key(p);
         let mut ids: Vec<usize> = Vec::new();
+        let mut take = |v: &[usize]| ids.extend(v.iter().copied().take_while(|i| *i < count).filter(|i| self.box_within(*i, p, d)));
         for x in kx - 1..=kx + 1 {
             for y in ky - 1..=ky + 1 {
                 if let Some(v) = self.buckets.get(&(x, y)) {
-                    ids.extend(v.iter().copied());
+                    take(v);
                 }
             }
         }
         if let Some(v) = self.buckets.get(&(i64::MIN, i64::MIN)) {
-            ids.extend(v.iter().copied());
+            take(v);
         }
         ids.sort_unstable();
         ids.dedup();
-        ids.into_iter().filter_map(|i| self.segs.get(i).copied()).filter(|sg| sg.distance_to(p) <= d).collect()
+        ids
+    }
+
+    /// Whether the box of segment `i` comes within `d` of `p`: no segment nearer than its box.
+    fn box_within(&self, i: usize, p: Vec2, d: f64) -> bool {
+        self.boxes.get(i).is_some_and(|[a, b]| {
+            let x = (a.x - p.x).max(p.x - b.x).max(0.0);
+            let y = (a.y - p.y).max(p.y - b.y).max(0.0);
+            x * x + y * y <= d * d * (1.0 + 1e-9)
+        })
     }
 }
 
@@ -274,6 +293,124 @@ pub(crate) fn engagement_in_grids<K: Regions>(
         }
     }
     Ok(total)
+}
+
+/// [`engagement_in_grids`] with nothing removed but the sweep, each swept segment taken by itself:
+/// what of the tool's circle it covers, between where its edge crosses the circle, is a few spans,
+/// and the bite is what the spans of all of them leave of the stock's. The same answer, and as
+/// quick as reading the segments once, where passes lie close. `radius` is the circle asked about,
+/// `sweep` how wide to a side the segments cut: the tool's own radius for its bite. Of `swept`
+/// the first so many segments count, and the one given with them.
+pub(crate) fn engagement_by_spans<K: Regions>(
+    kernel: &K,
+    floor: &[Places<'_>],
+    walls: &SegGrid,
+    (swept, count, last): (&SegGrid, usize, Option<Seg2>),
+    centre: Vec2,
+    [radius, sweep]: [f64; 2],
+    direction: Vec2,
+) -> Result<f64, ToolpathError> {
+    let Some(front) = direction.normalized().map(|u| u.angle()) else {
+        return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
+    };
+    // Angles from the right end of the front half, 0 to pi inside it.
+    let first = front - FRAC_PI_2;
+    let turn = |a: f64| (a - first).rem_euclid(TAU);
+    let at = |t: f64| centre + Vec2::from_angle(first + t) * radius;
+    let mut cuts: Vec<f64> = Vec::new();
+    // The stock's spans first: what they leave open, the sweeps close one by one.
+    let whole = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
+    for s in walls.near(centre, radius + 1e-6) {
+        cuts.extend(arc_meets_seg(&whole, &s).into_iter().map(|q| turn((q - centre).angle())));
+    }
+    cuts.retain(|t| *t < PI);
+    cuts.extend([0.0, PI]);
+    cuts.sort_by(f64::total_cmp);
+    // Each with its middle on the circle and half its chord.
+    let mut open: Vec<(f64, f64, Vec2, f64)> = Vec::new();
+    let span = |a: f64, b: f64| (a, b, at(0.5 * (a + b)), 2.0 * radius * (0.25 * (b - a)).det_sin());
+    for w in cuts.windows(2) {
+        if w[1] - w[0] <= 1e-12 {
+            continue;
+        }
+        let one = span(w[0], w[1]);
+        for g in floor {
+            if g.place(kernel, one.2)? == RegionPlace::Inside {
+                open.push(one);
+                break;
+            }
+        }
+    }
+    if open.is_empty() {
+        return Ok(0.0);
+    }
+    // The latest first: they lie nearest the tool.
+    let before = swept.about(centre, radius + sweep, count).into_iter().rev().map(Some);
+    for i in last.iter().map(|_| None).chain(before) {
+        let s = match i {
+            None => last,
+            Some(i) if open.iter().any(|o| swept.box_within(i, o.2, sweep + o.3 + SWEEP_SLACK)) => swept.segs.get(i).copied(),
+            Some(_) => None,
+        };
+        let Some(s) = s else { continue };
+        if !open.iter().any(|o| s.distance_to(o.2) <= sweep + o.3 + SWEEP_SLACK) {
+            continue;
+        }
+        cuts.clear();
+        // Where a circle of `rho` round `c` crosses the tool's.
+        let mut circle = |c: Vec2, rho: f64| {
+            let d = c - centre;
+            let far = d.length();
+            if far <= 1e-12 || far >= radius + rho || far <= (radius - rho).abs() {
+                return;
+            }
+            let half = ((far * far + radius * radius - rho * rho) / (2.0 * far * radius)).clamp(-1.0, 1.0).det_acos();
+            let mid = d.angle();
+            cuts.extend([turn(mid - half), turn(mid + half)]);
+        };
+        circle(s.start(), sweep);
+        circle(s.end(), sweep);
+        match s {
+            Seg2::Line { a, b } => {
+                if let Some(u) = (b - a).normalized() {
+                    let n = u.perp();
+                    let (off, side) = ((a - centre).dot(n), n.angle());
+                    for h in [off - sweep, off + sweep] {
+                        if h.abs() < radius {
+                            let half = (h / radius).det_acos();
+                            cuts.extend([turn(side - half), turn(side + half)]);
+                        }
+                    }
+                }
+            }
+            Seg2::Arc { center, radius: rho, .. } => {
+                circle(center, rho + sweep);
+                if rho > sweep {
+                    circle(center, rho - sweep);
+                }
+            }
+            _ => return Err(ToolpathError::FreeForm),
+        }
+        cuts.sort_by(f64::total_cmp);
+        let mut left = Vec::with_capacity(open.len() + 1);
+        for (from, to, ..) in open {
+            let mut a = from;
+            for b in cuts.iter().copied().filter(|t| *t > from && *t < to).chain(std::iter::once(to)) {
+                if b - a > 1e-12 {
+                    let one = span(a, b);
+                    if s.distance_to(one.2) > sweep + SWEEP_SLACK {
+                        left.push(one);
+                    }
+                }
+                a = b;
+            }
+        }
+        open = left;
+        if open.is_empty() {
+            return Ok(0.0);
+        }
+    }
+    Ok(open.iter().map(|o| o.1 - o.0).sum())
 }
 
 /// The area (mm²) of the material of [`engagement_after`] inside the disc of `radius` round
@@ -511,4 +648,54 @@ pub fn side_cut_angle(ae: f64, r: f64) -> f64 {
 fn angle_gap(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TAU);
     d.min(TAU - d)
+}
+
+#[cfg(test)]
+mod span_tests {
+    use cad_values::Loop2;
+    use solidcraft_kernel::backend::Solidcore;
+
+    use super::*;
+
+    /// Round a slotted plate with a hole, some of it cut by lines and arcs, both ways of measuring
+    /// the bite give the same.
+    #[test]
+    fn the_bite_by_spans_is_the_bite_of_the_whole_circle() {
+        let v = Vec2::new;
+        let hole = vec![Seg2::Arc { center: v(28.0, 20.0), radius: 6.0, start: 0.0, sweep: TAU }];
+        let outer =
+            Loop2::polygon(&[v(0.0, 0.0), v(40.0, 0.0), v(40.0, 30.0), v(18.0, 30.0), v(18.0, 22.0), v(10.0, 22.0), v(10.0, 30.0), v(0.0, 30.0)]);
+        let floor = [Region2 { outer, holes: vec![Loop2 { segs: hole }] }];
+        let r = 6.35;
+        let cut = [
+            Seg2::Line { a: v(-8.0, -4.0), b: v(20.0, -3.0) },
+            Seg2::Arc { center: v(20.0, 4.0), radius: 7.0, start: -FRAC_PI_2, sweep: 1.9 },
+            Seg2::Arc { center: v(6.0, 34.0), radius: 3.0, start: 0.4, sweep: -2.2 },
+            Seg2::Line { a: v(44.0, 10.0), b: v(41.0, 16.0) },
+        ];
+        let mut walls = SegGrid::new(2.0 * r);
+        for s in floor.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
+            walls.push(*s);
+        }
+        let mut swept = SegGrid::new(2.0 * r);
+        for s in cut {
+            swept.push(s);
+        }
+        let places = [floor.iter().map(Places::new).collect::<Vec<_>>(), Vec::new()];
+        let mut some = 0;
+        for i in 0..23 {
+            for j in 0..19 {
+                let at = v(-7.3 + 2.41 * f64::from(i), -7.1 + 2.37 * f64::from(j));
+                let way = Vec2::from_angle(0.7 * f64::from(i) + 1.3 * f64::from(j));
+                let one = engagement_in_grids(&Solidcore, &floor, &[], &walls, &swept, &places, at, r, way).expect("a bite");
+                for last in [None, cut.last().copied()] {
+                    let count = if last.is_some() { cut.len() - 1 } else { cut.len() };
+                    let by_spans = engagement_by_spans(&Solidcore, &places[0], &walls, (&swept, count, last), at, [r, r], way).expect("a bite");
+                    assert!((one - by_spans).abs() < 1e-6, "at {at:?} going {way:?}: {one} and {by_spans}");
+                }
+                some += usize::from(one > 0.05 && one < 3.0);
+            }
+        }
+        assert!(some > 60, "{some} bites part way");
+    }
 }

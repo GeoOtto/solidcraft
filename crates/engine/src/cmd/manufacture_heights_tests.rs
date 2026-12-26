@@ -159,6 +159,15 @@ fn a_lost_retract_or_clearance_goes_up_with_the_bar_and_never_down() {
             run(&mut s, "cam.operation.resolve_heights", json!({}));
             let (_, _, clearance, retract) = saved_heights(&s, &op);
             assert_eq!(if lost == "retract" { retract } else { clearance }, if lost == "retract" { 56.0 } else { 66.0 }, "never down");
+            // Thin and thick again and again lifts it no further.
+            for over in [31.0, 1.0, 31.0, 40.0] {
+                run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": over, "bottom": 0.0}}));
+                run(&mut s, "cam.operation.resolve_heights", json!({}));
+                let (_, _, clearance, retract) = saved_heights(&s, &op);
+                let most = f64::max(over, 31.0);
+                let want = if lost == "retract" { 25.0 + most } else { 35.0 + most };
+                assert_eq!(if lost == "retract" { retract } else { clearance }, want, "{lost}, {over} over");
+            }
         }
     }
 }
@@ -811,5 +820,22 @@ mod raw_stock {
             check(said && ok, format!("{name}: typed at the part's top, {runs}, heights lifted {said}"));
         }
         assert!(missed.is_empty(), "{missed:#?}");
+    }
+}
+
+/// A retract nobody typed comes down with the clearance; a typed one is a person's, and out of
+/// order the heights stay as saved, with why.
+#[test]
+fn a_filled_in_retract_is_never_over_a_clearance_that_came_down() {
+    for follows in [true, false] {
+        let (mut s, setup) = plate();
+        let retract = json!({"from": {"kind": "absolute"}, "offset": 26.0, "follows": follows});
+        let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("stock_top", 4.0), "retract": retract});
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes_with(refs)}));
+        let g = generated(&mut s, &op);
+        assert_eq!(height_findings(&g).is_empty(), follows, "{g}");
+        run(&mut s, "cam.operation.resolve_heights", json!({}));
+        let now = saved_heights(&s, &op);
+        assert_eq!(now, if follows { (21.0, 20.0, 25.0, 25.0) } else { (50.0, 40.0, 65.0, 55.0) });
     }
 }

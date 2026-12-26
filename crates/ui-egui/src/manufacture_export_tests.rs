@@ -35,11 +35,17 @@ fn export(root: &std::path::Path) -> std::path::PathBuf {
     folder
 }
 
-/// [`export`] with one more toolpath, a pass across the top that is made again as a Face.
+/// [`export`] with one more toolpath, passes across the top that are made again as a Face.
 fn export_with_a_rebuilt_face(root: &std::path::Path) -> std::path::PathBuf {
     let folder = export(root);
     let mv = |kind: &str, to: [f64; 3], feed: f64| json!({"kind": {"kind": kind}, "to": to, "axis": [0, 0, 1], "feed": feed});
-    let moves = json!([mv("rapid", [-0.4, 0.25, 1.0], 0.0), mv("linear", [-0.4, 0.25, 0.0], 10.0), mv("linear", [2.4, 0.25, 0.0], 40.0)]);
+    // It faces all of the stock: a face held to part of it stays locked.
+    let mut moves = vec![mv("rapid", [-0.4, 0.0, 1.0], 0.0), mv("linear", [-0.4, 0.0, 0.0], 10.0)];
+    for (i, y) in [0.0, 0.4, 0.8, 1.2, 1.6, 2.0].into_iter().enumerate() {
+        let (from, to) = if i % 2 == 0 { (-0.4, 2.4) } else { (2.4, -0.4) };
+        moves.extend([mv("linear", [from, y, 0.0], 40.0), mv("linear", [to, y, 0.0], 40.0)]);
+    }
+    let moves = json!(moves);
     std::fs::write(folder.join("moves/o2.json"), moves.to_string()).unwrap();
     let path = folder.join("job.json");
     let mut job: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -142,6 +148,11 @@ fn a_rebuilt_toolpath_is_compared_with_its_original_from_its_right_click_menu() 
         let action = compare_item(&h.app, &o.id).map(|(_, action)| action);
         assert_eq!(action, (o.id == rebuilt).then(|| RowAction::Run(COMPARE_COMMAND, json!({ "operation": o.id }))), "{}", o.name);
     }
+    // Set deeper here than its original went, so that the compare has something to say.
+    let (setup, at) = h.app.session.doc.manufacture.find_operation(&rebuilt).unwrap();
+    let mut kind = serde_json::to_value(&h.app.session.doc.manufacture.setups[setup].operations[at].kind).unwrap();
+    kind["passes"]["bottom"] = json!(-0.5);
+    h.app.run("cam.operation.update", json!({"operation": rebuilt, "kind": kind})).unwrap();
     let compared = |h: &Harness| {
         let of = |o: &solidcraft_engine::doc::manufacture::model::Operation| o.imported.as_ref().and_then(|i| i.compared.clone());
         h.app.session.doc.manufacture.setups[0].operations.iter().find_map(of)

@@ -729,7 +729,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _ } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
             if let Some(f) = fine_stepdown {
                 positive_length("fine_stepdown", *f)?;
@@ -876,9 +876,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, .. } => {
+        Strategy::Bore { holes, passes, pitch, radial_passes, finishing_passes, direction, break_through, .. } => {
             refs("holes", holes)?;
             check_passes(passes)?;
+            if let Some(past) = break_through {
+                non_negative_length("break_through", *past)?;
+            }
             if passes.bottom >= passes.top {
                 return Err("`passes.bottom` must be below `passes.top`: a bore needs depth".into());
             }
@@ -1918,7 +1921,7 @@ mod tests {
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
-        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
+        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false, lost_over_top: None };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),
             bottom: r(F::Face { face: "Part::f3".into() }, -0.5),
@@ -2325,6 +2328,7 @@ mod tests {
             rest: true,
             fine_stepdown: None,
             flats: false,
+            new_passes: false,
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -2337,6 +2341,7 @@ mod tests {
             rest: true,
             fine_stepdown: Some(f),
             flats: true,
+            new_passes: false,
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");
@@ -2371,6 +2376,7 @@ mod tests {
             finishing_passes,
             spring_pass: false,
             direction,
+            break_through: None,
         };
         assert!(check_strategy(&bore(None, 1, CutDirection::Climb, -10.0)).is_ok());
         assert!(check_strategy(&bore(Some(1.0), 3, CutDirection::Conventional, -10.0)).is_ok());
@@ -2391,6 +2397,13 @@ mod tests {
                 *radial_passes = count;
             }
             assert_eq!(check_strategy(&s).is_ok(), ok, "{count:?}");
+        }
+        for (past, ok) in [(0.0, true), (9.5, true), (-0.1, false), (f64::NAN, false)] {
+            let mut s = bore(None, 1, CutDirection::Climb, -10.0);
+            if let Strategy::Bore { break_through, .. } = &mut s {
+                *break_through = Some(past);
+            }
+            assert_eq!(check_strategy(&s).is_ok(), ok, "{past}");
         }
         let trace = |axial_offset: f64, chamfer: Option<solidcraft_cam_model::TraceChamfer>| Strategy::Trace {
             curves: vec!["sketch1::line2".into()],

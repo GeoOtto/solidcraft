@@ -143,16 +143,30 @@ pub(crate) fn resolved_operation(st: &ModelState, setup: &Setup, op: &Operation,
     let Some(h) = resolve(st, setup, op, fixtures) else { return (None, Vec::new()) };
     let mut moved = op.clone();
     if let Some(p) = passes_mut(&mut moved.kind) {
-        set_heights(p, h.now);
+        set_heights(p, &h);
     }
     (Some(moved), h.lost)
 }
 
-fn set_heights(p: &mut Passes, h: ResolvedHeights) {
-    p.top = h.top;
-    p.bottom = h.bottom;
-    p.clearance_height = h.clearance;
-    p.retract_height = h.retract;
+/// Writes `h` as `p`'s heights. A clearance or retract that is lost and went up with the top keeps
+/// how far over the top it was before that, so the next change measures from there.
+fn set_heights(p: &mut Passes, h: &Heights) {
+    let now = h.now;
+    if let Some(refs) = p.height_refs.as_deref_mut() {
+        for (height, r, was, z) in
+            [("clearance", &mut refs.clearance, p.clearance_height, now.clearance), ("retract", &mut refs.retract, p.retract_height, now.retract)]
+        {
+            if !h.lost.iter().any(|u| u.height == height) {
+                r.lost_over_top = None;
+            } else if z > was {
+                r.lost_over_top.get_or_insert(was - p.top);
+            }
+        }
+    }
+    p.top = now.top;
+    p.bottom = now.bottom;
+    p.clearance_height = now.clearance;
+    p.retract_height = now.retract;
 }
 
 fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRefs, last: ResolvedHeights, fixtures: FixtureLevel<'_>) -> Heights {
@@ -186,7 +200,12 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
             from_fixture: matches!(u.from, HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }),
         })
         .collect();
-    raise_lost(&mut now, last, &mut lost);
+    raise_lost(&mut now, last, refs, &mut lost);
+    // A retract nobody typed is never over the clearance, which a person measured from something
+    // lower, or which came down with it: rapids run at the clearance already.
+    if refs.retract.from == HeightFrom::Absolute && refs.retract.follows && now.clearance >= now.top {
+        now.retract = now.retract.min(now.clearance);
+    }
     // The order rules typed heights meet (doc's `check_passes`).
     let wrong = if now.bottom > now.top {
         Some(("bottom", "it would be above the top"))
@@ -200,21 +219,22 @@ fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRef
     Heights { now: last, lost }
 }
 
-/// A clearance or a retract that is lost goes up as far as the top did, and the clearance as far as
-/// the retract: a thicker bar never ends over a rapid (Verify Vera). Neither ever goes down.
-fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, lost: &mut [Unresolved]) {
-    let top = (now.top - last.top).max(0.0);
-    let mut raise = |height: &str, z: &mut f64, by: f64| {
-        if by > 0.0
+/// A clearance or a retract that is lost stays as far over the top as when it was last known, and
+/// the clearance over the retract: a thicker bar never ends over a rapid (Verify Vera). Neither ever
+/// goes down, and a bar that goes thin and thick again doesn't lift them further each time.
+fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, refs: &HeightRefs, lost: &mut [Unresolved]) {
+    let mut raise = |height: &str, r: &HeightRef, z: &mut f64, least: f64| {
+        let over = r.lost_over_top.unwrap_or(*z - last.top);
+        let to = z.max(now.top + over).max(least);
+        if to > *z
             && let Some(u) = lost.iter_mut().find(|u| u.height == height)
         {
-            *z += by;
+            *z = to;
             u.why.push_str("; it went up with the top");
         }
     };
-    raise("retract", &mut now.retract, top);
-    let retract = now.retract - last.retract;
-    raise("clearance", &mut now.clearance, top.max(retract));
+    raise("retract", &refs.retract, &mut now.retract, f64::MIN);
+    raise("clearance", &refs.clearance, &mut now.clearance, now.retract);
 }
 
 /// `setup` with an earlier setup's in-process stock given as the box around it
@@ -356,7 +376,7 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         if let Some(h) = resolve(st, now, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
-            set_heights(p, h.now);
+            set_heights(p, &h);
         }
         let is_at = surely_at(op, was_at);
         let under = was_at.iter().zip(is_at).any(|(b, a)| *b >= stock_was.1 - ON_LEVEL && a < stock_now.1 - ON_LEVEL);
@@ -415,7 +435,7 @@ pub(super) fn follow_first_stock(st: &ModelState, was: &Setup, now: &Setup, late
         if let Some(h) = resolve(st, later, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
-            set_heights(p, h.now);
+            set_heights(p, &h);
         }
         let is_at = surely_at(op, was_at);
         let under = |((b, a), by): ((&f64, f64), bool)| !by && *b >= top_was - ON_LEVEL && a < top_now - ON_LEVEL;
@@ -501,7 +521,7 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("no operation {op:?}")));
     }
     let st = s.world_state()?;
-    let mut changes: Vec<(usize, usize, ResolvedHeights)> = Vec::new();
+    let mut changes: Vec<(usize, usize, Heights)> = Vec::new();
     let mut unresolved = Vec::new();
     for (si, su) in s.doc.manufacture.setups.iter().enumerate() {
         if r.setup.as_ref().is_some_and(|id| *id != su.id) {
@@ -512,10 +532,12 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, &st, su, op, from, &|| false);
-            let Some(Heights { now: h, lost }) = resolve(&st, &measurable(s, su), op, &fixtures) else { continue };
-            unresolved.extend(lost.into_iter().map(|u| UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why }));
-            let differs = passes_of(&op.kind)
-                .is_some_and(|p| (p.top, p.bottom, p.clearance_height, p.retract_height) != (h.top, h.bottom, h.clearance, h.retract));
+            let Some(h) = resolve(&st, &measurable(s, su), op, &fixtures) else { continue };
+            let items = h.lost.iter().map(|u| UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why.clone() });
+            unresolved.extend(items);
+            let differs = passes_of(&op.kind).is_some_and(|p| {
+                (p.top, p.bottom, p.clearance_height, p.retract_height) != (h.now.top, h.now.bottom, h.now.clearance, h.now.retract)
+            });
             if differs {
                 changes.push((si, oi, h));
             }
@@ -526,7 +548,7 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
         let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
         for (si, oi, h) in changes {
             if let Some(p) = mfg.setups.get_mut(si).and_then(|su| su.operations.get_mut(oi)).and_then(|op| passes_mut(&mut op.kind)) {
-                set_heights(p, h);
+                set_heights(p, &h);
             }
         }
     }

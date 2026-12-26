@@ -254,6 +254,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         finishing_passes: 1,
         spring_pass: false,
         direction: Default::default(),
+        break_through: None,
     });
     // So do the 3D finishing passes: their heights stay where they were on the part.
     let finish = |id: &str, strategy: &str, more: &str| {
@@ -359,10 +360,10 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
     // The top typed as a height in the WCS, the bottom from the stock bottom, the clearance from
     // the model top and the retract from the top: only the WCS height is a number to move.
     passes.height_refs = Some(Box::new(HeightRefs {
-        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false },
-        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32, follows: false },
-        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0, follows: false },
-        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false },
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false, lost_over_top: None },
+        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32, follows: false, lost_over_top: None },
+        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0, follows: false, lost_over_top: None },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false, lost_over_top: None },
     }));
     let mut engrave = pocket.clone();
     engrave.id = "op2".into();
@@ -425,10 +426,10 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     .unwrap();
     let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut op.kind else { panic!() };
     passes.height_refs = Some(Box::new(HeightRefs {
-        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false },
-        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0, follows: false },
-        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0, follows: false },
-        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false },
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false, lost_over_top: None },
+        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0, follows: false, lost_over_top: None },
+        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0, follows: false, lost_over_top: None },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false, lost_over_top: None },
     }));
     let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
     let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };

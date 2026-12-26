@@ -217,6 +217,7 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_casting_form;
+mod manufacture_check_reads;
 mod manufacture_clear_heights;
 mod manufacture_contour_tabs;
 mod manufacture_cut_figure;

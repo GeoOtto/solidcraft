@@ -679,16 +679,20 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b) && !fixtures.contains(b));
     place.earlier = earlier_setups(program, None);
+    // The next side usually runs on the same machine, off the same offset, in the same material.
+    let last = program["setups"].as_array().and_then(|s| s.last()).unwrap_or(&Value::Null);
+    let material = crate::manufacture_material::next_fields(&app.session.doc, &place.part, last);
     SetupForm {
         editing: None,
         shop_reach: Default::default(),
         left_read: crate::manufacture_operation_form::PartRead::default(),
         name: String::new(),
         op_number: solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session).to_string(),
-        offset: "G54".into(),
+        // "G54" for the first setup.
+        offset: offset_text(&last["wcs"]["offset"]),
         offset_place: String::new(),
         offset_place_was: String::new(),
-        material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
+        material,
         preview: None,
         zero_read: None,
         zero_moved: None,
@@ -698,7 +702,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
         refit: false,
         // A plain New Setup on a machine that has templates starts from its first (George's card,
         // 2026-12-06): the machine is the last setup's.
-        machine: program["setups"].as_array().and_then(|s| s.last()).and_then(|s| s["machine"].as_str()).map(str::to_string),
+        machine: last["machine"].as_str().map(str::to_string),
         machines: Vec::new(),
         template: crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::MachineFirst),
     }
@@ -1175,6 +1179,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(done)).to_string();
             let line = crate::manufacture_generate::with_seconds(ui.ctx(), &line, job.seconds(op));
             checks = Some(Checks { line, then: Then::Nothing, tone: ui_kit::StatusTone::Dim, cut_time: None });
+        }
+        if f.save_waits() {
+            checks =
+                Some(Checks { line: tr!("ui.cam_op_save_waits").to_string(), then: Then::Nothing, tone: ui_kit::StatusTone::Dim, cut_time: None });
         }
         // Between a typed value and its toolpath there is nothing to say, and the line keeps its
         // room: the form's rows moved under the pointer as it came and went (2026-12-23).

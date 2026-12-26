@@ -25,7 +25,7 @@ use solidcraft_doc::manufacture::{self as mfg, model};
 use solidcraft_doc::manufacture_locked as locked;
 
 use super::CommandSpec;
-use super::manufacture::{body_names, check_name, new_id, stock_around};
+use super::manufacture::{body_names, box_in, check_name, new_id, stock_around, stock_box};
 use crate::params::bad;
 use crate::schema::manufacture::StockAround;
 use crate::schema::manufacture_job_import::*;
@@ -282,10 +282,18 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
         }
         let machine = match theirs.machine {
             Some(m) if program.machines.iter().any(|x| x.id == m) => Some(m),
-            Some(m) => {
-                notes.push(format!("Setup {name:?}: machine {m:?} is not in this design's machines, so none is set"));
-                None
-            }
+            // A new design has no machines yet: one of the shop's is added, as picking it on the
+            // setup does.
+            Some(m) => match super::manufacture_machines::shop_machines().into_iter().find(|x| x.id == m) {
+                Some(shop) if program.machines.len() < mfg::MAX_MACHINES => {
+                    program.machines.push(shop);
+                    Some(m)
+                }
+                _ => {
+                    notes.push(format!("Setup {name:?}: machine {m:?} is not one of this design's or the shop's machines, so none is set"));
+                    None
+                }
+            },
             None => None,
         };
         let mut theirs_stock = theirs.stock;
@@ -420,13 +428,15 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                 // toolpath is then kept suppressed directly under it, to compare with.
                 let live = match &theirs.rebuild {
                     None => None,
-                    Some(r) => match rebuilt_op(new_id(s, "op")?, &st, &program, at, &op, &theirs.moves, r, &job.source) {
-                        Ok(live) => Some(live),
-                        Err(why) => {
-                            notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: {why}"));
-                            None
+                    Some(r) => {
+                        match rebuilt_op(new_id(s, "op")?, &st, &program, at, stock_of(s, &program, at, 0), &op, &theirs.moves, r, &job.source) {
+                            Ok(live) => Some(live),
+                            Err(why) => {
+                                notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: {why}"));
+                                None
+                            }
                         }
-                    },
+                    }
                 };
                 let mut rebuilt = false;
                 if let Some(live) = live {
@@ -508,7 +518,7 @@ fn out_of_date_op(
     }
     let mut template = theirs.operation;
     template.tool = tool_ids.get(&template.tool).cloned().ok_or("its tool was left out")?;
-    let mut live = rebuilt_op(id, st, program, at, &template, &[], r, source)?;
+    let mut live = rebuilt_op(id, st, program, at, None, &template, &[], r, source)?;
     live.suppressed = template.suppressed;
     if let Some(imported) = &mut live.imported {
         imported.original = None;
@@ -527,6 +537,20 @@ fn original_name(name: &str) -> String {
     format!("{}{SUFFIX}", name.chars().take(keep).collect::<String>())
 }
 
+/// The stock box of setup `at` of `program`, which is not in the design yet, in that setup's WCS: a
+/// stock from an earlier setup is that one's box. `None` when it can't be measured.
+fn stock_of(s: &Session, program: &mfg::Manufacture, at: usize, depth: usize) -> Option<([f64; 3], [f64; 3])> {
+    let setup = program.setups.get(at)?;
+    let model::Stock::FromSetup { setup: from, .. } = &setup.stock else {
+        return stock_box("cam.job.import", s, &setup.wcs, &setup.stock, 0).ok();
+    };
+    if depth >= mfg::MAX_SETUPS {
+        return None;
+    }
+    let before = program.setups.iter().position(|x| x.id == *from)?;
+    Some(box_in(&program.setups[before].wcs, &setup.wcs, stock_of(s, program, before, depth + 1)?))
+}
+
 /// The live operation `id` that `locked` (an imported operation of setup `at`) is rebuilt as from
 /// the exporter's block `r`, checked as a hand-made one is. `Err` says why it isn't.
 #[allow(clippy::too_many_arguments)]
@@ -535,6 +559,7 @@ fn rebuilt_op(
     st: &solidcraft_doc::ModelState,
     program: &mfg::Manufacture,
     at: usize,
+    stock: Option<([f64; 3], [f64; 3])>,
     locked: &model::Operation,
     moves: &[model::Move],
     r: &import::Rebuild,
@@ -542,7 +567,7 @@ fn rebuilt_op(
 ) -> std::result::Result<model::Operation, String> {
     let setup = &program.setups[at];
     let tool = program.tool(&locked.tool).ok_or("its tool was left out")?;
-    let made = super::manufacture_rebuild::rebuild(st, setup, locked, tool, moves, r)?;
+    let made = super::manufacture_rebuild::rebuild(st, setup, stock, locked, tool, moves, r)?;
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
         fixture_avoid: None,

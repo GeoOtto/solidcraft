@@ -163,6 +163,10 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
 /// The kind of a hit of the machine's spindle on the stock.
 pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
 
+/// The kind of a hit a toolpath's own making found: the tool feeds into a fixture under the hole
+/// ([`FindingKind::DrillsIntoFixture`]).
+pub(crate) const DRILLS_INTO: &str = "drills_into_fixture";
+
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
@@ -783,7 +787,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    for (_, line) in finding_holds_of(setup, toolpaths, units) {
+    for (_, line) in finding_holds_of(setup, toolpaths, units, |_| true) {
         if !out.contains(&line) {
             out.push(line);
         }
@@ -792,13 +796,18 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 }
 
 /// [`finding_holds`], each line with the operation it is about: `None` for the setup's own
-/// (its zero, its stock), which no one operation carries.
-fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: SheetUnits) -> Vec<(Option<String>, String)> {
+/// (its zero, its stock), which no one operation carries. Only the kinds `take` takes.
+fn finding_holds_of(
+    setup: &Setup,
+    toolpaths: &[(String, Arc<Toolpath>)],
+    units: SheetUnits,
+    take: fn(&FindingKind) -> bool,
+) -> Vec<(Option<String>, String)> {
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
     let mut out = Vec::new();
     for (id, t) in toolpaths {
-        for f in t.findings.iter().filter(|f| f.kind.holds_post()) {
+        for f in t.findings.iter().filter(|f| f.kind.holds_post() && take(&f.kind)) {
             let op = name_of(id);
             let whose = (!matches!(f.kind, FindingKind::ZeroPicksMoved { .. } | FindingKind::StockChangeBroken { .. })).then(|| id.clone());
             let line = match &f.kind {
@@ -912,9 +921,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
                 }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
-                FindingKind::DrillsIntoFixture { fixture, depth } => {
-                    format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
-                }
+                FindingKind::DrillsIntoFixture { fixture, depth } => drills_into_line(&op, fixture, *depth, units),
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
@@ -926,6 +933,60 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
         }
     }
     out
+}
+
+/// The red line of a [`FindingKind::DrillsIntoFixture`], the same in Simulate, in Post and on the
+/// sheet, so that it is said once.
+fn drills_into_line(op: &str, fixture: &str, depth: f64, units: SheetUnits) -> String {
+    format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(depth, units))
+}
+
+/// Whether a finding is a hit, not something left unchecked.
+fn is_hit(kind: &FindingKind) -> bool {
+    matches!(kind, FindingKind::DrillsIntoFixture { .. })
+}
+
+/// The hits the toolpaths' own making found, less those the part check already has at the same
+/// hole (`hits`). In Simulate they stand as hits: "Not wholly checked: the tool goes 0.0171" into
+/// the vise" read as a check that had not finished (George's first part, 2026-12-25).
+fn made_hits(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], hits: &[SimulationIssue], units: SheetUnits) -> Vec<SimulationIssue> {
+    use super::manufacture_toolpath::{Frame, toolpath_frame};
+    /// How far beside a hole's middle a hit the check found may be and still be the same one, mm.
+    const SAME_HOLE: f64 = 0.1;
+    let wcs = Frame::of_wcs(&setup.wcs).ok();
+    let mut out = Vec::new();
+    for (id, t) in toolpaths {
+        let name = setup.operations.iter().find(|o| o.id == *id).map_or(id.as_str(), |o| o.name.as_str());
+        let frame = wcs.as_ref().map(|w| toolpath_frame(w, t));
+        for f in &t.findings {
+            let FindingKind::DrillsIntoFixture { fixture, depth } = &f.kind else { continue };
+            let there = |h: &SimulationIssue| {
+                let at = h.design_at.zip(frame.as_ref()).map(|(d, frame)| frame.point_in(d));
+                h.kind == "fixture"
+                    && h.operation == *id
+                    && !h.may_touch
+                    && at.is_some_and(|a| (a[0] - f.at[0]).abs() <= SAME_HOLE && (a[1] - f.at[1]).abs() <= SAME_HOLE)
+            };
+            if hits.iter().any(there) {
+                continue;
+            }
+            let design = frame.as_ref().map(|frame| frame.point_out(f.at)).filter(|d| d.iter().all(|v| v.is_finite()));
+            out.push(SimulationIssue {
+                operation: id.clone(),
+                kind: DRILLS_INTO.into(),
+                message: drills_into_line(name, fixture, *depth, units),
+                at: design.zip(wcs.as_ref()).map(|(d, w)| w.point_in(d)),
+                depth: depth.is_finite().then_some(*depth),
+                at_least: false,
+                design_at: design,
+                move_index: None,
+                also_at: Vec::new(),
+                may_touch: false,
+                rapid: false,
+            });
+        }
+    }
+    worst_first(out)
 }
 
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
@@ -944,6 +1005,14 @@ pub(crate) fn setup_lines(setup: &Setup, stock_box: Option<StockBox>, units: imp
         }
     }
     out
+}
+
+/// Jaws that aren't closed on what the last setup leaves now, in the sheet's words: a plain warning
+/// on Post, since the one who posts is the one who can open the setup and save it.
+pub(crate) fn jaw_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
+    let said = setup.findings.iter().filter(|f| matches!(f, solidcraft_doc::manufacture::model::SetupFinding::JawsNotOnStockLeft { .. }));
+    said.map(|f| sheet::setup_finding(&sheet::by_name(f, &setup.workholding), units).text).collect()
 }
 
 /// What the post said about `programs`, in red lines: the operations it left out (the control
@@ -1185,15 +1254,18 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         (w.progress)(OutputStep::Found(Box::new(found)));
     }
-    let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+    let PartIssues { mut hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
-    unchecked.extend(finding_holds(&setup, &shared, units));
     let setup_own = setup_lines(&setup, fixture_stock_box(s, &setup), units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
-    let holds = finding_holds_of(&setup, &shared, units);
+    let holds = finding_holds_of(&setup, &shared, units, |k| !is_hit(k));
+    let made = made_hits(&setup, &shared, &hits, units);
     let mut whole = whole || !setup_own.is_empty() || !stock.unchecked.is_empty();
     for (op, line) in holds {
+        if !unchecked.contains(&line) {
+            unchecked.push(line.clone());
+        }
         match op {
             Some(op) => operations.push((op, line)),
             None => whole = true,
@@ -1208,9 +1280,12 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked_operations = operations.into_iter().map(|(operation, why)| UncheckedOperation { operation, why }).collect();
     out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
-    out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
+    // After the check's own hits and before what was not checked, each in the words Post has for it.
+    let said = once_each(made.iter().map(|h| h.message.clone()).chain(left_out).collect());
+    out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &said, &[]);
+    hits.extend(made);
     let listed: std::collections::BTreeSet<&str> =
-        ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS].into();
+        ["gouge", "part_collision", "fixture", DRILLS_INTO, "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS].into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);
@@ -1489,6 +1564,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     {
         unchecked.push(line);
     }
+    warnings.extend(jaw_lines(&setup, units));
     warnings.splice(0..0, part_notes.into_iter().chain(stock_notes).chain(on_machine.notes));
     // That it is a try is read first, before any of them.
     warnings.splice(0..0, try_mark.map(tries::try_line));
