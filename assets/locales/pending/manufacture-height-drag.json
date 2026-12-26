@@ -1,26 +1,50 @@
 {
   "en": {
+    "ui.cam_height_snap_face": "Part face",
+    "ui.cam_height_snap_free": "Hold Alt or Ctrl to drag freely",
+    "ui.cam_height_snap_zero": "Zero",
     "ui.cam_height_turn_view": "Turn the view to drag a height"
   },
   "ar": {
+    "ui.cam_height_snap_face": "وجه القطعة",
+    "ui.cam_height_snap_free": "اضغط Alt أو Ctrl للسحب بحرية",
+    "ui.cam_height_snap_zero": "الصفر",
     "ui.cam_height_turn_view": "أدِر العرض لسحب ارتفاع"
   },
   "de": {
+    "ui.cam_height_snap_face": "Bauteilfläche",
+    "ui.cam_height_snap_free": "Alt oder Strg halten, um frei zu ziehen",
+    "ui.cam_height_snap_zero": "Nullpunkt",
     "ui.cam_height_turn_view": "Ansicht drehen, um eine Höhe zu ziehen"
   },
   "he": {
+    "ui.cam_height_snap_face": "פאה של החלק",
+    "ui.cam_height_snap_free": "החזק Alt או Ctrl לגרירה חופשית",
+    "ui.cam_height_snap_zero": "אפס",
     "ui.cam_height_turn_view": "סובב את התצוגה כדי לגרור גובה"
   },
   "ja": {
+    "ui.cam_height_snap_face": "部品の面",
+    "ui.cam_height_snap_free": "Alt または Ctrl を押しながら自由にドラッグ",
+    "ui.cam_height_snap_zero": "ゼロ",
     "ui.cam_height_turn_view": "高さをドラッグするにはビューを回転してください"
   },
   "ko": {
+    "ui.cam_height_snap_face": "부품 면",
+    "ui.cam_height_snap_free": "Alt 또는 Ctrl을 누르면 자유롭게 끌 수 있습니다",
+    "ui.cam_height_snap_zero": "영점",
     "ui.cam_height_turn_view": "높이를 끌려면 보기를 돌리세요"
   },
   "vi": {
+    "ui.cam_height_snap_face": "Mặt chi tiết",
+    "ui.cam_height_snap_free": "Giữ Alt hoặc Ctrl để kéo tự do",
+    "ui.cam_height_snap_zero": "Điểm 0",
     "ui.cam_height_turn_view": "Xoay góc nhìn để kéo một độ cao"
   },
   "zh": {
+    "ui.cam_height_snap_face": "零件面",
+    "ui.cam_height_snap_free": "按住 Alt 或 Ctrl 可自由拖动",
+    "ui.cam_height_snap_zero": "零点",
     "ui.cam_height_turn_view": "旋转视图以拖动高度"
   }
 }

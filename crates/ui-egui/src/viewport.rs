@@ -10898,6 +10898,24 @@ fn build_highlight_with_projection(app: &SolveApp, routes: &[(String, Vec<Vec3>)
         let fill = sc.color(c4(t.hover_profile));
         mesh_faces(&shown(body), |index| index as usize == face, |p, n| sc.xray_tri(p, n, fill));
     }
+    // The faces of the print callout picked in the list: often the wall of a bore no side shows.
+    if app.ui.visual_style != 2 && crate::manufacture_print_rows::lights(app) {
+        let mut faces = std::collections::HashMap::<String, std::collections::HashSet<usize>>::new();
+        for sel in crate::manufacture_print_rows::highlighted(app) {
+            if let Sel::Face { body, index, .. } = sel
+                && through_face != Some((body.as_str(), index))
+                && body_shown(app, &body)
+            {
+                faces.entry(body).or_default().insert(index);
+            }
+        }
+        let fill = sc.color(c4(t.sel_profile));
+        for (name, indices) in faces {
+            if let Some(body) = st.body(&name) {
+                mesh_faces(&shown(body), |i| indices.contains(&(i as usize)), |p, n| sc.xray_tri(p, n, fill));
+            }
+        }
+    }
     // Through-body triangles share the same always-visible pass as Select Other.
     // The cached opaque feedback block only carries depth-tested triangles and lines.
     if let Some(input) = app.dialog.as_ref().filter(|_| app.ui.visual_style != 2).and_then(|d| d.coplanar_face_profiles(0)) {

@@ -74,18 +74,19 @@ fn a_form_without_passes_draws_no_heights() {
 #[test]
 fn a_dragged_height_snaps_to_a_face_and_otherwise_rounds_to_a_step() {
     // 10 points per mm: a snap 0.5 mm away (5 points) takes it.
-    assert_eq!(settle(12.47, 10.0, &[12.97, 0.0], false), (12.97, true));
+    let at = |zs: &[f64]| zs.iter().map(|z| Snap { z: *z, name: "face", from: None }).collect::<Vec<_>>();
+    assert_eq!(settle(12.47, 10.0, &at(&[0.0, 12.97]), false), (12.97, Some(1)));
     // 1 mm away (10 points) is too far: it rounds to 0.5 mm, the first metric step >= 3 points.
-    let (v, snapped) = settle(11.93, 10.0, &[12.93], false);
-    assert!(!snapped && (v - 12.0).abs() < 1e-9, "{v}");
+    let (v, snapped) = settle(11.93, 10.0, &at(&[12.93]), false);
+    assert!(snapped.is_none() && (v - 12.0).abs() < 1e-9, "{v}");
     // An inch design at 2 points per mm: 0.1 in (5.08 points) is the step.
     let (v, snapped) = settle(25.4 * 0.437, 2.0, &[], true);
-    assert!(!snapped && (v - 25.4 * 0.4).abs() < 1e-9, "{v}");
+    assert!(snapped.is_none() && (v - 25.4 * 0.4).abs() < 1e-9, "{v}");
     // Zoomed far in, the steps get finer: 0.0005 in at 400 points per mm.
     let (v, _) = settle(25.4 * 0.43712, 400.0, &[], true);
     assert!((v - 25.4 * 0.437).abs() < 1e-9, "{v}");
     // A view that can't measure the drag leaves the value as it came.
-    assert_eq!(settle(3.3, 0.0, &[3.0], false), (3.3, false));
+    assert_eq!(settle(3.3, 0.0, &at(&[3.0]), false), (3.3, None));
 }
 
 /// The part's floors and tops, the stock's top and bottom and the zero are what a drag snaps to.
@@ -95,14 +96,55 @@ fn a_drag_snaps_to_the_parts_top_the_stocks_box_and_the_zero() {
     let f = form(&app).unwrap();
     let snaps = snap_heights(&app, f);
     for want in [0.0, 20.0] {
-        assert!(snaps.iter().any(|z| (z - want).abs() < 1e-6), "{want} in {snaps:?}");
+        assert!(snaps.iter().any(|s| (s.z - want).abs() < 1e-6), "{want} in {snaps:?}");
+    }
+}
+
+/// Dragged onto the stock's top and let go, the height is measured from it, and the view names it on
+/// the way; with Alt held it goes past, and stays a plain number.
+#[test]
+fn a_height_let_go_on_the_stocks_top_is_measured_from_it() {
+    for free in [false, true] {
+        let mut h = crate::scenario::Harness::new();
+        *h.app = app_with_form(StrategyChoice::Pocket);
+        h.app.home.open = false;
+        let mut levels = None;
+        for _ in 0..200 {
+            h.frames(1);
+            levels = form(&h.app).and_then(|f| f.clear.levels().copied());
+            if levels.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let stock = levels.and_then(|l| l.stock_top).unwrap();
+        let spot = |h: &mut crate::scenario::Harness, z: f64| {
+            move_height(&mut h.app, Height::Top, z);
+            h.frames(2);
+            let at = h.at(&json!({"handle": "cam-height-top"})).unwrap();
+            egui::pos2(at[0] as f32, at[1] as f32)
+        };
+        let (to, from) = (spot(&mut h, stock), spot(&mut h, stock - 8.0));
+        let held = egui::Modifiers { alt: free, ..Default::default() };
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        h.frame_with(vec![egui::Event::PointerMoved(from)]);
+        h.frame_with(vec![button(from, true, Default::default())]);
+        for k in 1..=4 {
+            h.frame_with_modifiers(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))], held);
+        }
+        let on = DRAG.with(Cell::get).and_then(snapped_on);
+        assert_eq!(on.map(|s| s.from), (!free).then_some(Some(HeightFrom::StockTop)), "free {free}");
+        h.frame_with_modifiers(vec![button(to, false, held)], held);
+        h.frames(2);
+        let f = form(&h.app).unwrap();
+        assert_eq!(f.heights_from.chosen(Height::Top), !free, "free {free}: {}", f.top);
     }
 }
 
 /// Letting a drag go is told once, for a live toolpath to be made again from the height let go.
 #[test]
 fn letting_a_drag_go_is_told_once() {
-    DRAG.with(|d| d.set(Some(Drag { height: Height::Top, from: 0.0, press: [0.0, 0.0], snapped: false })));
+    DRAG.with(|d| d.set(Some(Drag { height: Height::Top, from: 0.0, press: [0.0, 0.0], moved: false, on: None })));
     assert!(dragging());
     DRAG.with(|d| d.set(None));
     SETTLED.with(|s| s.set(true));

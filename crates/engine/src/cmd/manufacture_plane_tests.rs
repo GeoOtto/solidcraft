@@ -790,6 +790,9 @@ fn a_chain_never_runs_up_a_seam() {
         assert_eq!(edge_chain(&st, &s, &setup, None, "Part", top, level), ring);
     }
     assert_eq!(contours_inside(&st, &s, &setup, None, "Part", top), Some(true));
+    let outer = (0..pts.len()).find(|e| pts[*e].1.iter().all(|p| (p.z - 20.0).abs() < 1e-6 && p.y.abs() < 1e-6));
+    let picks = [("Part", outer.expect("the block's top front edge")), ("Gone", 0), ("Part", top)];
+    assert_eq!(contours_inside_each(&st, &s, &setup, None, &picks), [Some(false), None, Some(true)], "each its own answer, in order");
     let side: Plane = ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, true), Chain::one(top));
     assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, false), ring);

@@ -5653,16 +5653,20 @@ fn sides_by_walls(app: &SolveApp, form: &mut OperationForm) {
         return;
     }
     let Ok(st) = app.session.world_state() else { return };
-    let by_wall = |r: &PickRow| match r.sels.first() {
-        Some(Sel::Edge { body, index, .. }) => {
-            solidcraft_engine::cmd::manufacture_plane::contours_inside(&st, &app.session, &form.setup, form.plane(), body, *index).map(usize::from)
-        }
-        _ => None,
-    };
     let new = |r: &PickRow| !form.side_set || !r.refs.iter().any(|i| form.geometry.get(*i).is_some_and(|pick| form.sided.contains(pick)));
     let on = form.side == 2 && form.side_set;
     let new: Vec<(usize, &PickRow)> = form.shown.rows.iter().enumerate().filter(|(_, r)| new(r)).collect();
-    let found: Vec<(usize, Option<usize>)> = new.iter().map(|(i, r)| (*i, if on { None } else { by_wall(r) })).collect();
+    // All at once: each asked about by itself reads the whole part again.
+    let first = |r: &PickRow| match r.sels.first() {
+        Some(Sel::Edge { body, index, .. }) if !on => Some((body.clone(), *index)),
+        _ => None,
+    };
+    let firsts: Vec<Option<(String, usize)>> = new.iter().map(|(_, r)| first(r)).collect();
+    let asked: Vec<(&str, usize)> = firsts.iter().flatten().map(|(body, index)| (body.as_str(), *index)).collect();
+    let mut inside =
+        solidcraft_engine::cmd::manufacture_plane::contours_inside_each(&st, &app.session, &form.setup, form.plane(), &asked).into_iter();
+    let mut by_wall = |asked: &Option<(String, usize)>| asked.as_ref().and_then(|_| inside.next().flatten()).map(usize::from);
+    let found: Vec<(usize, Option<usize>)> = new.iter().zip(&firsts).map(|((i, _), asked)| (*i, by_wall(asked))).collect();
     let unread = new.iter().zip(&found).filter(|((_, r), (_, side))| !on && side.is_none() && matches!(r.kind, RowKind::Loop | RowKind::Ring));
     let unread: Vec<String> = unread.flat_map(|((_, r), _)| r.refs.iter().filter_map(|i| form.geometry.get(*i)).cloned()).collect();
     form.unread_sides.extend(unread);
