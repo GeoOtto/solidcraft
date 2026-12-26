@@ -998,10 +998,12 @@ fn within(field: &Field, a: &[Loop2], b: &[Loop2], s: f64, h: f64) -> bool {
     a.iter().flat_map(|lp| lp.segs.iter()).all(|seg| {
         let n = (seg.length() / h).ceil().max(1.0) as usize;
         let step = seg.length() / n as f64;
+        // Along any other kind of side the samples aren't evenly spaced: each is asked.
+        let even = matches!(seg, Seg2::Line { .. } | Seg2::Arc { .. });
         let mut i = 0;
         while i <= n {
             let Some(far) = sides.held_by(seg.point_at(i as f64 / n as f64), need, &mut held) else { return false };
-            i += 1 + sure_steps(need - far, step);
+            i += 1 + if even { sure_steps(need - far, step) } else { 0 };
         }
         true
     })
