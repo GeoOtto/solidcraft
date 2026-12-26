@@ -296,10 +296,13 @@ fn a_probe_between_the_jaws_is_clear_of_the_bed_beside_the_housing() {
     };
     assert!(!hits(&s, &op, &moved([0.0, 0.0, -2.5])).is_empty(), "the nut");
     assert!(!hits(&s, &op, &moved([0.0, -70.0, 0.0])).is_empty(), "the housing");
-    // Typed .8 over the nut it is made and says so by the nut's name; into it, it isn't made.
-    let (op, t) = made(&mut s, "surface_x", &end, Some(29.3));
+    // Typed .8 over the nut is a plain note by its name, .4 over it is red; into it, it isn't made.
+    let (_, t) = made(&mut s, "surface_x", &end, Some(29.3));
+    let noted = |k: &FindingKind| matches!(k, FindingKind::Note { text, lengths } if text.contains("above Nut") && (lengths[0] - 0.8).abs() < NEAR);
+    assert!(close(&t).is_none() && t.findings.iter().any(|f| noted(&f.kind)), "{t:?}");
+    let (op, t) = made(&mut s, "surface_x", &end, Some(29.7));
     let (name, gap) = close(&t).unwrap_or_else(|| panic!("{t:?}"));
-    assert!(name == "Nut" && (gap - 0.8).abs() < NEAR && cycles(&t).len() == 1 && hits(&s, &op, &t).is_empty(), "{name} {gap}");
+    assert!(name == "Nut" && (gap - 0.4).abs() < NEAR && cycles(&t).len() == 1 && hits(&s, &op, &t).is_empty(), "{name} {gap}");
     let (_, t) = made(&mut s, "surface_x", &end, Some(31.0));
     assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
 }

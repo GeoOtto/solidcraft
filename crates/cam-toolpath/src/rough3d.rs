@@ -278,6 +278,21 @@ pub const STEERED_OFF_NOTE: &str = "The new Adaptive passes don't cut both ways 
 pub const STEERED_LEVELS_NOTE: &str =
     "The new Adaptive passes can't cut every level of this toolpath: from height {}, today's passes are used where they can't";
 
+/// The trial switch is on, and the new passes went wrong on a level: a fault of theirs, not a place
+/// they don't get to. The log has the reason.
+pub const STEERED_FAULT_NOTE: &str =
+    "The new Adaptive passes went wrong at height {}, and today's passes are used there: please report this, it is a fault in the new ones";
+
+/// What is said where the new passes gave `why` instead of a level.
+fn steered_note(why: &ToolpathError) -> &'static str {
+    match why {
+        ToolpathError::NoGeometry | ToolpathError::ToolDoesNotFit | ToolpathError::TooNarrow { .. } | ToolpathError::NoEntry { .. } => {
+            STEERED_LEVELS_NOTE
+        }
+        _ => STEERED_FAULT_NOTE,
+    }
+}
+
 /// The plain line where more than that stands, the most on any level.
 pub const SLIVER_LEFT_NOTE: &str = "Up to {} of stock is left at height {}, past what was asked: the tool has no room to get in there";
 
@@ -587,12 +602,13 @@ fn full_width_share(text: &str) -> Option<u32> {
     text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.strip_suffix('%')?.parse().ok()
 }
 
-/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`] and [`STEERED_LEVELS_NOTE`] once, for the most on any level, and
-/// [`UNDER_FIXTURE_NOTE`] once for each fixture, over all the levels it is in the way of.
+/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`], [`STEERED_LEVELS_NOTE`] and
+/// [`STEERED_FAULT_NOTE`] once, for the most on any level, and [`UNDER_FIXTURE_NOTE`] once for each
+/// fixture, over all the levels it is in the way of.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE].contains(&t);
+        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE, STEERED_FAULT_NOTE].contains(&t);
         let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
@@ -2320,11 +2336,18 @@ impl<K: Regions + Sync> Job<'_, K> {
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
             let steered =
-                if s.steered && !feeds.both_ways { self.steered(&area, material_here.as_deref(), z, &entry, stop, air.as_deref())? } else { None };
-            let by_todays = s.steered && !feeds.both_ways && steered.is_none();
+                (s.steered && !feeds.both_ways).then(|| self.steered(&area, material_here.as_deref(), z, &entry, stop, &clearing, air.as_deref()));
+            let by_todays = match &steered {
+                Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled.into()),
+                Some(Err(why)) => {
+                    log::warn!("the new Adaptive passes made nothing at height {z:.4} mm: {why}");
+                    Some(steered_note(why))
+                }
+                _ => None,
+            };
             let made = match steered {
-                Some(made) => Ok(made),
-                None => clear_level_kept(
+                Some(Ok(made)) => Ok(made),
+                _ => clear_level_kept(
                     kernel,
                     Area::ToolCentre(&area),
                     material_here.as_deref(),
@@ -2343,8 +2366,8 @@ impl<K: Regions + Sync> Job<'_, K> {
             };
             match made {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
-                    if by_todays {
-                        out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(STEERED_LEVELS_NOTE, &[z]) });
+                    if let Some(note) = by_todays {
+                        out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(note, &[z]) });
                     }
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
@@ -2430,8 +2453,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(out)
     }
 
-    /// The level `z` cut by [`crate::steer`] (the trial switch). `None` where it can't: today's
-    /// passes cut it then.
+    /// The level `z` cut by [`crate::steer`] (the trial switch). Where it can't, today's passes cut it.
+    #[allow(clippy::too_many_arguments)]
     fn steered(
         &self,
         area: &[Region2],
@@ -2439,8 +2462,9 @@ impl<K: Regions + Sync> Job<'_, K> {
         z: f64,
         entry: &Entry,
         stop: Stop,
+        progress: &(dyn Fn(f64) + Sync),
         air: Option<&[Region2]>,
-    ) -> Result<Option<Cleared>, Rough3dError> {
+    ) -> Result<Cleared, ToolpathError> {
         let down = [entry.ramp_angle, entry.helix_diameter];
         let got = self.kept.steered.get(
             |((a, m, b), d)| a == area && m.as_deref() == material && b.as_deref() == air && *d == down,
@@ -2452,14 +2476,10 @@ impl<K: Regions + Sync> Job<'_, K> {
                     None => crate::adaptive::grow(self.kernel, area, self.cutter.radius, stop)?,
                 };
                 let material = material.unwrap_or(&everywhere);
-                crate::steer::laid(self.kernel, area, material, self.cutter, self.s.ae, self.feeds, entry, stop, air.unwrap_or(&[]))
+                crate::steer::laid(self.kernel, area, material, self.cutter, self.s.ae, self.feeds, entry, stop, air.unwrap_or(&[]), progress)
             },
         );
-        match got {
-            Ok(laid) => Ok(Some(laid.at(z, self.feeds, entry).0)),
-            Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled.into()),
-            Err(_) => Ok(None),
-        }
+        got.map(|laid| laid.at(z, self.feeds, entry).0)
     }
 
     /// The rest roughing's area at the level `z`, its band read up to `band_top`: where the
@@ -3114,6 +3134,19 @@ impl<K: Regions + Sync> Job<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fault_in_the_new_passes_is_not_told_as_a_place_they_dont_get_to() {
+        let cant = [ToolpathError::NoGeometry, ToolpathError::NoEntry { x: 0.0, y: 0.0, helix_diameter: 1.0 }];
+        assert!(cant.iter().all(|e| steered_note(e) == STEERED_LEVELS_NOTE));
+        let fault = [ToolpathError::Kernel("refused".into()), ToolpathError::Parameter { name: "tool radius", value: f64::NAN }];
+        assert!(fault.iter().all(|e| steered_note(e) == STEERED_FAULT_NOTE));
+        // Both are said once each, however many levels they are met on.
+        let at = |note: &str, z: f64| Finding { at: [0.0, 0.0, z], kind: FindingKind::note(note, &[z]) };
+        let found =
+            said_once(vec![at(STEERED_LEVELS_NOTE, 3.0), at(STEERED_FAULT_NOTE, 2.0), at(STEERED_LEVELS_NOTE, 1.0), at(STEERED_FAULT_NOTE, 0.0)]);
+        assert_eq!(found.len(), 2);
+    }
 
     /// Air and area are matched to the piece they went into by one point of theirs, an edge they
     /// share with it included; a region in a piece's hole belongs to the piece in that hole.
