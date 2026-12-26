@@ -348,6 +348,56 @@ fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
     assert!((tip.unwrap() + 4.0).abs() < NEAR && (close.unwrap() - 0.5).abs() < NEAR, "{t:?}");
 }
 
+/// The check goes down every side a cycle measures, not only where it starts: the same cycles over
+/// jaws that came up since they were made are met, each kind of them (Verify Vera, 2026-12-26).
+#[test]
+fn a_jaw_under_any_side_a_probe_goes_down_is_met() {
+    use solidcraft_doc::manufacture::model::{ProbeAxis, ProbeCycle, ProbeUpdate};
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let sides = [ZeroPick::Stock { geometry: face("-y") }, ZeroPick::Stock { geometry: face("+y") }];
+    let (on_stock, made) = made(&mut s, "web_y", &sides, None);
+    let jaw = clicked(&s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, -1.0, 0.0]);
+    let (on_jaw, _) = self::made(&mut s, "surface_y", &[jaw], None);
+    let hits = |s: &Session, op: &Value, t: &Toolpath| {
+        let (su, tool) = (setup(s), &s.doc.manufacture.tools[0]);
+        let op = su.operations.iter().find(|o| Some(o.id.as_str()) == op.as_str()).unwrap();
+        super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, &|| false).unwrap().0
+    };
+    assert!(cycles(&made).len() == 1 && hits(&s, &on_stock, &made).is_empty(), "{made:?}");
+    // The jaws' tops are at z -15 and they hold the blank at y 0 and y 50.
+    let axis = ProbeAxis::Y;
+    let at = |z: f64| {
+        [
+            ("web", 5.0, ProbeCycle::Web { axis, width: 50.0, z }),
+            ("boss", 5.0, ProbeCycle::Boss { diameter: 50.0, z }),
+            ("pocket", z, ProbeCycle::Pocket { axis, width: 50.0 }),
+            ("bore", z, ProbeCycle::Bore { diameter: 50.0 }),
+        ]
+    };
+    let path = |start: f64, cycle: ProbeCycle| {
+        let probe = MoveKind::Probe { cycle, overtravel: 2.0, clearance: 3.0, stylus_radius: 3.0, update: ProbeUpdate::WorkOffset };
+        let go = |kind: MoveKind, z: f64| Move { kind, to: [30.0, 25.0, z], feed: 1000.0, ..made.moves[0].clone() };
+        let moves = vec![go(MoveKind::Rapid, 20.0), go(MoveKind::ProbeMove, start), go(probe, start), go(MoveKind::ProbeMove, 20.0)];
+        Toolpath { moves, ..made.clone() }
+    };
+    for (kind, start, cycle) in at(-14.0) {
+        let found = hits(&s, &on_stock, &path(start, cycle));
+        assert!(found.is_empty(), "{kind}: {found:?}");
+    }
+    for (kind, start, cycle) in at(-20.0) {
+        let found = hits(&s, &on_stock, &path(start, cycle.clone()));
+        assert!(!found.is_empty() && found.iter().all(|h| h.move_index == 2), "{kind}: {found:?}");
+        // One that measures the jaws runs into them on purpose, but never comes down on one.
+        let found = hits(&s, &on_jaw, &path(start, cycle));
+        assert_eq!(found.is_empty(), matches!(kind, "pocket" | "bore"), "{kind}: {found:?}");
+    }
+    // The vise put on lower parallels after the web was made: its jaws stand where it goes down.
+    let config = &mut Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding[0].config;
+    config.parallels.as_mut().unwrap().height = 5.0;
+    assert!(!hits(&s, &on_stock, &made).is_empty());
+}
+
 /// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
 /// there and says so; the face that holds the stock now is not said (Verify Vera, 2026-12-24).
 #[test]
@@ -401,7 +451,7 @@ fn a_fixture_the_kernel_cannot_section_is_named_and_takes_no_cycle_away() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let mut around = Around { frame: &frame, reach: None, floor: -40.0, idle: false, stop: None, obstacles: Vec::new() };
     let standing = Standing::new(&st, su, &Bar::of(&s.doc.manufacture, su), Some(dir.path()), None, &|| false);
-    let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, Stop::NEVER).unwrap();
+    let said = standing.keep_clear_of(&solids, &mut around, &|_, _| ObstacleKind::Fixture, Stop::NEVER).unwrap();
     assert!(matches!(&said[..], [FindingKind::FixtureUnchecked { fixture, .. }] if fixture == "vise"), "{said:?}");
     // The box round it all would stand over the blank; the two bodies that read are still there.
     assert!(around.obstacles.len() == 2 && around.obstacles.iter().all(|o| o.top < 0.0), "{:?}", around.obstacles);
@@ -428,7 +478,7 @@ fn a_probing_with_no_cycle_to_make_reads_no_vise_in_slices() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let read = |idle: bool| {
         let mut around = Around { frame: &frame, reach: None, floor: f64::NEG_INFINITY, idle, stop: None, obstacles: Vec::new() };
-        let said = standing.keep_clear_of(&solids, &mut around, &|_| ObstacleKind::Fixture, Stop::NEVER).unwrap();
+        let said = standing.keep_clear_of(&solids, &mut around, &|_, _| ObstacleKind::Fixture, Stop::NEVER).unwrap();
         assert!(said.is_empty(), "{said:?}");
         around.obstacles
     };

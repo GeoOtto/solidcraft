@@ -2813,6 +2813,9 @@ fn a_tool_wrong_for_its_drilling_cycle_is_red_in_simulate_and_post() {
 #[test]
 fn a_tap_down_onto_the_drills_cone_is_red() {
     use crate::cmd::manufacture_toolpath::tests::{hole_face, plate};
+    // Typed a hair past the bottom, so it goes as deep as typed: a tap at "Hole depth" stops short
+    // of the cone by itself.
+    const PAST: f64 = 0.04;
     let (mut s, setup) = plate();
     let mut tap = end_mill();
     (tap["id"], tap["number"], tap["kind"], tap["diameter"], tap["thread_pitch"]) = (json!("tap"), json!(5), json!("tap"), json!(6.0), json!(1.0));
@@ -2821,8 +2824,8 @@ fn a_tap_down_onto_the_drills_cone_is_red() {
     drill["tip_angle"] = json!(118f64.to_radians());
     run(&mut s, "cam.tools.add", json!({"tools": [tap, drill]}));
     let hole = hole_face(&s);
-    let add = |s: &mut Session, tool: &str, cycle: Value, through: bool| {
-        let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "tip_through": through});
+    let add = |s: &mut Session, tool: &str, cycle: Value, through: bool, past: f64| {
+        let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle, "tip_through": through, "break_through": past});
         let p = json!({"setup": setup, "tool": tool, "kind": kind, "spindle_rpm": 162.0, "cutting_feed": 162.0, "plunge_feed": 162.0});
         run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
     };
@@ -2839,25 +2842,25 @@ fn a_tap_down_onto_the_drills_cone_is_red() {
     };
     let plain = json!({"cycle": "drill", "dwell_s": 0.0});
     let tapping = json!({"cycle": "tap", "rigid": true});
-    let tapped = add(&mut s, "tap", tapping.clone(), false);
+    let tapped = add(&mut s, "tap", tapping.clone(), false, PAST);
     assert!(red(&mut s).is_empty(), "nothing here drilled it");
     // Drilled after it is tapped.
-    let drilled = add(&mut s, "drill", plain.clone(), true);
+    let drilled = add(&mut s, "drill", plain.clone(), true, 0.0);
     let lines = red(&mut s);
     assert!(lines.len() == 1 && lines[0].contains("T5 goes in before T7 drills the hole"), "{lines:?}");
     run(&mut s, "cam.operation.delete", json!({"operation": tapped}));
     run(&mut s, "cam.operation.delete", json!({"operation": drilled}));
-    // 2.5 / tan 59 = 1.502 mm of point, given or taken; none left with the point let through.
+    // 2.5 / tan 59 = 1.502 mm of point and the .04 typed, given or taken; none left with the point let through.
     for (angle, through, count) in [(Some(118f64.to_radians()), false, 1), (Some(118f64.to_radians()), true, 0), (None, false, 1)] {
         for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
             if t.number == 7 {
                 t.tip_angle = angle;
             }
         }
-        let drilled = add(&mut s, "drill", plain.clone(), through);
-        let tapped = add(&mut s, "tap", tapping.clone(), false);
+        let drilled = add(&mut s, "drill", plain.clone(), through, 0.0);
+        let tapped = add(&mut s, "tap", tapping.clone(), false, PAST);
         let lines = red(&mut s);
-        let past = |l: &String| l.contains("T5 goes") && l.contains("where T7 drills") && (l.contains("1.502 mm") || l.contains("0.0591"));
+        let past = |l: &String| l.contains("T5 goes") && l.contains("where T7 drills") && (l.contains("1.542 mm") || l.contains("0.0607"));
         assert!(lines.len() == count && lines.iter().all(past), "{lines:?}");
         assert!(lines.iter().all(|l| l.contains("taken as 118 degrees") == angle.is_none()), "{lines:?}");
         run(&mut s, "cam.operation.delete", json!({"operation": tapped}));
@@ -2876,7 +2879,12 @@ fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     // A part 12.7 (1/2 in) thick with its top at 0; the drill's full size .508 through it.
     let point = 2.5 / 59f64.to_radians().tan();
-    let deep = [(40, ToolKind::Drill, 5.0, 12.7 + 0.508 + point), (41, ToolKind::Tap, 6.0, 12.7 + 2.54)];
+    let deep = [
+        (40, ToolKind::Drill, 5.0, 12.7 + 0.508 + point),
+        (41, ToolKind::Tap, 6.0, 12.7 + 2.54),
+        (42, ToolKind::Drill, 5.0, 8.0),
+        (43, ToolKind::FlatEndMill, 5.0, 12.7),
+    ];
     let mut paths: Vec<(String, Arc<Toolpath>)> = Vec::new();
     for (number, kind, diameter, depth) in deep {
         let id = format!("T{number}");
@@ -2890,7 +2898,9 @@ fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
         (op.id, op.tool, op.name) = (id.clone(), id.clone(), id.clone());
         su.operations.push(op);
         let cycle = if kind == ToolKind::Tap { DrillCycle::Tap { rigid: true } } else { DrillCycle::Drill { dwell_s: 0.0 } };
-        let moves = vec![mv(MoveKind::Cycle { cycle, depth, retract: 2.0 }, [0.0, 0.0, 0.0], 100.0)];
+        let cut = if kind == ToolKind::FlatEndMill { MoveKind::Linear } else { MoveKind::Cycle { cycle, depth, retract: 2.0 } };
+        let to = [0.0, 0.0, if kind == ToolKind::FlatEndMill { -depth } else { 0.0 }];
+        let moves = vec![mv(MoveKind::Rapid, [0.0, 0.0, 5.0], 0.0), mv(cut, to, 100.0)];
         paths.push((id.clone(), Arc::new(Toolpath { tool: id.clone(), spindle_rpm: 100.0, moves, ..hand_path(&id) })));
     }
     let units: SheetUnits = DisplayUnits::Millimetres.into();
@@ -2900,8 +2910,14 @@ fn a_tap_past_the_bottom_of_a_through_hole_meets_only_air() {
         let found = said(m, m.setup(&setup).unwrap(), None, paths, units);
         (found.red.into_iter().map(|(_, l)| l).collect::<Vec<_>>(), found.notes)
     };
+    // Drilled short, then opened right through by an end mill and tapped past it into the air.
+    let [through, tapped, short, mill] = <[_; 4]>::try_from(paths).unwrap();
+    let paths = [through, tapped.clone()];
     let block = |under: f64| Stock::Box { min: [-20.0, -20.0, -12.7 - under], max: [20.0, 20.0, 1.0], tenon: None };
     let (red, notes) = told(block(0.0), &paths);
+    assert!(red.is_empty() && notes.is_empty(), "{red:?} {notes:?}");
+    assert_eq!(told(block(0.0), &[short.clone(), tapped.clone()]).0.len(), 1);
+    let (red, notes) = told(block(0.0), &[short, mill, tapped]);
     assert!(red.is_empty() && notes.is_empty(), "{red:?} {notes:?}");
     // 2.54 - .508 = 2.032 onto the cone, or down to the bar's own end when that comes first.
     for (under, past) in [(6.35, "2.032 mm"), (1.508, "1.000 mm")] {

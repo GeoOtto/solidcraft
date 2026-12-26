@@ -1080,6 +1080,41 @@ fn a_typed_depth_close_over_a_jaw_is_red_only_under_twenty_thousandths() {
     }
 }
 
+/// Metal of a fixture close beside the ball is as uncertain a place as close under it (Verify Vera,
+/// 2026-12-26): it cleared a stop by a hair, higher than its tip, and nothing was said.
+#[test]
+fn a_fixture_close_beside_the_ball_is_red_as_one_close_under_it_is() {
+    let (walls, jaws) = bar_in_jaws(1.0);
+    let r = ball()[0].radius;
+    // The tip goes to 2.525 beside the bar, in the plane of X 0; a stop on the jaw, `gap` in to the
+    // side of the ball there.
+    let run = |kind: ObstacleKind, gap: f64, top: f64| {
+        let x = r + gap * 25.4;
+        let mut obstacles = jaws.clone();
+        obstacles.push(prism(kind, "stop", vec![rect(x, 15.875, x + 5.0, 30.0)], -30.0, top));
+        let (moves, findings) = probe(&K, &settings(ProbeKind::WebY), &walls, &obstacles, &ball(), 25.0).unwrap();
+        assert!((web_tip(&moves) - 2.525).abs() < 1e-9);
+        findings
+    };
+    let beside = |f: &[Finding]| match f {
+        [Finding { kind: FindingKind::ProbeWarning { why, lengths }, .. }] if why.contains("beside stop") => lengths[0] / 25.4,
+        _ => panic!("{f:?}"),
+    };
+    assert!((beside(&run(ObstacleKind::Fixture, 0.0199, 20.0)) - 0.0199).abs() < 1e-4);
+    assert!((beside(&run(ObstacleKind::Fixture, 0.001, 20.0)) - 0.001).abs() < 1e-4);
+    assert!(run(ObstacleKind::Fixture, 0.0201, 20.0).is_empty());
+    // As high as the tip less .020 counts, lower doesn't.
+    assert!((beside(&run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0199 * 25.4)) - 0.01).abs() < 1e-4);
+    assert!(run(ObstacleKind::Fixture, 0.01, 2.525 - 0.0201 * 25.4).is_empty());
+    // The body probed stands where the probe finds it; another body of its vise is told.
+    assert!(run(ObstacleKind::Touched, 0.01, 20.0).is_empty());
+    assert!((beside(&run(ObstacleKind::Picked, 0.01, 20.0)) - 0.01).abs() < 1e-4);
+    // A jaw behind the thin wall of a bore, .024 in, is not beside the ball: it stops at the wall.
+    let jaw = prism(ObstacleKind::Fixture, "jaw", vec![rect(-20.0, 15.6, 20.0, 30.0)], -30.0, 5.0);
+    let (_, findings) = probe(&K, &settings(ProbeKind::Bore), &hole(30.0, -20.0), &[holed(30.0, -20.0, 0.0), jaw], &ball(), SAFE).unwrap();
+    assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::ProbeWarning { .. })), "{findings:?}");
+}
+
 #[test]
 fn a_short_side_of_the_stock_is_touched_halfway_down_unless_a_ledge_is_beside_it() {
     // What is left of a bar's side after the first setup: 3 mm of it, over a part 2 mm narrower.

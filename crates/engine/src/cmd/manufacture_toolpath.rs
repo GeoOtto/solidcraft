@@ -2160,6 +2160,50 @@ fn countersink_top(frame: &Frame, b: &ModelBody, wall: usize, at: Vec2, top: f64
         .map(|(_, hi)| hi)
 }
 
+/// The drill's own point, mm, where [`Strategy::Drill`]'s holes are drilled down to full size at
+/// the foot of their walls, as far as the model shows a point there ([`point_modelled`]): a plain
+/// "Hole depth", nothing typed past the bottom, no chamfer, no tap. 118 degrees when the tool
+/// gives no angle. `None` for anything else, which goes as deep as it says (Verify Vera, 2026-12-26).
+fn adds_its_point(strategy: &Strategy, tool: &Tool) -> Option<f64> {
+    use solidcraft_doc::manufacture::model::{DrillCycle, ToolKind};
+    use solidcraft_math::prelude::*;
+    let Strategy::Drill { cycle, chamfer: None, tip_through: false, break_through, .. } = strategy else { return None };
+    if *break_through != 0.0 || matches!(cycle, DrillCycle::Tap { .. }) || tool.kind != ToolKind::Drill {
+        return None;
+    }
+    let angle = tool.tip_angle.filter(|a| a.is_finite() && *a > 1e-3 && *a < std::f64::consts::PI).unwrap_or(USUAL_POINT.to_radians());
+    Some(tool.diameter / 2.0 / (angle / 2.0).det_tan()).filter(|p| p.is_finite() && *p > 0.0)
+}
+
+/// The point of a drill that gives none, degrees.
+const USUAL_POINT: f64 = 118.0;
+
+/// How far under the foot of the wall of `h` (`diameter` across) a drill's point is modelled, mm:
+/// the cone round its axis that narrows down from that foot, to its tip or to where it ends over a
+/// smaller hole. 0 for a flat bottom, a through hole or anything else.
+fn point_modelled(frame: &Frame, b: &ModelBody, h: &Hole, diameter: f64) -> f64 {
+    let foot = h.top - h.depth;
+    let near = |a: f64, b: f64| (a - b).abs() <= resolve::TRUE_SHAPE;
+    let mut deep = 0.0_f64;
+    for f in 0..b.body.face_count() {
+        let Some(FaceSurface::Cone { apex, .. }) = true_shape::face_surface(&b.body, f) else { continue };
+        if round_about(frame, b, f, h.at) != Some(false) {
+            continue;
+        }
+        let points: Vec<[f64; 3]> = face_edge_points(b, f).into_iter().map(|p| frame.point_in(arr(p))).collect();
+        let Some((low, high)) = span(points.iter().map(|p| p[2])) else { continue };
+        // Its rim is the wall's own foot, all the way round.
+        let rim = |p: &[f64; 3]| near(p[2], high) && near(len([p[0] - h.at.x, p[1] - h.at.y, 0.0]), diameter / 2.0);
+        let tip = frame.height(apex);
+        if !near(high, foot) || tip >= foot || !points.iter().any(rim) {
+            continue;
+        }
+        // Whole, the only edge of it that is sure to be there is that rim: it ends at its tip.
+        deep = deep.max(foot - if near(low, high) { tip } else { low.max(tip) });
+    }
+    deep
+}
+
 /// A hole a drill operation names (George, 2026-12-07): a round wall face along the tool
 /// axis, or the hole's round top edge. A top edge stands for the wall it tops (or, over a
 /// modelled countersink, the wall under the countersink), with the hole's top at the edge. For a
@@ -3476,6 +3520,7 @@ fn geometry(
             }
         }
         Strategy::Drill { holes, chamfer, to_stock_bottom, .. } => {
+            let point = adds_its_point(strategy, tool);
             let rooms = if *to_stock_bottom { rooms_of(st, bodies, frame) } else { BTreeMap::new() };
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
@@ -3483,6 +3528,11 @@ fn geometry(
                         if *to_stock_bottom {
                             h.open_depth = open_to_the_bottom(st, bodies, frame, &h, &body, &rooms);
                             used.extend(bodies.iter().cloned());
+                        }
+                        if let Some(point) = point
+                            && let Some(b) = st.body(&body)
+                        {
+                            h.depth += point.min(point_modelled(frame, b, &h, diameter));
                         }
                         used.push(body);
                         // Both halves of one wall named: one hole, drilled once.
@@ -4492,13 +4542,15 @@ const FREE_FORM_POINTS: usize = 96;
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
 /// asks whether they opened its holes ([`opened_before`]), an inside bore starts
 /// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
-/// ([`bore_starts`]), a probed bore may put its ball past the wall's foot, where they may have
-/// left stock ([`under_short_walls`]), and one on the stock an earlier setup left touches it only
+/// ([`bore_starts`]), a tap stops above what the drill before it leaves ([`tap_stops`]), a probed
+/// bore may put its ball past the wall's foot, where they may have left stock
+/// ([`under_short_walls`]), and one on the stock an earlier setup left touches it only
 /// where they left it (`manufacture_probe_picks`).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
     use solidcraft_doc::manufacture::model::ProbeKind;
     setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| {
         matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
+            || taps_a_hole(s)
             || matches!(s, Strategy::Probe(p) if p.probe == ProbeKind::Bore
                 || (matches!(setup.stock, Stock::FromSetup { .. })
                     && (p.on_stock() || matches!(p.probe, ProbeKind::PocketX | ProbeKind::PocketY | ProbeKind::RectPocket))))
@@ -4592,6 +4644,124 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
     chain.into_iter().filter(|k| *k != si).filter_map(|k| m.setups.get(k)).collect()
 }
 
+/// The holes the earlier operations of `setup` before operation `oi`, and of the setups its stock
+/// comes from, made along `frame`'s axis, read from their current toolpaths (`make`: made now when
+/// missing): by drilling cycles, and with `bores` by bores too. With `usual` a drill that gives no tip
+/// angle has the usual point, not the longest it could have. `None` when a toolpath it needs is not
+/// made and `make` is off, or `stop` stopped it.
+#[allow(clippy::too_many_arguments)]
+fn holes_made(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, (bores, usual): (bool, bool), make: bool, stop: Stop<'_>) -> Option<Vec<HoleMade>> {
+    let program = &s.doc.manufacture;
+    let mut made: Vec<HoleMade> = Vec::new();
+    let here = setup.operations.iter().take(oi).map(|o| (setup, o));
+    let before = setups_before(program, setup);
+    for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
+        let bored = match strategy_of(earlier) {
+            Some(Strategy::Drill { .. }) => false,
+            Some(Strategy::Bore { internal: true, .. }) if bores => true,
+            _ => continue,
+        };
+        let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
+        let same_setup = from.id == setup.id;
+        // Along the bore's own axis, one way up or the other.
+        let up = dot(f.z, frame.z);
+        if (same_setup && f != *frame) || len(cross(f.z, frame.z)) > SAME_AXIS {
+            continue;
+        }
+        let Some(tool) = program.tool(&earlier.tool) else { continue };
+        let pointed;
+        let tool = if usual && tool.tip_angle.is_none() {
+            pointed = Tool { tip_angle: Some(USUAL_POINT.to_radians()), ..tool.clone() };
+            &pointed
+        } else {
+            tool
+        };
+        if full_diameter_depth(tool, 1.0e3).is_none() {
+            continue;
+        }
+        let toolpath = if make {
+            let made = toolpath_with(s, st, &earlier.id, only_flag(stop));
+            // Stopped, not left out: the caller keeps nothing.
+            if stopped(stop) {
+                return None;
+            }
+            let Ok((toolpath, _, _)) = made else { continue };
+            toolpath
+        } else {
+            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return None };
+            toolpath
+        };
+        // Each hole it made: the middle of its full diameter's foot, and that diameter.
+        let feet: Vec<([f64; 3], f64)> = if bored {
+            bored_feet(&toolpath, tool)
+        } else {
+            let cycles = toolpath.moves.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = &m.kind { Some((m.to, *depth)) } else { None });
+            cycles.filter_map(|(to, depth)| full_diameter_depth(tool, depth).map(|full| ([to[0], to[1], to[2] - full], tool.diameter))).collect()
+        };
+        for (end, diameter) in feet {
+            made.push(if same_setup {
+                HoleMade { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
+            } else {
+                let end = frame.point_in(f.point_out(end));
+                // Cut from the other side, the hole is open below and ends above.
+                let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
+                HoleMade { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+            });
+        }
+    }
+    Some(made)
+}
+
+/// Whether `strategy` taps its holes as deep as they are, no depth typed past them.
+fn taps_a_hole(strategy: &Strategy) -> bool {
+    use solidcraft_doc::manufacture::model::DrillCycle;
+    matches!(strategy, Strategy::Drill { cycle: DrillCycle::Tap { .. }, chamfer: None, break_through, .. } if *break_through == 0.0)
+}
+
+/// Stops a tap in each blind hole of `g` one pitch above where the hole is full size: the foot of
+/// its wall, or higher where the drill before it leaves its point on a floor modelled flat, which
+/// is then said. Down on the drill's point or the floor the tap breaks (Verify Vera, 2026-12-26).
+/// `false` as [`bore_starts`]: what was drilled is not known.
+#[allow(clippy::too_many_arguments)]
+fn tap_stops(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    (strategy, tool): (&Strategy, &Tool),
+    make: bool,
+    (g, said): (&mut Geometry, &mut Vec<Finding>),
+    stop: Stop<'_>,
+) -> bool {
+    let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else { return true };
+    let blind = |h: &Hole| h.open_depth <= solidcraft_cam_toolpath::drill::THROUGH_TOL;
+    if !taps_a_hole(strategy) || !g.holes.iter().any(blind) {
+        return true;
+    }
+    let Some(made) = holes_made(s, st, setup, oi, frame, (true, true), make, stop) else { return false };
+    for h in g.holes.iter_mut().filter(|h| blind(h)) {
+        let foot = h.top - h.depth;
+        let least = tool.diameter - DEEPEST_TAP_DRILL * pitch;
+        let its = made.iter().filter(|m| {
+            (m.at.x - h.at.x).abs() <= SAME_HOLE && (m.at.y - h.at.y).abs() <= SAME_HOLE && m.diameter >= least && m.bottom.is_some_and(|z| z < h.top)
+        });
+        // The deepest of them; none, and the hole is taken to be as modelled.
+        let full = its.filter_map(|m| m.bottom).reduce(f64::min).map_or(foot, |z| z.max(foot));
+        let depth = h.top - (full + pitch);
+        // A hole too shallow for that: as deep as it is, and Simulate and Post say what is wrong.
+        if depth <= 0.0 {
+            continue;
+        }
+        if full > foot + solidcraft_cam_toolpath::drill::THROUGH_TOL {
+            let text = "The drill before it cuts full size only to {} above this hole's bottom, so the tap stops {} above it: that much less thread than the model";
+            said.push(Finding { at: [h.at.x, h.at.y, full], kind: FindingKind::note(text, &[full - foot, full + pitch - foot]) });
+        }
+        h.depth = depth;
+    }
+    true
+}
+
 /// What is there before each bore of operation `oi` of `setup` starts (`strategy`: its bore, the
 /// heights worked out). Inside: the largest hole,
 /// no wider than the bore, that a drilling cycle of an earlier operation in the same frame, or of
@@ -4631,59 +4801,9 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
         return true;
     }
-    let program = &s.doc.manufacture;
+    // A cone sits on a hole that is often bored, not drilled: for one, earlier bores count too.
     let cones = g.bores.iter().any(|b| b.cone.is_some());
-    let mut made: Vec<HoleMade> = Vec::new();
-    let here = setup.operations.iter().take(oi).map(|o| (setup, o));
-    let before = setups_before(program, setup);
-    for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
-        // A cone sits on a hole that is often bored, not drilled: for one, earlier bores count too.
-        let bored = match strategy_of(earlier) {
-            Some(Strategy::Drill { .. }) => false,
-            Some(Strategy::Bore { internal: true, .. }) if cones => true,
-            _ => continue,
-        };
-        let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
-        let same_setup = from.id == setup.id;
-        // Along the bore's own axis, one way up or the other.
-        let up = dot(f.z, frame.z);
-        if (same_setup && f != *frame) || len(cross(f.z, frame.z)) > SAME_AXIS {
-            continue;
-        }
-        let Some(tool) = program.tool(&earlier.tool) else { continue };
-        if full_diameter_depth(tool, 1.0e3).is_none() {
-            continue;
-        }
-        let toolpath = if make {
-            let made = toolpath_with(s, st, &earlier.id, only_flag(stop));
-            // Stopped, not left out: the caller keeps nothing.
-            if stopped(stop) {
-                return false;
-            }
-            let Ok((toolpath, _, _)) = made else { continue };
-            toolpath
-        } else {
-            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return false };
-            toolpath
-        };
-        // Each hole it made: the middle of its full diameter's foot, and that diameter.
-        let feet: Vec<([f64; 3], f64)> = if bored {
-            bored_feet(&toolpath, tool)
-        } else {
-            let cycles = toolpath.moves.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = &m.kind { Some((m.to, *depth)) } else { None });
-            cycles.filter_map(|(to, depth)| full_diameter_depth(tool, depth).map(|full| ([to[0], to[1], to[2] - full], tool.diameter))).collect()
-        };
-        for (end, diameter) in feet {
-            made.push(if same_setup {
-                HoleMade { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
-            } else {
-                let end = frame.point_in(f.point_out(end));
-                // Cut from the other side, the hole is open below and ends above.
-                let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                HoleMade { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
-            });
-        }
-    }
+    let Some(made) = holes_made(s, st, setup, oi, frame, (cones, false), make, stop) else { return false };
     let top = passes.top;
     // A bore that goes past the end of its hole still starts from a hole made to that end: what is
     // under the part there is air, or no more than a skin of the stock.
@@ -4855,6 +4975,47 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         applies: !g.bores.is_empty() || (g.wall_loops.is_empty() && g.open_slots.is_empty()),
         all: counts().min().zip(counts().max()).filter(|_| known),
     })
+}
+
+/// How deep a drilling operation goes in its holes, mm below each hole's top, the shallowest and
+/// the deepest: what Generate cuts, for the form to show. `None` while it is not known: nothing
+/// picked, or a drill before a tap whose toolpath isn't made yet. The arguments are
+/// [`bore_passes`]'.
+#[must_use]
+pub fn drill_depths(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<(f64, f64)> {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
+    let Strategy::Drill { cycle, chamfer: None, tip_through, break_through, to_stock_bottom, .. } = strategy else { return None };
+    let program = &s.doc.manufacture;
+    let tool = program.tool(tool)?;
+    let mut setup = match editing {
+        Some(op) => program.setups.iter().find(|x| x.operations.iter().any(|o| o.id == op)),
+        None => program.setups.iter().find(|x| x.id == setup),
+    }?
+    .clone();
+    let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
+    let op = unsaved(editing, tool, kind);
+    let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
+    match setup.operations.get_mut(oi) {
+        Some(o) => *o = op,
+        None => setup.operations.push(op),
+    }
+    let st = s.world_state().ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).ok()?;
+    if !tap_stops(s, &st, &setup, oi, &frame, (strategy, tool), false, (&mut g, &mut Vec::new()), Stop::NEVER) {
+        return None;
+    }
+    if *to_stock_bottom {
+        let plane = match kind {
+            OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+            _ => None,
+        };
+        let (low, _) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, plane.as_ref()).ok()?;
+        for h in &mut g.holes {
+            *h = solidcraft_cam_toolpath::drill::to_stock_bottom(h, low[2]);
+        }
+    }
+    let past = solidcraft_cam_toolpath::drill::extra_depth(*cycle, *tip_through, *break_through, tool).ok()?;
+    span(g.holes.iter().map(|h| h.depth + past))
 }
 
 fn strategy_of(op: &Operation) -> Option<&Strategy> {
@@ -6011,6 +6172,11 @@ pub(crate) fn is_probing(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
 }
 
+/// Whether `op` probes a fixture's own faces: it touches them on purpose.
+fn measures_a_fixture(op: &Operation) -> bool {
+    matches!(strategy_of(op), Some(Strategy::Probe(p)) if p.picks.iter().any(|p| matches!(p, solidcraft_doc::manufacture::model::ZeroPick::Fixture { .. })))
+}
+
 /// Adds `op`, which could not be made, to those a stock is cut without (`skipped`), with why. A
 /// probe operation takes nothing off, so the stock lacks nothing by it and it isn't named.
 fn leave_out(skipped: &mut Vec<(String, String)>, op: &Operation, why: String) {
@@ -6956,6 +7122,8 @@ fn strategy_toolpath(
                 // Before `start_over_stock`, with the operation's own heights: under a raised top a
                 // hole drilled right through would not count as through (Verify Vera on #689).
                 bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry, stop);
+                let mut picks = picks;
+                tap_stops(s, st, setup, oi, frame, (strategy, tool), true, (&mut geometry, &mut picks), stop);
                 if stopped(stop) {
                     return Err(STOPPED.into());
                 }
@@ -7578,8 +7746,24 @@ pub(crate) fn library_fixture_hits(
     if !keepout.extent().is_some_and(reached) {
         return Ok((Vec::new(), false, unread));
     }
-    let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
-    Ok((hits, more, unread))
+    // A probing goes down every side it measures: at each of those places, as Generate looked, so a
+    // jaw moved in since is met here too (Verify Vera, 2026-12-26).
+    let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
+    let (mut hits, more) =
+        solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
+    for h in &mut hits {
+        h.move_index = from.get(h.move_index).copied().unwrap_or(h.move_index);
+    }
+    // One cycle that meets a fixture on its way in and out is one hit, the deepest.
+    let mut one: Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit> = Vec::with_capacity(hits.len());
+    for h in hits {
+        match one.iter_mut().rev().take_while(|o| o.move_index == h.move_index).find(|o| o.fixture == h.fixture && o.body == h.body) {
+            Some(o) if o.depth >= h.depth => {}
+            Some(o) => *o = h,
+            None => one.push(h),
+        }
+    }
+    Ok((one, more, unread))
 }
 
 /// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`

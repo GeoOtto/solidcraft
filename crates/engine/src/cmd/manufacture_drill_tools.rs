@@ -150,7 +150,8 @@ fn after_its_drill(cuts: &[Cut<'_>], nth: usize, holes: &[Drilled], wcs: &Frame,
     let mut most: Option<(f64, &Tool)> = None;
     for m in &path.moves {
         let MoveKind::Cycle { depth, .. } = &m.kind else { continue };
-        let bottom = m.to[2] - depth;
+        // Under the stock there is only air.
+        let bottom = floor.unwrap_or(f64::NEG_INFINITY).max(m.to[2] - depth);
         // The lowest full size before it in this hole, and the first drill that comes after it.
         let (mut before, mut after): (Option<(f64, &Tool)>, Option<&Tool>) = (None, None);
         for h in holes.iter().filter(|h| cuts[h.nth].tool.diameter >= least) {
@@ -169,11 +170,8 @@ fn after_its_drill(cuts: &[Cut<'_>], nth: usize, holes: &[Drilled], wcs: &Frame,
             (None, Some(drill)) if !opened(m.to, bottom + DEEPER) => {
                 return Some(Line::Red(format!("T{} goes in before T{} drills the hole: move it after the drill", tool.number, drill.number)));
             }
-            (Some((low, drill)), _) => {
-                let past = low - floor.map_or(bottom, |z| z.max(bottom));
-                if past > most.map_or(DEEPER, |(d, _)| d) && !opened(m.to, bottom + DEEPER) {
-                    most = Some((past, drill));
-                }
+            (Some((low, drill)), _) if low - bottom > most.map_or(DEEPER, |(d, _)| d) && !opened(m.to, bottom + DEEPER) => {
+                most = Some((low - bottom, drill));
             }
             _ => {}
         }
