@@ -1077,6 +1077,7 @@ fn saw_cuts_print_as_steps_before_loading() {
             // Slanted: read as a plane.
             SawCut { point: [10.0, 0.0, 0.0], normal: [1.0, 0.0, 1.0], note: String::new() },
         ],
+        tenon: None,
     };
     let job = JobContext::default();
     let (extras, pictures) = (BTreeMap::new(), BTreeMap::new());

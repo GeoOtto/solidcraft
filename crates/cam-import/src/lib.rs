@@ -739,7 +739,7 @@ fn setup_stock(
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {
-            Some(_) => Ok(Stock::FromSetup { setup: from, cuts: Vec::new() }),
+            Some(_) => Ok(Stock::FromSetup { setup: from, cuts: Vec::new(), tenon: None }),
             None => Err(format!("setup {setup}: its stock comes from setup {from:?}, which is not an earlier setup of the job")),
         },
     }

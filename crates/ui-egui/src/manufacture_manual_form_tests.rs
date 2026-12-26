@@ -151,7 +151,7 @@ fn the_ribbon_and_the_right_click_menus_open_the_manual_nc_form_and_it_saves() {
     let setup = p["program"]["setups"][0]["id"].as_str().unwrap().to_string();
     let id = op["id"].as_str().unwrap().to_string();
     assert!(
-        crate::manufacture_window::setup_menu(&setup)
+        crate::manufacture_window::setup_menu(&setup, &h.app.session.doc.manufacture.setups)
             .iter()
             .any(|(_, a)| matches!(a, crate::manufacture_window::RowAction::NewManual { after: None, .. }))
     );

@@ -303,7 +303,10 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
             }
         }
         Stock::FromSetup { setup, .. } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
-        Stock::FromSetup { cuts, .. } => {
+        Stock::FromSetup { cuts, tenon, .. } => {
+            if let Some(t) = tenon {
+                check_tenon_sizes("stock.tenon", t)?;
+            }
             if cuts.len() > MAX_SAW_CUTS {
                 return Err(format!("a stock may have at most {MAX_SAW_CUTS} saw cuts"));
             }
@@ -2046,7 +2049,7 @@ mod tests {
         // Saw cuts between setups: a zero or non-finite direction, a point that is not, too many,
         // and a long note are refused; a plain cut is fine.
         let cut = |point: [f64; 3], normal: [f64; 3]| solidcraft_cam_model::SawCut { point, normal, note: String::new() };
-        let from = |cuts| Stock::FromSetup { setup: "op10".into(), cuts };
+        let from = |cuts| Stock::FromSetup { setup: "op10".into(), cuts, tenon: None };
         assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, -1.0])])).is_ok());
         assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [0.0, 0.0, 0.0])])).is_err());
         assert!(check_stock(&from(vec![cut([1.0, 2.0, 3.0], [f64::NAN, 0.0, 1.0])])).is_err());
@@ -2182,7 +2185,7 @@ mod tests {
         // Parallels under what an earlier setup leaves: its width isn't known, so they are not
         // refused as too thick for it.
         let parallels = Some(solidcraft_cam_model::Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None });
-        let left = Stock::FromSetup { setup: "setup-1".into(), cuts: Vec::new() };
+        let left = Stock::FromSetup { setup: "setup-1".into(), cuts: Vec::new(), tenon: None };
         assert!(check_workholding(&held(FixtureConfig { parallels, ..plain() }, None), &left).is_ok());
         assert!(check_workholding(&held(FixtureConfig { grip: Some(5.0), parallels, ..plain() }, None), &left).is_err());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };

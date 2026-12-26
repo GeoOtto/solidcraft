@@ -4,7 +4,7 @@
 
 use solidcraft_cam_sheet::filing::{
     ARCHIVE_FOLDER, FileStep, ProgramName, Stamp, archive_name, file_stem, filing_plan, find_archive_folder, is_fixture_program, job_numbers,
-    o_number, o_word, parse_program_name, program_files, staged_name,
+    o_number, o_word, parse_program_name, program_files, staged_name, up_to_op, with_stage,
 };
 
 fn name(text: &str) -> ProgramName {
@@ -191,6 +191,21 @@ fn a_name_given_twice_is_filed_once() {
     assert_eq!(plan.warnings, vec!["X_OP50-1A.NC was given twice, so it is filed once".to_string()]);
     let plan = filing_plan("50", &s(&["x_OP50-1A.nc", "x_OP50-1A.nc"]), &s(&["x_OP50-1A.nc"]), &s(&["Archive G-code"]), &[], WHEN);
     assert_eq!(plan.steps.len(), 1, "one replace, one archived copy");
+}
+
+/// OP50 into OP50-1 and OP50-2 (George, 2026-12-26): only the part number is put in.
+#[test]
+fn a_part_number_goes_in_after_the_op() {
+    for (typed, with, up_to) in [
+        ("OP50", Some("OP50-1"), "OP50"),
+        ("OP50 rough", Some("OP50-1 rough"), "OP50"),
+        ("102936-1007-0010_OP98B", Some("102936-1007-0010_OP98-1B"), "102936-1007-0010_OP98"),
+        ("7501-201.a_op40", Some("7501-201.a_op40-1"), "7501-201.a_op40"),
+        ("OP50-2A", None, "OP50"),
+    ] {
+        assert_eq!((with_stage(typed, 1).as_deref(), up_to_op(typed).as_deref()), (with, Some(up_to)), "{typed}");
+    }
+    assert_eq!((with_stage("Side 1", 1), up_to_op("Side 1")), (None, None));
 }
 
 #[test]

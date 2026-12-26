@@ -131,19 +131,21 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(w.form.is_none() && w.error.as_deref() == Some(tr!("ui.cam.no_setup")), "{:?}", w.error);
     // A setup's menu edits it, starts an operation in it, saves it as a template, or deletes it.
     let s = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
-    let menu = setup_menu(&s);
+    let menu = setup_menu(&s, &h.app.session.doc.manufacture.setups);
     assert_eq!(
         menu.iter().map(|(i, _)| i.id.as_str()).collect::<Vec<_>>(),
-        ["cam:edit", "cam:new_operation", "cam:new_manual", "cam:generate", "cam:simulate", "cam:save_template", "cam:delete"]
+        ["cam:edit", "cam:new_operation", "cam:new_manual", "cam:generate", "cam:simulate", "cam:next_part", "cam:save_template", "cam:delete"]
     );
     // Manual NC from a setup's menu lands at the end of the setup.
     assert_eq!(menu[2].1, RowAction::NewManual { setup: s.clone(), after: None });
     assert_eq!(menu[3].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
     assert_eq!(menu[4].1, RowAction::Simulate { setup: s.clone(), operation: None });
-    assert_eq!(menu[5].1, RowAction::SaveTemplate(s.clone()));
-    assert_eq!(menu[6].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
+    assert_eq!(menu[5].1, RowAction::Run("cam.setup.next_part", json!({ "setup": s })));
+    assert!(menu[5].0.label.contains('2'), "{}", menu[5].0.label);
+    assert_eq!(menu[6].1, RowAction::SaveTemplate(s.clone()));
+    assert_eq!(menu[7].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
-    let RowAction::Run(id, params) = menu[6].1.clone() else { panic!("Delete runs a command") };
+    let RowAction::Run(id, params) = menu[7].1.clone() else { panic!("Delete runs a command") };
     h.app.run(id, params).unwrap();
     assert!(h.app.session.doc.manufacture.setups.is_empty());
     h.app.run("edit.undo", json!({})).unwrap();

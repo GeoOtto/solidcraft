@@ -5910,7 +5910,7 @@ pub(crate) struct StockLeft {
 /// No side is moved to the part's or the bar's near it: .030 left for this setup must not read as
 /// the finished size (Vera, 2026-12-25).
 pub(crate) fn stock_left(s: &Session, setup: &Setup) -> Option<StockLeft> {
-    let Stock::FromSetup { setup: earlier, cuts } = &setup.stock else { return None };
+    let Stock::FromSetup { setup: earlier, cuts, .. } = &setup.stock else { return None };
     let (mut lo, mut hi) = super::manufacture::stock_box("cam.post", s, &setup.wcs, &setup.stock, 0).ok()?;
     let left = kept_stock_after(s, earlier).and_then(|ends| {
         let stock = ends.after_setup(earlier)?;

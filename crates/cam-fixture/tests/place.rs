@@ -242,6 +242,20 @@ fn a_dovetail_fixture_grips_the_tenon_at_its_top() {
     assert_frame(body(&p, "Jaw"), [40.0, 23.65 - 7.3, -50.0], X);
 }
 
+/// The second part of an op stands on the tenon the first was held by.
+#[test]
+fn what_an_earlier_setup_left_on_its_tenon_is_held_like_the_blank() {
+    let blank = dovetail_stock(12.7, 4.0, 20.0, StockAxis::X);
+    let Stock::Box { min, max, tenon } = blank else { panic!("a box") };
+    let held = [uses(dovetail(), config(QuarterTurn::R0, None))];
+    let first = place(&held, &blank, None).unwrap();
+    let next = |tenon| place(&held, &Stock::FromSetup { setup: "op50".into(), cuts: vec![], tenon }, Some((min, max)));
+    let second = next(tenon).unwrap();
+    assert_eq!((&second.fixtures, &second.findings), (&first.fixtures, &first.findings));
+    // Without it the fixture has nothing to hold.
+    assert!(next(None).map_or(true, |p| p.fixtures != first.fixtures));
+}
+
 #[test]
 fn dovetail_stock_sits_on_its_step_whatever_grip_was_typed() {
     // George (2026-12-09): with dovetail stock, the step is what it sits on. A grip or parallels

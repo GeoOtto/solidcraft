@@ -287,7 +287,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
 /// the jaws the tenon's own, at its top (dovetail jaws) and at its far, widest face (plain jaws).
 fn held_sides_of(stock: &Stock, b: &StockBox, y: Vec3) -> Vec<(f64, f64)> {
     let (lo, hi) = extent(b, y);
-    let Stock::Box { tenon: Some(t), .. } = stock else { return vec![(lo, hi)] };
+    let Some(t) = stock.tenon() else { return vec![(lo, hi)] };
     let across = match t.along {
         StockAxis::X => Vec3::Y,
         StockAxis::Y => Vec3::X,

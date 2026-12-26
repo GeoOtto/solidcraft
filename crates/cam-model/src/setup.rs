@@ -265,6 +265,11 @@ pub enum Stock {
         /// one, in order. Older designs have none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cuts: Vec<SawCut>,
+        /// The dovetail tenon the part still stands on, when the earlier setup's stock had one and
+        /// this setup has the part the same way up and round: its fixture holds it by the same
+        /// tenon. Worked out from the earlier setup, never typed ([`Stock::tenon`] reads it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenon: Option<crate::Tenon>,
     },
 }
 
@@ -275,6 +280,15 @@ impl Stock {
         match self {
             Stock::Body { body, also } => std::iter::once(body).chain(also).cloned().collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The dovetail tenon on the bottom of the stock: a box's own, or the one an earlier setup's
+    /// result still stands on.
+    pub fn tenon(&self) -> Option<&crate::Tenon> {
+        match self {
+            Stock::Box { tenon, .. } | Stock::FromSetup { tenon, .. } => tenon.as_ref(),
+            _ => None,
         }
     }
 

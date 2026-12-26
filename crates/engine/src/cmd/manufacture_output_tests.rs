@@ -1618,7 +1618,7 @@ fn the_stock_follows_the_setup_it_comes_from() {
     let first = boxed(&mut s, &first).id;
     let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
     let mut su = s.doc.manufacture.setup(&second).unwrap().clone();
-    su.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    su.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new(), tenon: None };
     put_setup(&mut s, &su);
     // The first setup cuts a 16 mm slot 10 mm deep along X (two passes 6 mm apart).
     let slot = path_of(
@@ -1646,7 +1646,7 @@ fn the_stock_follows_the_setup_it_comes_from() {
     let si = m.setups.iter().position(|x| x.id == second).unwrap();
     assert!(crate::cmd::manufacture_stock_check::stock_chain(m, si).unwrap().len() == 2);
     let mut back = m.setup(&first).unwrap().clone();
-    back.stock = Stock::FromSetup { setup: second.clone(), cuts: Vec::new() };
+    back.stock = Stock::FromSetup { setup: second.clone(), cuts: Vec::new(), tenon: None };
     put_setup(&mut s, &back);
     let fi = s.doc.manufacture.setups.iter().position(|x| x.id == first).unwrap();
     assert!(crate::cmd::manufacture_stock_check::stock_chain(&s.doc.manufacture, fi).unwrap_err().contains("does not run before"));
@@ -1663,7 +1663,7 @@ fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_k
     put_setup(&mut s, &su);
     let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
     let mut next = s.doc.manufacture.setup(&second).unwrap().clone();
-    next.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    next.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new(), tenon: None };
     next.wcs = su.wcs.clone();
     put_setup(&mut s, &next);
     let slot = |x: f64| {
@@ -1711,7 +1711,7 @@ fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     let w = &first.wcs;
     let at = |k: usize| w.origin[k] + 12.0 * w.z_axis[k];
     let cut = SawCut { point: [at(0), at(1), at(2)], normal: w.z_axis, note: String::new() };
-    su.stock = Stock::FromSetup { setup: first.id.clone(), cuts: vec![cut] };
+    su.stock = Stock::FromSetup { setup: first.id.clone(), cuts: vec![cut], tenon: None };
     put_setup(&mut s, &su);
     let along = |z: f64| path_of(&op, "em10", vec![mv(MoveKind::Rapid, [-20.0, 15.0, z], 0.0), mv(MoveKind::Rapid, [60.0, 15.0, z], 0.0)]);
     let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];

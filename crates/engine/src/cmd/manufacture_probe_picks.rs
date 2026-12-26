@@ -135,7 +135,7 @@ impl Bar {
     fn of(mfg: &Manufacture, setup: &Setup) -> Bar {
         let mut bar = Bar { stock: setup.stock.clone(), wcs: setup.wcs.clone(), cuts: Vec::new() };
         let mut at = mfg.setups.iter().position(|x| x.id == setup.id).unwrap_or(mfg.setups.len());
-        while let Stock::FromSetup { setup: earlier, cuts } = &bar.stock {
+        while let Stock::FromSetup { setup: earlier, cuts, .. } = &bar.stock {
             let Some(k) = mfg.setups.iter().take(at).position(|x| x.id == *earlier) else { break };
             let Some(from) = mfg.setups.get(k) else { break };
             bar.cuts.extend(cuts.iter().cloned());

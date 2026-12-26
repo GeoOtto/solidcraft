@@ -1,0 +1,34 @@
+{
+  "en": {
+    "cmd.cam.setup.next_part": "Make Next Part",
+    "ui.cam.next_part": "Make Part {number}"
+  },
+  "ar": {
+    "cmd.cam.setup.next_part": "إنشاء الجزء التالي",
+    "ui.cam.next_part": "إنشاء الجزء {number}"
+  },
+  "de": {
+    "cmd.cam.setup.next_part": "Nächsten Teil anlegen",
+    "ui.cam.next_part": "Teil {number} anlegen"
+  },
+  "he": {
+    "cmd.cam.setup.next_part": "יצירת החלק הבא",
+    "ui.cam.next_part": "יצירת חלק {number}"
+  },
+  "ja": {
+    "cmd.cam.setup.next_part": "次のパートを作成",
+    "ui.cam.next_part": "パート {number} を作成"
+  },
+  "ko": {
+    "cmd.cam.setup.next_part": "다음 파트 만들기",
+    "ui.cam.next_part": "파트 {number} 만들기"
+  },
+  "vi": {
+    "cmd.cam.setup.next_part": "Tạo phần tiếp theo",
+    "ui.cam.next_part": "Tạo phần {number}"
+  },
+  "zh": {
+    "cmd.cam.setup.next_part": "创建下一部分",
+    "ui.cam.next_part": "创建第 {number} 部分"
+  }
+}

@@ -563,6 +563,23 @@ pub struct SetupId {
     pub offset_changed: Option<String>,
 }
 
+/// The result of `cam.setup.next_part`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NextPart {
+    /// The new setup's id.
+    pub setup: String,
+    pub name: String,
+    /// The id of the setup it follows and takes its stock from.
+    pub after: String,
+    /// That setup's new name, when its part number was put in ("OP50" is "OP50-1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<String>,
+    /// The fixtures whose plate or soft jaws were changed by hand in the design: the new setup has
+    /// them as they were made, without those changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_hand_changes: Vec<String>,
+}
+
 /// The result of `cam.setup.update`: the setup, and the later setups whose zero was taken from
 /// this one's and followed it (George, 2026-12-21: "i would like it to follow").
 #[derive(Debug, Serialize, JsonSchema)]
