@@ -135,6 +135,12 @@ impl Sheet {
         self.right.cross(self.up)
     }
 
+    /// `at` as seen on the sheet: across and up from its middle, in the height of its letters.
+    pub fn seen(&self, at: Vec3) -> [f64; 2] {
+        let letter = self.wide.min(self.high).max(SAME_MM);
+        [self.right, self.up].map(|way| (at - self.middle).dot(way) / letter)
+    }
+
     /// Half the box along `d`.
     fn half(&self, d: Vec3) -> f64 {
         (self.right.dot(d).abs() * self.wide + self.up.dot(d).abs() * self.high) * 0.5
@@ -525,6 +531,48 @@ pub fn ways_along(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Vec<Vec3> {
     square
 }
 
+/// From the center line of a round to each hole across it, `size` beside it: a sheet that sees the
+/// hole end on has the center line drawn down it. The round is the larger of the two, or it would be
+/// the hole's own neighbor and not what a part is measured from.
+pub fn beside_center_lines(rims: &[Rim], sheet: &Sheet, size: f64) -> Vec<Span> {
+    let n = sheet.toward();
+    let across: Vec<&Rim> = rims.iter().filter(|r| edge_on(r.axis, n)).collect();
+    let ways = |r: &&Rim| Some((r.axis.cross(n).normalized()?, r.center));
+    let lines: Vec<(Vec3, Vec3)> = across.iter().filter_map(ways).collect();
+    // A rim with no axis would put the two lists out of step.
+    if lines.len() != across.len() {
+        return Vec::new();
+    }
+    let all = Levels::of(&lines);
+    let mut spans: Vec<Span> = Vec::new();
+    for hole in rims.iter().filter(|r| parallel(r.axis, n)) {
+        for levels in &all {
+            for (i, back) in levels.from_point(hole.center, size) {
+                let here = levels.at.get(i).map_or(&[][..], |l| l.1.as_slice());
+                let round = here.iter().filter_map(|k| across.get(*k));
+                let Some(round) = round.max_by(|a, b| a.radius.total_cmp(&b.radius)) else {
+                    continue;
+                };
+                if round.radius <= hole.radius {
+                    continue;
+                }
+                let along = round.axis.normalized().unwrap_or(round.axis);
+                let from = at_depth(round.center, hole.center, along);
+                let span = Span {
+                    along: -back,
+                    a: End::of_axis(from),
+                    b: End::of_hole(*hole, sheet),
+                };
+                // Both of a hole's rims, and every hole in line with it, are one place.
+                if !spans.iter().any(|s| same_place(&s.stand(), &span.stand())) {
+                    spans.push(span);
+                }
+            }
+        }
+    }
+    spans
+}
+
 /// Flat faces that look along one direction, by where they stand along it, low to high.
 #[derive(Clone, Debug)]
 pub struct Levels {
@@ -595,7 +643,7 @@ impl Levels {
 impl Span {
     /// What tells it from the others of its size: the way it goes and where its two ends stand along
     /// that. Two holes in line across it are one place: one dimension is for both.
-    fn stand(&self) -> (Vec3, [f64; 2]) {
+    pub fn stand(&self) -> (Vec3, [f64; 2]) {
         // One way for both senses: its first part plainly not 0 is positive.
         let back = <[f64; 3]>::from(self.along)
             .into_iter()
@@ -643,8 +691,8 @@ impl Span {
     }
 }
 
-/// Whether two spans stand at one place on the part.
-fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool {
+/// Whether two spans stand at one place on the part, by what [`Span::stand`] says of each.
+pub fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool {
     parallel(*a, *b) && at.iter().zip(stood).all(|(x, y)| (x - y).abs() <= SAME_MM)
 }
 
@@ -764,6 +812,38 @@ pub fn drawn_span<'a>(sheet: &Sheet, spans: &'a [Span], lines: &[Vec3]) -> Optio
     (!unsure).then_some(*best)
 }
 
+/// The round whose size the callout's own dimension line is drawn across, of those the sheet sees
+/// from the side: the line ends at both its walls, on it or off its end. None when no line says, or
+/// another round on another line has its walls there too, one behind the other.
+pub fn rim_drawn_across(rims: &[Rim], sheet: &Sheet, lines: &[Vec3]) -> Option<Rim> {
+    let n = sheet.toward();
+    let wall_to_wall = |rim: &Rim| {
+        let along = rim
+            .axis
+            .cross(n)
+            .normalized()
+            .filter(|_| edge_on(rim.axis, n))?;
+        let wall = |side: f64| End::of_axis(rim.center + along * (rim.radius * side));
+        let span = Span {
+            along,
+            a: wall(-1.0),
+            b: wall(1.0),
+        };
+        Some((*rim, span))
+    };
+    let (rims, spans): (Vec<Rim>, Vec<Span>) = rims.iter().filter_map(wall_to_wall).unzip();
+    let stand = drawn_span(sheet, &spans, lines)?.stand();
+    let mut there = rims
+        .iter()
+        .zip(&spans)
+        .filter(|(_, s)| same_place(&s.stand(), &stand))
+        .map(|(rim, _)| *rim);
+    let first = there.next()?;
+    there
+        .all(|r| parallel(r.axis, first.axis) && on_line(r.center, first.center, first.axis))
+        .then_some(first)
+}
+
 /// The print's zero as a callout counted from it has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Zero {
@@ -878,6 +958,20 @@ pub fn view_zero(counted: &[Counted], print: [Option<f64>; 3]) -> [Option<f64>; 
             }),
         }
     })
+}
+
+/// [`view_zero`] of each of a print's views, taken together: a view that tells of none on an axis,
+/// where the print gives none either, has the one the other views count from, when all that tell of
+/// one agree. A print often gives its 0 in one view only.
+pub fn views_zeros(views: &[Vec<Counted>], print: [Option<f64>; 3]) -> Vec<[Option<f64>; 3]> {
+    let alone: Vec<[Option<f64>; 3]> = views.iter().map(|on| view_zero(on, print)).collect();
+    let shared = [0, 1, 2].map(|axis| {
+        let mut told = alone.iter().filter_map(|zero| zero[axis]);
+        let first = print[axis].or_else(|| told.next())?;
+        told.all(|z| print[axis].is_some() || (z - first).abs() <= SAME_MM)
+            .then_some(first)
+    });
+    views.iter().map(|on| view_zero(on, shared)).collect()
 }
 
 /// The span counted from the print's zero: the one with an end there and the other on the side the
@@ -1069,6 +1163,39 @@ mod tests {
             a: end(from),
             b: end(to),
         }
+    }
+
+    /// A cross hole each side of a bore's center line, and one on it: the size is from the line to
+    /// either, not between the two, and the hole's own size is no center line.
+    #[test]
+    fn a_cross_hole_is_measured_from_the_center_line_on_either_side() {
+        let rim = |center: [f64; 3], axis: Vec3, radius: f64| Rim {
+            center: center.into(),
+            axis,
+            radius,
+        };
+        let front = &Sheet::standard()[1];
+        let n = front.toward();
+        let bore = [0.0, 80.0].map(|x| rim([x, 0.0, 30.0], Vec3::X, 20.0));
+        let holes = [(20.0, 42.0), (20.0, 18.0), (50.0, 30.0)];
+        let mut rims = bore.to_vec();
+        for (x, z) in holes {
+            // Both ends of it.
+            rims.extend([-25.0, -15.0].map(|y| rim([x, y, z], n, 3.0)));
+        }
+        let mut ends: Vec<[f64; 2]> = beside_center_lines(&rims, front, 12.0)
+            .iter()
+            .map(|s| s.stand().1)
+            .collect();
+        ends.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(ends, [[18.0, 30.0], [30.0, 42.0]]);
+        // 24 between the two is from no center line.
+        assert!(beside_center_lines(&rims, front, 24.0).is_empty());
+        // Seen along the bore neither is end on.
+        assert!(beside_center_lines(&rims, &Sheet::standard()[2], 12.0).is_empty());
+        // A smaller round across a hole is not what it is measured from.
+        let small = [rim([0.0, 0.0, 30.0], Vec3::X, 2.0), rims[2]];
+        assert!(beside_center_lines(&small, front, 12.0).is_empty());
     }
 
     #[test]
@@ -1473,6 +1600,43 @@ mod tests {
     }
 
     #[test]
+    fn a_view_with_no_zero_has_the_one_its_other_views_agree_on() {
+        let from = |from: f64, to: &[f64]| -> Vec<Counted> {
+            to.iter()
+                .map(|to| Counted {
+                    axis: 0,
+                    from,
+                    to: *to,
+                })
+                .collect()
+        };
+        let front = from(5.0, &[15.0, 25.0, 45.0]);
+        // Two sizes that could each be counted from either end tell nothing by themselves.
+        let section = [from(5.0, &[95.0]), from(95.0, &[5.0])].concat();
+        let none = [None; 3];
+        let on_x = |views: &[Vec<Counted>], print| -> Vec<Option<f64>> {
+            views_zeros(views, print).iter().map(|z| z[0]).collect()
+        };
+        assert_eq!(view_zero(&section, none)[0], None);
+        assert_eq!(
+            on_x(&[front.clone(), section.clone()], none),
+            [Some(5.0); 2]
+        );
+        // Another view that counts from another place leaves it untold, and each keeps its own.
+        let side = from(7.0, &[17.0, 27.0, 47.0]);
+        assert_eq!(
+            on_x(&[front.clone(), side, section.clone()], none),
+            [Some(5.0), Some(7.0), None]
+        );
+        // The print's own zero is not outvoted, and a place none of a view's sizes starts at isn't its zero.
+        assert_eq!(
+            on_x(&[front.clone(), section], [Some(95.0), None, None]),
+            [Some(5.0), Some(95.0)]
+        );
+        assert_eq!(on_x(&[front, from(60.0, &[70.0])], none), [Some(5.0), None]);
+    }
+
+    #[test]
     fn a_leader_ends_at_its_arrow_and_not_at_the_hole_its_words_are_beside() {
         let hole = |x: f64| Rim {
             center: Vec3::new(x, 0.0, 0.0),
@@ -1496,5 +1660,42 @@ mod tests {
             None,
             "ends at nothing"
         );
+    }
+
+    #[test]
+    fn a_line_across_a_bore_seen_from_the_side_tells_which_one_it_is() {
+        // Bores along Y, so seen as two walls; the line is off their ends, the words over it.
+        let bore = |x: f64, z: f64, r: f64| Rim {
+            center: Vec3::new(x, -20.0, z),
+            axis: Vec3::Y,
+            radius: r,
+        };
+        let sheet = callout(40.0, 12.0);
+        let line = |from: f64, to: f64| [Vec3::new(from, 10.0, 0.0), Vec3::new(to, 10.0, 0.0)];
+        let of = |rims: &[Rim], lines: &[Vec3]| {
+            rim_drawn_across(rims, &sheet, lines).map(|r| (r.center.x, r.radius))
+        };
+        let two = [bore(40.0, 0.0, 12.0), bore(80.0, 0.0, 12.0)];
+        assert_eq!(of(&two, &line(28.0, 52.0)), Some((40.0, 12.0)));
+        // Its other end of the same bore is one place, however far along.
+        let mut far = bore(40.0, 0.0, 12.0);
+        far.center.y = 5.0;
+        let both_ends = [two[0], far, two[1]];
+        assert_eq!(of(&both_ends, &line(28.0, 52.0)), Some((40.0, 12.0)));
+        // Drawn to one wall only, to neither, or not drawn: it doesn't say.
+        assert_eq!(of(&two, &line(28.0, 40.0)), None);
+        assert_eq!(of(&two, &line(48.0, 72.0)), None);
+        assert_eq!(of(&two, &[]), None);
+        // One bore behind the other shows the same two walls.
+        assert_eq!(
+            of(&[two[0], bore(40.0, -30.0, 12.0)], &line(28.0, 52.0)),
+            None
+        );
+        // Seen end on, a circle has no walls to end at.
+        let round = Rim {
+            axis: Vec3::Z,
+            ..two[0]
+        };
+        assert_eq!(of(&[round], &line(28.0, 52.0)), None);
     }
 }
