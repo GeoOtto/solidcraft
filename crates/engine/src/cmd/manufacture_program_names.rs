@@ -165,8 +165,20 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
     // Two programs typed the same name take turns in the archive, whatever their setups are called.
     if let Some(typed) = this.program.and_then(|p| p.name.as_ref()) {
+        // Each goes to its own folder, or its op's.
+        let goes = |x: &NcProgram| {
+            let own = x.folder.as_deref().map(std::path::PathBuf::from);
+            own.or_else(|| {
+                let of = m.setups.iter().find(|y| y.id == x.setup)?;
+                let op = op_number(of, &s.cam_job);
+                let lettered = naming::lettered_op(&s.cam_job, &of.name, op);
+                // With no job's folder it is asked for at the post, once for each op.
+                let asked = || op.map(|op| naming::op_folder_name(op, lettered).into());
+                super::manufacture_output::op_folder(&s.cam_job, op, lettered).or_else(asked)
+            })
+        };
         let twin = |x: &&NcProgram| {
-            this.program.is_some_and(|p| p.id != x.id && p.folder == x.folder) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
+            this.program.is_some_and(|p| p.id != x.id && goes(p) == goes(x)) && x.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(typed))
         };
         if m.nc_programs.iter().any(|x| twin(&x)) {
             out.alerts.push(format!("another NC program is named {typed} too, and posts over this one: give one of them another name"));
