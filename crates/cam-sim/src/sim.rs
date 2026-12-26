@@ -223,7 +223,7 @@ pub struct SimReport {
     /// A shank no wider than the flutes brushing the thin skin a Conservative run keeps along
     /// this run's own cuts, on a feed move: not an event (it neither fills `max_events` nor is
     /// red), only counted, one per move and tool part, the deepest kept; in move order. Verify
-    /// Vera, 2026-12-10 (Bill's thousand "the shank rubs material" lines, 0.0009 in, on 102936):
+    /// Vera, 2026-12-10 (Bill's thousand "the shank rubs material" lines, 0.0009 in, on the big plate):
     /// the part is (a) no wider than the cutting radius, (b) within the erosion at every pose of
     /// the move and no deeper than twice it, and (c) the move rides in a cut this run made: at
     /// some pose the part's eroded copy met the stock as it was when the run began, so this run
@@ -357,7 +357,7 @@ pub(crate) fn simulate_asked(
     // A retract straight up right after a cut climbs out of the column the tool stood in: what it
     // stands in at the start is that pose's envelope, which the cut before it checked. Only the
     // new part is checked, the columns its shoulders and its top sweep from there up (Verify Vera,
-    // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
+    // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on the big plate were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
     let mut climbs: Vec<Option<f64>> = Vec::with_capacity(spans.len());
     for k in 0..spans.len() {
@@ -756,7 +756,7 @@ fn retract_climb(spans: &[Span], moves: &[Move], k: usize, after_climb: bool) ->
     // program and the tool does not move (2D Contour names its next depth before it lifts:
     // Theo, 2026-12-19, its straight-up retracts flagged against the thin layer).
     // A move's own spans count too: an engraving's stroke rapids up out of the line it cut
-    // (Paul's 2-10865 look-alike, 2026-12-19: Trace1's G47 "takes the flutes through material").
+    // (Paul's look-alike of a shop part, 2026-12-19: Trace1's G47 "takes the flutes through material").
     let next = before.move_index == span.move_index
         || before.move_index + 1 == span.move_index
         || (before.move_index < span.move_index
@@ -790,7 +790,7 @@ fn straight_up(before: &Span, span: &Span, after_climb: bool) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
     span.rapid
         && (!before.rapid || after_climb)
-        // George's WO 26-1131 OP98 (2026-12-22): an engraving's stroke lifts out of the line it
+        // A shop part (2026-12-22): an engraving's stroke lifts out of the line it
         // cut inside its one move, and read "the flutes hits the part".
         && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
         && span.fixed_axis()
@@ -2319,7 +2319,7 @@ impl PartPlan {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     let flutes_left_out = !self.flutes_on_feeds && self.cut_moves.get(pose.move_index).copied().unwrap_or(false);
-                    // 102936's Steep and Shallow: a shank as wide as the flutes, searched along
+                    // The big plate's Steep and Shallow: a shank as wide as the flutes, searched along
                     // every deep wall it runs beside at no distance, took most of the check.
                     // The holder too, and a wider shank, where the strategy proved the whole tool
                     // (Iggy 2026-12-20: what of our own cutting moves is still searched).
@@ -2340,7 +2340,7 @@ impl PartPlan {
                         };
                         // Only the flutes' clearance is measured; for the shank and holder all
                         // that is reported is whether they meet the part, so their search stops
-                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // at the tolerance instead of the clearance limit (the big plate's Steep and
                         // Shallow: the shank along deep walls, searched to the limit at every
                         // pose, took 68 of the check's 69 s).
                         let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
@@ -2377,7 +2377,7 @@ impl PartPlan {
                         let whole = near && grow && shrunk && self.cleared_whole(obstacle, &frame, still, (r, a), &allowed, &mut found.cells);
                         // The shank, the holder and a rapid's flutes are not grown, and here only
                         // whether they reach past the tolerance into the part is asked: none of
-                        // them does where the part misses them shrunk by the tolerance (102936
+                        // them does where the part misses them shrunk by the tolerance (the big plate
                         // read from STEP: the shank along deep walls fell to the facets' slack band
                         // at every pose and took minutes per operation).
                         let apart =

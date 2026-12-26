@@ -1080,7 +1080,7 @@ pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> b
 }
 
 /// Simulate on a job opened with its toolpaths generated live reaches a playing playback, and its
-/// check runs after (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10: it sat on "Getting the
+/// check runs after (Bill's test of Preview 3d7bb0a4 on the big plate, 2026-12-10: it sat on "Getting the
 /// simulation ready" for good).
 fn simulate_plays_the_setup(wait_for_live: bool) {
     let mut h = two_faces();
@@ -1605,7 +1605,7 @@ fn the_shops_defaults_are_read_beside_the_window() {
 }
 
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
-/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
+/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on the big plate, 2026-12-10:
 /// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
 /// cam-preview-sim-fix2, where the toolpaths come from live generation.
 #[test]

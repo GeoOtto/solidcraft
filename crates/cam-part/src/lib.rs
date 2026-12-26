@@ -150,7 +150,7 @@ impl std::fmt::Debug for PartSolid {
 /// those surfaces ([`SurfaceBound::off_along`]). Any other edge (open, more than two faces, a
 /// face on a torus or a spline) keeps the most the body states of it (its own tolerance, the
 /// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all
-/// its edges (a STEP's uncertainty, 0.01 mm in George's 102936), far above what clean geometry is
+/// its edges (a STEP's uncertainty, 0.01 mm in the shop's big plate), far above what clean geometry is
 /// off by. Measured once, here, the same on any number of cores. `None` when the kernel cannot
 /// walk the edges or name their faces.
 ///

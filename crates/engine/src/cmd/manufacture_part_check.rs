@@ -235,7 +235,7 @@ fn corners_of(part: &dyn Obstacle, t: &Toolpath, tool: &Tool, (radial, axial): (
 /// Engraving and scribing cut into the part's face on purpose, down to their depth, and the
 /// letters or lines are seldom modelled: their flutes are taken in by that depth all round, so
 /// the cut they were asked for is not a gouge and anything deeper still is (George, 2026-12-22,
-/// WO 26-1131 OP98: a 1/16 ball engraving 0.0044 in deep was listed as cutting into the part).
+/// a shop part: a small ball engraving a few thousandths deep was listed as cutting into the part).
 pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
     let marks = match &op.kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
@@ -443,7 +443,7 @@ fn check_inner(
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
         let bounded = began.elapsed().as_secs_f64();
         // One line in the app's log for each solid, so a slow check can be read on the shop's PC
-        // (Bill's 102936 runs, 2026-12-10: nothing said where the time went).
+        // (Bill's runs of the big plate, 2026-12-10: nothing said where the time went).
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
             Ok(f) => {
                 let t = f.took();
@@ -634,7 +634,7 @@ fn check_inner(
         let (radial, axial) = stock_to_leave(op);
         // The operation's own toolpath may sit off the part by its tolerance (a chord sags that
         // far into a curved face), so only a depth past that and the check's own is a gouge:
-        // 102936's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
+        // The big plate's Steep and Shallow at 0.0004 in had a thousand chord sags reported against
         // 0.01 mm, each one sent to the slow exact search.
         let allowed = base.tolerance + path_tolerance(op);
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those

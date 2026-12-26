@@ -428,7 +428,7 @@ fn poll(st: &mut State) {
         };
         // Taken only once there is an answer: a tuple would take the reader on the first frame
         // while it still works, and the playback would wait on "Getting ready" for good (Bill's
-        // test on 102936, 2026-12-10).
+        // test on the big plate, 2026-12-10).
         if let Some(answer) = answer
             && let Some(b) = st.building.take()
         {
@@ -594,7 +594,7 @@ pub(crate) fn phase(ctx: &egui::Context) -> String {
 
 /// Whether the gouge and collision check Simulate starts may run now: once the playback is
 /// open (or failed, or closed). Run together with the old whole-setup read, the check took every
-/// core and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
+/// core and the playback sat on "Getting ready" for minutes (Bill's test on the big plate, 2026-12-10).
 /// The playback now opens without cutting and cuts its stock copies behind the first picture, so
 /// the check (on half the cores) need not wait for that cut: on the inch plate, both are done in
 /// 3.5 s side by side against 4.5-6.2 s one after the other, with frames as quick meanwhile.

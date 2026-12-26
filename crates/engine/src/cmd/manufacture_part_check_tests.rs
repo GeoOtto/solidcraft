@@ -460,7 +460,7 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
 }
 
 /// Engraving and scribing mark the part on purpose to their depth: their flutes are taken in by
-/// it (George's WO 26-1131 OP98, 2026-12-22: a 1/16 ball engraving read as cutting the part).
+/// it (a shop part, 2026-12-22: a small ball engraving read as cutting the part).
 #[test]
 fn an_engraving_and_a_scribe_may_cut_the_part_to_their_depth() {
     use solidcraft_doc::manufacture::model::{Engrave, EngraveContent, OperationKind, Strategy};
@@ -811,7 +811,7 @@ fn a_chamfers_way_off_keeps_off_metal_across_the_slot_beside_its_edge() {
 }
 
 /// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,
-/// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
+/// a shop part: chamfers read as gouges): it is checked against the part less the
 /// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
 #[test]
 fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {

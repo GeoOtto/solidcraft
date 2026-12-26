@@ -712,7 +712,7 @@ impl ChamferedLoops {
 /// (`across` into the top face, `down` the wall) swept along the picked loops. A part check of a
 /// chamfer runs against the part [`Less`] this, so the chamfer asked for is not a gouge while
 /// anything deeper, on another edge, or into a wall or floor still is (the coordinator,
-/// 2026-12-22, MD995101S: 0.010 in chamfers on sharp edges read as 0.127 mm gouges).
+/// 2026-12-22, a shop part: chamfers on sharp edges read as gouges).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeChamfer {
     levels: Vec<ChamferedLoops>,
