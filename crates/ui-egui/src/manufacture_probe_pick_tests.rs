@@ -100,7 +100,8 @@ fn clicks_on_a_fixture_are_answered_beside_the_window_in_the_order_made() {
     assert!(o.picks.is_empty(), "nothing is read on the window's thread");
     // Save waits for them, and says so.
     assert_eq!(o.needs(true), Some(tr!("ui.cam_op_probe_reading_fixture")));
-    frames(&mut app, &ctx, |o| o.clicks.is_empty());
+    // And for what they say is measured: its top and its side together say nothing.
+    frames(&mut app, &ctx, |o| o.clicks.is_empty() && !o.changed);
     let o = picks_mut(&mut app).unwrap();
     assert_eq!(o.picks.len(), 2, "{:?}", o.picks);
     assert!(o.picks.iter().all(|p| matches!(p, ZeroPick::DesignFixture { body, .. } if body == "Clamp")) && o.picks[0] != o.picks[1]);
@@ -129,4 +130,37 @@ fn the_last_outlines_stay_until_the_new_ones_are_read() {
     assert!(o.seen.face(&side).is_none(), "its read has only just begun");
     frames(&mut app, &ctx, |o| o.seen.faces.len() == 2);
     assert!(matches!(picks_mut(&mut app).unwrap().seen.face(&side), Some(Ok(lines)) if !lines.is_empty()));
+}
+
+/// Faces of the stock and of a fixture set what is measured, as the part's do.
+#[test]
+fn the_side_clicked_on_the_stock_or_a_fixture_sets_what_is_measured() {
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    let kind = |app: &SolveApp| {
+        let (f, _) = open(app).unwrap();
+        crate::manufacture_operation_form::PROBE_KINDS[f.probe_kind]
+    };
+    assert_eq!(kind(&app), ProbeKind::SurfaceZ);
+    picks_mut(&mut app).unwrap().wait_for([200.0, 15.0, 10.0], [-1.0, 0.0, 0.0]);
+    frames(&mut app, &ctx, |o| o.clicks.is_empty() && !o.changed);
+    assert_eq!(kind(&app), ProbeKind::SurfaceX);
+    // The stock's two sides across Y: known in the frame they are clicked in.
+    picks_mut(&mut app).unwrap().choose(STOCK);
+    for side in ["-y", "+y"] {
+        picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock(side))));
+        while picks_mut(&mut app).unwrap().changed {
+            refresh(&mut app, Some(&ctx));
+        }
+    }
+    assert_eq!(kind(&app), ProbeKind::WebY);
+    // One taken out and put back before anything was read: still those two.
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("-y"))));
+    picks_mut(&mut app).unwrap().take(ProbeOn::Stock, Ok(Some(stock("-y"))));
+    refresh(&mut app, Some(&ctx));
+    assert!(!picks_mut(&mut app).unwrap().changed);
+    assert_eq!(kind(&app), ProbeKind::WebY);
+    // Back on the fixture, its side is measured again.
+    picks_mut(&mut app).unwrap().choose(FIXTURE);
+    frames(&mut app, &ctx, |o| !o.changed);
+    assert_eq!(kind(&app), ProbeKind::SurfaceX);
 }

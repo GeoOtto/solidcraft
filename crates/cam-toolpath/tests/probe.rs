@@ -10,7 +10,8 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
 use solidcraft_cam_toolpath::probe::{
-    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, onto_stock, past_the_foot, probe, tip_box, tool_bands,
+    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, kind_for, onto_stock, past_the_foot, probe, takes, tip_box,
+    tool_bands,
 };
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
@@ -504,6 +505,97 @@ fn picks_that_do_not_make_the_cycle_are_refused() {
     let mut zero = settings(ProbeKind::SurfaceX);
     zero.feed = 0.0;
     assert!(matches!(probe(&K, &zero, &[east], &[], &ball(), SAFE), Err(ToolpathError::Parameter { .. })));
+}
+
+/// A 100 by 60 block's four sides with a 40 by 20 pocket in it, a 20 mm bore and a 20 mm boss.
+fn walls_of_a_block() -> [(&'static str, ProbeFeature); 11] {
+    use ProbeAxis::{X, Y};
+    let round = |internal| ProbeFeature::Cylinder { center: Vec2::new(20.0, 15.0), diameter: 20.0, internal, bottom: -20.0, top: 0.0 };
+    [
+        ("left", side(X, -1.0, 0.0, (0.0, 60.0), -20.0, 0.0)),
+        ("right", side(X, 1.0, 100.0, (0.0, 60.0), -20.0, 0.0)),
+        ("front", side(Y, -1.0, 0.0, (0.0, 100.0), -20.0, 0.0)),
+        ("back", side(Y, 1.0, 60.0, (0.0, 100.0), -20.0, 0.0)),
+        ("pocket left", side(X, 1.0, 30.0, (20.0, 40.0), -20.0, 0.0)),
+        ("pocket right", side(X, -1.0, 70.0, (20.0, 40.0), -20.0, 0.0)),
+        ("pocket front", side(Y, 1.0, 20.0, (30.0, 70.0), -20.0, 0.0)),
+        ("pocket back", side(Y, -1.0, 40.0, (30.0, 70.0), -20.0, 0.0)),
+        ("bore", round(true)),
+        ("boss", round(false)),
+        ("top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 60.0)] }),
+    ]
+}
+
+/// George, 2026-12-26: the probe "should be able to determine that from the faces I select". What
+/// is said measures the faces: a probing of that type on them makes its cycles.
+#[test]
+fn the_faces_picked_say_what_the_probe_measures() {
+    use ProbeKind as K;
+    let walls = walls_of_a_block();
+    let picked = |names: &[&str]| -> Vec<ProbeTarget> {
+        names.iter().map(|n| target(n, walls.iter().find(|(name, _)| name == n).unwrap().1.clone())).collect()
+    };
+    let features = |names: &[&str]| -> Vec<ProbeFeature> { picked(names).into_iter().map(|t| t.feature).collect() };
+    for (names, kind, cycles) in [
+        (&["top"][..], K::SurfaceZ, 1),
+        (&["left"], K::SurfaceX, 1),
+        (&["back"], K::SurfaceY, 1),
+        // Both face right: each is a surface of its own.
+        (&["right", "pocket left"], K::SurfaceX, 2),
+        (&["left", "right"], K::WebX, 1),
+        (&["back", "front"], K::WebY, 1),
+        (&["pocket right", "pocket left"], K::PocketX, 1),
+        (&["pocket front", "pocket back"], K::PocketY, 1),
+        (&["left", "right", "front", "back"], K::RectBoss, 2),
+        (&["pocket front", "pocket left", "pocket back", "pocket right"], K::RectPocket, 2),
+        (&["left", "front"], K::CornerExternal, 1),
+        (&["back", "right"], K::CornerExternal, 1),
+        (&["pocket left", "pocket front"], K::CornerInternal, 1),
+        (&["pocket back", "pocket right"], K::CornerInternal, 1),
+        (&["bore"], K::Bore, 1),
+        (&["boss"], K::Boss, 1),
+    ] {
+        let f = features(names);
+        assert_eq!(kind_for(&f), Some(kind), "{names:?}");
+        assert!(takes(kind, &f), "{names:?}");
+        let (moves, findings) = probe(&Solidcore, &settings(kind), &picked(names), &[], &ball(), 500.0).unwrap();
+        assert!(left_out(&findings).is_empty(), "{names:?}: {findings:?}");
+        assert_eq!(moves.iter().filter(|m| matches!(m.kind, MoveKind::Probe { .. })).count(), cycles, "{names:?}");
+    }
+    // Three walls are a rectangle with one to go.
+    assert_eq!(kind_for(&features(&["left", "right", "front"])), Some(K::RectBoss));
+    assert_eq!(kind_for(&features(&["pocket back", "pocket left", "pocket right"])), Some(K::RectPocket));
+    // No one type measures these.
+    for names in [&[][..], &["top", "left"], &["bore", "boss"], &["bore", "left"], &["left", "right", "pocket front", "pocket back"]] {
+        assert_eq!(kind_for(&features(names)), None, "{names:?}");
+    }
+}
+
+/// A type chosen by hand stays while the picks can still make it.
+#[test]
+fn a_type_takes_only_the_faces_it_can_measure() {
+    use ProbeKind as K;
+    let walls = walls_of_a_block();
+    let features =
+        |names: &[&str]| -> Vec<ProbeFeature> { names.iter().map(|n| walls.iter().find(|(name, _)| name == n).unwrap().1.clone()).collect() };
+    for (kind, yes, no) in [
+        (K::AngleX, &["left"][..], &["left", "right"][..]),
+        (K::AngleY, &["front"], &["left"]),
+        (K::WebX, &["left"], &["pocket left", "pocket right"]),
+        (K::PocketX, &["pocket left"], &["left", "right"]),
+        (K::WebY, &["front", "back"], &["left"]),
+        (K::RectBoss, &["left", "front"], &["left", "right", "pocket front", "pocket back"]),
+        (K::RectPocket, &["pocket left", "pocket front"], &["bore"]),
+        (K::CornerExternal, &["left"], &["pocket left", "pocket front"]),
+        (K::CornerInternal, &["pocket left", "pocket front"], &["left", "front"]),
+        (K::SurfaceX, &["left", "right"], &["left", "front"]),
+        (K::SurfaceZ, &["top"], &["left"]),
+        (K::Bore, &["bore"], &["boss"]),
+    ] {
+        assert!(takes(kind, &features(yes)), "{kind:?} {yes:?}");
+        assert!(!takes(kind, &features(no)), "{kind:?} {no:?}");
+        assert!(takes(kind, &[]), "{kind:?} with nothing picked yet");
+    }
 }
 
 #[test]

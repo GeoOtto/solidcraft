@@ -6281,6 +6281,74 @@ fn a_probe_takes_a_bores_rim_as_its_wall_and_measures_a_bore() {
     assert!(form.geometry.is_empty(), "{:?}", form.geometry);
 }
 
+/// George, 2026-12-26: "Probe asks to select the type of operation but it should be able to
+/// determine that from the faces I select". Each click sets Measure again; a type chosen by hand
+/// stays while the faces fit it.
+#[test]
+fn a_probe_measures_what_the_faces_picked_say() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let new = |app: &SolveApp, strategy| {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        form.pick_into = PickInto::Geometry;
+        form
+    };
+    let click = |app: &mut SolveApp, form: &mut OperationForm, x: f64, y: f64| {
+        let is = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Plane { normal, .. }) if (normal.x - x).abs() + (normal.y - y).abs() < 1e-6);
+        let Some((Sel::Face { index, .. }, _)) = faces(app).into_iter().find(|(_, s)| is(s)) else { panic!("a wall facing {x}, {y}") };
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(app, form, false);
+        PROBE_KINDS[form.probe_kind]
+    };
+    let mut form = new(&app, StrategyChoice::Probe);
+    assert_eq!(click(&mut app, &mut form, -1.0, 0.0), ProbeKind::SurfaceX);
+    assert_eq!(click(&mut app, &mut form, 1.0, 0.0), ProbeKind::WebX);
+    assert_eq!(click(&mut app, &mut form, 0.0, -1.0), ProbeKind::RectBoss);
+    assert_eq!(click(&mut app, &mut form, 0.0, 1.0), ProbeKind::RectBoss);
+    // Taken out again: the front and the right wall are a corner, and the right wall a surface.
+    click(&mut app, &mut form, 0.0, 1.0);
+    assert_eq!(click(&mut app, &mut form, -1.0, 0.0), ProbeKind::CornerExternal);
+    assert_eq!(click(&mut app, &mut form, 0.0, -1.0), ProbeKind::SurfaceX);
+    // By hand: an angle on that wall stays, until a second wall no angle takes.
+    form.probe_kind = PROBE_KINDS.iter().position(|k| *k == ProbeKind::AngleX).unwrap();
+    super::measure_what_was_picked(&app, &mut form);
+    assert_eq!(PROBE_KINDS[form.probe_kind], ProbeKind::AngleX);
+    assert_eq!(click(&mut app, &mut form, -1.0, 0.0), ProbeKind::WebX);
+    // An angle asked for along the other axis than its wall's is that wall's angle, not its surface.
+    let mut form = new(&app, StrategyChoice::Probe);
+    form.probe_kind = PROBE_KINDS.iter().position(|k| *k == ProbeKind::AngleY).unwrap();
+    assert_eq!(click(&mut app, &mut form, 1.0, 0.0), ProbeKind::AngleX);
+    // By hand first, then the walls for it.
+    let mut form = new(&app, StrategyChoice::Probe);
+    form.probe_kind = PROBE_KINDS.iter().position(|k| *k == ProbeKind::WebY).unwrap();
+    assert_eq!(click(&mut app, &mut form, 0.0, 1.0), ProbeKind::WebY);
+    assert_eq!(click(&mut app, &mut form, 0.0, -1.0), ProbeKind::WebY);
+    // Probe Geometry offers sizes only: one wall leaves it as it was, two are a web.
+    let mut form = new(&app, StrategyChoice::ProbeGeometry);
+    form.clear_picks();
+    let first = PROBE_KINDS[form.probe_kind];
+    assert_eq!(click(&mut app, &mut form, 1.0, 0.0), first);
+    assert_eq!(click(&mut app, &mut form, -1.0, 0.0), ProbeKind::WebX);
+}
+
+/// A saved probing opens on the type it was saved with, also where its walls would say another.
+#[test]
+fn a_saved_probing_keeps_its_type_until_its_faces_change() {
+    let (mut app, setup) = job();
+    let wall = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).unwrap().0;
+    let refs = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[wall], Geometry::Surfaces).refs
+    };
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe);
+    form.geometry = refs;
+    form.probe_kind_for.clone_from(&form.geometry);
+    form.probe_kind = PROBE_KINDS.iter().position(|k| *k == ProbeKind::Bore).unwrap();
+    super::measure_what_was_picked(&app, &mut form);
+    assert_eq!(PROBE_KINDS[form.probe_kind], ProbeKind::Bore, "nothing was picked since it was read");
+}
+
 /// A drill no hole fits says which size it looked for and what to do, not "0 holes ... picked".
 #[test]
 fn a_drill_that_fits_no_hole_says_so() {

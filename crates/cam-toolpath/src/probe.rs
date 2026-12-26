@@ -210,6 +210,102 @@ pub struct ProbeTarget {
     pub feature: ProbeFeature,
 }
 
+/// The probing that measures `features` together, by their shapes alone: one wall or several facing
+/// one way are surfaces, two square to one axis a web or a pocket by the way they face, two square
+/// to each other a corner, and three or four a rectangle. An angle is measured on a wall a surface
+/// is measured on too, so it is never the answer. `None` where no one type measures them all.
+#[must_use]
+pub fn kind_for(features: &[ProbeFeature]) -> Option<ProbeKind> {
+    if features.iter().all(|f| matches!(f, ProbeFeature::Top { .. })) {
+        return (!features.is_empty()).then_some(ProbeKind::SurfaceZ);
+    }
+    for (inside, kind) in [(true, ProbeKind::Bore), (false, ProbeKind::Boss)] {
+        if features.iter().all(|f| matches!(f, ProbeFeature::Cylinder { internal, .. } if *internal == inside)) {
+            return Some(kind);
+        }
+    }
+    let (xs, ys) = (walls(features, ProbeAxis::X), walls(features, ProbeAxis::Y));
+    if xs.len() + ys.len() != features.len() {
+        return None;
+    }
+    match (&xs[..], &ys[..]) {
+        (many, []) if one_way(many) => Some(ProbeKind::SurfaceX),
+        ([], many) if one_way(many) => Some(ProbeKind::SurfaceY),
+        ([a, b], []) => Some(if face_away(a, b) { ProbeKind::WebX } else { ProbeKind::PocketX }),
+        ([], [a, b]) => Some(if face_away(a, b) { ProbeKind::WebY } else { ProbeKind::PocketY }),
+        // Which side of each wall's plane the other one runs on.
+        ([x], [y]) => match ((y.middle - x.at) * x.outward, (x.middle - y.at) * y.outward) {
+            (a, b) if a > 0.0 && b > 0.0 => Some(ProbeKind::CornerInternal),
+            (a, b) if a < 0.0 && b < 0.0 => Some(ProbeKind::CornerExternal),
+            _ => None,
+        },
+        ([a, b], [_]) | ([_], [a, b]) if !one_way(&[*a, *b]) => Some(if face_away(a, b) { ProbeKind::RectBoss } else { ProbeKind::RectPocket }),
+        ([a, b], [c, d]) if !one_way(&[*a, *b]) && !one_way(&[*c, *d]) => match (face_away(a, b), face_away(c, d)) {
+            (true, true) => Some(ProbeKind::RectBoss),
+            (false, false) => Some(ProbeKind::RectPocket),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `kind` measures `features`, or would with more of them picked: a type chosen by hand is
+/// kept while it does.
+#[must_use]
+pub fn takes(kind: ProbeKind, features: &[ProbeFeature]) -> bool {
+    use ProbeKind as K;
+    let (xs, ys) = (walls(features, ProbeAxis::X), walls(features, ProbeAxis::Y));
+    let flat = xs.len() + ys.len() == features.len();
+    let pair = |w: &[Side], away: bool| match w {
+        [] | [_] => true,
+        [a, b] => !one_way(w) && face_away(a, b) == away,
+        _ => false,
+    };
+    match kind {
+        K::SurfaceZ | K::Bore | K::Boss => features.is_empty() || kind_for(features) == Some(kind),
+        K::SurfaceX => flat && ys.is_empty(),
+        K::SurfaceY => flat && xs.is_empty(),
+        K::AngleX => flat && ys.is_empty() && xs.len() <= 1,
+        K::AngleY => flat && xs.is_empty() && ys.len() <= 1,
+        K::WebX | K::PocketX => flat && ys.is_empty() && pair(&xs, kind == K::WebX),
+        K::WebY | K::PocketY => flat && xs.is_empty() && pair(&ys, kind == K::WebY),
+        K::RectBoss | K::RectPocket => flat && pair(&xs, kind == K::RectBoss) && pair(&ys, kind == K::RectBoss),
+        K::CornerExternal | K::CornerInternal => {
+            flat && xs.len() <= 1 && ys.len() <= 1 && (features.len() < 2 || kind_for(features).is_none_or(|k| k == kind))
+        }
+    }
+}
+
+/// A flat wall square to X or Y, for [`kind_for`]: its plane, the way it faces, and its middle
+/// along the other axis.
+#[derive(Clone, Copy)]
+struct Side {
+    at: f64,
+    outward: f64,
+    middle: f64,
+}
+
+/// The walls among `features` square to `axis`.
+fn walls(features: &[ProbeFeature], axis: ProbeAxis) -> Vec<Side> {
+    let side = |f: &ProbeFeature| match f {
+        ProbeFeature::Side { axis: a, outward, at, along, .. } if *a == axis => {
+            Some(Side { at: *at, outward: *outward, middle: (along.0 + along.1) / 2.0 })
+        }
+        _ => None,
+    };
+    features.iter().filter_map(side).collect()
+}
+
+/// Whether all of `walls` (at least one) face the same way.
+fn one_way(walls: &[Side]) -> bool {
+    walls.first().is_some_and(|w| walls.iter().all(|x| x.outward * w.outward > 0.0))
+}
+
+/// Whether two walls that face opposite ways face away from each other.
+fn face_away(a: &Side, b: &Side) -> bool {
+    (b.at - a.at) * b.outward > 0.0
+}
+
 /// What an obstacle is: the part (or the stock) the probe measures, which touch moves may reach,
 /// the fixture it measures, which they may too, or anything else (a fixture), which nothing may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
