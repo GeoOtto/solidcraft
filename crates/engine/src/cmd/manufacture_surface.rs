@@ -2148,6 +2148,7 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             }
         }
     }
+    let mut out = one_climb(out);
     // A low hop is proved clear along its straight line only, and a rapid does not follow it: every
     // sideways move of one is a feed ([`hop`]), up and down stay rapids.
     let mut at: Option<[f64; 3]> = None;
@@ -2161,6 +2162,28 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     }
     *moves = out;
     fed
+}
+
+/// `moves` with rapids straight up one after the other made one: a low hop taken up over the stock
+/// went up in two. The stock check knows a way out of the tool's own cut by the feed just before it,
+/// so the second read as a rapid through stock .45 in deep where a strip stands higher than the
+/// flutes (part 10's pocket floors, 87 of them, 2026-12-26). So did a hop cut short at a jaw.
+fn one_climb(moves: Vec<Move>) -> Vec<Move> {
+    let mut out: Vec<Move> = Vec::with_capacity(moves.len());
+    for m in moves {
+        if let [.., from, first] = out.as_mut_slice()
+            && !from.kind.is_marker()
+            && [&*first, &m].iter().all(|r| matches!(r.kind, MoveKind::Rapid) && r.axis == from.axis)
+            && [first.to, m.to].iter().all(|to| to[0] == from.to[0] && to[1] == from.to[1])
+            && from.to[2] < first.to[2]
+            && first.to[2] < m.to[2]
+        {
+            first.to = m.to;
+        } else {
+            out.push(m);
+        }
+    }
+    out
 }
 
 /// The reach of a tool of `radius` coming down at a rapid to `clearance` over the stock: over a
