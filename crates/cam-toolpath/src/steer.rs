@@ -588,6 +588,14 @@ impl Been {
         }
     }
 
+    /// Every place added.
+    #[cfg(test)]
+    fn all(&self) -> Vec<Vec2> {
+        let low = |k: usize| self.low + Vec2::new((k % self.nx) as f64, (k / self.nx) as f64) * self.size;
+        let of = |(k, held): (usize, &Vec<[f32; 2]>)| held.iter().map(|h| low(k) + Vec2::new(f64::from(h[0]), f64::from(h[1]))).collect::<Vec<_>>();
+        self.held.iter().enumerate().flat_map(of).collect()
+    }
+
     /// Takes back the last place added in the bucket of `p`.
     fn drop_last(&mut self, p: Vec2) {
         let (i, j) = self.cell(p);
@@ -697,6 +705,8 @@ struct Level<'a, K> {
     /// What each step of the pass in hand changed, to take back the steps it does not keep: the
     /// place, and its squares as they were.
     steps: Vec<(Vec2, Vec<(u32, u16)>)>,
+    /// Whether the last pass ended where its bite came over the most it may take.
+    held_back: bool,
     /// The last place marked, unless it was taken back.
     last: Option<Vec2>,
     /// The squares passes can begin from, with the way along the stock and whether it is an end.
@@ -788,6 +798,7 @@ impl<'a, K: Regions> Level<'a, K> {
             far,
             been: Been::new(low, low + wide, r / 3.0),
             steps: Vec::new(),
+            held_back: false,
             last: None,
             front: Default::default(),
             looked: 0,
@@ -1046,6 +1057,8 @@ impl<'a, K: Regions> Level<'a, K> {
                 }
             }
         }
+        // A pass keeps all of its steps, and most change few squares.
+        were.shrink_to_fit();
         self.steps.push((c, were));
     }
 
@@ -1356,12 +1369,12 @@ impl<'a, K: Regions> Level<'a, K> {
         let mut calm = 0;
         let bend = s / hold.bend;
         self.steps.clear();
+        self.held_back = false;
         let Some(turn) = self.turn_in(from, way, hold)? else { return Ok(Vec::new()) };
         let mut right = turn.max(bend);
         let (mut at, mut heading) = (from, way.angle());
         let mut out = vec![from];
-        let (mut kept, mut sure) = (1, 0);
-        let before = self.taken;
+        let mut kept = 1;
         let (mut idle, mut gone) = (0.0, 0.0);
         let no_bite = side_cut_angle(SKIN.min(self.r), self.r).max(NO_BITE);
         let mut turn = 0.0;
@@ -1386,7 +1399,8 @@ impl<'a, K: Regions> Level<'a, K> {
             let Some((to, h, took)) = found else { break };
             calm = if (h - heading).abs() * self.r < CALM * s && took > NO_BITE { calm + 1 } else { 0 };
             right = bend;
-            if took > hold.most || !self.may_stand(to, 0.0)? {
+            self.held_back = took > hold.most;
+            if self.held_back || !self.may_stand(to, 0.0)? {
                 break;
             }
             turn = h - heading;
@@ -1410,18 +1424,14 @@ impl<'a, K: Regions> Level<'a, K> {
             }
             if took > no_bite {
                 kept = out.len();
-                // From here on the pass is kept up to here at the least.
-                if kept > 2 && self.taken > before && tried.is_none() {
-                    self.steps.clear();
-                    sure = kept - 1;
-                }
                 if tried.is_some_and(|enough| gone >= enough) {
                     break;
                 }
             }
         }
-        // The first point is where it begins, not a step.
-        self.unmark(kept - 1 - sure);
+        // The first point is where it begins, not a step. The steps kept can still be taken back, all
+        // of them: whoever asked for the pass may leave it out.
+        self.unmark(kept - 1);
         out.truncate(kept);
         Ok(out)
     }
@@ -2749,7 +2759,9 @@ fn cleared<K: Regions>(
         let took = (level.taken - before) as f64 * size * size;
         let thin = took < long * (2.0 * size).min(0.5 * ae);
         let nothing = took < long * NEXT_TO_NOTHING * ae;
-        if nothing {
+        // One that its most ended at once may get in held otherwise.
+        let held_back = level.held_back && long < 0.5 * r && hard + 1 < holds.len();
+        if nothing && !held_back {
             idle_at.0.push(found);
         }
         if points.len() < 3 || nothing || level.taken == before || thin && long < HAIR * r && level.marks.has(k, SIDE) {
@@ -2795,6 +2807,11 @@ fn cleared<K: Regions>(
             cut.push((Run { link: false, lifted: false, down: None, points: Vec::new(), open: Vec::new() }, over));
         }
     }
+    #[cfg(test)]
+    tests::GONE.set((
+        (0..level.marks.0.len()).filter(|k| level.marks.has(*k, CUT) && level.marks.has(*k, SOLID)).map(|k| level.sq.at(k)).collect(),
+        level.been.all(),
+    ));
     let on_floor = cut.len();
     level.refresh_all();
     let ridges = over_ridges(&level, area, material, air, cutter, ae, stop, (&mut cut, at))?;
@@ -3051,11 +3068,18 @@ fn boxed(a: Vec2, b: Vec2) -> Region2 {
 
 #[cfg(test)]
 mod tests {
+    use cad_values::Loop2;
     use solidcraft_kernel::backend::Solidcore;
 
     use super::*;
 
     const IN: f64 = 25.4;
+
+    thread_local! {
+        /// The middles of the squares of stock that the last level cleared on this thread counts as
+        /// cut, and the places it has the tool down as having been at.
+        pub(super) static GONE: std::cell::RefCell<(Vec<Vec2>, Vec<Vec2>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
 
     fn block(w: f64, h: f64) -> Vec<Region2> {
         vec![boxed(Vec2::new(0.0, 0.0), Vec2::new(w, h))]
@@ -3128,6 +3152,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Stock is counted as cut only where the tool goes: a pass left out for what little it took had
+    /// left some of it so, with no line there and nothing said.
+    #[test]
+    fn stock_counts_as_cut_only_where_the_tool_goes() {
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 100.0 * IN,
+            plunge: 20.0 * IN,
+            ramp: 50.0 * IN,
+            coolant: solidcraft_cam_model::Coolant::Flood,
+            feed_plane: None,
+            light_cuts: 1.0,
+            both_ways: false,
+        };
+        let entry = Entry { from: 1.0, ramp_angle: Some(0.05), helix_diameter: None, retract_height: 5.0, clearance_height: 10.0, radial_stock: 0.0 };
+        let l = |w: f64, h: f64, x: f64, y: f64| {
+            let p = [(0.0, 0.0), (w, 0.0), (w, y), (x, y), (x, h), (0.0, h)].map(|(x, y)| Vec2::new(x * IN, y * IN));
+            vec![Region2 { outer: Loop2 { segs: (0..6).map(|i| Seg2::Line { a: p[i], b: p[(i + 1) % 6] }).collect() }, holes: Vec::new() }]
+        };
+        let mut wrong = Vec::new();
+        for (name, floor) in [("pocket", block(1.3 * IN, IN)), ("long pocket", block(3.1 * IN, 1.2 * IN)), ("corner", l(2.6, 2.1, 1.1, 0.9))] {
+            for (tool, load) in [(0.375, 0.4), (0.25, 0.3), (0.25, 0.05)] {
+                let r = tool * IN;
+                let area = crate::offset::offset_regions(&Solidcore, &floor, -r).expect("room for the tool");
+                let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
+                let laid =
+                    cleared(&Solidcore, &area, &floor, cutter, load * IN, &feeds, &entry, Stop::NEVER, &[], (&[], false), &|_| {}).expect("cleared");
+                let mut lines = SegGrid::new(r);
+                laid.cut.iter().flat_map(|c| &c.1).for_each(|s| lines.push(*s));
+                let (cut, been) = GONE.take();
+                assert!(cut.len() > 100, "{name}: {} squares", cut.len());
+                let off = |places: &[Vec2], by: f64| places.iter().filter(|p| lines.near(**p, by).is_empty()).count();
+                let (missed, never) = (off(&cut, r), off(&been, 0.02 * r));
+                if missed + never > 0 {
+                    wrong.push(format!("{name}, {tool} at {load}: {missed} squares of {}, {never} places of {}", cut.len(), been.len()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// The square with most stock by it, remembered from pass to pass, is the one found by asking all

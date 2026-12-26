@@ -464,8 +464,9 @@ fn small_shapes_hold_the_load_and_are_cleared_at_any_angle() {
         ("open pocket", 0.35, 1),
         ("open, island", 0.6, 1),
         ("boss on a block", 0.3, 1),
-        // One pass down the middle, full width, then its sides at the load.
-        ("slot .7 for a .5 tool", 3.5, 1),
+        // One pass down the middle, full width, then its sides at the load. Turned 9 degrees a hair of
+        // stock stands in the way back to one of its sides: a lift there is quicker than another way.
+        ("slot .7 for a .5 tool", 3.5, 2),
         ("slot .55 for a .5 tool", 3.5, 1),
         ("closed pocket, island", 0.8, 4),
         ("uneven casting", 0.4, 1),
