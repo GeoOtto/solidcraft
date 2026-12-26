@@ -728,6 +728,12 @@ fn the_same_cut_off_any_side_says_the_same() {
         let picks = json!([{"on": "stock", "geometry": {"kind": "face", "name": name}}]);
         probe_in(s, &second, probe, json!({"picks": picks})).1
     };
+    // Only met: nothing came off, whichever side it is.
+    bar(&mut s, 0.0);
+    for name in ["+x", "-x", "+y", "-y"] {
+        let t = probed(&mut s, name);
+        assert!(cycles(&t).len() == 1 && !format!("{:?}", t.findings).contains("cut about"), "{name}: {t:?}");
+    }
     for off in [0.127, 0.254, 0.381, 0.508, 0.762] {
         bar(&mut s, off);
         for name in ["+x", "-x", "+y", "-y"] {
@@ -746,6 +752,52 @@ fn the_same_cut_off_any_side_says_the_same() {
         let t = probed(&mut s, name);
         assert!(cycles(&t).is_empty() && format!("{:?}", t.findings).contains("left nothing of the stock"), "{name}: {t:?}");
     }
+}
+
+/// A round bar touched four times round: .010 off one side alone moves its middle, whether its top
+/// was faced with a face mill first or not.
+#[test]
+fn a_round_bar_skimmed_on_one_side_is_said_with_how_much() {
+    use crate::cmd::manufacture_toolpath::tests::{add_op_with, end_mill, passes};
+    let (mut s, contour, second) = flipped(10.0);
+    let first = s.doc.manufacture.setups[0].id.clone();
+    // Round the plate far out, its middle at (30, 20): straight along Y 40 + leave, over the bar.
+    let leave = 18.0;
+    let mut kind = serde_json::to_value(&s.doc.manufacture.setups[0].operations[0].kind).unwrap();
+    kind["passes"] = passes(21.0, -10.0);
+    kind["passes"]["radial_stock_to_leave"] = json!(leave);
+    run(&mut s, "cam.operation.update", json!({"operation": contour, "kind": kind}));
+    // `off` comes off its back (Y plus) and the front is only met.
+    let bar = |s: &mut Session, off: f64| {
+        let stock =
+            json!({"kind": "cylinder", "center": [30.0, 20.0 + off / 2.0, 0.0], "radius": 20.0 + leave + off / 2.0, "z_min": -10.0, "z_max": 21.0});
+        run(s, "cam.setup.update", json!({"setup": first, "stock": stock}));
+    };
+    let said = |s: &mut Session| {
+        let picks = json!([{"on": "stock", "geometry": {"kind": "axis", "name": ROUND_SIDE}}]);
+        let (_, t) = probe_in(s, &second, "boss", json!({"picks": picks}));
+        assert_eq!(cycles(&t).len(), 1, "{t:?}");
+        t.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::ProbeWarning { why, lengths } if why.contains("cut about {} off the stock") => lengths.first().copied(),
+            _ => None,
+        })
+    };
+    let about = |x: Option<f64>| x.is_some_and(|x| (x - 0.254).abs() < 0.06);
+    bar(&mut s, 0.0);
+    assert_eq!(said(&mut s), None, "met on both sides and cut on neither");
+    bar(&mut s, 0.254);
+    let x = said(&mut s);
+    assert!(about(x), "{x:?}");
+    let mut mill = end_mill("F");
+    for (key, value) in [("number", json!(4)), ("kind", json!("face_mill")), ("diameter", json!(50.8)), ("corner_radius", json!(2.0))] {
+        mill[key] = value;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let mut faced = passes(0.0, -1.0);
+    faced["stepover"] = json!(30.0);
+    add_op_with(&mut s, &second, "F", json!({"kind": "three_axis", "strategy": "face", "passes": faced}));
+    let x = said(&mut s);
+    assert!(about(x), "faced: {x:?}");
 }
 
 /// The skim is found through a setup that cut nothing there, and a Stop is heard in the look.
@@ -887,9 +939,14 @@ fn a_look_that_fails_is_said_and_the_side_is_probed_all_the_same() {
     let skims = Skims { s: &s, st: &st, setup: &gone, oi: 0, work_plane: None, frame: &frame, stop: None };
     let side = ProbeFeature::Side { axis: ProbeAxis::X, outward: 1.0, at: 62.0, along: (-41.9, 1.9), bottom: -31.0, top: 0.0 };
     let (feature, taken) = left_of(&left, &side, ProbeKind::SurfaceX, 3.0, &skims).unwrap().unwrap();
-    assert_eq!(taken, Taken::Unread);
+    // Said with the most it can be: the stock's skin where the wall still shows, twice that where it doesn't.
+    let skin = left.wall_skin();
+    assert!(matches!(taken, Taken::Unread(most) if most > skin && most <= SKIMMED.max(skin) + 2.0 * skin), "{taken:?} {skin}");
     let said = skimmed(ProbeKind::SurfaceX, &[("stock +X".into(), feature, taken)]);
-    assert!(matches!(&said[..], [FindingKind::ProbeWarning { why, .. }] if why.starts_with("Couldn't check whether")), "{said:?}");
+    assert!(
+        matches!(&said[..], [FindingKind::ProbeWarning { why, lengths }] if why.starts_with("Couldn't check whether") && why.contains("up to {}") && lengths.len() == 1),
+        "{said:?}"
+    );
 }
 
 /// The saw cut makes a new side, 1 off the part, which the second setup then skims.

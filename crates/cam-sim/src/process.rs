@@ -184,8 +184,8 @@ pub enum StockModel {
     Centre,
     /// A column loses only what the tool covers across its whole cell: each cut is made with the
     /// flutes shrunk by half the cell's diagonal ([`conservative_erosion`]): across only for a
-    /// flat or bull end mill or a face mill standing straight along Z (so floors stay exact), all round for
-    /// every other cutter or tool axis. So no material the tool left is ever taken out, and a
+    /// flat or bull end mill or a face mill standing straight along Z (so floors stay exact), all
+    /// round for every other cutter or tool axis. So no material the tool left is ever taken out, and a
     /// [`StockView`] of it holds all of the real material (its sections grown by half a cell,
     /// square, in a view straight down the stock's Z; by a cell and a half across and a cell
     /// along in a tilted view): this is the copy for decisions such as turning a feed into a
@@ -211,8 +211,8 @@ pub fn conservative_erosion(cell: f64) -> f64 {
 pub struct ConservativeSkin {
     /// Across the stock's Z, from a cut wall.
     pub across: f64,
-    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill or a face mill that stood along the
-    /// stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
+    /// Along the stock's Z, over a cut floor. Under a flat or bull end mill or a face mill that
+    /// stood along the stock's +Z for its whole toolpath the floors are exact and this part is 0 (the cut is made
     /// with the flutes shrunk across only); every other cut can leave this much.
     pub along: f64,
 }

@@ -773,12 +773,13 @@ fn left_of(
             // grid, or the same .010 in is said on one side and leaves nothing to probe on the next
             // (Bill on small-46, 2026-12-25).
             let most = skin.max(SKIMMED);
-            let Some(stands) = [INSIDE, skin, most + skin].into_iter().map(at).find(|spans| !spans.is_empty()) else { return Ok(None) };
+            let looks = [INSIDE, skin, most + skin].into_iter().map(|deep| (deep, at(deep)));
+            let Some((deep, stands)) = looks.into_iter().find(|(_, spans)| !spans.is_empty()) else { return Ok(None) };
             let Some(found) = tallest(&stands) else { return Ok(None) };
             let close = match skims.close_up(&places, ends, (2.0 * skin).max(most + Skims::PAST * Skims::CELL)) {
                 Ok(close) => close,
                 Err(why) if why == STOPPED => return Err(why),
-                Err(_) => return Ok(Some((between(feature.clone(), found), Taken::Unread))),
+                Err(_) => return Ok(Some((between(feature.clone(), found), Taken::Unread(deep + skin)))),
             };
             let whole = close.iter().fold(stands, |spans, c| both(&spans, &c.whole));
             Ok(Some(match tallest(&whole).filter(fits) {
@@ -807,10 +808,11 @@ fn left_of(
             // the top stands that much under it too. As a wall is, a top that is gone is asked for
             // deeper.
             let skin = left.floor_skin();
-            let mut outline = Vec::new();
+            let (mut outline, mut unread) = (Vec::new(), 0.0);
             let most = skin.max(SKIMMED);
-            for z in [z, z - skin, z - most - skin] {
-                let (top, under) = (at(z)?, at(z - skin - INSIDE)?);
+            for deep in [0.0, skin, most + skin] {
+                unread = deep + skin;
+                let (top, under) = (at(z - deep)?, at(z - unread - INSIDE)?);
                 outline = Solidcore.region_boolean(&top, &under, BoolOp::Intersect, 1e-6).map_err(|e| e.to_string())?;
                 if !outline.is_empty() {
                     break;
@@ -824,7 +826,7 @@ fn left_of(
                     Ok(off) if off > most + Skims::CELL => return Ok(None),
                     Ok(off) => Taken::By(vec![off]),
                     Err(why) if why == STOPPED => return Err(why),
-                    Err(_) => Taken::Unread,
+                    Err(_) => Taken::Unread(unread),
                 },
                 // Too narrow for the ball: not touched, and said so by the strategy.
                 None => Taken::By(Vec::new()),
@@ -841,8 +843,8 @@ enum Taken {
     By(Vec<f64>),
     /// Nothing that shows, but the wall is so long that less than this, mm, would not.
     LessThan(f64),
-    /// It could not be worked out.
-    Unread,
+    /// It could not be worked out, but it is no more than this, mm: where the simulated stock stands, and its skin.
+    Unread(f64),
 }
 
 /// Looks close up at the sides of a bar a probing touches (Verify Vera, 2026-12-25: .010 squared
@@ -967,11 +969,11 @@ fn skimmed(probe: ProbeKind, taken: &[(String, ProbeFeature, Taken)]) -> Vec<Fin
     let walls: Vec<(ProbeFeature, Vec<f64>)> = taken.iter().map(|(_, f, t)| (f.clone(), known(t))).collect();
     let off = off_by(probe, &walls);
     let say = |((name, _, taken), off): (&(String, ProbeFeature, Taken), f64)| match taken {
-        Taken::Unread => {
+        Taken::Unread(most) => {
             let text = format!(
-                "Couldn't check whether the toolpaths before this one cut a little off the {name}. If they did, the zero is off by that much"
+                "Couldn't check whether the toolpaths before this one cut a little off the {name}. If they did, the zero is off by that much, up to {{}}"
             );
-            Some(FindingKind::ProbeWarning { why: text, lengths: Vec::new() })
+            Some(FindingKind::ProbeWarning { why: text, lengths: vec![*most] })
         }
         Taken::LessThan(least) => {
             let text = format!("The {name} is too long to check for a cut of less than {{}} by the toolpaths before this one");

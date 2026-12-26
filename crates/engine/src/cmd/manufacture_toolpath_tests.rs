@@ -1617,7 +1617,7 @@ fn tool_of(id: &str, number: u32, kind: &str, diameter: f64) -> Value {
     t
 }
 
-fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
+pub(crate) fn add_op_with(s: &mut Session, setup: &str, tool: &str, kind: Value) -> String {
     run(
         s,
         "cam.operation.create",
