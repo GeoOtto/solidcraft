@@ -57,15 +57,16 @@ pub(crate) const FINISH_FROM: f64 = 0.508;
 
 /// 3D adaptive roughing's levels worked out at the same time (George, 2026-12-07: a 10 x 8 in
 /// plate sat for minutes, one level after another on one core): one level per core on the
-/// kernel's own threads, since a level's clearing calls the kernel. The cores a level does not
-/// take are shared out to the searches inside each level.
+/// kernel's own threads, since a level's clearing calls the kernel. The cores the levels
+/// do not take are shared out to the work inside each level, more to the last ones as the others end:
+/// the first step over a vise's jaws took 343 s of 350 on a job in a vise (2026-12-26).
 /// The calling thread runs no level: it waits, telling the progress bar how far the levels have got.
 fn levels_at_once(n: usize, job: &(dyn Fn(usize) -> rough3d::LevelDone + Sync), wait: &mut dyn FnMut()) -> Vec<Option<rough3d::LevelDone>> {
     let cores = solidcraft_cam_par::threads().max(1);
     let lanes = cores.min(n).max(1);
-    let inside = (cores / lanes).max(1);
+    let crew = solidcraft_cam_par::Crew::new(n, lanes);
     let items: Vec<usize> = (0..n).collect();
-    solidcraft_kernel::map_on_threads_watched(&items, lanes, |&i| solidcraft_cam_par::with_threads(inside, || job(i)), wait)
+    solidcraft_kernel::map_on_threads_watched(&items, lanes, |&i| crew.run(|| job(i)), wait)
 }
 
 /// A level's separate pieces planned at the same time, on the kernel's threads (their clearing
@@ -1720,7 +1721,11 @@ impl<'a> StockLeft<'a> {
         let steps = across as usize;
         let at = |i: usize| r * (2.0 * i as f64 / across - 1.0);
         let foil = |(dx, dy): (f64, f64)| self.upright(x + dx, y + dy).iter().all(|&(a, b)| b.min(high) - a.max(low) <= FOIL);
-        (0..=steps).flat_map(|i| (0..=steps).map(move |j| (i, j))).map(|(i, j)| (at(i), at(j))).filter(|(dx, dy)| dx * dx + dy * dy <= r * r).all(foil)
+        (0..=steps)
+            .flat_map(|i| (0..=steps).map(move |j| (i, j)))
+            .map(|(i, j)| (at(i), at(j)))
+            .filter(|(dx, dy)| dx * dx + dy * dy <= r * r)
+            .all(foil)
     }
 
     /// [`Remaining::section`], worked out.

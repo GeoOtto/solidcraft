@@ -863,27 +863,16 @@ fn rest_roughing_still_cuts_a_ledge_just_thicker_than_the_floor_skin() {
     assert!(0.24 > left.floor_skin() + 0.05 - 1e-9, "skin {}", left.floor_skin());
     let (again, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
     let (full, _) = generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER).unwrap().expect("a 3D strategy");
-    let bottom = |t: &Toolpath| -> f64 {
-        let mut at: Option<[f64; 3]> = None;
-        let mut n = 0.0;
-        for m in &t.moves {
-            if matches!(m.kind, MoveKind::Section { .. }) {
-                continue;
-            }
-            if let Some(p) = at
-                && !matches!(m.kind, MoveKind::Rapid)
-                && (m.to[2] - 11.0).abs() < 1e-9
-                && (p[2] - 11.0).abs() < 1e-9
-            {
-                n += ((m.to[0] - p[0]).powi(2) + (m.to[1] - p[1]).powi(2)).sqrt();
-            }
-            at = Some(m.to);
-        }
-        n
+    // What stands after the first roughing alone, then with the rest after it, then with all of it
+    // cut again: the rest has to take off the whole ledge, however few inches it feeds for that.
+    let stands = |then: Option<&Toolpath>| {
+        let operations = std::iter::once(&upper).chain(then).map(|toolpath| OperationRun { toolpath, tool }).collect();
+        run(&[SetupRun { setup, operations }], &[], &options, &|| false).unwrap().after_setup(&setup_id).unwrap().volume()
     };
-    let (a, b) = (bottom(&full), bottom(&again));
-    assert!(a > 1000.0, "{a}");
-    assert!(b > 0.9 * a, "rest roughing cut {b} mm at 11 where the full roughing cut {a} mm: the 0.24 mm ledge is left");
+    let (before, rested, cleared) = (stands(None), stands(Some(&again)), stands(Some(&full)));
+    let ledge = before - cleared;
+    assert!(ledge > 300.0, "{ledge} mm3 of ledge");
+    assert!(rested - cleared < 0.01 * ledge, "rest roughing leaves {} mm3 of the {ledge} mm3 ledge", rested - cleared);
 }
 
 fn steep_shallow() -> Value {

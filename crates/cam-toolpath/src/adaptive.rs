@@ -494,7 +494,7 @@ const RISE_WAIT: usize = 5;
 const SHRUNK_WIDTH: f64 = 0.9;
 
 /// The area of `region`: its outer loop's less its holes'.
-fn area_of(region: &Region2) -> f64 {
+pub(crate) fn area_of(region: &Region2) -> f64 {
     region.loops().map(|lp| lp.signed_area()).sum::<f64>().max(0.0)
 }
 
@@ -2110,7 +2110,8 @@ fn piece_plan_rounding<K: Regions>(
     // end check. From the air each front's inside corners are rounded, and every front takes
     // the stock it would leave standing thinner than a share of the stepover (see [`settled`]).
     let air_round = if seed.is_some() { AIR_ROUND * r } else { 0.0 };
-    let mut walls = ThinWalls { half: thin_wall(ae, r) / 2.0, least: r, room: None, piece_closed: None };
+    let laid = std::cell::OnceCell::new();
+    let mut walls = ThinWalls { half: thin_wall(ae, r) / 2.0, least: r, room: None, sides: None, piece_closed: None };
     // Where the first front [`settled`] changed stands, with today's front for it (see
     // `go_back` below), and whether settling is still on.
     let mut undo: Option<(usize, Vec<Region2>, Vec<Chain>, f64)> = None;
@@ -2173,10 +2174,28 @@ fn piece_plan_rounding<K: Regions>(
                         if met && rounder > air_round {
                             let round = (rounder - ROUND_SHRINK * ae).max(air_round);
                             let tried = settled(kernel, front.clone(), &prev, one, &mut walls, round, stop)?;
-                            let worst = worst_angle(measure_front(kernel, one, &prev, 0, &(tried.0).1, r, ROUND_SPACING * ae, stop))?;
+                            let worst = worst_angle(measure_front(
+                                kernel,
+                                laid.get_or_init(|| Laid::new(one, r)),
+                                &prev,
+                                0,
+                                &(tried.0).1,
+                                r,
+                                ROUND_SPACING * ae,
+                                stop,
+                            ))?;
                             let take = worst <= limit_angle + ANGLE_SLACK || {
                                 let plain = settled(kernel, front.clone(), &prev, one, &mut walls, air_round, stop)?;
-                                let plain_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(plain.0).1, r, ROUND_SPACING * ae, stop))?;
+                                let plain_worst = worst_angle(measure_front(
+                                    kernel,
+                                    laid.get_or_init(|| Laid::new(one, r)),
+                                    &prev,
+                                    0,
+                                    &(plain.0).1,
+                                    r,
+                                    ROUND_SPACING * ae,
+                                    stop,
+                                ))?;
                                 worst.is_finite() && worst <= plain_worst + ANGLE_SLACK
                             };
                             rounder = if take { round } else { air_round };
@@ -2185,7 +2204,16 @@ fn piece_plan_rounding<K: Regions>(
                             let round = (rounder + ROUND_GROW * ae).min(ROUND_MAX * r);
                             if air_round > 0.0 && !met && round > air_round {
                                 let tried = settled(kernel, front.clone(), &prev, one, &mut walls, round, stop)?;
-                                let worst = worst_angle(measure_front(kernel, one, &prev, 0, &(tried.0).1, r, ROUND_SPACING * ae, stop))?;
+                                let worst = worst_angle(measure_front(
+                                    kernel,
+                                    laid.get_or_init(|| Laid::new(one, r)),
+                                    &prev,
+                                    0,
+                                    &(tried.0).1,
+                                    r,
+                                    ROUND_SPACING * ae,
+                                    stop,
+                                ))?;
                                 if worst <= limit_angle + ANGLE_SLACK {
                                     rounder = round;
                                     tried
@@ -2193,7 +2221,16 @@ fn piece_plan_rounding<K: Regions>(
                                     // The last round again (the corners keep the round they
                                     // have), unless that loads the tool as much somewhere else.
                                     let kept = settled(kernel, front, &prev, one, &mut walls, rounder, stop)?;
-                                    let kept_worst = worst_angle(measure_front(kernel, one, &prev, 0, &(kept.0).1, r, ROUND_SPACING * ae, stop))?;
+                                    let kept_worst = worst_angle(measure_front(
+                                        kernel,
+                                        laid.get_or_init(|| Laid::new(one, r)),
+                                        &prev,
+                                        0,
+                                        &(kept.0).1,
+                                        r,
+                                        ROUND_SPACING * ae,
+                                        stop,
+                                    ))?;
                                     if worst.is_finite() && worst <= kept_worst + ANGLE_SLACK {
                                         rounder = round;
                                         tried
@@ -3228,6 +3265,8 @@ struct ThinWalls {
     /// front meets a wall, which the next front takes at its own width.
     least: f64,
     room: Option<Option<Vec<Region2>>>,
+    /// The piece's sides laid out to ask how near one is ([`thin_strip`]), the same for every front.
+    sides: Option<crate::engagement::SegGrid>,
     /// Whether closing the piece by a round leaves it as it is, with the round it was made for.
     piece_closed: Option<(f64, bool)>,
 }
@@ -3235,11 +3274,7 @@ struct ThinWalls {
 /// Whether some stretch of `chains` at least `least` long runs closer than `thin` to the piece's
 /// walls without touching them (a wall of stock thinner than `thin` would stand there), judged
 /// at samples a tenth of `least` apart: the quick check before [`settled`] makes the booleans.
-fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> bool {
-    let mut walls = crate::engagement::SegGrid::new(thin);
-    for w in piece.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()) {
-        walls.push(*w);
-    }
+fn thin_strip(chains: &[Chain], walls: &crate::engagement::SegGrid, thin: f64, least: f64) -> bool {
     let step = least / 10.0;
     let touch = 1e-3 * thin;
     for c in chains {
@@ -3317,7 +3352,15 @@ fn settled<K: Regions>(
             changed = true;
         }
     }
-    if walls.half > 0.0 && thin_strip(&front.1, piece, 2.0 * walls.half, walls.least) {
+    let mut thin = || {
+        let sides = walls.sides.get_or_insert_with(|| {
+            let mut sides = crate::engagement::SegGrid::new(2.0 * walls.half);
+            piece.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).for_each(|w| sides.push(*w));
+            sides
+        });
+        thin_strip(&front.1, sides, 2.0 * walls.half, walls.least)
+    };
+    if walls.half > 0.0 && thin() {
         let half = walls.half;
         // The exact growth isn't sure of every outline (a stock body's stepped one, on Bill's round
         // blank, 2026-12-24: .015 in was left along each wall for a pass of its own): the kernel's then.
@@ -3678,15 +3721,17 @@ fn tidy_and_chains<K: Regions>(kernel: &K, next: Vec<Region2>, prev: &[Region2])
             holes: r.holes.iter().map(|h| Loop2 { segs: merge_runs(&h.segs, true) }).collect(),
         })
         .collect();
-    let chains = new_chains(kernel, &next, prev)?.into_iter().filter(|c| chain_width(c, prev) >= MIN_FRONT_WIDTH).collect();
+    let chains = new_chains(kernel, &next, prev)?.into_iter().filter(|c| stands_off(c, prev, MIN_FRONT_WIDTH)).collect();
     Ok((next, chains))
 }
 
-/// How far `chain` lies from the boundary of `prev` at its widest, judged at every segment's
-/// ends and middle, so a chain thin in one place and wide in another is kept.
-fn chain_width(chain: &Chain, prev: &[Region2]) -> f64 {
-    let dist = |p: Vec2| prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
-    chain.segs.iter().flat_map(|s| [s.start(), s.mid(), s.end()]).map(dist).fold(0.0, f64::max)
+/// Whether `chain` lies `by` or more from the boundary of `prev` at its widest, judged at every
+/// segment's ends and middle, so a chain thin in one place and wide in another is kept.
+fn stands_off(chain: &Chain, prev: &[Region2], by: f64) -> bool {
+    let clear = |p: Vec2| prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).all(|s| s.distance_to(p) >= by);
+    // Its middle first: a chain is thin at its ends, and one place is enough.
+    let (first, rest) = chain.segs.split_at(chain.segs.len() / 2);
+    rest.iter().chain(first).any(|s| clear(s.mid()) || clear(s.start()) || clear(s.end()))
 }
 
 /// The region a disk of radius `ae` sweeps along `chain`, as pieces whose union it is: one body
@@ -4570,11 +4615,12 @@ fn measure_where_stock_stands<K: Regions>(
     spread: Option<Spread<'_>>,
 ) -> Result<(), ToolpathError> {
     let again: Vec<&Step> = steps.iter().filter(|s| s.stands).collect();
+    let laid = Laid::new(floor, r);
     let job = |i: usize| -> Result<Vec<Sample>, ToolpathError> {
         let Some(step) = again.get(i) else { return Err(ToolpathError::NoGeometry) };
         let chain = piece.fronts.get(step.k).and_then(|f| f.chains.get(step.c));
         let (Some(chain), Some(before)) = (chain, areas.get(step.before)) else { return Err(ToolpathError::NoGeometry) };
-        measure_front(kernel, floor, before, step.k, std::slice::from_ref(chain), r, sample_spacing(r), stop)
+        measure_front(kernel, &laid, before, step.k, std::slice::from_ref(chain), r, sample_spacing(r), stop)
     };
     for (step, made) in again.iter().zip(spread_jobs(again.len(), spread, &job)) {
         let mine = samples.iter_mut().filter(|s| s.front == step.k && s.chain == step.c);
@@ -5898,9 +5944,10 @@ pub fn measure_spread<K: Regions>(
             prev = region;
         }
     }
+    let laid = Laid::new(floor, r);
     let job = |i: usize| -> Result<Vec<Sample>, ToolpathError> {
         let Some(&(k, chains, prev)) = jobs.get(i) else { return Err(ToolpathError::NoGeometry) };
-        measure_front(kernel, floor, prev, k, chains, r, spacing, stop)
+        measure_front(kernel, &laid, prev, k, chains, r, spacing, stop)
     };
     let mut out = Vec::new();
     for samples in spread_jobs(jobs.len(), spread, &job) {
@@ -5909,11 +5956,29 @@ pub fn measure_spread<K: Regions>(
     Ok(out)
 }
 
+/// The stock laid out once for [`measure_front`]: each front has its own cleared region beside it.
+struct Laid<'a> {
+    region: &'a [Region2],
+    places: Vec<crate::place::Places<'a>>,
+    sides: crate::engagement::SegGrid,
+}
+
+impl<'a> Laid<'a> {
+    fn new(region: &'a [Region2], r: f64) -> Laid<'a> {
+        let mut sides = crate::engagement::SegGrid::new(2.0 * r);
+        // A tool with no size is refused where it is asked about.
+        if r.is_finite() && r > 0.0 {
+            region.iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter()).for_each(|s| sides.push(*s));
+        }
+        Laid { region, places: region.iter().map(crate::place::Places::new).collect(), sides }
+    }
+}
+
 /// The samples along front `k`'s `chains`, the region before it `prev`.
 #[allow(clippy::too_many_arguments)]
 fn measure_front<K: Regions>(
     kernel: &K,
-    floor: &[Region2],
+    floor: &Laid<'_>,
     prev: &[Region2],
     k: usize,
     chains: &[Chain],
@@ -5935,10 +6000,11 @@ fn measure_front<K: Regions>(
         swept.push(sg);
     }
     let mut walls = crate::engagement::SegGrid::new(2.0 * r);
-    for sg in floor.iter().chain(prev).flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()) {
+    for sg in prev.iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()) {
         walls.push(sg);
     }
-    let places = [floor, prev].map(|of| of.iter().map(crate::place::Places::new).collect::<Vec<_>>());
+    let prev_places: Vec<_> = prev.iter().map(crate::place::Places::new).collect();
+    let places = [floor.places.as_slice(), &prev_places];
     for (ci, chain) in chains.iter().enumerate() {
         let mut along = 0.0;
         for s in &chain.segs {
@@ -5954,7 +6020,17 @@ fn measure_front<K: Regions>(
                     swept.push(s.part(0.0, behind));
                 }
                 let at = s.point_at(t);
-                let angle = crate::engagement::engagement_in_grids(kernel, floor, prev, &walls, &swept, &places, at, r, s.derivative(t));
+                let angle = crate::engagement::engagement_in_grids(
+                    kernel,
+                    floor.region,
+                    prev,
+                    &[&floor.sides, &walls],
+                    &swept,
+                    places,
+                    at,
+                    r,
+                    s.derivative(t),
+                );
                 if pushed {
                     swept.pop();
                 }
@@ -6117,13 +6193,21 @@ fn findings_of<K: Regions>(
         let corners = corners(&piece.region);
         let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
         let zones: Vec<Option<usize>> = samples.iter().map(|sm| in_zone(sm.at)).collect();
+        // A rough outline has thousands of corners: each reads its own samples, and one layout of the stock.
+        let mut near: Vec<Vec<&Sample>> = vec![Vec::new(); corners.len()];
+        for (sm, zone) in samples.iter().zip(&zones) {
+            if let Some(held) = zone.and_then(|z| near.get_mut(z)) {
+                held.push(sm);
+            }
+        }
+        let floor_places: Vec<_> = if corners.is_empty() { Vec::new() } else { floor.iter().map(crate::place::Places::new).collect() };
         // Corners: the worst angle and the most uncut area of the samples in each zone.
         let helix_disk = piece.first_swept();
-        for (ci, (c, _)) in corners.iter().enumerate() {
+        for ((c, _), mine) in corners.iter().zip(&near) {
             let mut worst = 0.0f64;
             let mut most = 0.0f64;
-            let mut laid: Option<(usize, [Vec<crate::place::Places<'_>>; 2], Vec<Seg2>)> = None;
-            for sm in samples.iter().zip(&zones).filter(|(_, z)| **z == Some(ci)).map(|(sm, _)| sm) {
+            let mut laid: Option<(usize, Vec<crate::place::Places<'_>>, Vec<Seg2>)> = None;
+            for sm in mine {
                 stop.check()?;
                 worst = worst.max(sm.angle);
                 // The uncut floor in the tool's disc before this front: the floor less the
@@ -6133,11 +6217,11 @@ fn findings_of<K: Regions>(
                     None => &helix_disk,
                 };
                 if laid.as_ref().is_none_or(|(front, ..)| *front != sm.front) {
-                    let places = [floor, before].map(|of| of.iter().map(crate::place::Places::new).collect::<Vec<_>>());
+                    let places = before.iter().map(crate::place::Places::new).collect();
                     laid = Some((sm.front, places, boundary_segs(before)));
                 }
                 if let Some((_, places, swept)) = &laid {
-                    most = most.max(crate::engagement::uncut_area_of(kernel, floor, before, Some(places), swept, sm.at, r, r)?);
+                    most = most.max(crate::engagement::uncut_area_of(kernel, floor, before, Some([&floor_places, places]), swept, sm.at, r, r)?);
                 }
             }
             let bound = bound_area(r, ae);
@@ -6719,7 +6803,7 @@ mod tests {
     fn a_stop_is_heard_before_a_pass_is_made_ready_to_measure() {
         let stopped = std::sync::atomic::AtomicBool::new(true);
         // The radius is no use, which is only found once the work has begun.
-        let got = measure_front(&solidcraft_kernel::backend::Solidcore, &[], &[], 0, &[], 0.0, 1.0, Stop::on(&stopped));
+        let got = measure_front(&solidcraft_kernel::backend::Solidcore, &Laid::new(&[], 0.0), &[], 0, &[], 0.0, 1.0, Stop::on(&stopped));
         assert!(matches!(got, Err(ToolpathError::Cancelled)), "{got:?}");
     }
 
