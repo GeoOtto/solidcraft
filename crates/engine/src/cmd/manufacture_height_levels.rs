@@ -89,11 +89,18 @@ pub(super) fn from_fixtures(op: &Operation) -> bool {
 }
 
 /// The level along `op`'s tool of `from`, the top of what holds the part or a face picked on it,
-/// with every model read as it is on disk now.
-pub(super) fn fixture_level(s: &Session, st: &ModelState, setup: &Setup, op: &Operation, from: &HeightFrom) -> Option<f64> {
+/// with every model read as it is on disk now; `None` once `cancel` says so.
+pub(super) fn fixture_level(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    from: &HeightFrom,
+    cancel: &dyn Fn() -> bool,
+) -> Option<f64> {
     match from {
-        HeightFrom::FixtureTop => fixture_top(s, st, setup, &wcs_to_operation(op)?, &|| false),
-        from => begin_height_look(s, setup, plane_of(op)).ok()?.level(from, false, &|| false),
+        HeightFrom::FixtureTop => fixture_top(s, st, setup, &wcs_to_operation(op)?, cancel),
+        from => begin_height_look(s, setup, plane_of(op)).ok()?.level(from, false, cancel),
     }
 }
 

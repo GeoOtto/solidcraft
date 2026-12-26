@@ -550,6 +550,10 @@ pub enum Strategy {
         /// stepover and the toolpath says so. `None` uses `passes.stepover`.
         #[serde(default)]
         cusp: Option<f64>,
+        /// How far past the faces' edges each pass carries on, straight on in line with the face
+        /// (mm; George, 2026-12-25). 0 stops at the edges.
+        #[serde(default)]
+        extension: f64,
         #[serde(default = "finish_tolerance")]
         tolerance: f64,
         #[serde(default)]
@@ -557,9 +561,10 @@ pub enum Strategy {
         #[serde(default)]
         direction: CutDirection,
     },
-    /// Blend finishing (Fusion's 3D Blend offsetting from the surface boundary; not the Blend band
-    /// inside Steep and Shallow): passes that follow the outline of the picked faces and step in
-    /// from it, no more than `passes.stepover` apart measured on the faces, each dropped onto the
+    /// Blend finishing (Fusion's 3D Blend between two curves; not the Blend band inside Steep and
+    /// Shallow): passes that run along one edge of the picked faces and turn evenly into the shape
+    /// of the edge on the other side (George, 2026-12-25: "i want one edge to the next"), no more
+    /// than `passes.stepover` apart measured on the faces, each dropped onto the
     /// whole part so nothing else is cut into. The faces are the boundary.
     Blend3d {
         faces: Vec<String>,
@@ -570,11 +575,14 @@ pub enum Strategy {
         #[serde(default)]
         extension: f64,
         /// Two curves along the picked faces' edges for the passes to run between, from `start` to
-        /// `end`. `None`: they step in from the faces' outline.
+        /// `end`. `None`: Blend finds two opposite edges of the faces itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         curves: Option<BlendCurves>,
         #[serde(default)]
         order: BlendOrder,
+        /// Without `curves`: between the other two edges instead of the two Blend finds.
+        #[serde(default)]
+        turned: bool,
         /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
         #[serde(default)]
         cusp: Option<f64>,
@@ -874,13 +882,15 @@ pub struct BlendCurves {
     pub end: Vec<String>,
 }
 
-/// Which of Blend's passes are cut first.
+/// Which of Blend's two picked curves is cut first. The names are from when Blend stepped in from
+/// the faces' outline too (until 2026-12-25); without picked curves this is not looked at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendOrder {
-    /// From the faces' outline to the middle, or from the start curve to the end curve.
+    /// From the start curve to the end curve.
     #[default]
     OutsideIn,
+    /// From the end curve to the start curve.
     InsideOut,
 }
 
@@ -1246,8 +1256,9 @@ pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
     /// The height as the form filled it in: nobody typed it. A bore's bottom: each hole goes to its
-    /// own, and `offset` is the deepest. The clearance or the retract: over the part, the stock and the
-    /// fixtures, so the form fills it in again when the operation is opened
+    /// own, and `offset` is the deepest. The top and any other bottom: from the picks, the part and the
+    /// stock; the clearance or the retract: over the part, the stock and the fixtures. The form fills
+    /// them in again when the operation is opened
     /// (George, 2026-12-23: as much as possible is set by the stock, the tool and the fixture).
     /// The height itself is `from` and `offset`. Older files have none: typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1319,10 +1330,11 @@ pub struct UnresolvedHeight {
 
 impl HeightRefs {
     /// The four heights against `levels`: the top first, since the others may be measured from
-    /// it. The first height that can't be resolved is the error; the caller keeps its last
-    /// absolute values and says which.
-    pub fn resolve(&self, levels: &HeightLevels<'_>) -> Result<ResolvedHeights, UnresolvedHeight> {
-        let level = |name: &'static str, r: &HeightRef, top: Option<f64>| -> Result<f64, UnresolvedHeight> {
+    /// it. One that can't be resolved keeps its number in `last` and is named beside them; the
+    /// others go on.
+    pub fn resolve(&self, levels: &HeightLevels<'_>, last: ResolvedHeights) -> (ResolvedHeights, Vec<UnresolvedHeight>) {
+        let mut lost = Vec::new();
+        let mut level = |name: &'static str, r: &HeightRef, top: Option<f64>, last: f64| -> f64 {
             let base = match &r.from {
                 HeightFrom::Absolute => Some(0.0),
                 HeightFrom::Top => top,
@@ -1334,17 +1346,21 @@ impl HeightRefs {
                 HeightFrom::Face { face } => (levels.face)(face),
             };
             match base {
-                Some(z) if z.is_finite() && r.offset.is_finite() => Ok(z + r.offset),
-                _ => Err(UnresolvedHeight { height: name, from: r.from.clone() }),
+                Some(z) if z.is_finite() && r.offset.is_finite() => z + r.offset,
+                _ => {
+                    lost.push(UnresolvedHeight { height: name, from: r.from.clone() });
+                    last
+                }
             }
         };
-        let top = level("top", &self.top, None)?;
-        Ok(ResolvedHeights {
+        let top = level("top", &self.top, None, last.top);
+        let heights = ResolvedHeights {
             top,
-            bottom: level("bottom", &self.bottom, Some(top))?,
-            clearance: level("clearance", &self.clearance, Some(top))?,
-            retract: level("retract", &self.retract, Some(top))?,
-        })
+            bottom: level("bottom", &self.bottom, Some(top), last.bottom),
+            clearance: level("clearance", &self.clearance, Some(top), last.clearance),
+            retract: level("retract", &self.retract, Some(top), last.retract),
+        };
+        (heights, lost)
     }
 }
 

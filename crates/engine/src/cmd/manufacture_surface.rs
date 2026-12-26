@@ -663,7 +663,7 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::Blend3d { extension, curves, order, cusp, direction, .. } => {
+        Strategy::Blend3d { extension, curves, order, turned, cusp, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Blend could be read".into());
             }
@@ -684,9 +684,10 @@ fn make_3d(
                 between,
                 extension: *extension,
                 order: match order {
-                    BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
-                    BlendOrder::InsideOut => blend::BlendOrder::InsideOut,
+                    BlendOrder::OutsideIn => blend::BlendOrder::StartToEnd,
+                    BlendOrder::InsideOut => blend::BlendOrder::EndToStart,
                 },
+                turned: *turned,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,
@@ -705,7 +706,7 @@ fn make_3d(
             }
             (got.moves, got.findings)
         }
-        Strategy::Flow3d { along, cusp, direction, .. } => {
+        Strategy::Flow3d { along, cusp, extension, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Flow could be read".into());
             }
@@ -720,6 +721,7 @@ fn make_3d(
                 },
                 stepover: passes.stepover,
                 cusp: *cusp,
+                extension: *extension,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,

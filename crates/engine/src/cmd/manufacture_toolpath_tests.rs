@@ -7685,4 +7685,18 @@ fn a_bore_faced_open_to_the_very_height_it_ended_at_is_not_covered() {
     }
     add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(0.1, 0.0)}));
     assert!(!covered(&mut s));
+    // Faced with a face mill in one go instead: its floor is as exact (Bill on small-47, 2026-12-25).
+    let faced: Vec<String> = s.doc.manufacture.setups[1].operations.iter().filter(|o| o.tool == "M").map(|o| o.id.clone()).collect();
+    for op in faced {
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+    assert!(covered(&mut s), "nothing is faced");
+    let mut face_mill = end_mill("F");
+    face_mill["number"] = json!(4);
+    face_mill["kind"] = json!("face_mill");
+    face_mill["diameter"] = json!(50.8);
+    face_mill["corner_radius"] = json!(2.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [face_mill]}));
+    add_op_with(&mut s, &second, "F", json!({"kind": "three_axis", "strategy": "face", "passes": heights(10.16, 0.0)}));
+    assert!(!covered(&mut s));
 }

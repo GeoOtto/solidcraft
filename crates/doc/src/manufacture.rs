@@ -803,7 +803,10 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             check_cap(*cap_openings)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
-        Strategy::Flow3d { faces, passes, cusp, tolerance, surfaces, .. } => {
+        Strategy::Flow3d { faces, passes, cusp, extension, tolerance, surfaces, .. } => {
+            if !(extension.is_finite() && *extension >= 0.0) {
+                return Err("`extension` must be a length, 0 or more".into());
+            }
             if let Some(c) = cusp
                 && !(c.is_finite() && *c > 0.0)
             {

@@ -3,8 +3,8 @@
 //! stock's, a picked face, or the operation's own top) plus an offset, along the tool axis in the
 //! operation's own work plane. Resolved again before every generate (so the part check, which
 //! reads the generated toolpaths, sees them too): a changed model or stock moves them. A height
-//! that can't be resolved, or heights out of order, keep the last absolute values (never zero)
-//! and say so as a finding. `cam.operation.resolve_heights` writes the resolved values into the
+//! that can't be resolved keeps its last absolute value (never zero) while the others go on, a clearance
+//! or retract going up with the top; heights out of order all keep theirs. Both say so as a finding. `cam.operation.resolve_heights` writes the resolved values into the
 //! saved operation, only where they changed.
 
 use serde_json::{Value, json};
@@ -106,6 +106,15 @@ pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
 pub(crate) struct Unresolved {
     pub(crate) height: &'static str,
     pub(crate) why: String,
+    /// It is measured from what holds the part.
+    pub(crate) from_fixture: bool,
+}
+
+/// What an operation's height references give, and what could not be worked out of them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Heights {
+    pub(crate) now: ResolvedHeights,
+    pub(crate) lost: Vec<Unresolved>,
 }
 
 /// The level of a [`HeightFrom::FixtureTop`] or [`HeightFrom::FixtureFace`]
@@ -116,14 +125,11 @@ pub(crate) type FixtureLevel<'a> = &'a dyn Fn(&HeightFrom) -> Option<f64>;
 pub(crate) const NO_FIXTURES: FixtureLevel<'static> = &|_| None;
 
 /// What `op`'s height references give now: `None` when it has none (its typed heights stand).
-pub(crate) fn resolve(
-    st: &ModelState,
-    setup: &Setup,
-    op: &Operation,
-    fixtures: FixtureLevel<'_>,
-) -> Option<std::result::Result<ResolvedHeights, Unresolved>> {
-    let refs = passes_of(&op.kind)?.height_refs.as_deref()?;
-    Some(resolve_refs(st, setup, op, refs, fixtures))
+pub(crate) fn resolve(st: &ModelState, setup: &Setup, op: &Operation, fixtures: FixtureLevel<'_>) -> Option<Heights> {
+    let passes = passes_of(&op.kind)?;
+    let refs = passes.height_refs.as_deref()?;
+    let last = ResolvedHeights { top: passes.top, bottom: passes.bottom, clearance: passes.clearance_height, retract: passes.retract_height };
+    Some(resolve_refs(st, setup, op, refs, last, fixtures))
 }
 
 /// Whether one of `op`'s heights is measured from the bottom of the stock.
@@ -132,24 +138,14 @@ pub(crate) fn from_stock_bottom(op: &Operation) -> bool {
     refs.is_some_and(|r| [&r.top, &r.bottom, &r.clearance, &r.retract].iter().any(|h| matches!(h.from, HeightFrom::StockBottom)))
 }
 
-/// `op` with its heights resolved, and the height that could not be (the typed heights kept).
-pub(crate) fn resolved_operation(
-    st: &ModelState,
-    setup: &Setup,
-    op: &Operation,
-    fixtures: FixtureLevel<'_>,
-) -> (Option<Operation>, Option<Unresolved>) {
-    match resolve(st, setup, op, fixtures) {
-        None => (None, None),
-        Some(Err(u)) => (None, Some(u)),
-        Some(Ok(h)) => {
-            let mut moved = op.clone();
-            if let Some(p) = passes_mut(&mut moved.kind) {
-                set_heights(p, h);
-            }
-            (Some(moved), None)
-        }
+/// `op` with its heights resolved, and those that could not be (each at its last number).
+pub(crate) fn resolved_operation(st: &ModelState, setup: &Setup, op: &Operation, fixtures: FixtureLevel<'_>) -> (Option<Operation>, Vec<Unresolved>) {
+    let Some(h) = resolve(st, setup, op, fixtures) else { return (None, Vec::new()) };
+    let mut moved = op.clone();
+    if let Some(p) = passes_mut(&mut moved.kind) {
+        set_heights(p, h.now);
     }
+    (Some(moved), h.lost)
 }
 
 fn set_heights(p: &mut Passes, h: ResolvedHeights) {
@@ -159,14 +155,11 @@ fn set_heights(p: &mut Passes, h: ResolvedHeights) {
     p.retract_height = h.retract;
 }
 
-fn resolve_refs(
-    st: &ModelState,
-    setup: &Setup,
-    op: &Operation,
-    refs: &HeightRefs,
-    fixtures: FixtureLevel<'_>,
-) -> std::result::Result<ResolvedHeights, Unresolved> {
-    let frame = Frame::of_operation(&setup.wcs, op).map_err(|why| Unresolved { height: "top", why })?;
+fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRefs, last: ResolvedHeights, fixtures: FixtureLevel<'_>) -> Heights {
+    let frame = match Frame::of_operation(&setup.wcs, op) {
+        Ok(frame) => frame,
+        Err(why) => return Heights { now: last, lost: vec![Unresolved { height: "top", why, from_fixture: false }] },
+    };
     let froms = [&refs.top.from, &refs.bottom.from, &refs.clearance.from, &refs.retract.from];
     let needs = |f: fn(&HeightFrom) -> bool| froms.iter().any(|from| f(from));
     let model = if needs(|f| matches!(f, HeightFrom::ModelTop | HeightFrom::ModelBottom)) { span_of(st, &setup.part_bodies, &frame) } else { None };
@@ -184,15 +177,44 @@ fn resolve_refs(
         fixture: fixtures,
         face: &face,
     };
-    let got = refs.resolve(&levels).map_err(|u| Unresolved { height: u.height, why: why_unresolved(&u.from, setup) })?;
+    let (mut now, gone) = refs.resolve(&levels, last);
+    let mut lost: Vec<Unresolved> = gone
+        .into_iter()
+        .map(|u| Unresolved {
+            height: u.height,
+            why: why_unresolved(&u.from, setup),
+            from_fixture: matches!(u.from, HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. }),
+        })
+        .collect();
+    raise_lost(&mut now, last, &mut lost);
     // The order rules typed heights meet (doc's `check_passes`).
-    if got.bottom > got.top {
-        return Err(Unresolved { height: "bottom", why: "it would be above the top".into() });
-    }
-    if got.clearance < got.retract {
-        return Err(Unresolved { height: "clearance", why: "it would be below the retract height".into() });
-    }
-    Ok(got)
+    let wrong = if now.bottom > now.top {
+        Some(("bottom", "it would be above the top"))
+    } else if now.clearance < now.retract {
+        Some(("clearance", "it would be below the retract height"))
+    } else {
+        None
+    };
+    let Some((height, why)) = wrong else { return Heights { now, lost } };
+    lost.push(Unresolved { height, why: why.into(), from_fixture: false });
+    Heights { now: last, lost }
+}
+
+/// A clearance or a retract that is lost goes up as far as the top did, and the clearance as far as
+/// the retract: a thicker bar never ends over a rapid (Verify Vera). Neither ever goes down.
+fn raise_lost(now: &mut ResolvedHeights, last: ResolvedHeights, lost: &mut [Unresolved]) {
+    let top = (now.top - last.top).max(0.0);
+    let mut raise = |height: &str, z: &mut f64, by: f64| {
+        if by > 0.0
+            && let Some(u) = lost.iter_mut().find(|u| u.height == height)
+        {
+            *z += by;
+            u.why.push_str("; it went up with the top");
+        }
+    };
+    raise("retract", &mut now.retract, top);
+    let retract = now.retract - last.retract;
+    raise("clearance", &mut now.clearance, top.max(retract));
 }
 
 /// `setup` with an earlier setup's in-process stock given as the box around it
@@ -288,6 +310,11 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
             OperationKind::Positional { strategy: k, .. } => (true, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
             OperationKind::MultiAxis(_) => continue,
         };
+        let own_bottom = matches!(
+            &op.kind,
+            OperationKind::ThreeAxis(k) | OperationKind::Positional { strategy: k, .. }
+                if matches!(k, Strategy::Bore { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. })
+        );
         if passes_of(&op.kind).is_none() {
             continue;
         }
@@ -302,7 +329,7 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         let was_at = [p.top, p.clearance_height, p.retract_height];
         // Down to the part's bottom or past it; where that was is not known, past the stock's. A
         // hole's own bottom is worked out from the hole.
-        let own = p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
+        let own = own_bottom && p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
         let through = !own && p.bottom <= lo.unwrap_or(stock_was.0) + ON_LEVEL;
         let up = goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] });
         let down_to = goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]);
@@ -326,12 +353,12 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
             }
         }
         // The saved heights are what the references give, as Update Heights leaves them.
-        if let Some(Ok(h)) = resolve(st, now, op, NO_FIXTURES)
+        if let Some(h) = resolve(st, now, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
-            set_heights(p, h);
+            set_heights(p, h.now);
         }
-        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let is_at = surely_at(op, was_at);
         let under = was_at.iter().zip(is_at).any(|(b, a)| *b >= stock_was.1 - ON_LEVEL && a < stock_now.1 - ON_LEVEL);
         let short = through && part_now.zip(passes_of(&op.kind)).is_some_and(|((bottom, _), p)| p.bottom > bottom + ON_LEVEL);
         if under || short || (tilted && part_top.is_none()) {
@@ -340,6 +367,20 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
     }
     now.operations = operations;
     left
+}
+
+/// `op`'s top, clearance and retract as saved now, `was` before. One from what holds the part isn't
+/// read here: it may still be there and not go up with the stock, so it counts where it was.
+fn surely_at(op: &Operation, was: [f64; 3]) -> [f64; 3] {
+    let Some(p) = passes_of(&op.kind) else { return was };
+    let from = p.height_refs.as_deref().map(|r| [&r.top, &r.clearance, &r.retract].map(|r| &r.from));
+    let mut now = [p.top, p.clearance_height, p.retract_height];
+    for (k, z) in now.iter_mut().enumerate() {
+        if from.is_some_and(|f| matches!(f[k], HeightFrom::FixtureTop | HeightFrom::FixtureFace { .. })) {
+            *z = z.min(was[k]);
+        }
+    }
+    now
 }
 
 /// Takes the operations of `later`, whose stock is what setup `was` leaves, along where that
@@ -371,12 +412,12 @@ pub(super) fn follow_first_stock(st: &ModelState, was: &Setup, now: &Setup, late
                 }
             }
         }
-        if let Some(Ok(h)) = resolve(st, later, op, NO_FIXTURES)
+        if let Some(h) = resolve(st, later, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
-            set_heights(p, h);
+            set_heights(p, h.now);
         }
-        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let is_at = surely_at(op, was_at);
         let under = |((b, a), by): ((&f64, f64), bool)| !by && *b >= top_was - ON_LEVEL && a < top_now - ON_LEVEL;
         if was_at.iter().zip(is_at).zip(from_stock).any(under) {
             left.push(op.id.clone());
@@ -470,16 +511,13 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
             if r.operation.as_ref().is_some_and(|id| *id != op.id) {
                 continue;
             }
-            match resolve(&st, &measurable(s, su), op, &|from| super::manufacture_height_levels::fixture_level(s, &st, su, op, from)) {
-                None => {}
-                Some(Err(u)) => unresolved.push(UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why }),
-                Some(Ok(h)) => {
-                    let differs = passes_of(&op.kind)
-                        .is_some_and(|p| (p.top, p.bottom, p.clearance_height, p.retract_height) != (h.top, h.bottom, h.clearance, h.retract));
-                    if differs {
-                        changes.push((si, oi, h));
-                    }
-                }
+            let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, &st, su, op, from, &|| false);
+            let Some(Heights { now: h, lost }) = resolve(&st, &measurable(s, su), op, &fixtures) else { continue };
+            unresolved.extend(lost.into_iter().map(|u| UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why }));
+            let differs = passes_of(&op.kind)
+                .is_some_and(|p| (p.top, p.bottom, p.clearance_height, p.retract_height) != (h.top, h.bottom, h.clearance, h.retract));
+            if differs {
+                changes.push((si, oi, h));
             }
         }
     }

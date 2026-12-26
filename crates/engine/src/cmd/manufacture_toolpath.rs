@@ -5495,6 +5495,11 @@ pub(super) fn block_before_operation(
         max = std::array::from_fn(|i| max[i].max(q[i]));
     }
     first.operations.clear();
+    // A hair smaller: a block a whole number of cells wide but for the last digit got a column more,
+    // which put the first one's middle on the wall itself, and a tool that only met the wall was
+    // said to cut into it.
+    let hair = 1e-6 * cell;
+    let (min, max) = (min.map(|x| x + hair), max.map(|x| x - hair));
     first.stock = Stock::Box { min, max, tenon: None };
     let setups: Vec<SetupRun<'_>> = made
         .iter()
@@ -6410,14 +6415,18 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let setup = &mfg.setups[si];
     let op = &setup.operations[oi];
     solidcraft_cam_surface::stage_times::begin(&format!("generate (whole): {}", op.name));
-    // Heights given as references are worked out again now; one that can't be keeps the last
-    // absolute heights and becomes a finding.
+    // Heights given as references are worked out again now; one that can't be keeps its last
+    // absolute height and becomes a finding.
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("generate (whole)");
     let (resolved, unresolved) = {
-        let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, st, setup, op, from);
+        let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, st, setup, op, from, &|| stopped(stop));
         super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op, &fixtures)
     };
     clock.lap("heights read from the model");
+    // Stopped while a vise was read: its height is not lost, it was not read.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);
@@ -6442,14 +6451,14 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
         used.extend(setup.stock.bodies());
-        match unresolved {
-            Some(u) => {
-                let mut raw = (*raw).clone();
-                let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
-                raw.findings.push(Finding { at, kind: FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why } });
-                Arc::new(raw)
-            }
-            None => raw,
+        if unresolved.is_empty() {
+            raw
+        } else {
+            let mut raw = (*raw).clone();
+            let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
+            let said = |u: super::manufacture_heights::Unresolved| FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why };
+            raw.findings.extend(unresolved.into_iter().map(|u| Finding { at, kind: said(u) }));
+            Arc::new(raw)
         }
     } else {
         raw

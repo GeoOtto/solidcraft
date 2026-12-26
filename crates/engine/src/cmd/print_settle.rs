@@ -3,8 +3,10 @@
 //! puts it. It only lists: nothing on the model or the print changes, and nothing else uses the new
 //! answer until it is shown to put no dimension on a wrong place that today's leaves waiting.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
-use solidcraft_doc::manufacture_print::{PrintRecord, PrintRow, says_typical};
+use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRecord, PrintRow, says_typical};
 use solidcraft_feature_print_dims::{Answer, Dim, Drawn, Place, Waits, Why, settle, sharing};
 
 use super::CommandSpec;
@@ -47,7 +49,7 @@ fn compare_places(s: &mut Session, p: &Value) -> Result<Value> {
 struct Numbered {
     places: Vec<Stands>,
     /// Those of about one size, by it.
-    by_size: std::collections::HashMap<i64, Vec<u32>>,
+    by_size: HashMap<i64, Vec<u32>>,
 }
 
 impl Numbered {
@@ -72,7 +74,39 @@ impl Numbered {
     }
 }
 
+/// The print with its accepted rows kept to the faces they were accepted on. An accepted row never
+/// moves, and tells the others where it stands: one whose faces the part no longer has waits, and
+/// one accepted with nothing to say which place it is for tells nothing.
+fn with_accepted(s: &Session, record: &PrintRecord) -> PrintRecord {
+    let mut record = record.clone();
+    let Ok(st) = s.world_state() else { return record };
+    let mut names: HashMap<String, std::sync::Arc<Vec<String>>> = HashMap::new();
+    // A changed model numbers its faces anew, so one is looked up by its name, where it was kept.
+    let mut found = |f: &mut PrintFace| {
+        let Some(name) = &f.name else { return true };
+        let of = names.entry(f.body.clone()).or_insert_with(|| st.body(&f.body).map(solidcraft_doc::naming::face_names).unwrap_or_default());
+        let Some(at) = of.iter().position(|n| n == name) else { return false };
+        f.index = at;
+        true
+    };
+    // One kept as a note is on no faces of its own.
+    let on_faces = |r: &&mut PrintRow| r.accepted && !matches!(r.annotation, None | Some(PrintAnnotation::Note { .. }));
+    for row in record.rows.iter_mut().filter(on_faces) {
+        let Some(size) = row.size.as_mut() else { continue };
+        size.candidates.truncate(1);
+        size.by_hand = true;
+        let Some(first) = size.candidates.first_mut() else { continue };
+        if !first.faces.iter_mut().all(&mut found) {
+            // Nothing of the old place is looked for: another face may stand there now.
+            first.faces.clear();
+            first.at.clear();
+        }
+    }
+    record
+}
+
 fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
+    let record = &with_accepted(s, record);
     let could = super::print_views::could_be(s, record);
     let mut numbered = Numbered::default();
     let mut dims = Vec::new();
@@ -90,9 +124,10 @@ fn settled(s: &Session, record: &PrintRecord) -> PrintSettled {
     let sharing = sharing(&dims, &answers);
     let rows = today.into_iter().zip(answers).map(|((row, today), answer)| {
         let (together, left, why, with) = match answer {
+            Answer::At { places, why: Why::Picked } if row.accepted => (places, Vec::new(), "accepted there", Vec::new()),
             Answer::At { places, why } => (places, Vec::new(), at_word(why), Vec::new()),
             Answer::Waits { left, why } => {
-                let word = waits_word(&why);
+                let word = if row.accepted && why == Waits::Nowhere { "what it was accepted on is gone" } else { waits_word(&why) };
                 (Vec::new(), left, word, if let Waits::Clash(with) = why { with } else { Vec::new() })
             }
         };
@@ -150,7 +185,8 @@ fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) ->
     let size = row.size.as_ref();
     let count = size.map_or(1, |z| called_out(z, z.candidates.first()));
     // Measured between faces a person picked: those alone are its places.
-    let picked = size.filter(|z| z.by_hand).and_then(|_| if let [one] = places[..] { Some(one.id) } else { None });
+    let told = row.one_of.is_none() || !row.accepted;
+    let picked = size.filter(|z| z.by_hand && told).and_then(|_| if let [one] = places[..] { Some(one.id) } else { None });
     let words = || row.text.split(|c: char| !c.is_alphanumeric());
     Dim {
         number: row.number,
@@ -159,6 +195,7 @@ fn dim(row: &PrintRow, view: Option<u64>, could: &Could, ids: &[Option<u32>]) ->
         count: usize::try_from(count).unwrap_or(1),
         // One off its size, or read from a picture, may be misread: it tells nothing of others.
         again: count > 1
+            || !told
             || row.scan
             || size.is_some_and(|z| z.status == "outside")
             || row.text.trim_start().starts_with('(')
