@@ -204,6 +204,10 @@ pub(crate) fn plunge_issue(operation: &str, name: &str, plunges: &[cam_sim::Plun
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
+/// A hit no deeper than this is said as only touching, not with a depth that reads as none, mm
+/// (what rounds to 0.0000 in).
+pub const ONLY_TOUCHES: f64 = 0.000_05 * 25.4;
+
 /// A gouge's words, where no more is known of it than that.
 const CUTS_IN: &str = "the tool cuts into the part";
 
@@ -249,6 +253,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ if e.depth < ONLY_TOUCHES => "only touching".to_string(),
         _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };

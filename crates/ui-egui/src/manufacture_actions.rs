@@ -632,14 +632,14 @@ fn ext_for(app: &SolveApp, setup: &str, machine: Option<&str>) -> &'static str {
 
 /// One hit as a line: what, how deep and where, in the design's unit. A hit with no depth (a
 /// "may touch" in stock no cut has reached, whose figure is a length along the move and is in its
-/// words) is said without one.
+/// words) and one that only touches (its words say so) are said without one.
 pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
     use solidcraft_engine::doc::display_units::format_length;
     let at = hit.at.map_or_else(
         || "–".to_string(),
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
-    match hit.depth {
+    match hit.depth.filter(|d| *d >= solidcraft_engine::cmd::manufacture_output::ONLY_TOUCHES) {
         Some(d) if hit.at_least => tr!("manufacture.output.hit_at_least", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
