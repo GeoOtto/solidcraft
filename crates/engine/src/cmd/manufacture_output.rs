@@ -166,6 +166,21 @@ pub(crate) const DRILLS_INTO: &str = "drills_into_fixture";
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
+/// A hit no deeper than this is said as only touching, not with a depth that reads as none, mm
+/// (what rounds to 0.0000 in).
+pub const ONLY_TOUCHES: f64 = 0.000_05 * 25.4;
+
+/// A gouge's words, where no more is known of it than that.
+const CUTS_IN: &str = "the tool cuts into the part";
+
+/// A gouge's words where the part's inside corner radius is bigger than the tool's own, `corners`
+/// the two in mm: George's shop words for what to look at, the model or the tool picked.
+fn corner_words((part, tool): (f64, f64), units: impl Into<SheetUnits>) -> String {
+    let units = units.into();
+    let tool = if tool < 1e-6 { "which is sharp".to_string() } else { length_words(tool, units) };
+    format!("the part's corner radius here ({}) is bigger than the tool's ({tool}), so the tool cuts into it", length_words(part, units))
+}
+
 /// [`issue_of`], told whether the move is a `rapid`: the words then say so first.
 pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid: bool, units: impl Into<SheetUnits>) -> SimulationIssue {
     use cam_sim::{EventKind as K, ToolPart};
@@ -178,7 +193,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let (kind, what) = match e.kind {
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
-        K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
+        K::Gouge => ("gouge", CUTS_IN.to_string()),
         K::PartCollision { part: p } if rapid => ("part_collision", part(p).to_string()),
         K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
         K::FixtureCollision { part: p } if rapid => ("fixture", part(p).to_string()),
@@ -190,10 +205,17 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         }
         K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
     };
+    // Measured to the nearest face of the part, which in a thin floor or beside a wall is not the
+    // one the tool came in by.
+    let on_part = matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. });
+    let at_least = on_part && !e.went_in;
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ if on_part && e.depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
+        _ if on_part && e.depth < ONLY_TOUCHES => "only touching".to_string(),
+        _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
@@ -212,6 +234,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
+        at_least,
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
@@ -333,6 +356,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 within_erosion: false,
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
+                went_in: h.went_in,
             };
             // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
             // and another run's stock said as such, never as the part.
@@ -341,6 +365,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 None => name_of(&h.operation),
             };
             let mut issue = issue_on(&h.operation, &name, &event, *rapid, units);
+            if let Some(corners) = h.corners {
+                issue.message = issue.message.replace(CUTS_IN, &corner_words(corners, units));
+            }
             if let Some(met) = &h.met {
                 let said = issue.message.replace("hits the part", &format!("hits {met}"));
                 issue.message = match said.strip_prefix(RAPID).and_then(|l| l.strip_prefix("into the part")) {
@@ -369,6 +396,16 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             unchecked.push(format!("{} is not fully checked: {why}", name_of(&op)));
         }
     }
+    // One line for the setup, not one on each operation; said in red only where it is loose enough
+    // to matter.
+    for loose in check.loose {
+        let line = format!(
+            "some corners or edges of {} are drawn up to {} off, so a gouge smaller than that right at one of them is not seen",
+            loose.body,
+            length_words(loose.off, units)
+        );
+        if loose.operations.is_empty() { warnings.push(line) } else { unchecked.push(line) }
+    }
     if !check.on_exact_faces.is_empty() {
         warnings.push(slow_check_line(&check.on_exact_faces));
     }
@@ -384,9 +421,17 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         ));
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
+    // Named with the tolerance it was made to, so the shop knows what it trusts (Vera).
     for op in &check.made_against_part {
+        let tolerance = setup
+            .operations
+            .iter()
+            .find(|o| o.id == *op)
+            .map(super::manufacture_part_check::path_tolerance)
+            .filter(|t| *t > 0.0)
+            .map_or_else(String::new, |t| format!(" within its {} tolerance", length_words(t, units)));
         warnings.push(format!(
-            "{} was made against the part, so its cutting edges are not checked against it again (its holder, shank and rapids are)",
+            "{} was made against the part{tolerance}, so its cuts are not checked against it again (its rapids and links are)",
             name_of(op)
         ));
     }
@@ -659,6 +704,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             message: format!("{} has no toolpath yet", o.name),
             at: None,
             depth: None,
+            at_least: false,
             design_at: None,
             move_index: None,
             also_at: Vec::new(),
@@ -907,6 +953,7 @@ fn made_hits(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], hits: &[Simul
                 message: drills_into_line(name, fixture, *depth, units),
                 at: design.zip(wcs.as_ref()).map(|(d, w)| w.point_in(d)),
                 depth: depth.is_finite().then_some(*depth),
+                at_least: false,
                 design_at: design,
                 move_index: None,
                 also_at: Vec::new(),

@@ -2491,6 +2491,48 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     }
 }
 
+/// The edges at a corner of a loose tolerance may end that far apart, so a cylinder within it of
+/// the corner is not said to miss the body, however well its edges' own lines are measured; one
+/// further off still is.
+#[test]
+fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let mut corner = None;
+    let body = with_record(&block, |b| {
+        let i = b.vertices.iter().position(|v| v.point.iter().all(|x| (x - 20.0).abs() < 1e-9)).unwrap();
+        b.vertices[i].tolerance = 0.5;
+        corner = Some(i);
+    });
+    assert!(corner.is_some());
+    let part = PartSolid::new(vec![body]).unwrap();
+    let plain = PartSolid::new(vec![block]).unwrap();
+    // Upright, .1 off the corner's edge, over its top.
+    let beside = |gap: f64| crate::whole::Cylinder::new(Vec3::new(20.0 + gap, 20.0 + gap, 0.0), Vec3::new(0.0, 0.0, 1.0), 19.9, 21.0, 0.01);
+    assert!(plain.member_misses_cylinder(0, &beside(0.1)).is_ok());
+    assert!(part.member_misses_cylinder(0, &beside(0.1)).is_err());
+    assert!(part.member_misses_cylinder(0, &beside(0.6)).is_ok());
+}
+
+/// A point on a facet allowed to stand further off than the rest is not surely off the part, though
+/// it is further from the mesh than the body's own slack.
+#[test]
+fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let loose = with_record(&block, |b| {
+        for v in &mut b.vertices {
+            v.tolerance = 0.5;
+        }
+    });
+    let read =
+        |b: &solidcraft_kernel::Body| crate::FacetSolid::from_part(PartSolid::new(vec![b.clone()]).unwrap(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let missed =
+        |f: &crate::FacetSolid, gap: f64| f.misses_cylinder(Vec3::new(20.0 + gap, 20.0 + gap, 0.0), up, 19.0, 25.0, 0.05).and_then(Result::ok);
+    assert_eq!(missed(&read(&block), 0.2), Some(true));
+    assert_ne!(missed(&read(&loose), 0.2), Some(true));
+    assert_eq!(missed(&read(&loose), 2.0), Some(true));
+}
+
 #[test]
 fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
     // The corners at both ends of the block's upright edge .1 loose and .05 in each way: its
@@ -2803,6 +2845,17 @@ fn a_move_across_a_floor_too_deep_reads_the_depth_not_the_length() {
     for e in gouges_going([-10.0, 20.0, 25.0 - 0.254], [50.0, 20.0, 25.0 - 0.254]) {
         assert!(!e.went_in && (e.depth - 0.254).abs() < 0.011, "{e:?}");
     }
+}
+
+#[test]
+fn a_stop_ends_the_reading_of_a_parts_edges() {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let read = || PartSolid::new(vec![block.clone()]).map(|p| p.members[0].seams.is_some());
+    let stop = solidcraft_kernel::Stop::new();
+    assert_eq!(stop.within(read), Ok(true));
+    stop.stop();
+    assert!(stop.within(read).is_err());
+    assert_eq!(read(), Ok(true));
 }
 
 /// A stock body's facets hear the kernel's stop, in the mesher and in putting them together: they
