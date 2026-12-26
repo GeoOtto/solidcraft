@@ -3162,7 +3162,7 @@ fn a_tap_says_when_its_feed_is_not_its_pitch() {
 }
 
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
-/// value back; a box holding the shop's value has the mark instead, which does nothing.
+/// value back; a box holding the shop's value has none.
 #[test]
 fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
@@ -3198,7 +3198,7 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
         }
     };
     assert_eq!(press(&mut h), "7640");
-    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+    assert!(solidcraft_ui_registry::rect_of(&mark).is_none(), "the shop's own value has nothing to put back");
 }
 
 /// Whether the operation just saved cuts what the form's `draft` did, to the last digit: its name and

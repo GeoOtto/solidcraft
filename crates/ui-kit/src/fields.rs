@@ -221,6 +221,76 @@ pub fn hint_field(ui: &mut Ui, value: &mut String, hint: &str) -> bool {
     editor(ui, value, hint, true).0
 }
 
+/// The box of a [`super::listed_signed_row`]: an editor with an arrow in its right end that opens
+/// the list. Returns accepted Enter. Tokens: that row's.
+pub(crate) fn listed_field(ui: &mut Ui, value: &mut String, list: super::RowList<'_>) -> bool {
+    let t = Tokens::get();
+    let arrow = t.space_16 + t.space_4;
+    let (accepted, _, response) = editor_reserving(ui, value, "", true, arrow);
+    let rect = response.rect;
+    let at = egui::Rect::from_min_max(egui::pos2((rect.right() - arrow).max(rect.left()), rect.top()), rect.max);
+    if let Some(says) = list.says.filter(|_| !response.has_focus()) {
+        // Over the value, which stays what the box holds: a click on it types in the value.
+        let inside = rect.shrink(1.0);
+        ui.painter().rect_filled(inside, t.control_radius, t.input_fill());
+        let room = (at.left() - inside.left() - t.form_inset).max(0.0);
+        // What it is, then how far off: in a narrow box both get smaller, and then the name is cut
+        // short, not the number.
+        let lay = |size: f32| {
+            let font = egui::FontId::proportional(size);
+            let words = |text: &str, room: f32| {
+                let words = egui::WidgetText::from(egui::RichText::new(text).font(font.clone()).color(t.form_ink));
+                words.into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(0.0), font.clone())
+            };
+            let off = words(says.1, f32::INFINITY);
+            let gap = if says.1.is_empty() { 0.0 } else { t.space_4 };
+            let whole = words(says.0, f32::INFINITY).size().x + gap + off.size().x;
+            (words(says.0, room - gap - off.size().x), gap, off, whole)
+        };
+        let mut laid = lay(t.font_label);
+        if laid.3 > room {
+            laid = lay(t.font_small);
+        }
+        let (name, gap, off, _) = laid;
+        let mut left = inside.left() + t.form_inset;
+        for (galley, after) in [(name, gap), (off, 0.0)] {
+            let width = galley.size().x;
+            ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, t.form_ink);
+            left += width + after;
+        }
+    }
+    let id = ui.make_persistent_id("row_list");
+    let button = ui.interact(at, id, egui::Sense::click());
+    let ink = if button.hovered() || button.has_focus() { t.form_ink } else { t.text_dim };
+    super::dropdown_indicator(ui.painter(), egui::Rect::from_center_size(at.center(), egui::Vec2::splat(t.space_12)), ink);
+    if button.has_focus() {
+        ui.painter().rect_stroke(at.shrink(1.0), t.control_radius, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    button.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), list.tip);
+        info.current_text_value = list.says.map(|(name, off)| format!("{name} {off}").trim_end().to_owned());
+        info
+    });
+    let row = label(ui).to_owned();
+    solidcraft_ui_registry::publish_target(&format!("dialog:list:{row}"), at);
+    let popup = crate::Container::new(ui.ctx(), crate::Surface::Popup).menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let open = popup.is_open();
+    popup.show(|ui| crate::scope(ui, list.add));
+    if open {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    } else {
+        button.backing_on_hover_text(list.tip);
+    }
+    accepted
+}
+
+/// One line of a [`super::RowList`]: the option at the left, what it comes to now at the right.
+/// Tokens: dropdown tokens.
+pub fn valued_option(ui: &mut Ui, selected: bool, option: &str, value: &str, width: f32) -> Response {
+    let line = egui::Button::selectable(selected, option).shortcut_text(value);
+    ui.add_sized(egui::vec2(width, ui.spacing().interact_size.y), line)
+}
+
 /// [`hint_field`] for a value the form checks before it runs: `flagged`, it is outlined in the
 /// warning colour (the caller says why in words under it, [`super::warning_caption`]). Returns
 /// accepted Enter and the editor's response. Tokens: `same as field, warning`.
@@ -463,8 +533,8 @@ pub(super) fn scrub(ui: &Ui, label: &Response, value: &mut String, clamp_positiv
         ui.ctx().data_mut(|data| data.remove::<Scrub>(id));
         return false;
     };
-    // A right-click on the name is for the row's menu.
-    let dragged = label.dragged_by(egui::PointerButton::Primary);
+    // A right-click on the name is for the row's menu, and so is the touch that opened it.
+    let dragged = label.dragged_by(egui::PointerButton::Primary) && !super::row_menu::touch_opened_menu(ui.ctx());
     if label.hovered() || dragged {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -526,8 +596,10 @@ pub(super) fn scrub(ui: &Ui, label: &Response, value: &mut String, clamp_positiv
         state.waited = 0;
     }
     let points = x - state.origin;
-    // A press that hasn't moved is no drag: the number stays as typed, not rounded to the step.
-    if points == 0.0 && now.number == state.anchor {
+    // A press that hasn't moved is no drag: the number stays as typed, not rounded to the step. A
+    // finger is never quite still, so it has to move as far as a touch may before it drags.
+    let still = if ui.input(|i| i.any_touches()) { ui.ctx().options(|o| o.input_options.max_click_dist) } else { 0.0 };
+    if points.abs() <= still && now.number == state.anchor {
         ui.ctx().data_mut(|data| data.insert_temp(id, state));
         return false;
     }
@@ -757,6 +829,22 @@ pub fn searchable_dropdown_highlight(ui: &Ui, id: &str) -> Option<String> {
     ui.data(|data| data.get_temp(widget.with("search_keyboard").with("cursor")))
 }
 
+/// Give the open dropdown `id` of this row the size its contents now need. The native combo's outer
+/// scroll area otherwise keeps the last frame's height, so a short list never grows when its filter
+/// changes or its contents come in. The list is measured in a pass that takes the keyboard from a
+/// field in it: ask for the focus again.
+pub fn measure_dropdown_again(ui: &Ui, id: impl egui::AsIdSalt) {
+    let widget = ui.make_persistent_id(egui::IdSalt::new(id));
+    let popup = widget.with("popup");
+    if egui::ComboBox::is_open(ui.ctx(), widget)
+        && let Some(mut area) = egui::containers::AreaState::load(ui.ctx(), popup)
+    {
+        area.size = None;
+        ui.memory_mut(|memory| memory.areas_mut().set_state(egui::LayerId::new(egui::Order::Foreground, popup), area));
+        ui.ctx().request_discard("dropdown contents changed");
+    }
+}
+
 struct SearchMenu<'a> {
     custom: Option<&'a str>,
     pending: Option<&'a str>,
@@ -802,17 +890,8 @@ fn searchable_dropdown_with(
             }
             changed
         });
-        let widget = ui.make_persistent_id(egui::IdSalt::new(id));
-        let popup = widget.with("popup");
-        // The native combo's outer scroll area otherwise keeps the last frame's height,
-        // preventing a short list from growing when the filter or loading state changes.
-        if changed
-            && egui::ComboBox::is_open(ui.ctx(), widget)
-            && let Some(mut area) = egui::containers::AreaState::load(ui.ctx(), popup)
-        {
-            area.size = None;
-            ui.memory_mut(|memory| memory.areas_mut().set_state(egui::LayerId::new(egui::Order::Foreground, popup), area));
-            ui.ctx().request_discard("searchable dropdown contents changed");
+        if changed {
+            measure_dropdown_again(ui, id);
         }
     }
     let popup = super::container::show_combo(ui, ui.make_persistent_id(egui::IdSalt::new(id)), combo, |ui| {
@@ -1456,12 +1535,52 @@ fn editor_with(
 ) -> (bool, bool, Response) {
     let t = Tokens::get();
     let font = egui::FontId::monospace(t.font_label);
+    let tight = super::layout::tight_box(ui);
+    let (inset, gap) = if tight { (t.space_4 as i8, t.space_2) } else { (t.form_inset.round() as i8, t.space_4) };
+    // The box's unit, while the value leaves it room. A value in the form's own unit gives that up
+    // first: "0.0155 wall" says more than "0.0155 in". Not while it is typed in.
+    let typed_in = ui.scope_id().with("sc_box_typed_in");
+    let short = (!ui.data(|d| d.get_temp::<bool>(typed_in).unwrap_or_default()))
+        .then(|| super::layout::without_own_unit(ui, value))
+        .flatten()
+        .map(str::to_owned);
+    let named = super::layout::box_unit(ui).unwrap_or_default();
+    let before_unit = if named.is_empty() { 0.0 } else { gap };
+    let unit = ui.painter().layout_no_wrap(named.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
+    let fits = |shown: &str, unit: f32| {
+        let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
+        2.0 * f32::from(inset) + words + unit + reserve <= ui.available_width()
+    };
+    let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
+    let whole = fits(shown, beside);
+    let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
+    // Not even that: then the value alone, never cut off in the middle of its own unit.
+    let shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
+    let unit = (beside && !named.is_empty()).then_some(unit);
+    let watched = !named.is_empty() || super::layout::has_own_unit(ui);
+    let short = short.filter(|_| shortened);
+    let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
+        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), t.form_ink)
+    };
+    let after = reserve;
+    let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + before_unit);
     let mut edit = text_input(egui::TextEdit::singleline(value)).hint_text(hint).font(font).background_color(t.input_fill()).clip_text(true);
-    if reserve > 0.0 {
-        let inset = t.form_inset.round() as i8;
+    if reserve > 0.0 || tight {
         edit = edit.margin(egui::Margin { left: inset, right: inset.saturating_add(reserve.round() as i8), top: 0, bottom: 0 });
     }
+    if shortened {
+        edit = edit.layouter(&mut without_unit);
+    }
     let mut response = show(ui, edit);
+    if watched {
+        let has_focus = response.has_focus();
+        ui.data_mut(|d| d.insert_temp(typed_in, has_focus));
+    }
+    if let Some(unit) = unit {
+        let at = egui::pos2(response.rect.right() - f32::from(inset) - after - unit.size().x, response.rect.center().y - unit.size().y / 2.0);
+        ui.painter().galley(at, unit, t.form_dim);
+    }
     if response.has_focus() {
         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("sc_focused_editor"), response.id));
     }
@@ -1538,10 +1657,28 @@ fn dropdown_indexed(ui: &mut Ui, id: &str, selected: &mut usize, options: &[&str
     let before = *selected;
     let text = options.get(*selected).copied().map(solidcraft_ui_text::tr_label).unwrap_or("");
     let row = label(ui).to_string();
+    // Inside [`crate::with_label_icons`], options it knows show their picture, as its labels do.
+    // Looked up here: the open list is drawn in its own layer, outside that scope.
+    let icons: Vec<Option<&'static str>> = options.iter().map(|option| crate::layout::label_icon(ui, solidcraft_ui_text::tr_label(option))).collect();
+    let pictured = icons.iter().any(Option::is_some);
     let mut restore_focus = false;
-    let mut trigger = dropdown_menu(ui, id, text, |ui| {
+    let current = icons.get(*selected).copied().flatten().filter(|_| pictured);
+    let leading = pictured.then_some(current.unwrap_or(""));
+    let mut trigger = dropdown_menu_width(ui, id, text, leading, false, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         for (index, option) in options.iter().enumerate() {
-            let response = ui.selectable_value(selected, index, solidcraft_ui_text::tr_label(option));
+            let words = solidcraft_ui_text::tr_label(option);
+            let response = if pictured {
+                let response = ui.selectable_label(*selected == index, leading_icon_text(words));
+                if let Some(icon) = icons.get(index).copied().flatten() {
+                    paint_dropdown_icon(ui, response.rect, icon);
+                }
+                if response.clicked() {
+                    *selected = index;
+                }
+                response
+            } else {
+                ui.selectable_value(selected, index, words)
+            };
             solidcraft_ui_registry::publish_target(&format!("dialog:{row}:{option}"), response.rect);
             // Non-pointer activation does not trigger the popup's click-to-close.
             if close_on_keyboard && response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
@@ -1811,7 +1948,8 @@ fn dropdown_menu_width(
     if popup.inner.is_some() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         response.request_focus();
     }
-    if let Some(icon) = leading_icon {
+    // An empty icon keeps the room (the list's other options have pictures) but paints nothing.
+    if let Some(icon) = leading_icon.filter(|icon| !icon.is_empty()) {
         paint_dropdown_icon(ui, response.rect, icon);
     }
     if response.has_focus() && ui.visuals().widgets.active.bg_stroke == ui.visuals().widgets.inactive.bg_stroke {

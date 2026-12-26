@@ -552,7 +552,7 @@ fn row_label_tooltips_override_full_label_text_only_inside_their_scope() {
 /// 2026-12-23: a label that drags its value covers the words under it, so no hover explanation
 /// showed on any number box's row, and boxes and check boxes had none at all.
 #[test]
-fn a_row_tooltip_shows_over_its_label_box_and_check_box() {
+fn a_row_tooltip_shows_over_its_label_picture_box_and_check_box() {
     let tip = "What this value controls";
     let own = "Put the shop's value back";
     let ctx = crate::test_support::context();
@@ -569,10 +569,16 @@ fn a_row_tooltip_shows_over_its_label_box_and_check_box() {
         raw_frame(&ctx, input, |ui| {
             ui.set_width(280.0);
             scope(ui, |ui| {
-                with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
-                with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
-                let mark = RowMark { icon: "delete", tip: own, button: true };
-                with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
+                with_label_icons(
+                    ui,
+                    |_| Some("delete"),
+                    |ui| {
+                        with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
+                        with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
+                        let mark = RowMark { icon: "delete", tip: own, button: true };
+                        with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
+                    },
+                );
             });
         })
     };
@@ -585,6 +591,7 @@ fn a_row_tooltip_shows_over_its_label_box_and_check_box() {
     let check = registry::rects("dialog:widget:").into_iter().map(|(_, r)| r).find(|r| r.top() > label.bottom()).expect("check box");
     let places = [
         ("label", label.center(), tip),
+        ("picture", label.left_center() + egui::vec2(4.0, 0.0), tip),
         ("box", field, tip),
         ("check box", check.center(), tip),
         ("a scrubbed label beside a mark", rect("dialog:label:Depth").center(), tip),
@@ -1058,6 +1065,159 @@ fn measured_rows_keep_the_cursor_when_the_picture_moves() {
     assert_eq!(typed.concat().matches('5').count(), 4, "{typed:?}");
 }
 
+/// A mark that arrives beside a box while it is typed in leaves the cursor in the box.
+#[test]
+fn a_box_keeps_the_cursor_when_its_mark_arrives() {
+    let ctx = crate::test_support::context();
+    let mut value = String::from("1200");
+    let mut frame = |mark: Option<bool>, events: Vec<egui::Event>| {
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            let mark = mark.map(|button| RowMark { icon: "library", tip: "From the table", button });
+            marked_expr_row(ui, "Spindle", &mut value, "", mark);
+        });
+        value.clone()
+    };
+    frame(None, vec![]);
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(None, vec![tab(true), tab(false)]);
+    frame(None, vec![]);
+    let at = ctx.memory(|m| m.focused()).expect("the box has the cursor");
+    for mark in [Some(false), Some(true), None, Some(true)] {
+        let now = frame(mark, vec![egui::Event::Text("5".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(at), "{now}");
+    }
+    assert_eq!(frame(None, vec![]).matches('5').count(), 4);
+}
+
+/// A view turned or moved with the left or middle button held asks no row for its entries: only
+/// the right button does, held and let go.
+#[test]
+fn only_the_right_button_asks_a_row_for_its_entries() {
+    use egui::{Event, Modifiers, PointerButton};
+    for (button, wanted) in [(PointerButton::Primary, false), (PointerButton::Middle, false), (PointerButton::Secondary, true)] {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<Event>| {
+            let mut asked = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| asked = crate::row_menu_wanted(ui.ctx()));
+            out.textures_delta.clear();
+            asked
+        };
+        let pos = egui::pos2(50.0, 50.0);
+        let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+        assert!(!frame(vec![Event::PointerMoved(pos)]));
+        assert_eq!(frame(vec![press(true)]), wanted, "{button:?} down");
+        assert_eq!(frame(vec![Event::PointerMoved(pos + egui::vec2(30.0, 0.0))]), wanted, "{button:?} held");
+        assert_eq!(frame(vec![press(false)]), wanted, "{button:?} let go");
+        assert!(!frame(vec![]));
+    }
+}
+
+/// A right-click opens a form row's own entries on its name as well as in its box, whether the
+/// name is beside the box or over it, and picking one says so.
+#[test]
+fn a_right_click_on_a_rows_name_or_box_opens_its_menu() {
+    use egui::{Event, Modifiers, PointerButton};
+    for above in [false, true] {
+        for on_name in [true, false] {
+            let ctx = egui::Context::default();
+            let mut text = "0.5".to_string();
+            let mut time = 0.0;
+            let mut frame = |events: Vec<Event>| {
+                time += 0.05;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 400.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = None;
+                ctx.run_ui(input, |ui| {
+                    // Made only when wanted, as the forms do.
+                    let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                    let row = |ui: &mut egui::Ui| {
+                        crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text))
+                    };
+                    out = Some(if above { with_labels_above(ui, row) } else { row(ui) });
+                })
+                .textures_delta
+                .clear();
+                let row = out.expect("the row");
+                (row.rect, row.text_box.expect("its box"), row.picked.map(|i| i.id), crate::Menu::any_open(&ctx))
+            };
+            let (row, text_box, ..) = frame(vec![]);
+            frame(vec![]);
+            let name = if above { egui::pos2(row.left() + 20.0, row.top() + 6.0) } else { egui::pos2(row.left() + 20.0, row.center().y) };
+            let at = if on_name { name } else { text_box.center() };
+            assert_eq!(text_box.contains(at), !on_name);
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            frame(vec![Event::PointerMoved(at)]);
+            frame(vec![press(true)]);
+            frame(vec![press(false)]);
+            frame(vec![]);
+            assert!(frame(vec![]).3, "the menu stays open: name over the box {above}, on the name {on_name}");
+            let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut picked = frame(vec![key(egui::Key::ArrowDown, true), key(egui::Key::ArrowDown, false)]).2;
+            picked = picked.or(frame(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]).2);
+            picked = picked.or(frame(vec![]).2);
+            assert_eq!(picked.as_deref(), Some("mine"), "name over the box {above}, on the name {on_name}");
+        }
+    }
+}
+
+/// On a touch screen a finger held still on a row's name opens the row's entries, with the finger
+/// down and after it lifts. A tap or a finger that moves away opens nothing.
+#[test]
+fn a_held_touch_on_a_rows_name_opens_its_menu() {
+    use egui::{Event, Modifiers, PointerButton, TouchPhase};
+    // (seconds held, how far the finger moves, whether the menu opens)
+    for (held, dx, opens) in [(1.2, 0.0, true), (1.2, 3.0, true), (0.3, 0.0, false), (1.2, 40.0, false)] {
+        let ctx = egui::Context::default();
+        let mut text = "0.5".to_string();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| {
+            time += 0.05;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 400.0));
+            let mut row = None;
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+                let items = if crate::row_menu_wanted(ui.ctx()) { vec![crate::Item::action("mine", "Mine", "star")] } else { Vec::new() };
+                row = Some(crate::with_row_menu(ui, egui::Id::unique("row_under_test"), items, |ui| expr_row(ui, "Stock", &mut text)).rect);
+            })
+            .textures_delta
+            .clear();
+            (row.expect("the row"), crate::Menu::any_open(&ctx))
+        };
+        let (row, _) = frame(vec![]);
+        frame(vec![]);
+        let from = egui::pos2(row.left() + 20.0, row.center().y);
+        let to = from + egui::vec2(dx, 0.0);
+        let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(vec![touch(TouchPhase::Start, from), Event::PointerMoved(from), press(from, true)]);
+        frame(vec![touch(TouchPhase::Move, to), Event::PointerMoved(to)]);
+        let mut open = false;
+        for _ in 0..(held / 0.05) as usize {
+            open = frame(vec![]).1;
+        }
+        assert_eq!(open, opens, "held {held} s, moved {dx}: finger down");
+        frame(vec![touch(TouchPhase::End, to), press(to, false), Event::PointerGone]);
+        frame(vec![]);
+        assert_eq!(frame(vec![]).1, opens, "held {held} s, moved {dx}: finger up");
+    }
+}
+
+/// A long line in a strip of one row stays on that row.
+#[test]
+fn a_short_status_line_takes_one_row() {
+    let ctx = context();
+    let height = |line: fn(&mut egui::Ui, &str, StatusTone) -> egui::Response| {
+        let mut tall = 0.0;
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                tall = line(ui, "Nothing on the riser holds the stock yet. Its place is a guess.", StatusTone::Warning).rect.height();
+            })
+        });
+        tall
+    };
+    assert!(height(status_line) > height(status_line_short) * 1.8);
+}
+
 /// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
 /// side by side; outside it nothing changes.
 #[test]
@@ -1082,4 +1242,146 @@ fn labels_above_give_the_control_the_rows_whole_width() {
     let (beside, over) = (control(false), control(true));
     assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
     assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
+}
+
+/// Two boxes on one row in a narrow panel: a typed value of up to six characters stays whole beside
+/// its unit, and the button that puts the old one back is beside the label, so it takes nothing off
+/// the box (955 rpm read "95"). With room, the row lines up with the others.
+#[test]
+fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
+    let ctx = crate::test_support::context();
+    let (mut speed, mut surface, mut wide) = ("12000".to_owned(), "0.0029".to_owned(), "1.5 in".to_owned());
+    let mut paint = |width: f32, button: bool, events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))),
+            time: Some(ctx.cumulative_frame_nr() as f64 / 15.0),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut pressed = false;
+        let output = raw_frame(&ctx, input, |ui| {
+            ui.set_width(width);
+            scope(ui, |ui| {
+                with_label_icons(
+                    ui,
+                    |_| Some("delete"),
+                    |ui| {
+                        expr_row(ui, "Run past the stock", &mut wide);
+                        boxes_row(ui, "Speed", &["rpm", "SFM"], |ui, i| {
+                            if i == 0 {
+                                let mark = RowMark { icon: "delete", tip: "back", button: true };
+                                pressed |= marked_expr_row(ui, "Spindle", &mut speed, "", button.then_some(mark)).1;
+                            } else {
+                                expr_row(ui, "Surface", &mut surface);
+                            }
+                        });
+                    },
+                );
+            });
+        });
+        let words: Vec<String> = text_shapes(&output).map(|text| text.galley.text().to_owned()).collect();
+        (words, pressed)
+    };
+    let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+    // The panel opens 250 wide: there the button takes the place of the label's picture.
+    for width in [285.0, 232.0] {
+        let mut boxes = Vec::new();
+        for button in [false, true] {
+            (0..3).for_each(|_| drop(paint(width, button, vec![])));
+            let (words, _) = paint(width, button, vec![]);
+            let whole = ["rpm", "SFM", "12000", "0.0029"].iter().all(|w| words.iter().any(|said| said == w));
+            assert!(whole, "{width}: {words:?}");
+            boxes.push(rect("dialog:control:Spindle"));
+            assert!(rect("dialog:control:Surface").right() <= width + 0.5);
+        }
+        assert_eq!(boxes[0], boxes[1], "the button takes nothing off the box");
+        let (mark, label) = (rect("dialog:mark:Spindle"), rect("dialog:label:Speed"));
+        if width > 280.0 {
+            assert!(mark.right() <= boxes[1].left() && mark.left() >= label.left() + 40.0, "{mark:?} {label:?}");
+        } else {
+            assert!((mark.center().x - label.left() - Tokens::get().form_icon_size / 2.0).abs() < 1.0, "{mark:?} {label:?}");
+        }
+        let button = |pressed| egui::Event::PointerButton {
+            pos: mark.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        paint(width, true, vec![egui::Event::PointerMoved(mark.center())]);
+        paint(width, true, vec![button(true)]);
+        assert!(paint(width, true, vec![button(false)]).1, "it can be pressed there");
+    }
+    (0..3).for_each(|_| drop(paint(480.0, true, vec![])));
+    assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
+}
+
+/// A box too narrow for a value, its own unit and the box's word, if it has one, gives up the value's unit first, and
+/// then the word: what is left of the value is never cut in its unit ("0.393701 i").
+#[test]
+fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
+    let ctx = crate::test_support::context();
+    let said = |width: f32, value: &str, one: bool| {
+        let (mut from, mut to) = (value.to_owned(), value.to_owned());
+        let mut words = Vec::new();
+        for _ in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() };
+            let output = raw_frame(&ctx, input, |ui| {
+                ui.set_width(width);
+                scope(ui, |ui| {
+                    with_own_unit(ui, "in", |ui| {
+                        if one {
+                            expr_row(ui, "Size", &mut from);
+                            return;
+                        }
+                        boxes_row(ui, "Size", &["from", "to"], |ui, i| {
+                            expr_row(ui, ["From", "To"][i], if i == 0 { &mut from } else { &mut to });
+                        });
+                    });
+                });
+            });
+            words = text_shapes(&output).map(|text| text.galley.text().to_owned()).filter(|word| word != "Size").collect();
+        }
+        words.sort();
+        words
+    };
+    assert_eq!(said(480.0, "0.393701 in", false), ["0.393701 in", "0.393701 in", "from", "to"]);
+    assert_eq!(said(232.0, "0.393701 in", false), ["0.393701", "0.393701", "to"]);
+    assert_eq!(said(232.0, "0.5 in", false), ["0.5 in", "0.5 in", "from", "to"]);
+    // One box alone in its row the same: whole, or without the unit.
+    assert_eq!(said(232.0, "0.275591 in", true), ["0.275591 in"]);
+    assert_eq!(said(140.0, "0.275591 in", true), ["0.275591"]);
+}
+
+/// The box of a value that comes from a list, with the arrow of its list and a pick button: in a
+/// narrow panel it takes room beside its label, and with room it lines up with the others.
+#[test]
+fn a_value_with_a_list_and_a_button_keeps_its_unit_in_a_narrow_row() {
+    let ctx = crate::test_support::context();
+    let (mut top, mut other) = ("0.826772 in".to_owned(), "1".to_owned());
+    let mut starts = |width: f32| {
+        let mut wide = 0.0;
+        for _ in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() };
+            raw_frame(&ctx, input, |ui| {
+                ui.set_width(width);
+                scope(ui, |ui| {
+                    expr_row(ui, "Run past the stock", &mut other);
+                    let list = RowList { tip: "What it comes from", says: None, add: &mut |_| {} };
+                    listed_signed_row(ui, "Top", &mut top, list, Some(RowMark { icon: "delete", tip: "pick", button: true }));
+                    let t = Tokens::get();
+                    wide = ui.painter().layout_no_wrap(top.clone(), egui::FontId::monospace(t.font_label), t.form_ink).size().x;
+                });
+            });
+        }
+        let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+        let (control, arrow) = (rect("dialog:control:Top"), rect("dialog:list:Top"));
+        let room = arrow.left() - control.left() - Tokens::get().form_inset;
+        (room - wide, control.left() - rect("dialog:control:Run past the stock").left())
+    };
+    let (narrow, wide) = (starts(240.0), starts(480.0));
+    assert!(narrow.0 >= 0.0 && narrow.1 < 0.0, "{narrow:?}");
+    assert!(wide.0 >= 0.0 && wide.1 == 0.0, "{wide:?}");
 }

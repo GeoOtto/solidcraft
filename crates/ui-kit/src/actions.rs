@@ -1033,7 +1033,13 @@ fn compact_button_presentation(ui: &mut Ui, glyph: &str, tooltip: &str, enabled:
 /// Secondary action with an existing icon, optionally using the danger ink. Keeps button handles.
 /// In a truncating layout (such as a footer's left slot), fits the available width.
 pub fn icon_label_button(ui: &mut Ui, label: &str, icon: &str, enabled: bool, danger: bool) -> Response {
-    icon_label_presentation(ui, solidcraft_ui_text::tr_label(label), Some(icon), enabled, false, danger, false)
+    icon_label_presentation(ui, solidcraft_ui_text::tr_label(label), Some(icon), enabled, false, danger, false, 0.0)
+}
+
+/// [`icon_label_button`] at least `width` wide ([`icon_label_width`]): one whose words change as
+/// it is used keeps its place, and what stands beside it does too.
+pub fn icon_label_button_at_least(ui: &mut Ui, label: &str, icon: &str, enabled: bool, width: f32) -> Response {
+    icon_label_presentation(ui, solidcraft_ui_text::tr_label(label), Some(icon), enabled, false, false, false, width)
 }
 
 /// Icon-only action with an accessible name and tooltip, using the shared action
@@ -1061,11 +1067,11 @@ pub fn icon_label_width(ui: &Ui, label: &str, icon: Option<&str>, primary: bool)
 }
 
 pub fn icon_label_action(ui: &mut Ui, label: &str, icon: Option<&str>, enabled: bool, primary: bool) -> Response {
-    icon_label_presentation(ui, label, icon, enabled, primary, false, false)
+    icon_label_presentation(ui, label, icon, enabled, primary, false, false, 0.0)
 }
 
 pub fn compact_icon_label_button(ui: &mut Ui, label: &str, icon: &str, enabled: bool) -> Response {
-    icon_label_presentation(ui, label, Some(icon), enabled, false, false, true)
+    icon_label_presentation(ui, label, Some(icon), enabled, false, false, true, 0.0)
 }
 
 /// A name chip and quiet actions in a selection card. Feature code supplies command data only.
@@ -1102,9 +1108,19 @@ pub fn selection_actions(ui: &mut Ui, name: &str, actions: &[super::StageAction<
     .inner
 }
 
-fn icon_label_presentation(ui: &mut Ui, label: &str, icon: Option<&str>, enabled: bool, primary: bool, danger: bool, dense: bool) -> Response {
+#[allow(clippy::too_many_arguments)]
+fn icon_label_presentation(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<&str>,
+    enabled: bool,
+    primary: bool,
+    danger: bool,
+    dense: bool,
+    least_width: f32,
+) -> Response {
     let t = Tokens::get();
-    let width = icon_label_width(ui, label, icon, primary);
+    let width = icon_label_width(ui, label, icon, primary).max(least_width);
     let width = if ui.style().wrap_mode == Some(egui::TextWrapMode::Truncate) { width.min(dimension(ui.available_width())) } else { width };
     let paint = |ui: &mut Ui| {
         let (rect, response) =
@@ -1159,8 +1175,13 @@ fn icon_label_presentation(ui: &mut Ui, label: &str, icon: Option<&str>, enabled
         pointer_on_hover(ui, &response);
         response
     };
-    // A scope cannot reserve its natural width in the parent's wrapping row.
-    let response = if super::settings_page_active(ui) { ui.add_enabled(enabled, paint) } else { ui.add_enabled_ui(enabled, paint).inner };
+    // A scope cannot reserve its natural width in the parent's wrapping row: drawn in one, a button
+    // that doesn't fit runs past the row's end instead of starting the next line.
+    let response = if ui.layout().main_wrap() || super::settings_page_active(ui) {
+        ui.add_enabled(enabled, paint)
+    } else {
+        ui.add_enabled_ui(enabled, paint).inner
+    };
     let key = format!("dialog:button:{}:{label}", super::layout::label(ui));
     solidcraft_ui_registry::publish_handle(&key, response.rect.center());
     solidcraft_ui_registry::publish_rect(&key, response.rect);

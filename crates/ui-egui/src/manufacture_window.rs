@@ -1062,21 +1062,25 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     // Every form scrolls in the same place: another one opens at its top, not where the last was left.
     let top = std::mem::take(&mut w.opened);
     let stop = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
+        // Every form's headings and field labels carry their picture.
+        let icons = crate::manufacture_label_icons::for_label;
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
         // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
-        ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
-            Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
-            Some(Form::Operation(mut f)) => {
-                w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
-            }
-            Some(Form::SaveTemplate(mut f)) => {
-                w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
-            }
-            Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
-            Some(Form::Manual(mut f)) => {
-                w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
-            }
-            None => {}
+        ui_kit::with_label_icons(ui, icons, |ui| {
+            ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
+                Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
+                Some(Form::Operation(mut f)) => {
+                    w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
+                }
+                Some(Form::SaveTemplate(mut f)) => {
+                    w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
+                }
+                Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
+                Some(Form::Manual(mut f)) => {
+                    w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
+                }
+                None => {}
+            });
         });
     });
     // A slow toolpath need not be waited for.
@@ -1134,7 +1138,8 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     let mut import = false;
-    side_room(ui, |ui| pinned(app, ui, &program, &w));
+    let icons = crate::manufacture_label_icons::for_label;
+    side_room(ui, |ui| ui_kit::with_label_icons(ui, icons, |ui| pinned(app, ui, &program, &w)));
     // The rest scrolls, so nothing in it can push the other lines out of reach (George,
     // 2026-12-23: "i still cant scroll when all of these errors pile up").
     egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
@@ -1149,7 +1154,7 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             {
                 ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
             }
-            program_view(app, ui, &program, &mut w, &mut run, &mut import);
+            ui_kit::with_label_icons(ui, icons, |ui| program_view(app, ui, &program, &mut w, &mut run, &mut import));
         });
     });
     let ctx = ui.ctx().clone();
