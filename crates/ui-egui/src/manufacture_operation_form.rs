@@ -45,6 +45,7 @@ use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
+use solidcraft_engine::cmd::manufacture_tap_holes as tap_holes;
 use solidcraft_engine::cmd::manufacture_toolpath::{
     BorePasses, FLUTE_SLACK, PicksRead, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made,
 };
@@ -1904,6 +1905,7 @@ impl OperationForm {
             self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
+        self.cycle_by_tool(tool);
         if self.strategy.is_probe() {
             self.spindle_rpm = "0".into();
             self.coolant = 0;
@@ -1937,6 +1939,47 @@ impl OperationForm {
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
         self.speed_base = None;
+    }
+
+    /// The cycle of the tool just picked: a tap taps, since under any other cycle it is pulled out of
+    /// its thread without turning back (home PC, 2026-12-26), and chamfers no hole. Any other tool
+    /// after a tap drills; a cycle picked for it stays.
+    fn cycle_by_tool(&mut self, tool: &Tool) {
+        if self.strategy != StrategyChoice::Drill {
+            return;
+        }
+        let now = CYCLES.get(self.cycle).copied().unwrap_or("drill");
+        let its = match tool.kind {
+            ToolKind::Tap => "tap",
+            _ if now == "tap" => "drill",
+            _ => now,
+        };
+        self.cycle = CYCLES.iter().position(|c| *c == its).unwrap_or(0);
+        self.hole_chamfer &= tool.kind != ToolKind::Tap;
+    }
+
+    /// What a drilling does with a tool that is not for it, said under its cycle: picked by mistake,
+    /// a mill plunges down every hole, and a spot drill goes to its bottom.
+    pub(crate) fn not_a_drill(&self, doc: &Document) -> Option<&'static str> {
+        if self.strategy != StrategyChoice::Drill || self.kept_kind.is_some() {
+            return None;
+        }
+        match doc.manufacture.tool(&self.tool)?.kind {
+            ToolKind::ThreadMill => Some(tr!("ui.cam_op_drill_thread_mill")),
+            ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink => (!self.hole_chamfer).then(|| tr!("ui.cam_op_drill_spot")),
+            ToolKind::FlatEndMill
+            | ToolKind::BallEndMill
+            | ToolKind::BullNoseEndMill
+            | ToolKind::ChamferMill
+            | ToolKind::FaceMill
+            | ToolKind::SlotMill
+            | ToolKind::LollipopMill
+            | ToolKind::TaperedMill
+            | ToolKind::DovetailMill => (!self.hole_chamfer).then(|| tr!("ui.cam_op_drill_mill")),
+            ToolKind::Drill | ToolKind::CounterBore | ToolKind::Reamer | ToolKind::BoringBar | ToolKind::Tap | ToolKind::Probe | ToolKind::Other => {
+                None
+            }
+        }
     }
 
     fn speed_text(&self, which: SpeedBox) -> &String {
@@ -2434,6 +2477,9 @@ impl OperationForm {
             b.shown.clone_from(&b.deepest);
         }
         self.strategy = choice;
+        if let Some(tool) = tool {
+            self.cycle_by_tool(tool);
+        }
         self.shop_as_saved = false;
         self.note = None;
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
@@ -5530,16 +5576,23 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
         Some(move |stop: &AtomicBool| solidcraft_engine::cmd::manufacture_toolpath::holes_under_metal(&st, &setup, plane.as_ref(), &holes, stop))
     });
     let Some(covered) = form.under_metal.read.as_ref().filter(|covered| covered.contains(&true)) else { return };
+    let first = covered.iter().zip(&form.geometry).find(|(c, _)| **c).map(|(_, r)| r);
+    let theirs = first.and_then(|r| form.diameters.iter().find(|(d, _)| d == r)).map(|(_, d)| *d);
     let mut each = covered.iter();
     form.geometry.retain(|_| each.next() != Some(&true));
     let gone = covered.iter().filter(|c| **c).count();
     measure(app, form);
-    let size = app.session.doc.manufacture.tool(&form.tool).map_or_else(String::new, |t| length_input::shown(&app.session.doc, t.diameter));
-    let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &size).to_string();
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    let tool = app.session.doc.manufacture.tool(&form.tool);
+    let taps = tool.is_some_and(|t| t.kind == ToolKind::Tap);
+    let size = tool.map_or_else(String::new, |t| shown(t.diameter));
+    // A tap's holes are smaller than the tap.
+    let hole = theirs.filter(|_| taps).map_or_else(|| size.clone(), shown);
+    let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &hole).to_string();
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
     if form.auto_holes {
-        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
+        form.auto_holes_said = said_for_tool(form, taps, &size);
     }
     form.note = Some(left_out);
 }
@@ -6319,26 +6372,55 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     if !(form.auto_holes || form.geometry.is_empty() && (!turned || form.auto_holes_none)) {
         return;
     }
-    let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
-    form.geometry = all_holes(app, form).into_iter().filter(|(_, h)| (h - d).abs() <= DRILL_FITS).map(|(r, _)| r).collect();
+    let Some(tool) = app.session.doc.manufacture.tool(&form.tool).filter(|t| t.diameter > 0.0).cloned() else { return };
+    let taps = tool.kind == ToolKind::Tap;
+    // The holes' own size: a tap's is its tap drill's.
+    let sizes = if taps { tap_holes::tap_drill_range(&tool) } else { Some((tool.diameter - DRILL_FITS, tool.diameter + DRILL_FITS)) };
+    let holes = all_holes(app, form);
+    let st = app.session.world_state().ok();
+    let fits = |r: &str, h: f64| match &st {
+        Some(st) if taps => tap_holes::is_for(st, r, h, &tool),
+        _ => sizes.is_some_and(|(least, most)| (least..=most).contains(&h)),
+    };
+    form.geometry = holes.into_iter().filter(|(r, h)| fits(r, *h)).map(|(r, _)| r).collect();
+    drop(st);
     measure(app, form);
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
-    let size = length_input::shown(&app.session.doc, d);
+    let shown = |mm: f64| length_input::shown(&app.session.doc, mm);
+    let size = shown(tool.diameter);
     // No hole its size is a thing to see; holes found are told in the hover.
     if form.auto_holes {
         form.note = None;
-        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
+        form.auto_holes_said = said_for_tool(form, taps, &size);
     } else {
-        let tilted = app
-            .session
-            .world_state()
-            .ok()
-            .and_then(|st| solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), d, DRILL_FITS));
-        form.note = Some(match tilted {
-            Some(t) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
-            None => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
+        let tilted = sizes.and_then(|(least, most)| {
+            let st = app.session.world_state().ok()?;
+            let (mid, within) = ((least + most) / 2.0, (most - least) / 2.0);
+            solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), mid, within)
         });
+        form.note = Some(match (tilted, sizes) {
+            (Some(t), Some((least, most))) if taps => {
+                let size = format!("{}–{}", shown(least), shown(most));
+                tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string()
+            }
+            (Some(t), _) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
+            (None, None) => tr!("ui.cam_op_tap_holes_no_pitch").to_string(),
+            (None, Some((least, most))) if taps => {
+                tr!("ui.cam_op_no_hole_for_tap", size = &size, from = &shown(least), to = &shown(most)).to_string()
+            }
+            _ => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
+        });
+    }
+}
+
+/// What the picks' row says in its hover of the holes a new drilling picked by itself.
+fn said_for_tool(form: &OperationForm, taps: bool, size: &str) -> String {
+    let count = form.geometry.len().to_string();
+    if taps {
+        tr!("ui.cam_op_holes_for_tap", count = &count, size = size).to_string()
+    } else {
+        tr!("ui.cam_op_holes_for_tool", count = &count, size = size).to_string()
     }
 }
 
@@ -7001,6 +7083,9 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
             tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| layout::picture_choice(ui, tr!("ui.cam_op_cycle"), &labels, &[], &mut at));
             form.cycle = shown.get(at).copied().unwrap_or(0);
+            if let Some(line) = form.not_a_drill(doc) {
+                ui_kit::status_line(ui, line, ui_kit::StatusTone::Warning);
+            }
             layout::beside_picture(ui, form, doc, |ui, form, hot| draw_drill_depths(doc, ui, form, hot));
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),
