@@ -284,7 +284,7 @@ impl Frame {
         self.point_in(arr(p))[2]
     }
 
-    fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
+    pub(super) fn plane_at(&self, z: f64) -> std::result::Result<solidcraft_kernel_api::Plane, String> {
         resolve::frame_plane(self.origin, self.x, self.z, z).map_err(|e| e.to_string())
     }
 }
