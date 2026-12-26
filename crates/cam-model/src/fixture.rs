@@ -848,6 +848,14 @@ pub enum SetupFinding {
     /// `fixture` is a component of the design that a person changed: it is taken as it is there,
     /// not as the library has it.
     PieceEdited { fixture: String },
+    /// The setup was made as the next part of `from`'s op (`cam.setup.next_part`), where a person had
+    /// changed `fixture` in Design (its soft jaws, with `jaws`): the setup's own copy, `component`
+    /// (`None`: not made yet), came without that change. Settled once that copy is changed too, or
+    /// made again.
+    PieceNotCopied { fixture: String, jaws: bool, from: String, component: Option<u64> },
+    /// `fixture` holds the stock by a dovetail tenon that toolpaths of an earlier setup mill into.
+    /// Worked out each time, never stored.
+    TenonCut { fixture: String },
     /// The component of `fixture` stands somewhere else in the design than the setup has it: the
     /// setup's place is the one used.
     PieceElsewhere { fixture: String },
@@ -989,6 +997,8 @@ impl SetupFinding {
             | SetupFinding::JointLost { .. }
             | SetupFinding::PieceFaceGone { .. }
             | SetupFinding::LibraryDiffers { .. }
+            | SetupFinding::PieceNotCopied { .. }
+            | SetupFinding::TenonCut { .. }
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }

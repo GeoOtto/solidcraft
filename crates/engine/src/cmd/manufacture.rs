@@ -989,7 +989,8 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let id = setup.id.clone();
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
-    let before = std::mem::replace(&mut manufacture(s).setups[i], setup).workholding;
+    let Setup { name, workholding: before, .. } = std::mem::replace(&mut manufacture(s).setups[i], setup);
+    manufacture(s).setup_renamed(&id, &name);
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
     super::manufacture_next_part::tenons_follow(s, i);
     super::manufacture_fixture_piece::settle(CMD, s, &id, &before)?;

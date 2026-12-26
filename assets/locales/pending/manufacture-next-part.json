@@ -1,34 +1,50 @@
 {
   "en": {
     "cmd.cam.setup.next_part": "Make Next Part",
-    "ui.cam.next_part": "Make Part {number}"
+    "ui.cam.jaws_not_copied": "{fixture}: the change made by hand to its soft jaws in {from} is not in this setup's jaws. Make it here too",
+    "ui.cam.next_part": "Make {name}",
+    "ui.cam.piece_not_copied": "{fixture}: the change made to it by hand in {from} is not in this setup's copy. Make it here too"
   },
   "ar": {
     "cmd.cam.setup.next_part": "إنشاء الجزء التالي",
-    "ui.cam.next_part": "إنشاء الجزء {number}"
+    "ui.cam.jaws_not_copied": "{fixture}: التغيير الذي أُجري يدويًا على فكوكه اللينة في {from} غير موجود في فكوك هذا الإعداد. أجرِه هنا أيضًا",
+    "ui.cam.next_part": "إنشاء {name}",
+    "ui.cam.piece_not_copied": "{fixture}: التغيير الذي أُجري عليه يدويًا في {from} غير موجود في نسخة هذا الإعداد. أجرِه هنا أيضًا"
   },
   "de": {
     "cmd.cam.setup.next_part": "Nächsten Teil anlegen",
-    "ui.cam.next_part": "Teil {number} anlegen"
+    "ui.cam.jaws_not_copied": "{fixture}: Die Änderung von Hand an den weichen Backen in {from} fehlt an den Backen dieser Aufspannung. Auch hier vornehmen",
+    "ui.cam.next_part": "{name} anlegen",
+    "ui.cam.piece_not_copied": "{fixture}: Die Änderung von Hand in {from} fehlt in der Kopie dieser Aufspannung. Auch hier vornehmen"
   },
   "he": {
     "cmd.cam.setup.next_part": "יצירת החלק הבא",
-    "ui.cam.next_part": "יצירת חלק {number}"
+    "ui.cam.jaws_not_copied": "{fixture}: השינוי שנעשה ידנית בלסתות הרכות שלו ב-{from} אינו בלסתות של ההגדרה הזו. בצעו אותו גם כאן",
+    "ui.cam.next_part": "יצירת {name}",
+    "ui.cam.piece_not_copied": "{fixture}: השינוי שנעשה בו ידנית ב-{from} אינו בעותק של ההגדרה הזו. בצעו אותו גם כאן"
   },
   "ja": {
     "cmd.cam.setup.next_part": "次のパートを作成",
-    "ui.cam.next_part": "パート {number} を作成"
+    "ui.cam.jaws_not_copied": "{fixture}: {from} でソフトジョーに手作業で加えた変更は、このセットアップのジョーに入っていません。ここでも変更してください",
+    "ui.cam.next_part": "{name} を作成",
+    "ui.cam.piece_not_copied": "{fixture}: {from} で手作業で加えた変更は、このセットアップのコピーに入っていません。ここでも変更してください"
   },
   "ko": {
     "cmd.cam.setup.next_part": "다음 파트 만들기",
-    "ui.cam.next_part": "파트 {number} 만들기"
+    "ui.cam.jaws_not_copied": "{fixture}: {from}에서 소프트 조에 직접 바꾼 내용이 이 셋업의 조에는 없습니다. 여기서도 바꾸세요",
+    "ui.cam.next_part": "{name} 만들기",
+    "ui.cam.piece_not_copied": "{fixture}: {from}에서 직접 바꾼 내용이 이 셋업의 사본에는 없습니다. 여기서도 바꾸세요"
   },
   "vi": {
     "cmd.cam.setup.next_part": "Tạo phần tiếp theo",
-    "ui.cam.next_part": "Tạo phần {number}"
+    "ui.cam.jaws_not_copied": "{fixture}: thay đổi làm tay trên ngàm mềm ở {from} không có trên ngàm của thiết lập này. Hãy làm cả ở đây",
+    "ui.cam.next_part": "Tạo {name}",
+    "ui.cam.piece_not_copied": "{fixture}: thay đổi làm tay ở {from} không có trong bản sao của thiết lập này. Hãy làm cả ở đây"
   },
   "zh": {
     "cmd.cam.setup.next_part": "创建下一部分",
-    "ui.cam.next_part": "创建第 {number} 部分"
+    "ui.cam.jaws_not_copied": "{fixture}：在 {from} 中对其软爪手动所做的更改不在此装夹的软爪上。请在此处也进行更改",
+    "ui.cam.next_part": "创建 {name}",
+    "ui.cam.piece_not_copied": "{fixture}：在 {from} 中手动所做的更改不在此装夹的副本中。请在此处也进行更改"
   }
 }

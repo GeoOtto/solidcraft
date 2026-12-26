@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use solidcraft_doc::manufacture::model::{FixtureUse, Setup, Stock, StockAxis, Tenon, ZeroPick};
+use solidcraft_doc::manufacture::model::{FixtureAvoid, FixtureUse, Setup, Stock, StockAxis, Tenon, ZeroPick};
 
 use super::*;
 use crate::Session;
@@ -199,4 +199,109 @@ fn the_second_part_keeps_its_tenon_until_it_is_turned_over() {
         .to_string();
     run(&mut s, "cam.setup.update", json!({"setup": other, "name": "OP70"}));
     assert_eq!(has(&s, &other), None);
+}
+
+fn passes(top: f64, bottom: f64) -> Value {
+    json!({"top": top, "bottom": bottom, "stepdown": 30.0, "stepover": 4.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+           "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+}
+
+/// The setup's findings with those worked out for Post and the sheet.
+fn said(s: &Session, setup: &str) -> Vec<SetupFinding> {
+    crate::cmd::manufacture_stock_holding::with_heights(s, s.doc.manufacture.setup(setup).unwrap().clone()).findings
+}
+
+#[test]
+fn a_dovetail_the_first_part_mills_into_is_said_in_the_second() {
+    let dir = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let tenon = Tenon { width: 25.0, height: 2.0, angle: 0.35, along: StockAxis::X };
+    let cut_into = |bottom: f64| {
+        let (mut s, first) = held(dir.path(), Some(tenon));
+        manufacture(&mut s).setup_mut(&first).unwrap().fixture_avoid = Some(FixtureAvoid { radial: 0.0, axial: 0.0 });
+        let op = add_op(&mut s, &first, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, bottom)}));
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let second = run(&mut s, "cam.setup.next_part", json!({"setup": first}))["setup"].as_str().unwrap().to_string();
+        let found = said(&s, &second);
+        assert!(!said(&s, &first).iter().any(|f| matches!(f, SetupFinding::TenonCut { .. })), "only what comes after");
+        found.iter().any(|f| *f == SetupFinding::TenonCut { fixture: "vise".into() } && f.is_red())
+    };
+    // The dovetail is the lowest 2 mm: down to its root, then half way into it.
+    assert_eq!((cut_into(20.0), cut_into(2.0), cut_into(1.0)), (false, false, true));
+}
+
+#[test]
+fn a_held_side_the_first_part_cuts_leaves_the_vise_where_it_was() {
+    let dir = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, first) = held(dir.path(), None);
+    manufacture(&mut s).setup_mut(&first).unwrap().fixture_avoid = Some(FixtureAvoid { radial: 0.0, axial: 0.0 });
+    let edges: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let bottom = b.body.edge_faces_and_points().into_iter().enumerate().filter(|(_, (_, p))| p.len() == 2 && p.iter().all(|p| p.z.abs() < 1e-9));
+        bottom.map(|(i, _)| crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])).collect()
+    };
+    assert_eq!(edges.len(), 4);
+    let sides = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": "outside", "passes": passes(21.0, 0.0)});
+    let op = add_op(&mut s, &first, sides);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let second = run(&mut s, "cam.setup.next_part", json!({"setup": first}))["setup"].as_str().unwrap().to_string();
+    assert_eq!(vise_at(&s, &second, dir.path()), vise_at(&s, &first, dir.path()));
+    let narrower = |id: &str| said(&s, id).iter().any(|f| matches!(f, SetupFinding::JawsNotOnStockLeft { .. }));
+    assert_eq!((narrower(&first), narrower(&second)), (false, true), "the jaws are open wider than what is left");
+}
+
+#[test]
+fn finished_toolpaths_stay_through_the_split() {
+    use crate::cmd::manufacture_toolpath::setup_toolpaths_key;
+    let (mut s, first) = job("OP50");
+    let op = face(&mut s, &first);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let made = setup_toolpaths_key(&s, &first).unwrap();
+    run(&mut s, "cam.setup.next_part", json!({"setup": first}));
+    assert_eq!((names(&s)[0], setup_toolpaths_key(&s, &first)), ("OP50-1", Some(made)));
+}
+
+#[test]
+fn a_new_name_keeps_the_toolpaths_and_the_stock_the_next_op_starts_from() {
+    use crate::cmd::{manufacture_stock_view::stock_toolpaths, manufacture_toolpath::setup_toolpaths_key};
+    let (mut s, first) = job("OP50");
+    let op = face(&mut s, &first);
+    let after = run(&mut s, "cam.setup.create", json!({"name": "OP60", "stock": {"kind": "from_setup", "setup": first}}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let next = face(&mut s, &after);
+    for o in [&op, &next] {
+        run(&mut s, "cam.operation.generate", json!({"operation": o}));
+    }
+    let now = |s: &Session| (setup_toolpaths_key(s, &first), setup_toolpaths_key(s, &after), stock_toolpaths(s, &next));
+    let made = now(&s);
+    assert!(made.0.is_some() && made.1.is_some() && !made.2.missing);
+    for (setup, name) in [(&first, "OP50 rough"), (&after, "OP60 finish")] {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "name": name}));
+        assert!(now(&s) == made, "{name}");
+    }
+}
+
+#[test]
+fn the_view_draws_the_dovetail_under_the_second_part_as_under_the_first() {
+    let dir = crate::cmd::manufacture_fixture_solids::tests::folder();
+    let (mut s, first) = held(dir.path(), Some(Tenon { width: 25.0, height: 2.0, angle: 0.35, along: StockAxis::X }));
+    let second = run(&mut s, "cam.setup.next_part", json!({"setup": first}))["setup"].as_str().unwrap().to_string();
+    let drawn = |p: Value| crate::cmd::manufacture_pick::preview(&s, &p).unwrap().stock_edges;
+    let edges = drawn(json!({"setup": first}));
+    assert!(edges.len() > 12, "the block and the dovetail: {}", edges.len());
+    assert_eq!(drawn(json!({"setup": second})), edges);
+    // As the setup form asks for it, which never says the dovetail.
+    assert_eq!(drawn(json!({"setup": second, "stock": {"kind": "from_setup", "setup": first}})), edges);
+}
+
+#[test]
+fn a_design_from_before_there_was_a_tenon_on_it_reads_and_saves_the_same() {
+    let older = json!({"kind": "from_setup", "setup": "setup-1"});
+    let stock: Stock = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(stock, Stock::FromSetup { setup: "setup-1".into(), cuts: Vec::new(), tenon: None });
+    let mut saved = serde_json::to_value(&stock).unwrap();
+    assert_eq!(saved.as_object_mut().unwrap().remove("tenon"), None);
 }

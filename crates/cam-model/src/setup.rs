@@ -197,8 +197,9 @@ impl Setup {
 
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
     /// holds a fixture with that id (it was added to the library and the setup placed again), a
-    /// zero the template could not set once the setup's zero comes from picks. Kinds this build
-    /// does not know are kept.
+    /// zero the template could not set once the setup's zero comes from picks, a hand change that
+    /// did not come along once the setup no longer has that copy. Kinds this build does not know
+    /// are kept.
     pub fn clear_settled_findings(&mut self) {
         let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
         for f in &mut self.findings {
@@ -215,6 +216,9 @@ impl Setup {
                 .find(|u| u.use_id() == fixture)
                 .is_some_and(|kept| workholding.iter().filter(|u| u.def.id == kept.def.id).count() < 2),
             crate::SetupFinding::ZeroNotFromTemplate { .. } => !picked,
+            crate::SetupFinding::PieceNotCopied { fixture, component, .. } => workholding.iter().any(|u| {
+                u.use_id() == fixture && component.is_none_or(|c| u.piece.iter().chain(&u.jaws).any(|p| p.component == c))
+            }),
             crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
         });

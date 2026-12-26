@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::holding::{BAR_TO_HOLD, HoldNote, StockHolding, stock_holding as holding_of};
 pub use solidcraft_cam_fixture::left_on::CUT_TO_SIZE;
 use solidcraft_cam_fixture::left_on::{Spot, left, take_off};
 use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{FixtureUse, Opening, PartRole, Setup, SetupFinding, Stock, Tool, Toolpath, Wcs, holding_use};
+use solidcraft_doc::manufacture::model::{FixtureUse, Opening, PartRole, Setup, SetupFinding, Stock, StockAxis, Tool, Toolpath, Wcs, holding_use};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use super::manufacture::{from_wcs, held_box, part_bounds, stock_box, to_wcs};
@@ -77,6 +78,7 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
     let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok();
     let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
     setup.findings.extend(held.height_findings(&setup.workholding, &stock, part.as_ref()));
+    setup.findings.extend(tenon_cut(s, &setup));
     let opening = holding_use(&setup.workholding).map(|u| (u.use_id().to_string(), u.config.opening));
     if let Some((fixture, opening)) = opening.filter(|(_, o)| !matches!(o, Opening::Value { .. }))
         && let Some(left) = begin_on_part(s, &setup, current_toolpath_in).and_then(|job| job.run(&AtomicBool::new(false)))
@@ -191,7 +193,6 @@ fn begin_left(
     let k = usize::from(across.y.abs() > across.x.abs());
     let a = 1 - k;
     let grip = hold.grip.min(part.1[2] - part.0[2]);
-    let cells = |n: usize, lo: f64, hi: f64| (0..n).map(move |i| lo + (hi - lo) * (i as f64 + 0.5) / n as f64);
     let mut sides = Vec::new();
     for high in [false, true] {
         let at = part_at[usize::from(high)][k];
@@ -262,6 +263,47 @@ impl LeftWhereHeld {
         let findings = [(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect();
         Some(LeftRead { findings, past, narrower, whole: self.whole })
     }
+}
+
+/// Whether the toolpaths that are up to date of the setups `setup`'s stock comes from mill into a
+/// flank of the dovetail tenon it is held by. A hole drilled down through it is not said.
+fn tenon_cut(s: &Session, setup: &Setup) -> Option<SetupFinding> {
+    let Stock::FromSetup { tenon: Some(t), .. } = &setup.stock else { return None };
+    let fixture = holding_use(&setup.workholding)?.use_id().to_string();
+    let st = s.world_state().ok()?;
+    let (min, max) = stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok()?;
+    let (cuts, _) = earlier_cuts(s, &st, setup, current_toolpath_in);
+    let (a, k) = match t.along {
+        StockAxis::X => (0, 1),
+        StockAxis::Y => (1, 0),
+    };
+    let design = |p: [f64; 3]| Vec3::from(from_wcs(&setup.wcs, p));
+    let middle = f64::midpoint(min[k], max[k]);
+    let into = [-1.0, 1.0].iter().any(|way| {
+        let mut out = [0.0; 3];
+        out[k] = *way;
+        let out = design(out) - design([0.0; 3]);
+        // The flank leans out below the root: a row of places at a time, each on its own flat.
+        cells(UP, min[2], min[2] + t.height).any(|z| {
+            let half = t.width / 2.0 + (min[2] + t.height - z) * t.angle.det_tan();
+            let at = |x: f64| {
+                let mut p = [0.0, 0.0, z];
+                (p[a], p[k]) = (x, middle + way * (half - CUT_TO_SIZE));
+                Spot::uncut(design(p))
+            };
+            let mut spots: Vec<Spot> = cells(ALONG, min[a], max[a]).map(at).collect();
+            for (wcs, path, tool) in &cuts {
+                cut_in(&mut spots, out, wcs, path, tool);
+            }
+            spots.iter().any(|x| x.left <= 0.0)
+        })
+    });
+    into.then_some(SetupFinding::TenonCut { fixture })
+}
+
+/// The middles of `n` even steps from `lo` to `hi`.
+fn cells(n: usize, lo: f64, hi: f64) -> impl Iterator<Item = f64> + Clone {
+    (0..n).map(move |i| lo + (hi - lo) * (i as f64 + 0.5) / n as f64)
 }
 
 /// The toolpaths `kept` has of the setups `setup`'s stock comes from, and whether that is all of

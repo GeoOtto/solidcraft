@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
-    StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
+    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup,
+    SetupFinding, Stock, StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
 /// Setups a design may hold.
@@ -80,6 +80,27 @@ impl Manufacture {
 
     pub fn setup_mut(&mut self, id: &str) -> Option<&mut Setup> {
         self.setups.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Calls setup `id` `name`, and what the setup made after it says of it by its old name too.
+    pub fn rename_setup(&mut self, id: &str, name: &str) {
+        let Some(setup) = self.setup_mut(id) else { return };
+        let was = std::mem::replace(&mut setup.name, name.to_string());
+        self.setup_renamed(id, &was);
+    }
+
+    /// What the setups cut from setup `id`'s stock say of it by its old name `was` says its name now.
+    pub fn setup_renamed(&mut self, id: &str, was: &str) {
+        let Some(name) = self.setup(id).map(|x| x.name.clone()).filter(|n| n != was) else { return };
+        for x in self.setups.iter_mut().filter(|x| matches!(&x.stock, Stock::FromSetup { setup, .. } if setup == id)) {
+            for f in &mut x.findings {
+                if let SetupFinding::PieceNotCopied { from, .. } = f
+                    && from == was
+                {
+                    from.clone_from(&name);
+                }
+            }
+        }
     }
 
     /// The setup holding operation `id`, and the operation's index in it.

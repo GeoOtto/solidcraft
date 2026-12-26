@@ -269,8 +269,8 @@ fn names_apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let m = Arc::make_mut(&mut s.doc_mut().manufacture);
     for given in &r.renames {
-        if let Some(setup) = m.setups.iter_mut().find(|x| x.id == given.setup) {
-            setup.name = given.to.clone();
+        m.rename_setup(&given.setup, &given.to);
+        if let Some(setup) = m.setup_mut(&given.setup) {
             setup.op_number = Some(given.op);
         }
     }

@@ -172,6 +172,16 @@ pub fn piece_now(s: &Session, piece: &DesignPiece) -> PieceNow {
     }
 }
 
+/// Whether `f` says that a hand change did not come along ([`SetupFinding::PieceNotCopied`]) and
+/// that is still so: the setup has that copy, and nobody changed it either.
+#[must_use]
+pub fn still_not_copied(s: &Session, workholding: &[FixtureUse], f: &SetupFinding) -> bool {
+    let SetupFinding::PieceNotCopied { fixture, jaws, component, .. } = f else { return false };
+    let Some(u) = workholding.iter().find(|u| u.use_id() == fixture) else { return false };
+    let Some(piece) = (if *jaws { &u.jaws } else { &u.piece }) else { return component.is_none() };
+    component.is_none_or(|c| c == piece.component) && piece_now(s, piece) != PieceNow::Edited
+}
+
 /// The names of the bodies in `piece`'s component.
 pub fn piece_bodies(s: &Session, piece: &DesignPiece) -> Vec<String> {
     let st = s.model.state();
@@ -208,7 +218,12 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
         let over = kept.len().saturating_sub(KEPT.max(4 * pieces));
         kept.drain(..over);
     }
-    setup.findings.retain(|f| !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }));
+    let settled: Vec<bool> = setup.findings.iter().map(|f| !still_not_copied(s, &setup.workholding, f)).collect();
+    let mut settled = settled.into_iter();
+    setup.findings.retain(|f| {
+        let done = settled.next().unwrap_or_default();
+        !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }) && !(done && matches!(f, SetupFinding::PieceNotCopied { .. }))
+    });
     let stood_on: Vec<(String, u32)> =
         setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
     let mut said = Vec::new();

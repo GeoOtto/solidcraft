@@ -141,7 +141,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert_eq!(menu[3].1, RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({ "setup": s })));
     assert_eq!(menu[4].1, RowAction::Simulate { setup: s.clone(), operation: None });
     assert_eq!(menu[5].1, RowAction::Run("cam.setup.next_part", json!({ "setup": s })));
-    assert!(menu[5].0.label.contains('2'), "{}", menu[5].0.label);
+    assert!(menu[5].0.label.contains("part 2") || menu[5].0.label.contains("-2"), "{}", menu[5].0.label);
     assert_eq!(menu[6].1, RowAction::SaveTemplate(s.clone()));
     assert_eq!(menu[7].1, RowAction::Run("cam.setup.delete", json!({ "setup": s })));
     // The menu's Delete runs as a command, so one undo brings the setup back (Bench Ben).
