@@ -13,6 +13,9 @@ use crate::motion::Span;
 const STRAIGHT: f64 = 0.99985;
 /// A move down shorter than this, or stock under the middle no higher, is no plunge, mm (.001 in).
 const LEAST: f64 = 0.0254;
+/// How far round the tool's middle is looked at, in the stock's cells: half a cell's diagonal and a
+/// hair, so a column of it always stands there, and none that a small pilot hole's own wall leaves.
+const MIDDLE: f64 = 0.7072;
 
 /// A feed move straight down into stock standing under the middle of a tool that can't cut there.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,14 +63,14 @@ fn straight_down(span: &Span) -> bool {
 }
 
 /// For each of `spans` that goes straight down, the room its tool's middle sweeps, over the end of
-/// it: as wide as the stock's `cell`, so that a column of it always stands there. Nothing for a
-/// tool that cuts at its middle.
+/// it, [`MIDDLE`] of the stock's `cell` wide. Nothing for a tool that cuts at its middle.
 pub(crate) fn middles(tool: &Tool, spans: &[Span], cell: f64) -> Vec<Option<Cutter>> {
     if !no_center_edge(tool) {
         return Vec::new();
     }
     let middle = |s: &Span| {
-        let room = Piece::Frustum { h0: 0.0, h1: s.length(), r0: cell, r1: cell };
+        let wide = MIDDLE * cell;
+        let room = Piece::Frustum { h0: 0.0, h1: s.length(), r0: wide, r1: wide };
         straight_down(s).then(|| Cutter::of_piece(tool, ToolPart::Flutes, room))
     };
     spans.iter().map(middle).collect()

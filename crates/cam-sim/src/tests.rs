@@ -6878,3 +6878,24 @@ fn a_tool_with_no_edge_at_its_middle_is_named_where_it_feeds_straight_down_into_
         assert!(plunges_to(&tool, &[], 0.0, 15.0, none).is_empty(), "{:?} {:?}", tool.kind, tool.centre_cutting);
     }
 }
+
+/// Down a small pilot hole is how such a tool is meant to go down, also on a big part's coarse
+/// grid: the 3/16 in hole is 2.38 mm to its wall and kept 1.4 cells smaller, and the grid's
+/// columns stand anywhere about its middle.
+#[test]
+fn a_tool_with_no_edge_at_its_middle_goes_down_a_small_pilot_hole() {
+    let cell = 1.0;
+    let skin = crate::sim::Erosion::round(1.4 * cell);
+    let end = Tool { centre_cutting: Some(false), ..flat(12.7) };
+    for (dx, dy) in [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.25, 0.4)] {
+        let (x, y) = (50.0 + dx, 20.0 + dy);
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, cell).unwrap();
+        let mut run = |tool: &Tool, x: f64| {
+            let down = path(vec![rapid([x, y, 30.0]), line([x, y, 8.0]), rapid([x, y, 30.0])]);
+            crate::sim::simulate_eroded(&down, tool, &mut stock, &SimOptions::default(), skin).unwrap().plunges
+        };
+        run(&flat(4.7625), x);
+        assert!(run(&end, x).is_empty(), "down the pilot hole at {x}, {y}");
+        assert!(!run(&end, x + 20.0).is_empty(), "beside it");
+    }
+}
