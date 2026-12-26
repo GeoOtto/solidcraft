@@ -71,6 +71,9 @@ pub struct BoreHole {
     /// Where this hole's (or boss's) own wall ends (absolute Z, before the axial stock to leave):
     /// it is bored to there. `None`: to the operation's bottom, one depth for every hole.
     pub bottom: Option<f64>,
+    /// Inside: how much of `bottom` is past the end of the hole's own wall (mm), in the air or the
+    /// stock under a through hole; 0 for any other.
+    pub past_end: f64,
 }
 
 impl BoreHole {

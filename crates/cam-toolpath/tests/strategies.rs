@@ -987,6 +987,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             full: true,
             cone: None,
             bottom: None,
+            past_end: 0.0,
         }],
         ..Default::default()
     };
@@ -999,6 +1000,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     let kinds = shown(&tp.moves);
@@ -7002,6 +7004,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             full: true,
             cone: None,
             bottom: None,
+            past_end: 0.0,
         }],
         ..Default::default()
     };
@@ -7014,6 +7017,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
         finishing_passes: 1,
         spring_pass: false,
         direction,
+        break_through: None,
     };
     let tp = generate(&K, &setup(), &op(bore(CutDirection::Climb)), &tool(), &geo).unwrap();
     let reach = |m: &Move| (m.to[0] - 30.0).hypot(m.to[1] - 20.0);
@@ -7289,6 +7293,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
     let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
@@ -7318,6 +7323,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
             finishing_passes: 1,
             spring_pass: false,
             direction: solidcraft_cam_model::CutDirection::Climb,
+            break_through: None,
         };
         let geo = Geometry { bore_material_top: over, ..geo.clone() };
         let tp = generate(&K, &setup(), &op(bore), &tool(), &geo).unwrap();
@@ -7874,9 +7880,10 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }],
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None, past_end: 0.0 }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
@@ -7944,6 +7951,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -7957,6 +7965,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
+        break_through: None,
     };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     for x in [30.0, 80.0] {
@@ -8490,6 +8499,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         full: true,
         cone: None,
         bottom: None,
+        past_end: 0.0,
     };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
@@ -8542,6 +8552,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 finishing_passes: 1,
                 spring_pass: false,
                 direction: CutDirection::Climb,
+                break_through: None,
             },
             Geometry { bores: vec![bore(20.0), bore(50.0)], ..Default::default() },
             middle,
@@ -8653,6 +8664,7 @@ fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
         finishing_passes: 1,
         spring_pass: false,
         direction: solidcraft_cam_model::CutDirection::Climb,
+        break_through: None,
     };
     let make = |x: f64| {
         let geo = Geometry {
