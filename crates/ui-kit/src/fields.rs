@@ -1535,7 +1535,8 @@ fn editor_with(
 ) -> (bool, bool, Response) {
     let t = Tokens::get();
     let font = egui::FontId::monospace(t.font_label);
-    let inset = t.form_inset.round() as i8;
+    let tight = super::layout::tight_box(ui);
+    let (inset, gap) = if tight { (t.space_4 as i8, t.space_2) } else { (t.form_inset.round() as i8, t.space_4) };
     // The box's unit, while the value leaves it room. A value in the form's own unit gives that up
     // first: "0.0155 wall" says more than "0.0155 in". Not while it is typed in.
     let typed_in = ui.scope_id().with("sc_box_typed_in");
@@ -1543,16 +1544,20 @@ fn editor_with(
         .then(|| super::layout::without_own_unit(ui, value))
         .flatten()
         .map(str::to_owned);
-    let mut shortened = false;
+    let (mut shortened, mut before_unit) = (false, 0.0);
     let unit = super::layout::box_unit(ui).and_then(|unit| {
+        before_unit = if unit.is_empty() { 0.0 } else { gap };
         let unit = ui.painter().layout_no_wrap(unit.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
-        let fits = |shown: &str| {
+        let fits = |shown: &str, unit: f32| {
             let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
-            2.0 * f32::from(inset) + words + t.space_4 + unit.size().x + reserve <= ui.available_width()
+            2.0 * f32::from(inset) + words + unit + reserve <= ui.available_width()
         };
-        let whole = fits(if value.is_empty() { hint } else { value.as_str() });
-        shortened = !whole && short.as_deref().is_some_and(fits);
-        (whole || shortened).then_some(unit)
+        let (shown, beside) = (if value.is_empty() { hint } else { value.as_str() }, before_unit + unit.size().x);
+        let whole = fits(shown, beside);
+        let beside = whole || short.as_deref().is_some_and(|short| fits(short, beside));
+        // Not even that: then the value alone, never cut off in the middle of its own unit.
+        shortened = !whole && short.is_some() && (beside || !fits(shown, 0.0));
+        beside.then_some(unit)
     });
     let boxed = super::layout::box_unit(ui).is_some();
     let short = short.filter(|_| shortened);
@@ -1561,9 +1566,9 @@ fn editor_with(
         ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), t.form_ink)
     };
     let after = reserve;
-    let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + t.space_4);
+    let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + before_unit);
     let mut edit = text_input(egui::TextEdit::singleline(value)).hint_text(hint).font(font).background_color(t.input_fill()).clip_text(true);
-    if reserve > 0.0 {
+    if reserve > 0.0 || tight {
         edit = edit.margin(egui::Margin { left: inset, right: inset.saturating_add(reserve.round() as i8), top: 0, bottom: 0 });
     }
     if shortened {

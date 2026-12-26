@@ -1284,24 +1284,67 @@ fn a_typed_value_in_a_narrow_row_of_two_boxes_keeps_its_unit_and_its_width() {
         (words, pressed)
     };
     let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
-    let mut boxes = Vec::new();
-    for button in [false, true] {
-        (0..3).for_each(|_| drop(paint(285.0, button, vec![])));
-        let (words, _) = paint(285.0, button, vec![]);
-        assert!(["rpm", "SFM", "12000", "0.0029"].iter().all(|w| words.iter().any(|said| said == w)), "{words:?}");
-        boxes.push(rect("dialog:control:Spindle"));
-        assert!(rect("dialog:control:Surface").right() <= 285.5);
+    // The panel opens 250 wide: there the button takes the place of the label's picture.
+    for width in [285.0, 232.0] {
+        let mut boxes = Vec::new();
+        for button in [false, true] {
+            (0..3).for_each(|_| drop(paint(width, button, vec![])));
+            let (words, _) = paint(width, button, vec![]);
+            let whole = ["rpm", "SFM", "12000", "0.0029"].iter().all(|w| words.iter().any(|said| said == w));
+            assert!(whole, "{width}: {words:?}");
+            boxes.push(rect("dialog:control:Spindle"));
+            assert!(rect("dialog:control:Surface").right() <= width + 0.5);
+        }
+        assert_eq!(boxes[0], boxes[1], "the button takes nothing off the box");
+        let (mark, label) = (rect("dialog:mark:Spindle"), rect("dialog:label:Speed"));
+        if width > 280.0 {
+            assert!(mark.right() <= boxes[1].left() && mark.left() >= label.left() + 40.0, "{mark:?} {label:?}");
+        } else {
+            assert!((mark.center().x - label.left() - Tokens::get().form_icon_size / 2.0).abs() < 1.0, "{mark:?} {label:?}");
+        }
+        let button = |pressed| egui::Event::PointerButton {
+            pos: mark.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        paint(width, true, vec![egui::Event::PointerMoved(mark.center())]);
+        paint(width, true, vec![button(true)]);
+        assert!(paint(width, true, vec![button(false)]).1, "it can be pressed there");
     }
-    assert_eq!(boxes[0], boxes[1], "the button takes nothing off the box");
-    let (mark, label) = (rect("dialog:mark:Spindle"), rect("dialog:label:Speed"));
-    assert!(mark.right() <= boxes[1].left() && mark.left() >= label.left() + 40.0, "{mark:?} {label:?}");
-    let button =
-        |pressed| egui::Event::PointerButton { pos: mark.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    paint(285.0, true, vec![egui::Event::PointerMoved(mark.center())]);
-    paint(285.0, true, vec![button(true)]);
-    assert!(paint(285.0, true, vec![button(false)]).1, "it can be pressed there");
     (0..3).for_each(|_| drop(paint(480.0, true, vec![])));
     assert_eq!(rect("dialog:control:Speed").left(), rect("dialog:control:Run past the stock").left());
+}
+
+/// A box too narrow for a value, its own unit and the box's word gives up the value's unit first, and
+/// then the word: what is left of the value is never cut in its unit ("0.393701 i").
+#[test]
+fn a_long_value_in_a_narrow_box_drops_its_own_unit_and_then_the_boxs_word() {
+    let ctx = crate::test_support::context();
+    let mut said = |width: f32, value: &str| {
+        let (mut from, mut to) = (value.to_owned(), value.to_owned());
+        let mut words = Vec::new();
+        for _ in 0..3 {
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0))), ..Default::default() };
+            let output = raw_frame(&ctx, input, |ui| {
+                ui.set_width(width);
+                scope(ui, |ui| {
+                    with_own_unit(ui, "in", |ui| {
+                        boxes_row(ui, "Size", &["from", "to"], |ui, i| {
+                            expr_row(ui, ["From", "To"][i], if i == 0 { &mut from } else { &mut to });
+                        });
+                    });
+                });
+            });
+            words = text_shapes(&output).map(|text| text.galley.text().to_owned()).filter(|word| word != "Size").collect();
+        }
+        words.sort();
+        words
+    };
+    assert_eq!(said(480.0, "0.393701 in"), ["0.393701 in", "0.393701 in", "from", "to"]);
+    assert_eq!(said(232.0, "0.393701 in"), ["0.393701", "0.393701", "to"]);
+    assert_eq!(said(232.0, "0.5 in"), ["0.5 in", "0.5 in", "from", "to"]);
 }
 
 /// The box of a value that comes from a list, with the arrow of its list and a pick button: in a

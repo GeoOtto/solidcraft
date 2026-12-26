@@ -22,6 +22,10 @@ const BOX_UNIT: &str = "sc_box_unit";
 const OWN_UNIT: &str = "sc_own_unit";
 const ROOM: &str = "sc_control_room";
 const MARK_PLACE: &str = "sc_mark_place";
+/// The boxes of a [`boxes_row`] with less room beside their label than they want.
+const TIGHT_BOXES: &str = "sc_tight_boxes";
+/// The row whose label leaves its picture's place free: the row draws it once its boxes are.
+const PICTURE_LATER: &str = "sc_picture_later";
 /// How many characters of a value a box of a [`boxes_row`] shows beside its unit: "0.0029", "12000".
 const BOX_CHARACTERS: usize = 6;
 /// How many characters of a value the box of a [`listed_signed_row`] shows: "0.826772 in".
@@ -41,15 +45,23 @@ pub(super) fn room_wanted(ui: &Ui) -> Option<Room> {
     ui.stack().iter().find_map(|node| node.tags().get_downcast::<Room>(ROOM)).copied()
 }
 
-/// Where a box of a [`boxes_row`] puts its mark: beside the row's label, and what clips the row.
-#[derive(Clone, Copy)]
+/// Where a box of a [`boxes_row`] puts its mark: beside the row's label, or in a narrow row in the
+/// place of the label's picture, and what clips the row.
+#[derive(Clone)]
 struct MarkPlace {
     at: egui::Rect,
     clip: egui::Rect,
+    /// Set by a box that draws its mark there.
+    taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn mark_place(ui: &Ui) -> Option<MarkPlace> {
-    ui.stack().iter().find_map(|node| node.tags().get_downcast::<MarkPlace>(MARK_PLACE)).copied()
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<MarkPlace>(MARK_PLACE)).cloned()
+}
+
+/// Whether the box drawn here is in a narrow [`boxes_row`], so that its text starts nearer to its edge.
+pub(super) fn tight_box(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(TIGHT_BOXES))
 }
 
 /// The control of the row `add` draws gets `width`: where the form's label column leaves less, in a
@@ -116,38 +128,76 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// whose label is then not drawn but stays the box's name for the reader, the handles and the
 /// tests. The unit is dim in the box's right end. In a narrow panel the boxes start nearer to the
 /// label, so a value of six characters keeps its unit; a longer one takes its room. A box's mark
-/// ([`marked_expr_row`]) is beside the label, so a box stays as wide while it is typed in.
-/// Tokens: `row, space_4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
+/// ([`marked_expr_row`]) is beside the label, so a box stays as wide while it is typed in. In a panel
+/// too narrow for that, the mark takes the place of the label's picture and the text starts nearer to
+/// the box's edges.
+/// Tokens: `row, space_2/4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
 pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
     let t = Tokens::get();
     let (gap, count) = (t.space_6, units.len().max(1) as f32);
     let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, t.form_dim).size().x.ceil();
-    // Units of three letters differ by a pixel or two: rows under each other start in line.
-    let unit = units.iter().map(|unit| wide(unit, egui::FontId::proportional(t.font_small))).fold(t.space_24, f32::max);
+    let unit = units.iter().map(|unit| wide(unit, egui::FontId::proportional(t.font_small))).fold(0.0, f32::max);
     let value = wide(&"0".repeat(BOX_CHARACTERS), egui::FontId::monospace(t.font_label));
-    let least = 2.0 * t.form_inset.round() + value + t.space_4 + unit + 1.0;
-    let (side, clip) = (t.form_icon_size + t.space_4, ui.clip_rect());
-    let room = Room { control: least * count + gap * (count - 1.0), beside_label: side };
-    with_room(ui, room, |ui| boxes_in_row(ui, text, units, side, clip, &mut add));
+    let all = |least: f32| least * count + gap * (count - 1.0);
+    // Units of three letters differ by a pixel or two: rows under each other start in line.
+    let control = all(2.0 * t.form_inset.round() + value + t.space_4 + unit.max(t.space_24) + 1.0);
+    let (side, icon, row_width) = (label_icon_room(), label_icon(ui, text), dimension(ui.available_width()));
+    let label = super::metrics::label_width(ui, text) + icon.map_or(0.0, |_| label_icon_room()) + t.space_4;
+    let tight = units.len() > 1 && label + side + super::metrics::label_gap(ui, row_width) + control > row_width;
+    let (control, beside_label) = match tight {
+        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { 0.0 } else { side }),
+        false => (control, side),
+    };
+    let boxes = Boxes { units, side, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
+    with_room(ui, Room { control, beside_label }, |ui| boxes_in_row(ui, text, &boxes, &mut add));
 }
 
-fn boxes_in_row(ui: &mut Ui, text: &str, units: &[&str], side: f32, clip: egui::Rect, add: &mut dyn FnMut(&mut Ui, usize)) {
-    let row_width = dimension(ui.available_width());
-    row(ui, text, |ui| {
-        let (all, gap) = (ui.max_rect(), Tokens::get().space_6);
-        let count = units.len().max(1) as f32;
+/// How a [`boxes_row`] draws its boxes.
+struct Boxes<'a> {
+    units: &'a [&'a str],
+    /// The side of a mark.
+    side: f32,
+    clip: egui::Rect,
+    tight: bool,
+    /// The label's picture, where a mark can take its place.
+    icon: Option<&'static str>,
+}
+
+fn boxes_in_row(ui: &mut Ui, text: &str, boxes: &Boxes<'_>, add: &mut dyn FnMut(&mut Ui, usize)) {
+    let (row_width, side) = (dimension(ui.available_width()), boxes.side);
+    let draw = |ui: &mut Ui| {
+        let (all, t) = (ui.max_rect(), Tokens::get());
+        let count = boxes.units.len().max(1) as f32;
         let label_end = all.left() - super::metrics::label_gap(ui, row_width);
-        let at = egui::Rect::from_center_size(egui::pos2(label_end - side / 2.0, all.center().y), egui::Vec2::splat(side));
-        let place = MarkPlace { at, clip };
-        let wide = ((all.width() - gap * (count - 1.0)) / count).max(0.0);
-        for (i, unit) in units.iter().enumerate() {
-            let left = all.left() + (wide + gap) * i as f32;
+        let picture = all.right() - row_width + t.form_icon_size / 2.0;
+        let middle = if boxes.icon.is_some() { picture } else { label_end - side / 2.0 };
+        let at = egui::Rect::from_center_size(egui::pos2(middle, all.center().y), egui::Vec2::splat(side));
+        let place = MarkPlace { at, clip: boxes.clip, taken: Default::default() };
+        let wide = ((all.width() - t.space_6 * (count - 1.0)) / count).max(0.0);
+        for (i, unit) in boxes.units.iter().enumerate() {
+            let left = all.left() + (wide + t.space_6) * i as f32;
             let at = egui::Rect::from_min_size(egui::pos2(left, all.top()), vec2(wide, all.height()));
-            let info =
-                egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE).with_tag_value(BOX_UNIT, (*unit).to_owned()).with_tag_value(MARK_PLACE, place);
+            let mut info = egui::UiStackInfo::default()
+                .with_tag(LABEL_ELSEWHERE)
+                .with_tag_value(BOX_UNIT, (*unit).to_owned())
+                .with_tag_value(MARK_PLACE, place.clone());
+            if boxes.tight {
+                info = info.with_tag(TIGHT_BOXES);
+            }
             ui.scope_builder(egui::UiBuilder::new().id_salt(i).max_rect(at).ui_stack_info(info), |ui| add(ui, i));
         }
-    });
+        if let Some(icon) = boxes.icon.filter(|_| !place.taken.load(std::sync::atomic::Ordering::Relaxed)) {
+            let at = egui::Rect::from_center_size(at.center(), egui::Vec2::splat(t.form_icon_size));
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(boxes.clip);
+            crate::icons::paint_icon(&painter, at, icon, 1.0);
+        }
+    };
+    // In a child of its own either way: a scroll bar that comes or goes while a box is typed in turns
+    // a row narrow, and the box keeps the cursor.
+    let later = if boxes.icon.is_some() { text } else { "" };
+    let info = egui::UiStackInfo::default().with_tag_value(PICTURE_LATER, later.to_owned());
+    ui.scope_builder(egui::UiBuilder::new().id_salt(PICTURE_LATER).ui_stack_info(info), |ui| row(ui, text, draw)).inner
 }
 
 /// One row of the form with a tick square and, while it is ticked, the box it turns on. `tick` is
@@ -182,9 +232,9 @@ fn label_elsewhere(ui: &Ui) -> bool {
     ui.stack().iter().any(|node| node.tags().contains(LABEL_ELSEWHERE))
 }
 
-/// The unit [`boxes_row`] gives the box drawn here.
+/// The unit [`boxes_row`] gives the box drawn here; empty for one without.
 pub(super) fn box_unit(ui: &Ui) -> Option<&str> {
-    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str).filter(|unit| !unit.is_empty())
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str)
 }
 
 /// The lengths in the rows `add` draws are in `unit` unless they say otherwise, so a box of a
@@ -660,14 +710,17 @@ fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
     let side = all.height().min(all.width());
     let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
     let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
-    let (end, field) = beside_label.map_or((end, field), |place| (place.at, all));
+    let (end, field) = beside_label.as_ref().map_or((end, field), |place| (place.at, all));
     let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
     let row = handle_tag(ui).unwrap_or(label).to_owned();
     solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+    if let Some(place) = &beside_label {
+        place.taken.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if mark.button {
         let pressed = ui
             .push_id(("row_mark", label), |ui| {
-                if let Some(place) = beside_label {
+                if let Some(place) = &beside_label {
                     ui.set_clip_rect(place.clip);
                 }
                 super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()
@@ -676,7 +729,11 @@ fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         return (accepted, pressed);
     }
     let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
-    crate::icons::paint_ink(ui.painter(), end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
+    let mut painter = ui.painter().clone();
+    if let Some(place) = &beside_label {
+        painter.set_clip_rect(place.clip);
+    }
+    crate::icons::paint_ink(&painter, end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
     response.backing_on_hover_text(mark.tip);
     (accepted, false)
@@ -848,7 +905,9 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
         if let Some(icon) = icon {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
-            crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+            if !ui.stack().iter().any(|node| node.tags().get_downcast::<String>(PICTURE_LATER).is_some_and(|row| row == text)) {
+                crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+            }
             ui.add_space(t.space_4);
         }
         let response = ui.add(

@@ -4694,6 +4694,62 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     assert!(solidcraft_ui_registry::rect_of(&mark).is_none(), "the shop's own value has nothing to put back");
 }
 
+/// Drawn in the whole window of a small laptop, the form's panel as wide as it opens: every speed and
+/// feed is there with its unit, a typed one too.
+#[test]
+fn speeds_and_feeds_keep_their_units_in_the_panel_as_it_opens() {
+    fn words(shape: &egui::Shape, said: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => said.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, said)),
+            _ => {}
+        }
+    }
+    let kinds = [(StrategyChoice::Face, ToolKind::FlatEndMill, "IPT"), (StrategyChoice::Drill, ToolKind::Drill, "IPR")];
+    for (strategy, kind, chip) in kinds {
+        for typed in [None, Some("955"), Some("20586")] {
+            let (mut app, setup) = job();
+            app.preferences.default_units = "in".into();
+            run(&mut app, "document.units", json!({"units": "in"}));
+            std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools[0].kind = kind;
+            let p = program(&mut app);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            if let Some(typed) = typed {
+                form.spindle_rpm = typed.into();
+            }
+            let mut h = crate::scenario::Harness::new();
+            *h.app = app;
+            h.app.home.open = false;
+            h.call("ui.resize", json!({"width": 1366, "height": 768}));
+            crate::manufacture_window::open(&mut h.app);
+            h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+            h.frames(12);
+            let frame = h.app.universal_panel_frame().unwrap();
+            let panel = frame.layout.sections.iter().find(|section| section.instance.0 == "manufacture-form").expect("the form's panel");
+            let width = panel.outer.size.width;
+            assert!(width < 260.0, "it opens at the usual width of a side: {width}");
+            let mut said = Vec::new();
+            h.shapes.iter().for_each(|shape| words(&shape.shape, &mut said));
+            for unit in ["rpm", "SFM", "IPM", chip] {
+                assert!(said.iter().any(|word| word == unit), "{strategy:?} {typed:?} at {width}: no {unit} in {said:?}");
+            }
+            if let Some(typed) = typed {
+                assert!(said.iter().any(|word| word == typed), "{typed}");
+            }
+            // The row's picture, or the button that puts the value back in its place.
+            for row in [tr!("ui.cam_op_row_speed"), tr!("ui.cam_op_row_feed")] {
+                let label = solidcraft_ui_registry::rect_of(&format!("dialog:label:{row}")).unwrap_or_else(|| panic!("{row}"));
+                let picture = egui::Rect::from_min_size(label.min, egui::vec2(16.0, label.height()));
+                let drawn = h.shapes.iter().any(|shape| {
+                    let at = shape.shape.visual_bounding_rect();
+                    at.is_positive() && at.width() < 30.0 && picture.contains(at.center()) && shape.clip_rect.contains(at.center())
+                });
+                assert!(drawn, "{strategy:?} {typed:?}: no picture on {row}");
+            }
+        }
+    }
+}
+
 /// Save writes down the very operation its toolpath was made from, whichever numbers the shop's
 /// table filled in: one a last digit off is made all over again (every new 3D Adaptive was, 7 s on
 /// a 30 in part, 2026-12-24). For every type of toolpath, in an inch design.
@@ -5446,7 +5502,7 @@ fn narrow_panel_evidence() {
     let end = app.session.doc.manufacture.tools[0].clone();
     drills.extend([ToolKind::SpotDrill, ToolKind::Tap, ToolKind::ThreadMill].map(Some));
     for (kind, other) in kinds.into_iter().chain([S::Drill; 3]).zip(drills) {
-        for (width, all) in [(300.0, false), (340.0, false), (340.0, true), (440.0_f32, false)] {
+        for (width, all) in [(250.0, false), (300.0, false), (340.0, true), (440.0_f32, false)] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
             if let Some(kind) = other {
                 let id = format!("{kind:?}");
