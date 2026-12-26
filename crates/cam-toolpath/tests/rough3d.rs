@@ -693,8 +693,8 @@ fn time_big_plate(stepped: bool, steered: bool) {
         ok(solidcraft_kernel::box_solid(Vec3::new(84.0 - at, 74.0 - at, z - 6.35), Vec3::new(166.0 + at, 126.0 + at, z)))
     };
     let blocks: Vec<_> = (0..8).map(block).collect();
-    let records: Vec<_> = std::iter::once(&plate).chain(&blocks).map(|b| b.record()).collect();
-    let part = Part3d::read(&records, &Frame::IDENTITY).unwrap();
+    // On facets, as the app reads a part: exact faces take most of the time, whatever the passes.
+    let part = facets_of(&std::iter::once(&plate).chain(&blocks).collect::<Vec<_>>(), 0.0125);
     let tool = flat_tool(6.35);
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
@@ -2734,6 +2734,14 @@ fn a_turned_slot_a_hair_wider_than_the_tool_is_not_a_way_down_either() {
                 let down = got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. }));
                 assert!(!down, "{wide} wide, half {half}, skin {skin}: {:?}", got.findings);
                 assert!(cut > limit(60.0, 45.0) && cut < 90.0, "{wide} wide, half {half}, skin {skin}: {cut} in to face the top");
+                // All of the top is faced, to the block's own edge: no place more than the tool's radius from a pass.
+                let passes: Vec<_> = level_points(&got.moves).into_iter().filter(|q| (q[2] + 0.12 * i).abs() < 0.5).collect();
+                let steps = |low: f64, high: f64| (0..=60).map(move |k| (low + (high - low) * f64::from(k) / 60.0) * i);
+                let left = steps(-0.05, 1.738)
+                    .flat_map(|x| steps(-0.1875, 1.3125).map(move |y| [x, y]))
+                    .map(|p| passes.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::INFINITY, f64::min) - 0.1875 * i)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                assert!(left < 0.01, "{wide} wide, half {half}, skin {skin}: the top is left {left} mm from the nearest pass");
             }
         }
     }
@@ -3077,8 +3085,11 @@ fn a_round_blank_gets_one_last_pass_a_wall_and_none_out_in_the_air() {
         rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
     // The passes over the middle of the wall at +x, from the outside in.
     let mut over = Vec::new();
-    for (a, b) in level_cuts(&got.moves) {
-        if a[0] > 0.0 && b[0] > 0.0 && (a[1] > 0.0) != (b[1] > 0.0) && a[2] < 0.4 * i {
+    // A way back over cut floor runs there too and is none of them.
+    for w in got.moves.windows(2) {
+        let (a, b, m) = (w[0].to, w[1].to, &w[1]);
+        let cuts = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (a[2] - b[2]).abs() < 1e-9 && m.role != MoveRole::Link;
+        if cuts && a[0] > 0.0 && b[0] > 0.0 && (a[1] > 0.0) != (b[1] > 0.0) && a[2] < 0.4 * i {
             over.push(a[0].min(b[0]) - boss - cutter.radius);
         }
     }
@@ -3094,7 +3105,7 @@ fn a_round_blank_gets_one_last_pass_a_wall_and_none_out_in_the_air() {
         }
     }
     let tiny = cuts.iter().filter(|l| **l < 0.05 * i).count();
-    assert!((1..=limit(1, 3)).contains(&over.iter().filter(|g| **g < 0.05 * i).count()), "one pass within half a load of the wall: {over:?}");
+    assert_eq!(over.iter().filter(|g| **g < 0.05 * i).count(), 1, "one pass within half a load of the wall: {over:?}");
     assert_eq!(tiny, 0, "bits of a cut out in the air: {cuts:.2?}");
 }
 
@@ -3127,7 +3138,7 @@ fn between_the_passes_along_a_side_of_a_round_blank_the_tool_stays_down() {
         rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
     // Up from a side's last pass for the next side, and up at the end.
     let lifts = got.moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] > w[0].to[2] + 1.0).count();
-    assert!(lifts <= limit(5, 8), "{lifts} lifts");
+    assert!(lifts <= 5, "{lifts} lifts");
 }
 
 /// How far a holder (`lift` over the tip, `radius`) reaches into stock still standing, the worst

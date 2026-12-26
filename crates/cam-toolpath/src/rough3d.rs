@@ -2331,8 +2331,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                 break;
             }
             sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
-            // A coarser outline tried after a failed one starts the clearing's share over; the
-            // share shown holds still until it passes where the first got to.
+            // A coarser outline tried after a failed one starts the clearing's share over, and so do
+            // today's passes after the new ones give the level up; the share shown holds still until
+            // it passes where the first got to (each level's largest share is the one kept).
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
             let steered =
