@@ -400,8 +400,7 @@ pub(super) struct Could {
 pub(super) type OnSheet = [[f64; 2]; 2];
 
 fn on_sheet(sheet: &Sheet, [p, q]: [Vec3; 2]) -> OnSheet {
-    let letter = sheet.wide.min(sheet.high).max(SAME_MM);
-    [p, q].map(|at| [sheet.right, sheet.up].map(|way| (at - sheet.middle).dot(way) / letter))
+    [sheet.seen(p), sheet.seen(q)]
 }
 
 /// Where a length is on its callout's view, by the points of its ends nearest to the words, and

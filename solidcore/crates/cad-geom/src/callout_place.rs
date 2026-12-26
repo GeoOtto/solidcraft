@@ -135,6 +135,12 @@ impl Sheet {
         self.right.cross(self.up)
     }
 
+    /// `at` as seen on the sheet: across and up from its middle, in the height of its letters.
+    pub fn seen(&self, at: Vec3) -> [f64; 2] {
+        let letter = self.wide.min(self.high).max(SAME_MM);
+        [self.right, self.up].map(|way| (at - self.middle).dot(way) / letter)
+    }
+
     /// Half the box along `d`.
     fn half(&self, d: Vec3) -> f64 {
         (self.right.dot(d).abs() * self.wide + self.up.dot(d).abs() * self.high) * 0.5
@@ -962,7 +968,8 @@ pub fn views_zeros(views: &[Vec<Counted>], print: [Option<f64>; 3]) -> Vec<[Opti
     let shared = [0, 1, 2].map(|axis| {
         let mut told = alone.iter().filter_map(|zero| zero[axis]);
         let first = print[axis].or_else(|| told.next())?;
-        told.all(|z| print[axis].is_some() || (z - first).abs() <= SAME_MM).then_some(first)
+        told.all(|z| print[axis].is_some() || (z - first).abs() <= SAME_MM)
+            .then_some(first)
     });
     views.iter().map(|on| view_zero(on, shared)).collect()
 }
