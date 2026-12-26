@@ -359,7 +359,11 @@ pub(crate) fn simulate_asked(
     // new part is checked, the columns its shoulders and its top sweep from there up (Verify Vera,
     // 2026-12-10: 138 Steep and Shallow and 1,092 Adaptive "rapid into stock" on 102936 were
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
-    let climbs: Vec<Option<f64>> = (0..spans.len()).map(|k| retract_climb(spans, &toolpath.moves, k)).collect();
+    let mut climbs: Vec<Option<f64>> = Vec::with_capacity(spans.len());
+    for k in 0..spans.len() {
+        let after_climb = climbs.last().is_some_and(Option::is_some);
+        climbs.push(retract_climb(spans, &toolpath.moves, k, after_climb));
+    }
     // The same columns less the erosion, to tell the check's own skin from material, as the tool's
     // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
     // the skin at both its ends, of which nothing would be left to meet material. One over a
@@ -741,8 +745,10 @@ const RETRACT_TURN: f64 = 1e-9;
 /// turn, no move across it, rising along it) that starts where the feed move just before it ended
 /// (not a rapid; only section names between, or the same move's own feed span, as an engraving's
 /// strokes are): only what its shoulders and its top pass above where they stood is looked at then
-/// ([`Cutter::columns_above`]). `None` for any other span, which is checked whole.
-fn retract_climb(spans: &[Span], moves: &[Move], k: usize) -> Option<f64> {
+/// ([`Cutter::columns_above`]). So is one that goes on up from such a climb (`after_climb`: the
+/// span before it is one): it starts in the room the cut left and the climb before it went
+/// through and was checked in. `None` for any other span, which is checked whole.
+fn retract_climb(spans: &[Span], moves: &[Move], k: usize, after_climb: bool) -> Option<f64> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
     // Only section names may stand between the cut and the climb: they name a part of the
@@ -763,7 +769,7 @@ fn retract_climb(spans: &[Span], moves: &[Move], k: usize) -> Option<f64> {
     let climb = span.to - span.from;
     let rise = climb.dot(axis);
     let straight_up = span.rapid
-        && !before.rapid
+        && (!before.rapid || after_climb)
         && next
         && span.fixed_axis()
         && (axis.len() - 1.0).abs() <= RETRACT_TURN
@@ -777,11 +783,12 @@ fn retract_climb(spans: &[Span], moves: &[Move], k: usize) -> Option<f64> {
 /// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
 /// rising) that starts where `before`, the feed move just before it (or the same move's own feed
 /// span, as an engraving's strokes are), ended. Narrower than [`retract_climb`]'s test (no
-/// tilted axis, no section names between): the part check skips a climb only on this one.
-fn straight_up(before: &Span, span: &Span) -> bool {
+/// tilted axis, no section names between): the part check skips a climb only on this one. One that
+/// goes on up from such a climb (`after_climb`) is one too.
+fn straight_up(before: &Span, span: &Span, after_climb: bool) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
     span.rapid
-        && !before.rapid
+        && (!before.rapid || after_climb)
         // George's WO 26-1131 OP98 (2026-12-22): an engraving's stroke lifts out of the line it
         // cut inside its one move, and read "the flutes hits the part".
         && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
@@ -1842,9 +1849,12 @@ impl PartPlan {
             && tool.taper_angle.is_none_or(|a| a == 0.0);
         let widens = cutter.widens_whole();
         let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
-        let lifts: Vec<bool> = (0..spans.len())
-            .map(|k| k.checked_sub(1).and_then(|b| spans.get(b)).zip(spans.get(k)).is_some_and(|((before, _), (span, _))| straight_up(before, span)))
-            .collect();
+        let mut lifts: Vec<bool> = Vec::with_capacity(spans.len());
+        for (k, (span, _)) in spans.iter().enumerate() {
+            let after_climb = lifts.last().copied().unwrap_or(false);
+            let before = k.checked_sub(1).and_then(|b| spans.get(b));
+            lifts.push(before.is_some_and(|(before, _)| straight_up(before, span, after_climb)));
+        }
         let climbs = spans
             .iter()
             .zip(&lifts)
