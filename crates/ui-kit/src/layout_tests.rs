@@ -837,6 +837,41 @@ fn a_long_action_in_a_narrow_panel_keeps_all_its_words() {
     assert!(!elided && further > 10.0, "{elided} {further}");
 }
 
+/// A value that can't be typed, beside a box: its unit is there as the boxes have theirs, in line
+/// with them, and goes only where it would touch the value.
+#[test]
+fn a_value_beside_a_box_has_its_unit() {
+    let ctx = crate::test_support::context();
+    let mut shown = |width: f32, value: &str| {
+        let (mut minute, value) = ("10".to_string(), value.to_owned());
+        let mut draw = |ui: &mut Ui| {
+            ui.set_width(width);
+            scope(ui, |ui| {
+                boxes_row(ui, "Feed", &["IPM", "IPR"], |ui, i| match i {
+                    0 => drop(expr_row(ui, "Feed a minute", &mut minute)),
+                    _ => drop(value_row(ui, "Feed a turn", &value)),
+                });
+            });
+        };
+        for _ in 0..3 {
+            frame(&ctx, vec![], &mut draw);
+        }
+        let output = crate::test_support::frame_output(&ctx, vec![], &mut draw);
+        let at = |words: &str| {
+            let text = text_shapes(&output).find(|text| text.galley.text() == words)?;
+            Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+        };
+        (at("IPM"), at(&value).expect("the value"), at("IPR"))
+    };
+    for width in [220.0, 250.0, 300.0, 400.0] {
+        let (minute, value, turn) = shown(width, "0.07692");
+        let (minute, turn) = (minute.expect("a box's unit"), turn.expect("the value's unit"));
+        assert!(turn.left() - value.right() >= 1.9, "{width}: {value:?} {turn:?}");
+        assert!((minute.center().y - turn.center().y).abs() < 0.5, "{width}: {minute:?} {turn:?}");
+    }
+    assert_eq!(shown(220.0, "0.07692307692307").2, None);
+}
+
 /// Scrubbing a row's label is pointer-only: a single Tab moves directly from one expression
 /// field to the next without stopping on the scrub drag region, and Shift+Tab moves directly back.
 #[test]

@@ -164,6 +164,19 @@ pub fn levels(top: f64, bottom: f64, stepdown: f64) -> Result<Vec<f64>, Rough3dE
 /// every wall at every step-up level would cut nothing.
 const STEP_SLIVER: f64 = 2.0;
 
+/// On a slope a thinner piece is real stock, down to this many tolerances wide: thinner, and it is
+/// left for the next step-up level, which finds it wider.
+const STEP_SLOPE: f64 = 1.5;
+
+/// How far past a band the part is looked for, in tolerances: the outlines stand off it that much.
+const STEP_PAST: f64 = 8.0;
+
+/// How often the way in is halved to find where the tool rests between two heights.
+const STEP_HALVES: usize = 8;
+
+/// How far from both heights, as a share of the step, the tool rests on a slope between two levels.
+const STEP_BETWEEN: f64 = 0.05;
+
 /// A thin piece no farther than this many of its least widths from what is cut is only the two
 /// levels' outlines differing on a wall ([`Job::step_left`]).
 const STEP_BESIDE: f64 = 2.0;
@@ -1526,6 +1539,8 @@ struct Space<'a> {
     high: f64,
     /// The area the level at the bottom of the space cleared, if it cleared any.
     seed: Option<&'a [Region2]>,
+    /// The height of the level that cleared it.
+    low: f64,
     /// The heights from the bottom up, and whether each stands just above a flat.
     heights: Vec<(f64, bool)>,
     /// The levels cut, and the stock each left standing.
@@ -2029,7 +2044,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         progress: &(dyn Fn(f64) + Sync),
-        seed: Option<&[Region2]>,
+        seed: Option<(&[Region2], f64)>,
     ) -> Result<LevelOut, Rough3dError> {
         let what = || format!("3D adaptive: {} at {z:.3} mm", if seed.is_some() { "step-up level" } else { "level" });
         let t = Sums::start();
@@ -2053,7 +2068,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
         progress: &(dyn Fn(f64) + Sync),
-        seed: Option<&[Region2]>,
+        seed: Option<(&[Region2], f64)>,
     ) -> Result<LevelOut, Rough3dError> {
         let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, pieces, outside, sums, kept, .. } = *self;
         let mut t = Sums::start();
@@ -2245,7 +2260,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // A clamp may stand on a ledge between two levels: its own level keeps off it, and so does
             // the air it comes down in (Vera, 2026-12-24).
             let on_step = match (seed, outside.and_then(|o| o.fixtures).filter(|f| !f.names().is_empty())) {
-                (Some(seed), Some(f)) => {
+                (Some((seed, _)), Some(f)) => {
                     let off = step_cover.get_or_insert_with(|| self.fixtures_at(f, z, retract).ok());
                     let less = |of: &[Region2], cover: &[Region2]| {
                         if cover.is_empty() { Ok(of.to_vec()) } else { crate::remaining::combine(kernel, of, cover, BoolOp::Cut) }
@@ -2264,11 +2279,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 _ => None,
             };
             let (area, seed) = match (&on_step, seed) {
-                (Some((area, seed)), _) => (area.clone(), Some(seed.as_slice())),
-                (None, seed) => (area, seed),
+                (Some((area, clear)), Some((_, low))) => (area.clone(), Some((clear.as_slice(), low))),
+                (_, seed) => (area, seed),
             };
             let (area, air, material_here) = match (seed, outside) {
-                (Some(seed), _) => match self.step_left(&area, seed, material.as_deref()) {
+                (Some((seed, low)), _) => match self.step_left(&area, seed, [low, z], material.as_deref(), surface_stop) {
                     Ok(Some(step)) => {
                         standing = step.standing;
                         (step.zone, Some(step.air), Some(step.left))
@@ -2559,19 +2574,66 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(RestAt::Rest { rest, section, skinned })
     }
 
+    /// Whether the part slopes under `piece`, a band between what the tool's center cleared at the
+    /// lower of `heights` (`seed`) and what it may take at the upper one: along most of it the
+    /// tool, moved in toward the part, comes to rest at a height between the two. Beside an upright
+    /// wall it goes from under the lower one to over the upper one at once. The outlines stand off the
+    /// part by a few tolerances, so it is looked for that much past the band.
+    fn on_a_slope(&self, piece: &Region2, seed: &[Region2], [low, high]: [f64; 2], stop: solidcraft_cam_surface::Stop<'_>) -> bool {
+        let tolerance = self.s.tolerance;
+        let edges = || seed.iter().flat_map(Region2::loops).flat_map(|lp| lp.segs.iter());
+        let margin = STEP_BETWEEN * (high - low);
+        let (mut on, mut all) = (0.0, 0.0);
+        for s in piece.loops().flat_map(|lp| lp.segs.iter()) {
+            let n = (s.length() / self.cutter.radius).ceil().clamp(1.0, 1e4) as usize;
+            for k in 0..n {
+                let p = s.point_at((k as f64 + 0.5) / n as f64);
+                let Some(q) = edges().map(|e| e.point_at(e.closest_param(p))).min_by(|a, b| a.distance(p).total_cmp(&b.distance(p))) else {
+                    continue;
+                };
+                // The band's other edge, and its ends.
+                if q.distance(p) < 0.5 * tolerance {
+                    continue;
+                }
+                let long = s.length() / n as f64;
+                all += long;
+                let across = (p - q) * (1.0 + STEP_PAST * tolerance / q.distance(p));
+                let (mut near, mut far) = (0.0, 1.0);
+                for _ in 0..STEP_HALVES {
+                    let t = 0.5 * (near + far);
+                    let at = q + across * t;
+                    let Some(rests) = self.part.drop(self.stack, at.x, at.y, 0.25 * tolerance, stop).ok().and_then(|d| d.z) else { break };
+                    if rests > low + margin && rests < high - margin {
+                        on += long;
+                        break;
+                    }
+                    if rests < high - margin { near = t } else { far = t }
+                }
+            }
+        }
+        all > 0.0 && on >= 0.5 * all
+    }
+
     /// What a step-up level at the height of `area` (its tool-centre area) has to cut, the level
     /// below having cleared `seed` (a tool-centre area too): the band of `area` outside the seed,
     /// where the tool reaches what the level below could not. Pieces of the band thinner than
     /// [`STEP_SLIVER`] tolerances on each side (on the average, twice their area over their
     /// edge's length) are left: they are only the two levels' fitted outlines differing on a
-    /// wall. Gives the area to clear (the band's pieces kept, with the seed within a tool's width
-    /// of them), the air
+    /// wall, unless the part slopes there ([`Job::on_a_slope`]). Gives the area to clear (the band's pieces
+    /// kept, with the seed within a tool's width of them), the air
     /// in it the tool comes down into, and the material (the band grown by the tool's radius, a
     /// superset of what is left there, inside `material` when given), and the pieces left that are
     /// not beside what is cut (an opening a hair wider than the tool, that the level below could not
     /// get into either): stock stands there; `None` when nothing is left. Few booleans, none on grown outlines, which the kernel refuses most.
     #[allow(clippy::type_complexity)]
-    fn step_left(&self, area: &[Region2], seed: &[Region2], material: Option<&[Region2]>) -> Result<Option<StepLeft>, ToolpathError> {
+    fn step_left(
+        &self,
+        area: &[Region2],
+        seed: &[Region2],
+        heights: [f64; 2],
+        material: Option<&[Region2]>,
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<Option<StepLeft>, ToolpathError> {
         let kernel = self.kernel;
         let r = self.cutter.radius;
         let w = STEP_SLIVER * self.s.tolerance;
@@ -2588,7 +2650,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         let (kept, thin): (Vec<Region2>, Vec<Region2>) = band.into_iter().partition(|piece| {
             let size: f64 = piece.loops().map(solidcraft_math::Loop2Geom::signed_area).sum::<f64>().max(0.0);
             let edge: f64 = piece.loops().map(|lp| crate::geom2::length(&lp.segs)).sum();
-            edge > 0.0 && 2.0 * size / edge >= 2.0 * w
+            let width = if edge > 0.0 { 2.0 * size / edge } else { 0.0 };
+            width >= 2.0 * w || (width >= STEP_SLOPE * self.s.tolerance && self.on_a_slope(piece, seed, heights, surface_stop))
         });
         if kept.is_empty() {
             return Ok(None);
@@ -2665,14 +2728,22 @@ impl<K: Regions + Sync> Job<'_, K> {
     ) -> Result<LevelOut, Rough3dError> {
         let high = space.high;
         let n = space.heights.len().max(1) as f64;
-        let mut seed = space.seed.map(<[Region2]>::to_vec);
+        let mut seed = space.seed.map(|a| (a.to_vec(), space.low));
         let mut at = start;
         let mut out = LevelOut { done: true, ..LevelOut::default() };
         for (j, &(z, flat)) in space.heights.iter().enumerate() {
             if seed.is_none() && !flat {
                 continue;
             }
-            let mut o = self.level(z, high, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), seed.as_deref())?;
+            let mut o = self.level(
+                z,
+                high,
+                Some(high),
+                at,
+                surface_stop,
+                &|f| progress((j as f64 + f) / n),
+                seed.as_ref().map(|(a, low)| (a.as_slice(), *low)),
+            )?;
             if seed.is_none() {
                 o = self.down_from_floor(o, z, high, Some(high), at.flatten(), space.floors, surface_stop)?;
             }
@@ -2682,7 +2753,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             if o.done
                 && let Some(a) = o.went
             {
-                seed = Some(a);
+                seed = Some((a, z));
             }
             out.moves.extend(o.moves);
             out.findings.extend(o.findings);
@@ -2735,7 +2806,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             heights.sort_by(|a, b| a.0.total_cmp(&b.0));
             // The tool comes down from the nearest cleared level above.
             let high = zs.iter().take(k).rev().copied().find(|&a| area_at(a).is_some()).unwrap_or(self.s.top);
-            gaps.push(Space { high, seed, heights, floors });
+            gaps.push(Space { high, low: z, seed, heights, floors });
         }
         if gaps.is_empty() {
             return Ok(());

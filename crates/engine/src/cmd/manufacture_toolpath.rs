@@ -8257,6 +8257,16 @@ const DEEPEST_TAP_DRILL: f64 = 1.3;
 /// major diameter, for one depth up at 90° and under two down to a 60° one.
 const THREAD_LEAD: f64 = 2.0;
 
+/// The heights a tool of `radius` is asked to cut `h` between: past the hole's top by the lead a
+/// countersink there needs ([`THREAD_LEAD`]), and past its end by as much where it is open below,
+/// no further than the air goes; a blind hole's own floor. A cut ending level with the part's face
+/// left a tool going on through it touching the part all round the hole's edge, which no place on
+/// its way could be cleared of.
+fn asked_heights(h: &Hole, radius: f64) -> (f64, f64) {
+    let lead = h.diameter.map_or(0.0, |d| THREAD_LEAD * (radius - d / 2.0)).max(LEAST_REACH);
+    (h.top - h.depth - lead.min(h.open_depth.max(0.0)), h.top + lead)
+}
+
 /// The material a tapping, thread milling or hole chamfering operation is asked to take off the
 /// part, in its toolpath's frame, at the holes it picked: the thread out to its major diameter
 /// between the hole's top and floor (or the thread's own heights), and a hole chamfer's own cone
@@ -8308,8 +8318,8 @@ pub(crate) fn asked_hole_cuts(
             why.push(format!("{small} hole{are} too small for this tap, so the tap counts as cutting into the part there"));
         }
         for h in g.holes.iter().filter(|h| h.diameter.is_some_and(|d| d >= tool.diameter - DEEPEST_TAP_DRILL * pitch)) {
-            let lead = THREAD_LEAD * ((tool.diameter - h.diameter.unwrap_or(tool.diameter)) / 2.0).max(0.0);
-            if let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, h.top - h.depth, h.top + lead) {
+            let (bottom, top) = asked_heights(h, tool.diameter / 2.0);
+            if let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
                 why.push(e.to_string());
             }
         }
@@ -8392,7 +8402,8 @@ fn tap_drilled(
                 && (p[2] - top[2]).abs() <= h.depth.max(SAME_HOLE)
                 && tool.diameter <= t.major - SHALLOWEST_TAP_DRILL * t.pitch
         });
-        if threaded && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, h.top - h.depth, h.top) {
+        let (bottom, top) = asked_heights(h, tool.diameter / 2.0);
+        if threaded && let Err(e) = cuts.thread(h.at, tool.diameter / 2.0, bottom, top) {
             why.push(e.to_string());
         }
     }

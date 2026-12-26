@@ -4757,7 +4757,7 @@ fn worked_out<K: Regions>(
     }
     slow_end(t, "clearing: passes that cut nothing");
     let t = slow_start();
-    let found = grouped(findings_of(kernel, material, &plan, &measured, r, ae, 0.0, stop)?);
+    let found = grouped(findings_of(kernel, material, &plan, &measured, r, ae, 0.0, stop, spread)?);
     slow_end(t, "clearing: notes on the load");
     Ok(Worked { plan, material: material.to_vec(), measured, orders, beside, found })
 }
@@ -6136,7 +6136,14 @@ pub fn bound_area(r: f64, ae: f64) -> f64 {
 pub fn findings<K: Regions>(kernel: &K, floor: &[Region2], plan: &Plan, r: f64, ae: f64, z: f64, stop: Stop) -> Result<Vec<Finding>, ToolpathError> {
     let spacing = sample_spacing(r);
     let samples = plan.pieces.iter().map(|p| measure(kernel, floor, p, r, spacing, stop)).collect::<Result<Vec<_>, _>>()?;
-    findings_of(kernel, floor, plan, &samples, r, ae, z, stop)
+    findings_of(kernel, floor, plan, &samples, r, ae, z, stop, None)
+}
+
+/// The edges of `regions` in a grid for [`crate::engagement::uncut_area_in_grids`].
+pub(crate) fn sides_near(regions: &[Region2], r: f64) -> crate::engagement::SegGrid {
+    let mut sides = crate::engagement::SegGrid::new(crate::engagement::uncut_grid(r));
+    boundary_segs(regions).into_iter().for_each(|s| sides.push(s));
+    sides
 }
 
 /// [`findings`] from the samples [`measure`] took of each piece.
@@ -6150,7 +6157,9 @@ fn findings_of<K: Regions>(
     ae: f64,
     z: f64,
     stop: Stop,
+    spread: Option<Spread<'_>>,
 ) -> Result<Vec<Finding>, ToolpathError> {
+    check_regions(floor)?;
     let at3 = |p: Vec2| [p.x, p.y, z];
     let mut out: Vec<Finding> =
         plan.no_entry.iter().map(|n| Finding { at: at3(n.at), kind: FindingKind::NoEntry { helix_diameter: n.helix_diameter } }).collect();
@@ -6191,40 +6200,65 @@ fn findings_of<K: Regions>(
             });
         }
         let corners = corners(&piece.region);
-        let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
+        // The corners in cells as wide as the zone: the first listed of those round a place is its own.
+        let cell = |p: Vec2| ((p.x / zone).floor() as i64, (p.y / zone).floor() as i64);
+        let mut by_cell: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+        for (i, (c, _)) in corners.iter().enumerate() {
+            by_cell.entry(cell(*c)).or_default().push(i);
+        }
+        let in_zone = |p: Vec2| {
+            let (x, y) = cell(p);
+            let round = (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1).map(move |y| (x, y)));
+            let near = |i: &usize| corners.get(*i).is_some_and(|(c, _)| c.dist(p) <= zone);
+            round.filter_map(|at| by_cell.get(&at)).flatten().copied().filter(near).min()
+        };
         let zones: Vec<Option<usize>> = samples.iter().map(|sm| in_zone(sm.at)).collect();
-        // A rough outline has thousands of corners: each reads its own samples, and one layout of the stock.
-        let mut near: Vec<Vec<&Sample>> = vec![Vec::new(); corners.len()];
+        // Corners: the worst angle and the most uncut area of the samples in each zone. A rough outline
+        // has thousands of corners and as many samples by them on every front: each front lays the stock
+        // before it out once for all of its samples, whichever thread it is on.
+        let mut by_front: std::collections::BTreeMap<usize, Vec<(usize, &Sample)>> = std::collections::BTreeMap::new();
         for (sm, zone) in samples.iter().zip(&zones) {
-            if let Some(held) = zone.and_then(|z| near.get_mut(z)) {
-                held.push(sm);
+            if let Some(zone) = zone {
+                by_front.entry(sm.front).or_default().push((*zone, sm));
             }
         }
-        let floor_places: Vec<_> = if corners.is_empty() { Vec::new() } else { floor.iter().map(crate::place::Places::new).collect() };
-        // Corners: the worst angle and the most uncut area of the samples in each zone.
+        let by_front: Vec<(usize, Vec<(usize, &Sample)>)> = by_front.into_iter().collect();
+        let (floor_places, floor_sides) = if by_front.is_empty() {
+            (Vec::new(), crate::engagement::SegGrid::new(1.0))
+        } else {
+            (floor.iter().map(crate::place::Places::new).collect(), sides_near(floor, r))
+        };
         let helix_disk = piece.first_swept();
-        for ((c, _), mine) in corners.iter().zip(&near) {
-            let mut worst = 0.0f64;
-            let mut most = 0.0f64;
-            let mut laid: Option<(usize, Vec<crate::place::Places<'_>>, Vec<Seg2>)> = None;
-            for sm in mine {
+        let areas = spread_jobs(by_front.len(), spread, &|i| {
+            let Some((front, held)) = by_front.get(i) else { return Err(ToolpathError::NoGeometry) };
+            stop.check()?;
+            // The uncut floor in the tool's disc before this front: the floor less the previous front
+            // region grown by r.
+            let before: &[Region2] = match front.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
+                Some(f) => &f.region,
+                None => &helix_disk,
+            };
+            check_regions(before)?;
+            let places: Vec<_> = before.iter().map(crate::place::Places::new).collect();
+            let edge = sides_near(before, r);
+            let mut areas = Vec::with_capacity(held.len());
+            for (_, sm) in held {
                 stop.check()?;
-                worst = worst.max(sm.angle);
-                // The uncut floor in the tool's disc before this front: the floor less the
-                // previous front region grown by r.
-                let before: &[Region2] = match sm.front.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
-                    Some(f) => &f.region,
-                    None => &helix_disk,
-                };
-                if laid.as_ref().is_none_or(|(front, ..)| *front != sm.front) {
-                    let places = before.iter().map(crate::place::Places::new).collect();
-                    laid = Some((sm.front, places, boundary_segs(before)));
-                }
-                if let Some((_, places, swept)) = &laid {
-                    most = most.max(crate::engagement::uncut_area_of(kernel, floor, before, Some([&floor_places, places]), swept, sm.at, r, r)?);
+                let (sides, places) = ([&floor_sides, &edge], [floor_places.as_slice(), &places]);
+                areas.push(crate::engagement::uncut_area_in_grids(kernel, [floor, before], sides, places, sm.at, r)?);
+            }
+            Ok(areas)
+        });
+        let mut found = vec![(0.0f64, 0.0f64); corners.len()];
+        for ((_, held), areas) in by_front.iter().zip(areas) {
+            for ((corner, sm), area) in held.iter().zip(areas?) {
+                if let Some((worst, most)) = found.get_mut(*corner) {
+                    (*worst, *most) = (worst.max(sm.angle), most.max(area));
                 }
             }
-            let bound = bound_area(r, ae);
+        }
+        let bound = bound_area(r, ae);
+        for ((c, _), (worst, most)) in corners.iter().zip(found) {
             if over(worst) || most > bound * (1.0 + 1e-9) {
                 out.push(Finding { at: at3(*c), kind: FindingKind::CornerEngagement { angle: worst, area: most, bound_area: bound } });
             }

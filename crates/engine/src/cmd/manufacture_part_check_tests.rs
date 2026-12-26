@@ -1065,6 +1065,65 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     assert!(gouges(&deeper) > 0, "half a millimetre deeper than the chamfer asked for: {deeper:?}");
 }
 
+/// A tap and its tap drill going out through the part's bottom leave the hole's edge behind them:
+/// what they are asked to cut goes a little past an open end, never past a blind hole's floor. A
+/// cut ending level with the bottom left them touching the part all round the edge, and the check
+/// looking there for minutes.
+#[test]
+fn a_tap_going_out_through_the_bottom_of_its_hole_is_clear_of_the_part() {
+    let (mut s, setup) = plate();
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 3.4, "height": 30, "base": [45, 8, 25], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let through = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.4).abs() < 1e-9));
+    let blind = hole_face(&s);
+    let tool_of = |id: &str, number: u32, kind: &str, diameter: f64| {
+        let mut t = end_mill(id);
+        (t["number"], t["kind"], t["diameter"], t["shaft_diameter"]) = (json!(number), json!(kind), json!(diameter), json!(4.0));
+        (t["flute_length"], t["shoulder_length"]) = (json!(35.0), json!(35.0));
+        t
+    };
+    let mut taps = [tool_of("T2", 2, "tap", 8.0), tool_of("T3", 3, "tap", 7.0)];
+    (taps[0]["thread_pitch"], taps[1]["thread_pitch"]) = (json!(1.25), json!(1.0));
+    let mut drill = tool_of("T4", 4, "drill", 6.9);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    let [m8, m7] = taps;
+    run(&mut s, "cam.tools.add", json!({"tools": [m8, m7, drill]}));
+    let mut op = |tool: &str, hole: &str, cycle: serde_json::Value| {
+        let kind = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": cycle});
+        let body = json!({"setup": setup, "tool": tool, "spindle_rpm": 800.0, "cutting_feed": 800.0, "plunge_feed": 800.0, "kind": kind});
+        run(&mut s, "cam.operation.create", body)["operation"].as_str().unwrap().to_string()
+    };
+    let tap = json!({"cycle": "tap", "rigid": true});
+    let tapped = op("T2", &through, tap.clone());
+    let floored = op("T3", &blind, tap);
+    let drilled = op("T4", &through, json!({"cycle": "drill", "dwell_s": 0.0}));
+    // How high the cut asked for is: the hole, and what it goes on by over it and under it.
+    let height = |id: &str| {
+        let m = &s.doc.manufacture;
+        let su = m.setup(&setup).unwrap();
+        let o = su.operations.iter().find(|o| o.id == id).unwrap();
+        let st = s.world_state().unwrap();
+        let (cuts, why) = crate::cmd::manufacture_toolpath::asked_hole_cuts(&st, m, su, o, m.tool(&o.tool).unwrap()).unwrap();
+        assert!(why.is_empty(), "{why:?}");
+        let (low, high) = cuts.bounds();
+        high.z - low.z
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(height(&tapped), 20.0 + 1.2 + 1.2), "{}", height(&tapped));
+    assert!(near(height(&floored), 10.0 + 1.0), "a blind hole's floor stays: {}", height(&floored));
+    assert!(near(height(&drilled), 20.0 + 0.2 + 0.2), "{}", height(&drilled));
+    // 4 past the bottom, and beside the hole still red.
+    for id in [&tapped, &drilled] {
+        let (_, past) = as_made_and_shifted(&mut s, &setup, id, [0.0, 0.0, -5.0]);
+        assert!(past.hits.is_empty() && past.partly.is_empty() && past.unchecked.is_empty(), "{past:?}");
+        let (_, beside) = as_made_and_shifted(&mut s, &setup, id, [0.5, 0.0, -5.0]);
+        assert!(beside.hits.iter().any(|h| h.kind == EventKind::Gouge), "{beside:?}");
+    }
+}
+
 /// A 6-32 given only by its name is cut, and checked, at its own .138 major: not at the .1329 a
 /// .099 hole and two thread depths come to, which reads its .113 tap drill as a gouge.
 #[test]

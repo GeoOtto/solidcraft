@@ -784,6 +784,15 @@ fn a_chain_never_runs_up_a_seam() {
     for e in &seams {
         assert!(!edge_chain(&st, &s, &setup, None, "Part", top, false).edges.contains(e), "seam {e} taken");
     }
+    // The circle is a loop of itself, which a contour runs inside; seen from the side it isn't level.
+    let ring = Chain { edges: vec![top], reversed: vec![false], closed: true, capped: false };
+    for level in [true, false] {
+        assert_eq!(edge_chain(&st, &s, &setup, None, "Part", top, level), ring);
+    }
+    assert_eq!(contours_inside(&st, &s, &setup, None, "Part", top), Some(true));
+    let side: Plane = ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, true), Chain::one(top));
+    assert_eq!(edge_chain(&st, &s, &setup, Some(&side), "Part", top, false), ring);
 }
 
 /// A body's edges are read once however many holes ask for them (a Drill form on a plate with 100

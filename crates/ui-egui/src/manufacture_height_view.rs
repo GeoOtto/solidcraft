@@ -314,6 +314,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     let hover = ui.input(|i| i.pointer.hover_pos());
     let hot = if drag.is_none() { hover.and_then(|p| grabbed(app, proj, p)).map(|(h, _)| h) } else { None };
     let shown = heights(app, f);
+    let mut names = Vec::new();
     for &(height, z) in &shown {
         let corners: Vec<Pos2> =
             [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().filter_map(|(u, v)| screen(app, f, proj, on_plane(e, z, *u, *v))).collect();
@@ -338,21 +339,42 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
                 painter.circle_stroke(h, 9.0, Stroke::new(1.5, colour));
             }
             let label = format!("{} {}", height.label(), height.text(f).trim());
-            halo_text(painter, h + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, label, colour);
+            names.push((h + egui::vec2(10.0, 0.0), label, colour));
             crate::scenario::publish_handle(height.handle_name(), h);
         }
+    }
+    let line = ui.fonts_mut(|fonts| fonts.row_height(&egui::FontId::proportional(tk.font_small)));
+    let rows = one_under_another(&names.iter().map(|(at, _, _)| at.y).collect::<Vec<_>>(), line);
+    let below = rows.iter().copied().fold(f32::NEG_INFINITY, f32::max) + line;
+    for ((at, label, colour), y) in names.into_iter().zip(rows) {
+        halo_text(painter, egui::pos2(at.x, y), egui::Align2::LEFT_CENTER, label, colour);
     }
     if hot.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
     // Looking straight down the tool axis, the planes lie on top of each other and a drag can't
-    // move them: one line says to turn the view, beside the handles.
+    // move them: one line says to turn the view, under the heights' names.
     if let Some(&(_, z)) = shown.first()
         && let (Some(h0), Some(h1)) = (handle(app, f, e, proj, z), handle(app, f, e, proj, z + 1.0))
         && f64::from(h0.distance(h1)) < FACE_ON
     {
-        halo_text(painter, h0 + egui::vec2(10.0, 18.0), egui::Align2::LEFT_CENTER, tr!("ui.cam_height_turn_view").to_string(), tk.text_dim);
+        let at = egui::pos2(h0.x + 10.0, below.max(h0.y + 18.0));
+        halo_text(painter, at, egui::Align2::LEFT_CENTER, tr!("ui.cam_height_turn_view").to_string(), tk.text_dim);
     }
+}
+
+/// Where lines of text wanted at the heights `wanted` go so that none lies over another: each at its
+/// own, or `line` under the one above it. Two wanted at one height keep their order.
+fn one_under_another(wanted: &[f32], line: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let mut placed = wanted.to_vec();
+    let mut free = f32::NEG_INFINITY;
+    for i in order {
+        placed[i] = placed[i].max(free);
+        free = placed[i] + line;
+    }
+    placed
 }
 
 /// Text on a soft backing of the panel's colour, so it reads over the part and the toolpaths.

@@ -17,7 +17,7 @@
 
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_kernel_api::BoolOp;
-use solidcraft_math::prelude::*;
+use solidcraft_math::{Aabb2, prelude::*};
 
 use crate::Stop;
 use crate::geom2::seg_meets_seg;
@@ -172,8 +172,8 @@ fn boundary_pieces(loops: &[&Loop2], d: f64, near_by: Near, stop: Stop, away: im
         curves_of(lp, d, near_by, &mut curves, &mut tangent)?;
     }
     tangent.resize(curves.len(), [usize::MAX; 2]);
-    let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
-    let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
+    let boxes = Boxes::new(curves.iter().map(|c| c.bounds()).collect());
+    let side_boxes = Boxes::new(sides.iter().map(|s| s.bounds()).collect());
 
     let mut kept: Vec<(Seg2, bool)> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
@@ -186,16 +186,14 @@ fn boundary_pieces(loops: &[&Loop2], d: f64, near_by: Near, stop: Stop, away: im
             continue;
         }
         let mut cuts = vec![0.0, 1.0];
-        for (j, other) in curves.iter().enumerate() {
-            let (a, b) = (&boxes[k], &boxes[j]);
+        let own = c.bounds();
+        for j in boxes.near(own.min, own.max, joint) {
             // A round corner and the moved side it joins only touch, at the joint: no cut there
             // (the crossing a touch is found as lies a hair along one of them).
             if tangent.get(k).is_some_and(|t| t.contains(&j)) {
                 continue;
             }
-            if j == k || a.min.x > b.max.x + joint || b.min.x > a.max.x + joint || a.min.y > b.max.y + joint || b.min.y > a.max.y + joint {
-                continue;
-            }
+            let Some(other) = curves.get(j).filter(|_| j != k) else { continue };
             for p in seg_meets_seg(c, other) {
                 let t = c.closest_param(p);
                 if t.is_finite() && t * len > short && (1.0 - t) * len > short {
@@ -211,10 +209,7 @@ fn boundary_pieces(loops: &[&Loop2], d: f64, near_by: Near, stop: Stop, away: im
             let piece = if w[0] == 0.0 && w[1] == 1.0 { *c } else { c.part(w[0], w[1]) };
             let m = piece.mid();
             let mut near = f64::INFINITY;
-            for (s, b) in sides.iter().zip(&side_boxes) {
-                if m.x < b.min.x - d || m.x > b.max.x + d || m.y < b.min.y - d || m.y > b.max.y + d {
-                    continue;
-                }
+            for s in side_boxes.near(m, m, d).into_iter().filter_map(|i| sides.get(i)) {
                 near = near.min(s.distance_to(m));
                 if near < d - inside {
                     break;
@@ -252,12 +247,10 @@ pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) 
     // lies outside them grows.
     let turned = wound(regions, grown);
     let loops: Vec<&Loop2> = turned.iter().collect();
-    let sides: Vec<(&Seg2, _)> = loops.iter().flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    let sides: Vec<&Seg2> = loops.iter().flat_map(|l| &l.segs).collect();
+    let boxes = Boxes::new(sides.iter().map(|s| s.bounds()).collect());
     let reach = d + 4.0 * OFF;
-    let far = |p: Vec2| {
-        let near = sides.iter().filter(|(_, b)| p.x >= b.min.x - reach && p.x <= b.max.x + reach && p.y >= b.min.y - reach && p.y <= b.max.y + reach);
-        near.map(|(s, _)| s.distance_to(p)).fold(f64::INFINITY, f64::min)
-    };
+    let far = |p: Vec2| boxes.near(p, p, reach).into_iter().filter_map(|i| sides.get(i)).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
     if !offset.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| (far(s.mid()) - d).abs() <= OFF) {
         return false;
     }
@@ -280,6 +273,76 @@ pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) 
         let (nearer, further) = (c.mid() + aside, c.mid() - aside);
         (far(nearer) >= d - OFF || holds(nearer) == grown) && (far(further) <= d + OFF || holds(further) != grown)
     })
+}
+
+/// The boxes round many sides, laid out in squares: which of them come near a place without asking
+/// each. A rough outline has thousands of sides, and each was asked about every other.
+struct Boxes {
+    boxes: Vec<Aabb2>,
+    low: Vec2,
+    /// How wide a square is, and how many there are across and up.
+    size: f64,
+    across: usize,
+    squares: Vec<Vec<u32>>,
+    /// Those over many squares: always asked.
+    long: Vec<u32>,
+}
+
+impl Boxes {
+    /// Fewer than this are asked one by one.
+    const FEW: usize = 24;
+
+    fn new(boxes: Vec<Aabb2>) -> Boxes {
+        let low = boxes.iter().fold(Vec2::new(f64::INFINITY, f64::INFINITY), |l, b| Vec2::new(l.x.min(b.min.x), l.y.min(b.min.y)));
+        let high = boxes.iter().fold(Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY), |h, b| Vec2::new(h.x.max(b.max.x), h.y.max(b.max.y)));
+        let wide = high - low;
+        // About a square to a box: most stand along a line, so a few to a square that has any.
+        let size = (wide.x * wide.y / boxes.len().max(1) as f64).sqrt().max(wide.x.max(wide.y) / 512.0);
+        let mut made = Boxes { boxes, low, size, across: 0, squares: Vec::new(), long: Vec::new() };
+        if made.boxes.len() < Self::FEW || !(size.is_finite() && size > 0.0) || u32::try_from(made.boxes.len()).is_err() {
+            return made;
+        }
+        made.across = (wide.x / size) as usize + 1;
+        made.squares.resize(made.across * ((wide.y / size) as usize + 1), Vec::new());
+        for i in 0..made.boxes.len() {
+            let held = made.boxes.get(i).map(|b| made.under(b.min, b.max)).unwrap_or_default();
+            if held.len() > 64 {
+                made.long.push(i as u32);
+                continue;
+            }
+            for k in held {
+                if let Some(q) = made.squares.get_mut(k) {
+                    q.push(i as u32);
+                }
+            }
+        }
+        made
+    }
+
+    /// The squares under the box from `lo` to `hi`.
+    fn under(&self, lo: Vec2, hi: Vec2) -> Vec<usize> {
+        let up = self.squares.len() / self.across.max(1);
+        let at = |v: f64, n: usize| (v / self.size).max(0.0).min((n - 1) as f64) as usize;
+        if up == 0 {
+            return Vec::new();
+        }
+        let (x, y) = (at(lo.x - self.low.x, self.across)..=at(hi.x - self.low.x, self.across), at(lo.y - self.low.y, up)..=at(hi.y - self.low.y, up));
+        y.flat_map(|j| x.clone().map(move |i| (i, j))).map(|(i, j)| j * self.across + i).collect()
+    }
+
+    /// The boxes within `by` of the box from `lo` to `hi`, in the order given.
+    fn near(&self, lo: Vec2, hi: Vec2, by: f64) -> Vec<usize> {
+        let near = |b: &Aabb2| !(lo.x > b.max.x + by || b.min.x > hi.x + by || lo.y > b.max.y + by || b.min.y > hi.y + by);
+        if self.squares.is_empty() {
+            return self.boxes.iter().enumerate().filter(|(_, b)| near(b)).map(|(i, _)| i).collect();
+        }
+        let more = Vec2::new(by, by);
+        let held = self.under(lo - more, hi + more).into_iter().filter_map(|k| self.squares.get(k)).flatten().chain(&self.long);
+        let mut out: Vec<usize> = held.map(|i| *i as usize).filter(|i| self.boxes.get(*i).is_some_and(near)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// The boundary pieces `kept` as regions, when they close into loops that hold every one of
@@ -497,15 +560,10 @@ pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Re
             let mut of_b = Vec::new();
             pieces_by_side(b, a, true, false, None, &mut of_b)?;
             pieces_by_side(b, a, false, false, None, &mut of_b)?;
-            let sides: Vec<(&Seg2, _)> = less.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+            let sides: Vec<&Seg2> = less.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).collect();
+            let boxes = Boxes::new(sides.iter().map(|s| s.bounds()).collect());
             let within = |m: Vec2| {
-                let near = sides.iter().any(|(s, b)| {
-                    m.x >= b.min.x - SURELY_APART
-                        && m.x <= b.max.x + SURELY_APART
-                        && m.y >= b.min.y - SURELY_APART
-                        && m.y <= b.max.y + SURELY_APART
-                        && s.distance_to(m) < SURELY_APART
-                });
+                let near = boxes.near(m, m, SURELY_APART).into_iter().any(|i| sides.get(i).is_some_and(|s| s.distance_to(m) < SURELY_APART));
                 !near && less.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0
             };
             (!of_b.iter().any(|piece| within(piece.seg.mid()))).then_some(less)
@@ -776,23 +834,15 @@ fn runs_along(piece: &Seg2, side: &Seg2) -> Option<Along> {
 /// within [`SURELY_APART`] of `other`'s boundary and the piece does not run along just one side.
 fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool, shared: Option<Along>, kept: &mut Vec<Piece>) -> Option<()> {
     let places: Vec<Places<'_>> = other.iter().map(Places::new).collect();
-    let sides: Vec<(&Seg2, _)> = other.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    let sides: Vec<&Seg2> = other.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).collect();
+    let boxes = Boxes::new(sides.iter().map(|s| s.bounds()).collect());
     for c in of.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs) {
         let len = c.length();
         if !(len.is_finite() && len > SHORT) {
             return None;
         }
         let a = c.bounds();
-        let near: Vec<&Seg2> = sides
-            .iter()
-            .filter(|(_, b)| {
-                !(a.min.x > b.max.x + SURELY_APART
-                    || b.min.x > a.max.x + SURELY_APART
-                    || a.min.y > b.max.y + SURELY_APART
-                    || b.min.y > a.max.y + SURELY_APART)
-            })
-            .map(|(s, _)| *s)
-            .collect();
+        let near: Vec<&Seg2> = boxes.near(a.min, a.max, SURELY_APART).into_iter().filter_map(|i| sides.get(i)).copied().collect();
         let mut cuts = vec![0.0, 1.0];
         for other in &near {
             for p in seg_meets_seg(c, other) {

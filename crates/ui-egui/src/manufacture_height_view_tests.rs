@@ -39,6 +39,16 @@ fn a_form_with_passes_shows_its_four_heights_and_a_drag_types_the_value() {
     assert_ne!(f.filled.top.as_deref(), Some(f.top.as_str()));
 }
 
+/// Top and Bottom at one height (a contour picked on the part's top) still read as two names.
+#[test]
+fn names_at_one_height_go_one_under_another() {
+    assert_eq!(one_under_another(&[10.0, 30.0, 50.0], 12.0), [10.0, 30.0, 50.0]);
+    assert_eq!(one_under_another(&[10.0, 22.0, 34.0, 34.0], 12.0), [10.0, 22.0, 34.0, 46.0]);
+    assert_eq!(one_under_another(&[34.0, 40.0, 34.0, 10.0], 12.0), [34.0, 58.0, 46.0, 10.0]);
+    assert_eq!(one_under_another(&[5.0; 4], 12.0), [5.0, 17.0, 29.0, 41.0], "looking straight down");
+    assert!(one_under_another(&[], 12.0).is_empty());
+}
+
 #[test]
 fn a_box_that_does_not_read_draws_no_plane() {
     let mut app = app_with_form(StrategyChoice::Contour);
