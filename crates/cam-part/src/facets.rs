@@ -4,7 +4,7 @@
 //! A part check asks the signed distance at many points where the tool runs along the part's
 //! walls; on the exact part each such point is a kernel classification (a ray cast through the
 //! faces), milliseconds a point, and a 3D Adaptive along a plate's walls never finished (George's
-//! job 102936, 2026-12-09). George chose facets within tolerance for everything (2026-12-08), so:
+//! a big plate, 2026-12-09). George chose facets within tolerance for everything (2026-12-08), so:
 //!
 //! - the part is meshed at `chord` (a small share of the check's tolerance), and the mesh is used
 //!   only when it is closed and consistently turned (every edge between exactly two triangles,

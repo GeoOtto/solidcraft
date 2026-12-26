@@ -605,7 +605,7 @@ fn samples(path: &Path, turn_by: f64, options: &ReplayOptions) -> Result<usize, 
 /// placed yet: the program's safe start (`G53 Z0.`, then the tool change, before the first
 /// X Y move; or a retract after a move the reader could not follow). The tool only climbs to the
 /// top of its travel, which nothing the program put there can be above, and where X and Y are
-/// is not the program's to check (Paul's 2-10865 look-alike, 2026-12-19: "Line 11 not checked
+/// is not the program's to check (Paul's look-alike of a shop part, 2026-12-19: "Line 11 not checked
 /// on the machine: not every axis has been placed yet" on every program). Nothing is sampled, so
 /// nothing is swept across it: the next sample starts a run.
 fn z_home_unplaced(ax: &Axes, st: &mut State) -> bool {
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn the_programs_safe_start_at_z_home_is_not_listed_as_not_checked() {
         // Every posted program starts `G53 Z0.`, then the tool change, before its first X Y move
-        // (Paul's 2-10865 look-alike: "not every axis has been placed yet" on each program). Z
+        // (Paul's look-alike of a shop part: "not every axis has been placed yet" on each program). Z
         // only climbs to the top of its travel there: nothing to check, nothing listed, and the
         // first sample starts a run, so nothing is swept from a place not known.
         let home = NcAxes { z: Some(0.0), ..NcAxes::default() };
@@ -999,7 +999,7 @@ mod tests {
 
     /// A helix down in half turns, each posted to 4 places in inch: every end is off the start's
     /// circle by the rounding alone. Each arc ends where it was posted, so the next starts there,
-    /// and the rounding never adds up into an arc that is "not on one circle" (MD995101S plate,
+    /// and the rounding never adds up into an arc that is "not on one circle" (a thin plate,
     /// 3D Adaptive entry helix, 2026-12-21).
     #[test]
     fn a_long_posted_inch_helix_is_followed_to_the_end() {

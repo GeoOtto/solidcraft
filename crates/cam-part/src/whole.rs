@@ -4,7 +4,7 @@
 //! The facets say it only for a cylinder further than their slack from every triangle, and the
 //! slack carries the body's tolerance: on an imported part modelled to 0.01 mm it is above
 //! anything a tool may be shrunk by at a 0.01 mm check, so a tool standing on a wall was never
-//! cleared whole and every pose went to the cell search (George's 102936: 6.26 M cells for a
+//! cleared whole and every pose went to the cell search (the shop's big plate: 6.26 M cells for a
 //! contour of 37 moves). A face lies on its surface and inside its box, so a cylinder that
 //! holds no point of the untrimmed surface inside that box holds no point of the face:
 //! - a plane: the cylinder is all on one side of it;
