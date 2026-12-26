@@ -30,7 +30,7 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
     DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
-    Leads, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs,
+    Leads, LoopSide, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs,
     ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -1584,7 +1584,7 @@ impl OperationForm {
                 self.face_ends_tool = doc.manufacture.tool(&self.tool).map_or(0.0, |t| t.diameter);
                 self.read_passes(doc, passes);
             }
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain, sides: _ } => {
+            Strategy::Contour2d { edges, passes, side, sides, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -1598,6 +1598,12 @@ impl OperationForm {
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.side_set = true;
                 self.sided = edges.iter().cloned().collect();
+                self.sides.clear();
+                for LoopSide { edge, side } in sides {
+                    if let Some(at) = SIDES.iter().position(|x| x == side).filter(|_| edges.contains(edge)) {
+                        self.sides.entry(edge.clone()).or_insert(at);
+                    }
+                }
                 self.read_passes(doc, passes);
                 // One pass at full depth is left to follow the heights. One saved deeper than the
                 // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
@@ -2946,6 +2952,7 @@ impl OperationForm {
                 let finish_passes = whole(&self.finish_passes, tr!("ui.cam_op_finish_passes"))?;
                 let finish_stepover = if finish_passes > 0 { len(&self.finish_stepover, tr!("ui.cam_op_finish_stepover").to_string())? } else { 0.0 };
                 Strategy::Contour2d {
+                    sides: self.loop_sides(&geometry),
                     edges: geometry,
                     passes: passes()?,
                     side: SIDES.get(self.side).copied().unwrap_or(Side::Outside),
@@ -2955,7 +2962,6 @@ impl OperationForm {
                     tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
-                    sides: Vec::new(),
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -3715,6 +3721,18 @@ impl OperationForm {
     /// The side of the contour pick `pick`.
     pub(crate) fn side_of(&self, pick: &str) -> usize {
         self.sides.get(pick).copied().unwrap_or(self.side)
+    }
+
+    /// The loops of `picks` not on [`Self::side`], each under the first of its picks.
+    fn loop_sides(&self, picks: &[String]) -> Vec<LoopSide> {
+        let later = |i: usize| self.shown.rows.iter().any(|r| r.refs.contains(&i) && r.refs.first() != Some(&i));
+        let listed = picks.iter().enumerate().filter(|(i, _)| !later(*i));
+        listed
+            .filter_map(|(_, pick)| {
+                let side = SIDES.get(self.side_of(pick)).copied()?;
+                (self.side_of(pick) != self.side).then(|| LoopSide { edge: pick.clone(), side })
+            })
+            .collect()
     }
 
     /// Puts the loop of pick row `row` on `side`. Where it is the only one, that is the contour's own.

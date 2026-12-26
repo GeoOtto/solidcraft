@@ -6127,6 +6127,21 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     set_open_chain(&mut form, false);
     let sides: Vec<usize> = form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect();
     assert_eq!(sides, [2, 0, 0], "Open chain on and off again changes none");
+    // Saved and opened again each loop is on its side: the file names only those off the toolpath's own.
+    form.top = "20 mm".into();
+    form.bottom = "10 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let kind = &p2["setups"][0]["operations"][0]["kind"];
+    let off: Vec<(&str, usize)> = form.shown.rows.iter().map(|r| form.geometry[r.refs[0]].as_str()).map(|e| (e, form.side_of(e))).collect();
+    let off: Vec<Value> = off.iter().filter(|(_, side)| *side != form.side).map(|(e, side)| json!({"edge": e, "side": SIDES[*side]})).collect();
+    assert!(!off.is_empty());
+    assert_eq!((&kind["side"], &kind["sides"]), (&json!(SIDES[form.side]), &json!(off)));
+    let mut back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    refresh_shown(&app, &mut back);
+    let sides: Vec<usize> = back.shown.rows.iter().map(|r| back.side_of(&back.geometry[r.refs[0]])).collect();
+    assert_eq!(sides, [2, 0, 0], "as saved: {:?}", back.sides);
     // A loop taken out takes its side with it.
     let gone: Vec<usize> = form.shown.rows[0].refs.clone();
     let mut at = 0;
