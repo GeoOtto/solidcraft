@@ -1805,7 +1805,7 @@ fn a_finishs_rapids_see_stock_only_the_shank_or_the_holder_would_meet() {
         (fed.changed, moves.iter().map(|m| m.to[2]).fold(f64::MIN, f64::max))
     };
     let (changed, over) = across(11.0);
-    assert!(changed > 0 && over >= 12.25 && over < 12.26, "{changed} {over}");
+    assert!(changed > 0 && (12.25..12.26).contains(&over), "{changed} {over}");
     assert_eq!(across(12.26), (0, 12.26));
 }
 
