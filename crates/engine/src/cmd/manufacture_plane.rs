@@ -431,6 +431,18 @@ pub struct ChainEnds {
     pub side: Option<i8>,
 }
 
+impl ChainEnds {
+    /// Whether the edge ends where it starts, as a whole circle does.
+    fn comes_round(&self) -> bool {
+        same_vertex(self.at[0], self.at[1])
+    }
+}
+
+/// Whether two edge ends are one vertex ([`JOIN_MM`]).
+fn same_vertex(a: [f64; 3], b: [f64; 3]) -> bool {
+    dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM
+}
+
 /// One click's chain of edges ([`walk_chain`], [`edge_chain`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Chain {
@@ -510,12 +522,11 @@ fn smooth(arrive: [f64; 3], leave: [f64; 3]) -> bool {
 /// ends, `None` for one that can't be read or is never to be taken (a seam). Clicking either
 /// end of a chain gives the same edges.
 pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) -> bool) -> Chain {
-    let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
     let Some(Some(first)) = edges.get(start) else { return Chain::one(start) };
     let mut seen = vec![false; edges.len()];
     seen[start] = true;
     let mut count = 1;
-    let (mut closed, mut capped) = (near(first.at[0], first.at[1]), false);
+    let (mut closed, mut capped) = (first.comes_round(), false);
     // Each half: (edge, whether the chain runs along it end to start).
     let mut ways: [Vec<(usize, bool)>; 2] = [Vec::new(), Vec::new()];
     for (way, end) in [(0, 1usize), (1, 0usize)] {
@@ -528,11 +539,11 @@ pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) 
             let mut smooth_ways = 0;
             for (c, ends) in edges.iter().enumerate() {
                 let Some(ends) = ends else { continue };
-                if c == cur || near(ends.at[0], ends.at[1]) {
+                if c == cur || ends.comes_round() {
                     continue;
                 }
                 for s in 0..2 {
-                    if near(ends.at[s], point) && smooth(arrive, ends.out[s]) {
+                    if same_vertex(ends.at[s], point) && smooth(arrive, ends.out[s]) {
                         smooth_ways += 1;
                         next = Some((c, s));
                     }
@@ -715,6 +726,17 @@ fn run_through(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>,
     let all = b.edge_points();
     let q = solidcraft_kernel::query::Query::of(&b.body);
     let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
+    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
+    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
+    if level && hi0 - lo0 > LEVEL_MM {
+        return Chain::one(edge);
+    }
+    let ends_of = |e: usize| chain_ends(&q, all.get(e).map(|(_, p)| p), e);
+    // A whole circle goes nowhere, so the body's other edges aren't read for it: a plate has
+    // hundreds of holes, each asked about by itself.
+    if ends_of(edge).is_some_and(|c| c.comes_round()) {
+        return Chain { closed: true, ..Chain::one(edge) };
+    }
     let seam = |e: usize| {
         let mut fs = q.edge_faces(e);
         let n = fs.len();
@@ -727,18 +749,13 @@ fn run_through(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>,
             if e != edge && seam(e) {
                 return None;
             }
-            let mut c = chain_ends(&q, all.get(e).map(|(_, p)| p), e)?;
+            let mut c = ends_of(e)?;
             if level {
                 c.side = wall_side(&q, e, &f);
             }
             Some(c)
         })
         .collect();
-    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
-    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
-    if level && hi0 - lo0 > LEVEL_MM {
-        return Chain::one(edge);
-    }
     let z0 = lo0;
     walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
 }
