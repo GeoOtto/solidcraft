@@ -6011,6 +6011,11 @@ pub(crate) fn is_probing(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
 }
 
+/// Whether `op` probes a fixture's own faces: it touches them on purpose.
+fn measures_a_fixture(op: &Operation) -> bool {
+    matches!(strategy_of(op), Some(Strategy::Probe(p)) if p.picks.iter().any(|p| matches!(p, solidcraft_doc::manufacture::model::ZeroPick::Fixture { .. })))
+}
+
 /// Adds `op`, which could not be made, to those a stock is cut without (`skipped`), with why. A
 /// probe operation takes nothing off, so the stock lacks nothing by it and it isn't named.
 fn leave_out(skipped: &mut Vec<(String, String)>, op: &Operation, why: String) {
@@ -7578,8 +7583,24 @@ pub(crate) fn library_fixture_hits(
     if !keepout.extent().is_some_and(reached) {
         return Ok((Vec::new(), false, unread));
     }
-    let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
-    Ok((hits, more, unread))
+    // A probing goes down every side it measures: at each of those places, as Generate looked, so a
+    // jaw moved in since is met here too (Verify Vera, 2026-12-26).
+    let (moves, from) = solidcraft_cam_toolpath::probe::as_run(&t.moves, measures_a_fixture(op));
+    let (mut hits, more) =
+        solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
+    for h in &mut hits {
+        h.move_index = from.get(h.move_index).copied().unwrap_or(h.move_index);
+    }
+    // One cycle that meets a fixture on its way in and out is one hit, the deepest.
+    let mut one: Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit> = Vec::with_capacity(hits.len());
+    for h in hits {
+        match one.iter_mut().rev().take_while(|o| o.move_index == h.move_index).find(|o| o.fixture == h.fixture && o.body == h.body) {
+            Some(o) if o.depth >= h.depth => {}
+            Some(o) => *o = h,
+            None => one.push(h),
+        }
+    }
+    Ok((one, more, unread))
 }
 
 /// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`

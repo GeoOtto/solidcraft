@@ -215,13 +215,22 @@ pub struct ProbeTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObstacleKind {
     Part,
-    /// A fixture with a face picked on it (`Probe::picks`), all of its bodies.
+    /// The fixture body a face was picked on (`Probe::picks`).
+    Touched,
+    /// The other bodies of that fixture. A touch may reach them as well, but the ball is told when
+    /// it comes close to one: a vise's bed under the jaw probed, or its other jaw.
     Picked,
     Fixture,
 }
 
 /// Every kind: what a move that touches nothing keeps clear of.
-const ANY: [ObstacleKind; 3] = [ObstacleKind::Part, ObstacleKind::Picked, ObstacleKind::Fixture];
+const ANY: [ObstacleKind; 4] = [ObstacleKind::Part, ObstacleKind::Touched, ObstacleKind::Picked, ObstacleKind::Fixture];
+
+/// What a touch may run into.
+const MEASURED: [ObstacleKind; 3] = [ObstacleKind::Part, ObstacleKind::Touched, ObstacleKind::Picked];
+
+/// What the ball is kept [`FIXTURE_GAP`] over, and told when it passes close beside.
+const NEAR: [ObstacleKind; 2] = [ObstacleKind::Picked, ObstacleKind::Fixture];
 
 /// A solid as a prism in the toolpath's frame: `regions` (XY) from `bottom` to `top` (Z). A solid
 /// that is not a prism is given as a stack of them.
@@ -722,7 +731,7 @@ impl<'a, K: Regions> Surroundings<'a, K> {
     fn fixture_under(&self, path: &[(Vec2, Vec2)], radius: f64, under: f64) -> Result<Option<&'a Obstacle>, ToolpathError> {
         let mut highest: Option<&Obstacle> = None;
         for (oi, o) in self.obstacles.iter().enumerate() {
-            if o.kind != ObstacleKind::Fixture || o.top > under || highest.is_some_and(|h| h.top >= o.top) {
+            if !NEAR.contains(&o.kind) || o.top > under || highest.is_some_and(|h| h.top >= o.top) {
                 continue;
             }
             for (ri, region) in o.regions.iter().enumerate() {
@@ -737,6 +746,34 @@ impl<'a, K: Regions> Surroundings<'a, K> {
             }
         }
         Ok(highest)
+    }
+
+    /// The fixture closest beside the ball of `r` on the tip's straight moves `path`, and how far
+    /// from its side, mm: one less than [`FIXTURE_GAP_TYPED`] from it there, and up to less than
+    /// that under the tip or higher. One right under the ball is [`Surroundings::fixture_under`]'s.
+    fn fixture_beside(&self, path: &[(Vec3, Vec3)], r: f64) -> Result<Option<(&'a Obstacle, f64)>, ToolpathError> {
+        let mut closest: Option<(&Obstacle, f64)> = None;
+        for (oi, o) in self.obstacles.iter().enumerate().filter(|(_, o)| NEAR.contains(&o.kind)) {
+            for (a, b) in path {
+                if o.top <= a[2].min(b[2]) - FIXTURE_GAP_TYPED + CLEAR {
+                    continue;
+                }
+                let (p, q) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+                for (ri, region) in o.regions.iter().enumerate() {
+                    let within = |gap: f64| self.meets((oi, ri), region, p, q, r + gap - CLEAR);
+                    let (mut clear, mut met) = (0.0, closest.map_or(FIXTURE_GAP_TYPED, |c| c.1));
+                    if !within(met)? || within(clear)? {
+                        continue;
+                    }
+                    while met - clear > CLEAR {
+                        let mid = (clear + met) / 2.0;
+                        if within(mid)? { met = mid } else { clear = mid }
+                    }
+                    closest = Some((o, met));
+                }
+            }
+        }
+        Ok(closest)
     }
 
     /// Whether the band of `radius` round the line from `p` to `q` overlaps `region`.
@@ -824,6 +861,51 @@ fn checked_past(cycle: &ProbeCycle, q: f64) -> f64 {
     if matches!(cycle, ProbeCycle::Bore { .. }) { q.min(WALL_MARGIN) } else { q }
 }
 
+/// Ends each touch of an expanded cycle (a move the next one undoes) that starts at `from` `by`
+/// sooner.
+fn stop_short(run: &mut [Move], from: Vec3, by: f64) {
+    use solidcraft_math::prelude::*;
+    let mut here = from;
+    for k in 0..run.len() {
+        let Some(to) = run.get(k).map(|m| m.to) else { return };
+        if run.get(k + 1).is_some_and(|n| same(n.to, here))
+            && let Some(m) = run.get_mut(k)
+        {
+            let d = sub(to, here);
+            let back = (by / d[0].det_hypot(d[1]).det_hypot(d[2]).max(f64::MIN_POSITIVE)).min(1.0);
+            m.to = std::array::from_fn(|i| to[i] - d[i] * back);
+        }
+        here = to;
+    }
+}
+
+/// `moves` with each probing cycle as the straight moves its tip makes, down every side it
+/// touches, as far as [`probe`] looks at them; and the move each came from. For a check that
+/// reads moves by where they end: a cycle's own move only says where it starts.
+/// `to_the_touch`: a cycle that measures a fixture runs into it, so it ends just short of it.
+#[must_use]
+pub fn as_run(moves: &[Move], to_the_touch: bool) -> (Vec<Move>, Vec<usize>) {
+    let (mut out, mut from) = (Vec::with_capacity(moves.len()), Vec::with_capacity(moves.len()));
+    let mut put = |i: usize, m: Move| {
+        out.push(m);
+        from.push(i);
+    };
+    for (i, m) in moves.iter().enumerate() {
+        put(i, if m.kind == MoveKind::ProbeMove { Move { kind: MoveKind::Linear, ..m.clone() } } else { m.clone() });
+        let MoveKind::Probe { cycle, overtravel, clearance, stylus_radius, .. } = &m.kind else { continue };
+        let past = if to_the_touch { CLEAR } else { checked_past(cycle, *overtravel) };
+        // A cycle that can't be read is refused where it is made and posted.
+        let mut run = cycle.expanded(m.to, *stylus_radius, past, *clearance, m.feed).unwrap_or_default();
+        if to_the_touch {
+            stop_short(&mut run, m.to, past + TOUCH_TOL);
+        }
+        for m in run {
+            put(i, m);
+        }
+    }
+    (out, from)
+}
+
 /// Whether the expanded cycle meets anything but its own touches, `q` the overtravel it was
 /// expanded with.
 fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64) -> Result<bool, ToolpathError> {
@@ -847,8 +929,8 @@ fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Mo
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             let back = (q + TOUCH_TOL) / len.max(f64::MIN_POSITIVE);
             let short = if back < 1.0 { [to[0] - d[0] * back, to[1] - d[1] * back, to[2] - d[2] * back] } else { from };
-            if around.hits(from, short, stylus, &[ObstacleKind::Part, ObstacleKind::Picked])?
-                || around.hits(from, to, body, &[ObstacleKind::Part, ObstacleKind::Picked])?
+            if around.hits(from, short, stylus, &MEASURED)?
+                || around.hits(from, to, body, &MEASURED)?
                 || around.hits(from, to, bands, &[ObstacleKind::Fixture])?
             {
                 return Ok(true);
@@ -1076,6 +1158,19 @@ pub fn probe<K: Regions>(
             };
             findings.push(Finding { at: p.at, kind });
         }
+        // A vise's place is as uncertain sideways as in height. Up to that far short of the touch:
+        // what is flush with the wall, or behind a thin one, is not beside the ball.
+        let mut run = p.cycle.expanded(p.start, r, CLEAR, rc, feed).map_err(ToolpathError::Probe)?;
+        stop_short(&mut run, p.start, CLEAR + FIXTURE_GAP_TYPED);
+        let tips: Vec<Vec3> = [over, p.start].into_iter().chain(run.iter().map(|m| m.to)).collect();
+        let path: Vec<(Vec3, Vec3)> = tips.iter().copied().zip(tips.iter().copied().skip(1)).collect();
+        if let Some((o, gap)) = around.fixture_beside(&path, r)? {
+            let why = format!(
+                "The probe's ball passes only {{}} beside {}. Check where the fixture stands on the table, or type a smaller depth",
+                plain(&o.name)
+            );
+            findings.push(Finding { at: p.at, kind: FindingKind::ProbeWarning { why, lengths: vec![gap] } });
+        }
         // One cycle corrects the tool: a second hole measured in the same operation reads the
         // same error again, so correcting from it too would move the offset twice. The rest are
         // checked to the same limit.
@@ -1123,6 +1218,10 @@ pub fn tip_box<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget]
         }
     }
     low[2] -= WALL_MARGIN.max(FIXTURE_GAP);
+    for i in 0..2 {
+        low[i] -= FIXTURE_GAP_TYPED;
+        high[i] += FIXTURE_GAP_TYPED;
+    }
     low.iter().chain(&high).all(|v| v.is_finite()).then_some((low, high))
 }
 

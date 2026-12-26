@@ -522,7 +522,7 @@ impl<'a> Standing<'a> {
         &self,
         solids: &FixtureSolids,
         around: &mut Around,
-        kind: &dyn Fn(&String) -> ObstacleKind,
+        kind: &dyn Fn(&str, &str) -> ObstacleKind,
         stop: Stop<'_>,
     ) -> Result<Vec<FindingKind>, String> {
         let mut unread: Vec<(&String, String)> = Vec::new();
@@ -530,7 +530,7 @@ impl<'a> Standing<'a> {
             if stopped(stop) {
                 return Err(STOPPED.into());
             }
-            let added = self.placed(&x.body, &x.solid).and_then(|b| around.add_exact(&b, kind(&x.fixture)));
+            let added = self.placed(&x.body, &x.solid).and_then(|b| around.add_exact(&b, kind(&x.fixture, &x.body)));
             if let Err(why) = added
                 && !unread.iter().any(|(id, _)| *id == &x.fixture)
             {
@@ -1052,7 +1052,7 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read, and each fixture body of the design, is
+///   [`ObstacleKind::Picked`], the body it is on as [`ObstacleKind::Touched`]. Each library fixture read, and each fixture body of the design, is
 ///   named in `g.probe_checked`. A library fixture whose solid the kernel can't section near the
 ///   probe is in a finding as not checked, with why; the others are named as unchecked by the
 ///   strategy, as before.
@@ -1093,7 +1093,7 @@ pub(super) fn read(
         used.extend(soft_jaws::held(setup, st).bodies.into_iter().map(|(name, _)| name));
     }
     let mut left: Vec<String> = Vec::new();
-    let mut picked: Vec<String> = Vec::new();
+    let mut picked: Vec<(String, String)> = Vec::new();
     let mut said = Vec::new();
     // Read again whenever an operation before this one changes (`reads_earlier`).
     let on_left = matches!(setup.stock, Stock::FromSetup { .. }) && settings.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
@@ -1141,7 +1141,7 @@ pub(super) fn read(
                 if standing.turned_away(&f, &feature, frame) && !said.iter().any(|k| matches!(k, FindingKind::ProbeTurnedJaw { jaw } if *jaw == f.name)) {
                     said.push(FindingKind::ProbeTurnedJaw { jaw: f.name.clone() });
                 }
-                picked.extend(f.fixture);
+                picked.extend(f.fixture.map(|id| (id, f.body.name.clone())));
                 if !g.probe_targets.iter().any(|t| same_bore(&t.feature, &feature)) {
                     g.probe_targets.push(ProbeTarget { name: f.name, feature });
                 }
@@ -1206,12 +1206,21 @@ pub(super) fn read(
             }
         }
         for b in setup.fixture_bodies.iter().filter_map(|n| st.body(n)) {
-            around.add(b, if picked.contains(&b.name) { ObstacleKind::Picked } else { ObstacleKind::Fixture })?;
+            around.add(b, if picked.iter().any(|(id, _)| *id == b.name) { ObstacleKind::Touched } else { ObstacleKind::Fixture })?;
             used.push(b.name.clone());
         }
     }
     if let Ok(solids) = &standing.fixtures {
-        let kind = |id: &String| if picked.contains(id) { ObstacleKind::Picked } else { ObstacleKind::Fixture };
+        let kind = |id: &str, body: &str| {
+            let on = |own: bool| picked.iter().any(|(f, b)| f == id && (!own || b == body));
+            if on(true) {
+                ObstacleKind::Touched
+            } else if on(false) {
+                ObstacleKind::Picked
+            } else {
+                ObstacleKind::Fixture
+            }
+        };
         let began = web_time::Instant::now();
         said.extend(standing.keep_clear_of(solids, &mut around, &kind, stop)?);
         stage_times::print("probe: the fixtures sliced where it goes", began.elapsed().as_secs_f64());
