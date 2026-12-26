@@ -1102,7 +1102,7 @@ fn match_one(
         None
     };
     // A plain length with no diameter sign: a nearer hole position beats a round size's kind
-    // ("6.2" from a face to a hole whose drill is 6.3).
+    // ("6.2" from a face to a hole whose drill is 6.24).
     let round = |f: &Candidate| matches!(f.what.as_str(), "diameter" | "hole" | "counterbore" | "countersink");
     let chosen = match chosen {
         Some(i)
