@@ -454,7 +454,7 @@ const HOP_CLEAR: f64 = 0.508;
 
 /// The height, under `link_z`, a tool at `end` may cross at to over `to`: the lowest of
 /// [`LOW_HOPS`] over the higher of the two proved [`HOP_CLEAR`] clear of the part. A lift to the link height goes
-/// over the raw stock's top and back for every pass (P-4142, 2026-12-23: 12,600 of them). `None`
+/// over the raw stock's top and back for every pass (12,600 of them on one comparison part). `None`
 /// where none is, or where going up is quicker: down there the tool crosses at the link feed, not at
 /// a rapid ([`crate::hop`]).
 #[allow(clippy::too_many_arguments)]

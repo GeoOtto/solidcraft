@@ -1203,7 +1203,7 @@ fn made<K: Regions>(
             let keep = fixtures.map(|fx| fixtures::KeepOut::new(fx, tool, passes));
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             // A floor running out to the part's open edge (a slot across the part): carried out
-            // past the stock, so the passes run the walls off both ends (Paul's 2-10865
+            // past the stock, so the passes run the walls off both ends (the trial part's
             // look-alike, 2026-12-19: the shop's slot contour runs the whole slot).
             let mut opened_notes = Vec::new();
             let mut entry = entry;
