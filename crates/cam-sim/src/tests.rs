@@ -6868,8 +6868,17 @@ fn plunges_to(tool: &Tool, before: &[Move], lean: f64, to: f64, erode: crate::si
     let mut moves = vec![rapid([50.0, 20.0, 30.0])];
     moves.extend(before.iter().cloned());
     moves.extend([rapid([50.0, 20.0, 30.0]), line([50.0 + lean, 20.0, to]), line([70.0, 20.0, to])]);
-    let r = crate::sim::simulate_eroded(&path(moves), tool, &mut stock, &SimOptions::default(), erode).unwrap();
-    r.plunges.iter().map(|p| (p.move_index, p.depth)).collect()
+    let path = path(moves);
+    let r = crate::sim::simulate_eroded(&path, tool, &mut stock, &SimOptions::default(), erode).unwrap();
+    let said: Vec<(usize, f64)> = r.plunges.iter().map(|p| (p.move_index, p.depth)).collect();
+    // The quick look at the moves alone says the same.
+    let top = |x: f64, y: f64| ((0.0..=100.0).contains(&x) && (0.0..=40.0).contains(&y)).then_some(20.0);
+    let glance = crate::at_a_glance(&path, tool, &top);
+    assert!(
+        glance.len() == said.len() && glance.iter().zip(&said).all(|(g, s)| g.move_index == s.0 && near(g.depth, s.1, 1e-6)),
+        "{glance:?} {said:?}"
+    );
+    said
 }
 
 #[test]

@@ -764,15 +764,25 @@ fn a_tool_that_is_not_center_cutting_feeding_straight_down_into_stock_is_one_red
     assert!((deep - 3.0).abs() < 0.1 && words.ends_with(" mm deep"), "{found:?}");
     assert_eq!((found[0].move_index, found[0].also_at.as_slice()), (Some(1), [5].as_slice()), "{found:?}");
     assert!(crate::cmd::manufacture_stock_check::holds(&found[0].kind) && !found[0].may_touch);
+    // Post, before any stock check, says the same of the setup's first toolpath from its moves alone.
+    let glance = |s: &Session, setup: &solidcraft_doc::manufacture::model::Setup, path: &Toolpath| {
+        let own = [(op.clone(), std::sync::Arc::new(path.clone()))];
+        super::super::manufacture_stock_check::plunges_at_a_glance(&s.doc.manufacture, setup, &own, DisplayUnits::Millimetres.into())
+    };
+    let quick = glance(&s, &setup, &path).unwrap();
+    assert_eq!((&quick.message, quick.move_index, &quick.also_at), (&found[0].message, found[0].move_index, &found[0].also_at));
+    let mut second = setup.clone();
+    second.operations.insert(0, solidcraft_doc::manufacture::model::Operation { id: "before".into(), ..second.operations[0].clone() });
+    assert!(glance(&s, &second, &path).is_none(), "what the one before it left isn't known");
     // Where making the toolpath already said so, it isn't said twice.
     let mut told = path.clone();
     told.findings.push(solidcraft_doc::manufacture::model::Finding {
         at: [10.0, 10.0, 18.0],
         kind: solidcraft_doc::manufacture::model::FindingKind::StraightIntoStock { depth: 2.0 },
     });
-    assert!(said(&s, &told).is_empty());
+    assert!(said(&s, &told).is_empty() && glance(&s, &setup, &told).is_none());
     center(&mut s, true);
-    assert!(said(&s, &path).is_empty());
+    assert!(said(&s, &path).is_empty() && glance(&s, &setup, &path).is_none());
 }
 
 /// Writes `setup` (changed in a test) back into the design.
@@ -2693,6 +2703,8 @@ fn a_post_that_leaves_the_checks_out_writes_at_once_and_carries_what_was_found()
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true}));
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(alerts.contains(&super::NOT_CHECKED_AT_POST), "{alerts:?}");
+    let down = |r: &Value| r["alerts"].as_array().unwrap().iter().filter(|a| a.as_str().is_some_and(|a| a.contains("isn't center cutting"))).count();
+    assert_eq!(down(&r), 0, "{r}");
     // A check that found nothing: no red line of its own.
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "skip_checks": true, "found": []}));
     assert!(!r["alerts"].as_array().unwrap().iter().any(|a| a.as_str() == Some(super::NOT_CHECKED_AT_POST)), "{r}");

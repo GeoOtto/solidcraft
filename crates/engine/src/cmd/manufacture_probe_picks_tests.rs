@@ -410,6 +410,22 @@ fn said(s: &Session, op: &Value, t: &Toolpath) -> usize {
     hits.iter().map(|h| h.move_index).collect::<std::collections::BTreeSet<_>>().len()
 }
 
+/// A vise whose file is gone since the probing was made is said for it as for a cut, never read as
+/// clear (Verify Vera, 2026-12-26).
+#[test]
+fn a_probing_beside_a_vise_that_cannot_be_read_any_more_is_not_clear() {
+    let dir = folder();
+    let mut s = job(blank(), Some(on_parallels()), dir.path());
+    let sides = [ZeroPick::Stock { geometry: face("-x") }, ZeroPick::Stock { geometry: face("+x") }];
+    let (op, t) = made(&mut s, "web_x", &sides, None);
+    assert_eq!((cycles(&t).len(), said(&s, &op, &t)), (1, 0));
+    s.cam_fixture_folder = Some(dir.path().join("gone").to_string_lossy().into_owned());
+    let toolpaths = [(op.as_str().unwrap().to_string(), Arc::new(t))];
+    let (hits, unchecked) = super::super::manufacture_output::issues_with(&s, setup(&s), &toolpaths);
+    assert!(hits.is_empty(), "{hits:?}");
+    assert!(unchecked.iter().any(|w| w.contains("could not be read, so nothing checks against it")), "{unchecked:?}");
+}
+
 fn block(s: &mut Session, name: &str, [length, width, height]: Point, corner: Point) {
     run(s, "solid.box", json!({"length": length, "width": width, "height": height, "corner": corner, "operation": "new_body", "body_name": name}));
 }
