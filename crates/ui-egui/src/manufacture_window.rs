@@ -1783,9 +1783,9 @@ pub(crate) enum RowAction {
     },
 }
 
-/// A setup row's right-click menu; `setups` are the program's, for the number of its next part.
+/// A setup row's right-click menu; `setups` are the program's, for the name of its next part.
 pub(crate) fn setup_menu(id: &str, setups: &[solidcraft_engine::doc::manufacture::model::Setup]) -> Vec<(ui_kit::Item, RowAction)> {
-    let part = solidcraft_engine::cmd::manufacture_next_part::split(setups, id).map_or(2, |s| s.number).to_string();
+    let part = solidcraft_engine::cmd::manufacture_next_part::split(setups, id).map(|s| s.name).unwrap_or_default();
     vec![
         (ui_kit::Item::action("cam:edit", tr!("ui.cam.edit"), "edit"), RowAction::EditSetup(id.into())),
         (ui_kit::Item::action("cam:new_operation", tr!("cmd.cam.operation.create"), "cam_program"), RowAction::NewOperation(id.into())),
@@ -1804,7 +1804,7 @@ pub(crate) fn setup_menu(id: &str, setups: &[solidcraft_engine::doc::manufacture
         ),
         // OP50 into OP50-1 and OP50-2 (George, 2026-12-26: "rightclick on the setup and make part 2").
         (
-            ui_kit::Item::action("cam:next_part", &tr!("ui.cam.next_part", number = &part), "copy"),
+            ui_kit::Item::action("cam:next_part", &tr!("ui.cam.next_part", name = &part), "copy"),
             RowAction::Run("cam.setup.next_part", json!({ "setup": id })),
         ),
         (ui_kit::Item::action("cam:save_template", tr!("cmd.cam.setup.save_template"), "cam_template"), RowAction::SaveTemplate(id.into())),
@@ -1929,11 +1929,12 @@ pub(crate) enum SeveralAction {
     Eyes(bool),
 }
 
-/// The row's menu, when it is open: what was picked in it.
-fn row_menu<A>(response: &egui::Response, menu: Vec<(ui_kit::Item, A)>) -> Option<A> {
+/// The row's menu, when it is open: what was picked in it. `menu` is only asked for then.
+fn row_menu<A>(response: &egui::Response, menu: impl FnOnce() -> Vec<(ui_kit::Item, A)>) -> Option<A> {
     if !ui_kit::Menu::context_active(response) {
         return None;
     }
+    let menu = menu();
     let items: Vec<ui_kit::Item> = menu.iter().map(|(item, _)| item.clone()).collect();
     let picked = ui_kit::Menu::context_items(response, &items)?;
     menu.into_iter().find(|(item, _)| item.id == picked.id).map(|(_, action)| action)
@@ -2061,6 +2062,17 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
                     let (from, to) = (sizes_shown(app, from.iter().copied()), sizes_shown(app, to.iter().copied()));
                     lines.push(Line::words(&tr!("ui.cam.setup_stock_caught_up", from = &from, to = &to), false));
                 }
+                SetupFinding::PieceNotCopied { fixture, jaws, from, .. }
+                    if solidcraft_engine::cmd::manufacture_fixture_piece::still_not_copied(&app.session, &setup.workholding, f) =>
+                {
+                    let fixture = solidcraft_cam_sheet::fixture_name(fixture, &setup.workholding);
+                    let words = if *jaws {
+                        tr!("ui.cam.jaws_not_copied", fixture = &fixture, from = from)
+                    } else {
+                        tr!("ui.cam.piece_not_copied", fixture = &fixture, from = from)
+                    };
+                    lines.push(Line::words(&words, true));
+                }
                 _ => {}
             }
         }
@@ -2174,7 +2186,7 @@ fn program_view(
         if row.double_clicked() {
             asked = Some(RowAction::EditSetup(id.clone()));
         }
-        if let Some(a) = row_menu(&row, setup_menu(&id, &app.session.doc.manufacture.setups)) {
+        if let Some(a) = row_menu(&row, || setup_menu(&id, &app.session.doc.manufacture.setups)) {
             asked = Some(a);
         }
         // A zero that followed an earlier setup's says so under the setup, until it is saved.
@@ -2282,7 +2294,7 @@ fn program_view(
             }
             if several {
                 let first = ops.iter().find(|o| together.iter().any(|t| t == *o)).copied().unwrap_or(&oid);
-                match row_menu(&row, several_menu(&together, &id, first, suppressed, was)) {
+                match row_menu(&row, || several_menu(&together, &id, first, suppressed, was)) {
                     Some(SeveralAction::Row(a)) => asked = Some(a),
                     Some(SeveralAction::Eyes(shown)) => {
                         let ops: Vec<&str> = together.iter().map(String::as_str).collect();
@@ -2290,7 +2302,7 @@ fn program_view(
                     }
                     None => {}
                 }
-            } else if let Some(a) = row_menu(&row, {
+            } else if let Some(a) = row_menu(&row, || {
                 let mut menu = operation_menu(&oid, &id, suppressed, &ops);
                 // After Edit, Generate and Simulate.
                 menu.splice(3..3, compare_item(app, &oid));

@@ -358,3 +358,42 @@ fn a_plate_only_in_the_design_is_checked_and_goes_to_the_library_as_it_is_there(
     let from_library = fixture_solids(&other, Some(dir.path()), None, &|| false).unwrap();
     assert!(from_library.unchecked.is_empty() && (volume(&from_library) - volume(&solids)).abs() < 1e-3, "{:?}", from_library.unchecked);
 }
+
+/// The second part of an op gets its own plate without what was changed on the first one's by
+/// hand, and says so by name until that is changed too (Verify Vera, 2026-12-26).
+#[test]
+fn the_next_part_of_an_op_says_a_plate_came_without_its_hand_change() {
+    let (dir, mut s, def) = job();
+    let first = create(&mut s, &[plate("p", &def, 300.0), plate("q", &def, 700.0)]);
+    run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50"}));
+    let id = component(&s, &first);
+    cut_a_corner(&mut s, id);
+    let made = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
+    assert_eq!(made["without_hand_changes"], json!(["p"]));
+    let second = made["setup"].as_str().unwrap().to_string();
+    let copy = component(&s, &second);
+    let not_copied = |s: &Session| -> Vec<SetupFinding> {
+        checked(s, &second, Some(dir.path())).1.findings.into_iter().filter(|f| matches!(f, SetupFinding::PieceNotCopied { .. })).collect()
+    };
+    let line = SetupFinding::PieceNotCopied { fixture: "p".into(), jaws: false, from: "OP50-1".into(), component: Some(copy) };
+    assert_eq!(not_copied(&s), [line.clone()]);
+    assert!(line.is_red());
+    let words = solidcraft_cam_sheet::setup_finding(
+        &solidcraft_cam_sheet::by_name(&line, &uses(&s, &second)),
+        solidcraft_cam_sheet::DisplayUnits::Inches,
+    );
+    assert!(words.text.contains("Ring plate") && words.text.contains("OP50-1"), "{}", words.text);
+    // Saved for something else it is still so.
+    run(&mut s, "cam.setup.update", json!({"setup": second, "material_text": "17-4"}));
+    assert_eq!(not_copied(&s), [line]);
+    // The first part called something else, it is said by its new name.
+    run(&mut s, "cam.setup.update", json!({"setup": first, "name": "OP50-1 rough"}));
+    assert!(matches!(&not_copied(&s)[..], [SetupFinding::PieceNotCopied { from, .. }] if from == "OP50-1 rough"), "{:?}", not_copied(&s));
+    // Changed here too, it is done; undone, it is back.
+    cut_a_corner(&mut s, copy);
+    assert!(not_copied(&s).is_empty());
+    // Without that plate there is nothing to say either.
+    let left = vec![uses(&s, &second)[1].clone()];
+    run(&mut s, "cam.setup.update", json!({"setup": second, "workholding": left}));
+    assert!(s.doc.manufacture.setup(&second).unwrap().findings.is_empty());
+}

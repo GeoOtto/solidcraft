@@ -66,10 +66,17 @@ fn same_program(was: &Manufacture, now: &Manufacture, setup: &str) -> bool {
     let (Some(a), Some(b)) = (setups_read(was, setup), setups_read(now, setup)) else { return false };
     let clash =
         |x: &Tool| was.tools.iter().any(|t| t.number == x.number || t.length_offset == x.length_offset || t.diameter_offset == x.diameter_offset);
-    a == b
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| same_but_named(a, b))
         && was.tools.iter().all(|t| now.tool(&t.id) == Some(t))
         && now.tools.iter().all(|t| was.tool(&t.id).is_some() || !clash(t))
         && was.machines.iter().all(|m| now.machines.iter().find(|x| x.id == m.id) == Some(m))
+}
+
+/// Whether two setups are the same but for what they are called, as OP50 is once it is OP50-1
+/// beside a new OP50-2. One linked with its pre-op is spoken of by its name.
+fn same_but_named(a: &Setup, b: &Setup) -> bool {
+    a == b || a.name != b.name && a.id == b.id && a.made_by.is_none() && *a == Setup { name: a.name.clone(), ..b.clone() }
 }
 
 /// The setups a check of `setup` reads; `None` when the program has no such setup.
@@ -134,5 +141,37 @@ impl Reads {
             .as_ref()
             .is_some_and(|(uid, at, model)| *uid == s.uid && *at == work && !Weak::ptr_eq(model, &Arc::downgrade(&s.model.state())));
         (s.uid, work.wrapping_add(self.swaps).wrapping_add(u64::from(swapped)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// OP50 split into OP50-1 and OP50-2 (George, 2026-12-26): what was checked of OP50 holds under
+    /// its new name, and OP60, which starts from OP50-2 now, is checked again.
+    #[test]
+    fn a_split_op_keeps_its_check_and_the_op_after_it_is_checked_again() {
+        let mut s = Session::default();
+        let mut run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "body_name": "Part"}));
+        let id = |v: serde_json::Value| v["setup"].as_str().unwrap().to_string();
+        let first = id(run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]})));
+        let after = id(run(&mut s, "cam.setup.create", json!({"name": "OP60", "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": first}})));
+        let mut reads = Reads::default();
+        reads.look(&s);
+        let was = (reads.of(&s, &first), reads.of(&s, &after));
+        let second = id(run(&mut s, "cam.setup.next_part", json!({"setup": first})));
+        reads.look(&s);
+        assert_eq!(s.doc.manufacture.setup(&first).unwrap().name, "OP50-1");
+        assert_eq!(reads.of(&s, &first), was.0);
+        assert_ne!(reads.of(&s, &after), was.1);
+        // Work on the second part leaves the first's check standing too.
+        let (one, two) = (reads.of(&s, &first), reads.of(&s, &second));
+        run(&mut s, "cam.setup.update", json!({"setup": second, "material_text": "17-4"}));
+        reads.look(&s);
+        assert_eq!(reads.of(&s, &first), one);
+        assert_ne!(reads.of(&s, &second), two);
     }
 }

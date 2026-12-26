@@ -317,3 +317,24 @@ fn a_person_s_hole_stays_in_the_design_however_the_jaws_are_moved() {
         assert!((hole - left).abs() < 1e-3, "{moves:?}: {hole} became {left}");
     }
 }
+
+#[test]
+fn the_next_part_of_an_op_says_its_soft_jaws_came_without_a_hand_change() {
+    let (_dir, mut s, first) = job();
+    let changed = jaws(&s, &first).component;
+    let hole = change(&mut s, changed);
+    let made = run(&mut s, "cam.setup.next_part", json!({"setup": first}));
+    let second = made["setup"].as_str().unwrap().to_string();
+    let own = jaws(&s, &second).component;
+    assert_ne!(own, changed);
+    assert!(hole > 0.0 && (metal(&s, own) - metal(&s, changed) - hole).abs() < 1e-3, "cut to the part again, without the hole");
+    let stored = |s: &Session| s.doc.manufacture.setup(&second).unwrap().findings.clone();
+    assert!(matches!(&stored(&s)[..], [SetupFinding::PieceNotCopied { jaws: true, component: Some(c), .. }] if *c == own), "{:?}", stored(&s));
+    let still = |s: &Session| {
+        let x = s.doc.manufacture.setup(&second).unwrap();
+        x.findings.iter().any(|f| crate::cmd::manufacture_fixture_piece::still_not_copied(s, &x.workholding, f))
+    };
+    assert!(still(&s));
+    change(&mut s, own);
+    assert!(!still(&s));
+}

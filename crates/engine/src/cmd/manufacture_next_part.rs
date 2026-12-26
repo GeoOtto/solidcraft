@@ -6,7 +6,7 @@ use serde_json::Value;
 use solidcraft_cam_sheet::filing;
 use solidcraft_doc::manufacture::{
     self as mfg,
-    model::{FixtureUse, Setup, Stock, Tenon, ZeroPick},
+    model::{FixtureUse, Setup, SetupFinding, Stock, Tenon, ZeroPick},
 };
 
 use super::CommandSpec;
@@ -23,7 +23,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.setup.next_part", 
     .icon("copy")
     .contract(&NEXT_PART)
     .output(output_schema_for::<NextPart>)
-    .params("setup: id (any part of its op) → setup: id of the new one, name, after: id of the setup it follows, renamed?: that setup's new name (OP50 becomes OP50-1), without_hand_changes?: fixtures whose plate or soft jaws were changed by hand, copied without that. The new one has the same machine, fixtures, zero, work offset and material, its stock is what the one before leaves, and it has no operations; its fixtures change on their own")];
+    .params("setup: id (any part of its op) → setup: id of the new one, name, after: id of the setup it follows, renamed?: that setup's new name (OP50 becomes OP50-1), without_hand_changes?: fixtures whose plate or soft jaws were changed by hand, copied without that (the new setup says so in its findings until they are changed there too). The new one has the same machine, fixtures, zero, work offset and material, its stock is what the one before leaves, and it has no operations; its fixtures change on their own")];
 
 /// What [`next_part`] would do to a setup's op: read by the menu for its words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,8 +148,16 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     let Split { last, renamed, name, .. } = split(setups, &r.setup).ok_or_else(no_setup)?;
     let before = setups.get(last).ok_or_else(no_setup)?.clone();
     let name = super::manufacture::check_name(CMD, &name)?;
-    let by_hand = |u: &&FixtureUse| u.piece.iter().chain(&u.jaws).any(|p| matches!(piece_now(s, p), PieceNow::Edited));
-    let without_hand_changes = before.workholding.iter().filter(by_hand).map(|u| u.use_id().to_string()).collect();
+    // (fixture, its soft jaws) of each piece a person changed.
+    let of_use = |u: &FixtureUse| [(&u.piece, false), (&u.jaws, true)].map(|(p, jaws)| p.as_ref().map(|p| (piece_now(s, p), jaws)));
+    let changed: Vec<(String, bool)> = before
+        .workholding
+        .iter()
+        .flat_map(|u| of_use(u).into_iter().flatten().filter(|(now, _)| *now == PieceNow::Edited).map(|(_, jaws)| (u.use_id().to_string(), jaws)))
+        .collect();
+    let mut without_hand_changes: Vec<String> = changed.iter().map(|(fixture, _)| fixture.clone()).collect();
+    without_hand_changes.dedup();
+    let from = renamed.clone().unwrap_or_else(|| before.name.clone());
     let id = new_id(s, "setup")?;
     let mut next = Setup {
         id: id.clone(),
@@ -180,6 +188,13 @@ fn next_part(s: &mut Session, p: &Value) -> Result<Value> {
     m.setups.insert(last + 1, next);
     // A plate or soft jaws made in the design stand in one setup: the new part gets its own.
     super::manufacture_fixture_piece::settle(CMD, s, &id, &[])?;
+    if let Some(x) = manufacture(s).setup_mut(&id) {
+        for (fixture, jaws) in changed {
+            let u = x.workholding.iter().find(|u| u.use_id() == fixture);
+            let component = u.and_then(|u| if jaws { u.jaws.as_ref() } else { u.piece.as_ref() }).map(|p| p.component);
+            x.findings.push(SetupFinding::PieceNotCopied { fixture, jaws, from: from.clone(), component });
+        }
+    }
     serde_json::to_value(NextPart { setup: id, name, after: before.id, renamed, without_hand_changes }).map_err(|e| bad(CMD, e.to_string()))
 }
 
