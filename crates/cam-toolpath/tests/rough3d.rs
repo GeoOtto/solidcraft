@@ -3561,11 +3561,11 @@ fn faced_down_to(
     (got, cut / i)
 }
 
-/// A slot of made-up sizes (in) turned 40 degrees in that boss: `wide`, its ends' centers `half` each
+/// A slot of made-up sizes (in) turned 34 degrees in that boss: `wide`, its ends' centers `half` each
 /// side of its middle, down to `ledge`, and under that a neck the tool can't get into.
 fn turned_slot(wide: f64, half: f64, ledge: f64) -> solidcraft_kernel::Body {
     let i = 25.4;
-    let (at, along) = (Vec3::new(0.9 * i, 0.67 * i, 0.0), 40f64.to_radians());
+    let (at, along) = (Vec3::new(0.9 * i, 0.67 * i, 0.0), 34f64.to_radians());
     let up = Vec3::new(0.0, 0.0, 1.0);
     let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| {
         ok(solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Union)).expect("a body")
@@ -3582,17 +3582,17 @@ fn turned_slot(wide: f64, half: f64, ledge: f64) -> solidcraft_kernel::Body {
         }
         slot
     };
-    join(&run(wide, ledge, 1.0), &run(0.32, -2.0, ledge + 0.05))
+    join(&run(wide, ledge, 1.0), &run(0.3, -2.0, ledge + 0.05))
 }
 
-/// A slot turned 40 degrees was a way straight down into solid block too: the level over its
-/// ledge came right before the one that takes the top off: it left the slot as a sliver, and the next
+/// A slot turned off the block's sides was a way straight down into solid block too: the level over
+/// its ledge came right before the one that takes the top off, left the slot as a sliver, and the next
 /// came down there, at every one of these sizes, and took twice the inches.
 #[test]
 fn a_turned_slot_a_hair_wider_than_the_tool_is_not_a_way_down_either() {
-    let (i, ledge) = (25.4, -0.27);
-    for half in [0.2, 0.3] {
-        for wide in [0.417, 0.421, 0.425] {
+    let (i, ledge) = (25.4, -0.29);
+    for half in [0.22, 0.34] {
+        for wide in [0.414, 0.419, 0.428] {
             for skin in [0.0, 0.004] {
                 let (got, cut) = faced_down_to(&turned_slot(wide, half, ledge), 0.0, 0.1016, vec![-0.12 * i, ledge * i], skin * i);
                 let down = got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. }));

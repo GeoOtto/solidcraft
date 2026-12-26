@@ -422,7 +422,7 @@ fn tilted(mut strategy: Value, deg: f64) -> Value {
     json!({"kind": "positional", "origin": [20.0, 20.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -sn, cs], "strategy": strategy})
 }
 
-/// 3+2 benchmarks (P-4141A, P-4142: nearly every roughing and steep and shallow op is tilted):
+/// 3+2 benchmarks (nearly every roughing and steep and shallow op is tilted):
 /// tilted roughing and steep and shallow make toolpaths with nothing unreached, and a rest
 /// roughing in a plane tilted the other way reads the stock the first one left.
 #[test]
