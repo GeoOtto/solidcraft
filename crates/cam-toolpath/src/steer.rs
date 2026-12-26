@@ -678,6 +678,12 @@ struct Level<'a, K> {
     front: std::collections::BTreeMap<usize, Option<(Vec2, bool)>>,
     /// How many times it was looked for.
     looked: usize,
+    /// What [`Level::stock_by`] last said of a square, at most as much now: stock is only taken.
+    /// Emptied where some is put back. With when it was asked ([`Level::asked`]).
+    by: std::collections::HashMap<usize, (usize, u32)>,
+    /// How many times [`Level::starts`] was asked, and how many when stock was last taken in each [`TILE`].
+    asked: u32,
+    taken_at: Vec<u32>,
 }
 
 /// How a pass is held: the bite it aims at, the most it may take, and its tightest bend.
@@ -757,6 +763,9 @@ impl<'a, K: Regions> Level<'a, K> {
             last: None,
             front: Default::default(),
             looked: 0,
+            by: Default::default(),
+            asked: 0,
+            taken_at: vec![0; sq.nx.div_ceil(TILE) * sq.ny.div_ceil(TILE)],
             sq,
         })
     }
@@ -766,6 +775,7 @@ impl<'a, K: Regions> Level<'a, K> {
     /// Keeps the tool's centre in `area` from here on. What lies in its outermost `slack` of reach is
     /// left for later.
     fn keep_in(&mut self, area: &'a [Region2], slack: f64) {
+        self.by.clear();
         for m in &mut self.marks.0 {
             *m &= !(MAY | SIDE);
         }
@@ -963,7 +973,7 @@ impl<'a, K: Regions> Level<'a, K> {
         let r2 = [self.r - near, self.r, self.r + near].map(|r| r * r);
         // What the step before cut wholly needs no look: only the rim ahead of it is new.
         let before = self.last.replace(c);
-        let blocks = self.sq.nx.div_ceil(BLOCK);
+        let (blocks, tiles) = (self.sq.nx.div_ceil(BLOCK), self.sq.nx.div_ceil(TILE));
         for j in j0..=j1 {
             let y = self.sq.low.y + j as f64 * self.sq.size;
             let done = before.and_then(|b| {
@@ -990,6 +1000,7 @@ impl<'a, K: Regions> Level<'a, K> {
                     if was & (LEFT | LATER) != 0 && d2 <= if was & SLIVER != 0 { r2[0] } else { r2[1] } {
                         now &= !(LEFT | LATER);
                         self.taken += 1;
+                        self.taken_at[j / TILE * tiles + i / TILE] = self.asked;
                     }
                     if was != now {
                         were.push((k as u32, was));
@@ -1020,6 +1031,7 @@ impl<'a, K: Regions> Level<'a, K> {
     /// passes, thinner than a square. A square is cut only where each of the places looked at is, by
     /// a tool half the way between two of them smaller. Whether any were found.
     fn look_for_slivers(&mut self, stop: Stop) -> Result<bool, ToolpathError> {
+        self.by.clear();
         let sides = (self.sq.size / LOOK).ceil().max(1.0) as usize;
         let apart = self.sq.size / sides as f64;
         let r = self.r - std::f64::consts::FRAC_1_SQRT_2 * apart;
@@ -1466,17 +1478,53 @@ impl<'a, K: Regions> Level<'a, K> {
         const APART: usize = 3;
         let (p, d) = (self.sq.at(k), 1.5 * self.r);
         let [i0, j0, i1, j1] = self.sq.window(p, p, d);
+        if let Some(&(n, asked)) = self.by.get(&k) {
+            let tiles = self.sq.nx.div_ceil(TILE);
+            // None was taken near it since.
+            if (j0 / TILE..=j1 / TILE).all(|j| self.taken_at[j * tiles + i0 / TILE..=j * tiles + i1 / TILE].iter().all(|t| *t < asked)) {
+                return n;
+            }
+        }
         let looked = (j0..=j1).step_by(APART).flat_map(|j| (i0..=i1).step_by(APART).map(move |i| j * self.sq.nx + i));
         looked.filter(|n| self.marks.has(*n, LEFT) && self.sq.at(*n).dist(p) <= d).count()
+    }
+
+    /// Which of the squares `run` has most stock by it ([`Level::stock_by`]), the first of those that
+    /// have as much. Only the squares that may still have most are looked at again.
+    fn most_stock(&mut self, run: &[usize]) -> Option<usize> {
+        const AT_ONCE: usize = 32;
+        let most_of = |by: &std::collections::HashMap<usize, (usize, u32)>, i: usize| by.get(&run[i]).map_or(usize::MAX, |b| b.0);
+        let mut order: Vec<usize> = (0..run.len()).collect();
+        order.sort_by_key(|i| (Reverse(most_of(&self.by, *i)), *i));
+        let new = order.iter().take_while(|i| most_of(&self.by, **i) == usize::MAX).count();
+        let mut most: Option<(usize, usize)> = None;
+        let mut next = 0;
+        while next < order.len() {
+            let these = &order[next..order.len().min(next.max(new) + AT_ONCE)];
+            if most.is_some_and(|m| these.first().is_some_and(|i| most_of(&self.by, *i) < m.0)) {
+                break;
+            }
+            next += these.len();
+            let found = solidcraft_cam_par::map(these.len(), |j| self.stock_by(run[these[j]]));
+            for (&i, n) in these.iter().zip(found) {
+                self.by.insert(run[i], (n, self.asked));
+                if most.is_none_or(|(m, at)| n > m || n == m && i < at) {
+                    most = Some((n, i));
+                }
+            }
+        }
+        most.map(|m| m.1)
     }
 
     /// Where passes can begin: per stretch of the front, its end the stock lies ahead of on the
     /// right, and the way along the stock there. All the way round an island or a hole: where
     /// most stock lies.
-    fn starts(&self) -> Vec<(usize, Vec2)> {
+    fn starts(&mut self) -> Vec<(usize, Vec2)> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for &k0 in self.front.keys() {
+        self.asked += 1;
+        let keys: Vec<usize> = self.front.keys().copied().collect();
+        for k0 in keys {
             if !seen.insert(k0) {
                 continue;
             }
@@ -1495,9 +1543,8 @@ impl<'a, K: Regions> Level<'a, K> {
             if out.len() == before {
                 // Not at a corner of the stock, which a pass would go straight over.
                 let run: Vec<_> = run.iter().filter_map(found).collect();
-                let stock = solidcraft_cam_par::map(run.len(), |i| self.stock_by(run[i].0));
-                let most = stock.into_iter().zip(run).reduce(|a, b| if b.0 > a.0 { b } else { a });
-                out.extend(most.map(|(_, f)| (f.0, f.1)));
+                let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>());
+                out.extend(most.map(|i| (run[i].0, run[i].1)));
             }
         }
         out
@@ -2972,6 +3019,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The square with most stock by it, remembered from pass to pass, is the one found by asking all
+    /// of them each time, also after stock is put back.
+    #[test]
+    fn the_place_with_most_stock_is_the_same_remembered_or_not() {
+        let r = 0.125 * IN;
+        let block = block(IN, IN);
+        let area = vec![boxed(Vec2::new(-r, -r), Vec2::new(IN + r, IN + r))];
+        let mut level = Level::new(&Solidcore, &area, &block, &[], r, 0.025 * IN, 0.1, Stop::NEVER).expect("a level");
+        let run: Vec<usize> = (0..level.off.len()).step_by(37).collect();
+        let mut remembered = 0;
+        for i in 0..12 {
+            // Passes here and there; every third time what they took is kept in mind, then put back.
+            let y = 0.08 * IN * f64::from(i * 5 % 12);
+            level.steps.clear();
+            level.mark_along(&[Seg2::Line { a: Vec2::new(-r, y), b: Vec2::new(0.6 * IN, y) }]);
+            if i % 3 == 2 {
+                level.unmark(0);
+                level.keep_in(&area, 0.0);
+            }
+            level.asked += 1;
+            let most = level.most_stock(&run);
+            let kept = std::mem::take(&mut level.by);
+            remembered += kept.values().filter(|b| b.1 < level.asked).count();
+            let each: Vec<usize> = run.iter().map(|k| level.stock_by(*k)).collect();
+            let first = (0..run.len()).reduce(|a, b| if each[b] > each[a] { b } else { a });
+            assert_eq!(most, first, "time {i}");
+            level.by = kept;
+        }
+        assert!(remembered > 0, "nothing was remembered");
     }
 
     /// Where the squares say that nothing stands near the tool, the lines it was cut along say so too.
