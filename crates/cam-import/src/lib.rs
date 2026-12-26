@@ -931,6 +931,7 @@ fn operation(
         speed_up_light_cuts: true,
         both_ways: false,
     };
+    let on_setup_part = op.settings.get("own_model").and_then(serde_json::Value::as_str) == Some("none");
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
         None => {
             if let Some(l) = locked_mut(&mut operation.kind) {
@@ -943,7 +944,7 @@ fn operation(
             }
             None
         }
-        Some(Ok(r)) => Some(r),
+        Some(Ok(r)) => Some(Rebuild { on_setup_part, ..r }),
         Some(Err(why)) => {
             if let Some(l) = locked_mut(&mut operation.kind) {
                 l.why = one_line(&why);

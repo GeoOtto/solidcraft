@@ -479,6 +479,33 @@ fn a_rebuild_block_says_what_each_height_was_measured_from() {
     assert!(retract.from == HeightLevel::Pick && retract.face.is_empty() && from.clearance.is_none());
 }
 
+/// What a toolpath's own model has and its setup's part doesn't can't be seen in a block, so it
+/// never comes in as one to cut the part, whatever its kind.
+#[test]
+fn an_operation_made_on_a_model_of_its_own_stays_locked_and_says_so() {
+    for said in [false, true] {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = json!({ "kind": "face" });
+        if said {
+            o["settings"] = json!({ "own_model": "none" });
+        }
+        let job = read(&bundle(&job("inch", vec![o]), &[("moves/o1.json", contour())])).unwrap();
+        assert_eq!(job.operations[0].rebuild.as_ref().unwrap().on_setup_part, said);
+    }
+    for (kind, own, says) in [
+        ("face", json!({ "mode": "add" }), "a model of its own as well as the setup's part"),
+        ("adaptive3d", json!({ "mode": "add", "bodies": ["Filleted"] }), "(\"Filleted\") as well as the setup's part"),
+        ("adaptive2d", json!({ "mode": "replace", "bodies": ["A", "B", "C", "D"] }), "(\"A\", \"B\", \"C\" and 1 more) in place of the setup's part"),
+        ("drill", json!({ "mode": "touch" }), "newer than this Millmold"),
+    ] {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = json!({ "kind": kind, "own_model": own });
+        let job = read(&bundle(&job("inch", vec![o]), &[("moves/o1.json", contour())])).unwrap();
+        assert!(job.operations[0].rebuild.is_none(), "{kind}");
+        assert!(job.notes.iter().any(|n| matches!(n, Note::RebuildRefused { why, .. } if why.contains(says))), "{kind}: {:?}", job.notes);
+    }
+}
+
 #[test]
 fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
     let bad: Vec<(&str, Value)> = vec![

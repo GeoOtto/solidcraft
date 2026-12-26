@@ -179,6 +179,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     let missing = |n: &&import::Note| matches!(n, import::Note::OperationRefused { .. } | import::Note::NotExported { .. });
     let mut left_out: Vec<String> = job.notes.iter().filter(missing).map(ToString::to_string).collect();
     let (mut editable, mut held_as_is) = (Vec::new(), Vec::new());
+    let mut model_unsaid = 0_usize;
     let mut notes: Vec<String> = job.notes.iter().map(ToString::to_string).collect();
 
     let mut program = (*s.doc.manufacture).clone();
@@ -378,6 +379,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                 .join(" and ");
             notes.push(format!("{:?} was {marks} in the other program", theirs.operation.name));
         }
+        let model_not_said = theirs.rebuild.as_ref().is_some_and(|r| !r.on_setup_part);
         // An operation whose source toolpath was out of date has no moves to lock: it becomes the
         // live operation its rebuild block describes, with no original kept to compare against
         // (George, 2026-12-10: never recalculated in the other program).
@@ -387,6 +389,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                 Ok((at, live)) => {
                     made_operations.push(live.id.clone());
                     rebuilt_operations.push(live.id.clone());
+                    model_unsaid += usize::from(model_not_said);
                     editable.push(name);
                     program.setups[at].operations.push(live);
                 }
@@ -460,6 +463,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                         op.suppressed |= !waits;
                         made_operations.push(live.id.clone());
                         rebuilt_operations.push(live.id.clone());
+                        model_unsaid += usize::from(model_not_said);
                         program.setups[at].operations.push(live);
                         rebuilt = true;
                     }
@@ -470,6 +474,13 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
             }
             Err(why) => leave_out(&mut notes, &mut left_out, &name, &why),
         }
+    }
+    // Rebuilt on the setup's part, which may not be what the other program cut it from.
+    if model_unsaid > 0 {
+        let (are, them) = if model_unsaid == 1 { ("toolpath was", "it") } else { ("toolpaths were", "them") };
+        notes.push(format!(
+            "The export doesn't say if {model_unsaid} editable {are} made on another model in the other program: check {them} against the part"
+        ));
     }
     notes.extend(cleared.iter().map(|name| {
         format!("{name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")
