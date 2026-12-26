@@ -12,10 +12,81 @@ pub(super) const FORM: &str = "sc_dense_form";
 pub(super) const LABEL: &str = "sc_form_label";
 pub(super) const HANDLE: &str = "sc_form_handle";
 pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
+pub(super) const ROWS_MEASURED: &str = "sc_rows_measured";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
+const LABEL_ICONS: &str = "sc_label_icons";
 const LABEL_ABOVE: &str = "sc_label_above";
-pub(super) const ROWS_MEASURED: &str = "sc_rows_measured";
+const LABEL_ELSEWHERE: &str = "sc_label_elsewhere";
+const BOX_UNIT: &str = "sc_box_unit";
+const OWN_UNIT: &str = "sc_own_unit";
+const ROOM: &str = "sc_control_room";
+const MARK_PLACE: &str = "sc_mark_place";
+/// The boxes of a [`boxes_row`] with less room beside their label than they want.
+const TIGHT_BOXES: &str = "sc_tight_boxes";
+/// The row whose label leaves its picture's place free: the row draws it once its boxes are.
+const PICTURE_LATER: &str = "sc_picture_later";
+/// How many characters of a value a box of a [`boxes_row`] shows beside its unit: "0.0029", "12000".
+const BOX_CHARACTERS: usize = 6;
+/// How many characters of a value the box of a [`listed_signed_row`] shows: "0.826772 in".
+const LISTED_CHARACTERS: usize = 11;
+
+/// What [`with_control_room`] keeps on the UI stack.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    /// The width the row's control wants.
+    pub control: f32,
+    /// The width kept free beside the row's label, for a mark.
+    pub beside_label: f32,
+}
+
+/// The room the row drawn here wants for its control.
+pub(super) fn room_wanted(ui: &Ui) -> Option<Room> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<Room>(ROOM)).copied()
+}
+
+/// Where a box of a [`boxes_row`] puts its mark: beside the row's label, or in a narrow row in the
+/// place of the label's picture, and what clips the row.
+#[derive(Clone)]
+struct MarkPlace {
+    at: egui::Rect,
+    clip: egui::Rect,
+    /// Set by a box that draws its mark there.
+    taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn mark_place(ui: &Ui) -> Option<MarkPlace> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<MarkPlace>(MARK_PLACE)).cloned()
+}
+
+/// Whether the box drawn here is in a narrow [`boxes_row`], so that its text starts nearer to its edge.
+pub(super) fn tight_box(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(TIGHT_BOXES))
+}
+
+/// The control of the row `add` draws gets `width`: where the form's label column leaves less, in a
+/// narrow panel, the control starts nearer to its own label. Wide enough, the row lines up with the
+/// others. Tokens: the enclosed row's tokens.
+pub fn with_control_room<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    with_room(ui, Room { control: width, beside_label: 0.0 }, add)
+}
+
+fn with_room<R>(ui: &mut Ui, room: Room, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(ROOM, room);
+    ui.scope_builder(egui::UiBuilder::new().id_salt(ROOM).ui_stack_info(info), add).inner
+}
+
+/// What [`with_label_icons`] keeps on the UI stack.
+#[derive(Clone, Copy)]
+struct LabelIcons(fn(&str) -> Option<&'static str>);
+
+/// Within `add`, a row's label or a section's heading whose (shown) text `icons` knows gets that
+/// small picture in front of it, so a form reads at a glance and not only word by word. Rows and
+/// headings `icons` does not know are drawn as before; the label column grows by the pictures'
+/// room. Tokens: `form_icon_size, space_4`.
+pub fn with_label_icons<R>(ui: &mut Ui, icons: fn(&str) -> Option<&'static str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_ICONS, LabelIcons(icons))), add).inner
+}
 
 /// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
 const STEADY_ROWS: &str = "sc_steady_rows";
@@ -33,11 +104,160 @@ pub fn with_steady_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// How many rows of each label have been drawn inside a [`with_steady_rows`] this pass.
 type RowsSeen = std::collections::HashMap<egui::Id, usize>;
 
+/// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
+fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
+    let seen = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(STEADY_ROWS).copied())?;
+    let row = ui.scope_id().with((STEADY_ROWS, text));
+    let before = ui.data_mut(|data| {
+        let count = data.get_temp_mut_or_default::<RowsSeen>(seen).entry(row).or_default();
+        *count += 1;
+        *count - 1
+    });
+    Some(row.with(before))
+}
+
 /// Within `add`, every labelled row stacks: its label is a small line over a control the full
 /// width of the row, so two or more rows fit side by side in a narrow panel. Handles, label
 /// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
 pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
+}
+
+/// One row of the form with a box for each of `units`, side by side and as wide as each other:
+/// "Speed" with an rpm box and an SFM box. `add` draws each box with an ordinary row function,
+/// whose label is then not drawn but stays the box's name for the reader, the handles and the
+/// tests. The unit is dim in the box's right end. In a narrow panel the boxes start nearer to the
+/// label, so a value of six characters keeps its unit; a longer one takes its room. A box's mark
+/// ([`marked_expr_row`]) is beside the label, so a box stays as wide while it is typed in. In a panel
+/// too narrow for that, the mark takes the place of the label's picture and the text starts nearer to
+/// the box's edges.
+/// Tokens: `row, space_2/4/6/24, font_small, font_label, form_inset, form_icon_size, form_dim`.
+pub fn boxes_row(ui: &mut Ui, text: &str, units: &[&str], mut add: impl FnMut(&mut Ui, usize)) {
+    let t = Tokens::get();
+    let (gap, count) = (t.space_6, units.len().max(1) as f32);
+    let wide = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, t.form_dim).size().x.ceil();
+    let unit = units.iter().map(|unit| wide(unit, egui::FontId::proportional(t.font_small))).fold(0.0, f32::max);
+    let value = wide(&"0".repeat(BOX_CHARACTERS), egui::FontId::monospace(t.font_label));
+    let all = |least: f32| least * count + gap * (count - 1.0);
+    // Units of three letters differ by a pixel or two: rows under each other start in line.
+    let control = all(2.0 * t.form_inset.round() + value + t.space_4 + unit.max(t.space_24) + 1.0);
+    let (side, icon, row_width) = (label_icon_room(), label_icon(ui, text), dimension(ui.available_width()));
+    let label = super::metrics::label_width(ui, text) + icon.map_or(0.0, |_| label_icon_room()) + t.space_4;
+    let tight = units.len() > 1 && label + side + super::metrics::label_gap(ui, row_width) + control > row_width;
+    let (control, beside_label) = match tight {
+        true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { 0.0 } else { side }),
+        false => (control, side),
+    };
+    let boxes = Boxes { units, side, clip: ui.clip_rect(), tight, icon: icon.filter(|_| tight) };
+    with_room(ui, Room { control, beside_label }, |ui| boxes_in_row(ui, text, &boxes, &mut add));
+}
+
+/// How a [`boxes_row`] draws its boxes.
+struct Boxes<'a> {
+    units: &'a [&'a str],
+    /// The side of a mark.
+    side: f32,
+    clip: egui::Rect,
+    tight: bool,
+    /// The label's picture, where a mark can take its place.
+    icon: Option<&'static str>,
+}
+
+fn boxes_in_row(ui: &mut Ui, text: &str, boxes: &Boxes<'_>, add: &mut dyn FnMut(&mut Ui, usize)) {
+    let (row_width, side) = (dimension(ui.available_width()), boxes.side);
+    let draw = |ui: &mut Ui| {
+        let (all, t) = (ui.max_rect(), Tokens::get());
+        let count = boxes.units.len().max(1) as f32;
+        let label_end = all.left() - super::metrics::label_gap(ui, row_width);
+        let picture = all.right() - row_width + t.form_icon_size / 2.0;
+        let middle = if boxes.icon.is_some() { picture } else { label_end - side / 2.0 };
+        let at = egui::Rect::from_center_size(egui::pos2(middle, all.center().y), egui::Vec2::splat(side));
+        let place = MarkPlace { at, clip: boxes.clip, taken: Default::default() };
+        let wide = ((all.width() - t.space_6 * (count - 1.0)) / count).max(0.0);
+        for (i, unit) in boxes.units.iter().enumerate() {
+            let left = all.left() + (wide + t.space_6) * i as f32;
+            let at = egui::Rect::from_min_size(egui::pos2(left, all.top()), vec2(wide, all.height()));
+            let mut info = egui::UiStackInfo::default()
+                .with_tag(LABEL_ELSEWHERE)
+                .with_tag_value(BOX_UNIT, (*unit).to_owned())
+                .with_tag_value(MARK_PLACE, place.clone());
+            if boxes.tight {
+                info = info.with_tag(TIGHT_BOXES);
+            }
+            ui.scope_builder(egui::UiBuilder::new().id_salt(i).max_rect(at).ui_stack_info(info), |ui| add(ui, i));
+        }
+        if let Some(icon) = boxes.icon.filter(|_| !place.taken.load(std::sync::atomic::Ordering::Relaxed)) {
+            let at = egui::Rect::from_center_size(at.center(), egui::Vec2::splat(t.form_icon_size));
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(boxes.clip);
+            crate::icons::paint_icon(&painter, at, icon, 1.0);
+        }
+    };
+    // In a child of its own either way: a scroll bar that comes or goes while a box is typed in turns
+    // a row narrow, and the box keeps the cursor.
+    let later = if boxes.icon.is_some() { text } else { "" };
+    let info = egui::UiStackInfo::default().with_tag_value(PICTURE_LATER, later.to_owned());
+    ui.scope_builder(egui::UiBuilder::new().id_salt(PICTURE_LATER).ui_stack_info(info), |ui| row(ui, text, draw)).inner
+}
+
+/// One row of the form with a tick square and, while it is ticked, the box it turns on. `tick` is
+/// what the square is called; `add` draws the box with an ordinary row function, whose label is
+/// then not drawn but stays the box's name. Whether the square was pressed.
+/// Tokens: `row, row_height, space_6`.
+pub fn tick_box_row(ui: &mut Ui, text: &str, tick: &str, on: &mut bool, add: impl FnOnce(&mut Ui)) -> bool {
+    row(ui, text, |ui| {
+        let (all, t) = (ui.max_rect(), Tokens::get());
+        let side = (all.height() * 0.6).round();
+        let square = egui::Rect::from_min_size(egui::pos2(all.left(), all.center().y - side / 2.0), vec2(side, side));
+        let pressed = super::checkbox_at(ui, square, tick, on).clicked();
+        if *on {
+            let at = egui::Rect::from_min_max(egui::pos2((square.right() + t.space_6).min(all.right()), all.top()), all.max);
+            let info = egui::UiStackInfo::default().with_tag(LABEL_ELSEWHERE);
+            ui.scope_builder(egui::UiBuilder::new().id_salt("tick_box").max_rect(at).ui_stack_info(info), add);
+        }
+        pressed
+    })
+}
+
+/// The rows `add` draws keep their boxes in one column, under each other, however many sections
+/// they are in: the column is as wide as the longest label, up to the usual limit, and a longer
+/// label is cut short with its words in the hover. Tokens: the enclosed rows' tokens.
+pub fn with_one_label_column<R>(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag(FORM);
+    ui.scope_builder(egui::UiBuilder::new().id_salt(key).ui_stack_info(info), add).inner
+}
+
+/// Whether a row here is a box of a [`boxes_row`], which has the label.
+fn label_elsewhere(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(LABEL_ELSEWHERE))
+}
+
+/// The unit [`boxes_row`] gives the box drawn here; empty for one without.
+pub(super) fn box_unit(ui: &Ui) -> Option<&str> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(BOX_UNIT)).map(String::as_str)
+}
+
+/// The lengths in the rows `add` draws are in `unit` unless they say otherwise, so a box too narrow
+/// for "0.0155 in" (and a [`boxes_row`]'s own word) leaves the "in" off. Tokens: the
+/// enclosed rows' tokens.
+pub fn with_own_unit<R>(ui: &mut Ui, unit: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag_value(OWN_UNIT, unit.to_owned());
+    ui.scope_builder(egui::UiBuilder::new().id_salt("sc_own_unit").ui_stack_info(info), add).inner
+}
+
+fn own_unit(ui: &Ui) -> Option<&str> {
+    ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(OWN_UNIT)).map(String::as_str)
+}
+
+/// Whether the row drawn here is in [`with_own_unit`].
+pub(super) fn has_own_unit(ui: &Ui) -> bool {
+    own_unit(ui).is_some()
+}
+
+/// `value` without the unit of [`with_own_unit`] after its number; `None` for anything else.
+pub(super) fn without_own_unit<'a>(ui: &Ui, value: &'a str) -> Option<&'a str> {
+    let number = value.trim_end().strip_suffix(own_unit(ui)?)?.trim_end();
+    number.parse::<f64>().is_ok().then_some(number)
 }
 
 /// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or
@@ -55,16 +275,43 @@ pub fn rows_need(ui: &Ui, key: egui::Id) -> Option<f32> {
     ui.data(|d| d.get_temp::<(u64, f32)>(key)).map(|(_, width)| width)
 }
 
-/// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
-fn steady_row_id(ui: &Ui, text: &str) -> Option<egui::Id> {
-    let seen = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(STEADY_ROWS).copied())?;
-    let row = ui.scope_id().with((STEADY_ROWS, text));
-    let before = ui.data_mut(|data| {
-        let count = data.get_temp_mut_or_default::<RowsSeen>(seen).entry(row).or_default();
-        *count += 1;
-        *count - 1
-    });
-    Some(row.with(before))
+/// Whether rows here are inside [`with_label_icons`].
+pub(super) fn has_label_icons(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(LABEL_ICONS))
+}
+
+/// The picture [`with_label_icons`] gives `text` here, if any.
+pub(super) fn label_icon(ui: &Ui, text: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        return None;
+    }
+    let icons = ui.stack().iter().find_map(|node| node.tags().get_downcast::<LabelIcons>(LABEL_ICONS).copied())?;
+    (icons.0)(text.trim())
+}
+
+/// The room a label's picture takes before its words: the picture and a small gap.
+pub(super) fn label_icon_room() -> f32 {
+    let t = Tokens::get();
+    t.form_icon_size + t.space_4
+}
+
+/// Paint `icon` at the left of `rect` (the right in a right-to-left row) and return the rest.
+fn paint_label_icon(ui: &Ui, rect: egui::Rect, icon: &str, rtl: bool) -> egui::Rect {
+    let t = Tokens::get();
+    let side = t.form_icon_size.min(rect.height()).min(rect.width());
+    let (at, rest) = if rtl {
+        (
+            egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), vec2(side, side)),
+            egui::Rect::from_min_max(rect.min, egui::pos2((rect.right() - label_icon_room()).max(rect.left()), rect.bottom())),
+        )
+    } else {
+        (
+            egui::Rect::from_center_size(egui::pos2(rect.left() + side / 2.0, rect.center().y), vec2(side, side)),
+            egui::Rect::from_min_max(egui::pos2((rect.left() + label_icon_room()).min(rect.right()), rect.top()), rect.max),
+        )
+    };
+    crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+    rest
 }
 
 /// A form whose card widens so its widest label fits (#10620). Each pass the form publishes,
@@ -310,7 +557,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
     let t = Tokens::get();
     let font = egui::FontId::proportional(t.font_label);
     let width = dimension(ui.available_width());
-    let label_width = label_column(ui, text, width);
+    let label_width = if label_elsewhere(ui) { 0.0 } else { label_column(ui, text, width) };
     let gutter = if label_width > 0.0 { label_gap(ui, width) } else { 0.0 };
     let value_width = (width - label_width - gutter).max(0.0);
     let lines = ui.painter().layout(value.to_owned(), font, t.form_ink, value_width).size().y;
@@ -319,7 +566,7 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
 }
 
 /// Semantic ink for a form's explanatory message.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Dim,
     Warning,
@@ -329,13 +576,23 @@ pub enum StatusTone {
 /// Full-width, wrapping status or refusal text. Place directly in the form, outside a `row`:
 /// rows clip their controls to one line. Tokens: `font_label, text_dim, warning, error`.
 pub fn status_line(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Wrap)
+}
+
+/// [`status_line`] on one line, for a strip of a fixed height: cut short where it does not fit,
+/// with the whole of it on hover. Tokens: `font_label, text_dim, warning, error`.
+pub fn status_line_short(ui: &mut Ui, text: &str, tone: StatusTone) -> Response {
+    status(ui, text, tone, egui::TextWrapMode::Truncate)
+}
+
+fn status(ui: &mut Ui, text: &str, tone: StatusTone, wrap: egui::TextWrapMode) -> Response {
     let t = Tokens::get();
     let ink = match tone {
         StatusTone::Dim => t.text_dim,
         StatusTone::Warning => t.warning,
         StatusTone::Error => t.error,
     };
-    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap());
+    let response = ui.add(egui::Label::new(RichText::new(solidcraft_ui_text::tr_label(text)).size(t.font_label).color(ink)).wrap_mode(wrap));
     solidcraft_ui_registry::publish_rect(&format!("dialog:status:{text}"), response.rect);
     response
 }
@@ -433,24 +690,110 @@ fn marked_row(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Op
         if let Some(scrub) = scrub {
             super::fields::scrub(ui, scrub, value, positive);
         }
-        let Some(mark) = mark else { return (super::hint_field(ui, value, hint), false) };
+        if !label_elsewhere(ui) {
+            return marked_box(ui, label, value, hint, mark);
+        }
+        // A box beside others has no mark that only says something: its words are the
+        // box's. The box is as deep in the form with a mark, without and with a button, so it keeps
+        // the cursor when typing changes which it has.
+        let (note, button) = match mark {
+            Some(mark) if !mark.button => (Some(mark.tip), None),
+            mark => (None, mark),
+        };
+        let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+        let said = [note, help.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        with_row_label_tooltip(ui, &said, |ui| marked_box(ui, label, value, hint, button))
+    })
+}
+
+/// The box of a [`marked_row`], with its mark in a place of its own at the right end.
+fn marked_box(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    let t = Tokens::get();
+    let all = ui.max_rect();
+    // In a child of its own with a mark or without, so a mark that arrives while the box is
+    // being typed in leaves the cursor in it.
+    let Some(mark) = mark else {
+        return (ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| super::hint_field(ui, value, hint)).inner, false);
+    };
+    let beside_label = mark_place(ui);
+    let side = all.height().min(all.width());
+    let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
+    let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
+    let (end, field) = beside_label.as_ref().map_or((end, field), |place| (place.at, all));
+    let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
+    let row = handle_tag(ui).unwrap_or(label).to_owned();
+    solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+    if let Some(place) = &beside_label {
+        place.taken.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if mark.button {
+        let pressed = ui
+            .push_id(("row_mark", label), |ui| {
+                if let Some(place) = &beside_label {
+                    ui.set_clip_rect(place.clip);
+                }
+                super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()
+            })
+            .inner;
+        return (accepted, pressed);
+    }
+    let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
+    let mut painter = ui.painter().clone();
+    if let Some(place) = &beside_label {
+        painter.set_clip_rect(place.clip);
+    }
+    crate::icons::paint_ink(&painter, end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
+    response.backing_on_hover_text(mark.tip);
+    (accepted, false)
+}
+
+/// What a [`listed_signed_row`]'s arrow opens.
+pub struct RowList<'a> {
+    /// The arrow's name and hover text.
+    pub tip: &'a str,
+    /// What the box reads while nobody types in it, for a value that comes from the list
+    /// ("Stock top", "+0.1", the second empty when it is right there). The value itself comes back as
+    /// the box takes the keyboard.
+    pub says: Option<(&'a str, &'a str)>,
+    /// Draws the list. It stays open for clicks inside, so it may hold a field: an entry that is
+    /// picked closes it with `ui.close()`.
+    pub add: &'a mut dyn FnMut(&mut Ui),
+}
+
+/// [`marked_signed_row`] whose box has an arrow in its right end that opens a list of what the value
+/// can come from, all on the one row. In a narrow panel it starts nearer to its label, so a value
+/// keeps its unit. Published as `dialog:list:{row}`. Tokens: `marked_expr_row,
+/// input_fill, text_dim, form_ink, font_label, form_inset, control_radius; popup tokens`.
+pub fn listed_signed_row(ui: &mut Ui, label: &str, value: &mut String, list: RowList<'_>, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    let t = Tokens::get();
+    let value_wide = {
+        let value = "0".repeat(LISTED_CHARACTERS);
+        ui.painter().layout_no_wrap(value, egui::FontId::monospace(t.font_label), t.form_ink).size().x.ceil()
+    };
+    let list_and_mark = t.space_16 + t.space_4 + if mark.is_some() { t.control_height + t.space_4 } else { 0.0 };
+    let room = 2.0 * t.form_inset.round() + value_wide + list_and_mark;
+    with_control_room(ui, room, |ui| listed_in_row(ui, label, value, list, mark))
+}
+
+fn listed_in_row(ui: &mut Ui, label: &str, value: &mut String, list: RowList<'_>, mark: Option<RowMark<'_>>) -> (bool, bool) {
+    scrub_row(ui, label, |ui, scrub| {
+        if let Some(scrub) = scrub {
+            super::fields::scrub(ui, scrub, value, false);
+        }
         let t = Tokens::get();
         let all = ui.max_rect();
         let side = all.height().min(all.width());
         let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
-        let field = egui::Rect::from_min_max(all.min, egui::pos2((end.left() - t.space_4).max(all.left()), all.bottom()));
-        let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::hint_field(ui, value, hint)).inner;
+        let right = if mark.is_some() { (end.left() - t.space_4).max(all.left()) } else { all.right() };
+        let field = egui::Rect::from_min_max(all.min, egui::pos2(right, all.bottom()));
+        let accepted = ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| super::fields::listed_field(ui, value, list)).inner;
         let row = handle_tag(ui).unwrap_or(label).to_owned();
-        solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
-        if mark.button {
-            let pressed = ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner;
-            return (accepted, pressed);
-        }
-        let response = ui.interact(end, ui.make_persistent_id(("row_mark_note", label)), egui::Sense::hover());
-        crate::icons::paint_ink(ui.painter(), end.shrink(t.form_icon_inset), mark.icon, t.form_dim);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), mark.tip));
-        response.backing_on_hover_text(mark.tip);
-        (accepted, false)
+        let pressed = mark.is_some_and(|mark| {
+            solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+            ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner
+        });
+        (accepted, pressed)
     })
 }
 
@@ -546,7 +889,8 @@ fn row_with<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl 
 fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control: impl FnOnce(&mut Ui, Option<&Response>) -> R) -> R {
     let t = Tokens::get();
     let width = dimension(ui.available_width());
-    let above = !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
+    let elsewhere = label_elsewhere(ui);
+    let above = !elsewhere && !text.trim().is_empty() && ui.stack().iter().any(|node| node.tags().contains(LABEL_ABOVE));
     let label_height = if above { t.space_16 + t.space_4 } else { height };
     let row_size = vec2(width, if above { label_height + height } else { height });
     let (rect, _) = ui.allocate_exact_size(row_size, egui::Sense::hover());
@@ -556,12 +900,25 @@ fn sized_row_body<R>(ui: &mut Ui, text: &str, height: f32, scrub: bool, control:
     // indent and the indent stays in front of the translation. The `LABEL` tag keeps the original.
     let shown = indented_label(text);
     // Measuring takes the original text and prepares it the same way, so column and row agree.
-    let label_width = if above { width } else { label_column(ui, text, width) };
+    let label_width = match (elsewhere, above) {
+        (true, _) => 0.0,
+        (_, true) => width,
+        _ => label_column(ui, text, width),
+    };
     let label_rect = egui::Rect::from_min_size(rect.min, vec2(label_width, label_height));
     let label_font = if above { t.font_small } else { t.font_label };
     let help = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(super::preferences_small::ROW_HELP)).cloned();
     let tooltip = ui.stack().iter().find_map(|node| node.tags().get_downcast::<String>(LABEL_TOOLTIP)).cloned();
+    let icon = label_icon(ui, text);
     let add_label = |ui: &mut Ui| {
+        if let Some(icon) = icon {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
+            if !ui.stack().iter().any(|node| node.tags().get_downcast::<String>(PICTURE_LATER).is_some_and(|row| row == text)) {
+                crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+            }
+            ui.add_space(t.space_4);
+        }
         let response = ui.add(
             egui::Label::new(RichText::new(shown.clone()).size(label_font).color(t.dialog_label))
                 .truncate()
@@ -752,6 +1109,11 @@ pub fn removable_heading(ui: &mut Ui, title: &str, action_name: &str, tooltip: &
 
 fn paint_section_heading(ui: &Ui, title: &str, rect: egui::Rect) {
     let t = Tokens::get();
+    let rtl = solidcraft_ui_text::bidi::has_rtl(solidcraft_ui_text::tr_label(title));
+    let rect = match label_icon(ui, title) {
+        Some(icon) => paint_label_icon(ui, rect, icon, rtl),
+        None => rect,
+    };
     paint_text(ui, rect, &solidcraft_ui_text::tr_label(title).to_uppercase(), crate::type_face::semibold(t.font_caption), t.form_dim, true);
     solidcraft_ui_registry::publish_rect(&format!("dialog:heading:{title}"), rect);
 }
@@ -987,6 +1349,11 @@ fn section_with_key_and_badge<R>(
     );
     super::disclosure(ui.painter(), icon_rect.center(), open, t.form_dim);
     let text_rect = egui::Rect::from_min_max(egui::pos2((icon_rect.right() + t.form_gap_y).min(rect.right()), rect.top()), rect.max);
+    // A heading [`with_label_icons`] knows shows its picture between the arrow and the words.
+    let text_rect = match label_icon(ui, title) {
+        Some(picture) => paint_label_icon(ui, text_rect, picture, false),
+        None => text_rect,
+    };
     let caption = solidcraft_ui_text::tr_label(title).to_uppercase();
     let badge_value = count;
     let badge_width = badge_value.as_ref().map_or(0.0, |value| label_width(ui, value) + t.space_12);
@@ -1351,6 +1718,18 @@ enum CellTooltip<'a> {
 }
 
 pub fn text(ui: &mut Ui, text: &str, style: Text<'_>) -> Response {
+    // A heading [`with_label_icons`] knows carries its picture, as section headings do.
+    if let (Text::Heading(_), Some(icon)) = (&style, label_icon(ui, text)) {
+        let t = Tokens::get();
+        return ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_4;
+                let (at, _) = ui.allocate_exact_size(vec2(t.form_icon_size, t.form_icon_size), egui::Sense::hover());
+                crate::icons::paint_icon(ui.painter(), at, icon, 1.0);
+                text_impl(ui, text, style, CellTooltip::Own)
+            })
+            .inner;
+    }
     text_impl(ui, text, style, CellTooltip::Own)
 }
 

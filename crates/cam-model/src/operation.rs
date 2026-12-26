@@ -243,7 +243,7 @@ pub enum Strategy {
         ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
-    /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
+    /// plate match): `stepovers` roughing passes `passes.stepover` apart, working in toward
     /// the edge, then `finish_passes` passes `finish_stepover` (mm) apart, the last on the edge
     /// (less any radial stock), at the final depth only, or at as few even depths as the tool's
     /// flutes reach. Older files read 1, 0 and 0: one pass on the edge at every depth, as before.
@@ -279,6 +279,12 @@ pub enum Strategy {
         /// false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open_chain: bool,
+        /// The loops (with `open_chain`, the runs of edges) cut on another side than `side`, each by
+        /// one of the picks on it.
+        /// All picks on one loop share its side; one whose edge is not in `edges` is not read.
+        /// Older files and the default: none, every loop on `side`. Left out of the file when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<LoopSide>,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -356,7 +362,7 @@ pub enum Strategy {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         open_chain: bool,
     },
-    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; MD995101S match):
+    /// `tip_through` and `break_through` decided 2026-12-06 (integrator; plate match):
     /// the cycle goes deeper than the hole's depth by the tool's point length
     /// (`(diameter / 2) / tan(tip_angle / 2)`) when `tip_through`, plus `break_through` (mm), so
     /// a through hole is drilled to its full diameter. Taps ignore `tip_through` (a tap's depth
@@ -1350,6 +1356,23 @@ pub enum Side {
 }
 
 impl Strategy {
+    /// A 2D contour's cut of only `picks`, all on `on`; `None` for any other strategy. On the line
+    /// there is one pass with no stock to leave: nothing to step toward and no wall.
+    #[must_use]
+    pub fn contour_on(&self, on: Side, picks: Vec<String>) -> Option<Strategy> {
+        let mut one = self.clone();
+        let Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, sides, .. } = &mut one else { return None };
+        *edges = picks;
+        *side = on;
+        sides.clear();
+        if on == Side::On {
+            passes.radial_stock_to_leave = 0.0;
+            *stepovers = 1;
+            *finish_passes = 0;
+        }
+        Some(one)
+    }
+
     /// For a strategy that cuts walls to size with the tool's side: what it leaves on them (mm,
     /// the finished wall 0) and the geometry it was picked by. `None` for every other (a drill, a
     /// chamfer, a face): a size probed later isn't theirs. Read by Probe Geometry, which measures
@@ -1363,6 +1386,14 @@ impl Strategy {
         };
         Some((passes.radial_stock_to_leave, picked))
     }
+}
+
+/// The side one loop of a [`Strategy::Contour2d`] is cut on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopSide {
+    /// One of the operation's `edges`, on that loop.
+    pub edge: String,
+    pub side: Side,
 }
 
 /// The built-in cusp for a stepped 2D chamfer or edge radius: 0.001 in (George, 2026-12-21;

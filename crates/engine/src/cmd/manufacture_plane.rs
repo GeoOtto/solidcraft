@@ -189,7 +189,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
 /// Whether face `face` of `body` is flat with its normal square to `z` (within [`WALL_LEAN`]
 /// and the kernel's proved bound). A plane is read as such; a face whose surface is not a plane
 /// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
-/// straight wall on 2-10865 picked nothing) by the kernel's own flatness test and normal.
+/// straight wall picked nothing) by the kernel's own flatness test and normal.
 pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bool {
     match true_shape::face_surface(body, face) {
         Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), z).abs() < WALL_LEAN,
@@ -453,6 +453,33 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     }
     let z0 = lo0;
     walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
+}
+
+/// Whether a contour round the closed level loop edge `edge` lies in runs inside it, going by the
+/// wall that meets that edge: the tool keeps to the wall's air side, so a pocket or a window is
+/// cut inside its edges and a boss or the part's outside round them. `None` where the edges don't
+/// close, the wall can't be read, or `edge` meets no wall.
+pub fn contours_inside(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Option<bool> {
+    let chain = edge_chain(st, s, setup, plane, body, edge, true);
+    if !chain.closed {
+        return None;
+    }
+    let b = st.body(body)?;
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let all = b.edge_points();
+    let mut round: Vec<[f64; 3]> = Vec::new();
+    for (e, reversed) in chain.edges.iter().zip(&chain.reversed) {
+        let points = all.get(*e)?.1.iter().map(|p| f.point_in(arr(*p)));
+        if *reversed { round.extend(points.rev()) } else { round.extend(points) }
+    }
+    let area: f64 = round.iter().zip(round.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    if area.abs() <= TINY {
+        return None;
+    }
+    // The metal's side of the loop as it is walked, against the side its inside is on.
+    let backwards = chain.edges.iter().position(|e| *e == edge).and_then(|i| chain.reversed.get(i)).copied()?;
+    let metal_left = (wall_side(&solidcraft_kernel::query::Query::of(&b.body), edge, &f)? > 0) != backwards;
+    Some(metal_left != (area > 0.0))
 }
 
 /// Whether an edge whose height runs over `range` lies level with a chain started at height

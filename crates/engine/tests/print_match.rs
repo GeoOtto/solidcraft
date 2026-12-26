@@ -3087,8 +3087,7 @@ fn reach(s: &Session) -> Vec<(String, [f64; 4])> {
 }
 
 /// Sizes counted from a bore's center, each on one straight line to the hole it is for: a 0 is as
-/// often on a bore as on a face, and the same size is on both sides of it (tags 6, 14, 15, 19, 20
-/// and 22 of a real print, 2026-12-25).
+/// often on a bore as on a face, and the same size is on both sides of it.
 #[test]
 fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
     const IN: f64 = 25.4;
@@ -3151,7 +3150,7 @@ fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
 }
 
 /// The printed 0 is on one side of the view and most of its sizes on the other: their own lines, each
-/// level with its hole, tell what they are counted from (tags 6, 14 and 15 of the same print).
+/// level with its hole, tell what they are counted from.
 #[test]
 fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() {
     const IN: f64 = 25.4;
@@ -3201,7 +3200,7 @@ fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() 
     }
 }
 
-/// A view with no 0 of its own (tags 30 and 31 of the same print) has the print's, where nothing on
+/// A view with no 0 of its own has the print's, where nothing on
 /// the view speaks against it: a middle hole is as far from both edges, and the size beside it tells
 /// which edge the draftsman counted from.
 #[test]

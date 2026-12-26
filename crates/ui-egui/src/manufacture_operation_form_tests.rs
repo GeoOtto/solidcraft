@@ -3170,7 +3170,7 @@ fn a_tap_says_when_its_feed_is_not_its_pitch() {
 }
 
 /// Drawn: a box the person typed over has a button at its end, and pressing it puts the shop's
-/// value back; a box holding the shop's value has the mark instead, which does nothing.
+/// value back; a box holding the shop's value has none.
 #[test]
 fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     use crate::manufacture_shop_feeds::{Held, ShopFeeds, read_once};
@@ -3206,7 +3206,7 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
         }
     };
     assert_eq!(press(&mut h), "7640");
-    assert_eq!(press(&mut h), "7640", "the mark is not a button");
+    assert!(solidcraft_ui_registry::rect_of(&mark).is_none(), "the shop's own value has nothing to put back");
 }
 
 /// Whether the operation just saved cuts what the form's `draft` did, to the last digit: its name and
@@ -3220,6 +3220,62 @@ fn cuts_as(app: &SolveApp, draft: &solidcraft_engine::doc::manufacture::model::O
         v
     };
     app.session.doc.manufacture.setups[0].operations.last().is_some_and(|saved| cut(saved) == cut(draft))
+}
+
+/// Drawn in the whole window of a small laptop, the form's panel as wide as it opens: every speed and
+/// feed is there with its unit, a typed one too.
+#[test]
+fn speeds_and_feeds_keep_their_units_in_the_panel_as_it_opens() {
+    fn words(shape: &egui::Shape, said: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => said.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| words(shape, said)),
+            _ => {}
+        }
+    }
+    let kinds = [(StrategyChoice::Face, ToolKind::FlatEndMill, "IPT"), (StrategyChoice::Drill, ToolKind::Drill, "IPR")];
+    for (strategy, kind, chip) in kinds {
+        for typed in [None, Some("955"), Some("20586")] {
+            let (mut app, setup) = job();
+            app.preferences.default_units = "in".into();
+            run(&mut app, "document.units", json!({"units": "in"}));
+            std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools[0].kind = kind;
+            let p = program(&mut app);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+            if let Some(typed) = typed {
+                form.spindle_rpm = typed.into();
+            }
+            let mut h = crate::scenario::Harness::new();
+            *h.app = app;
+            h.app.home.open = false;
+            h.call("ui.resize", json!({"width": 1366, "height": 768}));
+            crate::manufacture_window::open(&mut h.app);
+            h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+            h.frames(12);
+            let frame = h.app.universal_panel_frame().unwrap();
+            let panel = frame.layout.sections.iter().find(|section| section.instance.0 == "manufacture-form").expect("the form's panel");
+            let width = panel.outer.size.width;
+            assert!(width < 260.0, "it opens at the usual width of a side: {width}");
+            let mut said = Vec::new();
+            h.shapes.iter().for_each(|shape| words(&shape.shape, &mut said));
+            for unit in ["rpm", "SFM", "IPM", chip] {
+                assert!(said.iter().any(|word| word == unit), "{strategy:?} {typed:?} at {width}: no {unit} in {said:?}");
+            }
+            if let Some(typed) = typed {
+                assert!(said.iter().any(|word| word == typed), "{typed}");
+            }
+            // The row's picture, or the button that puts the value back in its place.
+            for row in [tr!("ui.cam_op_row_speed"), tr!("ui.cam_op_row_feed")] {
+                let label = solidcraft_ui_registry::rect_of(&format!("dialog:label:{row}")).unwrap_or_else(|| panic!("{row}"));
+                let picture = egui::Rect::from_min_size(label.min, egui::vec2(16.0, label.height()));
+                let drawn = h.shapes.iter().any(|shape| {
+                    let at = shape.shape.visual_bounding_rect();
+                    at.is_positive() && at.width() < 30.0 && picture.contains(at.center()) && shape.clip_rect.contains(at.center())
+                });
+                assert!(drawn, "{strategy:?} {typed:?}: no picture on {row}");
+            }
+        }
+    }
 }
 
 /// Save writes down the very operation its toolpath was made from, whichever numbers the shop's
@@ -3954,6 +4010,8 @@ fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
 /// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
 #[test]
 fn narrow_panel_evidence() {
+    use cad_geom::det::DetMath;
+
     use crate::manufacture_window::{Form, form_content, open};
     let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
     let (mut app, setup) = job();
@@ -3965,7 +4023,7 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
         (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
     ] {
-        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+        for width in [250.0, 300.0, 340.0, 368.0, 440.0_f32] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
                 &app.session.doc,
                 &p,
@@ -3979,6 +4037,15 @@ fn narrow_panel_evidence() {
                 run(&mut app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": hole, "point": [0.0, 0.0, 0.0]}]}));
                 live_pick(&mut app, &mut form, false);
                 assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+            }
+            if kind == StrategyChoice::Contour {
+                // The part's outline and the hole's top edge: a line each, on its own side.
+                click_edge(&mut app, |q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+                live_pick(&mut app, &mut form, false);
+                click_edge(&mut app, |q| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+                live_pick(&mut app, &mut form, false);
+                refresh_shown(&app, &mut form);
+                assert_eq!(form.shown.rows.len(), 2, "{:?}", form.note);
             }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
@@ -4631,4 +4698,163 @@ fn drill_to_says_how_deep_the_tool_goes() {
     form.break_through = "x".into();
     refresh_drill_deep(&app, &mut form);
     assert_eq!(form.drill_deep.read, None);
+}
+
+/// A contour picked by a slot's floor edge started on Outside, in the part. It starts on the side of
+/// the wall the tool can be on; a side chosen by hand stays.
+#[test]
+fn a_new_contour_starts_on_the_air_side_of_its_wall() {
+    use cad_geom::det::DetMath;
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    // A boss on the top.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 3, "corner": [4, 5, 20], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let pocket = |q: &Vec3, z: f64| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let boss = |q: &Vec3, z: f64| q.x > 3.9 && q.x < 10.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let pick = |app: &mut SolveApp, form: &mut OperationForm, on: &dyn Fn(&Vec3) -> bool| {
+        click_edge(app, on);
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        assert_eq!(form.shown.rows.len(), 1, "{:?} {:?}", form.shown.rows, form.note);
+    };
+    let new = |app: &SolveApp| OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let cases: [(&str, &dyn Fn(&Vec3) -> bool, Side); 7] = [
+        ("the pocket's floor", &|q| pocket(q, 10.0), Side::Inside),
+        ("the pocket's top", &|q| pocket(q, 20.0), Side::Inside),
+        ("the boss's foot", &|q| boss(q, 20.0), Side::Outside),
+        ("the boss's top", &|q| boss(q, 23.0), Side::Outside),
+        ("the part's top", &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Outside),
+        ("the part's bottom", &|q| q.x < 1e-6 && q.z.abs() < 1e-6, Side::Outside),
+        ("the hole's top", &|q| ((q.x - 20.0).det_hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6, Side::Inside),
+    ];
+    for (what, on, side) in cases {
+        let mut form = new(&app);
+        pick(&mut app, &mut form, on);
+        assert_eq!(SIDES[form.side], side, "{what}");
+    }
+    let mut form = new(&app);
+    pick(&mut app, &mut form, &|q| pocket(q, 10.0));
+    form.put_side(0, 0);
+    form.side_set = true;
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.side, 0, "the person's own side stays");
+    // Through Open chain on and off too. A loop picked after it finds its own, unless they were On.
+    for open in [true, false] {
+        set_open_chain(&mut form, open);
+        form.open_chain_set = true;
+    }
+    refresh_shown(&app, &mut form);
+    assert_eq!(form.side, 0, "still theirs");
+    for (theirs, next) in [(0, 1), (2, 2)] {
+        form.side = theirs;
+        form.clear_picks();
+        pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+        assert_eq!(form.side, next, "{theirs}");
+    }
+
+    // Several loops are each on their own side: the pocket inside, the part's own outline outside.
+    let mut form = new(&app);
+    pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+    let more = |app: &mut SolveApp, form: &mut OperationForm, on: &dyn Fn(&Vec3) -> bool| {
+        click_edge(app, on);
+        live_pick(app, form, false);
+        refresh_shown(app, form);
+        form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect::<Vec<usize>>()
+    };
+    assert_eq!(more(&mut app, &mut form, &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6), [1, 0]);
+    let long: Vec<f64> = form.shown.rows.iter().map(|r| (r.length.unwrap_or(0.0) * 1e6).round() / 1e6).collect();
+    assert!(long[0] > 0.0 && long[1] > long[0], "each line says how long its loop is: {long:?}");
+    // Turned by a person it stays, whatever is picked after it, and a new loop still finds its own.
+    form.put_side(0, 2);
+    form.side_set = true;
+    assert_eq!(more(&mut app, &mut form, &|q| boss(q, 23.0)), [2, 0, 0]);
+    set_open_chain(&mut form, true);
+    set_open_chain(&mut form, false);
+    let sides: Vec<usize> = form.shown.rows.iter().map(|r| form.side_of(&form.geometry[r.refs[0]])).collect();
+    assert_eq!(sides, [2, 0, 0], "Open chain on and off again changes none");
+    // Two picks of one loop, as a file can have them: the first listed is the side of both.
+    let mut twice = form.clone();
+    let other = twice.shown.rows.pop().unwrap().refs;
+    let theirs: Vec<(String, usize)> = other.iter().map(|i| (twice.geometry[*i].clone(), 1)).collect();
+    twice.sides.extend(theirs);
+    twice.shown.rows[1].refs.extend(&other);
+    super::sides_by_walls(&app, &mut twice);
+    let joined: Vec<usize> = twice.shown.rows[1].refs.iter().map(|i| twice.side_of(&twice.geometry[*i])).collect();
+    assert!(joined.len() > other.len() && joined.iter().all(|side| *side == 0), "{joined:?}");
+    // Saved and opened again each loop is on its side: the file names only those off the toolpath's own.
+    form.top = "20 mm".into();
+    form.bottom = "10 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p2 = program(&mut app);
+    let kind = &p2["setups"][0]["operations"][0]["kind"];
+    let off: Vec<(&str, usize)> = form.shown.rows.iter().map(|r| form.geometry[r.refs[0]].as_str()).map(|e| (e, form.side_of(e))).collect();
+    let off: Vec<Value> = off.iter().filter(|(_, side)| *side != form.side).map(|(e, side)| json!({"edge": e, "side": SIDES[*side]})).collect();
+    assert!(!off.is_empty());
+    assert_eq!((&kind["side"], &kind["sides"]), (&json!(SIDES[form.side]), &json!(off)));
+    let mut back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
+    refresh_shown(&app, &mut back);
+    // Opened and saved untouched, the file keeps every side.
+    let (id, untouched) = back.command(&app.session.doc).unwrap();
+    assert_eq!((&untouched["kind"]["side"], &untouched["kind"]["sides"]), (&kind["side"], &kind["sides"]));
+    let same = app.run(id, untouched).expect_err("saved untouched, there is nothing to change").to_string();
+    assert!(same.contains("nothing to change"), "{same}");
+    assert_eq!(program(&mut app)["setups"][0]["operations"][0]["kind"]["sides"], kind["sides"]);
+    let sides: Vec<usize> = back.shown.rows.iter().map(|r| back.side_of(&back.geometry[r.refs[0]])).collect();
+    assert_eq!(sides, [2, 0, 0], "as saved: {:?}", back.sides);
+    // The first of a loop's picks taken out, which the file names it by: the others keep its side.
+    assert!(back.shown.rows[0].refs.len() > 1);
+    let first = back.shown.rows[0].refs[0];
+    back.geometry.remove(first);
+    refresh_shown(&app, &mut back);
+    assert_eq!(back.side_of(&back.geometry[back.shown.rows[0].refs[0]]), 2, "{:?}", back.sides);
+    // A loop taken out takes its side with it.
+    let gone: Vec<usize> = form.shown.rows[0].refs.clone();
+    let mut at = 0;
+    form.geometry.retain(|_| {
+        at += 1;
+        !gone.contains(&(at - 1))
+    });
+    refresh_shown(&app, &mut form);
+    assert!(form.sides.keys().all(|pick| form.geometry.contains(pick)), "{:?}", form.sides);
+}
+
+/// A loop whose side is a guess says so until a person has looked: a press on the side it is on
+/// already is a look too.
+#[test]
+fn a_press_on_the_side_a_loop_is_on_settles_a_guessed_one() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    form.unread_sides = form.geometry.iter().cloned().collect();
+    assert_eq!((super::unread_loops(&form), form.side), (vec![0], 0));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut time = 0.0;
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        time += 0.05;
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            show(&mut app, ui, &p, form, &mut None, &mut None);
+        });
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree").nodes
+    };
+    for _ in 0..3 {
+        frame(&mut form, vec![]);
+    }
+    let nodes = frame(&mut form, vec![]);
+    let out = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_pick_out"))).and_then(|(_, n)| n.bounds()).expect("Out on the loop's line");
+    let at = egui::pos2(((out.x0 + out.x1) / 2.0) as f32, ((out.y0 + out.y1) / 2.0) as f32);
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+        frame(&mut form, events);
+    }
+    assert!(super::unread_loops(&form).is_empty(), "{:?}", form.unread_sides);
+    assert_eq!((form.side, form.side_set), (0, true));
 }
