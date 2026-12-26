@@ -266,6 +266,7 @@ fn keepout_of(
     stock: Option<&[(String, Body)]>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
+    let began = web_time::Instant::now();
     let mut out = FixtureKeepout { modelled: !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty(), ..FixtureKeepout::default() };
     // Looked at straight down. At an angle nothing of a body stands level, so it is one box.
     let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;
@@ -356,6 +357,8 @@ fn keepout_of(
             Err(e) => out.unchecked.push((name.clone(), e)),
         }
     }
+    let took = format!("fixtures kept clear of: {} boxes", out.boxes.len());
+    solidcraft_cam_surface::stage_times::print(&took, began.elapsed().as_secs_f64());
     out
 }
 

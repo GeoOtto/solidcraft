@@ -66,6 +66,7 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     if let Some(boxes) = kept(false, body, whole) {
         return boxes;
     }
+    let began = web_time::Instant::now();
     // A mesh, an open sheet and a body in several shells stay one box.
     let sound = !body.is_mesh() && body.shell_count() == 1 && body.is_manifold_solid().unwrap_or(false);
     let faces = if sound { faces_of(body) } else { Vec::new() };
@@ -80,6 +81,8 @@ pub(super) fn body_boxes(body: &Body, whole: Corners) -> Vec<Corners> {
     if boxes.len() < 2 {
         boxes = vec![whole];
     }
+    let took = format!("fixture body of {} faces read in {} boxes", body.face_count(), boxes.len());
+    solidcraft_cam_surface::stage_times::print(&took, began.elapsed().as_secs_f64());
     keep(false, body, whole, &boxes);
     boxes
 }
