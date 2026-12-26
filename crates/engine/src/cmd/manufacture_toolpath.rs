@@ -3989,7 +3989,12 @@ fn geometry(
                 }
             }
         }
-        Strategy::Trace { curves, .. } => {
+        Strategy::Trace { curves, sketch_curves, .. } => {
+            let (paths, left) = super::manufacture_trace::sketch_paths(st, frame, sketch_curves);
+            g.paths.extend(paths);
+            for (reference, why) in left {
+                leave_out(&reference, why);
+            }
             for reference in curves {
                 match locate(st, bodies, reference, RefKind::Edge).and_then(|(b, i)| Ok((level_edge(frame, b, i, reference)?, b.name.clone()))) {
                     Ok((seg, body)) => {
@@ -5708,6 +5713,7 @@ fn key_with(
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    super::manufacture_trace::sketch_key(s, &op).hash(&mut h);
     // A tool break check reads the tool of the operation before it.
     if is_break_check(&op) {
         let before = tool_before(mfg, setup, oi);

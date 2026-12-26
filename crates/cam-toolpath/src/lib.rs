@@ -582,8 +582,8 @@ fn has_picks(op: &Operation) -> bool {
         | Strategy::Adaptive2d { faces: picks, .. }
         | Strategy::Drill { holes: picks, .. }
         | Strategy::ThreadMill { holes: picks, .. }
-        | Strategy::Bore { holes: picks, .. }
-        | Strategy::Trace { curves: picks, .. } => !picks.is_empty(),
+        | Strategy::Bore { holes: picks, .. } => !picks.is_empty(),
+        Strategy::Trace { curves, sketch_curves, .. } => !curves.is_empty() || !sketch_curves.is_empty(),
         _ => false,
     }
 }

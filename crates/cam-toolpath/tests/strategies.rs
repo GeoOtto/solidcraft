@@ -7549,7 +7549,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
 #[test]
 fn generate_traces_picked_curves() {
     let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
-    let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
+    let s = Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
     let tp = generate(&K, &setup(), &op(s), &tool(), &geo).unwrap();
     assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Linear) && (m.to[0] - 30.0).abs() < 1e-6 && (m.to[2] + 1.0).abs() < 1e-6));
 }
@@ -7565,7 +7565,7 @@ fn a_trace_or_a_slot_says_its_side_stock_was_not_used() {
         let s = if slot {
             Strategy::Slot { edges: vec![], passes: p }
         } else {
-            Strategy::Trace { curves: vec![], passes: p, axial_offset: 0.0, chamfer: None }
+            Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: p, axial_offset: 0.0, chamfer: None }
         };
         generate(&K, &setup(), &op(s), &tool(), &geo).unwrap()
     };
@@ -8509,7 +8509,7 @@ fn a_trace_under_a_clamp_is_cut_either_side_of_it_and_the_stretch_named() {
     let fx = Boxes(vec![clamp], vec![]);
     let mut p = passes(0.0, -5.0, 2.5, 1.0);
     p.ramp_angle = Some(5f64.to_radians());
-    let s = Strategy::Trace { curves: vec![], passes: p, axial_offset: 0.0, chamfer: None };
+    let s = Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: p, axial_offset: 0.0, chamfer: None };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < -2.0).collect();
@@ -9051,7 +9051,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         ("slot", Strategy::Slot { edges: vec![], passes: p.clone() }, Geometry { paths: line(), ..Default::default() }, middle),
         (
             "trace",
-            Strategy::Trace { curves: vec![], passes: p.clone(), axial_offset: 0.0, chamfer: None },
+            Strategy::Trace { curves: vec![], sketch_curves: vec![], passes: p.clone(), axial_offset: 0.0, chamfer: None },
             Geometry { paths: line(), ..Default::default() },
             middle,
         ),

@@ -3570,6 +3570,82 @@ fn a_trace_follows_picked_straight_and_round_edges() {
     assert!(geometry_of(&s, &sloped).is_err());
 }
 
+/// A trace of a sketch's lines and text, from the front and from the back of its plane: every
+/// path lies on the curve it was picked as, a text is one pick, and a changed word makes the
+/// toolpath out of date.
+#[test]
+fn a_trace_follows_sketch_lines_and_text() {
+    use super::super::manufacture_trace::{trace_sketch_pick, trace_sketch_words};
+    use solidcraft_math::prelude::*;
+    let (mut s, setup) = plate();
+    // On the plate's top, and seen from below.
+    for (y_dir, z) in [([0, 1, 0], 20.0), ([0, -1, 0], 0.0)] {
+        run(&mut s, "sketch.create", json!({"plane": {"origin": [5, 5, z], "x_dir": [1, 0, 0], "y_dir": y_dir}, "name": "Marks"}));
+        run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0], [20, 5]]}));
+        run(&mut s, "sketch.circle.center", json!({"center": [30, 10], "radius": 4}));
+        run(&mut s, "sketch.text", json!({"text": "OP 50", "at": [2, 12], "height": 6}));
+        run(&mut s, "sketch.finish", json!({}));
+        let sketch = s.world_state().unwrap().sketches.last().unwrap().feature;
+        let solved = |s: &Session| s.world_state().unwrap().sketch(sketch).unwrap().clone();
+        let marks = solved(&s);
+        let letter = marks.sketch.curves.iter().find(|c| c.link.is_some()).unwrap();
+        let line = marks.sketch.curves.iter().find(|c| c.link.is_none()).unwrap();
+        let pick = |id: &str| trace_sketch_pick(&s, &crate::Sel::ExternalSketchCurve { sketch, id: id.to_string() }).unwrap();
+        let (text, one) = (pick(&letter.id), pick(&line.id));
+        assert_eq!((text.0, Some(&text.1)), (sketch, letter.link.as_ref()), "a letter picks the whole text");
+        assert_eq!(one, (sketch, line.id.clone()));
+        assert_eq!(trace_sketch_words(&s, sketch, Some(&text.1)), Some((marks.name.clone(), Some("OP 50".to_string()))));
+        assert_eq!(trace_sketch_words(&s, sketch, Some(&one.1)), Some((marks.name.clone(), Some("line".to_string()))));
+        let trace = |curves: Value| json!({"kind": "three_axis", "strategy": "trace", "sketch_curves": [{"sketch": sketch, "curves": curves}], "passes": passes(20.0, 19.8)});
+        let whole = add_op(&mut s, &setup, trace(json!([])));
+        let words = add_op(&mut s, &setup, trace(json!([text.1])));
+        let both = add_op(&mut s, &setup, trace(json!([one.1, text.1, letter.id])));
+        let (all, of_text) = (geometry_of(&s, &whole).unwrap().paths, geometry_of(&s, &words).unwrap().paths);
+        assert_eq!(all.len(), marks.sketch.curves.iter().filter(|c| !c.construction).count());
+        assert_eq!(of_text.len(), marks.sketch.link_curves(&text.1).len());
+        assert_eq!(geometry_of(&s, &both).unwrap().paths.len(), of_text.len() + 1, "a letter picked with its text is followed once");
+        // Where the sketch's own points lie on the setup, less than .0003 in off a path.
+        let wcs = &s.doc.manufacture.setups[0].wcs;
+        let frame = Frame::of_wcs(wcs).unwrap();
+        for i in 0..marks.sketch.curves.len() {
+            for piece in marks.sketch.exact_pieces(i) {
+                for t in [0.0, 0.3, 0.7, 1.0] {
+                    let q = piece.point_at(t);
+                    let q = marks.plane.origin + marks.plane.x * q.x + marks.plane.y * q.y;
+                    let q = frame.point_in([q.x, q.y, q.z]);
+                    let off = all.iter().flatten().map(|p| p.distance_to(Vec2::new(q[0], q[1]))).fold(f64::INFINITY, f64::min);
+                    assert!(off < 0.0076, "{off} at {q:?}");
+                }
+            }
+        }
+        let found = findings_of(&mut s, &words);
+        assert!(!cuts_at(&mut s, &words, 19.8).is_empty(), "{found:?}");
+        // Another text on the sketch leaves the toolpaths of this one and of the line as they are.
+        let alone = add_op(&mut s, &setup, trace(json!([one.1])));
+        run(&mut s, "cam.operation.generate", json!({"operation": alone}));
+        let old = |s: &Session| out_of_date_operations(s);
+        assert!(!old(&s).contains(&words) && !old(&s).contains(&alone));
+        run(&mut s, "sketch.edit", json!({"sketch": marks.name}));
+        run(&mut s, "sketch.text", json!({"text": "7", "at": [2, 30], "height": 4}));
+        run(&mut s, "sketch.finish", json!({}));
+        assert!(!old(&s).contains(&words) && !old(&s).contains(&alone), "another text is not this one");
+        for op in [whole, words, both, alone] {
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
+        run(&mut s, "timeline.delete", json!({"feature": marks.name}));
+    }
+    // A sketch standing up, and one that is gone, are left out with why.
+    run(&mut s, "sketch.create", json!({"plane": "XZ", "name": "Up"}));
+    run(&mut s, "sketch.line", json!({"points": [[0, 0], [20, 0]]}));
+    run(&mut s, "sketch.finish", json!({}));
+    let up = s.world_state().unwrap().sketches.last().unwrap().feature;
+    let kind = json!({"kind": "three_axis", "strategy": "trace", "passes": passes(20.0, 19.8),
+        "sketch_curves": [{"sketch": up, "curves": []}, {"sketch": 9999, "curves": ["l1"]}]});
+    let op = add_op(&mut s, &setup, kind);
+    let why = geometry_of(&s, &op).unwrap_err();
+    assert!(why.contains("not at right angles to the tool") && why.contains("no longer in the design"), "{why}");
+}
+
 /// George's go-through rule (Iggy, 2026-12-10: Bore and Trace as #331 made the others): a pick
 /// that can't be read is left out with a red finding and the rest is still cut.
 #[test]

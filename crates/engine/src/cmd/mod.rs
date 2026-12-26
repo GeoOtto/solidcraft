@@ -389,6 +389,7 @@ mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
 mod manufacture_tools;
 mod manufacture_tools_link;
+pub mod manufacture_trace;
 pub mod manufacture_true_shape;
 pub mod manufacture_zero;
 pub mod manufacture_zero_click;
