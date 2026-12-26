@@ -891,6 +891,63 @@ fn another_setups_check_gives_way_to_simulate_and_post() {
     assert!(hold.lock().unwrap().is_none(), "the view turned, but the post may wait for it");
 }
 
+/// Picking another setup lets the running check end the toolpath it is on, whose answer is kept,
+/// and no more: not the next one, not longer than it had taken by then, and not once a person
+/// waits for something.
+#[test]
+fn picking_another_setup_lets_the_check_end_the_toolpath_it_is_on() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at_time = |t: f64| {
+        let _ = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |_| {});
+    };
+    let on = |h: &crate::scenario::Harness, done: usize| {
+        let run = &h.app.manufacture_actions.check.running.as_ref().unwrap().run;
+        *run.step.lock().unwrap() = Some(OutputStep::Part { done, of: 4, operation: "Contour 2".into() });
+    };
+    // The check of `s` runs from 100 s on and gets to its second toolpath; then `other` is picked
+    // 30 s later.
+    let picked = |h: &mut crate::scenario::Harness| {
+        let (run, tx) = waiting("cam.simulate");
+        let revision = revision(&h.app, "s");
+        h.app.manufacture_actions.check.running = Some(Started { run, revision, toolpaths: Vec::new(), every: false, beside: false });
+        h.app.manufacture_actions.check.asked = true;
+        on(h, 1);
+        for (t, shown) in [(100.0, "s"), (130.0, "other")] {
+            at_time(t);
+            check_tick(&mut h.app, &ctx, Some(shown), true);
+        }
+        assert!(h.app.manufacture_actions.check.running.as_ref().is_some_and(|r| r.beside), "it ends the toolpath it is on");
+        assert!(!h.app.manufacture_actions.check.asked);
+        tx
+    };
+    let runs = |h: &mut crate::scenario::Harness, shown: &str| {
+        check_tick(&mut h.app, &ctx, Some(shown), true);
+        h.app.manufacture_actions.check.running.is_some()
+    };
+    let _tx = picked(&mut h);
+    at_time(155.0);
+    assert!(runs(&mut h, "other"));
+    on(&h, 2);
+    assert!(!runs(&mut h, "other"), "that toolpath is done: the picked setup's turn");
+    // It had taken 30 s: it gets 30 more.
+    let _tx = picked(&mut h);
+    at_time(161.0);
+    assert!(!runs(&mut h, "other"), "too long");
+    // Picked again, it goes on to the end.
+    let _tx = picked(&mut h);
+    assert!(runs(&mut h, "s"));
+    on(&h, 2);
+    at_time(500.0);
+    assert!(runs(&mut h, "s") && !h.app.manufacture_actions.check.running.as_ref().unwrap().beside);
+    // A post waits for nothing.
+    let _tx = picked(&mut h);
+    let (post, _post) = waiting("cam.post");
+    h.app.manufacture_actions.running = Some(post);
+    assert!(!runs(&mut h, "other"));
+}
+
 /// A setup whose check failed leaves the computer to the others' checks; one it was stopped on
 /// doesn't.
 #[test]

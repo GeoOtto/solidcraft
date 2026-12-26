@@ -129,9 +129,40 @@ pub(crate) struct Check {
     /// The view as last seen, and when (frame time) it last turned or something was typed or
     /// pressed.
     pub(crate) used: Option<(solidcraft_viewport::Camera, f64)>,
+    /// The toolpath the running check is on, by its place in the setup, and the frame time it was
+    /// first seen on it.
+    pub(crate) on: Option<(usize, f64)>,
+    /// Another setup was picked: the check goes on with the toolpath at this place only, no later
+    /// than this frame time.
+    pub(crate) last_one: Option<(usize, f64)>,
 }
 
 impl Check {
+    /// Follows the toolpath the running check is on, and says whether it is only finishing that one
+    /// since another setup was picked: its answer is kept, and minutes of looking aren't lost. The
+    /// picked setup waits at most as long as that toolpath had taken by then.
+    fn finishes_one(&mut self, setup: Option<&str>, time: f64) -> bool {
+        let Some(started) = self.running.as_mut() else {
+            (self.on, self.last_one) = (None, None);
+            return false;
+        };
+        let at = match started.run.step.lock().as_deref() {
+            Ok(Some(OutputStep::Part { done, .. })) => Some(*done),
+            _ => None,
+        };
+        if self.on.map(|(k, _)| k) != at {
+            self.on = at.map(|k| (k, time));
+        }
+        if setup.is_none() || Some(started.run.setup.as_str()) == setup {
+            self.last_one = None;
+        } else if !started.beside {
+            // Nobody waits for it any more, so it also gives way as another setup's check does.
+            (started.beside, self.asked) = (true, false);
+            self.last_one = self.on.map(|(k, since)| (k, 2.0 * time - since));
+        }
+        self.last_one.is_some_and(|(k, until)| at == Some(k) && time <= until)
+    }
+
     /// The current toolpath of `operation`, of whichever setup, as of this frame.
     fn path_now(&self, operation: &str) -> Option<&Paths> {
         path_of(&self.now, operation).or_else(|| self.rest.iter().find_map(|(_, list)| path_of(list, operation)))
@@ -1062,7 +1093,11 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     app.manufacture_actions.check.running = None;
     app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params, true) {
-        Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every, beside: false }),
+        Ok(Some(run)) => {
+            let c = &mut app.manufacture_actions.check;
+            (c.on, c.last_one) = (None, None);
+            c.running = Some(Started { run, revision: at, toolpaths, every, beside: false });
+        }
         Ok(None) => {
             let answer = app.run("cam.simulate", params);
             checked(app, ctx, setup, at, (&toolpaths, every, false), answer);
@@ -1118,12 +1153,14 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     }
     let shown_is_done = c.shown_is_done(setup, has_operations, at);
     let mut finished = None;
+    let finishes_one = c.finishes_one(setup, time);
     if let Some(started) = c.running.as_mut() {
         started.beside &= Some(started.run.setup.as_str()) != setup;
         let r = &started.run;
-        // Another setup's gives way to the shown one's.
+        // Another setup's gives way to the shown one's, once done with the toolpath it was on when
+        // that one was picked.
         let gone = if started.beside {
-            waited_for || !shown_is_done || started.revision != c.reads.of(&app.session, &r.setup)
+            waited_for || !(shown_is_done || finishes_one) || started.revision != c.reads.of(&app.session, &r.setup)
         } else {
             started.revision != at || Some(r.setup.as_str()) != setup
         };
