@@ -3451,10 +3451,10 @@ fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_
             assert!(low > 6, "{:?}", tp.moves);
             // What the tool can't reach beside each jaw: the .1 kept off it, and what it stands over.
             let left = tp.findings.iter().find_map(|f| match &f.kind {
-                FindingKind::Note { text, lengths } if text.contains("is left along it") => lengths.first().copied(),
+                FindingKind::LeftUncut { why, lengths } if why.contains("is left along it") => lengths.first().copied(),
                 _ => None,
             });
-            assert!((left.expect("the strip is said") / IN - over - 0.1).abs() < 0.003, "{left:?}");
+            assert!((left.expect("the strip is said in red") / IN - over - 0.1).abs() < 0.003, "{left:?}");
             let red = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count();
             assert_eq!(red, 2, "one beside each jaw: {:?}", tp.findings);
         }
@@ -3482,7 +3482,10 @@ fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
     };
     let made = |deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| made_at(0.05, deep, face, ends, fx);
     let says = |tp: &Toolpath, words: &str| {
-        let note = |f: &Finding| if let FindingKind::Note { text, lengths } = &f.kind { text.contains(words).then(|| lengths.clone()) } else { None };
+        let note = |f: &Finding| match &f.kind {
+            FindingKind::Note { text, lengths } | FindingKind::LeftUncut { why: text, lengths } => text.contains(words).then(|| lengths.clone()),
+            _ => None,
+        };
         tp.findings.iter().find_map(note)
     };
     let red = |tp: &Toolpath| -> Vec<String> {
@@ -3582,6 +3585,10 @@ fn a_face_beside_a_clamp_stops_at_the_depth_over_it() {
     assert!(made.contains(&-50) && made.iter().all(|z| *z >= -50), "{made:?}");
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")), "{:?}", tp.findings);
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Faced in rings"))));
+    // How high the face is left, in red.
+    let left = tp.findings.iter().find_map(|f| if let FindingKind::LeftUncut { lengths, .. } = &f.kind { Some(lengths.clone()) } else { None });
+    let left = left.expect("said in red");
+    assert!((left[0] / IN + 0.05).abs() < 1e-9 && (left[1] / IN - 0.05).abs() < 1e-9, "{left:?}");
 }
 
 /// Beside a jaw the short ends of a small cutter are its own run-out, never longer (Verify Vera):

@@ -2323,6 +2323,9 @@ fn face_around<K: Regions>(
             cut.bottom = last - cut.axial_stock_to_leave;
             if let Some(fixture) = touching.blocking(kernel, &sweep, z)? {
                 found.push(Finding { at: [x0, y0, z], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+                let why = "Faced to {} only, over what stands in the way: the last {} is left on the whole face".to_string();
+                let lengths = vec![last, (last - levels.last().copied().unwrap_or(last)).max(0.0)];
+                found.push(Finding { at: [x0, y0, z], kind: FindingKind::LeftUncut { why, lengths } });
             }
         }
         found.extend(close_over(kernel, &keep, &sweep, last)?);
@@ -2488,7 +2491,8 @@ fn face_beside<K: Regions>(
     let start = to([low[0], rows[0], passes.top]);
     if widest > 0.0 {
         let text = "Faced in straight passes between what stands beside the face: up to {} of the stock is left along it";
-        findings.push(Finding { at: findings.first().map_or(start, |f| f.at), kind: FindingKind::note(text, &[widest]) });
+        let kind = FindingKind::LeftUncut { why: text.to_string(), lengths: vec![widest] };
+        findings.push(Finding { at: findings.first().map_or(start, |f| f.at), kind });
     }
     let wide = high[1].min(rows[0] + r) - low[1].max(rows[0] - r);
     if full && wide > passes.stepover + geom2::TOL {
