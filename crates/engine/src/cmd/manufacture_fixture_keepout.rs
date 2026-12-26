@@ -18,13 +18,16 @@
 //! operation's avoid distances and ignored fixtures by Theo.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use solidcraft_cam_toolpath::resolve::{frame_plane, section_regions};
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, FixtureUse, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, FixtureAvoid, FixtureUse, Move, MoveKind, Operation, PartRole, STOCK_STANDS_IN, Setup, SetupFinding,
+};
 use solidcraft_kernel::{Body, Solidcore};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
@@ -210,54 +213,149 @@ fn jaw_of(u: &FixtureUse, body: &str) -> Option<&'static str> {
     }
 }
 
+/// The fixture library folder, with its files as read already where they are held: a job of many
+/// toolpaths then reads them once.
+#[derive(Clone, Copy, Default)]
+pub struct Library<'a> {
+    folder: Option<&'a Path>,
+    files: Option<&'a Stamps>,
+}
+
+impl<'a> Library<'a> {
+    pub(crate) fn read(folder: Option<&'a Path>, files: Option<&'a Stamps>) -> Self {
+        Self { folder, files }
+    }
+}
+
+impl<'a> From<Option<&'a Path>> for Library<'a> {
+    fn from(folder: Option<&'a Path>) -> Self {
+        Self { folder, files: None }
+    }
+}
+
 /// The fixtures of `setup` for an operation whose frame is `wcs_to_frame` from the setup's WCS
 /// ([`SAME_FRAME`] for a three-axis operation; for a work plane given in the WCS, the inverse of
 /// its frame's matrix). `design` are the design's fixture bodies (`Setup.fixture_bodies`), by
-/// name, in design coordinates. `folder` is the fixture library folder and `stock_box` the
+/// name, in design coordinates. `library` is the fixture library folder and `stock_box` the
 /// stock's box when it is a body or an earlier setup's result, as for
 /// [`super::manufacture_fixture_solids::fixture_solids`]. A library fixture or a body that can't be read or measured is unchecked
 /// with its reason; so is every fixture when the placement is refused.
-pub fn fixture_keepout(
+pub fn fixture_keepout<'a>(
     setup: &Setup,
     design: &[(String, Body)],
-    folder: Option<&Path>,
+    library: impl Into<Library<'a>>,
     stock_box: Option<StockBox>,
     wcs_to_frame: &[[f64; 4]; 4],
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, None, cancel)
+    keepout_of(setup, design, (library.into(), stock_box), wcs_to_frame, None, None, cancel)
 }
 
 /// [`fixture_keepout`] for making a toolpath: also says in [`FixtureKeepout::doubted`] where the
 /// stock stands inside a fixture. `stock` are the design's bodies the stock is made of, in design
 /// coordinates (none for a box, bar or earlier setup's stock).
-pub(crate) fn fixture_keepout_doubting(
+pub(crate) fn fixture_keepout_doubting<'a>(
     setup: &Setup,
     design: &[(String, Body)],
     stock: &[(String, Body)],
-    (folder, stock_box): (Option<&Path>, Option<StockBox>),
+    (library, stock_box): (impl Into<Library<'a>>, Option<StockBox>),
     wcs_to_frame: &[[f64; 4]; 4],
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, Some(stock), cancel)
+    keepout_of(setup, design, (library.into(), stock_box), wcs_to_frame, None, Some(stock), cancel)
 }
 
 /// [`fixture_keepout`] with the soft jaws as they are cut to `held` (what the setup's jaws hold),
 /// for an operation that looks straight down on the vise. Seen at an angle, and where a pocket
 /// can't be made, a soft jaw is the whole blank: more metal than there is, never less.
-pub fn fixture_keepout_as_cut(
+pub fn fixture_keepout_as_cut<'a>(
     setup: &Setup,
     design: &[(String, Body)],
-    folder: Option<&Path>,
+    library: impl Into<Library<'a>>,
     stock_box: Option<StockBox>,
     wcs_to_frame: &[[f64; 4]; 4],
     held: Option<&Held>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, held, None, cancel)
+    keepout_of(setup, design, (library.into(), stock_box), wcs_to_frame, held, None, cancel)
 }
 
 fn keepout_of(
+    setup: &Setup,
+    design: &[(String, Body)],
+    (Library { folder, files }, stock_box): (Library<'_>, Option<StockBox>),
+    wcs_to_frame: &[[f64; 4]; 4],
+    held: Option<&Held>,
+    stock: Option<&[(String, Body)]>,
+    cancel: &dyn Fn() -> bool,
+) -> FixtureKeepout {
+    let key = match folder.zip(files) {
+        Some(read) => fixture_keepout_key_from(setup, Some(read), stock_box, wcs_to_frame),
+        None => fixture_keepout_key(setup, folder, stock_box, wcs_to_frame),
+    };
+    let design: Vec<_> = design.iter().filter(|(name, _)| setup.fixture_bodies.contains(name)).cloned().collect();
+    let asked = Asked { key, design, held: held.cloned(), stock: stock.map(<[_]>::to_vec) };
+    if let Some(read) = kept(&asked) {
+        return read;
+    }
+    let read = read_keepout(setup, &asked.design, (folder, stock_box), wcs_to_frame, held, stock, cancel);
+    // One read part way, or with a fixture that couldn't be, is looked at again.
+    if read.unchecked.is_empty() && !cancel() {
+        keep(asked, &read);
+    }
+    read
+}
+
+/// How many readings are kept: a few setups' fixtures, each as Generate and the check read them.
+const KEPT: usize = 32;
+/// The fixtures read lately, newest last: every toolpath of a setup keeps out of the same ones, and
+/// reading four vises takes seconds.
+static READ: Mutex<Vec<(Asked, FixtureKeepout)>> = Mutex::new(Vec::new());
+
+/// Everything a reading was made from.
+struct Asked {
+    /// [`fixture_keepout_key`]: the setup, the library and its files, and the frame.
+    key: String,
+    /// The design's own fixture bodies.
+    design: Vec<(String, Body)>,
+    held: Option<Held>,
+    stock: Option<Vec<(String, Body)>>,
+}
+
+impl Asked {
+    fn is(&self, other: &Self) -> bool {
+        let bodies = |a: &[(String, Body)], b: &[(String, Body)]| a.len() == b.len() && a.iter().zip(b).all(|((n, a), (m, b))| n == m && same_part(a, b));
+        self.key == other.key
+            && bodies(&self.design, &other.design)
+            && match (&self.held, &other.held) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.finished == b.finished && bodies(&a.bodies, &b.bodies),
+                _ => false,
+            }
+            && match (&self.stock, &other.stock) {
+                (None, None) => true,
+                (Some(a), Some(b)) => bodies(a, b),
+                _ => false,
+            }
+    }
+}
+
+/// The fixtures as they were read for the same setup before.
+fn kept(asked: &Asked) -> Option<FixtureKeepout> {
+    READ.lock().ok()?.iter().rev().find(|(was, _)| was.is(asked)).map(|(_, read)| read.clone())
+}
+
+fn keep(asked: Asked, read: &FixtureKeepout) {
+    // A poisoned lock only means nothing is kept this time.
+    if let Ok(mut all) = READ.lock() {
+        all.retain(|(was, _)| !was.is(&asked));
+        all.push((asked, read.clone()));
+        let over = all.len().saturating_sub(KEPT);
+        all.drain(..over);
+    }
+}
+
+fn read_keepout(
     setup: &Setup,
     design: &[(String, Body)],
     (folder, stock_box): (Option<&Path>, Option<StockBox>),
@@ -424,6 +522,30 @@ impl FixtureKeepout {
                 cut.unwrap_or_else(|| vec![whole]).into_iter().map(|r| (b.fixture.clone(), r))
             })
             .collect()
+    }
+
+    /// Leaves out every fixture no part of which stands within `reach` (mm) of where `moves` go,
+    /// seen along the frame's Z: a tool no wider than that can't come to it at any height. An idle
+    /// vise beside the part was sectioned and grown at every level of every toolpath, for nothing
+    /// (three of them took a setup's check from 2 to 52 s, 2026-12-26).
+    pub(crate) fn near(&mut self, moves: &[Move], reach: f64) {
+        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let mut add = |x: f64, y: f64, by: f64| {
+            low = [low[0].min(x - by), low[1].min(y - by)];
+            high = [high[0].max(x + by), high[1].max(y + by)];
+        };
+        for m in moves {
+            add(m.to[0], m.to[1], reach);
+            if let MoveKind::Arc { center, .. } = m.kind {
+                let round = (0..3).map(|i| m.to[i] - center[i]).fold(0.0, f64::det_hypot);
+                add(center[0], center[1], reach + round);
+            }
+        }
+        // (What can't be told of a move or a box keeps the fixture.)
+        let apart = |b: &KeepoutBox| (0..2).any(|i| b.max[i] < low[i] || b.min[i] > high[i]);
+        let met: std::collections::BTreeSet<String> = self.boxes.iter().filter(|b| !apart(b)).map(|b| b.fixture.clone()).collect();
+        self.boxes.retain(|b| met.contains(&b.fixture));
+        self.pockets.retain(|p| met.contains(&p.jaw.fixture));
     }
 
     /// The highest fixture point, if any fixture was read.

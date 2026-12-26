@@ -10,7 +10,7 @@ use solidcraft_doc::manufacture::model::{HeightFrom, Operation, Setup};
 use solidcraft_kernel::Body;
 
 use super::manufacture_clear_top::WorkPlane;
-use super::manufacture_fixture_keepout::{SAME_FRAME, fixture_keepout, wcs_to_operation, wcs_to_work_plane};
+use super::manufacture_fixture_keepout::{Library, SAME_FRAME, fixture_keepout, wcs_to_operation, wcs_to_work_plane};
 use super::manufacture_height_pick::begin_height_look;
 use super::manufacture_heights::{measurable, passes_of, plane_of, span_of, stock_span};
 use super::manufacture_toolpath::{Frame, fixture_stock_box, measure_one};
@@ -110,7 +110,8 @@ fn fixture_top(s: &Session, st: &ModelState, setup: &Setup, to_frame: &[[f64; 4]
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let design: Option<Vec<(String, Body)>> = setup.fixture_bodies.iter().map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let folder = s.cam_fixture_folder.as_deref().map(Path::new);
-    let all = fixture_keepout(setup, &design?, folder, fixture_stock_box(s, setup), to_frame, cancel);
+    let files = super::manufacture_fixture_files::stamps_now(s);
+    let all = fixture_keepout(setup, &design?, Library::read(folder, files.as_deref()), fixture_stock_box(s, setup), to_frame, cancel);
     if cancel() || !all.unchecked.is_empty() {
         return None;
     }

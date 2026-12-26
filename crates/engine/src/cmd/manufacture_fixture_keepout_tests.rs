@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, MoveRole, Parallels, Stock};
 use solidcraft_math::Vec3;
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_housing, vise_with_soft_jaws, write_vise};
@@ -95,6 +95,21 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     }
     assert!(raised.top_near("vise", Vec2::new(0.0, 0.0), 1e4) < raised.top());
     assert_eq!(raised.top_near("vise", Vec2::new(5000.0, 0.0), 10.0), None);
+    // Only the fixtures a tool can come to are looked at.
+    let to = |kind, x: f64| Move { role: MoveRole::Auto, kind, to: [x, 25.0, 5.0], axis: [0.0, 0.0, 1.0], feed: 1.0 };
+    let left = k.boxes.iter().filter(|b| b.fixture == "vise-2").map(|b| b.min[0]).fold(f64::INFINITY, f64::min);
+    let kept = |moves: &[Move], reach: f64| {
+        let mut k = k.clone();
+        k.near(moves, reach);
+        assert!(k.boxes.iter().all(|b| k.names().contains(&b.fixture)));
+        (k.names(), k.boxes.len())
+    };
+    let over = [to(MoveKind::Rapid, 10.0), to(MoveKind::Linear, 50.0)];
+    assert_eq!(kept(&over, 20.0), (vec!["vise".to_string()], 5));
+    assert_eq!(kept(&over, left - 50.0 + 0.5), (k.names(), 8), "a wider tool reaches it");
+    // An arc's far side counts, not only its end.
+    let round = MoveKind::Arc { center: [150.0, 25.0, 5.0], normal: [0.0, 0.0, 1.0], ccw: true };
+    assert_eq!(kept(&[to(MoveKind::Rapid, 50.0), to(round, 50.0)], 5.0).0, k.names());
     // A warning names the piece and calls the vise what the library does, never its id.
     let name = st.workholding[0].def.name.clone();
     let mut pieces: Vec<&str> = k.boxes.iter().filter(|b| b.fixture == "vise").map(|b| b.piece.as_str()).collect();
@@ -104,6 +119,45 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     // Only the idle vise is under x 200..300.
     let far: Vec<String> = k.section(-60.0, 0.0, 0.0).into_iter().filter(|(_, r)| rect(r).0 > 150.0).map(|(n, _)| n).collect();
     assert!(!far.is_empty() && far.iter().all(|n| n == "vise-2"), "{far:?}");
+}
+
+#[test]
+fn a_setups_fixtures_are_read_once_until_something_of_them_changes() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut st = setup(stock(), vise(&hash), plain());
+    st.fixture_bodies = vec!["Clamp".into()];
+    let block = |x: f64| solidcraft_kernel::box_solid(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 20.0, 30.0, 25.0)).unwrap();
+    let design = |x: f64| [("Clamp".to_string(), block(x))];
+    let asked = |st: &Setup, x: f64, stock: Option<Vec<(String, Body)>>| Asked {
+        key: fixture_keepout_key(st, Some(dir.path()), None, &SAME_FRAME),
+        design: design(x).to_vec(),
+        held: None,
+        stock,
+    };
+    let read = |st: &Setup, x: f64| fixture_keepout(st, &design(x), Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert_eq!(kept(&asked(&st, 100.0, None)), None);
+    let first = read(&st, 100.0);
+    // The same setup, its clamp a new body of the same shape.
+    assert_eq!(kept(&asked(&st, 100.0, None)), Some(first.clone()));
+    assert_eq!(read(&st, 100.0), first);
+    // A moved clamp, a tighter grip and a look at where the stock stands are each read by themselves.
+    assert_eq!(kept(&asked(&st, 101.0, None)), None);
+    assert_ne!(read(&st, 101.0), first);
+    assert_eq!(kept(&asked(&st, 100.0, Some(Vec::new()))), None);
+    let mut turned = st.clone();
+    turned.workholding[0].config.grip = Some(12.0);
+    assert_eq!(kept(&asked(&turned, 100.0, None)), None);
+    assert_ne!(read(&turned, 100.0), first);
+    // A reading that was stopped, or a vise that couldn't be read, is no answer to keep.
+    let mut stopped = st.clone();
+    stopped.wcs.origin[0] += 5.0;
+    fixture_keepout(&stopped, &design(100.0), Some(dir.path()), None, &SAME_FRAME, &|| true);
+    assert_eq!(kept(&asked(&stopped, 100.0, None)), None);
+    std::fs::remove_file(dir.path().join("vise.step")).unwrap();
+    let gone = read(&st, 100.0);
+    assert_eq!(gone.unchecked.len(), 1, "{:?}", gone.unchecked);
+    assert_eq!(kept(&asked(&st, 100.0, None)), None);
 }
 
 #[test]
