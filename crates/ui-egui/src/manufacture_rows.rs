@@ -5,7 +5,7 @@
 use egui::{Color32, FontId, Rect, Response, Sense, pos2, vec2};
 use solidcraft_theme::Tokens;
 
-use crate::ui_kit;
+use crate::{tr, ui_kit};
 
 /// Height of a band, points.
 pub(crate) const BAND: f32 = 32.0;
@@ -13,6 +13,7 @@ pub(crate) const BAND: f32 = 32.0;
 const PILL: f32 = 17.0;
 
 /// What a [`band`] says.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Band<'a> {
     /// Its name for the control channel and its place in the window's memory.
     pub key: &'a str,
@@ -26,6 +27,8 @@ pub(crate) struct Band<'a> {
     pub picked: bool,
     /// Room kept clear at its end for what the caller draws there, points.
     pub end: f32,
+    /// Something in it is in orange or red: a folded one has a mark.
+    pub warns: bool,
 }
 
 /// A drawn [`Band`]: the whole of it, and whether its arrow was pressed.
@@ -37,6 +40,11 @@ pub(crate) struct Banded {
 /// The heading band over a setup's toolpaths or a form's section: a shade lighter than the panel
 /// and as wide, with a fold arrow, the title and a dim detail that is cut short first.
 pub(crate) fn band(ui: &mut egui::Ui, band: &Band<'_>) -> Banded {
+    band_with(ui, band, None)
+}
+
+/// [`band`] with a picture before its title (George, 2026-12-26: "you lost a lot of the icons").
+pub(crate) fn band_with(ui: &mut egui::Ui, band: &Band<'_>, icon: Option<&str>) -> Banded {
     let t = Tokens::get();
     ui.add_space(t.space_4);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAND), Sense::hover());
@@ -52,8 +60,17 @@ pub(crate) fn band(ui: &mut egui::Ui, band: &Band<'_>) -> Banded {
         folded = button.clicked();
         left = at.right() + t.space_4;
     }
+    if let Some(icon) = icon {
+        let side = ui_kit::row_height() * 0.7;
+        crate::icons::paint_icon(ui.painter(), Rect::from_min_size(pos2(left, rect.center().y - side / 2.0), vec2(side, side)), icon, 1.0);
+        left += side + t.space_8;
+    }
     let ink = if band.picked { t.selected_ink } else { t.form_ink };
-    let right = (rect.right() - band.end).max(left);
+    let mut right = (rect.right() - band.end).max(left);
+    let warns = band.warns && band.open == Some(false);
+    if warns {
+        right = (warn_mark(ui, pos2(right, rect.center().y)) - t.space_4).max(left);
+    }
     let title = words(ui, band.title, ui_kit::type_face::semibold(t.font_button), ink, right - left);
     let after = left + title.size().x + t.space_8;
     ui.painter().galley(pos2(left, rect.center().y - title.size().y / 2.0), title, ink);
@@ -63,9 +80,19 @@ pub(crate) fn band(ui: &mut egui::Ui, band: &Band<'_>) -> Banded {
         ui.painter().galley(pos2(after, rect.center().y - detail.size().y / 2.0), detail, ink);
     }
     let said = if band.detail.is_empty() { band.title.to_string() } else { format!("{} · {}", band.title, band.detail) };
+    let said = if warns { format!("{said} · {}", tr!("ui.cam_op_folded_warns")) } else { said };
     row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, band.picked, &said));
     ui.add_space(t.space_2);
     Banded { row, folded }
+}
+
+/// The mark of something folded away that warns, its right edge in the middle of `right`; where it
+/// starts.
+fn warn_mark(ui: &egui::Ui, right: egui::Pos2) -> f32 {
+    let side = ui_kit::row_height() * 0.6;
+    let at = Rect::from_min_size(pos2(right.x - side, right.y - side / 2.0), vec2(side, side));
+    crate::icons::paint_icon(ui.painter(), at, "warning", 1.0);
+    at.left()
 }
 
 /// Fills a row from edge to edge of the panel; the picked one with a bar at its start.
@@ -111,21 +138,71 @@ pub(crate) fn pill(ui: &egui::Ui, right: egui::Pos2, count: usize, colour: Color
     at
 }
 
+/// `text` on a round spot of `colour`, its left edge in the middle of `left`; the place it takes.
+fn pill_of(ui: &egui::Ui, left: egui::Pos2, text: &str, colour: Color32, ink: Color32) -> Rect {
+    let t = Tokens::get();
+    let words = ui.painter().layout_no_wrap(text.to_owned(), ui_kit::type_face::semibold(t.font_small), ink);
+    let size = vec2((words.size().x + 2.0 * t.space_4).max(PILL + 1.0), PILL);
+    let at = Rect::from_min_size(pos2(left.x, left.y - size.y / 2.0), size);
+    ui.painter().rect_filled(at, PILL / 2.0, colour);
+    ui.painter().galley(at.center() - words.size() / 2.0, words, ink);
+    at
+}
+
 /// Something that folds away to one [`line`], closed at first and kept as it was left; true while
 /// it is open, for the caller to draw what is in it.
-pub(crate) fn fold(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str) -> bool {
+pub(crate) fn fold(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, warns: bool) -> bool {
     let id = egui::Id::unique("sc_cam_line_open").with(key);
-    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id));
-    if line(ui, key, icon, name, summary, open).clicked() {
+    let mut open = !is_folded(ui.ctx(), key);
+    let row = line(ui, key, icon, name, summary, open, warns);
+    if row.clicked() {
         open = !open;
-        ui.data_mut(|d| d.insert_persisted(id, open));
+        ui.data_mut(|d| {
+            d.insert_persisted(id, open);
+            d.get_temp_mut_or_default::<OpenedOnce>(opened_once()).0.remove(key);
+        });
+    }
+    if warns && !open {
+        row.on_hover_text(tr!("ui.cam_op_folded_warns"));
     }
     open
 }
 
+/// Whether the [`fold`] `key` is closed.
+pub(crate) fn is_folded(ctx: &egui::Context, key: &str) -> bool {
+    let id = egui::Id::unique("sc_cam_line_open").with(key);
+    let once = |d: &mut egui::util::IdTypeMap| d.get_temp::<OpenedOnce>(opened_once()).is_some_and(|o| o.0.contains(key));
+    ctx.data_mut(|d| !(*d.get_persisted_mut_or_default::<bool>(id) || once(d)))
+}
+
+/// Whether the band of the [`section`] `key` is folded.
+pub(crate) fn is_section_folded(ctx: &egui::Context, key: &str) -> bool {
+    ctx.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(egui::Id::unique("sc_cam_band_folded").with(key)))
+}
+
+/// The folds open for the form in sight and no other.
+#[derive(Clone, Default)]
+struct OpenedOnce(std::collections::BTreeSet<String>);
+
+fn opened_once() -> egui::Id {
+    egui::Id::unique("sc_cam_lines_opened_once")
+}
+
+/// Opens the [`fold`] `key` for something in it that has to be seen, until [`fold_once_opened`]: a
+/// person who didn't open it finds it closed on the next form.
+pub(crate) fn unfold_once(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<OpenedOnce>(opened_once()).0.insert(key.to_owned()));
+}
+
+/// Another form is in sight: what [`unfold_once`] opened is as the person left it.
+pub(crate) fn fold_once_opened(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<OpenedOnce>(opened_once()));
+}
+
 /// Something folded or finished on one line: its picture, its name, what it comes to, and an arrow
-/// at its end. A press opens it.
-pub(crate) fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool) -> Response {
+/// at its end, with a mark by the arrow while it is closed and something in it `warns`. A press
+/// opens it.
+fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str, summary: &str, open: bool, warns: bool) -> Response {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAND), Sense::hover());
     let row = ui.interact(rect, ui.scope_id().with(key), Sense::click());
@@ -141,7 +218,10 @@ pub(crate) fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str,
     }
     let arrow = pos2(rect.right() - side / 2.0, rect.center().y);
     ui_kit::disclosure(ui.painter(), arrow, open, t.form_dim);
-    let right = arrow.x - side / 2.0 - t.space_4;
+    let mut right = arrow.x - side / 2.0 - t.space_4;
+    if warns && !open {
+        right = warn_mark(ui, pos2(right, rect.center().y)) - t.space_4;
+    }
     let short = words(ui, summary, FontId::proportional(t.font_small), t.form_dim, (right - left) * 0.6);
     let start = right - short.size().x;
     let name_shown = words(ui, name, FontId::proportional(t.font_label), t.form_ink, start - left - t.space_8);
@@ -150,4 +230,137 @@ pub(crate) fn line(ui: &mut egui::Ui, key: &str, icon: Option<&str>, name: &str,
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {summary}")));
     crate::scenario::publish_target(&format!("cam:line:{key}"), rect);
     row
+}
+
+/// What a [`section`]'s band has at its end: a small picture button that switches something.
+pub(crate) struct Switch<'a> {
+    pub icon: &'a str,
+    /// What it does, for its hover.
+    pub help: &'a str,
+    /// Its name for the control channel and for remembering it.
+    pub key: &'a str,
+}
+
+/// A form's section: its [`band`], open at first and kept as it was left, which a press anywhere
+/// on it folds. Whether it is open, and whether its `switch` is on (on at first, kept too).
+/// `said` is the band's hover.
+pub(crate) fn section(ui: &mut egui::Ui, title: Band<'_>, icon: Option<&str>, said: &str, switch: Option<&Switch<'_>>) -> (bool, bool) {
+    let id = egui::Id::unique("sc_cam_band_folded").with(title.key);
+    let mut folded = is_section_folded(ui.ctx(), title.key);
+    let side = ui_kit::row_height() * 0.9;
+    let end = if switch.is_some() { side + Tokens::get().space_4 } else { 0.0 };
+    let drawn = band_with(ui, &Band { open: Some(!folded), end, ..title }, icon);
+    let at = Rect::from_min_size(pos2(drawn.row.rect.right() - side, drawn.row.rect.center().y - side / 2.0), vec2(side, side));
+    let pressed = drawn.folded || drawn.row.clicked();
+    if !said.is_empty() {
+        drawn.row.on_hover_text(said);
+    }
+    if pressed {
+        folded = !folded;
+        ui.data_mut(|d| d.insert_persisted(id, folded));
+    }
+    let shown = switch.is_none_or(|switch| switched(ui, at, switch));
+    (!folded, shown)
+}
+
+/// The button of a [`Switch`] in `at`; whether it is on.
+fn switched(ui: &mut egui::Ui, at: Rect, switch: &Switch<'_>) -> bool {
+    let t = Tokens::get();
+    let id = egui::Id::unique("sc_cam_switched_off").with(switch.key);
+    let mut off = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id));
+    if !off {
+        ui.painter().rect_filled(at, t.control_radius, t.selected_bg);
+    }
+    let ink = (!off).then_some(t.selected_ink);
+    let button = ui.push_id(("cam_switch", switch.key), |ui| ui_kit::icon_button_colored(ui, at, switch.icon, switch.help, ink)).inner;
+    crate::scenario::publish_target(switch.key, at);
+    if button.clicked() {
+        off = !off;
+        ui.data_mut(|d| d.insert_persisted(id, off));
+    }
+    !off
+}
+
+/// Opens the [`fold`] `key` and leaves it open, for the tests.
+#[cfg(test)]
+pub(crate) fn unfold(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::unique("sc_cam_line_open").with(key), true));
+}
+
+/// Dim words that open a list, with its arrow: "2D Contour" under a toolpath's name. `name` is what
+/// the press is called. True when it was pressed.
+pub(crate) fn words_button(ui: &mut egui::Ui, shown: &str, name: &str, help: &str, target: &str) -> bool {
+    let t = Tokens::get();
+    let side = t.font_label;
+    let line = words(ui, shown, FontId::proportional(t.font_label), t.form_dim, ui.available_width() - side - t.space_4);
+    let size = vec2(line.size().x + t.space_4 + side, ui_kit::row_height() * 0.8);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let button = ui.interact(rect, ui.scope_id().with(target), Sense::click());
+    let ink = if button.hovered() || button.has_focus() { t.form_ink } else { t.form_dim };
+    let at = pos2(rect.left(), rect.center().y - line.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(at, line, ink);
+    ui_kit::dropdown_indicator(ui.painter(), Rect::from_center_size(pos2(rect.right() - side / 2.0, rect.center().y), vec2(side, side)), ink);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    crate::scenario::publish_target(target, rect);
+    button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(help).clicked()
+}
+
+/// One picked thing on a line of its own: its words, and an x at the end that takes it off.
+pub(crate) struct Picked {
+    pub removed: bool,
+    pub pointed: bool,
+    /// Its choice was pressed, also on what it was on.
+    pub chosen: bool,
+}
+
+/// Draws one [`Picked`] line; lit while the pointer is on it, as the thing is on the part.
+pub(crate) fn picked(ui: &mut egui::Ui, label: &str, remove: &str) -> Picked {
+    picked_with(ui, None, false, label, label, remove, None)
+}
+
+/// [`picked`] with its number on a round spot in front, lit too while the pointer is on the thing
+/// itself (`lit`), with `said` as its hover and, before the x, a
+/// choice of its own: its options and the one on, which a press changes.
+pub(crate) fn picked_with(
+    ui: &mut egui::Ui,
+    number: Option<usize>,
+    lit: bool,
+    label: &str,
+    said: &str,
+    remove: &str,
+    choice: Option<(&[&str], &mut usize)>,
+) -> Picked {
+    let t = Tokens::get();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_kit::row_height()), Sense::hover());
+    let row = ui.interact(rect, ui.scope_id().with(("cam_picked", number, label)), Sense::hover());
+    let pointed = lit || ui.rect_contains_pointer(rect);
+    if pointed {
+        fill(ui, rect, t.selected_bg, true);
+    }
+    let side = rect.height().min(rect.width());
+    let end = Rect::from_min_size(pos2(rect.right() - side, rect.top()), vec2(side, side));
+    let ink = if pointed { t.selected_ink } else { t.form_ink };
+    let mut left = rect.left() + t.space_4;
+    if let Some(number) = number {
+        let spot = pill_of(ui, pos2(left, rect.center().y), &number.to_string(), t.control_fill, ink);
+        left = spot.right() + t.space_8;
+    }
+    let mut chosen = false;
+    // Its choice takes half the line at most, so the words before it stay readable.
+    let wide = if choice.is_some() { ((end.left() - left) * 0.68).min(ui_kit::row_height() * 7.0) } else { 0.0 };
+    let line = words(ui, label, FontId::proportional(t.font_label), ink, end.left() - left - wide - t.space_4);
+    ui.painter().galley(pos2(left, rect.center().y - line.size().y / 2.0), line, ink);
+    if let Some((options, on)) = choice {
+        let at = Rect::from_min_max(pos2(end.left() - wide, rect.top()), pos2(end.left(), rect.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_choice", number, label)).max_rect(at));
+        chosen = ui_kit::segmented(&mut ui, on, options, ui_kit::Segments::default());
+    }
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
+    if said != label {
+        row.on_hover_text(said);
+    }
+    // Children beside the line, not under it: they take no room of their own below it.
+    let mut x = ui.new_child(egui::UiBuilder::new().id_salt(("cam_picked_x", number, label)).max_rect(end));
+    let bin = ui_kit::icon_button_colored(&mut x, end, "close", remove, None);
+    Picked { removed: bin.clicked(), pointed, chosen }
 }

@@ -45,11 +45,12 @@ use solidcraft_kernel_api::regions::Regions as _;
 use super::manufacture::{from_wcs, stock_as_box};
 use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
+use super::manufacture_plane::Plane;
 use super::manufacture_soft_jaws as soft_jaws;
 use super::manufacture_surface::StockLeft;
 use super::manufacture_toolpath::{
-    Frame, STOPPED, Window, block_before_operation, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stock_before_operation,
-    stopped,
+    Frame, ProbeFaces, STOPPED, Window, block_before_operation, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore,
+    stock_before_operation, stopped,
 };
 use crate::Session;
 
@@ -331,6 +332,9 @@ pub enum ProbeOn {
     Fixture,
 }
 
+/// A picked face's outline in design coordinates, or why it can't be probed, in words.
+pub type Outline = Result<Vec<Vec<Point>>, String>;
+
 /// What the view of a probing's picks goes by, taken off the design so it can be read away from the
 /// window's thread: a fixture's model may have to come from the shop drive first (Gus, 2026-12-24).
 pub struct ProbeLook {
@@ -446,12 +450,20 @@ impl ProbeLook {
     }
 
     /// [`pick_outlines`]' answer; once `cancel` says so, the fixtures not read yet are not.
-    pub fn outlines(&self, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Vec<Result<Vec<Vec<Point>>, String>> {
+    pub fn outlines(&self, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Vec<Outline> {
+        self.seen(picks, None, cancel).0
+    }
+
+    /// [`Self::outlines`], and the faces for the type of probing that measures them in `plane`
+    /// (`None` = the setup's WCS), as [`super::manufacture_toolpath::probe_faces`] gives the part's.
+    pub fn seen(&self, picks: &[ZeroPick], plane: Option<&Plane>, cancel: &dyn Fn() -> bool) -> (Vec<Outline>, Option<ProbeFaces>) {
         let standing = Standing::of_picks(self, picks, cancel);
-        picks
-            .iter()
-            .map(|pick| {
-                let f = standing.find(pick)?;
+        let found: Vec<Result<Found, String>> = picks.iter().map(|pick| standing.find(pick)).collect();
+        let faces = ProbeFaces::on(&self.setup, plane, found.iter().map(|f| f.as_ref().ok().map(|f| (&f.body, f.face))));
+        let outlines = found
+            .into_iter()
+            .map(|f| {
+                let f = f?;
                 let edges = f.body.body.edge_faces_and_points();
                 Ok(edges
                     .into_iter()
@@ -459,7 +471,8 @@ impl ProbeLook {
                     .map(|(_, pts)| pts.into_iter().map(p).collect())
                     .collect())
             })
-            .collect()
+            .collect();
+        (outlines, faces)
     }
 }
 

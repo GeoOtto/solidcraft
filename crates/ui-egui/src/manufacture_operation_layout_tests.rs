@@ -505,13 +505,7 @@ fn no_box_of_a_new_operation_is_blank() {
                 out.platform_output.accesskit_update.expect("a tree").nodes
             };
             let _ = frame(Vec::new());
-            let nodes = frame(Vec::new());
-            let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
-            let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
-            let button =
-                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-            let _ = frame(vec![egui::Event::PointerMoved(pos), button(true)]);
-            let _ = frame(vec![button(false)]);
+            crate::manufacture_operation_form::open_lines(&ctx);
             for _ in 0..30 {
                 let _ = frame(Vec::new());
             }

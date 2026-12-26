@@ -3490,6 +3490,17 @@ pub(crate) fn form_buttons(
     run: &mut Option<(&'static str, Value)>,
     error: &mut Option<String>,
 ) -> bool {
+    form_buttons_with(ui, false, params, run, error)
+}
+
+/// [`form_buttons`] with Save in the main button's colour, as the toolpath form's is.
+pub(crate) fn form_buttons_with(
+    ui: &mut egui::Ui,
+    main_save: bool,
+    params: impl FnOnce() -> Result<(&'static str, Value), String>,
+    run: &mut Option<(&'static str, Value)>,
+    error: &mut Option<String>,
+) -> bool {
     let mut open = true;
     // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
     let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
@@ -3504,7 +3515,7 @@ pub(crate) fn form_buttons(
         None => ui,
     };
     ui.horizontal(|ui| {
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.save"), "save", true, false).clicked() {
+        if ui_kit::icon_label_action(ui, tr!("ui.cam.save"), Some("save"), true, main_save).clicked() {
             match params() {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),

@@ -13,7 +13,8 @@ use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
 use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, tip, trim_number};
 use crate::manufacture_page as page;
-pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
+pub(crate) use crate::manufacture_page::watch;
+use crate::manufacture_rows as rows;
 use crate::manufacture_shop_feeds::ShopField;
 use crate::ui_kit;
 
@@ -91,7 +92,7 @@ pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &m
             continue;
         }
         any = true;
-        section(ui, heading);
+        page::section(ui, heading);
         let list: Vec<page::Tile<'_>> = shown
             .iter()
             .map(|s| page::Tile {
@@ -121,18 +122,50 @@ pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
             ui.spacing_mut().text_edit_width = ui.available_width();
             ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
         });
-        page::head_line(ui, form.strategy.label(), tr!("ui.cam_op_change_type"), "swap", tr!("ui.cam_op_tip_change_type"), "cam:op-change-type")
+        let change = tr!("ui.cam_op_change_type");
+        rows::words_button(ui, form.strategy.label(), change, tr!("ui.cam_op_tip_change_type"), "cam:op-change-type")
     })
 }
 
-/// The boxes `add` draws beside the picture of the cut they size.
-pub(crate) fn beside_picture<R>(
+/// A section of the form, under a band that folds it: whether it is open. `count` is said dim after
+/// the title, and a mark on a folded one says that something in it `warns`.
+pub(crate) fn band(ui: &mut egui::Ui, key: &str, title: &str, count: &str, warns: impl FnOnce() -> bool) -> bool {
+    head(ui, key, title, count, "", None, warns).0
+}
+
+/// The Depth section, with the button that shows or hides the drawing of the cut (George,
+/// 2026-12-26: "keep the images as an option"): whether it is open, and whether the drawing shows.
+pub(crate) fn depth_band(ui: &mut egui::Ui, help: &str, warns: impl FnOnce() -> bool) -> (bool, bool) {
+    let drawing = rows::Switch { icon: "canvas", help: tr!("ui.cam_op_tip_drawing"), key: "cam:op-picture-switch" };
+    head(ui, "depth", tr!("ui.cam_op_section_depths"), "", help, Some(&drawing), warns)
+}
+
+fn head(
     ui: &mut egui::Ui,
-    form: &mut OperationForm,
-    doc: &Document,
-    add: impl FnOnce(&mut egui::Ui, &mut OperationForm, &mut Option<CutDim>) -> R,
-) -> R {
-    page::beside_picture(ui, form, "cam:op-picture", add, |ui, form, pic, hot| paint(ui, form, doc, pic, hot))
+    key: &str,
+    title: &str,
+    count: &str,
+    help: &str,
+    switch: Option<&rows::Switch<'_>>,
+    warns: impl FnOnce() -> bool,
+) -> (bool, bool) {
+    let known = format!("cam_op_{key}");
+    let warns = rows::is_section_folded(ui.ctx(), &known) && warns();
+    let icon = crate::manufacture_label_icons::for_label(title);
+    let band = rows::Band { key: &known, title, detail: count, warns, ..rows::Band::default() };
+    ui.add_space(solidcraft_theme::Tokens::get().space_6);
+    let top = ui.cursor().min;
+    let shown = rows::section(ui, band, icon, help, switch);
+    crate::scenario::publish_target(&format!("cam:op-section:{title}"), Rect::from_min_size(top, egui::vec2(ui.available_width(), rows::BAND)));
+    shown
+}
+
+/// The drawing of the cut over the boxes that size it; the one pointed at or typed in is lit.
+pub(crate) fn depth_drawing(ui: &mut egui::Ui, form: &OperationForm, doc: &Document) {
+    let size = egui::vec2(ui.available_width(), (ui.available_width() * 0.42).clamp(90.0, 170.0));
+    let (pic, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint(ui, form, doc, pic, form.hot());
+    crate::scenario::publish_target("cam:op-picture", pic);
 }
 
 fn scene(form: &OperationForm) -> Scene {
@@ -335,6 +368,18 @@ pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut Operatio
     settle(form, 0, label, typing, reads);
 }
 
+/// What the chip load box is in: a tooth for mills, a turn for drills and the like. `None` where
+/// the tool has no size or no flutes to work it out from.
+pub(crate) fn chip_unit(doc: &Document, form: &OperationForm) -> Option<&'static str> {
+    let size = tool_size(doc, form).filter(|s| s.per_rev || s.flutes > 0)?;
+    Some(match (length_input::unit(doc) == "in", size.per_rev) {
+        (true, false) => tr!("ui.cam_op_unit_ipt"),
+        (true, true) => tr!("ui.cam_op_unit_ipr"),
+        (false, false) => tr!("ui.cam_op_unit_mm_tooth"),
+        (false, true) => tr!("ui.cam_op_unit_mm_rev"),
+    })
+}
+
 /// The chip load box: a tooth for mills, a turn for drills and the like. A tap's is its pitch.
 pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     form.links.unread[1] = None;
@@ -428,22 +473,6 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
         said.push(tr!("ui.cam_op_follows_tool", boxes = &tool).to_string());
     }
     said.join(" ")
-}
-
-/// The closed More fold's line: the settings most often looked for in it, with their values.
-pub(crate) fn more_line(form: &OperationForm) -> String {
-    let comp = form.compensation_word().map(|word| (tr!("ui.cam_op_compensation"), word));
-    if !form.strategy.has_passes() {
-        return page::more_line(comp.as_slice());
-    }
-    let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
-    let rest = [
-        (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
-        (tr!("ui.cam_op_ramp"), ramp),
-        (tr!("ui.cam_op_retract"), form.retract.trim()),
-        (tr!("ui.cam_op_clearance"), form.clearance.trim()),
-    ];
-    page::more_line(&comp.into_iter().chain(rest).collect::<Vec<_>>())
 }
 
 #[cfg(test)]

@@ -1535,12 +1535,49 @@ fn editor_with(
 ) -> (bool, bool, Response) {
     let t = Tokens::get();
     let font = egui::FontId::monospace(t.font_label);
+    let inset = t.form_inset.round() as i8;
+    // The box's unit, while the value leaves it room. A value in the form's own unit gives that up
+    // first: "0.0155 wall" says more than "0.0155 in". Not while it is typed in.
+    let typed_in = ui.scope_id().with("sc_box_typed_in");
+    let short = (!ui.data(|d| d.get_temp::<bool>(typed_in).unwrap_or_default()))
+        .then(|| super::layout::without_own_unit(ui, value))
+        .flatten()
+        .map(str::to_owned);
+    let mut shortened = false;
+    let unit = super::layout::box_unit(ui).and_then(|unit| {
+        let unit = ui.painter().layout_no_wrap(unit.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
+        let fits = |shown: &str| {
+            let words = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), t.form_ink).size().x;
+            2.0 * f32::from(inset) + words + t.space_4 + unit.size().x + reserve <= ui.available_width()
+        };
+        let whole = fits(if value.is_empty() { hint } else { value.as_str() });
+        shortened = !whole && short.as_deref().is_some_and(fits);
+        (whole || shortened).then_some(unit)
+    });
+    let boxed = super::layout::box_unit(ui).is_some();
+    let short = short.filter(|_| shortened);
+    let mut without_unit = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
+        let shown = short.as_deref().unwrap_or(text.as_str()).to_owned();
+        ui.painter().layout_no_wrap(shown, egui::FontId::monospace(t.font_label), t.form_ink)
+    };
+    let after = reserve;
+    let reserve = reserve + unit.as_ref().map_or(0.0, |unit| unit.size().x + t.space_4);
     let mut edit = text_input(egui::TextEdit::singleline(value)).hint_text(hint).font(font).background_color(t.input_fill()).clip_text(true);
     if reserve > 0.0 {
-        let inset = t.form_inset.round() as i8;
         edit = edit.margin(egui::Margin { left: inset, right: inset.saturating_add(reserve.round() as i8), top: 0, bottom: 0 });
     }
+    if shortened {
+        edit = edit.layouter(&mut without_unit);
+    }
     let mut response = show(ui, edit);
+    if boxed {
+        let has_focus = response.has_focus();
+        ui.data_mut(|d| d.insert_temp(typed_in, has_focus));
+    }
+    if let Some(unit) = unit {
+        let at = egui::pos2(response.rect.right() - f32::from(inset) - after - unit.size().x, response.rect.center().y - unit.size().y / 2.0);
+        ui.painter().galley(at, unit, t.form_dim);
+    }
     if response.has_focus() {
         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("sc_focused_editor"), response.id));
     }

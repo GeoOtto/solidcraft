@@ -20,7 +20,7 @@ pub struct TabRows {
     pub height: String,
     pub ramp: bool,
     /// Picked places, in design coordinates: a tab at each, not a number of them. Never empty.
-    picked: Option<Vec<[f64; 3]>>,
+    pub(crate) picked: Option<Vec<[f64; 3]>>,
     /// What the count, width and height boxes were filled with: one that still says so follows the
     /// picks. `None` for a contour saved with tabs.
     started: Option<[String; 3]>,
@@ -129,10 +129,20 @@ pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
 /// The picked places in the view, a numbered dot on each, while the form is open.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     let Some(crate::manufacture_window::Form::Operation(form)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
-    if form.strategy != StrategyChoice::Contour || !form.contour_tabs.on {
+    if form.strategy != StrategyChoice::Contour {
         return;
     }
     let tk = solidcraft_theme::Tokens::get();
+    // Each loop's number, as its line in the form has it.
+    let font = crate::ui_kit::type_face::semibold(tk.font_small);
+    for (i, row) in form.shown.rows.iter().enumerate() {
+        let Some(at) = row.at.and_then(|p| proj.to_screen(p)) else { continue };
+        painter.circle(at, 8.0, tk.control_fill, egui::Stroke::new(1.0, tk.accent));
+        painter.text(at, egui::Align2::CENTER_CENTER, (i + 1).to_string(), font.clone(), tk.form_ink);
+    }
+    if !form.contour_tabs.on {
+        return;
+    }
     for (i, p) in form.contour_tabs.picked.iter().flatten().enumerate() {
         let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2])) else { continue };
         painter.circle_filled(at, 8.0, tk.accent);
@@ -153,25 +163,18 @@ pub(crate) fn draw(ui: &mut egui::Ui, form: &mut OperationForm) {
         }
         return;
     }
-    crate::manufacture_page::pair(
-        ui,
-        &mut form.contour_tabs,
-        |ui, rows| {
-            match &rows.picked {
-                Some(places) => tip(ui, tr!("ui.cam_op_tip_tabs_picked"), |ui| {
-                    ui_kit::value_row(ui, tr!("ui.cam_op_tab_count"), &tr!("ui.cam_op_tabs_picked", count = &places.len().to_string()));
-                }),
-                None => tip(ui, tr!("ui.cam_op_tip_tab_count"), |ui| {
-                    ui_kit::text_row(ui, tr!("ui.cam_op_tab_count"), &mut rows.count, "");
-                }),
-            }
-            tip(ui, tr!("ui.cam_op_tip_tab_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_width"), &mut rows.width));
-        },
-        |ui, rows| {
-            tip(ui, tr!("ui.cam_op_tip_tab_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_height"), &mut rows.height));
-            tip(ui, tr!("ui.cam_op_tip_tab_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tab_ramp"), &mut rows.ramp));
-        },
-    );
+    let rows = &mut form.contour_tabs;
+    match &rows.picked {
+        Some(places) => tip(ui, tr!("ui.cam_op_tip_tabs_picked"), |ui| {
+            ui_kit::value_row(ui, tr!("ui.cam_op_tab_count"), &tr!("ui.cam_op_tabs_picked", count = &places.len().to_string()));
+        }),
+        None => tip(ui, tr!("ui.cam_op_tip_tab_count"), |ui| {
+            ui_kit::text_row(ui, tr!("ui.cam_op_tab_count"), &mut rows.count, "");
+        }),
+    }
+    tip(ui, tr!("ui.cam_op_tip_tab_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_width"), &mut rows.width));
+    tip(ui, tr!("ui.cam_op_tip_tab_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_height"), &mut rows.height));
+    tip(ui, tr!("ui.cam_op_tip_tab_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tab_ramp"), &mut rows.ramp));
     if picking {
         ui_kit::status_line(ui, tr!("ui.cam_op_tabs_picking"), ui_kit::StatusTone::Dim);
         if action(ui, "cam_op_tabs_done", tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_tabs_done")) {

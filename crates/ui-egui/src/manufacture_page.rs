@@ -296,15 +296,6 @@ pub(crate) fn beside_picture<C, D, R>(
     out
 }
 
-/// A row of picture buttons for a short choice, a dropdown where they don't fit. Returns whether one
-/// was clicked, the one chosen already too.
-pub(crate) fn picture_choice(ui: &mut egui::Ui, label: &str, options: &[&str], icons: &[&str], at: &mut usize) -> bool {
-    // The label over the pictures, so three fit in a narrow panel.
-    ui_kit::with_labels_above(ui, |ui| {
-        ui_kit::row(ui, label, |ui| ui_kit::segmented(ui, at, options, ui_kit::Segments { icons, proportional: false, ..Default::default() }))
-    })
-}
-
 /// The mark on a box that follows the part, the stock or the fixture until it is typed in.
 pub(crate) fn follows(tip: &str) -> ui_kit::RowMark<'_> {
     ui_kit::RowMark { icon: "link", tip, button: false }

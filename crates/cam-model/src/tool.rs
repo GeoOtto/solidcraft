@@ -143,8 +143,8 @@ impl ToolDrift {
     }
 }
 
-/// How far past a through hole's end a bore goes beside the tool's corner radius (mm; .020 in).
-const BORE_PAST: f64 = 0.5;
+/// How far past a through hole's end a bore goes beside the tool's corner radius: .020 in, in mm.
+const BORE_PAST: f64 = 0.508;
 
 impl Tool {
     /// How far past the end of a through hole a bore goes when nobody typed it, mm: the round end, so

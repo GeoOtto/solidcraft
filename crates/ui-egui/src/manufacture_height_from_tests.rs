@@ -192,6 +192,20 @@ fn a_save_pressed_while_the_vise_is_read_waits_for_it() {
     assert_eq!(app.status.as_ref().map(|s| s.0.as_str()), Some(tr!("ui.cam_op_saved_unread")));
 }
 
+/// Opened right after its job, a form showed heights under the vise's for 11 s as if they were final
+/// (Bill, 2026-12-26). The design still settles then, and each question asked anew counts on.
+#[test]
+fn heights_asked_for_anew_are_still_said_to_be_read() {
+    let (mut app, _, mut form) = job();
+    let _slow = form.clear.read_slowly();
+    assert!(!form.still_reading(Height::Retract), "a blink is not worth saying");
+    form.clear.asked_ago(std::time::Duration::from_secs(1));
+    assert!(form.still_reading(Height::Retract));
+    run(&mut app, "solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [80, 0, 0], "operation": "new", "body_name": "Late"}));
+    read_clear(&app, Some(&egui::Context::default()), &mut form);
+    assert!(form.still_reading(Height::Retract) && form.still_reading(Height::Clearance));
+}
+
 /// The offset is told apart from the name, so a narrow box cuts the name short and never the number.
 #[test]
 fn a_narrow_box_keeps_the_offset() {

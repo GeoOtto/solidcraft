@@ -462,9 +462,14 @@ pub(crate) fn row(
     pressed
 }
 
+/// Whether the level a person chose for `height` is gone.
+pub(crate) fn lost(form: &OperationForm, height: Height) -> bool {
+    form.heights_from.chosen(height) && is_lost(form, height)
+}
+
 /// The line under a height whose level is gone; none else.
 pub(crate) fn lost_line(ui: &mut egui::Ui, form: &OperationForm, height: Height) {
-    if !form.heights_from.chosen(height) || !is_lost(form, height) {
+    if !lost(form, height) {
         return;
     }
     let (m, now) = (form.heights_from.of(height), chosen_now(form, height));

@@ -42,6 +42,9 @@ struct Waiting {
     /// [`toolpaths_made`] as it was asked.
     made: u64,
     since: web_time::Instant,
+    /// When this setup's heights were first asked for without an answer since: a question asked
+    /// anew (the design still settling as a job opens) doesn't start the wait over.
+    first: web_time::Instant,
     /// The levels, ready before the rest.
     levels: Arc<OnceLock<Option<HeightLevelsNow>>>,
     slot: Arc<OnceLock<Option<ClearHeights>>>,
@@ -67,6 +70,8 @@ pub(crate) struct Held {
     /// The levels the heights can be measured from.
     levels: Option<HeightLevelsNow>,
     waiting: Option<Waiting>,
+    /// Since when a question can't be asked yet, as many as may run being out.
+    queued: Option<web_time::Instant>,
     /// The form's toolpath is made, or being made, from the heights as they are.
     pub(crate) in_use: bool,
 }
@@ -88,19 +93,24 @@ impl Held {
         (!left.is_zero()).then_some(left)
     }
 
+    /// How long what stands highest has been waited for.
+    fn waited(&self) -> Option<std::time::Duration> {
+        self.waiting.as_ref().map(|w| w.first).or(self.queued).map(|first| first.elapsed())
+    }
+
     /// Whether what stands highest is still being read, not too long for a Save to wait for.
     pub(crate) fn reading(&self) -> bool {
-        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() < SAVE_WAITS)
+        self.waited().is_some_and(|waited| waited < SAVE_WAITS)
     }
 
     /// Whether it is still being read and a Save no longer waits for it.
     pub(crate) fn too_long(&self) -> bool {
-        self.waiting.as_ref().is_some_and(|w| w.since.elapsed() >= SAVE_WAITS)
+        self.waited().is_some_and(|waited| waited >= SAVE_WAITS)
     }
 
     /// [`Self::reading`] for longer than a blink: worth saying.
     pub(crate) fn reading_long(&self) -> bool {
-        self.reading() && self.waiting.as_ref().is_some_and(|w| w.since.elapsed() > SAY_AFTER)
+        self.reading() && self.waited().is_some_and(|waited| waited > SAY_AFTER)
     }
 
     #[cfg(test)]
@@ -111,8 +121,14 @@ impl Held {
     /// What is being read, as if it was asked for longer ago than a Save waits.
     #[cfg(test)]
     pub(crate) fn waited_too_long(&mut self) {
-        if let Some((w, since)) = self.waiting.as_mut().and_then(|w| Some((w, web_time::Instant::now().checked_sub(SAVE_WAITS)?))) {
-            w.since = since;
+        self.asked_ago(SAVE_WAITS);
+    }
+
+    /// What is being read, as if it was asked for `ago`.
+    #[cfg(test)]
+    pub(crate) fn asked_ago(&mut self, ago: std::time::Duration) {
+        if let Some((w, since)) = self.waiting.as_mut().and_then(|w| Some((w, web_time::Instant::now().checked_sub(ago)?))) {
+            (w.since, w.first) = (since, since);
         }
     }
 
@@ -124,6 +140,7 @@ impl Held {
             asked,
             made: self.made,
             since: web_time::Instant::now(),
+            first: web_time::Instant::now(),
             levels: Arc::default(),
             slot: Arc::clone(&slot),
             _stop: Arc::new(StopWhenDropped(Arc::default())),
@@ -141,12 +158,14 @@ impl Held {
         if let Some(levels) = levels {
             self.levels = levels;
         }
+        let mut first = self.queued.take();
         if let Some(w) = self.waiting.take() {
+            first = Some(w.first);
             if let Some(answer) = w.slot.get().filter(|_| w.asked == asked) {
                 came = true;
                 (self.asked, self.made, self.answer) = (Some(w.asked), w.made, answer.clone());
             } else if w.asked == asked {
-                if let Some(ctx) = ctx.filter(|_| w.since.elapsed() <= SAY_AFTER) {
+                if let Some(ctx) = ctx.filter(|_| w.first.elapsed() <= SAY_AFTER) {
                     ctx.request_repaint_after(SAY_AFTER);
                 }
                 self.waiting = Some(w);
@@ -157,6 +176,8 @@ impl Held {
         if !self.asked.as_ref().is_some_and(same_frame) {
             (self.answer, self.levels) = (None, None);
         }
+        let now = web_time::Instant::now();
+        let first = first.filter(|_| !came).unwrap_or(now);
         // The stock left is known once the toolpaths before it are made. It is never over the raw
         // stock, so it only brings the retract down: no reason to make a good toolpath again. It is
         // asked when something else in the form changes.
@@ -178,15 +199,18 @@ impl Held {
                 job.run(&set).ok()
             };
             if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, work) {
-                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), levels, slot, _stop: Arc::new(StopWhenDropped(stop)) });
+                self.waiting = Some(Waiting { asked, made, since: now, first, levels, slot, _stop: Arc::new(StopWhenDropped(stop)) });
+                // Another frame to say that it is being read, also when nobody moves the mouse.
+                ctx.request_repaint_after(SAY_AFTER + std::time::Duration::from_millis(50));
             } else {
+                self.queued = Some(first);
                 // As many as may run are out: asked again shortly.
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
             return came;
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = ctx;
+        let _ = (ctx, now, first);
         self.levels = job.levels(&AtomicBool::new(false));
         let answer = job.run(&AtomicBool::new(false)).ok();
         (self.asked, self.made, self.answer) = (Some(asked), made, answer);

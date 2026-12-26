@@ -38,7 +38,7 @@ use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
 use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
-use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::thread::ThreadHole;
 /// What a thread mill cuts when no depth is typed, for the form that shows it.
@@ -765,20 +765,27 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
                 _ => (r, Side::Inside, None),
             }));
         }
-        Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
-            let read = edge_loops(st, bodies, frame, edges, true).ok()?;
-            tabs = Some(starting_tabs(&read.used, &mut read.loops.iter().map(|(r, _, _)| r)));
-            areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
-        }
-        // Whole loops picked with Open chain on are cut round, each on its own air side.
-        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
-            let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
-            if !(read.closed.is_empty() && read.closed_openings.is_empty()) {
-                tabs = Some(starting_tabs(&read.used, &mut read.closed.iter().chain(&read.closed_openings)));
+        Strategy::Contour2d { edges, .. } if !edges.is_empty() => {
+            let (by_side, _) = contour_by_side(st, bodies, frame, strategy).ok()?;
+            let mut used = Vec::new();
+            for one in if by_side.is_empty() { std::slice::from_ref(strategy) } else { &by_side } {
+                let Strategy::Contour2d { edges, side, open_chain, .. } = one else { continue };
+                if *open_chain {
+                    // Whole loops picked with Open chain on are cut round, each on its own air side.
+                    let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+                    let round = if *side == Side::On { Side::On } else { Side::Outside };
+                    areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
+                    areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
+                    used.extend(read.used);
+                } else {
+                    let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+                    areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
+                    used.extend(read.used);
+                }
             }
-            let round = if *side == Side::On { Side::On } else { Side::Outside };
-            areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
-            areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
+            if !areas.is_empty() {
+                tabs = Some(starting_tabs(&used, &mut areas.iter().map(|(r, _, _)| r)));
+            }
         }
         _ => return None,
     }
@@ -926,6 +933,8 @@ pub(crate) struct EdgeLoops {
     /// The body and the whole area of the flat face each of `loops` goes round, its holes left out
     /// of it. `None` for a hole's loop, or one read off a section.
     faces: Vec<Option<(String, Region2)>>,
+    /// The picks on each of `loops`, index for index.
+    picks: Vec<Vec<String>>,
 }
 
 impl EdgeLoops {
@@ -1073,6 +1082,7 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
         picked_length: Vec::new(),
         picked_at: Vec::new(),
         faces: Vec::new(),
+        picks: Vec::new(),
     };
     let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     let mut measured: Vec<(String, usize)> = Vec::new();
@@ -1165,10 +1175,14 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                     if let Some(l) = found.picked_length.get_mut(i) {
                         *l += along;
                     }
+                    if let Some(p) = found.picks.get_mut(i) {
+                        p.push(reference.clone());
+                    }
                     continue;
                 }
                 picked.push(key);
                 found.picked_length.push(along);
+                found.picks.push(vec![reference.clone()]);
                 found.faces.push((li == 0 && face.is_some()).then(|| (b.name.clone(), region.clone())));
                 found.loops.push((alone, li > 0, loop_top));
                 found.modelled.push(modelled);
@@ -1241,6 +1255,9 @@ pub(crate) struct EdgeChains {
     /// Picks left out, with why.
     pub left_out: Vec<(String, String)>,
     pub notes: Vec<Finding>,
+    /// Each run of picked edges and each whole loop: a point on it, and the picks along it. Those
+    /// left out are not in it.
+    pub runs: Vec<([f64; 3], Vec<String>)>,
 }
 
 /// How far either side of an open chain [`edge_chains`] reads the material, and how far above and
@@ -1348,7 +1365,19 @@ fn edge_chains_read(
 ) -> std::result::Result<EdgeChains, String> {
     use solidcraft_cam_toolpath::open_chain::OpenChain;
     use solidcraft_math::prelude::*;
-    let mut out = EdgeChains { chains: Vec::new(), closed: Vec::new(), closed_openings: Vec::new(), used: Vec::new(), z: None, heights: Vec::new(), at: Vec::new(), closed_picks: Vec::new(), left_out: Vec::new(), notes: Vec::new() };
+    let mut out = EdgeChains {
+        chains: Vec::new(),
+        closed: Vec::new(),
+        closed_openings: Vec::new(),
+        used: Vec::new(),
+        z: None,
+        heights: Vec::new(),
+        at: Vec::new(),
+        closed_picks: Vec::new(),
+        left_out: Vec::new(),
+        notes: Vec::new(),
+        runs: Vec::new(),
+    };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
     let mut loops: Vec<((String, usize, u64, usize, usize), Region2, f64, Vec<ChainPick>)> = Vec::new();
@@ -1660,6 +1689,7 @@ fn edge_chains_read(
             let air_outside = right < left;
             outside_area = air_outside;
         }
+        out.runs.push(([s.x, s.y, z], names.clone()));
         if whole {
             // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
             if side == Side::Inside && outside_area {
@@ -1813,19 +1843,39 @@ fn straight_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) ->
     Ok(Seg2::Line { a: Vec2::new(a[0], a[1]), b: Vec2::new(e[0], e[1]) })
 }
 
-/// The probing that measures the one face `reference` names (in `setup`; `plane` `None` = its
-/// WCS): a bore or a boss for a round wall, a surface for a flat one. `None` for a face no probe
-/// measures on its own.
-pub fn probe_kind_of(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, reference: &str) -> Option<ProbeKind> {
-    let frame = super::manufacture_plane::frame_of(setup, plane)?;
-    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
-    Some(match probe_target(&frame, b, face, reference).ok()? {
-        ProbeFeature::Top { .. } => ProbeKind::SurfaceZ,
-        ProbeFeature::Side { axis: ProbeAxis::X, .. } => ProbeKind::SurfaceX,
-        ProbeFeature::Side { .. } => ProbeKind::SurfaceY,
-        ProbeFeature::Cylinder { internal: true, .. } => ProbeKind::Bore,
-        ProbeFeature::Cylinder { .. } => ProbeKind::Boss,
-    })
+/// The faces a probing touches, for what they say about its type ([`probe::kind_for`]).
+#[derive(Clone, Debug)]
+pub struct ProbeFaces(Vec<ProbeFeature>);
+
+impl ProbeFaces {
+    /// The type that measures them together; `None` where no one type does.
+    #[must_use]
+    pub fn kind(&self) -> Option<ProbeKind> {
+        probe::kind_for(&self.0)
+    }
+
+    /// Whether `kind` measures them, or would with more of them picked.
+    #[must_use]
+    pub fn fit(&self, kind: ProbeKind) -> bool {
+        probe::takes(kind, &self.0)
+    }
+
+    /// `faces` as a probe in `setup` and `plane` (`None` = its WCS) finds them.
+    pub(super) fn on<'a>(
+        setup: &Setup,
+        plane: Option<&super::manufacture_plane::Plane>,
+        faces: impl IntoIterator<Item = Option<(&'a ModelBody, usize)>>,
+    ) -> Option<ProbeFaces> {
+        let frame = super::manufacture_plane::frame_of(setup, plane)?;
+        let read = faces.into_iter().map(|face| face.and_then(|(b, i)| probe_shape(&frame, b, i, "", false).ok()));
+        read.collect::<Option<Vec<_>>>().map(ProbeFaces)
+    }
+}
+
+/// The part's faces `references` name, in `setup` (`plane` `None` = its WCS), for the type of
+/// probing that measures them; `None` with one no probe measures.
+pub fn probe_faces(st: &ModelState, setup: &Setup, plane: Option<&super::manufacture_plane::Plane>, references: &[String]) -> Option<ProbeFaces> {
+    ProbeFaces::on(setup, plane, references.iter().map(|r| locate(st, &setup.part_bodies, r, RefKind::Face).ok()))
 }
 
 /// How far (mm) a drill can go on past the floor of each of `holes` before the part is under it: 0
@@ -2286,13 +2336,20 @@ pub(crate) fn hole_rim(frame: &Frame, b: &ModelBody, index: usize, reference: &s
 /// the tool axis, a flat wall square to the frame's X or Y, or a cylinder along the tool axis
 /// (a bore when its outward normal points at its axis).
 pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<ProbeFeature, String> {
+    probe_shape(frame, b, face, reference, true)
+}
+
+/// [`probe_target`]; not `whole`: only the kind of face, its place and which way it looks, without
+/// a flat one's outline or how much of a bore's wall stands, which take reading the part round it.
+fn probe_shape(frame: &Frame, b: &ModelBody, face: usize, reference: &str, whole: bool) -> std::result::Result<ProbeFeature, String> {
     let points = face_edge_points(b, face);
     let (bottom, top) = span(points.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the face's edges could not be read"))?;
     match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, point }) => {
             let n = arr(normal.vec());
             if dot(n, frame.z) > 1.0 - 1e-9 {
-                return Ok(ProbeFeature::Top { z: frame.height(point), outline: floor(frame, b, face, reference)? });
+                let outline = if whole { floor(frame, b, face, reference)? } else { Vec::new() };
+                return Ok(ProbeFeature::Top { z: frame.height(point), outline });
             }
             if dot(n, frame.z) < -1.0 + 1e-9 {
                 return Err(format!("`{reference}` faces down, so the probe can't reach it"));
@@ -2325,7 +2382,7 @@ pub(super) fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference:
             let n = frame.point_in(add(frame.origin, arr(normal)));
             let internal = (q[0] - c[0]) * n[0] + (q[1] - c[1]) * n[1] < 0.0;
             let center = Vec2::new(c[0], c[1]);
-            let (bottom, top) = if internal { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
+            let (bottom, top) = if internal && whole { touched_wall(frame, b, face, center, radius, (bottom, top)) } else { (bottom, top) };
             Ok(ProbeFeature::Cylinder { center, diameter: 2.0 * radius, internal, bottom, top })
         }
         _ => Err(format!("`{reference}` is neither flat nor a cylinder: a probe measures those")),
@@ -3157,6 +3214,98 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
     (own, findings)
 }
 
+/// A 2D contour whose loops (open chain: runs) are cut on different sides, as one contour for each
+/// side with that side's picks, in the order picked, and what was found on the way. Empty where its
+/// own `side` serves every loop, and for any other strategy.
+pub(super) fn contour_by_side(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    strategy: &Strategy,
+) -> std::result::Result<(Vec<Strategy>, Vec<Finding>), String> {
+    use solidcraft_math::prelude::*;
+    let Strategy::Contour2d { edges, side, sides, open_chain, .. } = strategy else { return Ok(Default::default()) };
+    // One whose edge is no longer picked says nothing.
+    let listed: Vec<_> = sides.iter().filter(|s| edges.contains(&s.edge)).collect();
+    if listed.iter().all(|s| s.side == *side) {
+        return Ok(Default::default());
+    }
+    let loops: Vec<([f64; 3], Vec<String>)> = if *open_chain {
+        // On the line, so that no side is asked for: only which picks run on into each other.
+        edge_chains(st, bodies, frame, edges, Side::On, None)?.runs
+    } else {
+        let read = edge_loops(st, bodies, frame, edges, true)?;
+        let start = |(r, _, z): &(Region2, bool, f64)| r.outer.segs.first().map_or([0.0, 0.0, *z], |s| [s.start().x, s.start().y, *z]);
+        read.loops.iter().map(start).zip(read.picks).collect()
+    };
+    let mut of: Vec<(&String, Side)> = Vec::new();
+    let mut findings = Vec::new();
+    for (at, picks) in &loops {
+        let mut asked = listed.iter().filter(|s| picks.contains(&s.edge)).map(|s| s.side);
+        let Some(first) = asked.next() else { continue };
+        if asked.any(|s| s != first) {
+            let text = "Two sides are set for one outline: the first one is cut";
+            findings.push(Finding { at: *at, kind: FindingKind::note(text, &[]) });
+        }
+        of.extend(picks.iter().map(|p| (p, first)));
+    }
+    let mut groups: Vec<(Side, Vec<String>)> = Vec::new();
+    for edge in edges {
+        let on = of.iter().find(|(p, _)| *p == edge).map_or(*side, |(_, s)| *s);
+        match groups.iter_mut().find(|g| g.0 == on) {
+            Some(g) => g.1.push(edge.clone()),
+            None => groups.push((on, vec![edge.clone()])),
+        }
+    }
+    if groups.iter().all(|g| g.0 == *side) {
+        return Ok((Vec::new(), findings));
+    }
+    Ok((groups.into_iter().filter_map(|(on, picks)| strategy.contour_on(on, picks)).collect(), findings))
+}
+
+/// [`geometry`] of the contours [`contour_by_side`] gave: each side's own. One that can't be read is
+/// named, and the others are still cut.
+fn geometry_by_side(
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    parts: &[Strategy],
+    tool: &Tool,
+) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
+    let (mut g, mut used, mut findings) = (Geometry::default(), Vec::new(), Vec::new());
+    let mut refused = None;
+    for one in parts {
+        let Strategy::Contour2d { edges, side, .. } = one else { continue };
+        match geometry(st, setup, frame, one, tool) {
+            Ok((of_side, bodies, found)) => {
+                g.top = g.top.into_iter().chain(of_side.top).reduce(f64::max);
+                let body = bodies.first().cloned().unwrap_or_default();
+                g.by_side.push(solidcraft_cam_toolpath::SideGroup { side: *side, geometry: of_side, body });
+                used.extend(bodies);
+                for f in found {
+                    // What is said once for an operation is said once for all its sides.
+                    let again = matches!(f.kind, FindingKind::Note { .. } | FindingKind::PartNotKept { .. });
+                    if !(again && findings.iter().any(|had: &Finding| had.kind == f.kind)) {
+                        findings.push(f);
+                    }
+                }
+            }
+            Err(why) => {
+                let pick = edges.first().cloned().unwrap_or_default();
+                let words = why.replace(&format!("`{pick}`"), "this pick");
+                findings.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick, why: words } });
+                refused.get_or_insert(why);
+            }
+        }
+    }
+    if g.by_side.is_empty()
+        && let Some(why) = refused
+    {
+        return Err(why);
+    }
+    Ok((g, used, findings))
+}
+
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
 /// each pick that could not be read (George's go-through rule, 2026-12-08: that pick is left
 /// out and the rest is cut, never the whole operation refused; Verify Vera on #283). Nothing
@@ -3170,8 +3319,13 @@ fn geometry(
     tool: &Tool,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
+    let (by_side, mut findings) = contour_by_side(st, bodies, frame, strategy)?;
+    if !by_side.is_empty() {
+        let (g, used, found) = geometry_by_side(st, setup, frame, &by_side, tool)?;
+        findings.extend(found);
+        return Ok((g, used, findings));
+    }
     let mut used = Vec::new();
-    let mut findings = Vec::new();
     let mut left = Vec::new();
     // Findings about picks that were read (not left out), added after the readers.
     let mut read_notes: Vec<Finding> = Vec::new();
