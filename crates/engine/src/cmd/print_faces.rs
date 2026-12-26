@@ -302,6 +302,8 @@ struct SpanOf {
     cand: usize,
     faces: Vec<PrintFace>,
     at: Vec<[f64; 3]>,
+    /// Beside a center line, which no size of the row's was measured from.
+    beside: bool,
 }
 
 impl Spans {
@@ -326,13 +328,31 @@ impl Spans {
         spans
     }
 
+    /// With the places a hole has beside the center line of a round it goes across, which no size of
+    /// the row's is measured at. Not for faces a person picked: it is for those.
+    fn with_cross_holes(mut self, rims: &Rims, row: &PrintSize, alike: &Alike, sheet: &Sheet) -> Self {
+        if row.by_hand {
+            return self;
+        }
+        let rims: Vec<place::Rim> = rims.rims.iter().map(|r| r.circle).collect();
+        for list in alike.by_size(row) {
+            let Some((cand, c)) = list.of(row).find(|(_, c)| is_linear(&c.what)) else { continue };
+            for span in place::beside_center_lines(&rims, sheet, c.size) {
+                let before = self.of.len();
+                self.push(span, Vec::new(), Vec::new());
+                self.of.iter_mut().skip(before).for_each(|of| (of.cand, of.beside) = (cand, true));
+            }
+        }
+        self
+    }
+
     fn push(&mut self, span: Span, faces: Vec<PrintFace>, at: Vec<[f64; 3]>) {
         if self.spans.len() >= MAX_SPANS {
             self.more = true;
             return;
         }
         self.spans.push(span);
-        self.of.push(SpanOf { cand: 0, faces, at });
+        self.of.push(SpanOf { faces, at, ..SpanOf::default() });
     }
 }
 
@@ -372,6 +392,8 @@ pub(super) struct CouldBe {
     pub elsewhere: bool,
     /// One end is what its view counts from, and its own line stands at the other.
     pub counted: bool,
+    /// Only the new matching knows it: a cross hole beside a center line.
+    pub beside: bool,
 }
 
 /// What tells one place from another.
@@ -430,7 +452,7 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
     if !round || maybe_length(row, &alike) {
         // The drawn and counted ones are of its own view.
         if let (Some(sheet), Some((_, told))) = (&sheet, on) {
-            let own = Spans::of(st, rims, size, &alike, sheet);
+            let own = Spans::of(st, rims, size, &alike, sheet).with_cross_holes(rims, size, &alike, sheet);
             could.cut |= own.more;
             // With places left out, another could stand where its lines end, so they tell nothing,
             // and what the view counts from tells only with a line of its own at the other end: a
@@ -443,9 +465,10 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
             };
             let drawn = place::drawn_span(sheet, &own.spans, lines).filter(|_| !own.more);
             let counted = from(&told.zero).or_else(|| from(&told.by_line)).filter(|_| counts);
-            for span in &own.spans {
-                let is = |of: Option<&Span>| of.is_some_and(|of| std::ptr::eq(of, span));
-                could.add_length(span, is(drawn), is(counted), place::drawn_another_way(sheet, lines, span.along));
+            for (span, of) in own.spans.iter().zip(&own.of) {
+                let is = |it: Option<&Span>| it.is_some_and(|it| std::ptr::eq(it, span));
+                let elsewhere = place::drawn_another_way(sheet, lines, span.along);
+                could.add_length(CouldBe { drawn: is(drawn), counted: is(counted), elsewhere, beside: of.beside, stands: stands(span) });
             }
             if let Some((way, ends)) = drawn.or(counted).filter(|_| !own.more).map(Span::stand) {
                 could.told = could.places.iter().position(|p| p.stands.is(&Stands::Length(way, ends)));
@@ -453,7 +476,7 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
         }
         let mut turned = false;
         for view in &Sheet::standard() {
-            let seen = Spans::of(st, rims, size, &alike, view);
+            let seen = Spans::of(st, rims, size, &alike, view).with_cross_holes(rims, size, &alike, view);
             could.cut |= seen.more;
             for (span, of) in seen.spans.iter().zip(&seen.of) {
                 // Holes one distance from a round part's axis are one place.
@@ -463,7 +486,8 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
                     }
                     turned = true;
                 }
-                could.add_length(span, false, false, sheet.is_some_and(|sheet| place::drawn_another_way(&sheet, lines, span.along)));
+                let elsewhere = sheet.is_some_and(|sheet| place::drawn_another_way(&sheet, lines, span.along));
+                could.add_length(CouldBe { drawn: false, counted: false, elsewhere, beside: of.beside, stands: stands(span) });
             }
         }
     }
@@ -473,7 +497,7 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
         for rim in own {
             let stands = Stands::Round(rim);
             if !could.places.iter().any(|p| p.stands.is(&stands)) {
-                could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false });
+                could.places.push(CouldBe { stands, drawn: false, elsewhere: false, counted: false, beside: false });
             }
         }
         // A leader's end doesn't tell two sizes on one axis apart.
@@ -489,20 +513,25 @@ pub(super) fn could_be(st: &ModelState, rims: &Rims, row: &PrintRow, on: Option<
     Some(could)
 }
 
+/// Where a length is.
+fn stands(span: &Span) -> Stands {
+    let (way, ends) = span.stand();
+    Stands::Length(way, ends)
+}
+
 impl Could {
-    fn add_length(&mut self, span: &Span, drawn: bool, counted: bool, elsewhere: bool) {
-        let (way, ends) = span.stand();
-        let stands = Stands::Length(way, ends);
-        if let Some(p) = self.places.iter_mut().find(|p| p.stands.is(&stands)) {
-            p.drawn |= drawn;
-            p.counted |= counted;
+    fn add_length(&mut self, place: CouldBe) {
+        if let Some(p) = self.places.iter_mut().find(|p| p.stands.is(&place.stands)) {
+            p.drawn |= place.drawn;
+            p.counted |= place.counted;
+            p.beside &= place.beside;
             return;
         }
         if self.places.len() >= MAX_SPANS {
             self.cut = true;
             return;
         }
-        self.places.push(CouldBe { stands, drawn, elsewhere, counted });
+        self.places.push(place);
     }
 }
 
