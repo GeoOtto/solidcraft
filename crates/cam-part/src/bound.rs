@@ -12,12 +12,15 @@
 //!   tolerance;
 //! - any other surface by the box alone.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use cad_geom::det::DetMath;
 use solidcraft_kernel::api::record::brep::Surface;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 /// How a face's surface is bounded.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) enum SurfaceBound {
     /// `|n · (p − o)|`.
     Plane { origin: Vec3, normal: Vec3 },
@@ -40,11 +43,128 @@ pub(crate) enum Profile {
 }
 
 /// A rational Bézier patch: `net[i][j]` homogeneous `[wx, wy, wz, w]`, i along u.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Patch {
     net: Vec<Vec<[f64; 4]>>,
     lo: Vec3,
     hi: Vec3,
+    flat: Flat,
+    /// Its four quarters once a search has split it, kept for the next one.
+    quarters: OnceLock<Quarters>,
+}
+
+/// A box about a patch that lies along it: every point of the patch is within the half width of
+/// each way from `at`. A box along the axes about a slanted patch is as thick as the patch is
+/// wide; this one gets four times thinner with each split, so a bound off it takes a few splits
+/// where the other's takes a hundred.
+#[derive(Clone, Copy, Debug)]
+struct Flat {
+    at: Vec3,
+    /// Its three ways, unit and square to one another (the last across the patch), with half its
+    /// width that way. All zero where the patch's corners span no plane: it is then all of space,
+    /// and says nothing.
+    ways: [(Vec3, f64); 3],
+}
+
+impl Flat {
+    /// The box of a patch with the control points `points`, square to its corners' two diagonals
+    /// (`a` to `b` and `c` to `d`): a patch lies in the hull of its control points.
+    fn of([a, b, c, d]: [Vec3; 4], points: impl Iterator<Item = Vec3> + Clone) -> Flat {
+        let normal = (b - a).cross(d - c).normalized().unwrap_or(Vec3::ZERO);
+        let along = if normal == Vec3::ZERO { normal } else { (b - a).normalized().unwrap_or(Vec3::ZERO) };
+        let size = points.clone().fold(0.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()).max(q.z.abs()));
+        let mut at = a;
+        let ways = [along, normal.cross(along), normal].map(|way| {
+            let (least, most) = points.clone().map(|q| way.dot(q - a)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, m), h| (l.min(h), m.max(h)));
+            at += way * ((least + most) / 2.0);
+            // Wider by more than the rounding of a point's place along the way.
+            (way, (most - least) / 2.0 + 1e-14 * size)
+        });
+        Flat { at, ways }
+    }
+
+    /// No more than how far `p` is from the patch.
+    fn gap(&self, p: Vec3) -> f64 {
+        let off = p - self.at;
+        // The ways are square to one another only to rounding.
+        self.ways.iter().map(|(way, half)| (way.dot(off).abs() - half).max(0.0)).fold(0.0, |sum, g| sum + g * g).sqrt() * (1.0 - 1e-14)
+    }
+
+    /// Between which ways along `dir` the ray from `p` is within `by` of the box: `None` never.
+    fn along(&self, p: Vec3, dir: Vec3, by: f64) -> Option<(f64, f64)> {
+        let off = p - self.at;
+        let mut both = (f64::NEG_INFINITY, f64::INFINITY);
+        for (way, half) in &self.ways {
+            let (h, rise, wide) = (way.dot(off), way.dot(dir), half + by);
+            // Beside it: a rise this small says nothing of where, so it is taken as within.
+            if rise.abs() >= 1e-12 {
+                let (a, b) = ((-wide - h) / rise, (wide - h) / rise);
+                both = (both.0.max(a.min(b)), both.1.min(a.max(b)));
+            }
+        }
+        (both.0 <= both.1).then_some(both)
+    }
+}
+
+/// The least a patch measures for its quarters to be kept, mm: the many below it are each needed
+/// by few searches.
+const KEPT_ABOVE: f64 = 0.5;
+
+/// The most quarters kept at once, over every patch of every solid (some 800 bytes each for a
+/// bicubic one). Past it a search splits for itself, as it would with none kept: what is kept
+/// changes how long an answer takes, never the answer.
+const MOST_KEPT: usize = 100_000;
+
+/// How many quarters are kept now.
+static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// A patch's quarters, counted in [`KEPT`] while they are held.
+#[derive(Debug)]
+struct Quarters(Box<[Patch; 4]>);
+
+impl Quarters {
+    fn of(q: &Patch) -> Option<Quarters> {
+        if q.size() < KEPT_ABOVE || KEPT.load(Ordering::Relaxed) >= MOST_KEPT {
+            return None;
+        }
+        let quarters = Box::new(q.split()?);
+        KEPT.fetch_add(4, Ordering::Relaxed);
+        Some(Quarters(quarters))
+    }
+}
+
+impl Drop for Quarters {
+    fn drop(&mut self) {
+        KEPT.fetch_sub(4, Ordering::Relaxed);
+    }
+}
+
+/// A patch as a search holds it.
+enum Held<'a> {
+    /// One of the surface's, or a quarter kept with it.
+    Kept(&'a Patch),
+    /// One the search split off for itself.
+    Own(Patch),
+}
+
+impl<'a> Held<'a> {
+    fn patch(&self) -> &Patch {
+        match self {
+            Held::Kept(q) => q,
+            Held::Own(q) => q,
+        }
+    }
+
+    /// Its four quarters: `None` where it cannot be split.
+    fn split(self) -> Option<[Held<'a>; 4]> {
+        match self {
+            Held::Kept(q) => match q.kept_quarters() {
+                Some(quarters) => Some(quarters.each_ref().map(Held::Kept)),
+                None => Some(q.split()?.map(Held::Own)),
+            },
+            Held::Own(q) => Some(q.split()?.map(Held::Own)),
+        }
+    }
 }
 
 fn v(a: [f64; 3]) -> Vec3 {
@@ -58,8 +178,64 @@ pub(crate) fn box_gap(p: Vec3, lo: Vec3, hi: Vec3) -> f64 {
     (x * x + y * y + z * z).sqrt()
 }
 
+/// How far along the unit `dir` from `p` the ray first reaches the box `lo..hi` (0 inside it,
+/// infinite when it never does).
+pub(crate) fn ray_to_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> f64 {
+    ray_in_box(p, dir, lo, hi).map_or(f64::INFINITY, |(near, _)| near)
+}
+
+/// Between which ways along the unit `dir` from `p` (0 or more) the ray is in the box `lo..hi`:
+/// `None` when it never is.
+fn ray_in_box(p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0_f64, f64::INFINITY);
+    for (o, d, a, b) in [(p.x, dir.x, lo.x, hi.x), (p.y, dir.y, lo.y, hi.y), (p.z, dir.z, lo.z, hi.z)] {
+        if d.abs() < 1e-300 {
+            if o < a || o > b {
+                return None;
+            }
+        } else {
+            let (u, w) = ((a - o) / d, (b - o) / d);
+            t0 = t0.max(u.min(w));
+            t1 = t1.min(u.max(w));
+        }
+    }
+    (t0 <= t1 && t0.is_finite()).then_some((t0, t1))
+}
+
 /// The most control points one surface may expand to (beyond it the face is bounded by its box).
 const MAX_NET: usize = 200_000;
+
+/// How near its cone a cone's B-spline form must be proved to lie to be bounded as the cone (mm).
+const FORM_ON_CONE: f64 = 1e-9;
+/// The highest degree of a form [`strays`] is asked of (a cone's is 2 by 1).
+const MAX_FORM_DEGREE: usize = 6;
+
+/// How finely a distance bound is wanted. Splitting a slanted patch down to the tolerance some
+/// way off it takes thousands of splits a point, most of them for nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Need {
+    /// To the tolerance, unless it comes to this: more is as good as this.
+    Fine(f64),
+    /// As [`Need::Fine`], and to within a fifth of itself where that already says it stays below.
+    Rough(f64),
+}
+
+/// The share of itself a [`Need::Rough`] bound may be short.
+const ROUGH: f64 = 0.2;
+
+/// How small a patch a ray meets is split, as a share of how far along the ray it is.
+const RAY_ROUGH: f64 = 0.1;
+
+impl Need {
+    /// Whether the bound `d`, from a patch of `size` that may hold the nearest point, will do,
+    /// where the surface has a point as near as `near`.
+    fn met(self, d: f64, size: f64, near: f64) -> bool {
+        match self {
+            Need::Fine(enough) => d >= enough,
+            Need::Rough(enough) => d >= enough || (near.min(d + size) - d <= ROUGH * d && near.min(d + size) < enough),
+        }
+    }
+}
 
 impl SurfaceBound {
     /// The bound for a face on `surface`, or on `form` when the kernel parameterises the face on
@@ -67,7 +243,10 @@ impl SurfaceBound {
     /// exactly (the form only gives it the kernel's parameters), so it is bounded in closed form;
     /// a cone or torus that carries a form has the form as its geometry (the record's rule for a
     /// cone narrower than 10⁻¹² and a tube that reaches the axis), and so does every other
-    /// surface.
+    /// surface. A cone whose form is proved here to lie on it ([`strays`], within
+    /// [`FORM_ON_CONE`]) is bounded as the cone: the kernel holds every cone on a form, and a
+    /// bore with a chamfered mouth was never cleared whole for it (146 s for one bore of
+    /// George's comparison part 10).
     pub(crate) fn of(surface: &Surface, form: Option<&Surface>) -> SurfaceBound {
         let exact_held = matches!(
             surface,
@@ -76,9 +255,14 @@ impl SurfaceBound {
         if exact_held && let Some(b) = analytic(surface) {
             return b;
         }
-        if let Some(f) = form
-            && let Some(b) = spline_bound(f)
-        {
+        if let Some(b) = form.and_then(spline_bound) {
+            if matches!(surface, Surface::Cone { .. })
+                && let Some(cone) = analytic(surface)
+                && let SurfaceBound::Patches(patches) = &b
+                && strays(patches, &cone).is_some_and(|d| d <= FORM_ON_CONE)
+            {
+                return cone;
+            }
             return b;
         }
         if form.is_some() {
@@ -87,9 +271,26 @@ impl SurfaceBound {
         analytic(surface).or_else(|| spline_bound(surface)).unwrap_or(SurfaceBound::BoxOnly)
     }
 
+    /// The torus a face on `surface` lies on whose geometry is the B-spline `form`, where the form
+    /// is proved to lie on it ([`strays_off_ring`], within [`FORM_ON_CONE`]). `None` for any other
+    /// face. The form still bounds the distance, since it ends where the face's quarter of the
+    /// tube does; the torus says what no patch can ([`SurfaceBound::beside`],
+    /// [`SurfaceBound::crossing`]).
+    pub(crate) fn ring_of(surface: &Surface, bound: &SurfaceBound) -> Option<SurfaceBound> {
+        let (Surface::Torus { .. }, SurfaceBound::Patches(patches)) = (surface, bound) else { return None };
+        let ring = analytic(surface)?;
+        strays_off_ring(patches, &ring).is_some_and(|d| d <= FORM_ON_CONE).then_some(ring)
+    }
+
     /// A lower bound of the distance from `p` to the surface, as far as it lies in `lo..hi`;
     /// patches are split until under `tol` across, at most `budget` splits.
     pub(crate) fn lower(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+        self.lower_to(p, lo, hi, tol, budget, Need::Fine(f64::INFINITY))
+    }
+
+    /// [`SurfaceBound::lower`], no finer than `need` asks.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lower_to(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize, need: Need) -> f64 {
         match self {
             SurfaceBound::Plane { origin, normal } => normal.dot(p - *origin).abs(),
             SurfaceBound::Revolved { origin, axis, profile } => {
@@ -98,9 +299,196 @@ impl SurfaceBound {
                 let rho = (w.len2() - h * h).max(0.0).sqrt();
                 profile.distance(rho, h)
             }
-            SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget),
+            SurfaceBound::Patches(patches) => patches_lower(patches, p, lo, hi, tol, budget, need),
             SurfaceBound::BoxOnly => 0.0,
         }
+    }
+
+    /// Whether the ray from `p` along the unit `dir` surely keeps further than `by` from a spline
+    /// surface as far as it lies in `lo..hi`: patches the ray passes by are dropped, those it does
+    /// not are split until under `by` across, or under a [`RAY_ROUGH`] share of how far along the
+    /// ray they are (it meets the surface there, or passes too near for a look worth its splits),
+    /// at most `budget` splits. `None` for any other surface.
+    pub(crate) fn ray_passes(&self, p: Vec3, dir: Vec3, lo: Vec3, hi: Vec3, by: f64, budget: usize) -> Option<bool> {
+        let SurfaceBound::Patches(patches) = self else { return None };
+        let grown = Vec3::new(by, by, by);
+        // How far along the ray it is first within `by` of the patch's box and of its own at once.
+        let met = |q: &Patch| -> Option<f64> {
+            let (a, b) = (q.lo.max(lo), q.hi.min(hi));
+            if !(a.x <= b.x && a.y <= b.y && a.z <= b.z) {
+                return None;
+            }
+            let (near, far) = ray_in_box(p, dir, a - grown, b + grown)?;
+            let (into, out) = q.flat.along(p, dir, by)?;
+            (into.max(near) <= out.min(far)).then_some(into.max(near))
+        };
+        let mut open: Vec<(f64, Held)> = patches.iter().filter_map(|q| Some((met(q)?, Held::Kept(q)))).collect();
+        for _ in 0..budget {
+            let Some((ahead, q)) = open.pop() else { return Some(true) };
+            if q.patch().size() <= by.max(RAY_ROUGH * ahead) {
+                return Some(false);
+            }
+            let Some(children) = q.split() else { return Some(false) };
+            open.extend(children.into_iter().filter_map(|c| Some((met(c.patch())?, c))));
+        }
+        Some(open.is_empty())
+    }
+
+    /// How far from `p` along the unit `dir` a face on this surface (within `tol` of it) keeps
+    /// its distance more than `m` from `level`, and whether only while the ray also stays more
+    /// than `level + m` from the face's edges.
+    /// - Further than `level + m + tol` from a plane: until the ray comes that near it (never,
+    ///   moving away or beside it).
+    /// - Nearer than `level - m - tol` to a plane: the face's every interior point is nearer
+    ///   than `level - m`, so only its edges can be that far, until the ray leaves the slab.
+    /// - A cylinder whose axis runs along `dir`: its distances (to its near and far sides) do
+    ///   not change along the ray, so likewise from its edges alone, or never.
+    /// - Anything else by the sphere of [`SurfaceBound::lower`]; 0 where nothing is known.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn clear_along(
+        &self,
+        p: Vec3,
+        dir: Vec3,
+        level: f64,
+        m: f64,
+        tol: f64,
+        lo: Vec3,
+        hi: Vec3,
+        spline: f64,
+        budget: usize,
+    ) -> (f64, bool) {
+        let band = m + tol;
+        match self {
+            SurfaceBound::Plane { origin, normal } => {
+                let s = normal.dot(p - *origin);
+                let v = normal.dot(dir);
+                let a = s.abs();
+                if a > level + band {
+                    (if s * v < 0.0 { (a - level - band) / v.abs() } else { f64::INFINITY }, false)
+                } else if a < level - band {
+                    // Leaves the slab |s| < level - band on the side it moves to.
+                    let out = if v == 0.0 { f64::INFINITY } else { (level - band - s * v.signum()) / v.abs() };
+                    (out.max(0.0), true)
+                } else {
+                    (0.0, false)
+                }
+            }
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } if *slope == 0.0 && axis.cross(dir).len() < 1e-12 => {
+                let w = p - *origin;
+                let h = w.dot(*axis);
+                let rho = (w.len2() - h * h).max(0.0).sqrt();
+                let sides = [(rho - r0).abs(), rho + r0.abs()];
+                if sides.iter().all(|d| (d - level).abs() > band) { (f64::INFINITY, sides.iter().any(|d| *d < level)) } else { (0.0, false) }
+            }
+            _ => ((self.lower(p, lo, hi, spline, budget) - level - band).max(0.0), false),
+        }
+    }
+
+    /// How far `p` is off the surface to its `normal`'s side (below 0 behind it), where the
+    /// surface is in closed form and within `near` of `p` is one sheet curving no tighter than
+    /// three times that: exact, the nearest point of the surface being on that sheet. `None` for
+    /// any other surface, and nearer than four times `near` to an axis or the middle of a round.
+    pub(crate) fn beside(&self, p: Vec3, near: f64) -> Option<(f64, Vec3)> {
+        let clear = 4.0 * near;
+        let (d, normal) = match self {
+            SurfaceBound::Plane { origin, normal } => (normal.dot(p - *origin), *normal),
+            SurfaceBound::Revolved { origin, axis, profile } => {
+                let w = p - *origin;
+                let h = w.dot(*axis);
+                let out = w - *axis * h;
+                let rho = out.len();
+                if !(rho > clear) {
+                    return None;
+                }
+                let out = out * (1.0 / rho);
+                match *profile {
+                    Profile::Line { r0, slope } => {
+                        // The sheet on `p`'s side of the axis.
+                        let sheet = if r0 + h * slope < 0.0 { -1.0 } else { 1.0 };
+                        let long = (1.0 + slope * slope).sqrt();
+                        // The other sheet: near a cone that is almost flat, both may be.
+                        if !((rho + (r0 + h * slope).abs()) / long > clear) {
+                            return None;
+                        }
+                        ((rho - sheet * (r0 + h * slope)) / long, (out - *axis * (sheet * slope)) * (1.0 / long))
+                    }
+                    Profile::Circle { centre, radius } => {
+                        let c = out * (rho - centre) + *axis * h;
+                        let far = c.len();
+                        // A ring's tube may be small beside `near`: all of the ring within `near`
+                        // of `p` is one sheet at any size. Going round the axis away from `p` only
+                        // takes a point of it further off, as does going round the tube, so every
+                        // point of it that near is joined to the nearest one through others.
+                        let ring = centre > radius && far > 1e-6;
+                        if !(ring || far > clear && radius > clear) {
+                            return None;
+                        }
+                        (far - radius, c * (1.0 / far))
+                    }
+                }
+            }
+            SurfaceBound::Patches(_) | SurfaceBound::BoxOnly => return None,
+        };
+        (d.is_finite() && normal.is_finite()).then_some((d, normal))
+    }
+
+    /// The radius of a corner radius this could be, of a tool along `axis`: a ring's own round,
+    /// or a cylinder lying square to the tool.
+    pub(crate) fn round_of(&self, axis: Vec3) -> Option<f64> {
+        match self {
+            SurfaceBound::Revolved { profile: Profile::Circle { centre, radius }, .. } if *centre > 0.0 => Some(*radius),
+            SurfaceBound::Revolved { axis: along, profile: Profile::Line { r0, slope }, .. } if *slope == 0.0 && along.dot(axis).abs() < 1e-3 => {
+                Some(r0.abs())
+            }
+            _ => None,
+        }
+    }
+
+    /// How much of the way along the surface from the foot of `p` on it counts towards the distance
+    /// from `p`, at least: with `s` the distance to the foot, no point of the surface `w` from the
+    /// foot is nearer `p` than √(s² + share × w²). 1 on a plane, less where the surface bends round
+    /// `p`. For a surface and a `p` that [`SurfaceBound::beside`] answers for.
+    ///
+    /// Round a circle of radius r from a point c off its middle, a chord w stands for w² × c / r
+    /// more of the distance squared; a surface of revolution is one such circle about its axis and
+    /// its profile, a line (all of w²) or a circle, and the two shares add up.
+    pub(crate) fn share_along(&self, p: Vec3) -> f64 {
+        let SurfaceBound::Revolved { origin, axis, profile } = self else {
+            return if matches!(self, SurfaceBound::Plane { .. }) { 1.0 } else { 0.0 };
+        };
+        let w = p - *origin;
+        let h = w.dot(*axis);
+        let rho = (w - *axis * h).len();
+        // The foot's own distance off the axis, and the share along the profile.
+        let (foot, along) = match *profile {
+            Profile::Line { r0, slope } => {
+                let r = r0 + h * slope;
+                let sheet = if r < 0.0 { -1.0 } else { 1.0 };
+                (rho - (rho - sheet * r) / (1.0 + slope * slope), 1.0)
+            }
+            Profile::Circle { centre, radius } => {
+                let far = ((rho - centre) * (rho - centre) + h * h).sqrt();
+                (centre + (rho - centre) * radius / far, far / radius)
+            }
+        };
+        let share = (rho / foot).min(along).min(1.0);
+        if foot > 0.0 && share.is_finite() { share.max(0.0) } else { 0.0 }
+    }
+
+    /// Whether a line that meets the surface at 25 degrees off square at most surely keeps off it
+    /// again for `by` past there: a small tube is soon through. For a `p` that
+    /// [`SurfaceBound::beside`] answers for within `by` (its other surfaces have the room).
+    pub(crate) fn met_once_in(&self, by: f64) -> bool {
+        match self {
+            SurfaceBound::Revolved { profile: Profile::Circle { radius, .. }, .. } => 1.6 * radius > by,
+            _ => true,
+        }
+    }
+
+    /// Whether this is a spline's patches: for tests.
+    #[cfg(test)]
+    pub(crate) fn is_patches(&self) -> bool {
+        matches!(self, SurfaceBound::Patches(_))
     }
 
     /// Whether the bound is the box alone.
@@ -236,6 +624,112 @@ fn spline_bound(s: &Surface) -> Option<SurfaceBound> {
     (!patches.is_empty()).then_some(SurfaceBound::Patches(patches))
 }
 
+/// How far any point of `patches` can be from the whole of `cone` (or cylinder), proved: `None`
+/// where nothing is.
+///
+/// With (x, y, h) a point's place in the cone's frame and r = r0 + h·slope, x² + y² − r² is
+/// (ρ − |r|)(ρ + |r|), so the point is at most |x² + y² − r²| / |r| from the cone. Over a patch,
+/// that polynomial times the weight squared is again a Bézier net, which nowhere leaves the range
+/// of its control values: the most of them over the least weight squared bounds it at every point.
+/// A patch that reaches the apex (r through 0) is not said.
+fn strays(patches: &[Patch], cone: &SurfaceBound) -> Option<f64> {
+    let SurfaceBound::Revolved { origin, axis, profile: Profile::Line { r0, slope } } = cone else { return None };
+    let e1 = if axis.x.abs() < 0.6 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let e1 = unit(e1 - *axis * e1.dot(*axis))?;
+    let e2 = axis.cross(e1);
+    let mut worst = 0.0_f64;
+    for patch in patches {
+        // The net's x·w, y·w and r·w.
+        let coordinate = |f: &dyn Fn(Vec3, f64) -> f64| -> Vec<Vec<f64>> {
+            patch.net.iter().map(|row| row.iter().map(|q| f(Vec3::new(q[0], q[1], q[2]) - *origin * q[3], q[3])).collect()).collect()
+        };
+        let x = coordinate(&|q, _| q.dot(e1));
+        let y = coordinate(&|q, _| q.dot(e2));
+        let r = coordinate(&|q, w| r0 * w + slope * q.dot(*axis));
+        let (xx, yy, rr) = (squared(&x)?, squared(&y)?, squared(&r)?);
+        let most = xx.iter().zip(&yy).zip(&rr).map(|((a, b), c)| (a + b - c).abs()).fold(0.0, f64::max);
+        let weights = || patch.net.iter().flatten().map(|q| q[3]);
+        let lightest = weights().fold(f64::INFINITY, f64::min);
+        // r at every point is a weighted mean of its control values.
+        let radii = || r.iter().flatten().zip(weights()).map(|(r, w)| r / w);
+        let (low, high) = (radii().fold(f64::INFINITY, f64::min), radii().fold(f64::NEG_INFINITY, f64::max));
+        let least = if low > 0.0 {
+            low
+        } else if high < 0.0 {
+            -high
+        } else {
+            return None;
+        };
+        worst = worst.max(most / (lightest * lightest) / least);
+    }
+    worst.is_finite().then_some(worst)
+}
+
+/// How far any point of `patches` can be from the whole of the torus `ring`, proved, as
+/// [`strays`] does for a cone: `None` where nothing is.
+///
+/// With ρ, h a point's place off and along the axis and s how far it is from the middle of the
+/// tube (at ρ = R), (ρ² + h² + R² − r²)² − 4R²ρ² is (s² − r²)((ρ + R)² + h² − r²), whose second
+/// factor is at least R² − r². So the point is at most that polynomial's size / (R² − r²) / r
+/// from the torus, and the polynomial times the weight to the fourth is again a Bézier net.
+fn strays_off_ring(patches: &[Patch], ring: &SurfaceBound) -> Option<f64> {
+    let SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre, radius } } = ring else { return None };
+    let (big, small) = (*centre, *radius);
+    if !(small > 0.0 && big > small) {
+        return None;
+    }
+    let mut worst = 0.0_f64;
+    for patch in patches {
+        let coordinate = |f: &dyn Fn(Vec3, f64) -> f64| -> Vec<Vec<f64>> {
+            patch.net.iter().map(|row| row.iter().map(|q| f(Vec3::new(q[0], q[1], q[2]) - *origin * q[3], q[3])).collect()).collect()
+        };
+        let wide = 2 * patch.net.first()?.len().checked_sub(1)? + 1;
+        let rows = |net: Vec<f64>| -> Vec<Vec<f64>> { net.chunks(wide).map(<[f64]>::to_vec).collect() };
+        let square = |f: &dyn Fn(Vec3, f64) -> f64| squared(&coordinate(f));
+        let (xx, yy, zz) = (square(&|q, _| q.x)?, square(&|q, _| q.y)?, square(&|q, _| q.z)?);
+        let (hh, ww) = (square(&|q, _| q.dot(*axis))?, square(&|_, w| w)?);
+        let all = xx.iter().zip(&yy).zip(&zz).map(|((x, y), z)| x + y + z);
+        // ρ² + h² + R² − r², and 4R²ρ² as 2R × 2R × (all of it less h²) × 1.
+        let sum: Vec<f64> = all.clone().zip(&ww).map(|(a, w)| a + (big * big - small * small) * w).collect();
+        let off: Vec<f64> = all.zip(&hh).map(|(a, h)| 4.0 * big * big * (a - h)).collect();
+        let (sum, off) = (squared(&rows(sum))?, product(&rows(off), &rows(ww))?);
+        let most = sum.iter().zip(&off).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let lightest = patch.net.iter().flatten().map(|q| q[3]).fold(f64::INFINITY, f64::min);
+        worst = worst.max(most / (lightest * lightest * lightest * lightest) / (big * big - small * small) / small);
+    }
+    worst.is_finite().then_some(worst)
+}
+
+/// The control values of the square of the Bézier polynomial with control values `net`, row by
+/// row; `None` past [`MAX_FORM_DEGREE`].
+fn squared(net: &[Vec<f64>]) -> Option<Vec<f64>> {
+    product(net, net)
+}
+
+/// The control values of the product of two Bézier polynomials of the same degrees, as
+/// [`squared`] gives them.
+fn product(net: &[Vec<f64>], other: &[Vec<f64>]) -> Option<Vec<f64>> {
+    let (pu, pv) = (net.len().checked_sub(1)?, net.first()?.len().checked_sub(1)?);
+    if pu > MAX_FORM_DEGREE || pv > MAX_FORM_DEGREE {
+        return None;
+    }
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    let mut out = Vec::with_capacity((2 * pu + 1) * (2 * pv + 1));
+    for k in 0..=2 * pu {
+        for l in 0..=2 * pv {
+            let mut sum = 0.0;
+            for i in k.saturating_sub(pu)..=k.min(pu) {
+                for j in l.saturating_sub(pv)..=l.min(pv) {
+                    let (a, b) = (net.get(i)?.get(j)?, other.get(k - i)?.get(l - j)?);
+                    sum += choose(pu, i) * choose(pu, k - i) * choose(pv, j) * choose(pv, l - j) * a * b;
+                }
+            }
+            out.push(sum / (choose(2 * pu, k) * choose(2 * pv, l)));
+        }
+    }
+    Some(out)
+}
+
 fn sorted(k: &[f64]) -> bool {
     k.iter().all(|x| x.is_finite()) && k.windows(2).all(|w| w.first() <= w.get(1))
 }
@@ -309,7 +803,20 @@ impl Patch {
             lo = lo.min(q);
             hi = hi.max(q);
         }
-        Some(Patch { net, lo, hi })
+        let at = |h: &[f64; 4]| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        let (first, last) = (net.first()?, net.last()?);
+        let corners = [at(first.first()?), at(last.last()?), at(first.last()?), at(last.first()?)];
+        let flat = Flat::of(corners, net.iter().flatten().map(at));
+        Some(Patch { net, lo, hi, flat, quarters: OnceLock::new() })
+    }
+
+    /// Its quarters as kept, kept now where there is room for them.
+    fn kept_quarters(&self) -> Option<&[Patch; 4]> {
+        if self.quarters.get().is_none() {
+            // Another search may keep them first: then these are dropped.
+            let _ = self.quarters.set(Quarters::of(self)?);
+        }
+        self.quarters.get().map(|q| &*q.0)
     }
 
     /// The patch split at the middle of both parameters.
@@ -338,6 +845,16 @@ impl Patch {
     fn size(&self) -> f64 {
         (self.hi - self.lo).len()
     }
+
+    /// Its corners, which are on the surface.
+    fn corners(&self) -> impl Iterator<Item = Vec3> + '_ {
+        [self.net.first(), self.net.last()]
+            .into_iter()
+            .flatten()
+            .flat_map(|row| [row.first(), row.last()])
+            .flatten()
+            .map(|h| Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]))
+    }
 }
 
 /// De Casteljau at ½: the two halves of a Bézier polygon.
@@ -363,43 +880,47 @@ fn halves(points: &[[f64; 4]]) -> Option<(Vec<[f64; 4]>, Vec<[f64; 4]>)> {
 /// The least distance from `p` to the patches, as far as they lie in `lo..hi`, from below:
 /// best first, each patch's box (clipped to `lo..hi`) its bound, until the nearest open patch is
 /// under `tol` across or `budget` patches have been split.
-fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
+fn patches_lower(patches: &[Patch], p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize, need: Need) -> f64 {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
-    struct Open(f64, Patch);
-    impl PartialEq for Open {
+    struct Open<'a>(f64, Held<'a>);
+    impl PartialEq for Open<'_> {
         fn eq(&self, o: &Self) -> bool {
             self.0 == o.0
         }
     }
-    impl Eq for Open {}
-    impl PartialOrd for Open {
+    impl Eq for Open<'_> {}
+    impl PartialOrd for Open<'_> {
         fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
             Some(self.cmp(o))
         }
     }
-    impl Ord for Open {
+    impl Ord for Open<'_> {
         fn cmp(&self, o: &Self) -> Ordering {
             o.0.total_cmp(&self.0)
         }
     }
     // A patch's bound: its box clipped to the face's box (empty: the patch holds none of the
-    // face, so it is dropped).
+    // face, so it is dropped), or its own box where that is further.
     let bound = |q: &Patch| -> Option<f64> {
         let (a, b) = (q.lo.max(lo), q.hi.min(hi));
-        (a.x <= b.x && a.y <= b.y && a.z <= b.z).then(|| box_gap(p, a, b))
+        (a.x <= b.x && a.y <= b.y && a.z <= b.z).then(|| box_gap(p, a, b).max(q.flat.gap(p)))
     };
-    let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, q.clone()))).collect();
+    let mut heap: BinaryHeap<Open> = patches.iter().filter_map(|q| bound(q).map(|d| Open(d, Held::Kept(q)))).collect();
     let mut splits = 0;
+    let mut near = f64::INFINITY;
     while let Some(Open(d, q)) = heap.pop() {
-        if q.size() <= tol || splits >= budget {
+        // No patch left is nearer than `d`: it stands as a bound wherever the search stops.
+        let size = q.patch().size();
+        near = q.patch().corners().filter(|c| box_gap(*c, lo, hi) <= 0.0).fold(near, |n, c| n.min(c.dist(p)));
+        if size <= tol || splits >= budget || need.met(d, size, near) {
             return d;
         }
         splits += 1;
         match q.split() {
             Some(children) => {
                 for c in children {
-                    if let Some(dc) = bound(&c) {
+                    if let Some(dc) = bound(c.patch()) {
                         // A child lies inside its parent, so its distance is at least the
                         // parent's proved bound: keep the larger of the two (the child's own box,
                         // rounded, can come out a hair below it).
@@ -570,5 +1091,152 @@ mod tests {
         assert!((at(&cone, [6.0, 2.0, 3.0]) - 4.0 / 2.0_f64.sqrt()).abs() < 1e-12);
         let plane = Surface::Plane { origin: [0.0, 0.0, 1.0], u_axis: [1.0, 0.0, 0.0], v_axis: [0.0, 1.0, 0.0] };
         assert!((at(&plane, [7.0, -3.0, -2.0]) - 3.0).abs() < 1e-12);
+    }
+
+    /// A quarter of a cone's form as the kernel holds it: a rational arc at each of two heights
+    /// about the axis z through (30, 20), 6.35 across at z = 10, opening at 45°.
+    fn quarter_cone(nudge: f64) -> Surface {
+        let ring = |z: f64| {
+            let (r, w) = (6.35 + (z - 10.0), std::f64::consts::FRAC_1_SQRT_2);
+            [[30.0 + r, 20.0, 1.0], [30.0 + r, 20.0 + r, w], [30.0, 20.0 + r, 1.0]].map(|[x, y, w]| [x * w, y * w, z * w, w])
+        };
+        let (a, mut b) = (ring(10.0), ring(10.5));
+        b[1][0] += nudge;
+        let homogeneous = a.iter().zip(&b).map(|(a, b)| vec![*a, *b]).collect();
+        Surface::RationalSpline { u_knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], v_knots: vec![0.0, 0.0, 1.0, 1.0], homogeneous }
+    }
+
+    #[test]
+    fn a_cones_form_is_taken_for_the_cone_only_where_it_is_proved_to_lie_on_it() {
+        use solidcraft_kernel::api::record::brep::Frame;
+        let frame = |at: [f64; 3]| Frame { origin: at, x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] };
+        let cone = |at: [f64; 3], r: f64, half_angle: f64| Surface::Cone { frame: frame(at), radius_at_origin: r, half_angle };
+        let own = cone([30.0, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4);
+        let closed = |s: &Surface, form: &Surface| matches!(SurfaceBound::of(s, Some(form)), SurfaceBound::Revolved { .. });
+        assert!(closed(&own, &quarter_cone(0.0)));
+        // A form a hair off the cone, or a cone the form is not on, keeps the form.
+        assert!(!closed(&own, &quarter_cone(1e-6)));
+        assert!(!closed(&cone([30.0, 20.0, 10.0], 6.35 + 1e-6, std::f64::consts::FRAC_PI_4), &quarter_cone(0.0)));
+        assert!(!closed(&cone([30.0 + 1e-6, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4), &quarter_cone(0.0)));
+        assert!(!closed(&cone([30.0, 20.0, 10.0], 6.35, std::f64::consts::FRAC_PI_4 + 1e-5), &quarter_cone(0.0)));
+        // What is proved is never less than the form is really off: walked along the nudged ring.
+        let nudged = quarter_cone(1e-4);
+        let (Some(SurfaceBound::Patches(patches)), Some(whole)) = (spline_bound(&nudged), analytic(&own)) else { panic!("a spline and a cone") };
+        let proved = strays(&patches, &whole).unwrap();
+        let Surface::RationalSpline { homogeneous, .. } = &nudged else { panic!("a spline") };
+        let (lo, hi) = everywhere();
+        let mut off = 0.0_f64;
+        for k in 0..=100 {
+            let t = f64::from(k) / 100.0;
+            let b = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+            let q = [0, 1, 2, 3].map(|c| (0..3).map(|i| b[i] * homogeneous[i][1][c]).sum::<f64>());
+            off = off.max(whole.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
+        }
+        assert!(off > 1e-6 && proved >= off, "{proved} proved, {off} off");
+    }
+
+    /// A quarter round the axis z of a quarter round the tube of a torus of 0.5 at 100.5, about
+    /// (30, 20), as the kernel holds a corner radius.
+    fn quarter_ring(nudge: f64) -> Surface {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let tube = [[100.0, 5.0, 1.0], [100.0, 4.5, w], [100.5, 4.5, 1.0]];
+        let mut homogeneous: Vec<Vec<[f64; 4]>> = tube
+            .iter()
+            .map(|&[r, z, v]| {
+                let round = [[r, 0.0, 1.0], [r, r, w], [0.0, r, 1.0]];
+                round.iter().map(|&[x, y, u]| [(30.0 + x) * u * v, (20.0 + y) * u * v, z * u * v, u * v]).collect()
+            })
+            .collect();
+        homogeneous[1][1][0] += nudge;
+        let knots = || vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        Surface::RationalSpline { u_knots: knots(), v_knots: knots(), homogeneous }
+    }
+
+    #[test]
+    fn a_corner_radius_is_taken_for_its_ring_only_where_its_form_is_proved_to_lie_on_it() {
+        use solidcraft_kernel::api::record::brep::Frame;
+        let torus = |x: f64, major: f64, minor: f64| Surface::Torus {
+            frame: Frame { origin: [x, 20.0, 5.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] },
+            major_radius: major,
+            minor_radius: minor,
+            tube_start: 0.0,
+        };
+        let taken = |s: &Surface, form: &Surface| SurfaceBound::ring_of(s, &SurfaceBound::of(s, Some(form))).is_some();
+        let own = torus(30.0, 100.5, 0.5);
+        assert!(taken(&own, &quarter_ring(0.0)));
+        assert!(!taken(&own, &quarter_ring(1e-6)), "a form a hair off it");
+        for other in [torus(30.0 + 1e-6, 100.5, 0.5), torus(30.0, 100.5 + 1e-6, 0.5), torus(30.0, 100.5, 0.5 + 1e-6)] {
+            assert!(!taken(&other, &quarter_ring(0.0)), "a ring the form is not on");
+        }
+        // What is proved is never less than the form is really off.
+        let nudged = quarter_ring(1e-3);
+        let (Some(SurfaceBound::Patches(patches)), Some(ring)) = (spline_bound(&nudged), analytic(&own)) else { panic!("a spline and a ring") };
+        let proved = strays_off_ring(&patches, &ring).unwrap();
+        let Surface::RationalSpline { homogeneous, .. } = &nudged else { panic!("a spline") };
+        let (lo, hi) = everywhere();
+        let share = |t: f64| [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+        let mut off = 0.0_f64;
+        for (k, l) in (0..=40).flat_map(|k| (0..=40).map(move |l| (k, l))) {
+            let (a, b) = (share(f64::from(k) / 40.0), share(f64::from(l) / 40.0));
+            let q = [0, 1, 2, 3].map(|c| (0..9).map(|i| a[i / 3] * b[i % 3] * homogeneous[i / 3][i % 3][c]).sum::<f64>());
+            off = off.max(ring.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
+        }
+        assert!(off > 1e-5 && proved >= off, "{proved} proved, {off} off");
+    }
+
+    /// What a search keeps of its splits changes no answer: the same with nothing kept, on the
+    /// first search and on one that finds its quarters kept.
+    #[test]
+    fn kept_quarters_change_no_answer() {
+        let (lo, hi) = everywhere();
+        let points: Vec<Vec3> =
+            (0..60_i32).map(|k| Vec3::new(f64::from(k % 10) * 0.5 - 2.2, f64::from(k % 7) - 1.5, f64::from(k % 6) * 2.0 - 0.5)).collect();
+        let dir = Vec3::new(0.6, 0.0, 0.8);
+        let ask = |s: &SurfaceBound| -> Vec<(f64, f64, Option<bool>)> {
+            let one = |p: &Vec3| {
+                (s.lower(*p, lo, hi, 0.005, 300), s.lower_to(*p, lo, hi, 0.005, 150, Need::Rough(0.5)), s.ray_passes(*p, dir, lo, hi, 0.01, 400))
+            };
+            points.iter().map(one).collect()
+        };
+        let kept = |s: &SurfaceBound| matches!(s, SurfaceBound::Patches(q) if q.iter().any(|q| q.quarters.get().is_some()));
+        let fresh = || spline_bound(&w_surface()).unwrap();
+        // No room for any (other tests only run slower meanwhile).
+        KEPT.fetch_add(MOST_KEPT, Ordering::Relaxed);
+        let without = fresh();
+        let want = ask(&without);
+        assert!(!kept(&without));
+        KEPT.fetch_sub(MOST_KEPT, Ordering::Relaxed);
+        let with = fresh();
+        assert_eq!(ask(&with), want, "keeping");
+        assert!(kept(&with));
+        assert_eq!(ask(&with), want, "kept");
+    }
+
+    /// A patch lies in its own box: its quarters' quarters' corners are points of the surface, no
+    /// point is further from the box than from them, and four splits on the box's thickness is a
+    /// small share of the patch's size.
+    #[test]
+    fn a_patch_lies_in_its_own_box_and_the_box_thins_with_every_split() {
+        let Some(SurfaceBound::Patches(patches)) = spline_bound(&w_surface()) else { panic!("patches") };
+        let quarters = |of: Vec<Patch>| -> Vec<Patch> { of.iter().flat_map(|q| q.split().unwrap()).collect() };
+        let mut level: Vec<Patch> = patches;
+        for depth in 0..5 {
+            for q in &level {
+                let inner = quarters(quarters(vec![Patch::new(q.net.clone()).unwrap()]));
+                for c in inner.iter().flat_map(Patch::corners) {
+                    assert!(q.flat.gap(c) <= 0.0, "depth {depth}: {c:?} is {} out of the box", q.flat.gap(c));
+                    for off in [[3.0, 0.1, -0.2], [-0.2, 2.0, 0.3], [0.1, -0.3, -4.0], [1.0, -1.0, 0.5], [0.01, 0.0, 0.02]] {
+                        let p = c + Vec3::new(off[0], off[1], off[2]);
+                        assert!(q.flat.gap(p) <= p.dist(c) + 1e-12, "depth {depth}: {p:?} is {} off the box, {} off {c:?}", q.flat.gap(p), p.dist(c));
+                    }
+                    // A ray through a point of the patch is in its box there.
+                    let dir = Vec3::new(0.48, 0.6, 0.64);
+                    let (into, out) = q.flat.along(c - dir * 3.0, dir, 1e-9).unwrap();
+                    assert!(into <= 3.0 && out >= 3.0, "{into}..{out}");
+                }
+                assert!(depth < 4 || q.flat.ways[2].1 < 0.1 * q.size(), "{} thick of {}", q.flat.ways[2].1, q.size());
+            }
+            level = quarters(level);
+        }
     }
 }
