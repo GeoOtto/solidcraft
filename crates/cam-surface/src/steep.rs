@@ -34,7 +34,7 @@
 //! fails is left out and named, so the rest of the toolpath is still made (George, 2026-12-06).
 
 use cad_geom::det::DetMath;
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::band::{self, EdgeBand};
 use crate::parallel::{self, Parallel, Planned};
@@ -85,12 +85,15 @@ pub struct SteepShallow {
     /// A band along the steep edges finished first with passes that follow them ([`crate::band`],
     /// George's "Blend"); `None`: parallel passes only.
     pub edge_band: Option<EdgeBand>,
+    /// As [`Parallel::low_links`], between the shallow part's passes only: the steep contours are
+    /// linked over the part.
+    pub low_links: bool,
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: AXIS, feed, role: solidcraft_cam_model::MoveRole::Auto }
+    Move { kind, to, axis: AXIS, feed, role: MoveRole::Auto }
 }
 
 /// The split: which cells are steep, grown by the overlap both ways.
@@ -970,6 +973,8 @@ fn shallow_passes(
     if !sp.shallow.iter().any(|&b| b) {
         return Ok(());
     }
+    // The way up from the last steep contour is that contour's: it goes over the part.
+    let steep_end = *at;
     let (cs, sn) = (s.shallow_angle.det_cos(), s.shallow_angle.det_sin());
     let turn = |p: [f64; 2]| [p[0] * cs + p[1] * sn, -p[0] * sn + p[1] * cs];
     let back = |q: [f64; 2]| [q[0] * cs - q[1] * sn, q[0] * sn + q[1] * cs];
@@ -1040,6 +1045,7 @@ fn shallow_passes(
         feed: s.feed,
         plunge_feed: s.plunge_feed,
         smoothing: None,
+        low_links: false,
     };
     // The passes' lines, in cutting order.
     let mut lines: Vec<([f64; 2], [f64; 2])> = Vec::new();
@@ -1117,7 +1123,7 @@ fn shallow_passes(
             let mut held = held;
             for f in pieces {
                 stop.check()?;
-                cut_followed(part, stack, region, s, link_z, &f, held.take(), out, at, stop)?;
+                cut_followed(part, stack, region, s, link_z, &f, held.take(), s.low_links && *at != steep_end, out, at, stop)?;
             }
         }
         named(out, from, "Blend passes");
@@ -1146,7 +1152,7 @@ fn shallow_passes(
         for f in pieces {
             stop.check()?;
             kept.push(f.points.iter().filter(|p| p[2] > s.floor).map(|p| [p[0], p[1]]).collect());
-            cut_followed(part, stack, region, s, link_z, &f, held.take(), out, at, stop)?;
+            cut_followed(part, stack, region, s, link_z, &f, held.take(), s.low_links && *at != steep_end, out, at, stop)?;
         }
     }
     named(out, from, "Parallel passes");
@@ -1212,16 +1218,8 @@ fn named(out: &mut Planned, from: usize, name: &str) {
         return;
     }
     let to = if from > 0 { out.moves[from - 1].to } else { out.moves[from].to };
-    out.moves.insert(
-        from,
-        Move {
-            kind: MoveKind::Section { name: name.to_owned(), finishing: true },
-            to,
-            axis: AXIS,
-            feed: 0.0,
-            role: solidcraft_cam_model::MoveRole::Auto,
-        },
-    );
+    out.moves
+        .insert(from, Move { kind: MoveKind::Section { name: name.to_owned(), finishing: true }, to, axis: AXIS, feed: 0.0, role: MoveRole::Auto });
 }
 
 /// A followed pass cut where it touches: the stretches where the tip is above the floor (on the
@@ -1450,6 +1448,9 @@ fn touching_pieces(
     Ok(out)
 }
 
+/// Cuts what of `f` is over the floor, linked from `at`; with `low_links` just over the part where
+/// that is proved clear.
+#[allow(clippy::too_many_arguments)]
 fn cut_followed(
     part: &dyn Surface,
     stack: &Stack,
@@ -1458,6 +1459,7 @@ fn cut_followed(
     link_z: f64,
     f: &crate::path::Followed,
     held: Option<Finding>,
+    low_links: bool,
     out: &mut Planned,
     at: &mut Option<[f64; 3]>,
     stop: Stop,
@@ -1471,13 +1473,30 @@ fn cut_followed(
     let mut run: Vec<[f64; 3]> = Vec::new();
     let flush = |run: &mut Vec<[f64; 3]>, out: &mut Planned, at: &mut Option<[f64; 3]>| -> Result<(), SurfaceError> {
         if run.len() >= 2 {
-            let mut section = Vec::new();
-            link(*at, run[0], link_z, s, &mut section);
-            let cut_from = section.len();
-            for &p in &run[1..] {
-                section.push(mv(MoveKind::Linear, p, s.feed));
+            let low = match *at {
+                Some(end) if low_links => crate::hop::low_hop(part, stack, end, run[0], link_z, s.feed, s.tolerance, stop)?,
+                _ => None,
+            };
+            let low = match (*at, low) {
+                (Some(end), Some(h)) => {
+                    let mut section: Vec<Move> = crate::hop::way(end, run[0], h, s.plunge_from, MoveRole::Link).collect();
+                    section.push(mv(MoveKind::Linear, run[0], s.plunge_feed));
+                    let cut_from = section.len();
+                    section.extend(run[1..].iter().map(|&p| mv(MoveKind::Linear, p, s.feed)));
+                    match prove(part, stack, region, s, section, cut_from, &[s.tolerance], *at, stop)? {
+                        kept @ Kept::Moves(_) => Some(kept),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match low {
+                Some(kept) => apply(kept, out, at),
+                None => {
+                    let (section, cut_from) = section_of(*at, run, link_z, s);
+                    keep(part, stack, region, s, section, cut_from, &[s.tolerance], out, at, stop)?;
+                }
             }
-            keep(part, stack, region, s, section, cut_from, &[s.tolerance], out, at, stop)?;
         }
         run.clear();
         Ok(())
@@ -1614,6 +1633,7 @@ mod tests {
             plunge_feed: 300.0,
             smoothing: None,
             edge_band: None,
+            low_links: false,
         };
         // Sixty passes along X, one every 0.5 mm in Y; every third one through the sphere.
         let passes: Vec<Vec<[f64; 3]>> = (0..60)

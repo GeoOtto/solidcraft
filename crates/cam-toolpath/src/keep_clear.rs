@@ -21,11 +21,12 @@ use std::collections::BTreeMap;
 
 use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, MoveRole, Tool, Vec3};
+use solidcraft_cam_surface::hop;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
-use crate::ToolpathError;
 use crate::fixtures::{Fixtures, KeepOut};
 use crate::geom2::seg_meets_seg;
+use crate::{Stop, ToolpathError};
 use solidcraft_math::prelude::*;
 
 /// How far apart the heights the keep-out is read at are (mm).
@@ -258,6 +259,50 @@ fn add_taken(taken: &mut Vec<(String, Vec3, f64)>, name: String, p: Vec3, len: f
         Some(t) => t.2 += len,
         None => taken.push((name, p, len)),
     }
+}
+
+/// `moves` with each low hop ([`hop`]) that comes near a fixture taken up to `link_z`: one where the
+/// tool's center, at the lowest the hop starts or ends, is in a fixture's keep-out or crosses it.
+/// To be asked before [`keep_moves_clear`], which would cut such a hop short at the fixture and lift
+/// from there. `plunge_from`: how far over a pass's start the rapid down stops.
+///
+/// # Errors
+/// As [`keep_moves_clear`], and [`ToolpathError::Cancelled`] once `stop` is set.
+pub fn raise_low_hops<K: Regions>(
+    kernel: &K,
+    fixtures: &dyn Fixtures,
+    tool: &Tool,
+    moves: Vec<Move>,
+    link_z: f64,
+    plunge_from: f64,
+    stop: Stop<'_>,
+) -> Result<Vec<Move>, ToolpathError> {
+    let unread = !fixtures.unchecked().is_empty();
+    let top = fixtures.top().filter(|t| t.is_finite());
+    let link_z = KeepOut::clearance_over(fixtures, link_z);
+    let mut levels = Levels {
+        keep: KeepOut::for_holes(fixtures, tool, link_z),
+        top: top.map_or(f64::NEG_INFINITY, |t| t + crate::fixtures::avoid_of(fixtures).axial),
+        read: BTreeMap::new(),
+        grown: BTreeMap::new(),
+    };
+    hop::settle(moves, link_z, plunge_from, |h| {
+        stop.check()?;
+        if unread {
+            return Ok(None);
+        }
+        let Some(fences) = levels.at(kernel, h.from[2].min(h.to[2]))? else { return Ok(Some(h.low)) };
+        let (a, b) = (Vec2::new(h.from[0], h.from[1]), Vec2::new(h.to[0], h.to[1]));
+        let span = (b.x - a.x).det_hypot(b.y - a.y);
+        let near = if span > 1e-9 {
+            let param = |p: Vec2| (p.x - a.x).det_hypot(p.y - a.y) / span;
+            let at = |t: f64| Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            split(kernel, fences, &Seg2::Line { a, b }, &param, &at)?.iter().any(|(_, _, name)| name.is_some())
+        } else {
+            holder(kernel, fences, a)?.is_some()
+        };
+        Ok((!near).then_some(h.low))
+    })
 }
 
 /// A kept stretch of one move: the move with its end at `to`, starting at `from`.

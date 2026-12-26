@@ -23,11 +23,15 @@
 //! Stock a plunge, sideways or up move goes through (read as for a retract) is said in
 //! [`Fed::through`], with the stock left read only.
 //!
+//! Where the tool came across low ([`hop`]), the way on to a column is fed too, and only taken where
+//! it keeps off the part.
+//!
 //! Nothing moves anywhere else: the same points, only some of the way at the feed, plus the
 //! column's two rapids and its feed back onto the start.
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
+use solidcraft_cam_surface::hop;
 
 use crate::{Stop, ToolpathError};
 
@@ -139,6 +143,53 @@ fn tip_over(tops: &dyn StockTops, tool: &FeedTool<'_>, x: f64, y: f64, low: f64,
     Some(need)
 }
 
+/// As [`tip_over`] anywhere on the way across from `p` to `q`, `clearance` under `p`'s height
+/// standing for its `low`. Samples a step apart each read a disc reaching half a step past the tool,
+/// so nothing between two is missed.
+fn tip_over_across(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], q: [f64; 3], clearance: f64) -> Option<Option<f64>> {
+    let r = tool.radius();
+    let flat = flat_dist(p, q);
+    let n = ((flat / r.max(0.1)).ceil() as usize).clamp(1, MAX_RAPID_SAMPLES);
+    let extra = r.det_hypot(0.5 * flat / n as f64) - r;
+    let mut highest: Option<f64> = None;
+    for j in 0..=n {
+        let t = j as f64 / n as f64;
+        let (x, y) = (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]));
+        if let Some(need) = tip_over(tops, tool, x, y, p[2] - clearance, 0.0, extra)? {
+            highest = Some(highest.map_or(need, |h| h.max(need)));
+        }
+    }
+    Some(highest)
+}
+
+/// `moves` (a finishing toolpath) with its low hops ([`hop`]) kept `clearance` over the stock `tops`
+/// all the way across, the whole tool read: one nearer than that goes over it, or up to the link
+/// height `high` where that is quicker or the stock can't be told. Those that stay low cross at the
+/// link feed for a cutting feed `cutting`. `clearance` is also how far over a pass's start the
+/// rapid down stops. To be asked before [`feed_into_stock`].
+///
+/// # Errors
+/// [`ToolpathError::Cancelled`] once `stop` is set.
+pub fn hops_over_stock(
+    moves: Vec<Move>,
+    tops: &dyn StockTops,
+    tool: &FeedTool<'_>,
+    high: f64,
+    clearance: f64,
+    cutting: f64,
+    stop: Stop<'_>,
+) -> Result<Vec<Move>, ToolpathError> {
+    let mut moves = hop::settle(moves, high, clearance, |h| {
+        stop.check()?;
+        let Some(need) = tip_over_across(tops, tool, [h.from[0], h.from[1], h.low], h.to, clearance) else { return Ok(None) };
+        // The part is clear of the tool higher over the same line too.
+        let over = need.map_or(h.low, |n| h.low.max(n + clearance));
+        Ok::<_, ToolpathError>((over < high && hop::low_is_quicker(h.from, h.to, over, high, cutting)).then_some(over))
+    })?;
+    hop::feed_across(&mut moves, hop::link_feed(cutting));
+    Ok(moves)
+}
+
 fn flat_dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     (b[0] - a[0]).det_hypot(b[1] - a[1])
 }
@@ -192,6 +243,8 @@ pub fn feed_into_stock(
     let mut out = Vec::with_capacity(src.len());
     let mut fed = Fed::default();
     let mut at: Option<[f64; 3]> = None;
+    // The feed a low hop came across at, while the tool is still at its end.
+    let mut low: Option<f64> = None;
     let r = tool.radius();
     for (i, m) in src.iter().cloned().enumerate() {
         stop.check()?;
@@ -201,7 +254,9 @@ pub fn feed_into_stock(
         }
         let from = at;
         at = Some(m.to);
+        let came_low = low.take();
         if !matches!(m.kind, MoveKind::Rapid) {
+            low = (m.role == MoveRole::Link).then_some(m.feed);
             out.push(m);
             continue;
         }
@@ -256,8 +311,12 @@ pub fn feed_into_stock(
                 let ahead = src.get(i + 1..).unwrap_or(&[]);
                 let column = path_column(tops, tool, p, to, ahead, clearance)
                     .or_else(|| offset_column(tops, tool, p, to, offset, clearance).map(|q| (q, vec![(MoveKind::Linear, to)])));
-                if let Some((q, back)) = column {
-                    out.push(Move { to: [q[0], q[1], p[2]], ..m.clone() });
+                let aside = |q: &[f64; 2]| [q[0], q[1], p[2]];
+                if let Some((q, back)) = column.filter(|(q, _)| came_low.is_none() || (tool.part_clear)(p, aside(q))) {
+                    out.push(match came_low {
+                        Some(feed) => Move::linear(aside(&q), feed, MoveRole::Link),
+                        None => Move { to: aside(&q), ..m.clone() },
+                    });
                     out.push(Move { to: [q[0], q[1], to[2]], ..m.clone() });
                     out.extend(back.into_iter().map(|(kind, end)| Move { kind, to: end, feed: plunge_feed, role: MoveRole::LeadIn, ..m.clone() }));
                     continue;

@@ -907,6 +907,71 @@ fn finishing_rapids_stop_over_the_stock_left_and_say_when_nothing_was_roughed() 
     }
 }
 
+/// The toolpath of a finish after a roughing round the boss, as the program makes it, its links that
+/// cross low (feeds, tagged as links) and the check's rapids through stock. `strategy` takes the
+/// finish's own name; `more` goes into the operation.
+fn finish_after_roughing(strategy: &str, more: Value, clamp: bool) -> (Toolpath, usize, Vec<Value>) {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, adaptive(json!([])));
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!(strategy);
+    if strategy == "parallel3d" {
+        kind["angle"] = json!(0.0);
+    }
+    // High and quick enough that a lift costs more than the way back over the whole part.
+    kind["passes"]["retract_height"] = json!(200.0);
+    kind["passes"]["clearance_height"] = json!(210.0);
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "cutting_feed": 1700.0}));
+    if clamp {
+        run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 30, "corner": [64, 0, 0], "operation": "new", "body_name": "Clamp"}));
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    }
+    if let Value::Object(more) = more
+        && !more.is_empty()
+    {
+        let mut params = json!({"operation": op});
+        for (k, v) in more {
+            params[k] = v;
+        }
+        run(&mut s, "cam.operation.update", params);
+    }
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let across = |w: &&[Move]| (w[1].to[0] - w[0].to[0]).abs() + (w[1].to[1] - w[0].to[1]).abs() > 1e-9;
+    let moves: Vec<Move> = t.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).cloned().collect();
+    let low = moves.windows(2).filter(across).filter(|w| w[1].role == MoveRole::Link).count();
+    // A low way across is a feed, never a rapid; and every lift is one.
+    let high = moves.iter().map(|m| m.to[2]).fold(f64::MIN, f64::max);
+    assert!(
+        moves.windows(2).filter(across).all(|w| w[1].kind != MoveKind::Rapid || w[0].to[2].min(w[1].to[2]) >= high - 1e-6),
+        "a rapid across below {high}"
+    );
+    let up = |a: &Move, b: &Move| b.kind == MoveKind::Rapid && b.to[2] > a.to[2] && a.to[..2] == b.to[..2];
+    assert!(moves.windows(3).all(|w| !(up(&w[0], &w[1]) && up(&w[1], &w[2]))), "a lift in two rapids");
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let said = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let rapids = said["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "rapid_into_stock").cloned().collect();
+    (t.as_ref().clone(), low, rapids)
+}
+
+/// Finishing passes are joined just over the part after a roughing, with a fixture out of the way or
+/// none; over the lot beside a fixture the operation ignores. No rapid goes through stock.
+#[test]
+fn finishing_passes_are_joined_low_after_a_roughing() {
+    for strategy in ["parallel3d", "steep_shallow3d"] {
+        let (t, low, rapids) = finish_after_roughing(strategy, json!({}), false);
+        assert!(low > 3, "{strategy}: {low} low links in {} moves", t.moves.len());
+        assert!(rapids.is_empty(), "{strategy}: {rapids:?}");
+        let (_, beside, rapids) = finish_after_roughing(strategy, json!({}), true);
+        assert!(beside > 3, "{strategy}, a clamp out of the way: {beside}");
+        assert!(rapids.is_empty(), "{strategy}: {rapids:?}");
+        let (_, ignored, _) = finish_after_roughing(strategy, json!({"fixtures_ignored": ["Clamp"]}), true);
+        assert_eq!(ignored, 0, "{strategy}, the clamp ignored");
+    }
+}
+
 /// An edge's vertices may be listed against its interval's direction: each is measured from the
 /// end of the face's boundary it is nearer, so a sound edge reads no gap (it read its whole
 /// length, and the toolpath stood that far off the part), and a vertex off its end reads that much.

@@ -11,10 +11,11 @@
 //! Links lift the tool straight up to the link height (a straight lift is always clear: every piece
 //! of the tool is open upward, so the tool raised lies inside the tool's own upward sweep), cross at
 //! a height above the whole part's bounds, and come down over the next pass's start, the last
-//! stretch at the plunge feed.
+//! stretch at the plunge feed. With [`Parallel::low_links`] they cross just over what lies between
+//! where that is proved clear of the part ([`crate::hop`]).
 
 use cad_geom::det::DetMath;
-use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind, MoveRole};
 
 use crate::path::follow;
 use crate::search::MoveCheck;
@@ -48,6 +49,10 @@ pub struct Parallel {
     /// by [`crate::smooth::SurfaceGuard`]; `None` for no smoothing. The caller runs the strategy at
     /// the operation's tolerance minus this, so the smoothed path keeps the operation's.
     pub smoothing: Option<f64>,
+    /// Go from pass to pass just over the part where that is proved clear and quicker
+    /// ([`crate::hop`]). The caller then looks at the stock and the fixtures ([`crate::hop::settle`]),
+    /// which are not known here.
+    pub low_links: bool,
 }
 
 /// The passes and what the strategy has to say about them.
@@ -60,7 +65,7 @@ pub struct Planned {
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
-    Move { kind, to, axis: AXIS, feed, role: solidcraft_cam_model::MoveRole::Auto }
+    Move { kind, to, axis: AXIS, feed, role: MoveRole::Auto }
 }
 
 /// The stretches of the line `y′ = c` (in the turned frame) inside `region` (loops of the tool
@@ -261,6 +266,13 @@ fn link(
             && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear
         {
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
+            return Ok(());
+        }
+        if s.low_links
+            && let Some(h) = crate::hop::low_hop(part, stack, end, to, link_z, s.feed, s.tolerance, stop)?
+        {
+            out.moves.extend(crate::hop::way(end, to, h, s.plunge_from, MoveRole::Link));
+            out.moves.push(mv(MoveKind::Linear, to, s.plunge_feed));
             return Ok(());
         }
         out.moves.push(mv(MoveKind::Rapid, [end[0], end[1], link_z], 0.0));
