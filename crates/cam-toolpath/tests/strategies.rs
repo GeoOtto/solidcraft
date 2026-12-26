@@ -3465,6 +3465,95 @@ fn a_face_mill_between_jaws_higher_than_the_stock_runs_straight_passes_from_off_
     assert!(says(&made(ToolKind::FaceMill, &clamp), "Faced in rings"));
 }
 
+/// Verify Vera, 2026-12-26: what a face mill does beside a fixture higher than the stock, one way each.
+#[test]
+fn a_face_mill_beside_what_stands_there_takes_the_free_way_and_the_free_side() {
+    const IN: f64 = 25.4;
+    let fixture = |name: &'static str, [x0, y0, x1, y1]: [f64; 4], top: f64| (name, [x0 * IN, y0 * IN, -3.0 * IN], [x1 * IN, y1 * IN, top * IN]);
+    let made = |deep: f64, face: Option<[f64; 4]>, ends: Option<solidcraft_cam_model::FaceEnds>, fx: Vec<_>| {
+        let mut su = setup();
+        su.stock = Stock::Box { min: [0.0, 0.0, -IN], max: [5.0 * IN, deep * IN, 0.0], tenon: None };
+        let mut mill = tool();
+        (mill.kind, mill.diameter, mill.shaft_diameter) = (ToolKind::FaceMill, 2.0 * IN, 2.0 * IN);
+        let passes = Passes { retract_height: 0.2 * IN, clearance_height: 0.6 * IN, ..passes(0.0, -0.05 * IN, 0.05 * IN, 1.4 * IN) };
+        let picked = face.map(|[a, b, c, d]| region(rect(a * IN, b * IN, (c - a) * IN, (d - b) * IN), vec![]));
+        let geometry = Geometry { regions: picked.into_iter().collect(), ..Default::default() };
+        generate_with(&K, &su, &op(Strategy::Face { passes, ends }), &mill, &geometry, None, Some(&Boxes(fx, vec![])), Stop::NEVER).unwrap()
+    };
+    let says = |tp: &Toolpath, words: &str| {
+        let note = |f: &Finding| if let FindingKind::Note { text, lengths } = &f.kind { text.contains(words).then(|| lengths.clone()) } else { None };
+        tp.findings.iter().find_map(note)
+    };
+    let red = |tp: &Toolpath| -> Vec<String> {
+        let name = |f: &Finding| if let FindingKind::FixtureBlocked { fixture, .. } = &f.kind { Some(fixture.clone()) } else { None };
+        tp.findings.iter().filter_map(name).collect()
+    };
+    // The long passes at depth, in inches: from, to.
+    let long = |tp: &Toolpath| -> Vec<[[f64; 2]; 2]> {
+        let (mut at, mut out) = (tp.moves[0].to, Vec::new());
+        for m in &tp.moves {
+            if m.kind == MoveKind::Linear && m.to[2] < -1.0 && at[2] < -1.0 {
+                out.push([[at[0] / IN, at[1] / IN], [m.to[0] / IN, m.to[1] / IN]]);
+            }
+            at = m.to;
+        }
+        assert!(!out.is_empty(), "{:?}", tp.findings);
+        out
+    };
+    let stops = || vec![fixture("stop", [-1.0, 0.0, -0.5, 5.0], 0.5), fixture("stop", [5.5, 0.0, 6.0, 5.0], 0.5)];
+
+    // 1. Stops past both X ends: rows along Y, clear of them, the whole face, nothing in red.
+    let tp = made(5.0, None, None, stops());
+    assert!(long(&tp).iter().all(|[a, b]| (a[0] - b[0]).abs() < 1e-9), "along Y: {:?}", long(&tp));
+    let xs: Vec<f64> = long(&tp).iter().map(|p| p[0][0]).collect();
+    let (least, most) = (xs.iter().copied().fold(9.0, f64::min), xs.iter().copied().fold(0.0, f64::max));
+    assert!(least <= 1.0 && most >= 4.0, "{xs:?}");
+    assert!(red(&tp).is_empty() && says(&tp, "rings").is_none() && says(&tp, "is left along it").is_none(), "{:?}", tp.findings);
+
+    // 2. One jaw high, the other .050 under the face: over the low one, and how close is said.
+    let low_jaw = || fixture("low jaw", [0.0, 4.7, 5.0, 7.0], -0.1);
+    let tp = made(5.0, None, None, vec![fixture("jaw", [0.0, -2.0, 5.0, 0.0], 0.5), low_jaw()]);
+    assert_eq!(red(&tp), ["jaw"], "{:?}", tp.findings);
+    let said = says(&tp, "closer than").expect("how close is said");
+    assert!((said[0] / IN - 0.05).abs() < 0.0035, "{said:?}");
+    // 4. It starts at the low jaw's side with one stepover, and ends beside the high one.
+    let rows = long(&tp);
+    assert!((rows[0][0][1] - 4.6).abs() < 0.03, "{rows:?}");
+    assert!((rows[rows.len() - 1][0][1] - 1.1).abs() < 0.01, "{rows:?}");
+    assert!(says(&tp, "first pass").is_none(), "{:?}", tp.findings);
+    // The other way round it starts low.
+    let tp = made(5.0, None, None, vec![fixture("jaw", [0.0, 5.0, 5.0, 7.0], 0.5)]);
+    let rows = long(&tp);
+    assert!((rows[0][0][1] - 0.4).abs() < 0.03 && (rows[rows.len() - 1][0][1] - 3.9).abs() < 0.01, "{rows:?}");
+    // Both sides taken: the first pass is the cutter's whole width, and said.
+    let both = vec![fixture("jaw", [0.0, -2.0, 5.0, 0.0], 0.5), fixture("jaw", [0.0, 5.0, 5.0, 7.0], 0.5)];
+    let said = says(&made(5.0, None, None, both.clone()), "first pass").expect("a full cut is said");
+    assert!((said[0] / IN - 2.0).abs() < 0.01, "{said:?}");
+
+    // 3. A picked face smaller than the stock: the tool comes down on metal, said as without jaws. A stop
+    // just past the end takes the short ends, said too.
+    let tp = made(5.0, Some([2.0, 0.0, 3.0, 5.0]), None, both.clone());
+    assert!(says(&tp, "smaller than the stock").is_some(), "{:?}", tp.findings);
+    let mut near = both;
+    near.push(fixture("stop", [8.0, 0.0, 8.3, 5.0], 0.5));
+    let long_ends = solidcraft_cam_model::FaceEnds { extension: 1.5 * IN, arc_radius: 0.1 * IN };
+    let tp = made(5.0, None, Some(long_ends), near);
+    assert!(says(&tp, "Passes end").is_some() && says(&tp, "rings").is_none(), "{:?}", tp.findings);
+
+    // 5. Stock narrower than the cutter, a jaw at one side: the one pass moves over, off the jaw. At
+    // 1.5 in the free face takes two passes, and beside the jaw one does it.
+    for deep in [1.2, 1.5] {
+        for far in [false, true] {
+            let jaw = if far { [0.0, deep, 5.0, deep + 2.0] } else { [0.0, -2.0, 5.0, 0.0] };
+            let tp = made(deep, None, None, vec![fixture("jaw", jaw, 0.5)]);
+            assert!(says(&tp, "rings").is_none(), "{:?}", tp.findings);
+            let (rows, y) = (long(&tp), if far { deep - 1.1 } else { 1.1 });
+            assert!(rows.len() == 1 && rows[0].iter().all(|p| (p[1] - y).abs() < 0.01), "{rows:?}");
+            assert_eq!(red(&tp), ["jaw"]);
+        }
+    }
+}
+
 /// A clamp beside the face, its top between the two depths: rows down to the depth over it, and in
 /// red that it stopped there. Going round it in rings below its top left the rest uncut anyway, with
 /// plunges.

@@ -247,27 +247,28 @@ pub(crate) fn first_and_last(area: Rect, cutter: Cutter, stepover: f64) -> Resul
     Ok([first, first + stepover * (rows - 1) as f64])
 }
 
-/// [`face`] over `area` with its rows' centres between the Ys `lo` and `hi` only, the first and the
-/// last right on them: what stands beside the area is in the way of the others.
+/// [`face`] over `area` with its rows' centres from the Y `start` to the Y `end` only (either way
+/// round), the first and the last right on them: what stands beside the area is in the way of the
+/// others.
 ///
 /// # Errors
 /// As [`face`].
-pub(crate) fn face_between(area: Rect, [lo, hi]: [f64; 2], passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
+pub(crate) fn face_between(area: Rect, [start, end]: [f64; 2], passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
     check_passes(passes)?;
     let s = passes.stepover;
-    if !(lo.is_finite() && hi >= lo && s.is_finite() && s > 0.0) {
+    if !(start.is_finite() && end.is_finite() && s.is_finite() && s > 0.0) {
         return Err(ToolpathError::NoGeometry);
     }
-    let gaps = ((hi - lo) / s - 1e-9).ceil().max(0.0);
+    let gaps = ((end - start).abs() / s - 1e-9).ceil().max(0.0);
     if gaps + 1.0 > MAX_LEVELS as f64 {
         return Err(ToolpathError::TooManyPasses);
     }
     let past = checked(ends)?.extension;
-    let rows = Rows { first: lo, rows: gaps as usize + 1, xa: area.0[0] - past, xb: area.1[0] + past };
-    cut_rows(rows, (hi - lo) / gaps.max(1.0), passes, ends, feeds)
+    let rows = Rows { first: start, rows: gaps as usize + 1, xa: area.0[0] - past, xb: area.1[0] + past };
+    cut_rows(rows, (end - start) / gaps.max(1.0), passes, ends, feeds)
 }
 
-/// The moves of [`face`] along `rows`, `s` apart.
+/// The moves of [`face`] along `rows`, `s` apart (less than nothing: each lower in Y than the last).
 fn cut_rows(Rows { first, rows, xa, xb }: Rows, s: f64, passes: &Passes, ends: FaceEnds, feeds: &Feeds) -> Result<Vec<Move>, ToolpathError> {
     let levels = depth_levels(passes)?;
     // The rows of one level, zigzag: (from x, to x, y).
