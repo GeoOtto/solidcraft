@@ -53,3 +53,19 @@ fn a_program_that_cant_be_archived_stays_where_it_was() {
     assert_eq!(std::fs::read_to_string(op.join(&name)).unwrap(), "FIRST");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_program_outside_an_op_folder_has_its_archive_beside_it() {
+    let (root, op) = op_folder("beside");
+    let name = "P.nc".to_string();
+    for folder in ["loose", "OPEN JOBS", "No op number", "OP60.a"] {
+        let folder = op.with_file_name(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        file_programs(None, &folder, &[(name.clone(), "FIRST")]).unwrap();
+        file_programs(None, &folder, &[(name.clone(), "SECOND")]).unwrap();
+    }
+    let kept = |folder: PathBuf| names(&folder.join("Archive G-code")).len();
+    let gcode = root.join("G-Code");
+    assert_eq!((kept(gcode.join("loose")), kept(gcode.join("OPEN JOBS")), kept(gcode)), (1, 1, 2));
+    std::fs::remove_dir_all(&root).unwrap();
+}

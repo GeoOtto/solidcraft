@@ -1397,7 +1397,7 @@ pub fn next_op_number(s: &Session) -> u32 {
 
 /// The folder in the job's sheet folder for programs of a setup with no op number, beside the
 /// `OP<n>` ones.
-const NO_OP_FOLDER: &str = "No op number";
+pub(super) const NO_OP_FOLDER: &str = "No op number";
 
 /// The op's folder in the job's sheet folder (`OP50`, `OP50.a` for a `lettered` op, or
 /// [`NO_OP_FOLDER`] with no op number); `None` when the job has no sheet folder.

@@ -119,6 +119,7 @@ pub(crate) enum Field {
     DrillFeedHeight,
     TipThrough,
     BreakThrough,
+    SpotEdge,
     FixtureClearance,
     Dwell,
     RigidTap,
@@ -180,6 +181,7 @@ impl Field {
         F::DrillFeedHeight,
         F::TipThrough,
         F::BreakThrough,
+        F::SpotEdge,
         F::FixtureClearance,
         F::Dwell,
         F::RigidTap,
@@ -239,6 +241,7 @@ impl Field {
             F::DrillFeedHeight => "drill_feed_height",
             F::TipThrough => "tip_through",
             F::BreakThrough => "break_through",
+            F::SpotEdge => "spot_edge",
             F::FixtureClearance => "fixture_clearance",
             F::Dwell => "dwell",
             F::RigidTap => "rigid_tap",
@@ -299,6 +302,7 @@ impl Field {
             F::DrillFeedHeight => tr!("ui.cam_op_drill_feed_height"),
             F::TipThrough => tr!("ui.cam_op_tip_through"),
             F::BreakThrough => tr!("ui.cam_op_break_through"),
+            F::SpotEdge => tr!("ui.cam_op_spot_edge"),
             F::FixtureClearance => tr!("ui.cam_op_fixture_clearance"),
             F::Dwell => tr!("ui.cam_op_dwell"),
             F::RigidTap => tr!("ui.cam_op_rigid"),
@@ -350,7 +354,9 @@ impl Field {
             F::BorePitch | F::CapWidth => over(20.0),
             F::LeadRadius => from(1.0),
             F::TipOffset | F::BreakThrough | F::BlendExtension => from(1.0),
-            F::DrillFeedHeight | F::ProbeClearance | F::Overtravel | F::LetterHeight | F::EngraveDepth | F::EngraveClearance => over(0.0),
+            F::DrillFeedHeight | F::SpotEdge | F::ProbeClearance | F::Overtravel | F::LetterHeight | F::EngraveDepth | F::EngraveClearance => {
+                over(0.0)
+            }
             F::Clearance | F::Retract | F::TenonHeight => over(0.0),
             F::StockRoundTo | F::ParallelsHeight | F::FixtureClearance => from(0.0),
             F::Tolerance => Measure::Length { zero: false, most: MAX_TOLERANCE, share: 0.0 },
@@ -411,7 +417,7 @@ impl Field {
             F::FineStepdown | F::StepUp | F::Flats => s == S::Adaptive3d,
             F::RoughPasses | F::FinishPasses | F::FinishStepover => s == S::Contour,
             F::LightCuts | F::BothWays => matches!(s, S::Adaptive | S::Adaptive3d),
-            F::Peck | F::DrillFeedHeight | F::TipThrough | F::BreakThrough | F::Dwell | F::RigidTap => s == S::Drill,
+            F::Peck | F::DrillFeedHeight | F::TipThrough | F::BreakThrough | F::SpotEdge | F::Dwell | F::RigidTap => s == S::Drill,
             F::FixtureClearance => !s.is_probe(),
             F::TipOffset => s == S::Chamfer,
             F::BorePitch | F::BoreFinish | F::BoreDirection => s == S::Bore,
@@ -448,6 +454,7 @@ impl Field {
             F::Peck => &mut f.peck,
             F::DrillFeedHeight => &mut f.drill_feed_height,
             F::BreakThrough => &mut f.break_through,
+            F::SpotEdge => &mut f.hole_chamfer_size,
             F::FixtureClearance => &mut f.fixture_clearance,
             F::Dwell => &mut f.dwell,
             F::TipOffset => &mut f.tip_offset,
@@ -786,6 +793,7 @@ pub(crate) fn follow(doc: &Document, form: &mut OperationForm, saved: &Saved) {
             || !field.applies(now.1)
             || form.mine.typed.contains(&field)
             || follows_cusp(form, field)
+            || field == F::SpotEdge && !form.breaks_edge()
         {
             continue;
         }
@@ -876,6 +884,7 @@ fn fill(form: &mut OperationForm, field: Field, value: Held) {
         F::BorePitch => form.filled.bore_pitch = None,
         F::WallStock => form.filled.radial_stock = None,
         F::FloorStock => form.filled.axial_stock = None,
+        F::SpotEdge => form.chamfer_size_filled.clone_from(&form.hole_chamfer_size),
         _ => {}
     }
 }
@@ -896,6 +905,7 @@ fn fill_shop(form: &mut OperationForm, field: Field, value: Held) {
         F::BorePitch => form.filled.bore_pitch = text,
         F::WallStock => form.filled.radial_stock = text,
         F::FloorStock => form.filled.axial_stock = text,
+        F::SpotEdge => form.chamfer_size_filled.clone_from(&form.hole_chamfer_size),
         _ => {}
     }
 }

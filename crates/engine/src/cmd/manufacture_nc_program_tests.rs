@@ -225,5 +225,15 @@ fn a_program_for_another_machine_or_with_a_taken_number_says_so() {
     assert!(!alerts(&mut s).contains("give one of them another name"));
     run(&mut s, "cam.program.update", json!({"program": copy, "name": "Rough"}));
     assert!(alerts(&mut s).contains("another NC program is named rough too"));
+    // The same name in another op goes to that op's folder, unless both are given one folder.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[1].name = "OP60".into();
+    run(&mut s, "cam.program.update", json!({"program": copy, "name": ""}));
+    let far = run(&mut s, "cam.program.create", json!({"setup": "second"}))["program"].clone();
+    run(&mut s, "cam.program.update", json!({"program": far, "name": "ROUGH"}));
+    assert!(!alerts(&mut s).contains("give one of them another name"));
+    for p in [json!(id), far] {
+        run(&mut s, "cam.program.update", json!({"program": p, "folder": folder.to_string_lossy()}));
+    }
+    assert!(alerts(&mut s).contains("another NC program is named rough too"));
     let _ = std::fs::remove_dir_all(folder);
 }

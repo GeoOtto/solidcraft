@@ -4495,7 +4495,7 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     assert!(said.contains(".3975 in") && said.contains(".4122 in"), "{said}");
     app.session.doc_mut().units = "mm".into();
 
-    // Only the tap sets its cycle, and a tool that is not for holes says what it does.
+    // A tap, a reamer and a boring bar set their cycle, and a tool that is not for holes says what it does.
     let doc = &app.session.doc;
     let mut pick = |kind: ToolKind| {
         let tool = Tool { kind, ..doc.manufacture.tool("dr6").cloned().unwrap() };
@@ -4503,7 +4503,7 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
         CYCLES[form.cycle]
     };
     let kinds = [ToolKind::Reamer, ToolKind::Drill, ToolKind::Tap, ToolKind::BoringBar, ToolKind::SpotDrill];
-    assert_eq!(kinds.map(&mut pick), ["drill", "drill", "tap", "drill", "drill"]);
+    assert_eq!(kinds.map(&mut pick), ["bore", "drill", "tap", "bore", "drill"]);
     let mut doc = solidcraft_engine::doc::Document::clone(doc);
     let mut says = |kind: ToolKind, chamfer: bool| {
         std::sync::Arc::make_mut(&mut doc.manufacture).tools.iter_mut().filter(|t| t.id == "dr6").for_each(|t| t.kind = kind);
@@ -4512,14 +4512,15 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
         form.break_through = "-1".into();
         let short = form.not_a_drill(&doc);
         form.break_through = "0".into();
-        assert_eq!(short, line.filter(|_| kind != ToolKind::SpotDrill), "stopped short of the bottom");
+        assert_eq!(short, line.filter(|l| *l != NotADrill::StartsHoles), "stopped short of the bottom");
         line
     };
     assert_eq!(says(ToolKind::Drill, false), None);
-    assert_eq!(says(ToolKind::ThreadMill, false), Some(tr!("ui.cam_op_drill_thread_mill")));
-    assert_eq!(says(ToolKind::FaceMill, false), Some(tr!("ui.cam_op_drill_mill")));
-    assert_eq!(says(ToolKind::SpotDrill, false), Some(tr!("ui.cam_op_drill_spot")));
-    assert_eq!(says(ToolKind::SpotDrill, true), None, "the chamfer gives its depth");
+    assert_eq!(says(ToolKind::ThreadMill, false), Some(NotADrill::ThreadMill));
+    assert_eq!(says(ToolKind::FaceMill, false), Some(NotADrill::Mill));
+    assert_eq!(says(ToolKind::SpotDrill, false), Some(NotADrill::StartsHoles));
+    assert_eq!(says(ToolKind::SpotDrill, true), Some(NotADrill::NoPoint), "a drill's angle was never given");
+    assert_eq!(says(ToolKind::Tap, false), Some(NotADrill::Tap), "on the drill cycle");
 
     // The type changed to Drill with the tap in it.
     let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
@@ -4527,6 +4528,107 @@ fn a_tap_sets_its_cycle_and_picks_its_tap_drill_holes() {
     let tap = app.session.doc.manufacture.tool("m6").cloned();
     form.switch_strategy(&app.session.doc, tap.as_ref(), StrategyChoice::Drill);
     assert_eq!(CYCLES[form.cycle], "tap");
+}
+
+/// A spot drill picked in a new Drill is as deep as its point makes the hole's chamfer, not as deep
+/// as the hole, and a drill after it goes to the hole's depth again. A chamfer ticked by hand stays.
+#[test]
+fn a_spot_drill_gets_its_depth_from_its_point() {
+    let (mut app, setup) = job();
+    app.session.doc_mut().units = "in".into();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let doc = app.session.doc.clone();
+    let of = |kind: ToolKind| Tool { kind, tip_angle: Some(std::f64::consts::FRAC_PI_2), ..doc.manufacture.tools[0].clone() };
+    let pick = |form: &mut OperationForm, kind: ToolKind| {
+        form.take_tool(&doc, &of(kind));
+        (CYCLES[form.cycle], form.hole_chamfer)
+    };
+    assert_eq!(pick(&mut form, ToolKind::Drill), ("drill", false));
+    let kinds = [ToolKind::SpotDrill, ToolKind::CenterDrill, ToolKind::CounterSink, ToolKind::ChamferMill];
+    for (kind, size) in kinds.into_iter().zip([0.01, 0.01, 0.02, 0.02]) {
+        assert_eq!(pick(&mut form, kind), ("drill", true), "{kind:?}");
+        assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.clone()), (0, length_input::shown(&doc, size * 25.4)), "{kind:?}");
+    }
+    form.hole_chamfer_size = "0.03 in".into();
+    pick(&mut form, ToolKind::SpotDrill);
+    assert_eq!(form.hole_chamfer_size, "0.03 in", "a typed size stays");
+    assert_eq!(pick(&mut form, ToolKind::Drill), ("drill", false));
+    assert_eq!(pick(&mut form, ToolKind::SpotDrill), ("drill", true));
+    assert_eq!(pick(&mut form, ToolKind::Tap), ("tap", false));
+    // Bore picked by hand stays with the next drill.
+    assert_eq!(pick(&mut form, ToolKind::Drill), ("drill", false));
+    form.cycle = 4;
+    assert_eq!(pick(&mut form, ToolKind::Drill), ("bore", false));
+    form.hole_chamfer = true;
+    form.cycle = 0;
+    assert_eq!(pick(&mut form, ToolKind::SpotDrill), ("drill", true));
+    assert_eq!(pick(&mut form, ToolKind::Drill), ("drill", true), "ticked by hand");
+}
+
+/// Drawn: a Drill saved with a tap on another cycle keeps it and says so, until its button is
+/// pressed; a thread mill's button makes the toolpath the type it is for, with its holes.
+#[test]
+fn a_wrong_drill_tool_is_put_right_with_one_button() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.cylinder", json!({"diameter": 5, "height": 30, "base": [8, 8, -5], "operation": "cut", "targets": ["Part"]}));
+    let tool = |id: &str, kind: &str, d: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["diameter"], t["thread_pitch"]) = (json!(id), json!(6), json!(kind), json!(d), json!(1.0));
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("m6", "tap", 6.0)]}));
+    run(&mut app, "cam.tools.add", json!({"tools": [tool("tm", "thread_mill", 4.0)]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let tap = app.session.doc.manufacture.tool("m6").cloned().unwrap();
+    form.take_tool(&app.session.doc, &tap);
+    holes_for_tool(&mut app, &mut form);
+    form.cycle = 0;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((CYCLES[back.cycle], back.not_a_drill(&app.session.doc)), ("drill", Some(NotADrill::Tap)), "kept as saved, and said");
+    let mut h = crate::scenario::Harness::new();
+    // Tall enough for the whole form: a press on a button scrolled away goes nowhere.
+    h.call("ui.resize", json!({"width": 1600, "height": 2400}));
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(back)));
+    h.frames(3);
+    let form =
+        |h: &mut crate::scenario::Harness, f: &mut dyn FnMut(&mut OperationForm)| match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            Some(crate::manufacture_window::Form::Operation(open)) => f(open),
+            _ => panic!("the form is open"),
+        };
+    let press = |h: &mut crate::scenario::Harness, key: &str| {
+        let pos = solidcraft_ui_registry::rect_of(&format!("dialog:action:{key}")).expect("the button is drawn").center();
+        for pressed in [None, Some(true), Some(false)] {
+            h.app.synthetic.push(match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            });
+            h.frames(1);
+        }
+        h.frames(1);
+    };
+    form(&mut h, &mut |f| assert_eq!(CYCLES[f.cycle], "drill", "drawing it changes nothing"));
+    press(&mut h, "cam_op_drill_set_tap");
+    form(&mut h, &mut |f| assert_eq!(CYCLES[f.cycle], "tap"));
+    assert!(solidcraft_ui_registry::rect_of("dialog:action:cam_op_drill_set_tap").is_none(), "nothing left to put right");
+    let mill = h.app.session.doc.manufacture.tool("tm").cloned().unwrap();
+    let doc = h.app.session.doc.clone();
+    let mut holes = Vec::new();
+    form(&mut h, &mut |f| {
+        f.take_tool(&doc, &mill);
+        holes = f.geometry.clone();
+    });
+    h.frames(2);
+    press(&mut h, "cam_op_drill_change_to");
+    form(&mut h, &mut |f| assert_eq!((f.strategy, f.tool.as_str(), &f.geometry), (StrategyChoice::ThreadMill, "tm", &holes)));
+    assert_eq!(holes.len(), 1);
 }
 
 /// A hole marked in the design as the tap's thread is picked whatever size it is drawn at, and one
@@ -5339,9 +5441,22 @@ fn narrow_panel_evidence() {
         S::SteepShallow,
         S::Contour3d,
     ];
-    for kind in kinds {
+    // The Drill also with a tool that isn't a drill, a tap on the cycle an old file can have it on.
+    let mut drills = vec![None; kinds.len()];
+    let end = app.session.doc.manufacture.tools[0].clone();
+    drills.extend([ToolKind::SpotDrill, ToolKind::Tap, ToolKind::ThreadMill].map(Some));
+    for (kind, other) in kinds.into_iter().chain([S::Drill; 3]).zip(drills) {
         for (width, all) in [(300.0, false), (340.0, false), (340.0, true), (440.0_f32, false)] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            if let Some(kind) = other {
+                let id = format!("{kind:?}");
+                let tool = Tool { id, kind, tip_angle: Some(std::f64::consts::FRAC_PI_2), ..end.clone() };
+                let tools = &mut std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools;
+                tools.retain(|t| t.id != tool.id);
+                tools.push(tool.clone());
+                form.take_tool(&app.session.doc, &tool);
+                form.cycle = 0;
+            }
             if kind == S::Contour {
                 form.contour_tabs.on = all;
                 for on in [&(|q: &Vec3| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && q.z > 19.9) as &dyn Fn(&Vec3) -> bool, &|q| {
@@ -5385,7 +5500,8 @@ fn narrow_panel_evidence() {
                 if step == 5 {
                     let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
                     let open = if all { "-open" } else { "" };
-                    shot.save(dir.join(format!("{kind:?}-{width}{open}.png"))).unwrap();
+                    let tool = other.map(|k| format!("-{k:?}")).unwrap_or_default();
+                    shot.save(dir.join(format!("{kind:?}{tool}-{width}{open}.png"))).unwrap();
                 }
             }
         }

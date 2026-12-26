@@ -647,6 +647,13 @@ pub struct OperationForm {
     /// Drill: chamfer each hole's top edge with a pointed tool (George, 2026-12-07), sized by
     /// its width (0) or its diameter at the top face (1).
     pub hole_chamfer: bool,
+    /// The chamfer was ticked for the tool picked, not by hand: another tool takes it off again.
+    chamfer_by_tool: bool,
+    /// The tool is a spot or center drill; and the chamfer's size as the form last filled it itself.
+    spots: bool,
+    pub(crate) chamfer_size_filled: String,
+    /// The same for the Bore cycle.
+    bores_by_tool: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
     /// Drilling: the R plane above each hole's top; `None` in the saved operation shows the
@@ -1264,6 +1271,10 @@ impl OperationForm {
             axial_offset: len(0.0),
             trace_chamfer: false,
             hole_chamfer: false,
+            chamfer_by_tool: false,
+            spots: false,
+            chamfer_size_filled: len(small_chamfer(doc)),
+            bores_by_tool: false,
             hole_chamfer_by: 0,
             hole_chamfer_size: len(small_chamfer(doc)),
             drill_feed_height: len(ShopDefaults::default().drill_feed_above),
@@ -1539,6 +1550,7 @@ impl OperationForm {
         form.shop_filled = Default::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
+        form.spots = p.tool(&o.tool).is_some_and(|t| spots(t.kind));
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.both_ways = o.both_ways;
@@ -1723,6 +1735,10 @@ impl OperationForm {
                 self.tip_through = *tip_through;
                 self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
+                if chamfer.is_some() {
+                    // A saved size stays whatever tool is picked next.
+                    self.chamfer_size_filled.clear();
+                }
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
                     Some(HoleChamfer::TopDiameter { diameter }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (1, len(diameter)),
@@ -1941,7 +1957,7 @@ impl OperationForm {
             self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
-        self.cycle_by_tool(tool);
+        self.cycle_by_tool(doc, tool);
         if self.strategy.is_probe() {
             self.spindle_rpm = "0".into();
             self.coolant = 0;
@@ -1979,46 +1995,77 @@ impl OperationForm {
 
     /// The cycle of the tool just picked: a tap taps, since under any other cycle it is pulled out of
     /// its thread without turning back (home PC, 2026-12-26), and chamfers no hole. Any other tool
-    /// after a tap drills; a cycle picked for it stays.
-    fn cycle_by_tool(&mut self, tool: &Tool) {
+    /// after a tap drills; a cycle picked for it stays. A reamer or a boring bar feeds back out: the
+    /// drill cycle pulls it through the finished hole at rapid (Paul, 2026-12-26). A tool that only starts or chamfers holes gets
+    /// its depth from its point, by the chamfer it leaves: the hole's bottom is no depth for it.
+    fn cycle_by_tool(&mut self, doc: &Document, tool: &Tool) {
         if self.strategy != StrategyChoice::Drill {
             return;
         }
         let now = CYCLES.get(self.cycle).copied().unwrap_or("drill");
         let its = match tool.kind {
             ToolKind::Tap => "tap",
-            _ if now == "tap" => "drill",
+            ToolKind::Reamer | ToolKind::BoringBar => "bore",
+            _ if now == "tap" || self.bores_by_tool && now == "bore" => "drill",
             _ => now,
         };
-        self.cycle = CYCLES.iter().position(|c| *c == its).unwrap_or(0);
-        self.hole_chamfer &= tool.kind != ToolKind::Tap;
+        self.bores_by_tool = its == "bore" && (self.bores_by_tool || now != "bore");
+        self.set_cycle(its);
+        if starts_holes(tool.kind) {
+            self.chamfer_by_tool |= !self.hole_chamfer;
+            self.hole_chamfer = true;
+        } else if std::mem::take(&mut self.chamfer_by_tool) || tool.kind == ToolKind::Tap {
+            self.hole_chamfer = false;
+        }
+        // A size nobody typed: a spot only breaks the edge of the hole drilled after it.
+        self.spots = spots(tool.kind);
+        if self.hole_chamfer_by == 0 && self.hole_chamfer_size == self.chamfer_size_filled {
+            let size = if self.spots { spot_edge(doc) } else { small_chamfer(doc) };
+            self.hole_chamfer_size = length_input::shown(doc, size);
+            self.chamfer_size_filled.clone_from(&self.hole_chamfer_size);
+        }
+    }
+
+    /// Whether the hole chamfer's width is the edge a spot drill breaks: its own row and default.
+    pub(crate) fn breaks_edge(&self) -> bool {
+        self.spots && self.hole_chamfer && self.hole_chamfer_by == 0
+    }
+
+    /// Put a tap that was saved on another cycle on its own.
+    fn tap_it(&mut self) {
+        self.set_cycle("tap");
+        (self.hole_chamfer, self.chamfer_by_tool) = (false, false);
+    }
+
+    fn set_cycle(&mut self, cycle: &str) {
+        self.cycle = CYCLES.iter().position(|c| *c == cycle).unwrap_or(0);
     }
 
     /// What a drilling does with a tool that is not for it, said under its cycle: picked by mistake,
-    /// a mill plunges down every hole, and a spot drill goes to its bottom.
-    pub(crate) fn not_a_drill(&self, doc: &Document) -> Option<&'static str> {
+    /// a mill plunges down every hole, and a spot drill goes to its bottom. A toolpath saved with a
+    /// tap on another cycle keeps it until somebody says otherwise, so it is said here too.
+    pub(crate) fn not_a_drill(&self, doc: &Document) -> Option<NotADrill> {
         if self.strategy != StrategyChoice::Drill || self.kept_kind.is_some() {
             return None;
         }
-        match doc.manufacture.tool(&self.tool)?.kind {
-            ToolKind::ThreadMill => Some(tr!("ui.cam_op_drill_thread_mill")),
-            ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink => {
+        let tool = doc.manufacture.tool(&self.tool)?;
+        match tool.kind {
+            ToolKind::Tap => (self.hole_chamfer || CYCLES.get(self.cycle) != Some(&"tap")).then_some(NotADrill::Tap),
+            ToolKind::ThreadMill => Some(NotADrill::ThreadMill),
+            _ if self.hole_chamfer => tool.tip_angle.is_none().then_some(NotADrill::NoPoint),
+            kind if starts_holes(kind) => {
                 // A minus here stops it short of the bottom: a depth somebody gave it.
                 let short = length_input::eval_or_zero(doc, &self.break_through, ValueKind::Length).is_ok_and(|mm| mm < 0.0);
-                (!self.hole_chamfer && !short).then(|| tr!("ui.cam_op_drill_spot"))
+                (!short).then_some(NotADrill::StartsHoles)
             }
-            ToolKind::FlatEndMill
-            | ToolKind::BallEndMill
-            | ToolKind::BullNoseEndMill
-            | ToolKind::ChamferMill
+            ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => Some(NotADrill::EndMill),
+            ToolKind::BallEndMill
             | ToolKind::FaceMill
             | ToolKind::SlotMill
             | ToolKind::LollipopMill
             | ToolKind::TaperedMill
-            | ToolKind::DovetailMill => (!self.hole_chamfer).then(|| tr!("ui.cam_op_drill_mill")),
-            ToolKind::Drill | ToolKind::CounterBore | ToolKind::Reamer | ToolKind::BoringBar | ToolKind::Tap | ToolKind::Probe | ToolKind::Other => {
-                None
-            }
+            | ToolKind::DovetailMill => Some(NotADrill::Mill),
+            _ => None,
         }
     }
 
@@ -2521,7 +2568,7 @@ impl OperationForm {
         }
         self.strategy = choice;
         if let Some(tool) = tool {
-            self.cycle_by_tool(tool);
+            self.cycle_by_tool(doc, tool);
         }
         self.shop_as_saved = false;
         self.note = None;
@@ -5043,6 +5090,66 @@ fn small_chamfer(doc: &Document) -> f64 {
     if length_input::unit(doc) == "in" { 0.02 * 25.4 } else { 0.5 }
 }
 
+/// Whether a tool starts holes a drill then follows.
+fn spots(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::SpotDrill | ToolKind::CenterDrill)
+}
+
+/// How far a spot drill breaks each hole's edge to start with, mm a side.
+fn spot_edge(doc: &Document) -> f64 {
+    if length_input::unit(doc) == "in" { 0.01 * 25.4 } else { 0.25 }
+}
+
+/// A pointed tool that starts or chamfers a hole and drills none.
+fn starts_holes(kind: ToolKind) -> bool {
+    matches!(kind, ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill)
+}
+
+/// Why a drilling is wrong for its tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotADrill {
+    /// A tap on a cycle that doesn't turn it back out.
+    Tap,
+    ThreadMill,
+    /// A spot drill, center drill, countersink or chamfer mill sent to the hole's bottom.
+    StartsHoles,
+    /// A hole chamfer with a tool that gives no point angle: no hole is cut.
+    NoPoint,
+    /// A mill that bores.
+    EndMill,
+    /// Any other mill.
+    Mill,
+}
+
+impl NotADrill {
+    pub(crate) fn line(self) -> &'static str {
+        match self {
+            Self::Tap => tr!("ui.cam_op_drill_tap"),
+            Self::ThreadMill => tr!("ui.cam_op_drill_thread_mill"),
+            Self::StartsHoles => tr!("ui.cam_op_drill_spot"),
+            Self::NoPoint => tr!("ui.cam_op_drill_no_point"),
+            Self::EndMill | Self::Mill => tr!("ui.cam_op_drill_mill"),
+        }
+    }
+
+    /// Red where the tool breaks, as Simulate and Post say it.
+    fn tone(self) -> ui_kit::StatusTone {
+        match self {
+            Self::Tap | Self::ThreadMill => ui_kit::StatusTone::Error,
+            Self::StartsHoles | Self::NoPoint | Self::EndMill | Self::Mill => ui_kit::StatusTone::Warning,
+        }
+    }
+
+    /// The type of toolpath this tool is for.
+    pub(crate) fn meant_for(self) -> Option<StrategyChoice> {
+        match self {
+            Self::ThreadMill => Some(StrategyChoice::ThreadMill),
+            Self::EndMill => Some(StrategyChoice::Bore),
+            Self::Tap | Self::StartsHoles | Self::NoPoint | Self::Mill => None,
+        }
+    }
+}
+
 /// What the form says when a click picked nothing it takes.
 fn need_note(want: Geometry) -> String {
     match want {
@@ -7173,7 +7280,7 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             if drawing {
                 layout::depth_drawing(ui, form, doc);
             }
-            draw_drill_depths(doc, ui, form, hot);
+            take(draw_drill_depths(doc, ui, form, hot));
             single_rows(doc, p, ui, form);
         }
     } else {
@@ -7720,7 +7827,7 @@ fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
 }
 
 /// The drilling cycle: a list, since "Chip break" and "Bore" don't fit side by side.
-fn cycle_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+fn cycle_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     let cycles = [
         tr!("ui.cam_op_cycle_drill"),
         tr!("ui.cam_op_cycle_peck"),
@@ -7733,8 +7840,18 @@ fn cycle_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let mut at = shown.iter().position(|i| *i == form.cycle).unwrap_or(0);
     tip(ui, tr!("ui.cam_op_tip_cycle"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_cycle"), "cam_op_cycle", &mut at, &labels));
     form.cycle = shown.get(at).copied().unwrap_or(0);
-    if let Some(line) = form.not_a_drill(doc) {
-        ui_kit::status_line(ui, line, ui_kit::StatusTone::Warning);
+    let Some(wrong) = form.not_a_drill(doc) else { return Press::None };
+    ui_kit::status_line(ui, wrong.line(), wrong.tone());
+    if wrong == NotADrill::Tap && action(ui, "cam_op_drill_set_tap", tr!("ui.cam_op_drill_set_tap"), tr!("ui.cam_op_tip_drill_set_tap")) {
+        form.tap_it();
+    }
+    match wrong.meant_for() {
+        Some(choice) => {
+            let label = tr!("ui.cam_op_drill_change_to", kind = choice.label()).to_string();
+            let pressed = action(ui, "cam_op_drill_change_to", &label, tr!("ui.cam_op_tip_drill_change_to"));
+            if pressed { Press::Strategy(choice) } else { Press::None }
+        }
+        None => Press::None,
     }
 }
 
@@ -7746,8 +7863,8 @@ fn draw_extension(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
 }
 
 /// A drill's cycle and depths, under the picture.
-fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) {
-    cycle_row(doc, ui, form);
+fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) -> Press {
+    let press = cycle_row(doc, ui, form);
     if matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break")) {
         layout::watch(ui, hot, CutDim::Peck, |ui| {
             my_defaults::row(doc, ui, form, Own::Peck, |ui, form| {
@@ -7792,10 +7909,11 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             })
         });
     }
+    press
 }
 
 /// Chamfer each hole's top edge, and its size.
-fn hole_chamfer_rows(ui: &mut egui::Ui, form: &mut OperationForm) {
+fn hole_chamfer_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     // Chamfer each hole's top edge (George, 2026-12-07): a pointed tool plunged to the
     // depth that makes the chamfer the size asked; a tap can't, so it is not offered.
     tip(ui, tr!("ui.cam_op_tip_hole_chamfer"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_hole_chamfer"), &mut form.hole_chamfer));
@@ -7804,6 +7922,13 @@ fn hole_chamfer_rows(ui: &mut egui::Ui, form: &mut OperationForm) {
         tip(ui, tr!("ui.cam_op_tip_hole_chamfer_by"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_hole_chamfer_by"), "cam_op_hole_chamfer_by", &mut form.hole_chamfer_by, &by)
         });
+        // The model may have no chamfer there: the row says what the spot leaves.
+        if form.breaks_edge() {
+            my_defaults::row(doc, ui, form, Own::SpotEdge, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_spot_edge"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_spot_edge"), &mut form.hole_chamfer_size))
+            });
+            return;
+        }
         let label = if form.hole_chamfer_by == 1 { tr!("ui.cam_op_hole_chamfer_diameter") } else { tr!("ui.cam_op_hole_chamfer_width") };
         tip(ui, tr!("ui.cam_op_tip_hole_chamfer_size"), |ui| ui_kit::expr_row_positive(ui, label, &mut form.hole_chamfer_size));
     }
@@ -8265,7 +8390,7 @@ fn single_rows(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
                     })
                 });
             }
-            hole_chamfer_rows(ui, form);
+            hole_chamfer_rows(doc, ui, form);
         }
         StrategyChoice::Chamfer => {
             my_defaults::row(doc, ui, form, Own::TipOffset, |ui, form| {

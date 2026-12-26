@@ -25,6 +25,15 @@ pub(super) fn listing(folder: &Path) -> Result<Vec<String>> {
     }
 }
 
+/// The folder that holds the archive for programs in `folder`: the part's, which the `OP<n>`
+/// folders are in, and for any other folder that one itself.
+fn archive_beside(folder: &Path) -> &Path {
+    let name = folder.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let of_an_op = name.strip_prefix("op").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        || name.eq_ignore_ascii_case(super::manufacture_output::NO_OP_FOLDER);
+    folder.parent().filter(|_| of_an_op).unwrap_or(folder)
+}
+
 /// The time on this computer's clock, which a replaced file's archive name carries.
 fn now() -> Stamp {
     let t = chrono::Local::now();
@@ -36,7 +45,7 @@ fn now() -> Stamp {
 /// the program that was there in its place.
 pub(super) fn file_programs(op: Option<u32>, op_folder: &Path, programs: &[(String, &str)]) -> Result<Vec<String>> {
     let op = op.unwrap_or(0).to_string();
-    let sheet_folder = op_folder.parent().unwrap_or(op_folder);
+    let sheet_folder = archive_beside(op_folder);
     let gcode = listing(sheet_folder)?;
     let op_listing = listing(op_folder)?;
     let archive = solidcraft_cam_sheet::filing::find_archive_folder(&gcode).map_or_else(|| Ok(Vec::new()), |a| listing(&sheet_folder.join(a)))?;
@@ -68,7 +77,7 @@ pub(super) fn file_programs(op: Option<u32>, op_folder: &Path, programs: &[(Stri
 
 /// The names in the archive beside `op_folder`; none when there is no archive yet.
 pub(super) fn archived_names(op_folder: &Path) -> Result<Vec<String>> {
-    let sheet_folder = op_folder.parent().unwrap_or(op_folder);
+    let sheet_folder = archive_beside(op_folder);
     find_archive_folder(&listing(sheet_folder)?).map_or_else(|| Ok(Vec::new()), |a| listing(&sheet_folder.join(a)))
 }
 
@@ -77,7 +86,7 @@ pub(super) fn archived_names(op_folder: &Path) -> Result<Vec<String>> {
 /// written; a file that can't be moved stays, and the line for it says so. Returns those lines.
 pub(super) fn archive_programs(op: Option<u32>, op_folder: &Path, files: &[String]) -> Vec<String> {
     let op = op.unwrap_or(0).to_string();
-    let sheet_folder = op_folder.parent().unwrap_or(op_folder);
+    let sheet_folder = archive_beside(op_folder);
     let mut notes = Vec::new();
     for file in files {
         let moved = (|| {

@@ -723,3 +723,31 @@ fn picture(h: &mut Harness, to: &std::path::Path) {
     }
     h.frames(2);
 }
+
+/// A spot drill's edge break is a default of its own: it fills the hole chamfer's width only while a
+/// spot is the tool, and a chamfer mill after it gets the usual chamfer back.
+#[test]
+fn a_spots_edge_break_is_a_default_of_its_own() {
+    let (mut app, setup) = job();
+    let mut tool = serde_json::to_value(app.session.doc.manufacture.tool("drill").expect("the drill")).expect("a tool");
+    for (id, number, kind) in [("spot", 4, "spot_drill"), ("mill", 5, "chamfer_mill")] {
+        (tool["id"], tool["number"], tool["kind"]) = (json!(id), json!(number), json!(kind));
+        app.run("cam.tools.add", json!({"tools": [tool.clone()]})).expect("the tool goes in");
+    }
+    let mut form = new_form(&mut app, &setup, S::Drill, "spot");
+    let doc = &app.session.doc;
+    let mine = saved(&[(F::SpotEdge, S::Drill, Amount::Mm(0.381))]);
+    assert_eq!(shop_held(doc, &form, F::SpotEdge), Held::Text(length_input::shown(doc, 0.254)));
+    follow(doc, &mut form, &mine);
+    near(mm(doc, &form.hole_chamfer_size), 0.381);
+    pick_tool(doc, &mut form, "mill");
+    follow(doc, &mut form, &mine);
+    near(mm(doc, &form.hole_chamfer_size), 0.508);
+    assert!(!form.breaks_edge());
+    pick_tool(doc, &mut form, "spot");
+    follow(doc, &mut form, &mine);
+    near(mm(doc, &form.hole_chamfer_size), 0.381);
+    assert!(form.breaks_edge());
+    follow(doc, &mut form, &Saved::new());
+    near(mm(doc, &form.hole_chamfer_size), 0.254);
+}
