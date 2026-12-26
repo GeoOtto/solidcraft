@@ -295,8 +295,8 @@ fn reply(cmd: &str, out: impl serde::Serialize) -> Result<Value> {
 // The copy
 
 /// What the part `body` belongs to is called: its component, the file it was imported from, or the
-/// design's own file, before the body's name, which can be that of a hole in it (George's
-/// "M4 Clearance Hole1").
+/// design's own file, before the body's name, which can be that of a hole in it (say
+/// "Hole Body1").
 fn part_name(s: &Session, body: &str) -> String {
     let st = s.model.state();
     let in_model = st.body(body);

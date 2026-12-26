@@ -429,7 +429,7 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.run("cam.setup.create", p).unwrap();
 }
 
-/// 2-10865, 2026-12-25: the second side opened on G54 with no material, whatever the first had.
+/// 2026-12-25: the second side opened on G54 with no material, whatever the first had.
 #[test]
 fn a_later_setup_starts_with_the_last_ones_offset_and_material() {
     let mut h = Harness::new();
@@ -2104,7 +2104,7 @@ fn a_vise_starts_under_the_stocks_top_and_jaws_above_it_are_said() {
     assert_eq!(checks.line, tr!("ui.cam.fix_jaws_above_part", name = "VISE", by = &tenths(&h.app.session.doc, 5.0)));
 }
 
-/// George's 2-10865 (12-24): with bar left under the part to hold it by, the vise starts on that
+/// George, 2026-12-24: with bar left under the part to hold it by, the vise starts on that
 /// bar, and a deeper grip says the jaws are where the sides get cut.
 #[test]
 fn a_vise_starts_on_the_bar_under_the_part_and_a_deeper_grip_is_said() {

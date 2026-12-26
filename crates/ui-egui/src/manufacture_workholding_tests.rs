@@ -329,7 +329,7 @@ fn parallels_nobody_sized_lift_the_stock_a_quarter_inch_above_the_jaws() {
 }
 
 /// Every vise has places for zero: the ones the library names make up its zero if it names any, and
-/// the vise's own are still there to pick (2-10865: no bed to set Z on). The one that holds the
+/// the vise's own are still there to pick (no bed to set Z on). The one that holds the
 /// stock comes first, and two like vises are told apart.
 #[test]
 fn a_vise_that_names_no_places_still_has_some_for_zero() {

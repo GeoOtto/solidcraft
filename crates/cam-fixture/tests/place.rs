@@ -1383,7 +1383,7 @@ fn a_ray_says_how_far_along_the_jaws_it_passes() {
     assert_eq!(along_line(line, [0.0, 0.0, 9.0], [1.0, 0.0, 0.0]), None, "along the line itself");
 }
 
-/// Soft jaws standing 15 mm forward of the plain jaws (the shop's 5OL1540CM blanks) touch the
+/// Soft jaws standing 15 mm forward of the plain jaws touch the
 /// stock with their own faces, and cut to the part go in from there.
 #[test]
 fn soft_jaws_standing_forward_are_cut_from_their_own_faces() {
