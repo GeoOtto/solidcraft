@@ -102,7 +102,7 @@ fn a_part_is_named_after_its_op_whatever_else_the_name_says() {
     // The op number only in its box.
     assert_eq!(of(&[("First side", Some(50))], 0), to(0, Some("OP50-1 First side"), "OP50-2"));
     // Another piece's OP50 is another op.
-    assert_eq!(of(&[("7501-201.a_OP50-1A", None), ("7501-201.b_OP50-1A", None)], 0), to(0, None, "7501-201.a_OP50-2"));
+    assert_eq!(of(&[("1234-501.a_OP50-1A", None), ("1234-501.b_OP50-1A", None)], 0), to(0, None, "1234-501.a_OP50-2"));
     // Two that would post as the same -1: the last one is the second part already.
     assert_eq!(of(&[("OP50 rough", None), ("OP50 finish", None)], 0), to(1, Some("OP50-2 finish"), "OP50-3"));
     // The probe program.

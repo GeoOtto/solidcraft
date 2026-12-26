@@ -1010,7 +1010,7 @@ fn a_thread_or_chamfer_in_its_own_hole_is_no_gouge_but_past_it_is() {
     let gouges = |c: &PartCheck| c.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
 
     // A 6.2 tap drill in the 6 hole, a tenth past the model all round: a gouge until an M7 x 1
-    // is tapped there (comparison part 8's 6.75 drill in an M8 hole modelled at 6.647).
+    // is tapped there.
     let drilling = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
     let drilled = op(&mut s, "T7", drilling);
     let (before, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);

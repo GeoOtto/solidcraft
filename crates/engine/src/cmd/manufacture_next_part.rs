@@ -45,7 +45,7 @@ pub fn split(setups: &[Setup], programs: &[NcProgram], id: &str) -> Option<Split
     let at = setups.iter().position(|x| x.id == id)?;
     let picked = setups.get(at)?;
     // Its op as its program is named by it: what stands in front of the op counts only for a fixture
-    // and for a piece of the part (`7501-201.a`), whose OP50 is another op.
+    // and for a piece of the part (`1234-501.a`), whose OP50 is another op.
     let read = |x: &Setup| filing::parse_program_name(&x.name).name;
     let own_part = |x: &Setup, part: &str| {
         let piece = part.rsplit_once('.').is_some_and(|(_, end)| !end.is_empty() && end.chars().all(|c| c.is_ascii_alphabetic()));
