@@ -198,12 +198,16 @@ pub(crate) struct ToolSize {
     flutes: u32,
     per_rev: bool,
     tap: bool,
+    /// A tap's pitch, mm: the machine feeds one a turn, whatever feed is typed.
+    pitch: Option<f64>,
 }
 
 /// The tool's size for the linked boxes; `None` with no tool or no diameter.
 pub(crate) fn tool_size(doc: &Document, form: &OperationForm) -> Option<ToolSize> {
     let tool = doc.manufacture.tool(&form.tool).filter(|t| t.diameter.is_finite() && t.diameter > 0.0)?;
-    Some(ToolSize { diameter: tool.diameter, flutes: tool.flutes, per_rev: per_rev_kind(tool.kind), tap: tool.kind == ToolKind::Tap })
+    let tap = tool.kind == ToolKind::Tap;
+    let pitch = tool.thread_pitch.filter(|p| tap && p.is_finite() && *p > 0.0);
+    Some(ToolSize { diameter: tool.diameter, flutes: tool.flutes, per_rev: per_rev_kind(tool.kind), tap, pitch })
 }
 
 impl SpeedLinks {
@@ -217,6 +221,11 @@ impl SpeedLinks {
 /// speed in its shown unit, the chip load in mm.
 fn number(doc: &Document, text: &str, kind: ValueKind) -> Option<f64> {
     length_input::eval(doc, text, kind).ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// A tap's pitch as shown: to a hundred-thousandth, so threads close to each other tell apart.
+fn shown_pitch(pitch: f64) -> String {
+    trim_number((pitch * 1e5).round() / 1e5)
 }
 
 fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {
@@ -257,7 +266,10 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     let chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     if form.links.chip_for != chip_for {
         let load = if size.per_rev { v.feed_per_rev } else { v.feed_per_tooth };
-        form.links.chip = load.map(|l| shown_chip(l / len)).unwrap_or_default();
+        form.links.chip = match size.pitch {
+            Some(pitch) => shown_pitch(pitch / len),
+            None => load.map(|l| shown_chip(l / len)).unwrap_or_default(),
+        };
         form.links.chip_for = chip_for;
     }
 }
