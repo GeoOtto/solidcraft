@@ -502,7 +502,16 @@ fn made_round(s: &mut crate::Session, setup: &str, op: &str, fixture: &str) -> (
     let made = run(s, "cam.toolpath", json!({"operation": op}));
     let moves: Vec<solidcraft_doc::manufacture::model::Move> = serde_json::from_value(made["toolpath"]["moves"].clone()).unwrap();
     let found = made["toolpath"]["findings"].as_array().cloned().unwrap_or_default();
-    (moves.iter().map(|m| m.to).collect(), found.iter().filter(|f| f.to_string().contains(fixture)).count())
+    let mut at: Vec<[f64; 3]> = Vec::new();
+    for m in &moves {
+        let from = at.last().copied();
+        at.push(m.to);
+        // A drill cycle leaves the tool at the height it began from (G98).
+        if let (solidcraft_doc::manufacture::model::MoveKind::Cycle { .. }, Some(from)) = (&m.kind, from) {
+            at.push(from);
+        }
+    }
+    (at, found.iter().filter(|f| f.to_string().contains(fixture)).count())
 }
 
 /// A contour just past the part's bottom, over an open bed with a housing standing behind the
