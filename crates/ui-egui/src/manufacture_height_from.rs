@@ -282,6 +282,17 @@ fn starts_over(doc: &Document, form: &OperationForm, height: Height) -> f64 {
 /// The clearance and the retract stand over what was picked.
 pub(crate) fn picked(doc: &Document, form: &mut OperationForm, height: Height, z: f64, from: Option<HeightFrom>) {
     let up = starts_over(doc, form, height);
+    put_at(doc, form, height, (z, up), from);
+}
+
+/// `height` was dragged onto the level `from`, at `z` mm, and let go there: measured from it, and
+/// right at it, where the hand put it.
+pub(crate) fn let_go_on(doc: &Document, form: &mut OperationForm, height: Height, z: f64, from: HeightFrom) {
+    put_at(doc, form, height, (z, 0.0), Some(from));
+}
+
+/// `height` at `up` mm over `z`, measured from `from` there, or a plain height.
+fn put_at(doc: &Document, form: &mut OperationForm, height: Height, (z, up): (f64, f64), from: Option<HeightFrom>) {
     let shown = length_input::shown(doc, z + up);
     height.text_mut(form).clone_from(&shown);
     form.heights_from.forget(height);
@@ -318,6 +329,11 @@ impl Choice {
             Choice::From(HeightFrom::Face { .. } | HeightFrom::FixtureFace { .. }) => tr!("ui.cam_op_from_face"),
         }
     }
+}
+
+/// What a level is called in the list.
+pub(crate) fn level_name(from: &HeightFrom) -> &'static str {
+    Choice::From(from.clone()).name()
 }
 
 /// What `height` is measured from now.

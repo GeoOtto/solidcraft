@@ -9,7 +9,8 @@
 //!
 //! A dragged value is a clean number: it snaps to a floor or top of the part, the stock's top or
 //! bottom or the zero when the handle passes near one, and otherwise rounds to a step that the
-//! zoom makes a few points long.
+//! zoom makes a few points long. The view names what it sits on; Alt or Ctrl held drags past it.
+//! Let go on a level the height's list has (the stock's top, say), it is measured from that.
 
 use std::cell::{Cell, RefCell};
 
@@ -17,9 +18,11 @@ use egui::{Pos2, Shape, Stroke};
 use solidcraft_engine::cmd::manufacture_plane::{facing_heights, plane_to_design};
 use solidcraft_engine::cmd::manufacture_saw_cut::saw_cut_box;
 use solidcraft_engine::doc::expr::Kind;
+use solidcraft_engine::doc::manufacture::model::HeightFrom;
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
+use crate::manufacture_height_from::{let_go_on, level_name};
 use crate::manufacture_operation_form::OperationForm;
 use crate::manufacture_saw_cut_view::dragged_at;
 use crate::manufacture_window::Form;
@@ -42,6 +45,9 @@ const STEP_POINTS: f64 = 3.0;
 /// metric one.
 const INCH_STEPS: [f64; 8] = [0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0];
 const MM_STEPS: [f64; 7] = [0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0];
+
+/// Two snaps this close (mm) are one.
+const SAME_LEVEL: f64 = 1e-3;
 
 /// Below this (screen points per mm along the tool axis) the planes face the view and a handle
 /// can't be dragged: the view says to turn it.
@@ -122,22 +128,43 @@ impl Height {
     }
 }
 
-/// A drag in progress: the height, its value at the press (mm), where the press was, and whether
-/// the value now sits on a snap.
+/// How far (screen points) the pointer goes from the press before the height moves with it: a plain
+/// click on a handle changes nothing.
+const START_POINTS: f32 = 3.0;
+
+/// A height a drag snaps to.
+#[derive(Clone, Debug, PartialEq)]
+struct Snap {
+    /// mm along the tool axis.
+    z: f64,
+    /// What it is, as the view names it.
+    name: &'static str,
+    /// What a height let go here is measured from; `None` for one that stays a plain number.
+    from: Option<HeightFrom>,
+}
+
+/// A drag in progress: the height, its value at the press (mm), where the press was, whether the
+/// pointer went on from there, and which of [`SNAPS`] the value now sits on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drag {
     height: Height,
     from: f64,
     press: [f32; 2],
-    snapped: bool,
+    moved: bool,
+    on: Option<usize>,
 }
 
 thread_local! {
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
-    /// The heights a drag snaps to (mm along the tool axis), read once as it starts.
-    static SNAPS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    /// The heights a drag snaps to, read once as it starts.
+    static SNAPS: RefCell<Vec<Snap>> = const { RefCell::new(Vec::new()) };
     /// A drag was let go since the last ask: the moment a live toolpath is made again.
     static SETTLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What the height dragged by `d` sits on now.
+fn snapped_on(d: Drag) -> Option<Snap> {
+    SNAPS.with(|s| s.borrow().get(d.on?).cloned())
 }
 
 /// Whether a height is being dragged now: a live toolpath waits for the drag to end rather than
@@ -155,33 +182,50 @@ pub(crate) fn drag_settled() -> bool {
 
 /// Where a dragged value lands: on a snap height within [`SNAP_POINTS`] of it, else rounded to the
 /// finest step of the design's unit that is at least [`STEP_POINTS`] long on the screen. `per_mm`
-/// is screen points per mm along the tool axis. Whether it snapped comes with it.
-pub(crate) fn settle(raw: f64, per_mm: f64, snaps: &[f64], inch: bool) -> (f64, bool) {
+/// is screen points per mm along the tool axis. Which of `snaps` it landed on comes with it.
+fn settle(raw: f64, per_mm: f64, snaps: &[Snap], inch: bool) -> (f64, Option<usize>) {
     if !(per_mm.is_finite() && per_mm > 0.0) {
-        return (raw, false);
+        return (raw, None);
     }
-    let near = snaps.iter().copied().filter(|z| z.is_finite()).min_by(|a, b| (a - raw).abs().total_cmp(&(b - raw).abs()));
-    if let Some(z) = near.filter(|z| (z - raw).abs() * per_mm <= SNAP_POINTS) {
-        return (z, true);
+    let off = |s: &Snap| (s.z - raw).abs();
+    let near = snaps.iter().enumerate().filter(|(_, s)| s.z.is_finite()).min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
+    if let Some((i, s)) = near.filter(|(_, s)| off(s) * per_mm <= SNAP_POINTS) {
+        return (s.z, Some(i));
     }
     let (steps, mm): (&[f64], f64) = if inch { (&INCH_STEPS, 25.4) } else { (&MM_STEPS, 1.0) };
     let step = steps.iter().map(|s| s * mm).find(|s| s * per_mm >= STEP_POINTS).unwrap_or(steps[steps.len() - 1] * mm);
     let rounded = (raw / step).round() * step;
     // Round off what dividing by a step that is not a whole number of mm leaves behind.
-    ((rounded / mm * 1e6).round() / 1e6 * mm, false)
+    ((rounded / mm * 1e6).round() / 1e6 * mm, None)
 }
 
-/// The heights a drag of `f`'s planes snaps to: the part's floors and tops, the stock's top and
-/// bottom (in the WCS), and the zero.
-fn snap_heights(app: &SolveApp, f: &OperationForm) -> Vec<f64> {
-    let mut out = vec![0.0];
-    if let Ok(st) = app.session.world_state() {
-        out.extend(facing_heights(&st, &app.session, &f.setup, f.plane()));
-    }
-    if f.plane().is_none()
+/// The heights a drag of `f`'s planes snaps to: the levels its lists have, the stock's top and
+/// bottom (in the WCS) while those are read, the zero, and the part's floors and tops. Of two at one
+/// height the first stands.
+fn snap_heights(app: &SolveApp, f: &OperationForm) -> Vec<Snap> {
+    let mut out: Vec<Snap> = Vec::new();
+    let mut add = |z: f64, name: &'static str, from: Option<HeightFrom>| {
+        if z.is_finite() && !out.iter().any(|s| (s.z - z).abs() < SAME_LEVEL) {
+            out.push(Snap { z, name, from });
+        }
+    };
+    if let Some(levels) = f.clear.levels() {
+        for from in [HeightFrom::StockTop, HeightFrom::ModelTop, HeightFrom::StockBottom, HeightFrom::ModelBottom, HeightFrom::FixtureTop] {
+            if let Some(z) = levels.of(&from) {
+                add(z, level_name(&from), Some(from));
+            }
+        }
+    } else if f.plane().is_none()
         && let Some((min, max)) = saw_cut_box(&app.session, &f.setup)
     {
-        out.extend([min[2], max[2]]);
+        add(max[2], level_name(&HeightFrom::StockTop), None);
+        add(min[2], level_name(&HeightFrom::StockBottom), None);
+    }
+    add(0.0, tr!("ui.cam_height_snap_zero"), None);
+    if let Ok(st) = app.session.world_state() {
+        for z in facing_heights(&st, &app.session, &f.setup, f.plane()) {
+            add(z, tr!("ui.cam_height_snap_face"), None);
+        }
     }
     out
 }
@@ -261,7 +305,7 @@ pub(crate) fn start_drag(app: &mut SolveApp, proj: &Proj, p: Pos2) -> bool {
     let Some((height, from)) = grabbed(app, proj, p) else { return false };
     let snaps = form(app).map(|f| snap_heights(app, f)).unwrap_or_default();
     SNAPS.with(|s| *s.borrow_mut() = snaps);
-    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y], snapped: false })));
+    DRAG.with(|d| d.set(Some(Drag { height, from, press: [p.x, p.y], moved: false, on: None })));
     true
 }
 
@@ -291,12 +335,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         if let (true, Some(p)) = (down, at) {
             let h0 = handle(app, f, e, proj, d.from);
             let h1 = handle(app, f, e, proj, d.from + 1.0);
-            if let (Some(h0), Some(h1)) = (h0, h1)
+            let moved = d.moved || p.distance(egui::pos2(d.press[0], d.press[1])) > START_POINTS;
+            if let (true, Some(h0), Some(h1)) = (moved, h0, h1)
                 && let Some(raw) = dragged_at(d.from, [p.x - d.press[0], p.y - d.press[1]], [h1.x - h0.x, h1.y - h0.y])
             {
                 let per_mm = f64::from(h0.distance(h1));
-                let (value, snapped) = SNAPS.with(|s| settle(raw, per_mm, &s.borrow(), inch));
-                DRAG.with(|c| c.set(Some(Drag { snapped, ..d })));
+                let free = ui.input(|i| i.modifiers.alt || i.modifiers.command || i.modifiers.ctrl);
+                let (value, on) = SNAPS.with(|s| if free { settle(raw, per_mm, &[], inch) } else { settle(raw, per_mm, &s.borrow(), inch) });
+                DRAG.with(|c| c.set(Some(Drag { moved, on, ..d })));
                 move_height(app, d.height, value);
             }
             // The toolpath would hide the planes it runs between (Fern: as while picking a height).
@@ -305,6 +351,13 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         } else {
             DRAG.with(|d| d.set(None));
             SETTLED.with(|s| s.set(true));
+            // Let go on a level of the height's list: measured from it from here on.
+            if let Some(Snap { z, from: Some(from), .. }) = snapped_on(d) {
+                let doc = app.session.doc.clone();
+                if let Some(f) = form_mut(app) {
+                    let_go_on(&doc, f, d.height, z, from);
+                }
+            }
         }
     }
 
@@ -334,11 +387,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         painter.add(Shape::closed_line(corners, Stroke::new(if lit { 2.0 } else { 1.0 }, colour)));
         if let Some(h) = handle(app, f, e, proj, z) {
             painter.circle_filled(h, if lit { 5.5 } else { 4.5 }, colour);
-            // A ring round the handle says the value sits on a face's height.
-            if drag.is_some_and(|d| d.height == height && d.snapped) {
+            let mut label = format!("{} {}", height.label(), height.text(f).trim());
+            // A ring round the handle says the value sits on something, and its name says on what.
+            if let Some(on) = drag.filter(|d| d.height == height).and_then(snapped_on) {
                 painter.circle_stroke(h, 9.0, Stroke::new(1.5, colour));
+                label = format!("{label} \u{b7} {}", on.name);
             }
-            let label = format!("{} {}", height.label(), height.text(f).trim());
             names.push((h + egui::vec2(10.0, 0.0), label, colour));
             crate::scenario::publish_handle(height.handle_name(), h);
         }
@@ -351,6 +405,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     if hot.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    // While it sits on something: how to get off it.
+    if let Some(d) = drag.filter(|d| d.on.is_some())
+        && let Some((_, z)) = shown.iter().find(|(h, _)| *h == d.height)
+        && let Some(h) = handle(app, f, e, proj, *z)
+    {
+        let at = egui::pos2(h.x + 10.0, below.max(h.y + 18.0));
+        halo_text(painter, at, egui::Align2::LEFT_CENTER, tr!("ui.cam_height_snap_free").to_string(), tk.text_dim);
     }
     // Looking straight down the tool axis, the planes lie on top of each other and a drag can't
     // move them: one line says to turn the view, under the heights' names.
