@@ -880,6 +880,19 @@ pub fn view_zero(counted: &[Counted], print: [Option<f64>; 3]) -> [Option<f64>; 
     })
 }
 
+/// [`view_zero`] of each of a print's views, taken together: a view that tells of none on an axis,
+/// where the print gives none either, has the one the other views count from, when all that tell of
+/// one agree. A print often gives its 0 in one view only.
+pub fn views_zeros(views: &[Vec<Counted>], print: [Option<f64>; 3]) -> Vec<[Option<f64>; 3]> {
+    let alone: Vec<[Option<f64>; 3]> = views.iter().map(|on| view_zero(on, print)).collect();
+    let shared = [0, 1, 2].map(|axis| {
+        let mut told = alone.iter().filter_map(|zero| zero[axis]);
+        let first = print[axis].or_else(|| told.next())?;
+        told.all(|z| print[axis].is_some() || (z - first).abs() <= SAME_MM).then_some(first)
+    });
+    views.iter().map(|on| view_zero(on, shared)).collect()
+}
+
 /// The span counted from the print's zero: the one with an end there and the other on the side the
 /// callout counts to. Its line, when it has one by its words, comes from what it is for, square to
 /// the way it counts, so of several places it is the one that line stands at. None when that is
@@ -1470,6 +1483,43 @@ mod tests {
             levels.from_point(Vec3::new(5.0, 0.0, 0.0), 5.0),
             [(1, Vec3::X), (0, -Vec3::X)]
         );
+    }
+
+    #[test]
+    fn a_view_with_no_zero_has_the_one_its_other_views_agree_on() {
+        let from = |from: f64, to: &[f64]| -> Vec<Counted> {
+            to.iter()
+                .map(|to| Counted {
+                    axis: 0,
+                    from,
+                    to: *to,
+                })
+                .collect()
+        };
+        let front = from(5.0, &[15.0, 25.0, 45.0]);
+        // Two sizes that could each be counted from either end tell nothing by themselves.
+        let section = [from(5.0, &[95.0]), from(95.0, &[5.0])].concat();
+        let none = [None; 3];
+        let on_x = |views: &[Vec<Counted>], print| -> Vec<Option<f64>> {
+            views_zeros(views, print).iter().map(|z| z[0]).collect()
+        };
+        assert_eq!(view_zero(&section, none)[0], None);
+        assert_eq!(
+            on_x(&[front.clone(), section.clone()], none),
+            [Some(5.0); 2]
+        );
+        // Another view that counts from another place leaves it untold, and each keeps its own.
+        let side = from(7.0, &[17.0, 27.0, 47.0]);
+        assert_eq!(
+            on_x(&[front.clone(), side, section.clone()], none),
+            [Some(5.0), Some(7.0), None]
+        );
+        // The print's own zero is not outvoted, and a place none of a view's sizes starts at isn't its zero.
+        assert_eq!(
+            on_x(&[front.clone(), section], [Some(95.0), None, None]),
+            [Some(5.0), Some(95.0)]
+        );
+        assert_eq!(on_x(&[front, from(60.0, &[70.0])], none), [Some(5.0), None]);
     }
 
     #[test]
