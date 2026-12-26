@@ -415,9 +415,6 @@ fn arcs_close(name: &str, moves: &[Move]) {
     }
 }
 
-/// The new core on every small case turned by many angles: none may come out far worse than the
-/// rest, as the squares it is laid out in lie otherwise each time.
-/// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
 /// What the steered core makes of `case`, turned by `degrees`.
 fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
     let turn = |r: &[Region2]| r.iter().map(|g| turned(g, degrees.to_radians())).collect::<Vec<_>>();
@@ -527,6 +524,9 @@ fn a_level_comes_out_the_same_on_one_core() {
     }
 }
 
+/// The new core on every small case turned by many angles: none may come out far worse than the
+/// rest, as the squares it is laid out in lie otherwise each time.
+/// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
 #[test]
 #[ignore = "a comparison to read, not a check"]
 fn at_every_angle() {

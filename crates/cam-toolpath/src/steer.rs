@@ -2147,6 +2147,8 @@ pub fn laid<K: Regions>(
     air: &[Region2],
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<Laid, ToolpathError> {
+    // The progress is this one's: the others are only looked at on a small level, so it stands at its
+    // end for no longer than they take beside it.
     let straight = || cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&[], false), progress);
     let middle = |one_pass: bool| -> Result<Option<Laid>, ToolpathError> {
         let r = cutter.radius;
