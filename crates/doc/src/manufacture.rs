@@ -1128,6 +1128,8 @@ pub const MAX_LOCKED_ITEM_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_LOCKED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// Longest `source` text of a locked toolpath, characters.
 pub const MAX_LOCKED_SOURCE_CHARS: usize = 2000;
+/// Longest reason an imported toolpath is locked, in characters.
+pub const MAX_LOCKED_REASON_CHARS: usize = 300;
 
 /// A SHA-256 written as 64 lower-case hex digits.
 fn sha256_hex(name: &str, h: &str) -> Result<(), Refusal> {
@@ -1173,6 +1175,9 @@ pub fn check_locked(l: &solidcraft_cam_model::LockedToolpath) -> Result<(), Refu
     }
     if l.source.chars().count() > MAX_LOCKED_SOURCE_CHARS {
         return Err(format!("`source` must be at most {MAX_LOCKED_SOURCE_CHARS} characters"));
+    }
+    if l.why.chars().count() > MAX_LOCKED_REASON_CHARS {
+        return Err(format!("`why` must be at most {MAX_LOCKED_REASON_CHARS} characters"));
     }
     Ok(())
 }
@@ -1634,6 +1639,7 @@ mod tests {
             spindle_ccw: false,
             checked: None,
             source: String::new(),
+            why: String::new(),
         }
     }
 
@@ -1664,6 +1670,7 @@ mod tests {
                 ..locked()
             },
             solidcraft_cam_model::LockedToolpath { source: "x".repeat(MAX_LOCKED_SOURCE_CHARS + 1), ..locked() },
+            solidcraft_cam_model::LockedToolpath { why: "x".repeat(MAX_LOCKED_REASON_CHARS + 1), ..locked() },
         ];
         for l in &bad {
             assert!(check_locked(l).is_err(), "{l:?}");

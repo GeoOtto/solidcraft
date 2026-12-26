@@ -64,8 +64,8 @@ pub use setup::{
 };
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
-    CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
-    comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, made_without_original, note_text,
+    CompSide, CompSpan, Coolant, Finding, FindingKind, LOCKED_WHY, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,
+    comp_left_off, comp_notes, compensation_spans, engrave_left_out_text, made_without_original, note_text, says_why_locked,
 };
 pub use zero::{
     BoxOf, BoxSide, DatumKind, FixtureDatum, MAX_ZERO_PICKS, MAX_ZERO_RULES, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZERO_SAME_DIRECTION,

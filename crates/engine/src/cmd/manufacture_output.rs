@@ -1426,14 +1426,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
 /// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.
 pub use solidcraft_cam_sheet::part_stock;
 
-/// The name the shop's tools put on the folder of stock files. Not the app's own name, which is
-/// another one in a preview build.
-const PART_STOCK_APP: &str = "Millmold";
-
 /// Where ProShop's stock sizes for the open part would be: by the job's folder, else the design's.
 /// `customers_folder` is the preference; blank, there is none to look by. Nothing is read here.
 pub fn part_stock_file(s: &Session, customers_folder: &str) -> Option<PathBuf> {
-    part_stock::find(&s.cam_job, s.path.as_deref(), customers_folder, PART_STOCK_APP)
+    part_stock::find(&s.cam_job, s.path.as_deref(), customers_folder)
 }
 
 fn job_value(job: &JobContext) -> Value {

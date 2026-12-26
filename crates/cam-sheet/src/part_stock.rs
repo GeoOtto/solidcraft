@@ -4,7 +4,7 @@
 //! ProShop, and with no file, or a damaged one, a setup works as it does without.
 //!
 //! The file is found by folder, never by matching part numbers: with the shop's customers folder
-//! `K:\Jobs`, the part at `K:\Jobs\<customer>\<part>` has `K:\<app> Part Stock\<customer>\<part>.json`.
+//! `K:\Jobs`, the part at `K:\Jobs\<customer>\<part>` has `Part Information\Part Stock.json` in it.
 //! Reading a network drive can take seconds, so call [`read`] off the window thread.
 
 use std::io::Read;
@@ -126,21 +126,20 @@ pub enum RowsFrom {
 
 /// Where the part's stock file would be: from the job's sheet folder when the design was opened
 /// from ProShop, else from `design`, the path of the design or model that is open. `customers` is
-/// the shop's folder of customers (Preferences), whose folders hold a folder per part; the stock
-/// files are in `<app> Part Stock` beside it, laid out the same way (`app` is the same for a preview of it). `None` when no customers
-/// folder is set or neither path is in a part's folder there. Whether the file is there is
-/// [`read`]'s question.
-pub fn find(job: &JobContext, design: Option<&str>, customers: &str, app: &str) -> Option<PathBuf> {
-    let file = |path| file_for(path, customers, app);
+/// the shop's folder of customers (Preferences), whose folders hold a folder per part, and each of
+/// those its own stock file. `None` when no customers folder is set or neither path is in a part's
+/// folder there. Whether the file is there is [`read`]'s question.
+pub fn find(job: &JobContext, design: Option<&str>, customers: &str) -> Option<PathBuf> {
+    let file = |path| file_for(path, customers);
     job.sheet_folder.as_deref().and_then(file).or_else(|| design.and_then(file)).map(PathBuf::from)
 }
 
 const SEPARATORS: [char; 2] = ['\\', '/'];
 
-/// The stock file of the part whose folder `path` is inside, with `path`'s own way of writing the
-/// customers folder. Folders are compared one by one, whatever their capitals, split at `\` or `/`
+/// The stock file of the part whose folder `path` is inside, with `path`'s own way of writing that
+/// folder. Folders are compared one by one, whatever their capitals, split at `\` or `/`
 /// whatever system reads them.
-fn file_for(path: &str, customers: &str, app: &str) -> Option<String> {
+fn file_for(path: &str, customers: &str) -> Option<String> {
     let customers = customers.trim().trim_end_matches(SEPARATORS);
     let wanted = customers.split(SEPARATORS).count();
     let mut names = path.split(SEPARATORS);
@@ -154,11 +153,10 @@ fn file_for(path: &str, customers: &str, app: &str) -> Option<String> {
     if !plain(customer) || !plain(part) {
         return None;
     }
-    // Beside the customers folder: its path up to the separator before its last name, which it
-    // must have (a whole drive has nothing beside it).
-    let (at, sep) = path.match_indices(SEPARATORS).nth(wanted.checked_sub(2)?)?;
-    let root = path.get(..at)?;
-    Some(format!("{root}{sep}{app} Part Stock{sep}{customer}{sep}{part}.json"))
+    // The part's folder: the path up to the separator after the part's name.
+    let (at, sep) = path.match_indices(SEPARATORS).nth(wanted + 1)?;
+    let folder = path.get(..at)?;
+    Some(format!("{folder}{sep}Part Information{sep}Part Stock.json"))
 }
 
 /// Reads a part stock file. `Ok(None)` when there is no such file, the usual case for a part never

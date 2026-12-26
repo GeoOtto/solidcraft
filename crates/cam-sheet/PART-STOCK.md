@@ -2,7 +2,7 @@
 
 A small JSON file the shop's ProShop tools leave on the shop's drive, so that a new setup's fixed size stock fills in with the size ProShop has. SolidCraft only reads it. With no file, or one it can't use, a setup works as it does without (`src/part_stock.rs`).
 
-**Where.** Beside the shop's customers folder (Preferences > Manufacture > Customers folder), in a folder named after the program: with the customers folder `K:\Jobs`, the part at `K:\Jobs\<customer folder>\<part folder>` has `K:\<program name> Part Stock\<customer folder>\<part folder>.json` (`Millmold Part Stock` for Millmold). The part's folder comes from the job's sheet folder, or from where the open design or model is. With no customers folder set nothing is looked for. Write the file whole: a temporary file, then a rename.
+**Where.** In the part's own folder, always by the same name: with the customers folder `K:\Jobs` (Preferences > Manufacture > Customers folder), the part at `K:\Jobs\<customer folder>\<part folder>` has `K:\Jobs\<customer folder>\<part folder>\Part Information\Part Stock.json`. The part's folder comes from the job's sheet folder, or from where the open design or model is. With no customers folder set nothing is looked for. Write the file whole: a temporary file, then a rename.
 
 ```json
 {
@@ -37,6 +37,7 @@ A row:
 | `sure`, `notes` | False when the row could not be read for certain, and why |
 | `typed` | The sizes as the planner typed them |
 | `parts_per_length` | Text: how many parts one length makes, when the planner said |
+| `kind` | With shape `other`: what it is (hex, angle, rectangular tube). Not read yet |
 | `stock_type`, `material`, `grade`, `spec`, `row_note` | ProShop's own words, shown as written |
 
 A field of the wrong kind, or one not listed here, is left out and never refuses the file.

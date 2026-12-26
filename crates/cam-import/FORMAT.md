@@ -49,6 +49,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `operations` | list, ≤ 500 | yes | In program order. See *Operations*. |
 | `bodies` | list, ≤ 5000 | no | The model's bodies, `{ "name", "role", "source" }`. `name` is unique, at most 200 chars, as the model file names the body. `role` is `"part"`, `"stock"`, `"fixture"` or `"other"`. `source` is free text, shown only. A setup's `part_bodies`, `fixture_bodies` and `body` stock may name only these. |
 | `programs` | list, ≤ 500 | no | The source's NC programs, `{ "name", "number", "comment", "operations": [op ids] }`. `number` is optional, 1-99999 (0 is not a program). These are shown and kept for the sheet only: Millmold's own O-number rule decides the posted programs. An id that wasn't imported becomes a note. |
+| `mmt` | object | no | The exporter's own block. Only `skipped_operations` in it is read: a list of `{ "id", "name", "why" }`, one for each toolpath the exporter left out. The import names each with its reason (one line, cut at 300 chars). |
 
 ## Setups
 
@@ -99,7 +100,7 @@ These are all in the setup's WCS, in the job's units. One of:
 | `suppressed` | bool | no | Kept. A suppressed op never posts. |
 | `optional`, `protected` | bool | no | Shown as notes. |
 | `source` | string, ≤ 2000 chars | no | The exporter's words for the op. Shown, never parsed. |
-| `settings` | object | no | The source's settings as shown values (stock to leave goes here as text). Shown read-only; they never decide anything. |
+| `settings` | object | no | The source's settings as shown values (stock to leave goes here as text). Shown read-only; they never decide anything. `locked_reason` (string, one line in shop words, cut at 300 chars) says why the op has no `rebuild` block, and shows as a note on its toolpath, on the screen only. Builds from before it was added take it and don't show it. |
 | `rebuild` | object | no | See *Rebuild block*. |
 
 ## Moves
