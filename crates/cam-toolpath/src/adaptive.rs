@@ -2958,7 +2958,9 @@ fn clear_on_swept<K: Regions>(
         }
         None
     };
-    let on = |along: f64| -> Result<bool, ToolpathError> { point(along).map_or(Ok(false), |q| well_inside(kernel, swept, q, gap)) };
+    let on = |along: f64| -> Result<bool, ToolpathError> {
+        point(along).map_or(Ok(false), |q| well_inside(kernel, swept, q, gap))
+    };
     let mut out: Vec<(f64, f64, f64)> = Vec::new();
     for &(from, to, factor) in slowed {
         if factor <= FEED_UP_MAX {
@@ -2988,8 +2990,7 @@ fn clear_on_swept<K: Regions>(
 fn well_inside<K: Regions>(kernel: &K, swept: &[Region2], q: Vec2, gap: f64) -> Result<bool, ToolpathError> {
     let gap = gap.max(0.0) + HUG_LOOK / 2.0;
     for region in swept {
-        if region.loops().flat_map(|l| &l.segs).all(|s| s.distance_to(q) >= gap) && crate::place::place_of(kernel, region, q)? == RegionPlace::Inside
-        {
+        if region.loops().flat_map(|l| &l.segs).all(|s| s.distance_to(q) >= gap) && crate::place::place_of(kernel, region, q)? == RegionPlace::Inside {
             return Ok(true);
         }
     }

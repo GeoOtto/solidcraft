@@ -411,7 +411,7 @@ fn fill_gaps(need: &mut [bool], most: f64) {
 /// One loop of a piece laid out so that how far a point is from it, and whether it is inside, are
 /// read off the few sides near the point. The answers are those of asking every side: on a level
 /// with a rough outline of 2,000 sides that asking was nearly all the planning (a job in
-/// a vise, 2026-12-26).
+/// a vise).
 struct NearLoop {
     /// The sides and their boxes.
     sides: Vec<(solidcraft_math::Aabb2, Seg2)>,
@@ -1252,7 +1252,7 @@ pub(crate) mod tests {
     }
 
     /// A square ring whose edges have a bump every half mm, none the same (the stock's edge over a vise's
-    /// jaws, 2026-12-26), with one round side.
+    /// jaws), with one round side.
     pub(crate) fn rough_piece() -> Region2 {
         let mut seed = 7u32;
         let mut rough = |half: f64| {
