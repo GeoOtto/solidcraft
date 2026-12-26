@@ -174,7 +174,7 @@ pub const ONLY_TOUCHES: f64 = 0.000_05 * 25.4;
 const CUTS_IN: &str = "the tool cuts into the part";
 
 /// A gouge's words where the part's inside corner radius is bigger than the tool's own, `corners`
-/// the two in mm: George's shop words for what to look at, the model or the tool picked.
+/// the two in mm: shop words for what to look at, the model or the tool picked.
 fn corner_words((part, tool): (f64, f64), units: impl Into<SheetUnits>) -> String {
     let units = units.into();
     let tool = if tool < 1e-6 { "which is sharp".to_string() } else { length_words(tool, units) };
@@ -421,7 +421,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         ));
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
-    // Named with the tolerance it was made to, so the shop knows what it trusts (Vera).
+    // Named with the tolerance it was made to, so the shop knows what it trusts.
     for op in &check.made_against_part {
         let tolerance = setup
             .operations

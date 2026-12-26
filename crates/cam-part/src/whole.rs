@@ -21,7 +21,7 @@
 //! Edges ([`Seams`]): two faces meet at an edge only to within the edge's tolerance, and a
 //! face's boundary may stand that far off the edge's curve. A cylinder that comes within it of
 //! any edge (as walked here, a chord off the curve) is not said: a tool 0.005 into the 0.01 gap
-//! between two planes holds no point of either, and is in the part (Vera's condition).
+//! between two planes holds no point of either, and is in the part.
 //!
 //! Any other face (and an axis not along the tool's) is not said here: the facets are asked.
 

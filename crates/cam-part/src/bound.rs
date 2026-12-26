@@ -245,8 +245,7 @@ impl SurfaceBound {
     /// cone narrower than 10⁻¹² and a tube that reaches the axis), and so does every other
     /// surface. A cone whose form is proved here to lie on it ([`strays`], within
     /// [`FORM_ON_CONE`]) is bounded as the cone: the kernel holds every cone on a form, and a
-    /// bore with a chamfered mouth was never cleared whole for it (146 s for one bore of
-    /// George's comparison part 10).
+    /// bore with a chamfered mouth was never cleared whole for it (146 s for one bore).
     pub(crate) fn of(surface: &Surface, form: Option<&Surface>) -> SurfaceBound {
         let exact_held = matches!(
             surface,

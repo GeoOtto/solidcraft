@@ -3227,7 +3227,7 @@ fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() 
     }
     assert!(shank_hit(&check_part(&linked_low, &fat, Some(&part_block()), None, &proved).unwrap()));
     // A link (or lead, ramp, plunge, retract) between cuts is routed, not cut against the
-    // part: its flutes are checked (Iggy on the big plate, 2026-12-17: 3D Adaptive's stay-down links
+    // part: its flutes are checked (3D Adaptive's stay-down links
     // left the check with 0 cells searched).
     let mut linked = wall_pass(-4.0);
     for m in &mut linked.moves {
@@ -5879,7 +5879,7 @@ fn a_check_past_its_work_says_the_moves_it_left_the_same_on_every_core_count() {
 fn a_holder_s_nose_passing_just_over_an_edge_is_cleared_without_a_search() {
     // The holder's nose is a 45 degree cone, 12 across at the 30 stick-out and 24 across 6 above it.
     // The wall's side is 8 from the axis and its top 0.3 under the cone there: taken as wide as the
-    // cone's top all through (12), every pose was searched (George's 3D Adaptive, 8 minutes).
+    // cone's top all through (12), every pose was searched (a 3D Adaptive, 8 minutes).
     let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
     let segment = |height: f64, lower: f64, upper: f64| HolderSegment { height, lower_diameter: lower, upper_diameter: upper };
     mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![segment(6.0, 12.0, 24.0), segment(40.0, 24.0, 24.0)] });
@@ -5995,7 +5995,7 @@ fn a_tap_is_a_gouge_only_past_its_own_threads_diameter_and_floor() {
 
 #[test]
 fn a_taps_shank_is_not_excused_by_its_thread() {
-    // Verify Vera, 2026-12-23: a tap 7 across on a 6.8 shank with 5 of flutes, in a 6 hole
+    // A tap 7 across on a 6.8 shank with 5 of flutes, in a 6 hole
     // tapped 10 deep: the shank comes down between the drilled size and the major diameter.
     let opts = PartCheckOptions { clearance_limit: PartCheckOptions::default().tolerance, ..PartCheckOptions::default() };
     let hole = Loop2::circle(Vec2::new(25.0, 15.0), 3.0);

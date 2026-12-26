@@ -203,7 +203,7 @@ const TAPER: usize = 16;
 
 /// The lines of [`edges_off`] with how far each stands off its faces, the corners' own tolerances
 /// told: an edge whose stand-off was not measured may be off by its corner's as well, but only
-/// there. One loose corner of an imported part (.87 mm on a die block, SurfCAM row 39) said of
+/// there. One loose corner of an imported part (.87 mm on a die block) said of
 /// every edge on a spline face kept every tool that near any of them from being cleared at once.
 ///
 /// A straight edge runs between its corners' points, so it stands off by its share of each, all the
@@ -1197,8 +1197,8 @@ const SMALL_PART_FACES: usize = 500;
 const SMALL_PART_COPIES: usize = 31;
 
 /// How many sets of copies a part of `faces` faces makes on a machine of `cores` cores:
-/// [`COPIES_MADE`], or for a small part one per core besides the caller's (George's shop PCs have
-/// 22-24; with 7 a check sat on 8 of them, 2026-12-09), at most [`SMALL_PART_COPIES`].
+/// [`COPIES_MADE`], or for a small part one per core besides the caller's (a PC may have
+/// 22-24; with 7 a check sat on 8 of them), at most [`SMALL_PART_COPIES`].
 fn copies_for(faces: usize, cores: usize) -> usize {
     if faces <= SMALL_PART_FACES { cores.saturating_sub(1).clamp(COPIES_MADE, SMALL_PART_COPIES) } else { COPIES_MADE }
 }

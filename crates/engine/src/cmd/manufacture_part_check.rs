@@ -95,7 +95,7 @@ pub struct LooseCorners {
 
 /// How loose a corner or an edge may be before the operations are marked as not wholly checked,
 /// mm (.002 in). Many imported files have one a thousandth loose, and a mark on every import is
-/// one nobody looks at (Verify Vera, 2026-12-23).
+/// one nobody looks at.
 const LOOSE_ENOUGH_TO_HOLD: f64 = 0.0508;
 
 /// The bodies to check against as one solid, and whether it is asked on its exact faces for want of
@@ -563,8 +563,7 @@ fn check_inner(
         let a_mesh = bodies.iter().any(solidcraft_kernel::Body::is_mesh);
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
         let bounded = began.elapsed().as_secs_f64();
-        // One line in the app's log for each solid, so a slow check can be read on the shop's PC
-        // (Bill's runs of the big plate, 2026-12-10: nothing said where the time went).
+        // One line in the app's log for each solid, so a slow check can be read on the PC it ran on.
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
             Ok(f) => {
                 let t = f.took();
@@ -803,8 +802,8 @@ fn check_inner(
                     r.looks_ended
                 );
             }
-            // What made it search rather than clear the tool in one look (part 9's drill in its own
-            // hole, 2026-12-24: 449 s).
+            // What made it search rather than clear the tool in one look (a drill in its own hole:
+            // 449 s).
             let (tools, why) = solidcraft_cam_part::take_not_cleared();
             for (reason, n) in why.iter().take(4) {
                 log::info!("part check: {}: of {tools} tools not cleared whole, {n} of the first looked at: {reason}", op.name);
@@ -1345,7 +1344,7 @@ thread_local! {
 }
 
 /// `read` on a thread of its own with the kernel stopping on `cancel`, asked here meanwhile: the
-/// bodies of an imported die block take minutes to read (SurfCAM row 39, 112 s), all of it inside
+/// bodies of an imported die block take minutes to read (112 s), all of it inside
 /// the kernel. What it gives once stopped may be cut short.
 #[cfg(not(target_arch = "wasm32"))]
 fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R {

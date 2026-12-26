@@ -2,8 +2,8 @@
 //!
 //! Its plane alone says too little: it runs on over every pocket and step beside the face, so a
 //! tool roughing next to a big face left bare crosses the plane at every move, and each of those
-//! points was left to the exact part (a Fusion job's Adaptive rough, 11 million points in an hour,
-//! 2026-12-25). Inside its edges a flat face is its plane, so the edges, walked, say how near it is.
+//! points was left to the exact part (an Adaptive rough, 11 million points in an hour).
+//! Inside its edges a flat face is its plane, so the edges, walked, say how near it is.
 
 use solidcraft_kernel::api::record::brep::{Brep, Curve, Edge, EdgeUseRef, Loop, Surface};
 use solidcraft_math::{Vec3, Vec3Geom};

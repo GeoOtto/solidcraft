@@ -10,7 +10,7 @@
 //! leave a gap that runs along either; a move along X stays on the line and tells nothing.
 //!
 //! A check asks at thousands of points close together, and each ask costs the kernel the whole
-//! body (SurfCAM row 39: 385,000 points, each asked twice, 11 minutes). So it is asked at the
+//! body (on a die block: 385,000 points, each asked twice, 11 minutes). So it is asked at the
 //! middle of a small cube instead ([`Cube`]), once for all the points that surely lie on that
 //! middle's side: those with no face nearer than twice the way to it.
 
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_point_beside_a_face_on_a_wrong_line_is_told_from_further_off() {
-        // SurfCAM row 39: a straight move down at the stock to leave read as cutting in, by a point
+        // A straight move down at the stock to leave read as cutting in, by a point
         // .0017 in off the face. There a second ask stays on the wrong line and says the same.
         let clear = |p: Vec3| (p.length() - 10.0).abs();
         let mut turned = 0;

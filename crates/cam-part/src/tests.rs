@@ -515,7 +515,7 @@ fn a_finishing_pass_on_the_real_part_checks_the_same_on_one_core_and_on_four() {
     use solidcraft_cam_par::with_threads;
     use solidcraft_cam_sim::check_part_on_cores;
     // A 6 mm ball finishing the block's top, its tip on the face (touching all the way), in
-    // raster lines: the kind of pass George's plate sat on in Simulate.
+    // raster lines: the kind of pass a big plate sat on in Simulate.
     let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
     let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let mut moves = vec![m(MoveKind::Rapid, [5.0, 5.0, 30.0], 0.0)];
@@ -662,7 +662,7 @@ fn round_the_boss(z: f64, into: f64, degrees: f64) -> Toolpath {
 fn a_flat_on_the_floor_beside_a_wall_is_cleared_whole_and_one_into_either_still_gouges() {
     // Simulate's check of a finishing contour: the tool stands on the plate's top beside the
     // boss, touching both at no stock to leave. Neither a point nor a ball up its axis can
-    // clear that (23 s a lap on facets, Sully's EM 6.35 Contour); the cylinder test can.
+    // clear that (23 s a lap on facets, a 6.35 end mill's Contour); the cylinder test can.
     let base = PartCheckOptions::default();
     let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
     let facets = crate::FacetSolid::from_part(plate_with_a_boss(), opts.tolerance / 8.0, opts.tolerance).unwrap();
@@ -770,7 +770,7 @@ fn a_flat_face_is_not_filled_over_a_small_hole_whose_wall_is_bare_too() {
 
 /// A corner-radius tool a hair into a floor and a wall all along a pass: no piece of it says that
 /// the rest is no deeper, so each pose was searched to the last cell allowed, and the check of a long
-/// contour never finished (2026-12-26). The whole tool, a little smaller, says it at once.
+/// contour never finished. The whole tool, a little smaller, says it at once.
 #[test]
 fn a_corner_radius_tool_a_hair_into_a_floor_and_a_wall_is_measured_with_little_work() {
     let base = PartCheckOptions::default();
@@ -804,7 +804,7 @@ fn a_corner_radius_tool_a_hair_into_a_floor_and_a_wall_is_measured_with_little_w
 
 /// A plate faced a little under its top with a face mill that has a corner radius: the corner is
 /// several bands, and the look for the deepest place ended at the edge of the one it began on, so
-/// each pose read less deep than the whole tool can be and was searched again (2026-12-26).
+/// each pose read less deep than the whole tool can be and was searched again.
 #[test]
 fn a_plate_faced_under_its_top_is_measured_with_little_work() {
     let base = PartCheckOptions::default();
@@ -905,7 +905,7 @@ fn a_cylinder_is_cleared_by_the_faces_own_surfaces_only_clear_of_their_edges() {
     let beside = Vec3::new(57.0 + 20.0 + 3.175, 56.0, 18.0);
     assert!(says(&imported, beside, 0.004, 20.0, 3.175 - 0.009));
     assert!(!says(&loose, beside, 0.004, 20.0, 3.175 - 0.009));
-    // Vera's: a tool 0.005 over the plate's top edge at x = 0 touches neither the top nor the
+    // A tool 0.005 over the plate's top edge at x = 0 touches neither the top nor the
     // side, and may be 0.005 into the gap between them where they meet to within 0.01.
     let over = Vec3::new(1.0, 56.0, 18.0);
     assert!(says(&imported, over, 0.005, 10.0, 3.0));
@@ -958,7 +958,7 @@ fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
     assert!(over(0.0, 2.5 * walk) && !over(0.0, 1.5 * walk));
     // A real gap of 0.004 is held to 0.004 and the walk, not to 0 and not to more.
     assert!(!over(0.004, 0.008 + 1.5 * walk) && over(0.004, 0.008 + 2.5 * walk));
-    // Vera's: two planes 0.01 apart at the edge, the tool 0.005 into the gap, or just above it.
+    // Two planes 0.01 apart at the edge, the tool 0.005 into the gap, or just above it.
     assert!(!over(0.01, 0.005) && !over(0.01, 0.02 + 1.5 * walk) && over(0.01, 0.02 + 2.5 * walk));
 }
 
@@ -1053,7 +1053,7 @@ fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still
 #[test]
 fn a_chamfer_mill_flush_on_its_chamfer_is_cleared_whole() {
     // Its side lies along the face at every height, so only thin bands clear it: a thousand a
-    // pose, a ninth of the time its search takes (Simone, 2026-12-23).
+    // pose, a ninth of the time its search takes.
     let base = PartCheckOptions::default();
     let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
     let (corner, side) = (Vec2::new(40.0, 15.0), Vec2::new(35.0, 20.0));
@@ -1113,7 +1113,7 @@ fn a_ball_finishing_over_a_dome_of_a_loose_body_is_still_cleared_whole() {
 #[test]
 #[ignore = "timing, run by hand"]
 fn time_an_adaptive_like_check_on_the_exact_part_and_on_facets() {
-    // A 9.525 flat at 0.5 stock to leave, like George's 3D Adaptive, gouges only (Simulate's).
+    // A 9.525 flat at 0.5 stock to leave, like a 3D Adaptive, gouges only (Simulate's).
     let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
     let r = 9.525 / 2.0;
     let ring = |rad: f64, z: f64| {
@@ -1366,7 +1366,7 @@ fn a_cylinder_lying_across_the_tool_is_missed_only_where_no_point_of_it_is_in_th
 
 #[test]
 fn a_shank_corner_touching_a_round_past_the_tolerance_is_found_and_within_it_is_cleared() {
-    // Verify Vera on #547: the shank's bottom outer corner meeting a round of the part (its
+    // The shank's bottom outer corner meeting a round of the part (its
     // axis through the corner, so the corner is its deepest point) at 1.2 × the tolerance must
     // be found; shrunk by the whole tolerance it was cleared (the shrunk corner stands √2 × the
     // tolerance off). At 0.9 × it is within the tolerance and cleared.
@@ -1502,7 +1502,7 @@ fn walked_most(s: &crate::bound::SurfaceBound, a: Vec3, b: Vec3, n: usize) -> f6
 
 #[test]
 fn no_point_of_a_line_is_further_from_a_surface_than_its_bound_says() {
-    // Vera's check of the bound an edge's walked line is measured with: 10,000 points of each
+    // A check of the bound an edge's walked line is measured with: 10,000 points of each
     // line never further from the surface than it, on random planes, cylinders, cones and
     // spheres, with lines near the surface, crossing it, and chords that dip inside it (a
     // cylinder's or sphere's concave side, worst at the middle).
@@ -1667,7 +1667,7 @@ fn down_the_bore(into: f64) -> Toolpath {
 
 #[test]
 fn a_bore_finished_to_size_is_cleared_whole_with_a_chamfered_mouth_too() {
-    // Comparison part 10 (2026-12-22): a bore op of 74 moves took 145.7 s and 3 M cells of the
+    // A bore op of 74 moves took 145.7 s and 3 M cells of the
     // Post's 150 s. The kernel holds the chamfer's cone on a spline, so no pose of a tool standing
     // in the hole (its flutes reach past the mouth) was cleared whole.
     let base = PartCheckOptions::default();
@@ -1716,7 +1716,7 @@ fn a_tool_in_a_chamfered_hole_too_low_or_too_wide_for_the_chamfer_is_not_cleared
 
 #[test]
 fn a_counterbore_cut_a_hair_past_its_floor_or_wall_is_cleared_whole() {
-    // Comparison row 131 (2026-12-22): counterbores took 66.5 s and 3.2 M cells of a Post. Their
+    // Counterbores took 66.5 s and 3.2 M cells of a Post. Their
     // depth, typed 0.394 in for a 10 mm floor, goes 0.0076 into the part: inside the tolerance, so
     // no finding, but no pose on the floor was cleared whole.
     let base = PartCheckOptions::default();
@@ -2055,7 +2055,7 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         println!("{off} off the bosses at {z}: all facets {} cells {:?}, bare {} cells {:?}, hits {:?}", want.1, want.2, got.1, got.2, want.0);
         assert_eq!(got.0, want.0, "{off} off at {z}");
         // Clear along a bare slope, a tool position takes few looks: a die block with 108 bare
-        // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
+        // faces was still being checked after an hour and a half.
         // (Each of the 64 pieces the check is cut in looks for its own stretches: 3,540 at most.)
         assert!(!want.0.is_empty() || got.1 < 5_000, "{off} off at {z}: {} cells", got.1);
     }
@@ -2438,7 +2438,7 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let beside = part.most_at(Vec3::new(41.0, 31.0, 21.0)) - 3.0_f64.sqrt();
     assert!(beside > 0.1, "the corner's own allowance is not read beside it: {beside}");
 
-    // One far looser (.87 mm, SurfCAM row 39) in a corner of the same faces' long facets: right by
+    // One far looser (.87 mm) in a corner of the same faces' long facets: right by
     // it, and a part's length away the faces that run to it are measured closely again.
     let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
         let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
@@ -2613,7 +2613,7 @@ fn beside_one_plain_face_the_distance_is_the_kernels_own_to_a_hair() {
 
 #[test]
 fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
-    // Comparison part 10's bores: a bottom typed 0.0109 mm past the floor, 237 s of a Post.
+    // Bores with a bottom typed 0.0109 mm past the floor, 237 s of a Post.
     let base = PartCheckOptions::default();
     let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
     let (top, floor) = (19.05, 9.05);
@@ -2804,7 +2804,7 @@ fn gouges_going(from: [f64; 3], to: [f64; 3]) -> Vec<solidcraft_cam_sim::SimEven
 }
 
 /// A plunge .750 in through a plate stands .236 in from its nearest face, the one below; the depth
-/// said is the .750 it went in (SurfCAM row 215: .750 in below a floor, said as .250 in deep).
+/// said is the .750 it went in (it was .750 in below a floor, said as .250 in deep).
 #[test]
 fn a_plunge_through_a_floor_reads_how_far_it_went_in() {
     for e in gouges_going([20.0, 20.0, 30.0], [20.0, 20.0, 25.0 - 19.05]) {
@@ -3000,7 +3000,7 @@ fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
 }
 
 /// A round flange with a hub standing on it, a small corner radius (0.5) where the hub meets the
-/// floor, read from a STEP 0.01 loose: SurfCAM's row 18 a quarter of the size.
+/// floor, read from a STEP 0.01 loose.
 fn hub_on_a_flange() -> solidcraft_kernel::Body {
     through_step(&hub(), "0.01")
 }
@@ -3013,7 +3013,7 @@ fn hub() -> solidcraft_kernel::Body {
 
 #[test]
 fn a_sharp_cutter_in_a_corner_radius_is_found_as_deep_as_it_goes_and_quickly() {
-    // SurfCAM's row 18: a .750 flat finishing round a hub whose model has a .020 corner radius cuts
+    // A .750 flat finishing round a hub whose model has a .020 corner radius cuts
     // .0082 into it. The check took three minutes over that one pass.
     let base = PartCheckOptions::default();
     let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
@@ -3167,7 +3167,7 @@ fn only_an_inside_corner_radius_is_why_the_tool_cuts_in() {
     }
 }
 
-/// Row 18's bore rough, look-alike: a 1.0 flat going round a 4.0 bore .012 off its wall, level by
+/// A bore rough: a 1.0 flat going round a 4.0 bore .012 off its wall, level by
 /// level, past the chamfer at the bore's top.
 fn bore_with_a_chamfer() -> solidcraft_kernel::Body {
     let round = |r: f64, z: f64, h: f64| cylinder(Vec3::new(0.0, 0.0, z), Vec3::Z, r, h).unwrap();
@@ -3301,7 +3301,7 @@ fn block_with_a_spline_hole(wobble: f64, lean: f64) -> solidcraft_kernel::Body {
 }
 
 /// Every triangle a part is measured on stands no further off its face than the check allows for
-/// there, on the kinds of faces files come with (Verify Vera, 2026-12-26: a false red, some faces
+/// there, on the kinds of faces files come with (a false red, some faces
 /// thought to be drawn off their shape).
 #[test]
 fn no_triangle_stands_further_off_its_face_than_is_allowed_for() {
@@ -3396,8 +3396,8 @@ fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
 
 /// A plate with a corner taken out of it, roughed there with stock left, its top (which runs round
 /// two sides of that corner) and its front without facets: a tool roughing beside a big flat face
-/// without facets crosses its plane at every move, and the exact part was asked at each (a Fusion
-/// job's Adaptive rough, 2026-12-25: 11 million points in an hour, one toolpath not done).
+/// without facets crosses its plane at every move, and the exact part was asked at each (an
+/// Adaptive rough: 11 million points in an hour, one toolpath not done).
 #[test]
 fn a_rough_beside_a_flat_face_without_facets_leaves_the_exact_part_alone() {
     let base = PartCheckOptions::default();
@@ -3683,7 +3683,7 @@ fn block_with_an_inside_corner() -> solidcraft_kernel::Body {
     solidcraft_kernel::boolean(&block, &step, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
 }
 
-/// Verify Vera's looks of 2026-12-26 for telling a point's side by the nearest face: right in a
+/// Looks for telling a point's side by the nearest face: right in a
 /// sharp inside corner, at a thin fin's edge and at a loose corner out of a STEP file a real
 /// .005 in gouge stays red, and a clear pass stays clean.
 #[test]

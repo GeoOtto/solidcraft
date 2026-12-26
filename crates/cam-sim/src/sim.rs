@@ -712,7 +712,7 @@ fn straight_up(before: &Span, span: &Span, after_climb: bool) -> bool {
     let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
     span.rapid
         && (!before.rapid || after_climb)
-        // A shop part (2026-12-22): an engraving's stroke lifts out of the line it
+        // A shop part: an engraving's stroke lifts out of the line it
         // cut inside its one move, and read "the flutes hits the part".
         && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
         && span.fixed_axis()
@@ -803,7 +803,7 @@ pub struct PartCheckOptions {
     /// (`cam_surface::verify`, a failing move never handed on), so on its cuts the shank and
     /// holder are left out too. Only for a tool that proof draws whole: no shaft sections, a neck
     /// no wider than the shank, no taper. Only the caller knows which strategies run that proof
-    /// (Vera, 2026-12-20: keyed per strategy); off by default.
+    /// (keyed per strategy); off by default.
     #[serde(default)]
     pub whole_tool_on_cuts: bool,
     /// The most work the check does for one toolpath ([`work`]), after which the moves it has not
@@ -1760,7 +1760,7 @@ pub(crate) struct PartSeen<'a> {
 /// [`check_part_on_cores`] for an operation asked to take material off the part (`cuts`: a tap's
 /// thread, a hole chamfer): only the flutes may be in it. The shank, a neck and the holder are
 /// checked against the part as modelled, so a tap's shank wider than its drilled hole is a hit
-/// however wide the thread is (Verify Vera, 2026-12-23).
+/// however wide the thread is.
 ///
 /// # Errors
 /// As [`check_part`].
@@ -2319,7 +2319,7 @@ impl PartPlan {
         };
         allowed.shrinks.iter().any(|&(up, inward)| {
             // (A cone only as wide as it is within reach of the band. Taken as wide as at its top,
-            // the holder's nose running along George's part was searched at 1.16 million poses.)
+            // the holder's nose running along a part was searched at 1.16 million poses.)
             let widest = |a: f64, b: f64| {
                 let near = pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up);
                 near.map(|p| p.2.max_radius_in(a - up, b + up)).fold(0.0, f64::max) - inward
@@ -2551,7 +2551,7 @@ impl PartPlan {
                     // The big plate's Steep and Shallow: a shank as wide as the flutes, searched along
                     // every deep wall it runs beside at no distance, took most of the check.
                     // The holder too, and a wider shank, where the strategy proved the whole tool
-                    // (Iggy 2026-12-20: what of our own cutting moves is still searched).
+                    // (what of our own cutting moves is still searched).
                     let proved =
                         flutes_left_out && !span.rapid && (self.whole_tool_proved || (*part_kind == ToolPart::Shank && self.shank_in_flutes));
                     let seen = if *part_kind == ToolPart::Flutes { to_flutes.or(part) } else { part };
@@ -2559,7 +2559,7 @@ impl PartPlan {
                         // Up out of its own cut the flutes start as deep in the part as that cut
                         // was asked to go (stock below nothing), and are no deeper there: an
                         // engraving with a tool narrower somewhere up its holder, which no one
-                        // look clears, read "RAPID into the part" (a shop part, 2026-12-25).
+                        // look clears, read "RAPID into the part" (a shop part).
                         let lifts = *part_kind == ToolPart::Flutes && self.lifts.get(k).copied().unwrap_or(false);
                         let (r, a) = match (grow, lifts) {
                             (true, _) => (radial, axial),
@@ -2763,8 +2763,8 @@ impl PartPlan {
 
     /// Gives each hit of the flutes on a move down the tool's axis the depth it went in by: the
     /// nearest face of a floor drilled through is the one below, and .750 in down was said as .250
-    /// deep (SurfCAM row 215). Only where the tool's center goes into the solid: a side that
-    /// scrapes a wall all the way down is as deep as the wall is near (Verify Vera, 2026-12-24).
+    /// deep. Only where the tool's center goes into the solid: a side that
+    /// scrapes a wall all the way down is as deep as the wall is near.
     /// Measured over the whole move once every piece is in, so the pieces it was cut in don't show.
     fn measure_down(
         &self,

@@ -1,10 +1,10 @@
 //! For the log only: how often the ways the check has of telling a point's side are wrong on the
 //! part itself. A few points are taken a known depth into and out of each face, along the face's
 //! own direction, and asked of the kernel and of the check. It says counts by kind of face and
-//! never a size or a place (Verify Vera, 2026-12-26: a run on a part with a false red must also
+//! never a size or a place (a run on a part with a false red must also
 //! look for metal read as air, which hides a gouge).
 //!
-//! On a part of some hundred spline faces it takes minutes (row 39: 220 s), so it is made only in
+//! On a part of some hundred spline faces it takes minutes (220 s on one), so it is made only in
 //! an app started with [`ASKED_FOR`] set.
 
 use std::collections::BTreeMap;

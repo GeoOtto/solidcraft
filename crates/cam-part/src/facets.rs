@@ -3,8 +3,8 @@
 //!
 //! A part check asks the signed distance at many points where the tool runs along the part's
 //! walls; on the exact part each such point is a kernel classification (a ray cast through the
-//! faces), milliseconds a point, and a 3D Adaptive along a plate's walls never finished (George's
-//! a big plate, 2026-12-09). George chose facets within tolerance for everything (2026-12-08), so:
+//! faces), milliseconds a point, and a 3D Adaptive along a plate's walls never finished on a
+//! big plate. So everything is asked of facets within tolerance:
 //!
 //! - the part is meshed at `chord` (a small share of the check's tolerance), and the mesh is used
 //!   only when it is closed and consistently turned (every edge between exactly two triangles,
@@ -14,8 +14,8 @@
 //!   along that face (a face whose facets do not hold together is left bare too): a point nearer the facets than the bare face is measured as ever, one
 //!   nearer the bare face by that face's own surface bound, its side told by a ray that keeps
 //!   clear of every bare face; where neither says, the exact part is asked at that point. One such
-//!   face, or one flat facet, used to send the whole part to the exact faces (SurfCAM row 39's die
-//!   block, 2026-12-22: a Post not done in sixteen minutes);
+//!   face, or one flat facet, used to send the whole part to the exact faces (an imported die
+//!   block: a Post not done in sixteen minutes);
 //! - the distance to the mesh is signed by the angle-weighted pseudo-normal at its nearest
 //!   point (vertex, edge or face), which is exact for a closed mesh;
 //! - the mesh stands off the true surface by at most `chord` (the mesher's promise) and the
@@ -92,7 +92,7 @@ const LOOK_STEPS: usize = 24;
 /// The most splits one bound of a bare spline face takes: past it the bound so far stands, and
 /// where that says too little the exact part does. Where a mesh's open edge is asked whether it
 /// lies along a bare face the bound so far may let a gap count as lying along it: it only runs out
-/// within a few slacks of that face, too near for a gap that matters (Verify Vera, 2026-12-23).
+/// within a few slacks of that face, too near for a gap that matters.
 const GAP_SPLITS: usize = 150;
 
 /// The most splits of a bare spline face's patches one look past it takes.
@@ -106,7 +106,7 @@ const MOST_BALLS: usize = 16;
 const HELD_AGAINST: usize = 32;
 
 /// How many more of those points must say one thing of a piece than the other before it is taken:
-/// on a faulty body the kernel tells a single point wrong here and there (SurfCAM row 39).
+/// on a faulty body the kernel tells a single point wrong here and there.
 const HELD_BY: usize = 3;
 
 /// Where on a facet they are taken, as shares of its corners: a piece of one facet or two has
@@ -409,7 +409,7 @@ impl FacetSolid {
     /// never above the true one, so the stock is never smaller than the body, and at most twice
     /// the slack below it (2 × (`chord` + the body's tolerance) each). The exact part is not
     /// asked anywhere: a stock's columns cross the surface in steps of a hundredth of a cell, and
-    /// asking it at each took hours on an imported body (George, 2026-12-22). A mesh body (an
+    /// asking it at each took hours on an imported body. A mesh body (an
     /// STL) is read on its own triangles.
     ///
     /// # Errors
@@ -592,7 +592,7 @@ impl FacetSolid {
             return false;
         }
         // Only the few faces whose surface may come that near are solved for: a die block with 108
-        // bare faces (SurfCAM row 39) had all of them solved for at every point.
+        // bare faces had all of them solved for at every point.
         let Some(m) = self.exact.members.get(i) else { return false };
         let near: Vec<usize> = b.bare.iter().copied().filter(|&f| !(bare_gap(m, &[f], p, 2.0 * b.slack) > b.slack)).collect();
         near.is_empty() || self.exact.member_distance(i, &near, p).is_some_and(|d| d > b.slack)
@@ -635,7 +635,7 @@ impl FacetSolid {
                         if at.high >= 0.0 {
                             // The solve gives the distance to a point on the face, so it may be
                             // too far but never too near: the low end reads as deep as the truth
-                            // or deeper, never shallower (Verify Vera, 2026-12-23).
+                            // or deeper, never shallower.
                             at.low = at.low.max(least.min(-most) - b.slack);
                         } else {
                             at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
@@ -652,7 +652,7 @@ impl FacetSolid {
 
     /// The signed distance at `p` where each body the facets leave open has one plain face there
     /// ([`Facets::beside_one_face`]): NaN where one has not, or where what is left open may still
-    /// be a gouge or not. A tool a hair under a floor (0.0004 in, George's comparison part 10)
+    /// be a gouge or not. A tool a hair under a floor (0.0004 in)
     /// is all over in the band the facets leave open, and the kernel took minutes over it.
     fn settled_by_one_face(&self, p: Vec3, whole: Reading) -> f64 {
         let mut best = (f64::INFINITY, f64::INFINITY);
@@ -678,7 +678,7 @@ impl FacetSolid {
     /// Which side the point is on the facets say, or, in the band about the surface where they
     /// cannot, the way it is off its nearest point ([`Facets::side_off`]). Asking the whole part
     /// is some 20 times the work, and a real cut's depth is found from thousands of points close
-    /// together (63,214 round one small corner radius, SurfCAM's row 18).
+    /// together (63,214 round one small corner radius).
     fn settled_by_near_faces(&self, points: &[Vec3]) -> Vec<f64> {
         let mut out = vec![f64::NAN; points.len()];
         let ([b], [m]) = (self.bodies.as_slice(), self.exact.members.as_slice()) else { return out };
@@ -929,7 +929,7 @@ impl FacetSolid {
 
 /// The kernel's stop over the work of this thread, asked while a part's facets are put together:
 /// a casting has hundreds of thousands, a second or more of work after the mesher has ended
-/// (George, 2026-12-24: "Stop still doesn't work").
+/// ("Stop still doesn't work").
 struct Stopping(Option<Box<dyn Fn() -> bool>>);
 
 /// Facets, corners or edges between two looks for a stop.
@@ -2302,7 +2302,7 @@ const LEAST_WIDTH: f64 = 1e-10;
 /// The unit normal of the facet `a`, `b`, `c` (counter-clockwise seen from outside); `None` where
 /// its corners are in a line. A small needle has one too: its area alone, a millionth of a
 /// millimetre by a thousandth, would pass for none, and splitting its neighbours never gives it
-/// more, so a face with a few of them was given up (a casting picked as stock, 2026-12-25).
+/// more, so a face with a few of them was given up (a casting picked as stock).
 fn facet_normal(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
     let across = (b - a).cross(c - a);
     let long = a.dist(b).max(b.dist(c)).max(c.dist(a));
@@ -2316,7 +2316,7 @@ const FLAT_PASSES: usize = 256;
 /// Takes the facets with three corners in a line out of `tris` (no area, so no normal), the
 /// surface left where it was and as closed as before: one is a corner lying on its neighbour's
 /// longest edge, so the neighbour is split there and the flat one is gone. One flat facet used to
-/// send the whole check to the exact faces (comparison part 9, 2026-12-23: a Post not done in
+/// send the whole check to the exact faces (a Post not done in
 /// over five minutes). With `gaps` allowed, one whose longest edge is a gap's is taken out alone:
 /// the gap's edge then runs by its corner, on the same line.
 ///
@@ -2572,7 +2572,7 @@ fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
 /// The chord the mesher actually keeps to when asked for `chord` on a body of size `size` (as
 /// the mesher reads it) and exact box diagonal `diagonal`: never finer than a millionth of the
 /// body (`MeshTolerance`), so a part over a metre or so is meshed coarser than asked, and its
-/// slack must allow for that (Vera on #396).
+/// slack must allow for that.
 fn meshed_chord(chord: f64, size: f64, diagonal: f64) -> f64 {
     let size = if size.is_finite() { size.max(0.0) } else { 0.0 };
     let diagonal = if diagonal.is_finite() { diagonal.max(0.0) } else { 0.0 };
