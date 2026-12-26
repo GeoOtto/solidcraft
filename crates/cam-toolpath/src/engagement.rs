@@ -118,7 +118,7 @@ pub fn engagement_after<K: Regions>(
     let circle = Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU };
     let mut cuts: Vec<f64> = Vec::new();
     // A curve further than the radius from the centre never meets the tool's circle.
-    for s in material.curves().into_iter().filter(|s| s.distance_to(centre) <= radius + 1e-6) {
+    for s in material.curves(material.sides()).into_iter().filter(|s| s.distance_to(centre) <= radius + 1e-6) {
         for q in arc_meets_seg(&circle, &s) {
             cuts.push((q - centre).angle().rem_euclid(TAU));
         }
@@ -477,37 +477,51 @@ pub fn uncut_area_near<K: Regions>(
     tool: f64,
     disc: f64,
 ) -> Result<f64, ToolpathError> {
-    uncut_area_of(kernel, floor, removed, None, swept, centre, tool, disc)
-}
-
-/// [`uncut_area_near`], with the regions of `floor` and of `removed` laid out in `places` when
-/// it is asked at many places.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn uncut_area_of<K: Regions>(
-    kernel: &K,
-    floor: &[Region2],
-    removed: &[Region2],
-    places: Option<[&[Places<'_>]; 2]>,
-    swept: &[Seg2],
-    centre: Vec2,
-    tool: f64,
-    disc: f64,
-) -> Result<f64, ToolpathError> {
     if !(disc.is_finite() && disc > 0.0) {
         return Err(ToolpathError::Parameter { name: "radius looked round", value: disc });
     }
     let mut material = Material::new(kernel, floor, removed, swept, centre, tool)?;
-    material.places = places;
     if disc > tool {
         material.near = swept.iter().filter(|s| s.distance_to(centre) < tool + disc + 1e-9).collect();
     }
+    let sides = material.sides();
+    area_of(&material, sides, centre, disc)
+}
+
+/// The area of `floor` the tool's disc at `centre` would cut, with `removed` and all within `radius`
+/// of its edge gone: [`uncut_area_near`] with the edges of both read from grids with buckets of
+/// at least [`uncut_grid`], so that only those near the tool are looked at. A rough outline has
+/// thousands. The regions are checked already ([`check_regions`]).
+pub(crate) fn uncut_area_in_grids<K: Regions>(
+    kernel: &K,
+    [floor, removed]: [&[Region2]; 2],
+    [floor_sides, edge]: [&SegGrid; 2],
+    places: [&[Places<'_>]; 2],
+    centre: Vec2,
+    radius: f64,
+) -> Result<f64, ToolpathError> {
+    let swept = edge.near(centre, uncut_grid(radius));
+    let mut material = Material::of_checked(kernel, floor, removed, &swept, centre, radius)?;
+    material.places = Some(places);
+    let sides = [floor_sides, edge].iter().flat_map(|g| g.near(centre, radius + 1e-9)).collect();
+    area_of(&material, sides, centre, radius)
+}
+
+/// How far off an edge can matter to [`uncut_area_in_grids`].
+pub(crate) fn uncut_grid(radius: f64) -> f64 {
+    2.0 * radius + 1e-9
+}
+
+/// The area of `material` in the disc round `centre`: `sides` are the edges of its regions that may
+/// come into it.
+fn area_of<K: Regions>(material: &Material<'_, K>, sides: Vec<Seg2>, centre: Vec2, disc: f64) -> Result<f64, ToolpathError> {
     let reach = disc + 1e-9;
     let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius: disc, start: 0.0, sweep: TAU }];
     // The full circles taken, and below the pieces, by where they lie: a rough outline puts
     // thousands of them in one disc.
     let mut circles = Spots::default();
     circles.put(centre, 0);
-    for c in material.curves() {
+    for c in material.curves(sides) {
         if c.distance_to(centre) > reach {
             continue;
         }
@@ -664,9 +678,14 @@ impl<'a, K: Regions> Material<'a, K> {
         Ok(Material { kernel, floor, removed, near, radius, places: None, covered: Cell::new(0) })
     }
 
-    /// Every curve that can carry the material's boundary near the tool.
-    fn curves(&self) -> Vec<Seg2> {
-        let mut out: Vec<Seg2> = self.floor.iter().chain(self.removed).flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect();
+    /// The edges of its regions.
+    fn sides(&self) -> Vec<Seg2> {
+        self.floor.iter().chain(self.removed).flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect()
+    }
+
+    /// Every curve that can carry the material's boundary near the tool: `out`, its regions' edges
+    /// there, and the sweep's.
+    fn curves(&self, mut out: Vec<Seg2>) -> Vec<Seg2> {
         for s in &self.near {
             out.extend(sweep_boundary(s, self.radius));
         }
@@ -779,6 +798,7 @@ mod span_tests {
         };
         let floor_sides = grid(&mut floor.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()));
         let (walls, swept) = (grid(&mut sides.iter().copied()), grid(&mut sides.iter().copied()));
+        let (wide_floor, wide_edge) = (crate::adaptive::sides_near(&floor, r), crate::adaptive::sides_near(&prev, r));
         let places = [&floor, &prev].map(|of| of.iter().map(Places::new).collect::<Vec<_>>());
         let places = [places[0].as_slice(), places[1].as_slice()];
         let mut bites = 0;
@@ -791,7 +811,8 @@ mod span_tests {
                 bites += usize::from(quick > 0.05);
             }
             if k % 6 == 0 {
-                let quick = uncut_area_of(&kernel, &floor, &prev, Some(places), &sides, at, r, r).unwrap();
+                let quick = uncut_area_in_grids(&kernel, [&floor, &prev], [&wide_floor, &wide_edge], places, at, r).unwrap();
+                assert_eq!(quick, uncut_area(&kernel, &floor, &prev, &sides, at, r).unwrap(), "at {at:?}");
                 let disc = [Region2 { outer: Loop2::circle(at, r), holes: Vec::new() }];
                 let left = crate::remaining::combine(&kernel, &floor, &crate::remaining::grown(&kernel, &prev, r).unwrap(), BoolOp::Cut).unwrap();
                 let left = crate::remaining::meet(&kernel, &left, &disc).unwrap();

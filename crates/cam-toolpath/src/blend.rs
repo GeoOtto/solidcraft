@@ -206,20 +206,9 @@ pub(crate) fn blend_from_edge(
 ) -> Result<Option<Vec<Pass>>, ToolpathError> {
     // The field smoothed over the rounding radius: its levels bend round where the plain blend
     // folds (the chevrons where the wall's corners and the island pull at once).
-    let mut made = None;
-    let sm = SMOOTH_ROUNDS * round;
-    let circle = CIRCLE_SHARE;
     let ends = Ends::islands(piece);
     let Some(grid) = Grid::new(piece, &ends, s, stop)? else { return Ok(None) };
-    'tries: for c in [circle, 0.0] {
-        for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
-            made = passes_between(&grid, &ends, r, s, rnd, smooth, c, stop)?;
-            if made.is_some() {
-                break 'tries;
-            }
-        }
-    }
-    let Some(mut made) = made else { return Ok(None) };
+    let Some(mut made) = roundest_between(&grid, &ends, r, s, round, stop)? else { return Ok(None) };
     if !trim {
         return Ok(Some(made));
     }
@@ -235,16 +224,22 @@ pub(crate) fn blend_from_edge(
 /// (a band of even width spaces its passes evenly). The first pass is the cut edge itself, the
 /// last the walls.
 pub(crate) fn blend_band(piece: &Region2, ends: &Ends, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
-    let sm = SMOOTH_ROUNDS * round;
     let Some(grid) = Grid::new(piece, ends, s, stop)? else { return Ok(None) };
-    for c in [CIRCLE_SHARE, 0.0] {
-        for (rnd, smooth) in [(round, sm), (0.0, sm), (0.0, 0.0)] {
-            if let Some(made) = passes_between(&grid, ends, r, s, rnd, smooth, c, stop)? {
-                return Ok(Some(made));
-            }
-        }
+    roundest_between(&grid, ends, r, s, round, stop)
+}
+
+/// [`passes_between`] as round as it can be had: toward circles and with its corners rounded to
+/// `round` first, plain last. Mostly the first way does. Where it doesn't, the rest are worked out
+/// side by side, and the first of them in that order is taken.
+fn roundest_between(grid: &Grid<'_>, ends: &Ends, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
+    let sm = SMOOTH_ROUNDS * round;
+    let made = |(circle, round, smooth): (f64, f64, f64)| passes_between(grid, ends, r, s, round, smooth, circle, stop);
+    if let Some(made) = made((CIRCLE_SHARE, round, sm))? {
+        return Ok(Some(made));
     }
-    Ok(None)
+    let rest = [(CIRCLE_SHARE, 0.0, sm), (CIRCLE_SHARE, 0.0, 0.0), (0.0, round, sm), (0.0, 0.0, sm), (0.0, 0.0, 0.0)];
+    let tried = solidcraft_cam_par::map(rest.len(), |i| rest.get(i).map_or(Ok(None), |way| made(*way)));
+    tried.into_iter().find_map(Result::transpose).transpose()
 }
 
 /// A blended pass's stretch nearer what is already cut than this share of the stepover cuts
@@ -550,7 +545,7 @@ struct Grid<'a> {
     /// How far each is from the nearer of wall and island (smoothing fades in over it).
     clear: Vec<f64>,
     /// The sides of the wall and the islands ([`level`]).
-    wall_sides: std::cell::OnceCell<Sides>,
+    wall_sides: std::sync::OnceLock<Sides>,
 }
 
 /// `f` over the piece, smoothed or not: the grid, once worked out, serves every try at the passes.
@@ -628,7 +623,7 @@ impl<'a> Grid<'a> {
             widest,
             free,
             clear,
-            wall_sides: std::cell::OnceCell::new(),
+            wall_sides: std::sync::OnceLock::new(),
         }))
     }
 
