@@ -900,7 +900,7 @@ fn picking_another_setup_lets_the_check_end_the_toolpath_it_is_on() {
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
     let at_time = |t: f64| {
-        let _ = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |_| {});
+        ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |_| {}).textures_delta.clear();
     };
     let on = |h: &crate::scenario::Harness, done: usize| {
         let run = &h.app.manufacture_actions.check.running.as_ref().unwrap().run;
