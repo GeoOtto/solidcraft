@@ -553,6 +553,9 @@ pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut U
 /// control column and the row grows to hold every line, so a long value is never clipped.
 /// One line keeps the 28 pt row. Tokens: `row, font_label, form_ink, space_8`.
 pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
+    if let Some(unit) = box_unit(ui).filter(|unit| !unit.is_empty()).map(str::to_owned) {
+        return value_beside_boxes(ui, text, value, &unit);
+    }
     let t = Tokens::get();
     let font = egui::FontId::proportional(t.font_label);
     let width = dimension(ui.available_width());
@@ -562,6 +565,28 @@ pub fn value_row(ui: &mut Ui, text: &str, value: &str) -> Response {
     let lines = ui.painter().layout(value.to_owned(), font, t.form_ink, value_width).size().y;
     let height = row_height().max(lines + t.space_8);
     sized_row(ui, text, height, |ui| ui.add(egui::Label::new(RichText::new(value).size(t.font_label).color(t.form_ink)).wrap()))
+}
+
+/// A [`value_row`] in the place of one of a [`boxes_row`]'s boxes: the value and its unit stand where
+/// the boxes have theirs, with no box, since it can't be typed. A long value in a narrow panel takes
+/// the room a box would leave at its edges.
+fn value_beside_boxes(ui: &mut Ui, text: &str, value: &str, unit: &str) -> Response {
+    let t = Tokens::get();
+    let (most, gap) = if tight_box(ui) { (t.space_4, t.space_2) } else { (t.form_inset.round(), t.space_4) };
+    sized_row(ui, text, row_height(), |ui| {
+        let (at, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), egui::Sense::hover());
+        let words = ui.painter().layout_no_wrap(value.to_owned(), egui::FontId::monospace(t.font_label), t.form_ink);
+        let named = ui.painter().layout_no_wrap(unit.to_owned(), egui::FontId::proportional(t.font_small), t.form_dim);
+        let spare = at.width() - words.size().x - gap - named.size().x;
+        let inset = (spare / 2.0).clamp(0.0, most);
+        let unit_at = egui::pos2(at.right() - inset - named.size().x, at.center().y - named.size().y / 2.0);
+        ui.painter().galley(egui::pos2(at.left() + inset, at.center().y - words.size().y / 2.0), words, t.form_ink);
+        if spare >= 0.0 {
+            ui.painter().galley(unit_at, named, t.form_dim);
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{value} {unit}")));
+        response
+    })
 }
 
 /// Semantic ink for a form's explanatory message.

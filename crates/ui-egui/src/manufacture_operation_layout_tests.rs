@@ -537,3 +537,26 @@ fn bare_job(lost: bool) -> (SolveApp, String) {
     }
     (app, setup)
 }
+
+/// A tap's feed per turn is its own pitch, whatever feed is typed, with places enough to tell 13
+/// threads an inch from a 2 mm pitch.
+#[test]
+fn a_taps_feed_per_turn_is_its_pitch_to_five_places() {
+    let (mut app, setup) = job();
+    let mut chip = |pitch: Option<f64>, feed: &str| {
+        let doc = &app.session.doc;
+        let (mut tap, number) = (json!(doc.manufacture.tool("tap").expect("the tap")), doc.manufacture.tools.len() + 10);
+        let id = format!("tap{number}");
+        (tap["id"], tap["number"], tap["thread_pitch"]) = (json!(id), json!(number), json!(pitch));
+        app.run("cam.tools.add", json!({"tools": [tap]})).expect("a tap of this pitch");
+        let mut f = form(&mut app, &setup, StrategyChoice::Drill, &id);
+        f.spindle_rpm = "500".into();
+        f.set_feed_text(feed.into());
+        link_speeds(&app.session.doc, &mut f);
+        f.links.chip
+    };
+    assert_eq!(chip(Some(25.4 / 13.0), "38.46"), "0.07692");
+    assert_eq!(chip(Some(2.0), "38.46"), "0.07874");
+    assert_eq!(chip(Some(0.5), "10"), "0.01969", "the feed typed is not what it cuts at");
+    assert_eq!(chip(None, "10"), "0.02", "no pitch to go by");
+}
