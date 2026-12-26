@@ -1229,6 +1229,63 @@ fn contour3d_cuts_only_the_boss_sides() {
     assert!(cuts(&ss) > cuts(&t), "steep and shallow {} vs contour {}", cuts(&ss), cuts(&t));
 }
 
+/// Two bosses `height` tall on a plate, contoured `stepdown` at a time with a 1/8 ball with .500
+/// flutes out of raw stock, with a clamp beside the part or none: the toolpath's lifts out of a
+/// cut, how many of them go up in two rapids, and what the check says of rapids through stock.
+fn lifts_between_two_bosses(height: f64, stepdown: f64, clamp: bool) -> (usize, usize, Vec<Value>) {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for x in [10, 24] {
+        let boss = json!({"length": 10, "width": 10, "height": height, "corner": [x, 15, 10], "operation": "join", "targets": ["Part"]});
+        run(&mut s, "solid.box", boss);
+    }
+    run(&mut s, "solid.box", json!({"length": 6, "width": 40, "height": 60, "corner": [70, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    let mut ball = end_mill();
+    (ball["kind"], ball["diameter"], ball["corner_radius"]) = (json!("ball_end_mill"), json!(3.175), json!(1.5875));
+    ball["shaft_diameter"] = json!(3.175);
+    (ball["flute_length"], ball["shoulder_length"], ball["body_length"]) = (json!(12.7), json!(12.7), json!(60.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let mut kind = steep_shallow();
+    kind["strategy"] = json!("contour3d");
+    (kind["passes"]["top"], kind["passes"]["stepdown"]) = (json!(11.0 + height), json!(stepdown));
+    (kind["passes"]["clearance_height"], kind["passes"]["retract_height"]) = (json!(26.0 + height), json!(16.0 + height));
+    let op = add_op(&mut s, &setup, kind);
+    if clamp {
+        run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    }
+    let st = s.world_state().unwrap();
+    let (t, _, _) = toolpath_of(&s, &st, &op).unwrap();
+    let moves: Vec<&Move> = t.moves.iter().filter(|m| !m.kind.is_marker()).collect();
+    let up = |a: &Move, b: &Move| b.kind == MoveKind::Rapid && b.to[2] > a.to[2] && (a.to[0] - b.to[0]).hypot(a.to[1] - b.to[1]) < 1e-9;
+    let lifts = moves.windows(2).filter(|w| w[0].kind != MoveKind::Rapid && up(w[0], w[1])).count();
+    let twice = moves.windows(3).filter(|w| up(w[0], w[1]) && up(w[1], w[2])).count();
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let said = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let rapids = said["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "rapid_into_stock").cloned().collect();
+    (lifts, twice, rapids)
+}
+
+/// A low hop taken up over the stock on its way leaves the cut in one lift. In two, only the first
+/// comes right after a feed, and the stock check can read the second as a rapid through stock that
+/// stands over the flutes. A fixture brings two lifts out where there were none: the link height
+/// goes over it, so hops that stay low are quicker more often.
+#[test]
+fn a_3d_contour_lifts_out_of_its_cut_in_one_rapid_with_a_fixture_or_none() {
+    // Steps the flutes reach and steps deeper than them.
+    for (height, stepdown) in [(16.0, 2.5), (28.0, 14.0)] {
+        for clamp in [false, true] {
+            let (lifts, twice, rapids) = lifts_between_two_bosses(height, stepdown, clamp);
+            let case = format!("{height} tall, {stepdown} a step, clamp: {clamp}");
+            assert!(lifts >= 3, "{case}: {lifts} lifts");
+            assert_eq!(twice, 0, "{case}: lifts in two rapids, of {lifts}");
+            assert!(rapids.is_empty(), "{case}: {rapids:?}");
+        }
+    }
+}
+
 /// The lowest end of a rapid that goes down, or `None` with none.
 fn lowest_rapid_down(t: &Toolpath) -> Option<f64> {
     let mut at: Option<[f64; 3]> = None;
