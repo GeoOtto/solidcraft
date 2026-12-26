@@ -403,7 +403,7 @@ fn a_contour_cuts_each_loop_on_its_own_side() {
     let make = |s: Strategy, comp: Compensation, g: &Geometry| generate(&K, &setup(), &comp_op(s, comp), &tool(), g).unwrap();
     let one = |r: &Region2| Geometry { regions: vec![r.clone()], ..Default::default() };
     let all = Geometry {
-        by_side: loops.iter().map(|(side, r)| solidcraft_cam_toolpath::SideGroup { side: *side, geometry: one(r) }).collect(),
+        by_side: loops.iter().map(|(side, r)| solidcraft_cam_toolpath::SideGroup { side: *side, geometry: one(r), body: "Part".into() }).collect(),
         ..Default::default()
     };
     let tab_at = |points: Vec<[f64; 3]>| Some(Tabs { placement: TabPlacement::At { points }, height: 1.0, width: 6.0, ramp: false });
@@ -438,6 +438,72 @@ fn a_contour_cuts_each_loop_on_its_own_side() {
     let named = |f: &&Finding| matches!(f.kind, FindingKind::LeftUncut { .. } | FindingKind::TooNarrow { .. });
     let red = some.findings.iter().find(named).expect("the slot is named");
     assert!(red.at[0] <= 60.0, "{red:?}");
+}
+
+#[test]
+fn a_boss_cut_from_outside_in_a_pocket_cut_from_inside_keeps_its_passes_in_the_pocket() {
+    // Verify Vera, 2026-12-26: a 60 x 40 pocket and a 10 round boss in it, roughed round with many
+    // stepovers. The outer passes run far past the pocket's walls: nothing is cut there.
+    use solidcraft_cam_toolpath::SideGroup;
+    let off = |p: [f64; 3], [x0, y0, x1, y1]: [f64; 4]| (x0 - p[0]).max(p[0] - x1).max(0.0).hypot((y0 - p[1]).max(p[1] - y1).max(0.0));
+    let boss = |x: f64| region(circle(v(x, 20.0), 5.0), vec![]);
+    let make = |stepovers: u32, wall: Geometry, x: f64| {
+        let strategy = Strategy::Contour2d {
+            edges: vec!["Part::e1".into()],
+            passes: passes(0.0, -5.0, 5.0, 8.0),
+            side: Side::Outside,
+            stepovers,
+            finish_passes: 0,
+            finish_stepover: 0.0,
+            tabs: None,
+            entry: None,
+            open_chain: false,
+            sides: vec![],
+        };
+        let round = Geometry { regions: vec![boss(x)], top: Some(0.0), ..Default::default() };
+        let group = |side, geometry| SideGroup { side, geometry, body: "Part".into() };
+        let by_side = vec![group(Side::Inside, wall), group(Side::Outside, round)];
+        generate(&K, &setup(), &op(strategy), &tool(), &Geometry { by_side, ..Default::default() }).unwrap()
+    };
+    let low = |tp: &Toolpath| tp.moves.iter().filter(|m| m.to[2] < -4.9).map(|m| m.to).collect::<Vec<_>>();
+    let in_pocket = |tp: &Toolpath| {
+        let low = low(tp);
+        assert!(low.iter().any(|p| (p[0] - 15.0).hypot(p[1] - 20.0) < 10.1), "the boss is gone round: {:?}", tp.findings);
+        for p in low {
+            assert!(p[0] > 4.98 && p[0] < 55.02 && p[1] > 4.98 && p[1] < 35.02, "{p:?} is in the wall");
+        }
+    };
+    let pocket = |outline: Loop2| Geometry { regions: vec![region(outline, vec![])], top: Some(0.0), ..Default::default() };
+    let square = rect(0.0, 0.0, 60.0, 40.0);
+    in_pocket(&make(6, pocket(square.clone()), 15.0));
+
+    // The outline of another CAD's file: its corners miss each other by a hair, and still count. Of one
+    // with a side missing it is said that nothing keeps the boss's pass out of its wall.
+    let loose = |gap: f64| {
+        let side = |s: &Seg2| Seg2::Line { a: s.start(), b: s.end() + (s.start() - s.end()).normalized().unwrap() * gap };
+        Loop2 { segs: square.segs.iter().map(side).collect() }
+    };
+    in_pocket(&make(6, pocket(loose(0.004)), 15.0));
+    let mut three_sides = square.clone();
+    three_sides.segs.pop();
+    let torn = make(1, pocket(three_sides), 15.0);
+    let said = |f: &Finding| matches!(&f.kind, FindingKind::PartNotKept { .. });
+    assert!(torn.findings.iter().any(said), "{:?}", torn.findings);
+
+    // Open at the right: no wall is made up there, so the boss's passes run out over the open side
+    // and round the ends of the part's own walls, which they keep off.
+    let walls = [[-20.0, -20.0, 0.0, 60.0], [0.0, -20.0, 60.0, 0.0], [0.0, 40.0, 60.0, 60.0]];
+    let corners = [(-20.0, -20.0), (60.0, -20.0), (60.0, 0.0), (0.0, 0.0), (0.0, 40.0), (60.0, 40.0), (60.0, 60.0), (-20.0, 60.0)];
+    let part = region(Loop2::polygon(&corners.map(|(x, y)| v(x, y))), vec![]);
+    let obstacle = Obstacle { kind: solidcraft_cam_toolpath::probe::ObstacleKind::Part, name: "Part".into(), regions: vec![part], bottom: -10.0, top: 0.0 };
+    let open = Geometry { open_sides: vec![square.segs[1]], obstacles: vec![obstacle], ..pocket(square.clone()) };
+    let tp = make(4, open, 45.0);
+    let low = low(&tp);
+    assert!(low.iter().any(|p| p[0] > 64.0 && (p[1] > 41.0 || p[1] < -1.0)), "cut round the walls' ends: {low:?}");
+    for p in low {
+        let near = walls.iter().map(|w| off(p, *w)).fold(f64::MAX, f64::min);
+        assert!(near > 4.98, "{p:?} is {near} from the part");
+    }
 }
 
 #[test]
