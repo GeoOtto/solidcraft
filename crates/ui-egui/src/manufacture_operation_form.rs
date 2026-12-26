@@ -29,14 +29,15 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
-    Engrave, EngraveContent, FaceEnds, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Leads, Operation, OperationKind, Passes, Probe,
-    ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
-    TraceChamfer, WorkOffset,
+    Engrave, EngraveContent, FaceEnds, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Leads, LoopSide, Operation, OperationKind, Passes,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool,
+    ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -648,7 +649,15 @@ pub struct OperationForm {
     pub open_chain_set: bool,
     /// The closed-chain side (outside, inside, on) the person had before the box was ticked, put
     /// back when it is unticked (Verify Vera on #586).
-    pub closed_side: Option<usize>,
+    pub closed_side: Option<(usize, BTreeMap<String, usize>)>,
+    /// The picks of a contour's loops on another side than [`Self::side`].
+    pub(crate) sides: BTreeMap<String, usize>,
+    /// The picks whose loop has its side: a loop picked later finds its own from its wall.
+    sided: BTreeSet<String>,
+    /// The picks of loops whose wall can't be read, so their side is a guess.
+    unread_sides: BTreeSet<String>,
+    /// Whether a person chose a side, or the toolpath was saved with one.
+    pub(crate) side_set: bool,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// 3D Adaptive's rest roughing: on for a new operation (the shop rest-roughs almost every
@@ -1091,6 +1100,10 @@ impl OperationForm {
             contour_open_chain: false,
             open_chain_set: false,
             closed_side: None,
+            sides: BTreeMap::new(),
+            sided: BTreeSet::new(),
+            unread_sides: BTreeSet::new(),
+            side_set: false,
             drill_feed_height: len(ShopDefaults::default().drill_feed_above),
             drill_feed_height_unset: false,
             drill_depth: 0,
@@ -1356,7 +1369,7 @@ impl OperationForm {
                 self.face_ends = *ends;
                 self.read_passes(doc, passes);
             }
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain, sides: _ } => {
+            Strategy::Contour2d { edges, passes, side, sides, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -1368,6 +1381,14 @@ impl OperationForm {
                 self.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(doc, tabs.as_ref());
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
+                self.side_set = true;
+                self.sided = edges.iter().cloned().collect();
+                self.sides.clear();
+                for LoopSide { edge, side } in sides {
+                    if let Some(at) = SIDES.iter().position(|x| x == side).filter(|_| edges.contains(edge)) {
+                        self.sides.entry(edge.clone()).or_insert(at);
+                    }
+                }
                 self.read_passes(doc, passes);
                 // One pass at full depth is left to follow the heights. One saved deeper than the
                 // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
@@ -2412,6 +2433,7 @@ impl OperationForm {
                 let finish_passes = whole(&self.finish_passes, tr!("ui.cam_op_finish_passes"))?;
                 let finish_stepover = if finish_passes > 0 { len(&self.finish_stepover, tr!("ui.cam_op_finish_stepover").to_string())? } else { 0.0 };
                 Strategy::Contour2d {
+                    sides: self.loop_sides(&geometry),
                     edges: geometry,
                     passes: passes()?,
                     side: SIDES.get(self.side).copied().unwrap_or(Side::Outside),
@@ -2421,7 +2443,6 @@ impl OperationForm {
                     tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
-                    sides: Vec::new(),
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -2954,6 +2975,40 @@ impl OperationForm {
     /// The compensation's name when it isn't Computer: said while the fold it sits in is closed.
     pub(crate) fn compensation_word(&self) -> Option<&'static str> {
         (self.compensation > 0).then(|| compensation_names(self.strategy).get(self.compensation).copied()).flatten()
+    }
+
+    /// The side of the contour pick `pick`.
+    pub(crate) fn side_of(&self, pick: &str) -> usize {
+        self.sides.get(pick).copied().unwrap_or(self.side)
+    }
+
+    /// The loops of `picks` not on [`Self::side`], each under the first of its picks.
+    fn loop_sides(&self, picks: &[String]) -> Vec<LoopSide> {
+        let later = |i: usize| self.shown.rows.iter().any(|r| r.refs.contains(&i) && r.refs.first() != Some(&i));
+        let listed = picks.iter().enumerate().filter(|(i, _)| !later(*i));
+        listed
+            .filter_map(|(_, pick)| {
+                let side = SIDES.get(self.side_of(pick)).copied()?;
+                (self.side_of(pick) != self.side).then(|| LoopSide { edge: pick.clone(), side })
+            })
+            .collect()
+    }
+
+    /// Puts the loop of pick row `row` on `side`. Where it is the only one, that is the contour's own.
+    pub(crate) fn put_side(&mut self, row: usize, side: usize) {
+        if self.shown.rows.len() == 1 {
+            self.side = side;
+            self.sides.clear();
+            return;
+        }
+        let Some(row) = self.shown.rows.get(row) else { return };
+        for pick in row.refs.iter().filter_map(|i| self.geometry.get(*i)) {
+            if side == self.side {
+                self.sides.remove(pick);
+            } else {
+                self.sides.insert(pick.clone(), side);
+            }
+        }
     }
 
     /// The compensation the form asks for: Computer on a strategy that isn't offered the choice.
@@ -4358,6 +4413,23 @@ pub(crate) struct PickRow {
     pub(crate) sels: Vec<Sel>,
     /// What the row is, for the count line over the list.
     pub(crate) kind: RowKind,
+    /// How long a contour's loop is, mm.
+    pub(crate) length: Option<f64>,
+    /// Where a contour's loop has its number on the part, halfway along its first edge.
+    pub(crate) at: Option<solidcraft_kernel::api::record::Vec3>,
+}
+
+/// How long the edges `sels` are together, mm, and the point halfway along the first; none where the
+/// kernel has no exact curve for one of them.
+fn loop_measures(st: &solidcraft_engine::doc::ModelState, sels: &[Sel]) -> (Option<f64>, Option<solidcraft_kernel::api::record::Vec3>) {
+    let measure = |s: &Sel| {
+        let Sel::Edge { body, index, .. } = s else { return None };
+        let exact = st.body(body)?.body.edge_exact(*index)?;
+        solidcraft_kernel::curves::length_and_midpoint(exact.parameters(), Some(exact.interval))
+    };
+    let first = sels.first().and_then(measure);
+    let rest: Option<f64> = sels.iter().skip(1).map(|s| measure(s).map(|(length, _)| length)).sum();
+    (first.zip(rest).map(|((length, _), rest)| length + rest), first.map(|(_, mid)| mid.into()))
 }
 
 /// The count line over an edge list: loops, chains and single edges, each when there are any
@@ -4410,6 +4482,9 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
             let open = open_picks(&form.shown.rows);
             set_open_chain(form, open);
         }
+        if form.strategy == StrategyChoice::Contour && edges {
+            sides_by_walls(app, form);
+        }
     }
 }
 
@@ -4421,6 +4496,54 @@ pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
     rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
 }
 
+/// Puts each loop of a contour on its air side: inside a pocket's or a window's and round a boss's or
+/// the part's own. One settled before stays, and one picked after a person chose On is On too.
+fn sides_by_walls(app: &SolveApp, form: &mut OperationForm) {
+    let picks: BTreeSet<&String> = form.geometry.iter().collect();
+    form.sides.retain(|pick, _| picks.contains(pick));
+    form.sided.retain(|pick| picks.contains(pick));
+    form.unread_sides.retain(|pick| picks.contains(pick));
+    // A file names a loop by one of its picks, and a pick can join two: the first listed is the
+    // side of them all, as it is for the cut.
+    for row in &form.shown.rows {
+        let picks = || row.refs.iter().filter_map(|i| form.geometry.get(*i));
+        let Some(first) = picks().next() else { continue };
+        match form.sides.get(first).copied() {
+            Some(side) => form.sides.extend(picks().map(|pick| (pick.clone(), side))),
+            None => picks().for_each(|pick| {
+                form.sides.remove(pick);
+            }),
+        }
+    }
+    if form.contour_open_chain {
+        return;
+    }
+    let Ok(st) = app.session.world_state() else { return };
+    let by_wall = |r: &PickRow| match r.sels.first() {
+        Some(Sel::Edge { body, index, .. }) => {
+            solidcraft_engine::cmd::manufacture_plane::contours_inside(&st, &app.session, &form.setup, form.plane(), body, *index).map(usize::from)
+        }
+        _ => None,
+    };
+    let new = |r: &PickRow| !form.side_set || !r.refs.iter().any(|i| form.geometry.get(*i).is_some_and(|pick| form.sided.contains(pick)));
+    let on = form.side == 2 && form.side_set;
+    let new: Vec<(usize, &PickRow)> = form.shown.rows.iter().enumerate().filter(|(_, r)| new(r)).collect();
+    let found: Vec<(usize, Option<usize>)> = new.iter().map(|(i, r)| (*i, if on { None } else { by_wall(r) })).collect();
+    let unread = new.iter().zip(&found).filter(|((_, r), (_, side))| !on && side.is_none() && matches!(r.kind, RowKind::Loop | RowKind::Ring));
+    let unread: Vec<String> = unread.flat_map(|((_, r), _)| r.refs.iter().filter_map(|i| form.geometry.get(*i)).cloned()).collect();
+    form.unread_sides.extend(unread);
+    if !form.side_set {
+        form.sides.clear();
+        if let Some(first) = found.iter().find_map(|(_, side)| *side) {
+            form.side = first;
+        }
+    }
+    for (row, side) in found {
+        form.put_side(row, side.unwrap_or(form.side));
+    }
+    form.sided = form.geometry.iter().cloned().collect();
+}
+
 /// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back
 /// when the box is unticked.
 pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
@@ -4428,22 +4551,46 @@ pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
         return;
     }
     if open {
-        form.closed_side = Some(form.side);
+        form.closed_side = Some((form.side, form.sides.clone()));
         // An open chain is cut on its air side or on the edge, never the metal side.
-        form.side = if form.side == 2 { 2 } else { 0 };
-    } else if let Some(side) = form.closed_side.take() {
-        form.side = side;
+        let open = |side: usize| if side == 2 { 2 } else { 0 };
+        form.side = open(form.side);
+        let base = form.side;
+        form.sides.values_mut().for_each(|side| *side = open(*side));
+        form.sides.retain(|_, side| *side != base);
+    } else if let Some((side, sides)) = form.closed_side.take() {
+        (form.side, form.sides) = (side, sides);
     }
     form.contour_open_chain = open;
 }
 
-/// The Open chain box of a contour or a chamfer; a tick by hand stays.
-fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
-    let mut open = form.contour_open_chain;
-    tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
-    if open != form.contour_open_chain {
+/// What a click on an edge takes: its whole loop, that edge alone, or, for a contour and a chamfer,
+/// the edges picked as an open chain and nothing past their ends. One choice by hand stays.
+fn pick_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let chains = matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
+    let ways = [tr!("ui.cam_op_pick_loop"), tr!("ui.cam_op_pick_edge"), tr!("ui.cam_op_pick_chain")];
+    let ways = if chains { &ways[..] } else { &ways[..2] };
+    // Edges that happen to leave an open chain are no Chain by hand: the pick stays as it was.
+    let was = match (chains && form.contour_open_chain && form.open_chain_set, form.single_edges) {
+        (true, _) => 2,
+        (false, single) => usize::from(single),
+    };
+    let mut now = was;
+    ui_kit::row(ui, tr!("ui.cam_op_row_pick"), |ui| ui_kit::segmented(ui, &mut now, ways, ui_kit::Segments::default()));
+    if now != was {
+        choose_pick(form, now);
+    }
+}
+
+/// A click takes a whole loop (0), an edge alone (1) or a chain (2) from now on. Only Chain says by
+/// hand that the picks are open; with the others that goes by what is picked, so an edge picked
+/// alone is cut alone.
+pub(crate) fn choose_pick(form: &mut OperationForm, pick: usize) {
+    form.single_edges = pick == 1;
+    if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer) {
+        form.open_chain_set = pick == 2;
+        let open = pick == 2 || open_picks(&form.shown.rows);
         set_open_chain(form, open);
-        form.open_chain_set = true;
     }
 }
 
@@ -4764,6 +4911,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 refs: vec![i],
                 sels: Vec::new(),
                 kind: RowKind::Missing,
+                length: None,
+                at: None,
             });
             continue;
         };
@@ -4876,14 +5025,15 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         } else {
             None
         };
-        let sels = if pieces.len() > 1 {
+        let sels: Vec<Sel> = if pieces.len() > 1 {
             pieces.iter().map(|&f| sel(body, f, false)).collect()
         } else if let Some(round) = round {
             round.into_iter().map(|e| sel(body, e, true)).collect()
         } else {
             members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
         };
-        rows.push(PickRow { label, refs: members, sels, kind });
+        let (length, at) = if edges && form.strategy == StrategyChoice::Contour { loop_measures(st, &sels) } else { (None, None) };
+        rows.push(PickRow { label, refs: members, sels, kind, length, at });
     }
     rows
 }
@@ -5451,7 +5601,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if !matches!(picked, Press::None) {
         press = picked;
     }
-    draw_side(ui, form);
     if orientation_here && let Some(p) = orientation_rows(ui, form) {
         press = p;
     }
@@ -5588,7 +5737,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         };
         ui_kit::status_line(ui, how, ui_kit::StatusTone::Dim);
         if geometry == Geometry::Edges {
-            tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
+            tip(ui, tr!("ui.cam_op_pick_edges_how"), |ui| pick_row(ui, form));
         }
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
         // A contour's or 2D chamfer's colour takes the loops of its walls (selection plan, step 2).
@@ -5608,14 +5757,53 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         // One row a picked loop, hole or face, in shop words; the pointer on a row lights just it.
         let mut hover = None;
+        let sided = form.strategy == StrategyChoice::Contour;
+        let mut turned = None;
         for (i, row) in form.shown.rows.iter().enumerate() {
-            let line = ui.scope(|ui| ui_kit::row(ui, &row.label, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_pick_remove"))));
-            if line.inner.clicked() {
+            let pick = row.refs.first().and_then(|r| form.geometry.get(*r)).filter(|_| sided && row.kind != RowKind::Missing);
+            let line = match pick {
+                Some(pick) => {
+                    let side = form.side_of(pick);
+                    let (names, tips) = side_names(form.contour_open_chain);
+                    // An open chain has two: the air side and on the edge.
+                    let last = names.len() - 1;
+                    let was = if form.contour_open_chain { usize::from(side == 2) } else { side.min(last) };
+                    let mut at = was;
+                    let long = row.length.map_or_else(|| row.label.clone(), |mm| short_length(&app.session.doc, mm));
+                    let said = format!("{}\n{tips}", row.label);
+                    let line = crate::manufacture_rows::picked_with(
+                        ui,
+                        Some(i + 1),
+                        false,
+                        &long,
+                        &said,
+                        tr!("ui.cam_op_pick_remove"),
+                        Some((&names, &mut at)),
+                    );
+                    // A press on the side it is on settles it too: a guessed one asks for a look.
+                    if line.chosen {
+                        turned = Some((i, if form.contour_open_chain && at == 1 { 2 } else { at }));
+                    }
+                    line
+                }
+                None => crate::manufacture_rows::picked(ui, &row.label, tr!("ui.cam_op_pick_remove")),
+            };
+            if line.removed {
                 press = Press::Remove(i);
             }
-            if ui.rect_contains_pointer(line.response.rect) {
+            if line.pointed {
                 hover = Some(i);
             }
+        }
+        if let Some((row, side)) = turned {
+            form.put_side(row, side);
+            form.side_set = true;
+            for pick in form.shown.rows.get(row).into_iter().flat_map(|r| &r.refs).filter_map(|i| form.geometry.get(*i)) {
+                form.unread_sides.remove(pick);
+            }
+        }
+        for row in unread_loops(form) {
+            ui_kit::status_line(ui, &tr!("ui.cam_op_side_unread", row = &(row + 1).to_string()), ui_kit::StatusTone::Warning);
         }
         form.hover_row = hover;
         if form.geometry.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
@@ -5658,28 +5846,30 @@ fn whole_button(ui: &mut egui::Ui, key: &str, words: &str) -> bool {
     ui_kit::with_control_room(ui, room, |ui| ui_kit::action_row(ui, key, words))
 }
 
-/// Which side of the picked edges the tool runs on.
-fn draw_side(ui: &mut egui::Ui, form: &mut OperationForm) {
-    match form.strategy {
-        StrategyChoice::Contour => {
-            open_chain_row(ui, form);
-            if form.contour_open_chain {
-                // An open chain is cut on its air side or on the edge; the metal side would put the
-                // tool in the part (Verify Vera on #577), so it isn't offered.
-                let sides = [tr!("ui.cam_op_side_air"), tr!("ui.cam_op_side_on_edge")];
-                let mut at = usize::from(form.side == 2);
-                tip(ui, tr!("ui.cam_op_tip_side_open"), |ui| layout::picture_choice(ui, tr!("ui.cam_op_side"), &sides, &["offset", "line"], &mut at));
-                form.side = if at == 1 { 2 } else { 0 };
-            } else {
-                let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-                tip(ui, tr!("ui.cam_op_tip_side"), |ui| {
-                    layout::picture_choice(ui, tr!("ui.cam_op_side"), &sides, &["offset", "boundary_fill", "line"], &mut form.side)
-                });
-            }
-        }
-        StrategyChoice::Chamfer => open_chain_row(ui, form),
-        _ => {}
+/// The pick rows of a contour's loops whose side is a guess, for their walls don't tell it.
+fn unread_loops(form: &OperationForm) -> Vec<usize> {
+    if form.strategy != StrategyChoice::Contour || form.contour_open_chain {
+        return Vec::new();
     }
+    let unread = |r: &PickRow| r.refs.iter().filter_map(|i| form.geometry.get(*i)).any(|pick| form.unread_sides.contains(pick));
+    form.shown.rows.iter().enumerate().filter(|(_, r)| unread(r)).map(|(i, _)| i).collect()
+}
+
+/// The sides a contour's loop can be on, as its line offers them, and what they mean. An open chain
+/// is cut on its air side or on the edge; the metal side would put the tool in the part, so it
+/// isn't offered.
+fn side_names(open: bool) -> (Vec<&'static str>, &'static str) {
+    if open {
+        (vec![tr!("ui.cam_op_pick_air"), tr!("ui.cam_op_pick_on")], tr!("ui.cam_op_tip_side_open"))
+    } else {
+        (vec![tr!("ui.cam_op_pick_out"), tr!("ui.cam_op_pick_in"), tr!("ui.cam_op_pick_on")], tr!("ui.cam_op_tip_side"))
+    }
+}
+
+/// A loop's length as its line says it: to a thousandth of an inch, or a hundredth of a millimetre.
+fn short_length(doc: &Document, mm: f64) -> String {
+    let step = if length_input::unit(doc) == "in" { 0.0254 } else { 0.01 };
+    length_input::shown(doc, (mm / step).round() * step)
 }
 
 /// The rows only this type of operation has.

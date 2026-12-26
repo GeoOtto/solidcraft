@@ -455,6 +455,33 @@ pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
     walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
 }
 
+/// Whether a contour round the closed level loop edge `edge` lies in runs inside it, going by the
+/// wall that meets that edge: the tool keeps to the wall's air side, so a pocket or a window is
+/// cut inside its edges and a boss or the part's outside round them. `None` where the edges don't
+/// close, the wall can't be read, or `edge` meets no wall.
+pub fn contours_inside(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Option<bool> {
+    let chain = edge_chain(st, s, setup, plane, body, edge, true);
+    if !chain.closed {
+        return None;
+    }
+    let b = st.body(body)?;
+    let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
+    let all = b.edge_points();
+    let mut round: Vec<[f64; 3]> = Vec::new();
+    for (e, reversed) in chain.edges.iter().zip(&chain.reversed) {
+        let points = all.get(*e)?.1.iter().map(|p| f.point_in(arr(*p)));
+        if *reversed { round.extend(points.rev()) } else { round.extend(points) }
+    }
+    let area: f64 = round.iter().zip(round.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    if area.abs() <= TINY {
+        return None;
+    }
+    // The metal's side of the loop as it is walked, against the side its inside is on.
+    let backwards = chain.edges.iter().position(|e| *e == edge).and_then(|i| chain.reversed.get(i)).copied()?;
+    let metal_left = (wall_side(&solidcraft_kernel::query::Query::of(&b.body), edge, &f)? > 0) != backwards;
+    Some(metal_left != (area > 0.0))
+}
+
 /// Whether an edge whose height runs over `range` lies level with a chain started at height
 /// `z0`: within [`LEVEL_MM`] of it end to end, so a run of nearly level edges can't drift
 /// down a gentle slope one edge at a time (Verify Vera on #566).

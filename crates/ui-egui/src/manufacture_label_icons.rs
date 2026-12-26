@@ -82,6 +82,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_chip_mm_rev", "link"),
     ("ui.cam_op_tool", "cam_tool"),
     ("ui.cam_op_geometry", "select_faces_edges"),
+    ("ui.cam_op_row_pick", "select_faces_edges"),
     ("ui.cam_op_boundary", "boundary"),
     ("ui.cam_op_by_colour", "appearance"),
     ("ui.cam_op_orientation", "axis"),

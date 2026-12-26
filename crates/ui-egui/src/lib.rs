@@ -250,6 +250,7 @@ pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
 pub mod manufacture_probe_pick;
+mod manufacture_rows;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 mod manufacture_shop_feeds;
