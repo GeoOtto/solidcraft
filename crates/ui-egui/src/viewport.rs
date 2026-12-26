@@ -6831,27 +6831,27 @@ struct LinedUp {
 /// Edges this near each other on screen (points), running the same way, are drawn as one line.
 const ON_ONE_LINE: f32 = 1.0;
 
+/// An edge drawn shorter than this (points) is seen end-on: it runs no way on screen.
+const END_ON: f32 = 0.5;
+
 /// Of the edges drawn on one line with the nearest of `edges`, the one a click means: one that
 /// isn't hidden, then the one in front. A wall seen end-on draws its top and bottom edges on one
-/// line, and which of them is nearer the cursor there is only rounding.
-fn front_edge(edges: Vec<LinedUp>, slack: f64) -> Option<Hit> {
-    let nearest = edges.iter().min_by(|a, b| a.off.total_cmp(&b.off).then(b.seen.cmp(&a.seen)))?;
-    let (off, along) = (nearest.off, nearest.along);
-    let same_way = |v: egui::Vec2| (v.x * along.y - v.y * along.x).abs() <= 0.05 * v.length() * along.length();
-    let mut front: Option<LinedUp> = None;
-    for e in edges.into_iter().filter(|e| e.off <= off + ON_ONE_LINE && same_way(e.along)) {
-        let before = front.as_ref().is_none_or(|f| match (e.seen, f.seen) {
-            (true, false) => true,
-            (false, true) => false,
-            // At one depth it is one edge going on into the next: the nearer the cursor.
-            _ if (e.depth - f.depth).abs() <= slack => e.off < f.off,
-            _ => e.depth < f.depth,
-        });
-        if before {
-            front = Some(e);
-        }
+/// line, and which of them is nearer the cursor there is only rounding. An edge seen end-on is on
+/// no line, and as the nearest it is the one.
+fn front_edge(mut edges: Vec<LinedUp>, slack: f64) -> Option<Hit> {
+    let nearer = |a: &LinedUp, b: &LinedUp| a.off.total_cmp(&b.off).then(b.seen.cmp(&a.seen));
+    let (off, along) = edges.iter().min_by(|a, b| nearer(a, b)).map(|e| (e.off, e.along))?;
+    if along.length() < END_ON {
+        return edges.into_iter().min_by(nearer).map(|e| e.hit);
     }
-    front.map(|e| e.hit)
+    let same_way = |v: egui::Vec2| v.length() >= END_ON && (v.x * along.y - v.y * along.x).abs() <= 0.05 * v.length() * along.length();
+    edges.retain(|e| e.off <= off + ON_ONE_LINE && same_way(e.along));
+    if edges.iter().any(|e| e.seen) {
+        edges.retain(|e| e.seen);
+    }
+    // Those at the front depth are one edge going on into the next: the nearer the cursor.
+    let front = edges.iter().map(|e| e.depth).fold(f64::INFINITY, f64::min);
+    edges.into_iter().filter(|e| e.depth <= front + slack).min_by(|a, b| a.off.total_cmp(&b.off)).map(|e| e.hit)
 }
 
 fn interaction_state(app: &SolveApp) -> std::sync::Arc<solidcraft_engine::doc::ModelState> {
@@ -22195,6 +22195,38 @@ mod tests {
             }
             assert!(checked > 50, "style {style}: only {checked} samples");
         }
+    }
+
+    /// The edge a click means among those near it on screen, whatever order they come in.
+    #[test]
+    fn of_edges_on_one_line_the_one_in_front_is_meant_and_others_stay_the_nearest() {
+        let (flat, slanted, end_on) = (vec2(40.0, 0.0), vec2(30.0, 30.0), vec2(0.1, 0.0));
+        let picked = |edges: &[(f32, bool, f64, egui::Vec2)]| {
+            let made = |index: usize| {
+                let (off, seen, depth, along) = edges[index];
+                let hit = Hit::Edge { body: String::new(), index, mid: Vec3::ZERO, point: Vec3::ZERO };
+                LinedUp { off, seen, depth, along, hit }
+            };
+            let of = |order: Vec<usize>| match front_edge(order.into_iter().map(made).collect(), 0.1) {
+                Some(Hit::Edge { index, .. }) => Some(index),
+                _ => None,
+            };
+            let first = of((0..edges.len()).collect());
+            assert_eq!(first, of((0..edges.len()).rev().collect()), "the order they come in changes it: {edges:?}");
+            first
+        };
+        assert_eq!(picked(&[]), None);
+        // The top edge in front of the bottom one that is a hair nearer; a hidden one is never in front.
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, flat)]), Some(1));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, false, 0.0, flat)]), Some(0));
+        // A slanted edge that comes in there, or one more than a point off, is another line.
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, slanted)]), Some(0));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (1.5, true, 0.0, flat)]), Some(0));
+        // An upright edge seen end-on: the nearest is taken, and it joins no line.
+        assert_eq!(picked(&[(0.1, true, 20.0, end_on), (0.3, true, 0.0, flat), (0.4, true, 0.0, slanted)]), Some(0));
+        assert_eq!(picked(&[(0.1, true, 20.0, flat), (0.3, true, 0.0, end_on)]), Some(0));
+        // Three a little under a slack apart: the front depth first, then the nearest beside it.
+        assert_eq!(picked(&[(0.1, true, 0.16, flat), (0.2, true, 0.08, flat), (0.3, true, 0.0, flat)]), Some(1));
     }
 
     /// Looking straight down, a wall's top and bottom edges lie on one line: a click on it, or
