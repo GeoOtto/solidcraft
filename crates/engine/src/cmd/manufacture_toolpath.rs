@@ -1716,8 +1716,18 @@ fn edge_chains_read(
                 && !or_left_out!(meets(&outer, above))
                 && or_left_out!(meets(&inner, own_below))
                 && or_left_out!(meets(&outer, own_below));
-            if smooth {
-                for width in CHAIN_LOOK {
+            // The picked body alone has metal over and under the edge on both sides: a wall that
+            // leans out over the floor at its foot, as a dovetail's does. Further out the floor's
+            // side shows its air.
+            let leaning = !one_side
+                && left == right
+                && or_left_out!(meets(&inner, own_above))
+                && or_left_out!(meets(&outer, own_above))
+                && or_left_out!(meets(&inner, own_below))
+                && or_left_out!(meets(&outer, own_below));
+            if smooth || leaning {
+                // A lean shows at once: what answers far out is something else.
+                for width in CHAIN_LOOK.into_iter().filter(|w| smooth || *w < CHAIN_FAR) {
                     // By the edge's own two sides: a floor narrower than the strip would give what
                     // lies past it to the other side, and the air would be read there.
                     let Some((inner, outer)) = sides_of(&segs, width).or_else(|| strips(&area, &segs, width).ok().flatten()) else { continue };

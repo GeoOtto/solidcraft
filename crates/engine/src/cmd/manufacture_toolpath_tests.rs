@@ -8343,6 +8343,54 @@ fn a_small_tool_coming_down_beside_a_roughed_wall_is_not_said_to_hit_stock() {
     }
 }
 
+/// The foot of a dovetail, its walls leaning out over the floor beside them: an open contour along
+/// it runs a dovetail cutter on the floor's side, and never an end mill into the overhang.
+#[test]
+fn an_open_chain_on_the_foot_of_a_dovetail_is_cut_from_the_floor() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let v = Vec3::new;
+    let base = solidcraft_kernel::box_solid(v(0.0, 0.0, 0.0), v(50.0, 60.0, 8.0)).unwrap();
+    let tenon = solidcraft_kernel::box_solid(v(0.0, 18.0, 8.0), v(50.0, 42.0, 14.0)).unwrap();
+    let tenon = solidcraft_kernel::chamfer(&tenon, &[v(25.0, 18.0, 8.0), v(25.0, 42.0, 8.0)], 4.0).unwrap();
+    let part = solidcraft_kernel::boolean(&base, &tenon, BoolOp::Union).unwrap().unwrap();
+    let text = solidcraft_kernel::step_export(&[&part], "look-alike").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Part.step");
+    std::fs::write(&path, &text).unwrap();
+    // The tenon's foot stands 4 mm in from its top: at y = 22 and y = 38.
+    for (foot, out) in [(22.0, -1.0), (38.0, 1.0)] {
+        let mut s = Session::default();
+        run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+        let name = s.world_state().unwrap().bodies[0].name.clone();
+        if name != "Part" {
+            run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+        }
+        let mut dovetail = tool_of("D1", 2, "dovetail_mill", 16.0);
+        dovetail["flute_length"] = json!(5.0);
+        dovetail["shoulder_length"] = json!(20.0);
+        dovetail["shaft_diameter"] = json!(6.0);
+        dovetail["taper_angle"] = json!(std::f64::consts::FRAC_PI_4);
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1"), dovetail]}));
+        let around = json!({"side": 1.0, "top": 0.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let edge = edge_where(&s, |p| (p.y - foot).abs() < 1e-6 && (p.z - 8.0).abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(14.0, 8.0), "side": "outside", "open_chain": true});
+        let op = add_op_with(&mut s, &setup, "D1", kind.clone());
+        let found = findings_of(&mut s, &op);
+        assert!(!found.iter().any(|(k, _)| k == "pick_left_out"), "{foot}: {found:?}");
+        let c = cuts_at(&mut s, &op, 8.0);
+        let along: Vec<_> = c.iter().filter(|p| p[0] > 1.0 && p[0] < 49.0).collect();
+        assert!(c.iter().any(|p| (p[1] - (foot + 8.0 * out)).abs() < 1e-3), "{foot}: {found:?} {c:?}");
+        assert!(along.iter().all(|p| (p[1] - foot) * out > 8.0 - 1e-3), "{foot}: {along:?}");
+        // An end mill as long as the wall is high would cut the overhang off: kept out of it, or said.
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        let c = cuts_at(&mut s, &op, 8.0);
+        assert!(c.iter().all(|p| p[0] < -4.0 || p[0] > 54.0 || (p[1] - foot) * out > 9.0 - 1e-2), "{foot}: {found:?} {c:?}");
+    }
+}
+
 /// `text`, a STEP file, with every point moved by up to `by` mm each way: what faces stitched into a
 /// solid are like, their edges missing each other by a hair at the corners.
 fn loosened(text: &str, by: f64) -> String {

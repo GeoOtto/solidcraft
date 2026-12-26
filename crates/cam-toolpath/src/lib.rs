@@ -299,6 +299,20 @@ impl Cutter {
         {
             return Err(ToolpathError::TaperedTool { tool: tool.id.clone(), number: tool.number });
         }
+        Cutter::at_the_end(tool)
+    }
+
+    /// The cutter of `tool` for `strategy`. A dovetail mill goes along a contour by its end, where
+    /// it is widest: no wall is cut by more than that. Everywhere else as [`Cutter::of`].
+    fn along(tool: &Tool, strategy: &Strategy) -> Result<Cutter, ToolpathError> {
+        if tool.kind == solidcraft_cam_model::ToolKind::DovetailMill && matches!(strategy, Strategy::Contour2d { .. }) {
+            return Cutter::at_the_end(tool);
+        }
+        Cutter::of(tool)
+    }
+
+    /// The size of the tool's end, whatever its sides do above it.
+    fn at_the_end(tool: &Tool) -> Result<Cutter, ToolpathError> {
         let r = tool.diameter / 2.0;
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
@@ -981,7 +995,7 @@ fn made<K: Regions>(
         let over_holes = geometry.bore_material_top.filter(|_| matches!(strategy, Strategy::Bore { internal: true, .. }));
         feeds.feed_plane = feed_plane(passes, over_holes.or_else(|| stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok()));
     }
-    let cutter = Cutter::of(tool)?;
+    let cutter = Cutter::along(tool, strategy)?;
     let mut findings = Vec::new();
     // Whether the strategy placed cutter compensation leads for a compensation at the control;
     // elsewhere such an operation is cut as Computer and named (George's go-through rule).
