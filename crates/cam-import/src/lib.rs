@@ -98,6 +98,8 @@ pub const MAX_OPERATIONS: usize = 500;
 pub const MAX_NAME_CHARS: usize = 200;
 /// Longest `source` text, characters.
 pub const MAX_SOURCE_CHARS: usize = 2000;
+/// Longest reason kept for a toolpath that came in as moves only, in characters.
+pub const MAX_LOCKED_REASON_CHARS: usize = 300;
 /// Largest coordinate, mm.
 pub const MAX_LENGTH: f64 = 100_000.0;
 /// Largest feed, mm/min, and spindle speed, rpm.
@@ -131,6 +133,8 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Refusal> {
 pub enum Note {
     /// An operation was left out; the rest imported.
     OperationRefused { operation: String, why: String },
+    /// The exporter left an operation out of the job, and says why.
+    NotExported { operation: String, why: String },
     /// A tool was left out (with every operation that used it).
     ToolRefused { tool: String, why: String },
     /// A tool came in with something in it to check.
@@ -142,6 +146,8 @@ pub enum Note {
     NoStock { setup: String },
     /// An operation's `rebuild` block could not be read: it imported as a locked toolpath only.
     RebuildRefused { operation: String, why: String },
+    /// The job gives no rebuild block for the operation, and says why.
+    LockedReason { operation: String, why: String },
     /// A setup's stock is the box the source worked out by `rule`: it is used as given.
     StockRule { setup: String, rule: String },
     /// The source's toolpath was out of date: its moves were not brought over, so the rebuilt
@@ -155,6 +161,8 @@ impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Note::OperationRefused { operation, why } => write!(f, "{operation} was not imported: {why}"),
+            Note::NotExported { operation, why } if why.is_empty() => write!(f, "{operation} was left out by the export"),
+            Note::NotExported { operation, why } => write!(f, "{operation} was left out by the export: {why}"),
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
             Note::ToolCheck { tool, why } => write!(f, "Tool {tool}: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
@@ -162,6 +170,7 @@ impl std::fmt::Display for Note {
             Note::RebuildRefused { operation, why } => {
                 write!(f, "{operation} came in as an imported toolpath only, not rebuilt: {why}")
             }
+            Note::LockedReason { operation, why } => write!(f, "{operation} came in as an imported toolpath only: {why}"),
             Note::StockRule { setup, rule } => {
                 write!(f, "Setup {setup}: the stock is the box the other program worked out ({rule}); check it fits")
             }
@@ -321,6 +330,10 @@ struct JobFile {
     bodies: Vec<BodyIn>,
     #[serde(default)]
     programs: Vec<ProgramIn>,
+    /// The exporter's own block: only its list of what it left out is read, and never trusted to
+    /// have a shape.
+    #[serde(default)]
+    mmt: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -469,6 +482,37 @@ struct OpIn {
     settings: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     rebuild: Option<serde_json::Value>,
+}
+
+/// The exporter's own reason for giving an operation no rebuild block: `locked_reason` in its
+/// `settings`. Empty when it gave none.
+fn locked_reason(settings: &serde_json::Map<String, serde_json::Value>) -> String {
+    one_line(settings.get("locked_reason").and_then(serde_json::Value::as_str).unwrap_or_default())
+}
+
+/// `said` on one line, cut to [`MAX_LOCKED_REASON_CHARS`].
+fn one_line(said: &str) -> String {
+    said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_LOCKED_REASON_CHARS).collect()
+}
+
+/// What the exporter says it left out of the job: `skipped_operations` in its own block. An entry
+/// with neither a name nor an id is passed over.
+fn not_exported(own: &serde_json::Value) -> impl Iterator<Item = Note> + '_ {
+    let listed = own.get("skipped_operations").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    listed.iter().take(MAX_OPERATIONS).filter_map(|o| {
+        let said = |key: &str| o.get(key).and_then(serde_json::Value::as_str).map(one_line).unwrap_or_default();
+        let operation = [said("name"), said("id")].into_iter().find(|n| !n.is_empty())?;
+        Some(Note::NotExported { operation, why: said("why") })
+    })
+}
+
+fn locked_mut(kind: &mut OperationKind) -> Option<&mut LockedToolpath> {
+    match kind {
+        OperationKind::ThreeAxis(Strategy::Locked(l))
+        | OperationKind::Positional { strategy: Strategy::Locked(l), .. }
+        | OperationKind::MultiAxis(MultiAxisStrategy::Locked(l)) => Some(l),
+        _ => None,
+    }
 }
 
 fn name_ok(s: &str) -> bool {
@@ -675,6 +719,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             return refuse(format!("the job's moves files are larger than {MAX_JOB_MOVES_BYTES} bytes in all"));
         }
     }
+    notes.extend(not_exported(&job.mmt));
     let mut programs = Vec::new();
     for p in job.programs {
         if !name_ok(&p.name) || p.comment.chars().count() > MAX_SOURCE_CHARS {
@@ -844,13 +889,14 @@ fn operation(
         spindle_ccw: op.spindle == Spindle::Ccw,
         checked: None,
         source: op.source,
+        why: locked_reason(&op.settings),
     };
     let kind = match (op.multi_axis, plane) {
         (true, _) => OperationKind::MultiAxis(MultiAxisStrategy::Locked(locked)),
         (false, Some((origin, x_axis, z_axis))) => OperationKind::Positional { origin, x_axis, z_axis, strategy: Strategy::Locked(locked) },
         (false, None) => OperationKind::ThreeAxis(Strategy::Locked(locked)),
     };
-    let operation = Operation {
+    let mut operation = Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
         id: op.id,
@@ -872,9 +918,19 @@ fn operation(
         both_ways: false,
     };
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
-        None => None,
+        None => {
+            if let Some(l) = locked_mut(&mut operation.kind)
+                && !l.why.is_empty()
+            {
+                notes.push(Note::LockedReason { operation: operation.name.clone(), why: l.why.clone() });
+            }
+            None
+        }
         Some(Ok(r)) => Some(r),
         Some(Err(why)) => {
+            if let Some(l) = locked_mut(&mut operation.kind) {
+                l.why = one_line(&why);
+            }
             notes.push(Note::RebuildRefused { operation: operation.name.clone(), why });
             None
         }

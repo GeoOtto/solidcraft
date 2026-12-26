@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
@@ -77,9 +78,9 @@ pub(crate) fn plunges_at_a_glance(m: &Manufacture, setup: &Setup, own: &[(String
     }
     let top = |x: f64, y: f64| match &setup.stock {
         Stock::Box { min, max, .. } => (min[0] <= x && x <= max[0] && min[1] <= y && y <= max[1]).then_some(max[2]),
-        Stock::Cylinder { center, radius, z_max, .. } => ((x - center[0]).hypot(y - center[1]) <= *radius).then_some(*z_max),
+        Stock::Cylinder { center, radius, z_max, .. } => ((x - center[0]).det_hypot(y - center[1]) <= *radius).then_some(*z_max),
         Stock::Tube { center, outer_radius, inner_radius, z_max, .. } => {
-            let r = (x - center[0]).hypot(y - center[1]);
+            let r = (x - center[0]).det_hypot(y - center[1]);
             (*inner_radius <= r && r <= *outer_radius).then_some(*z_max)
         }
         Stock::Body { .. } | Stock::FromSetup { .. } => None,

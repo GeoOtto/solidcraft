@@ -471,6 +471,7 @@ fn locked() -> solidcraft_cam_model::LockedToolpath {
         spindle_ccw: false,
         checked: None,
         source: "OP50 Z rough".into(),
+        why: "its picked area isn't carried over".into(),
     }
 }
 
