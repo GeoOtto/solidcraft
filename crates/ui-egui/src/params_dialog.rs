@@ -2047,6 +2047,48 @@ pub struct Suggestion {
     pub detail: String,
 }
 
+/// One size of a toolpath's tool, offered in the toolpath's own boxes beside the design's
+/// parameters.
+#[derive(Clone, Debug)]
+pub(crate) struct ToolSuggestion {
+    pub word: solidcraft_cam_library::tool_words::Word,
+    pub shown: Suggestion,
+}
+
+fn tool_sizes_id() -> egui::Id {
+    egui::Id::unique("sc_tool_size_completions")
+}
+
+fn tool_sizes(ctx: &egui::Context) -> Arc<Vec<ToolSuggestion>> {
+    ctx.data(|d| d.get_temp(tool_sizes_id())).unwrap_or_default()
+}
+
+/// Is `word` any of the names of one of `sizes`, in one word or more?
+fn is_tool_size(sizes: &[ToolSuggestion], word: &str) -> bool {
+    use solidcraft_cam_library::tool_words::{find, one_word};
+    find(&one_word(word)).is_some_and(|(w, _)| sizes.iter().any(|t| t.word == w))
+}
+
+/// The start of a tool size's name in more than one word ("flute l") that is being typed before
+/// `cursor` (chars), where such sizes are offered, and where it starts.
+pub(crate) fn words_before(ctx: &egui::Context, text: &str, cursor: usize) -> Option<(usize, String)> {
+    let sizes = tool_sizes(ctx);
+    let prefix = text.char_indices().nth(cursor).and_then(|(end, _)| text.get(..end)).unwrap_or(text);
+    let said = solidcraft_cam_library::tool_words::being_said(prefix)?;
+    sizes.iter().any(|t| t.word.starts_with(said)).then(|| (prefix.chars().count() - said.chars().count(), said.to_owned()))
+}
+
+/// Draws boxes whose lists offer `sizes` too, and no other box's.
+pub(crate) fn with_tool_sizes<R>(ui: &mut egui::Ui, sizes: Vec<ToolSuggestion>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if sizes.is_empty() {
+        return add(ui);
+    }
+    ui.data_mut(|d| d.insert_temp(tool_sizes_id(), Arc::new(sizes)));
+    let out = add(ui);
+    ui.data_mut(|d| d.remove_temp::<Arc<Vec<ToolSuggestion>>>(tool_sizes_id()));
+    out
+}
+
 #[derive(Clone, Default)]
 struct Cache {
     doc: std::sync::Weak<solidcraft_engine::doc::Document>,
@@ -2211,9 +2253,14 @@ pub(crate) fn suggestions_for(ctx: &egui::Context, word: &str, explicit: bool) -
     // offered (passively: see `expression_complete`, #3663), but only those: `in` lists `inner`,
     // not every name with `in` somewhere in it. A typed unit is complete in every sense, so only
     // parameters, functions and constants extend it: `in` does not offer `inch`.
-    let exact = !explicit && all.iter().any(|s| s.kind != "group" && s.text == word);
+    let tools = tool_sizes(ctx);
+    let exact = !explicit && (is_tool_size(&tools, word) || all.iter().any(|s| s.kind != "group" && s.text == word));
+    // The toolpath's own sizes come first, and take none of the design's rows.
+    let sizes = tools.iter().filter(|t| (explicit || t.shown.text != word) && t.word.starts_with(word)).map(|t| t.shown.clone());
     let mut buckets: [Vec<&Suggestion>; 3] = Default::default();
-    for s in all.iter() {
+    // No name of a design has a space or a dash in it.
+    let design = if word.contains([' ', '-']) { &[] } else { all.as_slice() };
+    for s in design {
         if (!explicit && s.text.trim_end_matches('(') == word) || (exact && s.kind == "unit") {
             continue;
         }
@@ -2233,7 +2280,7 @@ pub(crate) fn suggestions_for(ctx: &egui::Context, word: &str, explicit: bool) -
             }
         }
     }
-    buckets.into_iter().flatten().take(8).cloned().collect()
+    sizes.chain(buckets.into_iter().flatten().take(8).cloned()).collect()
 }
 
 /// The named parameters, in the order the list offers them (favourites and the design's own
@@ -2241,14 +2288,15 @@ pub(crate) fn suggestions_for(ctx: &egui::Context, word: &str, explicit: bool) -
 /// empty expression box shows (#9246).
 pub(crate) fn every_parameter(ctx: &egui::Context) -> Vec<Suggestion> {
     let Some(cache) = ctx.data(|d| d.get_temp::<Cache>(cache_id())) else { return Vec::new() };
-    cache.all.iter().filter(|s| matches!(s.kind.as_str(), "parameter" | "group")).take(cache.every).cloned().collect()
+    let named = cache.all.iter().filter(|s| matches!(s.kind.as_str(), "parameter" | "group")).take(cache.every).cloned();
+    tool_sizes(ctx).iter().map(|t| t.shown.clone()).chain(named).collect()
 }
 
 /// Is `word` itself one of the known tokens (a parameter or dimension name, a constant or a
 /// unit)? Such a word is ready to submit as typed; the popup then only offers longer names.
 pub(crate) fn exact_token(ctx: &egui::Context, word: &str) -> bool {
     let all = ctx.data(|d| d.get_temp::<Cache>(cache_id())).map(|c| c.all).unwrap_or_default();
-    all.iter().any(|s| s.kind != "group" && s.text == word)
+    all.iter().any(|s| s.kind != "group" && s.text == word) || is_tool_size(&tool_sizes(ctx), word)
 }
 
 /// Is `word` a unit (`mm`, `in`, `deg`, ...)? Checked directly against the static unit table so

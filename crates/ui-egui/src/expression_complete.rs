@@ -3,7 +3,7 @@
 use crate::ui_kit;
 use egui::Key;
 
-use crate::params_dialog::{every_parameter, exact_token, suggestions_for, unit_token, word_before};
+use crate::params_dialog::{every_parameter, exact_token, suggestions_for, unit_token, word_before, words_before};
 use solidcraft_theme::Tokens;
 
 #[derive(Clone)]
@@ -239,7 +239,7 @@ fn complete_in(ui: &mut egui::Ui, resp: &egui::Response, text: &mut String, quot
     }
     let state = egui::TextEdit::load_state(&ctx, resp.id);
     let cursor = state.as_ref().and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0).unwrap_or_else(|| text.chars().count());
-    let (start, word) = word_before(text, cursor);
+    let (start, word) = words_before(&ctx, text, cursor).unwrap_or_else(|| word_before(text, cursor));
     // In a box of words, words in quotes are text as typed, not names (`='p_S'`, #29737
     // review): nothing to list. In a number field `1'` is a foot.
     if quoted_is_text && in_quotes(text, start) {
@@ -336,11 +336,12 @@ fn complete_in(ui: &mut egui::Ui, resp: &egui::Response, text: &mut String, quot
                 "function" => tr!("ui.function"),
                 "unit" => solidcraft_ui_text::tr_label("Unit"),
                 "constant" => tr!("ui.constant"),
+                "tool" => tr!("ui.cam_op_section_tool"),
                 _ => &suggestion.kind,
             },
             detail: &suggestion.detail,
             color: match suggestion.kind.as_str() {
-                "parameter" => t.form_ink,
+                "parameter" | "tool" => t.form_ink,
                 "function" => t.form_primary,
                 _ => t.form_dim,
             },
@@ -352,6 +353,7 @@ fn complete_in(ui: &mut egui::Ui, resp: &egui::Response, text: &mut String, quot
         .map(|s| match s.kind.as_str() {
             "group" => "folder",
             "parameter" => "params",
+            "tool" => "cam_tool",
             _ => "",
         })
         .collect();

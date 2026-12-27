@@ -1,37 +1,184 @@
-//! The words an operation's typed values may use for the tool's own sizes (George, 2026-12-09:
-//! "I use the parameter flute length a lot when programming"): a bottom height typed `-flute`, or
-//! `-flute + .02`, follows the tool on the operation. Each word is a length in mm; a size the tool
-//! does not have (a corner radius of 0) still reads, as 0.
+//! The names a toolpath's typed values may use for its own tool's sizes: a bottom height typed
+//! `-flute`, `-flute length` or `-flute + .02` goes by the tool on the toolpath. A size the tool does
+//! not have (a corner radius of 0) still reads, as 0, but isn't one a form lists.
 //!
-//! Short shop words first, then the longer `tool_...` spellings programmers bring from other CAM
-//! systems, which mean the same.
+//! Each has a name with no spaces, which a list puts in the box, the ways a machinist writes it, and
+//! the `tool_...` spelling programmers bring from other CAM systems.
+
+use std::borrow::Cow;
 
 use solidcraft_cam_model::Tool;
 
-/// The short words, in the order a form lists them.
-pub const WORDS: [&str; 6] = ["flute", "dia", "radius", "stickout", "shoulder", "shank"];
-
-/// The longer spelling of each short word, in the same order.
-pub const LONG_WORDS: [&str; 6] =
-    ["tool_fluteLength", "tool_diameter", "tool_cornerRadius", "tool_bodyLength", "tool_shoulderLength", "tool_shaftDiameter"];
-
-/// Each word (and its longer spelling) with `tool`'s value for it, mm.
-pub fn values(tool: &Tool) -> Vec<(&'static str, f64)> {
-    let sizes = [tool.flute_length, tool.diameter, tool.corner_radius, tool.body_length, tool.shoulder_length, tool.shaft_diameter];
-    WORDS
-        .into_iter()
-        .zip(LONG_WORDS)
-        .zip(sizes)
-        .flat_map(|((short, long), v)| {
-            let v = if v.is_finite() { v } else { 0.0 };
-            [(short, v), (long, v)]
-        })
-        .collect()
+/// What a name stands for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Size {
+    /// mm.
+    Length(f64),
+    /// Radians.
+    Angle(f64),
+    Number(f64),
 }
 
-/// Whether `text` names one of the tool words (as a whole word, not inside another name).
+impl Size {
+    fn of(self) -> f64 {
+        match self {
+            Size::Length(v) | Size::Angle(v) | Size::Number(v) => v,
+        }
+    }
+}
+
+/// One size of a tool, with every name that reads as it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Word {
+    /// The name a list offers.
+    pub name: &'static str,
+    /// Other names without spaces.
+    others: &'static [&'static str],
+    /// Ways it is written in more than one word, in small letters, words one space apart.
+    said: &'static [&'static str],
+    /// The spelling other CAM systems use: always the tool's, whatever the design has.
+    pub long: &'static str,
+}
+
+const fn word(name: &'static str, others: &'static [&'static str], said: &'static [&'static str], long: &'static str) -> Word {
+    Word { name, others, said, long }
+}
+
+/// Every word, in the order a form lists them.
+pub const WORDS: [Word; 9] = [
+    word("diameter", &["dia"], &["tool diameter"], "tool_diameter"),
+    word("corner_radius", &["radius"], &["corner radius"], "tool_cornerRadius"),
+    word("flute_length", &["flute"], &["flute length"], "tool_fluteLength"),
+    word("stickout", &["stick_out"], &["stick-out", "stick out"], "tool_bodyLength"),
+    word("flutes", &[], &["number of flutes"], "tool_numberOfFlutes"),
+    word("shoulder", &["shoulder_length"], &["shoulder length"], "tool_shoulderLength"),
+    word("shank", &["shank_diameter"], &["shank diameter"], "tool_shaftDiameter"),
+    word("tip_angle", &[], &["tip angle"], "tool_tipAngle"),
+    word("pitch", &["thread_pitch"], &["thread pitch"], "tool_threadPitch"),
+];
+
+impl Word {
+    /// `tool`'s size; 0 when it has none.
+    pub fn size(self, tool: &Tool) -> Size {
+        let v = match self.name {
+            "diameter" => Size::Length(tool.diameter),
+            "corner_radius" => Size::Length(tool.corner_radius),
+            "flute_length" => Size::Length(tool.flute_length),
+            "stickout" => Size::Length(tool.body_length),
+            "flutes" => Size::Number(f64::from(tool.flutes)),
+            "shoulder" => Size::Length(tool.shoulder_length),
+            "shank" => Size::Length(tool.shaft_diameter),
+            "tip_angle" => Size::Angle(tool.tip_angle.unwrap_or(0.0)),
+            _ => Size::Length(tool.thread_pitch.unwrap_or(0.0)),
+        };
+        match v {
+            v if v.of().is_finite() => v,
+            Size::Length(_) => Size::Length(0.0),
+            Size::Angle(_) => Size::Angle(0.0),
+            Size::Number(_) => Size::Number(0.0),
+        }
+    }
+
+    /// Whether `typed`, the start of a name, or of one of its words,
+    /// is on its way to this one. The long spelling counts once
+    /// its `tool` is there: every word would answer to a `t` otherwise.
+    pub fn starts_with(self, typed: &str) -> bool {
+        let typed = typed.to_lowercase();
+        if typed.starts_with("tool") && self.long.to_lowercase().starts_with(&typed) {
+            return true;
+        }
+        self.name.split('_').chain(self.others.iter().copied()).chain(self.said.iter().copied()).chain([self.name]).any(|n| n.starts_with(&typed))
+    }
+}
+
+/// The words `tool` has a size for, each with it.
+pub fn of(tool: &Tool) -> Vec<(Word, Size)> {
+    WORDS.into_iter().map(|w| (w, w.size(tool))).filter(|(_, v)| v.of() > 0.0).collect()
+}
+
+/// The word `name` is, however its letters are cased, and whether it is the spelling that is always
+/// the tool's.
+pub fn find(name: &str) -> Option<(Word, bool)> {
+    let is = |n: &&str| n.eq_ignore_ascii_case(name);
+    WORDS.into_iter().find_map(|w| {
+        if is(&w.long) {
+            return Some((w, true));
+        }
+        std::iter::once(&w.name).chain(w.others).any(is).then_some((w, false))
+    })
+}
+
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '.'
+}
+
+/// The names in more than one word at `text`'s start: the word, and how many bytes it takes.
+fn said_at(text: &str) -> Option<(Word, usize)> {
+    WORDS.into_iter().flat_map(|w| w.said.iter().map(move |said| (w, *said))).find_map(|(w, said)| {
+        let mut rest = text;
+        for (i, part) in said.split(' ').enumerate() {
+            if i > 0 {
+                let after = rest.trim_start_matches(' ');
+                if after.len() == rest.len() {
+                    return None;
+                }
+                rest = after;
+            }
+            let head = rest.get(..part.len()).filter(|head| head.eq_ignore_ascii_case(part))?;
+            rest = rest.get(head.len()..)?;
+        }
+        (!rest.starts_with(in_name)).then(|| (w, text.len() - rest.len()))
+    })
+}
+
+/// The start of a name in more than one word that ends `text` ("flute l" in `-flute l`), from the
+/// byte it starts at; `None` when what is typed last is one word.
+pub fn being_said(text: &str) -> Option<&str> {
+    if !text.ends_with(in_name) {
+        return None;
+    }
+    let small = text.to_lowercase();
+    if small.len() != text.len() {
+        return None;
+    }
+    WORDS
+        .into_iter()
+        .flat_map(|w| w.said)
+        .flat_map(|said| said.char_indices().map(move |(at, c)| said.get(..at + c.len_utf8()).unwrap_or(said)))
+        .filter(|part| part.contains([' ', '-']) && small.ends_with(*part))
+        .filter_map(|part| text.split_at_checked(text.len() - part.len()))
+        .filter(|(before, _)| !before.ends_with(in_name))
+        .map(|(_, part)| part)
+        .max_by_key(|part| part.len())
+}
+
+/// `text` with each name written in more than one word ("flute length", "stick-out") in the
+/// spelling that is always the tool's: no name of a design has a space or a dash in it.
+pub fn one_word(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut taken = 0;
+    let mut before = ' ';
+    for (at, c) in text.char_indices() {
+        if at >= taken
+            && !in_name(before)
+            && let Some((w, len)) = text.get(at..).and_then(said_at)
+        {
+            out.push_str(text.get(taken..at).unwrap_or_default());
+            out.push_str(w.long);
+            taken = at + len;
+        }
+        before = c;
+    }
+    if taken == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(text.get(taken..).unwrap_or_default());
+    Cow::Owned(out)
+}
+
+/// Whether `text` names one of the tool's sizes (as a whole word, not inside another name).
 pub fn names_tool(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| WORDS.contains(&w) || LONG_WORDS.contains(&w))
+    one_word(text).split(|c: char| !in_name(c)).any(|w| find(w).is_some())
 }
 
 #[cfg(test)]

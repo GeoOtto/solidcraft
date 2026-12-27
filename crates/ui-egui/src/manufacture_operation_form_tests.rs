@@ -3887,6 +3887,93 @@ fn a_typed_value_can_use_the_tools_flute_length_and_diameter() {
     assert!((read("-tool_fluteLength") + 22.0).abs() < 1e-9);
     assert!((read("0.5") - 12.7).abs() < 1e-9, "a plain number reads as before");
     assert!(eval_with_tool(doc, None, "-flute", Kind::Length).is_err(), "no tool, no flute");
+    for (typed, mm) in [("-flute length", -22.0), ("diameter / 2", 5.0), ("Diameter", 10.0), ("1/2", 12.7), ("3*.125", 9.525), ("1 1/2", 38.1)] {
+        assert!((read(typed) - mm).abs() < 1e-9, "{typed}: {}", read(typed));
+    }
+    let out = tool.unwrap().body_length;
+    assert!(out > 0.0 && (read("stick-out") - out).abs() < 1e-9 && (read("stickout - flute") - (out - 22.0)).abs() < 1e-9);
+}
+
+/// A parameter of the design's own called `diameter` is that one; the tool's is then offered, and
+/// read, in its long spelling.
+#[test]
+fn a_design_parameter_named_like_a_tool_size_is_the_designs() {
+    use solidcraft_engine::doc::expr::Kind;
+    let (mut app, _) = job();
+    run(&mut app, "parameters.add", json!({"name": "diameter", "expression": "3 mm"}));
+    let doc = &app.session.doc;
+    let tool = doc.manufacture.tool("em10");
+    let read = |text: &str| eval_with_tool(doc, tool, text, Kind::Length).unwrap_or(f64::NAN);
+    assert_eq!((read("diameter"), read("tool_diameter"), read("dia"), read("tool diameter")), (3.0, 10.0, 10.0, 10.0));
+    let offered: Vec<_> = tool_suggestions(doc, tool.unwrap()).into_iter().map(|s| s.shown.text).collect();
+    assert!(offered.contains(&"tool_diameter".to_string()) && !offered.contains(&"diameter".to_string()), "{offered:?}");
+}
+
+/// The list under a toolpath's box has its tool's sizes with their values, beside the design's
+/// parameters, and a box anywhere else doesn't.
+#[test]
+fn a_tools_sizes_are_listed_while_a_name_is_typed() {
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    run(&mut app, "parameters.add", json!({"name": "flat_depth", "expression": "0.5 in"}));
+    let ctx = crate::fonts::test_context();
+    crate::params_dialog::publish(&mut app, &ctx);
+    let sizes = || tool_suggestions(&app.session.doc, app.session.doc.manufacture.tool("em10").unwrap());
+    let listed = |word: &str, sizes: Vec<crate::params_dialog::ToolSuggestion>| {
+        let mut out = Vec::new();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            out = crate::params_dialog::with_tool_sizes(ui, sizes.clone(), |ui| crate::params_dialog::suggestions(ui.ctx(), word));
+        });
+        frame.textures_delta.clear();
+        out.into_iter().map(|s| (s.text, s.kind, s.detail)).collect::<Vec<_>>()
+    };
+    let found = listed("fl", sizes());
+    assert_eq!(found[0], ("flute_length".into(), "tool".into(), "0.8661 in".into()));
+    assert!(found.iter().any(|(text, kind, _)| text == "flat_depth" && kind == "parameter"), "{found:?}");
+    assert_eq!(listed("dia", sizes())[0].0, "diameter");
+    assert_eq!(listed("flute l", sizes()).len(), 1);
+    assert!(listed("flute length", sizes()).iter().all(|(_, kind, _)| kind == "tool"));
+    assert!(listed("fl", Vec::new()).iter().all(|(_, kind, _)| kind != "tool"), "only in the toolpath's own boxes");
+}
+
+/// Typed in the open form, "flute l" and Enter puts the size's name in the box, and it reads.
+#[test]
+fn a_tool_size_is_picked_from_the_list_in_the_open_form() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    h.settle();
+    let stepdown = |h: &crate::scenario::Harness| match &h.app.manufacture.as_ref().expect("window open").form {
+        Some(crate::manufacture_window::Form::Operation(f)) => f.stepdown.clone(),
+        _ => panic!("the form is open"),
+    };
+    let mut row = h.widget(tr!("ui.cam_op_stepdown")).expect("the Stepdown box");
+    for _ in 0..40 {
+        if row[1] < 700.0 {
+            break;
+        }
+        h.call("ui.scroll", json!({"x": row[0], "y": 600.0, "delta": -80}));
+        h.frames(20);
+        row = h.widget(tr!("ui.cam_op_stepdown")).expect("the Stepdown box");
+    }
+    h.run(&json!([{"click": row}, {"key": "A", "ctrl": true}, {"text": "flute l"}])).unwrap();
+    h.frames(3);
+    assert_eq!(stepdown(&h), "flute l");
+    assert_eq!(crate::expression_complete::popup_state(&h.ctx), Some((1, true)));
+    h.run(&json!([{"key": "Enter"}])).unwrap();
+    h.frames(3);
+    assert_eq!(stepdown(&h), "flute_length");
+    let doc = &h.app.session.doc;
+    let Some(crate::manufacture_window::Form::Operation(f)) = &h.app.manufacture.as_ref().expect("window open").form else {
+        panic!("the form is open")
+    };
+    let tool = doc.manufacture.tool(&f.tool).expect("a tool");
+    assert!((f.eval(doc, &f.stepdown, ValueKind::Length).unwrap() - tool.flute_length).abs() < 1e-9);
 }
 
 /// "Pick on the model" under a height: one click sets it, exact, and the toolpaths are hidden

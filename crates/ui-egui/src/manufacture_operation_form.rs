@@ -1202,21 +1202,26 @@ struct ExactSpeed {
     value: f64,
 }
 
-/// `text` read with `tool`'s sizes as words (`flute`, `dia`, ...: cam-library `tool_words`);
-/// without a tool word it reads as any other typed value.
+/// `text` read with `tool`'s sizes as words (`flute length`, `diameter`, ...: cam-library
+/// `tool_words`); without a tool word it reads as any other typed value. A name the design gave one
+/// of its own parameters is that parameter.
 pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, kind: ValueKind) -> solidcraft_engine::doc::Result<f64> {
+    use solidcraft_cam_library::tool_words;
     use solidcraft_engine::doc::expr;
-    let Some(tool) = tool.filter(|_| solidcraft_cam_library::tool_words::names_tool(text)) else {
+    let Some(tool) = tool.filter(|_| tool_words::names_tool(text)) else {
         return length_input::eval(doc, text, kind);
     };
-    let words = solidcraft_cam_library::tool_words::values(tool);
     let unit = length_input::unit(doc);
     let defaults = expr::Defaults::for_unit(unit, expr::unit_info(unit).map_or(1.0, |(_, scale)| scale));
     let params = std::cell::OnceCell::new();
     expr::eval_with_defaults(
-        text,
-        &|n| match words.iter().find(|(w, _)| *w == n) {
-            Some((_, mm)) => Ok(expr::Value::length(*mm)),
+        &tool_words::one_word(text),
+        &|n| match tool_words::find(n).filter(|(_, always)| *always || doc.param(n).is_none()) {
+            Some((word, _)) => Ok(match word.size(tool) {
+                tool_words::Size::Length(mm) => expr::Value::length(mm),
+                tool_words::Size::Angle(rad) => expr::Value::angle(rad),
+                tool_words::Size::Number(v) => expr::Value::num(v),
+            }),
             None => params
                 .get_or_init(|| doc.param_values().0)
                 .get(n)
@@ -1226,6 +1231,33 @@ pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, ki
         defaults,
     )?
     .to_kind(kind)
+}
+
+/// The sizes `tool` has, as the list under a box being typed in offers them. One whose name the
+/// design already uses is offered in the spelling that is always the tool's.
+pub(crate) fn tool_suggestions(doc: &Document, tool: &Tool) -> Vec<crate::params_dialog::ToolSuggestion> {
+    use solidcraft_cam_library::tool_words::{Size, of};
+    let short = |v: f64| {
+        let text = format!("{v:.4}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    let unit = length_input::unit(doc);
+    let scale = solidcraft_engine::doc::expr::unit_info(unit).map_or(1.0, |(_, scale)| scale);
+    of(tool)
+        .into_iter()
+        .map(|(word, size)| crate::params_dialog::ToolSuggestion {
+            word,
+            shown: crate::params_dialog::Suggestion {
+                text: if doc.param(word.name).is_some() { word.long } else { word.name }.to_string(),
+                kind: "tool".to_string(),
+                detail: match size {
+                    Size::Length(mm) => format!("{} {unit}", short(mm / scale)),
+                    Size::Angle(rad) => format!("{}°", short(rad.to_degrees())),
+                    Size::Number(v) => short(v),
+                },
+            },
+        })
+        .collect()
 }
 
 /// How deep a pass starts (mm) until the shop's table or the tool says: half the tool's diameter,
@@ -2220,7 +2252,7 @@ impl OperationForm {
             _ if self.hole_chamfer => tool.tip_angle.is_none().then_some(NotADrill::NoPoint),
             kind if starts_holes(kind) => {
                 // A minus here stops it short of the bottom: a depth somebody gave it.
-                let short = length_input::eval_or_zero(doc, &self.break_through, ValueKind::Length).is_ok_and(|mm| mm < 0.0);
+                let short = self.eval(doc, &self.break_through, ValueKind::Length).is_ok_and(|mm| mm < 0.0);
                 (!short).then_some(NotADrill::StartsHoles)
             }
             ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => Some(NotADrill::EndMill),
@@ -2282,7 +2314,7 @@ impl OperationForm {
         };
         match exact {
             Some(e) if e.text == text.trim() && (which == SpeedBox::Rpm || e.unit == length_input::unit(doc)) => Ok(e.value),
-            _ => length_input::eval(doc, text, kind),
+            _ => self.eval(doc, text, kind),
         }
     }
 
@@ -2365,7 +2397,7 @@ impl OperationForm {
 
     /// The speed in the box, when it reads as one.
     pub(crate) fn typed_rpm(&self, doc: &Document) -> Option<f64> {
-        length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
+        self.eval(doc, &self.spindle_rpm, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
     }
 
     /// A new speed moves the feeds nobody typed, so each turn feeds the same (Vera, 2026-12-23:
@@ -2410,7 +2442,7 @@ impl OperationForm {
             return true;
         }
         let read = |text: &str| match field {
-            ShopField::Rpm => length_input::eval(doc, text, ValueKind::Unitless).ok(),
+            ShopField::Rpm => self.eval(doc, text, ValueKind::Unitless).ok(),
             _ => self.eval(doc, text, ValueKind::Length).ok(),
         };
         matches!((read(text), read(shown)), (Some(a), Some(b)) if (a - b).abs() <= 1e-6 * b.abs().max(1.0))
@@ -2777,7 +2809,7 @@ impl OperationForm {
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
     /// above zero (a box that doesn't read counts as none).
     fn leaves_stock(&self, doc: &Document) -> bool {
-        [&self.radial_stock, &self.axial_stock].iter().any(|t| length_input::eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
+        [&self.radial_stock, &self.axial_stock].iter().any(|t| self.eval(doc, t, ValueKind::Length).is_ok_and(|v| v > 1e-9))
     }
 
     /// Change the operation's type in place, keeping what still applies: the tool and its
@@ -5237,7 +5269,7 @@ pub(crate) fn show(
         Press::DiameterRange => {
             form.auto_holes = false;
             let doc = &app.session.doc;
-            let mm = |t: &str| length_input::eval(doc, t, ValueKind::Length).ok();
+            let mm = |t: &str| form.eval(doc, t, ValueKind::Length).ok();
             match (mm(&form.hole_from), mm(&form.hole_to)) {
                 (Some(a), Some(b)) => {
                     let (lo, hi) = (a.min(b), a.max(b));
@@ -6558,7 +6590,7 @@ fn leave_on_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         }
     }
     // Only of a saved one: what comes after a new one is usually made next.
-    let left = |text: &str| length_input::eval(doc, text, ValueKind::Length).is_ok_and(|v| v > 1e-9);
+    let left = |text: &str| form.eval(doc, text, ValueKind::Length).is_ok_and(|v| v > 1e-9);
     let (wall, floor) = (read.wall == After::Nothing && left(&form.radial_stock), read.floor == After::Nothing && left(&form.axial_stock));
     if form.editing.is_some() && (wall || floor) {
         ui_kit::status_line(ui, tr!("ui.cam_op_nothing_after"), ui_kit::StatusTone::Dim);
@@ -6603,7 +6635,7 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
         let step = if inch { 0.00254 } else { 0.001 };
         len((mm / step).round() * step)
     };
-    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
+    let stock = form.eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
     let needs = len(tool.diameter + 2.0 * stock);
     let mut out = Vec::new();
     // Which pockets it is about, when there are several.
@@ -7916,8 +7948,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // drawing shows the one of the frame before.
     let mut hot = None;
     let unit = length_input::unit(&app.session.doc);
-    let rows =
-        ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| ui_kit::with_own_unit(ui, unit, |ui| draw_sections(app, ui, &p, form, &mut hot)));
+    // Only a box being typed in has a list, so nothing is worked out for a form just looked at.
+    let sizes = match p.tool(&form.tool) {
+        Some(tool) if ui.memory(|m| m.focused().is_some()) => tool_suggestions(&app.session.doc, tool),
+        _ => Vec::new(),
+    };
+    let rows = crate::params_dialog::with_tool_sizes(ui, sizes, |ui| {
+        ui_kit::with_one_label_column(ui, "cam_op_rows", |ui| ui_kit::with_own_unit(ui, unit, |ui| draw_sections(app, ui, &p, form, &mut hot)))
+    });
     if form.hot != hot {
         form.hot = hot;
         ui.ctx().request_repaint();
@@ -9169,7 +9207,7 @@ fn bore_pitch_hint(doc: &Document, p: &Manufacture, form: &OperationForm) -> Str
 
 /// A blank contour stepdown cuts in one pass at full depth: the box shows that depth.
 fn one_pass_hint(doc: &Document, form: &OperationForm) -> String {
-    let at = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
+    let at = |text: &str| form.eval(doc, text, ValueKind::Length).ok();
     match (at(&form.top), at(&form.bottom)) {
         (Some(top), Some(bottom)) if top > bottom => tr!("ui.cam_op_one_pass_is", value = &length_input::shown(doc, top - bottom)).to_string(),
         _ => tr!("ui.cam_op_one_pass").to_string(),
@@ -9213,7 +9251,7 @@ pub(crate) fn off_shop(doc: &Document, form: &OperationForm) -> Vec<(Rare, Strin
     let Some(d) = &form.shop else { return Vec::new() };
     let mut off = Vec::new();
     let length = |text: &str, shop: f64| {
-        let ours = length_input::eval(doc, text, ValueKind::Length).ok().map(|mm| length_input::shown(doc, mm));
+        let ours = form.eval(doc, text, ValueKind::Length).ok().map(|mm| length_input::shown(doc, mm));
         let shop = length_input::shown(doc, shop);
         (ours.as_deref() != Some(shop.as_str())).then_some(shop)
     };
@@ -9392,7 +9430,7 @@ pub(crate) enum Cusp {
 /// The picked tool's round end grown by the radial stock to leave (mm), or `None` when it has
 /// none (a flat end, a square corner) or no tool is picked.
 fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f64> {
-    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0);
+    let stock = form.eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0);
     p.tool(&form.tool).and_then(|t| solidcraft_cam_library::cusp::round_end(t, stock))
 }
 
