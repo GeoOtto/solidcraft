@@ -222,7 +222,7 @@ pub fn swept(area: Rect, cutter: Cutter, stepover: f64, ends: FaceEnds) -> Resul
 /// The half circle from a row's end at `(x, y0)` to the next row's start at `(x, y1)`, bulging
 /// out past the row ends: away from the area, to `+X` when `outward_plus` (the rows' high end),
 /// else to `-X`. Its radius is half the stepover, so it reaches `|y1 - y0| / 2` past the end.
-fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
+pub(crate) fn end_turn(x: f64, y0: f64, y1: f64, outward_plus: bool) -> Seg2 {
     let up = y1 > y0;
     let start = if up { -std::f64::consts::FRAC_PI_2 } else { std::f64::consts::FRAC_PI_2 };
     let sweep = std::f64::consts::PI * if outward_plus == up { 1.0 } else { -1.0 };
@@ -322,6 +322,15 @@ pub(crate) fn along_y_is_better(x: &(Vec<Move>, Vec<Finding>), y: &(Vec<Move>, V
 pub(crate) fn first_and_last(area: Rect, cutter: Cutter, stepover: f64) -> Result<[f64; 2], ToolpathError> {
     let Rows { first, rows, .. } = rows(area, cutter, stepover, FaceEnds { extension: 0.0, arc_radius: 0.0 })?;
     Ok([first, first + stepover * (rows - 1) as f64])
+}
+
+/// The Y of every row's centre in [`face`] over `area`, lowest first.
+///
+/// # Errors
+/// As [`swept`].
+pub(crate) fn row_centres(area: Rect, cutter: Cutter, stepover: f64) -> Result<Vec<f64>, ToolpathError> {
+    let Rows { first, rows, .. } = rows(area, cutter, stepover, FaceEnds { extension: 0.0, arc_radius: 0.0 })?;
+    Ok((0..rows).map(|k| first + stepover * k as f64).collect())
 }
 
 /// [`face`] over `area` with its rows' centres from the Y `start` to the Y `end` only (either way

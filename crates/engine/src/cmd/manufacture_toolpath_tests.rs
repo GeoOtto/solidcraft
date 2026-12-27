@@ -1454,6 +1454,47 @@ fn an_open_chain_contour_cuts_only_the_picked_edge_on_its_air_side() {
     assert!(cuts_at(&mut s, &inside, 0.0).iter().all(|p| p[1] < 5.0 || p[1] > 40.0 || p[0] < 0.0 || p[0] > 60.0), "into the plate");
 }
 
+/// A face held inside the plate's own top: off a raw block its passes go right across, stock and
+/// all, and once the pocket in it is cut they go over that at rapid. Picked by its face or by its
+/// outer edge it is the same outline, and a pick that isn't there is said and nothing else is faced.
+#[test]
+fn a_face_stays_inside_the_picked_outline_and_reads_what_is_cut_away() {
+    let (mut s, setup) = plate();
+    let top = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 20.0).abs() < 1e-6));
+    let edge = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let pocket = floor_face(&s);
+    let mut p = passes(22.0, 15.0);
+    p["ramp_angle"] = json!(0.05);
+    // A tool small enough that going over the pocket is worth it.
+    run(&mut s, "cam.tools.add", json!({"tools": [tool_of("T2", 2, "flat_end_mill", 3.0)]}));
+    let mut f = passes(21.0, 20.0);
+    f["stepover"] = json!(2.5);
+    let kind = |picks: Value| json!({"kind": "three_axis", "strategy": "face", "passes": f, "outline": picks});
+    let length = |s: &mut Session, op: &str| -> f64 {
+        let g = run(s, "cam.operation.generate", json!({"setup": s.doc.manufacture.setups[0].id.clone()}));
+        let t = g["generated"].as_array().unwrap().iter().find(|t| t["operation"] == json!(op)).unwrap().clone();
+        assert_eq!(t["findings"], json!([]), "{t}");
+        t["stats"]["cutting_length"].as_f64().unwrap()
+    };
+    let raw = add_op_with(&mut s, &setup, "T2", kind(json!([top.clone()])));
+    let across = length(&mut s, &raw);
+    run(&mut s, "cam.operation.delete", json!({"operation": raw}));
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [pocket], "passes": p}));
+    let by_face = add_op_with(&mut s, &setup, "T2", kind(json!([top])));
+    let hopped = length(&mut s, &by_face);
+    run(&mut s, "cam.operation.delete", json!({"operation": by_face}));
+    let by_edge = add_op_with(&mut s, &setup, "T2", kind(json!([edge])));
+    let same = length(&mut s, &by_edge);
+    assert!((same - hopped).abs() < 0.01 * hopped, "{same} by its edge, {hopped} by its face");
+    // The pocket is 20 x 20, and a pass runs on past its side before it lifts.
+    assert!(hopped < across - 10.0, "{hopped} with the pocket cut, {across} without");
+
+    let gone = add_op_with(&mut s, &setup, "T2", kind(json!(["Part::not_there"])));
+    let notes = findings_of(&mut s, &gone);
+    assert!(notes.iter().any(|(k, _)| k == "pick_left_out"), "{notes:?}");
+    assert!(cuts_at(&mut s, &gone, 20.0).is_empty());
+}
+
 /// Inside along the top edge of a wall runs the tool on the flat behind the edge, and only a bottom
 /// under that edge cuts into the part: then it says so in red, and is cut all the same.
 #[test]

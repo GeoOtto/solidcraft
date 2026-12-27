@@ -8,7 +8,7 @@ use crate::fixtures::Fixtures;
 use crate::probe::Obstacle;
 
 /// `p` turned a quarter so the frame's Y lies along X.
-fn quarter(p: Vec2) -> Vec2 {
+pub(crate) fn quarter(p: Vec2) -> Vec2 {
     Vec2::new(p.y, -p.x)
 }
 

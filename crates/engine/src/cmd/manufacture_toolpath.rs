@@ -495,6 +495,18 @@ pub(crate) fn wider_than_a_sliver(region: &Region2) -> bool {
     solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(region), -BESIDE).map_or(true, |r| !r.is_empty())
 }
 
+/// The area a facing toolpath stays inside of for the picked `reference`, and the body it is on:
+/// a flat face's own, or what the loop of a picked edge runs round.
+fn face_outline(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(Vec<Region2>, String), String> {
+    if names_edge(st, bodies, reference) {
+        let found = edge_loops(st, bodies, frame, &[reference.to_string()], true)?;
+        let (b, _) = locate(st, bodies, reference, RefKind::Edge)?;
+        return Ok((found.loops.into_iter().map(|(r, _, _)| r).collect(), b.name.clone()));
+    }
+    let (b, face) = locate(st, bodies, reference, RefKind::Face)?;
+    Ok((floor(frame, b, face, reference)?, b.name.clone()))
+}
+
 /// Whether a reference a pocket was given is an edge: a loop to clear inside, not a floor.
 fn names_edge(st: &ModelState, bodies: &[String], reference: &str) -> bool {
     locate(st, bodies, reference, RefKind::Face).is_err() && locate(st, bodies, reference, RefKind::Edge).is_ok()
@@ -3721,7 +3733,21 @@ fn geometry(
         left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
     };
     match strategy {
-        Strategy::Face { .. } => {}
+        Strategy::Face { outline, .. } => {
+            for reference in outline {
+                match face_outline(st, bodies, frame, reference) {
+                    Ok((regions, body)) => {
+                        g.regions.extend(regions);
+                        used.push(body);
+                    }
+                    Err(why) => leave_out(reference, why),
+                }
+            }
+            if !outline.is_empty() {
+                let tops: Option<Vec<f64>> = bodies.iter().map(|b| Some(highest_of(frame, st.body(b)?))).collect();
+                g.part_top = tops.and_then(|t| t.into_iter().reduce(f64::max));
+            }
+        }
         Strategy::Pocket2d { faces, passes, .. } | Strategy::Adaptive2d { faces, passes, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             let read = floor_picks(st, bodies, frame, tool, faces, from_outside, passes);
@@ -6158,9 +6184,13 @@ fn key_with(
 
 /// Whether `strategy` is a 2D contour that steps in to its edge over several roughing passes,
 /// which are cut only where the stock before it stands (`cam-toolpath`'s
-/// `contour_passes_around`).
+/// `contour_passes_around`), or a face inside a picked outline, which goes over what is cut away.
 fn trims_to_stock(strategy: &Strategy) -> bool {
-    matches!(strategy, Strategy::Contour2d { stepovers, .. } if *stepovers > 1)
+    match strategy {
+        Strategy::Contour2d { stepovers, .. } => *stepovers > 1,
+        Strategy::Face { outline, .. } => !outline.is_empty(),
+        _ => false,
+    }
 }
 
 /// Whether `strategy` comes down over a hole or boss whose own top may still be under material (a

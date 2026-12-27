@@ -312,7 +312,13 @@ fn what_cannot_be_scribed_is_refused_by_name() {
     assert_eq!(
         run(
             &point(),
-            &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes(), ends: None, finish_depth: 0.0, direction: Default::default() })),
+            &op(OperationKind::ThreeAxis(Strategy::Face {
+                passes: passes(),
+                ends: None,
+                finish_depth: 0.0,
+                direction: Default::default(),
+                outline: Vec::new()
+            })),
             &curve
         ),
         ScribeError::NotScribe("op1".into())

@@ -2065,7 +2065,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         plunge_feed: 250.0,
         coolant: Coolant::Flood,
         compensation,
-        kind: OperationKind::ThreeAxis(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default() }),
+        kind: OperationKind::ThreeAxis(Strategy::Face { passes, ends: None, finish_depth: 0.0, direction: Default::default(), outline: Vec::new() }),
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),

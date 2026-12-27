@@ -752,6 +752,8 @@ pub struct OperationForm {
     pub(crate) sketch_level: Option<f64>,
     /// Which way a Face's passes run.
     pub face_direction: FaceDirection,
+    /// Face: the faces or edges it stays inside of, kept as they were saved.
+    pub face_outline: Vec<String>,
     /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
     /// longer tick it.
     pub open_chain_set: bool,
@@ -1329,6 +1331,7 @@ impl OperationForm {
             sketch_rows: Default::default(),
             sketch_level: None,
             face_direction: FaceDirection::Automatic,
+            face_outline: Vec::new(),
             open_chain_set: false,
             closed_side: None,
             sides: BTreeMap::new(),
@@ -1651,7 +1654,8 @@ impl OperationForm {
     fn read_strategy(&mut self, doc: &Document, s: &Strategy) {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
-            Strategy::Face { passes, ends, finish_depth, direction } => {
+            Strategy::Face { passes, ends, finish_depth, direction, outline } => {
+                self.face_outline.clone_from(outline);
                 self.face_ends = *ends;
                 self.face_finish_depth = len(*finish_depth);
                 self.face_direction = *direction;
@@ -3180,6 +3184,7 @@ impl OperationForm {
                     deep
                 },
                 direction: self.face_direction,
+                outline: self.face_outline.clone(),
             },
             StrategyChoice::Contour => {
                 let whole = |text: &str, label: &str| -> Result<u32, String> {
