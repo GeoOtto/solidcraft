@@ -2183,6 +2183,10 @@ pub(crate) struct PartPlan {
     climbs: Vec<Option<(Vec3, f64, f64)>>,
     /// Whether each span is a retract straight up out of its own cut, whatever the tool's shape.
     lifts: Vec<bool>,
+    /// Per span, for one of `lifts` by flutes that never narrow going up, whatever is over them,
+    /// out of a cut whose flutes were looked at: the column the flutes' top sweeps (foot, length,
+    /// radius). Below it the flutes go nowhere they did not stand as the cut ended.
+    flutes_up: Vec<Option<(Vec3, f64, f64)>>,
     /// Each span with how many steps it is checked in (its poses are one more).
     pub(crate) spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -2227,7 +2231,7 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        let cut_moves = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
+        let cut_moves: Vec<bool> = toolpath.moves.iter().map(|m| matches!(m.role, MoveRole::Cut | MoveRole::Auto)).collect();
         let shank_in_flutes = cutter.max_radius(|k| k == ToolPart::Shank) <= cutter.max_radius(|k| k == ToolPart::Flutes) + 1e-9;
         // The strategies that prove their moves do so with this tool's flutes, its shank where
         // wider and its holder (`cam_surface::stack`), not with a neck wider than the shank,
@@ -2249,6 +2253,17 @@ impl PartPlan {
             .zip(&lifts)
             .map(|((span, _), lift)| (widens && *lift).then(|| (span.from + Vec3::Z * length, span.to.z - span.from.z, wide)))
             .collect();
+        let flutes = cutter.pieces().iter().filter(|(k, _)| *k == ToolPart::Flutes).map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
+        let flutes_wide = cutter.max_radius(|k| k == ToolPart::Flutes);
+        let mut flutes_up: Vec<Option<(Vec3, f64, f64)>> = Vec::with_capacity(spans.len());
+        let mut cut_seen = false;
+        for ((span, _), lift) in spans.iter().zip(&lifts) {
+            if !*lift {
+                cut_seen = !span.rapid && (options.flutes_on_feeds || !cut_moves.get(span.move_index).copied().unwrap_or(false));
+            }
+            let up = *lift && cut_seen && cutter.flutes_widen();
+            flutes_up.push(up.then(|| (span.from + Vec3::Z * flutes, span.to.z - span.from.z, flutes_wide)));
+        }
         Ok(PartPlan {
             cutter,
             by_part,
@@ -2266,6 +2281,7 @@ impl PartPlan {
             whole_tool_proved,
             climbs,
             lifts,
+            flutes_up,
             spans,
             left_out,
         })
@@ -2904,7 +2920,9 @@ impl PartPlan {
                             let c = found.clearance.entry(pose.move_index).or_insert(d);
                             *c = c.min(d);
                         }
-                        if d < -tol {
+                        // A lift with the flutes in the part where the cut under it left them is that
+                        // cut's hit, said once.
+                        if d < -tol && !(lifts && self.only_as_the_cut_ended(obstacle, k)) {
                             found.events.add(&pose, kind, -d);
                             // The poses after a move's first hit need only be no deeper: looked at
                             // together again, however long none before it was clear.
@@ -2956,6 +2974,21 @@ impl PartPlan {
         }
         found.work = found.cells.saturating_add(work::done().wrapping_sub(before));
         found
+    }
+
+    /// Whether the flutes on their way up span `k`, a retract out of a cut that was looked at, meet
+    /// the part only where they stood as it ended: they never narrow going up, and the part misses
+    /// the column over them, to the tolerance (as [`PartPlan::part_misses_shrunk`] shrinks it). Not
+    /// where the part can't tell a side in the column.
+    fn only_as_the_cut_ended(&self, obstacle: &dyn Obstacle, k: usize) -> bool {
+        let Some((foot, length, radius)) = self.flutes_up.get(k).copied().flatten() else { return false };
+        let doubts = doubt::read_as_clear();
+        let misses = Allowed::within(self.tol).shrinks.iter().any(|&(up, inward)| {
+            length > 2.0 * up
+                && radius > 2.0 * inward
+                && matches!(obstacle.misses_cylinder(foot, Vec3::Z, up, length - up, radius - inward), Some(Ok(true)))
+        });
+        misses && doubt::read_as_clear() == doubts
     }
 
     /// The line move `m` goes down the tool's axis, from its highest to its lowest: a straight

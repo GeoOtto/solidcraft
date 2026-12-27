@@ -4261,8 +4261,20 @@ fn a_stretch_cleared_by_one_look_hides_no_touch_of_the_part() {
         assert!(each.events.len() > 15, "{} events", each.events.len());
         // The same hits, as deep to the resolution: a look at the whole tool ends the search of a
         // pose sooner.
-        assert_eq!(quick.events.len(), each.events.len());
-        for (q, e) in quick.events.iter().zip(&each.events) {
+        // A rapid straight up with the flutes where the cut under it left them is that cut's hit,
+        // said once, where the part can say that the column over them is clear.
+        let of_the_cut = |e: &SimEvent| {
+            let (m, at) = (&moves[e.move_index], &moves[e.move_index - 1]);
+            e.kind == EventKind::PartCollision { part: ToolPart::Flutes }
+                && m.to[..2] == at.to[..2]
+                && m.to[2] > at.to[2]
+                && each.events.iter().any(|c| c.move_index + 1 == e.move_index && c.kind == EventKind::Gouge && c.depth >= e.depth - options.resolution)
+        };
+        let twice = each.events.iter().filter(|e| of_the_cut(e)).count();
+        assert_eq!(twice, usize::from(flutes_on_feeds));
+        let once: Vec<_> = each.events.iter().filter(|e| !of_the_cut(e)).collect();
+        assert_eq!(quick.events.len(), once.len());
+        for (q, e) in quick.events.iter().zip(once) {
             assert!((q.move_index, q.kind) == (e.move_index, e.kind) && (q.depth - e.depth).abs() <= options.resolution, "{q:?} against {e:?}");
         }
         assert!(20 * quick.cells_searched < 19 * each.cells_searched, "{} against {}", quick.cells_searched, each.cells_searched);
@@ -5076,6 +5088,40 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     let plain = check_part(&q, &flat(10.0), Some(&block()), None, &opts).unwrap();
     let said = check_part(&q, &flat(10.0), Some(&SaysMisses(block())), None, &opts).unwrap();
     assert_eq!(said.min_clearance, plain.min_clearance);
+}
+
+#[test]
+fn a_lift_out_of_a_cut_too_deep_is_said_once_whatever_is_over_the_flutes() {
+    // A drill under a holder with a groove in it, so the whole tool does not widen all the way up.
+    let segment = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    let holder = Holder { description: "h".into(), product_id: None, segments: vec![segment(20.0, 30.0), segment(5.0, 24.0), segment(20.0, 30.0)] };
+    let bare = tool(ToolKind::Drill, 6.0, 0.0, 30.0, 40.0, 6.0);
+    let held = Tool { holder: Some(holder.clone()), ..bare.clone() };
+    let block = || BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) };
+    let opts = PartCheckOptions::default();
+    let hits = |moves: Vec<Move>, t: &Tool, part: &(dyn Obstacle + Sync)| -> Vec<(usize, bool, f64)> {
+        let r = check_part(&path(moves), t, Some(part), None, &opts).unwrap();
+        r.events.iter().map(|e| (e.move_index, e.kind == EventKind::Gouge, e.depth)).collect()
+    };
+    let at = |z: f64| [25.0, 15.0, z];
+    // 0.5 into the block by a feed, and straight up: the cut's hit alone, in one lift or two.
+    let ups = [vec![rapid(at(40.0))], vec![rapid(at(21.0)), rapid(at(40.0))]];
+    for (t, up) in [&bare, &held].into_iter().flat_map(|t| ups.iter().map(move |up| (t, up))) {
+        let mut moves = vec![rapid(at(40.0)), line(at(19.5))];
+        moves.extend(up.clone());
+        let found = hits(moves, t, &SaysMisses(block()));
+        assert!(matches!(found[..], [(1, true, d)] if near(d, 0.5, 0.05)), "{found:?}");
+    }
+    // A rapid down that starts the cut under the top still shows, and so does one the lift follows.
+    let found = hits(vec![rapid(at(40.0)), rapid(at(19.7)), line(at(19.5)), rapid(at(40.0))], &held, &SaysMisses(block()));
+    assert!(matches!(found[..], [(1, false, _), (2, true, _)]), "{found:?}");
+    let found = hits(vec![rapid(at(40.0)), rapid(at(19.5)), rapid(at(40.0))], &held, &SaysMisses(block()));
+    assert!(found.iter().any(|h| h.0 == 1 && !h.1) && found.iter().any(|h| h.0 == 2 && !h.1), "{found:?}");
+    // Up through metal over its flutes: a cutter wider than its shank, under a shelf.
+    let necked = Tool { holder: Some(holder), ..tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 40.0, 4.0) };
+    let shelf = BoxSolid { min: Vec3::new(29.0, 0.0, 30.0), max: Vec3::new(50.0, 30.0, 35.0) };
+    let found = hits(vec![rapid([10.0, 15.0, 20.0]), line([25.0, 15.0, 20.0]), rapid(at(60.0))], &necked, &SaysMisses(shelf));
+    assert!(found.iter().any(|h| h.0 == 2 && !h.1), "{found:?}");
 }
 
 #[test]
