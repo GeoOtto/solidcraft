@@ -9439,3 +9439,68 @@ fn corners_that_miss_by_a_hair_cost_no_toolpath_no_run_out_and_no_time() {
         assert!(!notes.iter().any(|n| n.contains("stands past this end") || n.contains("could not be read")), "{by}: {notes:?}");
     }
 }
+
+/// A Face over a big part read every height of it, minutes for one with thousands of faces, though
+/// the tool never goes below its bottom.
+#[test]
+fn a_face_reads_only_what_other_bodies_have_above_its_bottom() {
+    use solidcraft_cam_toolpath::probe::ObstacleKind;
+    let mut s = Session::default();
+    // Steps at 10, 20 and 30 mm, and a lug beside them up to 30.5.
+    for (z, length) in [(0, 90), (10, 60), (20, 30)] {
+        let operation = if z == 0 { "new" } else { "join" };
+        let targets: &[&str] = if z == 0 { &[] } else { &["Part"] };
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": length, "width": 40, "height": 10, "corner": [0, 0, z], "operation": operation, "targets": targets, "body_name": "Part"}),
+        );
+    }
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 30.5, "corner": [100, 0, 0], "operation": "new", "body_name": "Lug"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part", "Lug"], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(31.5, 22.0)}));
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let setup = &s.doc.manufacture.setups[0];
+    let OperationKind::ThreeAxis(strategy) = &setup.operations[0].kind else { panic!("{op}") };
+    let OtherParts { parts, findings, read } = other_parts(st, setup, &frame, strategy, &[], Stop::NEVER);
+    assert!(findings.is_empty(), "{findings:?}");
+    // The top step and the lug, as a whole reading has them; the two steps under the bottom are left out.
+    let whole = |name: &str| prisms(&frame, st.body(name).unwrap(), ObstacleKind::Part).unwrap();
+    let want = [whole("Part").split_off(2), whole("Lug")].concat();
+    assert_eq!(parts, want);
+    assert_eq!(read, ["Part", "Lug"]);
+    // A stop is heard before the first reading.
+    let stop = AtomicBool::new(true);
+    assert!(other_parts(st, setup, &frame, strategy, &[], Stop::on(&stop)).parts.is_empty());
+}
+
+#[test]
+fn kept_sections_make_room_for_the_bodies_asked_for_last() {
+    let mut s = Session::default();
+    for (i, name) in ["A", "B", "C"].into_iter().enumerate() {
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20 * i, 0, 0], "operation": "new", "body_name": name}));
+    }
+    let st = s.world_state().unwrap();
+    let body = |name: &str| &st.body(name).unwrap().body;
+    let square = || Some(vec![rectangle([0.0; 3], [1.0; 3])]);
+    let mut kept = SectionStore { all: Vec::new(), bodies: 2, sides: 12 };
+    kept.keep(body("A"), vec![1], square());
+    kept.keep(body("B"), vec![1], None);
+    assert_eq!(kept.had(body("A"), &[1]), Some(square()));
+    assert_eq!(kept.had(body("B"), &[1]), Some(None), "a refusal is kept too");
+    assert_eq!(kept.had(body("A"), &[2]), None);
+    // A third body: the one asked for longest ago goes.
+    kept.keep(body("C"), vec![1], square());
+    assert_eq!(kept.had(body("A"), &[1]), None);
+    assert_eq!(kept.had(body("B"), &[1]), Some(None));
+    // Ten sides of it leave no room for B's one and another five; a third square doesn't fit at all.
+    kept.keep(body("C"), vec![2], square());
+    assert_eq!(kept.had(body("C"), &[2]), Some(square()));
+    kept.keep(body("C"), vec![3], square());
+    assert_eq!(kept.had(body("B"), &[1]), None);
+    assert_eq!((kept.had(body("C"), &[1]), kept.had(body("C"), &[3])), (Some(square()), None));
+}

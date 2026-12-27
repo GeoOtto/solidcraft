@@ -2887,6 +2887,77 @@ fn sections_once<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The sections one body's prisms were made from, by [`section_place`]; `None`: refused.
+struct BodySections {
+    body: solidcraft_kernel::Body,
+    read: std::collections::HashMap<Vec<u64>, Option<Vec<Region2>>>,
+    /// How many sides they have, all together.
+    sides: usize,
+}
+
+/// Sections of the bodies asked for last, the newest at the end: at most `bodies` of them, with
+/// `sides` sides together.
+struct SectionStore {
+    all: Vec<BodySections>,
+    bodies: usize,
+    sides: usize,
+}
+
+impl SectionStore {
+    /// `body`'s section at `at`, where it was read before.
+    fn had(&self, body: &solidcraft_kernel::Body, at: &[u64]) -> Option<Option<Vec<Region2>>> {
+        self.all.iter().find(|k| k.body.same_shape(body))?.read.get(at).cloned()
+    }
+
+    /// Keeps `section`, letting go of the bodies asked for longest ago to make room. A body too big
+    /// to keep whole keeps what it has: the rest is read each time.
+    fn keep(&mut self, body: &solidcraft_kernel::Body, at: Vec<u64>, section: Option<Vec<Region2>>) {
+        let loops = |r: &Region2| r.outer.segs.len() + r.holes.iter().map(|h| h.segs.len()).sum::<usize>();
+        let sides = 1 + section.iter().flatten().map(loops).sum::<usize>();
+        let mut of_it = match self.all.iter().position(|k| k.body.same_shape(body)) {
+            Some(i) => self.all.remove(i),
+            None => BodySections { body: body.clone(), read: std::collections::HashMap::new(), sides: 0 },
+        };
+        let with = of_it.sides + sides;
+        while !self.all.is_empty() && (self.all.len() >= self.bodies || self.all.iter().map(|k| k.sides).sum::<usize>() + with > self.sides) {
+            self.all.remove(0);
+        }
+        if with <= self.sides && of_it.read.insert(at, section).is_none() {
+            of_it.sides = with;
+        }
+        self.all.push(of_it);
+    }
+}
+
+/// The sections read for [`prisms_above`]: every toolpath in a setup keeps out of the same bodies,
+/// and a body of thousands of faces has thousands of heights to be read at, minutes of work. All
+/// their sides take about 50 MB at most.
+static PRISM_SECTIONS: std::sync::Mutex<SectionStore> = std::sync::Mutex::new(SectionStore { all: Vec::new(), bodies: 8, sides: 500_000 });
+
+/// Lets go of the sections kept for the next toolpath: a design was closed, whose bodies they hold,
+/// or the computer is nearly out of memory.
+pub(crate) fn let_go_sections() {
+    PRISM_SECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).all.clear();
+}
+
+/// What says which section of a body is asked for: the frame and the heights.
+fn section_place(frame: &Frame, heights: &[f64]) -> Vec<u64> {
+    [frame.origin, frame.x, frame.y, frame.z].iter().flatten().chain(heights).map(|v| v.to_bits()).collect()
+}
+
+/// [`section_clear`], read off the body once for every toolpath that asks.
+fn section_kept(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let kept = || PRISM_SECTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let at = section_place(frame, heights);
+    let had = kept().had(&b.body, &at);
+    if let Some(had) = had {
+        return had.ok_or_else(|| unread_at_one_height(b));
+    }
+    let section = section_clear(frame, b, heights);
+    kept().keep(&b.body, at, section.as_ref().ok().cloned());
+    section
+}
+
 /// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
 /// from the face below it. Inside [`sections_once`] the same one is read once.
 fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
@@ -2961,7 +3032,11 @@ fn section_at_first(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::resul
             tried.join(", ")
         );
     }
-    Err(format!("the shape of {} could not be read at one height", b.name))
+    Err(unread_at_one_height(b))
+}
+
+fn unread_at_one_height(b: &ModelBody) -> String {
+    format!("the shape of {} could not be read at one height", b.name)
 }
 
 /// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
@@ -3019,7 +3094,7 @@ pub(super) fn prisms_above(
     stop: Option<&AtomicBool>,
 ) -> std::result::Result<Vec<Obstacle>, String> {
     prisms_read(frame, b, kind, floor, seen, |heights| {
-        if stop.is_some_and(|f| f.load(Ordering::Relaxed)) { Err(STOPPED.into()) } else { section_clear(frame, b, heights) }
+        if stop.is_some_and(|f| f.load(Ordering::Relaxed)) { Err(STOPPED.into()) } else { section_kept(frame, b, heights) }
     })
     .and_then(|read| if stop.is_some_and(|f| f.load(Ordering::Relaxed)) { Err(STOPPED.into()) } else { Ok(read) })
 }
@@ -3223,15 +3298,26 @@ pub(super) fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
     Region2 { outer, holes: Vec::new() }
 }
 
+/// What [`other_parts`] found.
+#[derive(Default)]
+struct OtherParts {
+    parts: Vec<Obstacle>,
+    /// The bodies looked at, those with nothing in reach of the tool among them: one of them
+    /// growing changes the toolpath.
+    read: Vec<String>,
+    findings: Vec<Finding>,
+}
+
 /// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as
 /// prisms in `frame`, for a 2.5D strategy to keep its tool out of (George's comparison part 3,
 /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). A body that
 /// can't be read is a red finding, never a refusal. The stock's own body and a fixture's are not
 /// parts. A face with nothing picked cuts no body of its own: in a setup of several it keeps out
 /// of each one standing above its bottom. None for a strategy that cuts nothing itself or is made
-/// elsewhere, or with nothing picked.
-fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, picked: &[String]) -> (Vec<Obstacle>, Vec<Finding>) {
-    let (mut parts, mut findings) = (Vec::new(), Vec::new());
+/// elsewhere, or with nothing picked. One that cuts to a bottom height reads no body below it, a
+/// Face over a big part next to nothing of it.
+fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, picked: &[String], stop: Stop) -> OtherParts {
+    let mut found = OtherParts::default();
     let reads = match strategy {
         Strategy::Face { .. } => setup.part_bodies.len() > 1,
         Strategy::Contour2d { .. }
@@ -3246,21 +3332,29 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
         _ => false,
     };
     if !reads {
-        return (parts, findings);
+        return found;
     }
-    let mut seen: Vec<&String> = Vec::new();
+    let floor = match strategy {
+        Strategy::Face { passes, .. }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. } => lowest_reached(passes),
+        _ => f64::NEG_INFINITY,
+    };
     for name in &setup.part_bodies {
         let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
-        if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
+        if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || found.read.contains(name) {
             continue;
         }
-        seen.push(name);
         // One gone from the design is said for every strategy ([`bodies_gone`]).
         let Some(b) = st.body(name) else { continue };
-        let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
+        found.read.push(name.clone());
+        let read =
+            if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms_above(frame, b, ObstacleKind::Part, floor, None, stop.flag()) };
         match read {
-            Ok(p) => parts.extend(p),
-            Err(e) => findings.push(Finding {
+            Ok(p) => found.parts.extend(p),
+            Err(e) => found.findings.push(Finding {
                 at: [0.0; 3],
                 kind: FindingKind::PartNotKept {
                     body: name.clone(),
@@ -3269,7 +3363,13 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
             }),
         }
     }
-    (parts, findings)
+    found
+}
+
+/// Below this height (mm) no part body matters to a toolpath cutting to the bottom of `passes`: the
+/// tool never goes there, nor is a link held over a body that ends there.
+fn lowest_reached(passes: &solidcraft_doc::manufacture::model::Passes) -> f64 {
+    passes.bottom + passes.axial_stock_to_leave.min(0.0) - solidcraft_cam_toolpath::fixtures::PART_CLEAR_OVER - 0.01
 }
 
 /// One red line for each part body and fixture body of `setup` that is not in the design (deleted, or
@@ -8006,12 +8106,15 @@ fn strategy_toolpath(
                 if let Strategy::Bore { passes, .. } = strategy {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, stop, &mut geometry);
                 }
-                let (others, mut not_kept) = other_parts(st, setup, frame, strategy, &used);
+                let OtherParts { parts, read, findings: mut not_kept } = other_parts(st, setup, frame, strategy, &used, stop);
+                if stopped(stop) {
+                    return Err(STOPPED.into());
+                }
                 // One red line a body: the picks' own reading may have named it already.
                 let body = |f: &Finding| if let FindingKind::PartNotKept { body, .. } = &f.kind { Some(body.clone()) } else { None };
                 not_kept.retain(|f| !picks.iter().any(|p| body(p).is_some() && body(p) == body(f)));
-                used.extend(others.iter().map(|o| o.name.clone()));
-                geometry.other_parts = others;
+                used.extend(read);
+                geometry.other_parts = parts;
                 // The bodies the earlier toolpaths it reads were made from: one of them changing
                 // changes what is there before it (Verify Vera on #694). After `other_parts`, which
                 // leaves out the bodies already listed.
@@ -9658,6 +9761,7 @@ pub(crate) fn let_go_of_kept(only: Option<u64>, all: bool) {
     status::forget();
     if only.is_none() {
         super::manufacture_fixture_keepout::let_go();
+        let_go_sections();
     }
 }
 
@@ -9670,6 +9774,7 @@ pub fn design_closed(uid: u64) {
     KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|k| k.session != uid);
     status::design_closed(uid);
     super::manufacture_fixture_keepout::let_go();
+    let_go_sections();
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
