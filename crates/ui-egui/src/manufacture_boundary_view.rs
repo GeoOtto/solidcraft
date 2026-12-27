@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 
+use cad_geom::det::DetMath;
 use egui::{Pos2, Stroke, Vec2};
 use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
 use solidcraft_engine::doc::expr::Kind;
@@ -99,7 +100,7 @@ fn shape(drawn: &Drawn, offsets: [f64; 4]) -> Shape {
                 return Shape { z: *z, ..Shape::default() };
             }
             let turn = std::f64::consts::TAU / ROUND as f64;
-            let ring = (0..ROUND).map(|i| (i as f64 * turn).sin_cos()).map(|(s, c)| [x + r * c, y + r * s]).collect();
+            let ring = (0..ROUND).map(|i| (i as f64 * turn).det_sin_cos()).map(|(s, c)| [x + r * c, y + r * s]).collect();
             Shape { loops: vec![ring], z: *z, grips: vec![Grip { at: [x + r, *y], out: [1.0, 0.0], least: LEAST - radius }] }
         }
         Drawn::Loops { loops, z } => {
@@ -116,7 +117,7 @@ fn area(points: &[[f64; 2]]) -> f64 {
 
 /// A handle halfway along the longest straight piece of the outside loop.
 fn middle(points: &[[f64; 2]]) -> Option<Grip> {
-    let long = |a: &[f64; 2], b: &[f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let long = |a: &[f64; 2], b: &[f64; 2]| (b[0] - a[0]).det_hypot(b[1] - a[1]);
     let pieces = points.iter().zip(points.iter().cycle().skip(1));
     let (a, b) = pieces.max_by(|p, q| long(p.0, p.1).total_cmp(&long(q.0, q.1)))?;
     let length = long(a, b);

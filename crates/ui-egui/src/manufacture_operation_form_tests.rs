@@ -321,6 +321,32 @@ fn a_flow_saves_and_reads_back() {
     assert_eq!(back.geometry, floors);
 }
 
+/// A boundary with nothing picked yet is refused under Parallel, and not once the toolpath is a Flow
+/// or a Blend, which have no Boundary row to pick it in.
+#[test]
+fn a_boundary_left_unpicked_doesnt_hold_up_a_flow_or_a_blend() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let floors = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs
+    };
+    let doc = &app.session.doc;
+    for boundary in [2, 7, 8] {
+        for choice in [StrategyChoice::Flow, StrategyChoice::Blend] {
+            let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Parallel);
+            form.geometry = floors.clone();
+            form.bottom = "15 mm".into();
+            form.boundary = boundary;
+            assert!(form.command(doc).is_err(), "{boundary}: Parallel asks for it");
+            let tool = doc.manufacture.tool(&form.tool).cloned();
+            form.switch_strategy(doc, tool.as_ref(), choice);
+            form.geometry = floors.clone();
+            assert_eq!(form.command(doc).err(), None, "{boundary}: {choice:?}");
+        }
+    }
+}
+
 /// Blend (George, 2026-12-22: "I like to use the surface offset settings" and the tangent
 /// extension; 2026-12-25: "i want one edge to the next"): the picked faces and the extension save
 /// and read back; a new one finds its two edges itself, stops at them and has no ramp, and an order

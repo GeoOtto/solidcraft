@@ -3393,7 +3393,7 @@ impl OperationForm {
                 if geometry.is_empty() {
                     return Err(tr!("ui.cam_op_need_flow_faces").to_string());
                 }
-                let (tolerance, _, surfaces) = self.surfaces(doc)?;
+                let (tolerance, surfaces) = self.tolerance_and_groups(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let along = FLOW_LINES.get(self.flow_along).copied().unwrap_or_default();
                 // A scallop height that was typed is kept: on a curved face it spaces the passes
@@ -3407,7 +3407,7 @@ impl OperationForm {
                 if geometry.is_empty() {
                     return Err(tr!("ui.cam_op_need_blend_faces").to_string());
                 }
-                let (tolerance, _, surfaces) = self.surfaces(doc)?;
+                let (tolerance, surfaces) = self.tolerance_and_groups(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
                 let order = BLEND_ORDERS.get(if self.blend_from == 1 { self.blend_order } else { 0 }).copied().unwrap_or_default();
                 let extension = len(&self.blend_extension, tr!("ui.cam_op_blend_extension").to_string())?;
@@ -3641,10 +3641,7 @@ impl OperationForm {
     }
 
     fn surfaces(&self, doc: &Document) -> Result<(f64, Boundary3d, Vec<SurfaceGroup>), String> {
-        let len = |text: &str, label: &str| -> Result<f64, String> {
-            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
-        };
-        let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
+        let (tolerance, surfaces) = self.tolerance_and_groups(doc)?;
         let boundary = match (self.boundary, &self.boundary_region) {
             (2, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (2, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
@@ -3654,6 +3651,16 @@ impl OperationForm {
             (0, _) => Boundary3d::Part,
             _ => crate::manufacture_boundary_form::boundary(doc, self)?,
         };
+        Ok((tolerance, boundary, surfaces))
+    }
+
+    /// What every 3D toolpath takes from the form. Flow and Blend have no Boundary row, so what one
+    /// was left at under another type is never asked for here.
+    fn tolerance_and_groups(&self, doc: &Document) -> Result<(f64, Vec<SurfaceGroup>), String> {
+        let len = |text: &str, label: &str| -> Result<f64, String> {
+            self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = label, reason = &e.to_string()))
+        };
+        let tolerance = len(&self.tolerance, tr!("ui.cam_op_tolerance"))?;
         let mut surfaces = Vec::new();
         for (i, g) in self.groups.iter().enumerate() {
             let number = (i + 1).to_string();
@@ -3670,7 +3677,7 @@ impl OperationForm {
             };
             surfaces.push(SurfaceGroup { faces: g.faces.clone(), role });
         }
-        Ok((tolerance, boundary, surfaces))
+        Ok((tolerance, surfaces))
     }
 
     /// The thread milling the form describes. A named thread gives the pitch, starts, hand and

@@ -14,6 +14,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use cad_geom::det::DetMath;
 use egui::{Pos2, Shape, Stroke};
 use solidcraft_engine::cmd::manufacture_plane::{facing_heights, plane_to_design};
 use solidcraft_engine::cmd::manufacture_saw_cut::saw_cut_box;
@@ -264,7 +265,7 @@ fn extent(app: &SolveApp, f: &OperationForm) -> Option<([f64; 2], [f64; 2])> {
     if f.plane().is_none() {
         return Some(([min[0] - pad(0), min[1] - pad(1)], [max[0] + pad(0), max[1] + pad(1)]));
     }
-    let d = (0..3).map(|i| (max[i] - min[i]).powi(2)).sum::<f64>().sqrt() * 0.5 * (1.0 + MARGIN);
+    let d = (0..3).map(|i| (max[i] - min[i]).det_powi(2)).sum::<f64>().sqrt() * 0.5 * (1.0 + MARGIN);
     Some(([-d, -d], [d, d]))
 }
 
