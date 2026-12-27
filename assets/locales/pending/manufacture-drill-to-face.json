@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_drill_face_need_pick": "Click a flat face square to the tool: that one gives no depth.",
+    "ui.cam_op_drill_face_picking": "Click the flat face the drill goes down to. Toolpaths are hidden until you do.",
+    "ui.cam_op_drill_to_face": "Picked face",
+    "ui.cam_op_pick_next_drill_face": "The next click picks the face to drill to."
+  },
+  "ar": {
+    "ui.cam_op_drill_face_need_pick": "انقر وجهًا مستويًا عموديًا على الأداة: ما نقرته لا يعطي عمقًا.",
+    "ui.cam_op_drill_face_picking": "انقر الوجه المستوي الذي ينزل إليه المثقاب. تُخفى مسارات الأداة حتى تفعل.",
+    "ui.cam_op_drill_to_face": "وجه محدد",
+    "ui.cam_op_pick_next_drill_face": "النقرة التالية تختار الوجه الذي يُثقب إليه."
+  },
+  "de": {
+    "ui.cam_op_drill_face_need_pick": "Eine ebene Fläche quer zum Werkzeug anklicken: diese gibt keine Tiefe vor.",
+    "ui.cam_op_drill_face_picking": "Die ebene Fläche anklicken, bis zu der gebohrt wird. Werkzeugwege sind bis dahin ausgeblendet.",
+    "ui.cam_op_drill_to_face": "Gewählte Fläche",
+    "ui.cam_op_pick_next_drill_face": "Der nächste Klick wählt die Fläche, bis zu der gebohrt wird."
+  },
+  "he": {
+    "ui.cam_op_drill_face_need_pick": "לחצו על פאה שטוחה הניצבת לכלי: מה שנלחץ אינו נותן עומק.",
+    "ui.cam_op_drill_face_picking": "לחצו על הפאה השטוחה שאליה המקדח יורד. מסלולי הכלי מוסתרים עד אז.",
+    "ui.cam_op_drill_to_face": "פאה שנבחרה",
+    "ui.cam_op_pick_next_drill_face": "הלחיצה הבאה בוחרת את הפאה שאליה קודחים."
+  },
+  "ja": {
+    "ui.cam_op_drill_face_need_pick": "工具に直角な平らな面をクリックしてください。クリックしたものからは深さが決まりません。",
+    "ui.cam_op_drill_face_picking": "ドリルが下りる先の平らな面をクリックしてください。クリックするまでツールパスは非表示です。",
+    "ui.cam_op_drill_to_face": "選択した面",
+    "ui.cam_op_pick_next_drill_face": "次のクリックで穴あけの終点の面を選びます。"
+  },
+  "ko": {
+    "ui.cam_op_drill_face_need_pick": "공구에 직각인 평평한 면을 클릭하세요. 이것으로는 깊이를 알 수 없습니다.",
+    "ui.cam_op_drill_face_picking": "드릴이 내려갈 평평한 면을 클릭하세요. 그때까지 툴패스는 숨겨집니다.",
+    "ui.cam_op_drill_to_face": "선택한 면",
+    "ui.cam_op_pick_next_drill_face": "다음 클릭으로 드릴 끝점이 될 면을 선택합니다."
+  },
+  "vi": {
+    "ui.cam_op_drill_face_need_pick": "Nhấp vào một mặt phẳng vuông góc với dao: thứ vừa nhấp không cho chiều sâu.",
+    "ui.cam_op_drill_face_picking": "Nhấp vào mặt phẳng mà mũi khoan đi xuống tới. Đường chạy dao được ẩn cho đến lúc đó.",
+    "ui.cam_op_drill_to_face": "Mặt đã chọn",
+    "ui.cam_op_pick_next_drill_face": "Lần nhấp tiếp theo chọn mặt để khoan tới."
+  },
+  "zh": {
+    "ui.cam_op_drill_face_need_pick": "请单击与刀具垂直的平面：所单击的对象无法给出深度。",
+    "ui.cam_op_drill_face_picking": "单击钻头要钻到的平面。单击之前刀路会隐藏。",
+    "ui.cam_op_drill_to_face": "所选面",
+    "ui.cam_op_pick_next_drill_face": "下一次单击选择要钻到的面。"
+  }
+}

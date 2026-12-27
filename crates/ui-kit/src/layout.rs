@@ -855,6 +855,26 @@ pub fn choice_row(ui: &mut Ui, label: &str, id: &str, selected: &mut usize, opti
     row(ui, label, |ui| super::dropdown(ui, id, selected, options))
 }
 
+/// [`choice_row`] with a [`RowMark`] button in a square at the right end of its control column.
+/// Returns whether the button was pressed. Published as `dialog:mark:{row}`. Tokens: `row, dropdown,
+/// icon button, space_4`.
+pub fn marked_choice_row(ui: &mut Ui, label: &str, id: &str, selected: &mut usize, options: &[&str], mark: Option<RowMark<'_>>) -> bool {
+    row(ui, label, |ui| {
+        let t = Tokens::get();
+        let all = ui.max_rect();
+        let side = all.height().min(all.width());
+        let end = egui::Rect::from_min_max(egui::pos2(all.right() - side, all.top()), all.max);
+        let right = if mark.is_some() { (end.left() - t.space_4).max(all.left()) } else { all.right() };
+        let list = egui::Rect::from_min_max(all.min, egui::pos2(right, all.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| super::dropdown(ui, id, selected, options));
+        mark.is_some_and(|mark| {
+            let row = handle_tag(ui).unwrap_or(label).to_owned();
+            solidcraft_ui_registry::publish_rect(&format!("dialog:mark:{row}"), end);
+            ui.push_id(("row_mark", label), |ui| super::icon_button_at(ui, end, mark.icon, mark.tip).clicked()).inner
+        })
+    })
+}
+
 /// A card row whose control is one action: the kit's [`super::button_at`] across the control
 /// column, under an empty label column so it lines up with the rows' fields, its text the
 /// catalog's for `label`. In a narrow panel a longer text takes what it needs of the empty label

@@ -4519,6 +4519,62 @@ fn drill_to_says_how_deep_the_tool_goes() {
     assert_eq!(form.drill_deep.read, None);
 }
 
+/// Drill to a picked face: the depth stays as it was until a flat face square to the tool is clicked,
+/// then the drill goes down to it, and that is saved and read back. Another choice lets it go.
+#[test]
+fn a_drill_goes_down_to_the_face_that_is_picked() {
+    let (mut app, setup) = job();
+    let mut drill = end_mill();
+    (drill["id"], drill["number"], drill["kind"], drill["tip_angle"]) = (json!("dr6"), json!(9), json!("drill"), json!(118f64.to_radians()));
+    (drill["diameter"], drill["shaft_diameter"]) = (json!(6.0), json!(6.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    run(&mut app, "solid.cylinder", json!({"diameter": 6, "height": 10, "base": [21, 8, 14], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let tool = app.session.doc.manufacture.tool("dr6").cloned().unwrap();
+    form.take_tool(&app.session.doc, &tool);
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    (form.tip_through, form.break_through) = (false, "0".into());
+    let holes = form.geometry.clone();
+    let deep = |app: &SolveApp, form: &mut OperationForm| {
+        refresh_drill_deep(app, form);
+        form.drill_deep.read.unwrap().1
+    };
+    let own = deep(&app, &mut form);
+    form.pick_into = PickInto::DrillFace;
+    let click = |app: &mut SolveApp, form: &mut OperationForm, facing: fn(&Vec3) -> bool| {
+        let flat = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Plane { normal, .. }) if facing(&normal.vec()));
+        let index = faces(app).iter().position(|(_, s)| flat(s)).unwrap();
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(app, form, false);
+    };
+    click(&mut app, &mut form, |n| n.x > 0.9);
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_drill_face_need_pick")));
+    assert!(form.pick_into == PickInto::DrillFace && form.drill_bottom_face.is_none());
+    assert_eq!(deep(&app, &mut form), own, "as deep as it was");
+    click(&mut app, &mut form, |n| n.z < -0.9);
+    assert!(form.pick_into == PickInto::Geometry && form.note.is_none() && form.drill_depth == 2);
+    assert_eq!(form.geometry, holes, "the face is not one of the holes");
+    let to_face = deep(&app, &mut form);
+    assert!(to_face > own + 1.0, "{own} {to_face}");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["bottom_face"].as_str(), form.drill_bottom_face.as_deref());
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut read = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((read.drill_depth, &read.drill_bottom_face), (2, &form.drill_bottom_face));
+    // The face wins over the stock's bottom, also where a file has both.
+    let mut both = read.command(&app.session.doc).unwrap().1;
+    both["kind"]["to_stock_bottom"] = json!(true);
+    run(&mut app, "cam.operation.update", both);
+    let p = program(&mut app);
+    assert_eq!(OperationForm::edit(&app.session.doc, &p, &op).unwrap().drill_depth, 2);
+    read.drill_depth = 1;
+    let kind = &read.command(&app.session.doc).unwrap().1["kind"];
+    assert!(kind.get("bottom_face").is_none() && kind["to_stock_bottom"] == true, "{kind}");
+}
+
 /// A tap sets the Cycle to Tap by itself and picks the holes of its tap drill's size, not those of
 /// its own (home PC, 2026-12-26: an M6 tap stayed on Drill, G81, and took 15 clearance holes and
 /// neither M6 hole). Another tool puts the Cycle back.
@@ -6358,7 +6414,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     let mut form = form_of(&mut app, &setup);
     assert!(!form.tip_through, "open {:?}", form.open_under.read);
     // Nothing goes through here, so nothing is said of it. With through holes beside it, they are
-    // counted, until the point goes through anyway or the drill goes to the stock's bottom.
+    // counted, until the point goes through anyway or the drill goes to the stock's bottom or a face.
     let doc = &app.session.doc;
     assert_eq!(form.held_by_blind(doc), 0);
     let under = |form: &mut OperationForm, open: &[f64]| form.open_under.read = Some(open.to_vec());
@@ -6368,6 +6424,9 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     form.tip_through = true;
     assert_eq!(form.held_by_blind(doc), 0);
     (form.tip_through, form.drill_depth) = (false, 1);
+    assert_eq!(form.held_by_blind(doc), 0);
+    // To a picked face every hole goes there, the blind ones too.
+    form.drill_depth = DRILL_TO_FACE;
     assert_eq!(form.held_by_blind(doc), 0);
     form.drill_depth = 0;
     under(&mut form, &[1e6, 1e6]);

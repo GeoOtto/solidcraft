@@ -660,10 +660,10 @@ pub struct OperationForm {
     /// built-in one and is saved as it was while the box still says so.
     pub drill_feed_height: String,
     pub(crate) drill_feed_height_unset: bool,
-    /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
-    /// then the point and this much past it.
+    /// Drilling: how deep a hole goes (0 the hole's own depth, 1 the stock's bottom, 2 the picked
+    /// [`Self::drill_bottom_face`]), then the point and this much past it.
     pub drill_depth: usize,
-    /// The flat face a saved drilling goes down to; kept as it was read.
+    /// The flat face a drilling goes down to, set as long as `drill_depth` is 2.
     pub drill_bottom_face: Option<String>,
     pub tip_through: bool,
     /// Drilling: how far (mm) the drill can go on under every picked hole before it meets the
@@ -1758,7 +1758,7 @@ impl OperationForm {
                 self.geometry = holes.clone();
                 self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
                 self.drill_feed_height_unset = feed_height.is_none();
-                self.drill_depth = usize::from(*to_stock_bottom);
+                self.drill_depth = if bottom_face.is_some() { DRILL_TO_FACE } else { usize::from(*to_stock_bottom) };
                 self.drill_bottom_face.clone_from(bottom_face);
                 self.tip_through = *tip_through;
                 self.break_through = len(*break_through);
@@ -2729,7 +2729,8 @@ impl OperationForm {
     /// How many through holes stop at their bottom because blind ones are drilled with them: the
     /// box that lets the point through is for all the holes at once.
     pub(crate) fn held_by_blind(&self, doc: &Document) -> usize {
-        let through = self.tip_through || self.drill_depth == 1;
+        // To the stock's bottom or a picked face, every hole goes there.
+        let through = self.tip_through || self.drill_depth != 0;
         self.open_past_point(doc).filter(|(open, of)| !through && open < of).map_or(0, |(open, _)| open)
     }
 
@@ -3366,7 +3367,7 @@ impl OperationForm {
                     tip_through: self.tip_through,
                     break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
                     to_stock_bottom: self.drill_depth == 1,
-                    bottom_face: self.drill_bottom_face.clone(),
+                    bottom_face: self.drill_bottom_face.clone().filter(|_| self.drill_depth == DRILL_TO_FACE),
                     feed_height: (!as_saved).then_some(above),
                 }
             }
@@ -4781,7 +4782,7 @@ pub(crate) fn show(
     refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::Tabs) {
+    if matches!(form.pick_into, PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::Tabs) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -4968,6 +4969,8 @@ pub enum PickInto {
     /// One click on a straight edge or a face says which way the passes run (George, 2026-12-25),
     /// then back to the geometry.
     PassAngle,
+    /// One click on a flat face says how deep a drill goes, then back to the geometry.
+    DrillFace,
     /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
     Tabs,
 }
@@ -5055,6 +5058,15 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
                 form.note = None;
             }
             None => form.note = Some(tr!("ui.cam_op_angle_need_pick").to_string()),
+        },
+        PickInto::DrillFace => match selected_height(app, form, HeightPick::Bottom) {
+            Ok(PickedHeight { from: Some(HeightFrom::Face { face }), .. }) => {
+                form.pick_into = PickInto::Geometry;
+                form.drill_depth = DRILL_TO_FACE;
+                form.drill_bottom_face = Some(face);
+                form.note = None;
+            }
+            _ => form.note = Some(tr!("ui.cam_op_drill_face_need_pick").to_string()),
         },
         PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
@@ -7557,6 +7569,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             })
         } else if form.pick_into == PickInto::PassAngle {
             Some(tr!("ui.cam_op_pick_next_angle"))
+        } else if form.pick_into == PickInto::DrillFace {
+            Some(tr!("ui.cam_op_pick_next_drill_face"))
         } else if form.pick_into == PickInto::Tabs {
             Some(tr!("ui.cam_op_tabs_picking"))
         } else if form.pick_into != PickInto::Geometry {
@@ -7593,7 +7607,10 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             || walls
             || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
         if takes_faces
-            && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::PassAngle | PickInto::Tabs)
+            && !matches!(
+                form.pick_into,
+                PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::PassAngle | PickInto::DrillFace | PickInto::Tabs
+            )
         {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
@@ -7940,8 +7957,9 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
     });
     // A hole chamfer's depth is the chamfer's own.
     if !form.hole_chamfer {
-        let mut to = [tr!("ui.cam_op_drill_to_hole").to_string(), tr!("ui.cam_op_drill_to_stock").to_string()];
-        if let (Some((least, most)), Some(to)) = (form.drill_deep.read, to.get_mut(form.drill_depth)) {
+        let picking = form.pick_into == PickInto::DrillFace;
+        let mut to = [tr!("ui.cam_op_drill_to_hole"), tr!("ui.cam_op_drill_to_stock"), tr!("ui.cam_op_drill_to_face")].map(str::to_string);
+        if !picking && let (Some((least, most)), Some(to)) = (form.drill_deep.read, to.get_mut(form.drill_depth)) {
             let (least, depth) = (limit_text(doc, least, true), limit_text(doc, most, true));
             *to = if least == depth {
                 tr!("ui.cam_op_drill_to_deep", to = to, depth = &depth)
@@ -7951,7 +7969,7 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             .to_string();
         }
         let to = to.each_ref().map(String::as_str);
-        tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to));
+        drill_to_row(ui, form, &to);
         if CYCLES.get(form.cycle) != Some(&"tap") {
             my_defaults::row(doc, ui, form, Own::TipThrough, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through))
@@ -7967,8 +7985,41 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
                 tip(ui, tr!("ui.cam_op_tip_break_through"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_break_through"), &mut form.break_through))
             })
         });
+    } else if form.pick_into == PickInto::DrillFace {
+        form.pick_into = PickInto::Geometry;
     }
     press
+}
+
+/// The third of the Drill to choices: down to a picked face.
+const DRILL_TO_FACE: usize = 2;
+
+/// Where a drill stops: the hole's own depth, the stock's bottom or a picked face. The depth stays as
+/// it was until a face is picked.
+fn drill_to_row(ui: &mut egui::Ui, form: &mut OperationForm, names: &[&str]) {
+    let picking = form.pick_into == PickInto::DrillFace;
+    let was = if picking { DRILL_TO_FACE } else { form.drill_depth };
+    let mut to = was;
+    let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
+    let again = tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| {
+        let mark = (was == DRILL_TO_FACE && !picking).then_some(mark);
+        ui_kit::marked_choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut to, names, mark)
+    });
+    if again || (to != was && to == DRILL_TO_FACE) {
+        form.pick_into = PickInto::DrillFace;
+    } else if to != was {
+        form.drill_depth = to;
+        form.drill_bottom_face = None;
+        if picking {
+            form.pick_into = PickInto::Geometry;
+        }
+    }
+    if form.pick_into == PickInto::DrillFace {
+        ui_kit::status_line(ui, tr!("ui.cam_op_drill_face_picking"), ui_kit::StatusTone::Dim);
+        if action(ui, "cam_op_pick_drill_face_cancel", tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")) {
+            form.pick_into = PickInto::Geometry;
+        }
+    }
 }
 
 /// Chamfer each hole's top edge, and its size.
