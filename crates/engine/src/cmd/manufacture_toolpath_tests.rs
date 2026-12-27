@@ -4518,6 +4518,44 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
 }
 
+/// A renamed body stays the setup's part, with the same toolpath and the same pick, and undo brings
+/// the old name back there too. A part body that is really gone is said.
+#[test]
+fn a_setup_follows_its_part_body_when_it_is_renamed() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let op = add_op(&mut s, &setup, contour);
+    let made = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        moves_of(s, &op)
+    };
+    let before = made(&mut s);
+    let named = |s: &Session| s.doc.manufacture.setups[0].part_bodies.join(", ");
+    let not_kept = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Bar")).count()
+    };
+
+    run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
+    assert_eq!(named(&s), "Plate, Bar");
+    assert_eq!(made(&mut s), before);
+    assert_eq!(not_kept(&mut s), 0);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(named(&s), "Part, Bar");
+    assert_eq!(made(&mut s), before);
+
+    // Gone, it isn't left out without a word.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].part_bodies[1] = "Bar 2".to_string();
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    let why = found.iter().find_map(|f| if let FindingKind::PartNotKept { body, why } = &f.kind { (body == "Bar 2").then(|| why.clone()) } else { None });
+    assert!(why.is_some_and(|w| w.contains("no longer in the design")), "{found:?}");
+}
+
 /// An inch plate 3 x 2 x 1 with a 0.266 hole through under a 0.5 counterbore 0.3 deep, its top
 /// face 0.04 under the stock's top. The setup and the two walls.
 fn counterbored_inch_plate() -> (Session, String, String, String) {

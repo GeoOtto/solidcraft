@@ -2609,7 +2609,11 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
             continue;
         }
         seen.push(name);
-        let Some(b) = st.body(name) else { continue };
+        let Some(b) = st.body(name) else {
+            let why = format!("{name}, a part body of this setup, is no longer in the design, so the tool was not kept out of it");
+            findings.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.clone(), why } });
+            continue;
+        };
         let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
         match read {
             Ok(p) => parts.extend(p),
