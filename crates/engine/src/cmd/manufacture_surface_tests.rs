@@ -2723,3 +2723,47 @@ fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
     run(&mut s, "cam.operation.update", json!({"operation": held, "kind": parallel(&mixed[1..])}));
     assert!(made(&s, &held).is_err_and(|why| why.contains("none of the picked faces")));
 }
+
+/// A holder that clears the body machined but not the part it stands in for stays off the part: beside a
+/// wall only the real part has, the tool comes down as far out as its holder needs.
+#[test]
+fn a_holder_stays_off_the_part_where_the_body_in_its_place_is_lower() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let mut s = Session::default();
+    for name in ["Part", "Low"] {
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 40, "corner": [35, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 10]});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let top = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Low").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let up = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - 10.0).abs() < 1e-9);
+        (0..names.len()).filter(up).map(|i| format_geometry_ref("Low", &names[i])).collect::<Vec<_>>()
+    };
+    let kind = json!({"kind": "three_axis", "strategy": "parallel3d", "faces": top, "angle": 0.0, "tolerance": 0.05,
+        "passes": {"top": 11.0, "bottom": 0.0, "stepdown": 2.5, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                   "axial_stock_to_leave": 0.0, "clearance_height": 80.0, "retract_height": 75.0, "ramp_angle": null, "lead_radius": 0.0}});
+    let op = add_op(&mut s, &setup, kind);
+    run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Low"], "in_place": true}}}));
+    // Of the cuts on the plate: whether there are any, and the nearest to the middle of the wall.
+    let mut nearest = |stick_out: f64, flutes: f64| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        let tool = m.tools.iter_mut().find(|t| t.id == "T1").unwrap();
+        (tool.body_length, tool.shoulder_length, tool.flute_length) = (stick_out, flutes, flutes);
+        let nose = HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 30.0 };
+        tool.holder = Some(Holder { description: "nose".into(), product_id: None, segments: vec![nose] });
+        let (t, _) = made(&s, &op).unwrap().unwrap();
+        let ends = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[0].to[2].max(w[1].to[2]) < 11.0);
+        let across = |w: &[Move]| if (w[0].to[0] - 40.0) * (w[1].to[0] - 40.0) <= 0.0 { 0.0 } else { (w[0].to[0] - 40.0).abs().min((w[1].to[0] - 40.0).abs()) };
+        ends.map(across).fold(f64::INFINITY, f64::min)
+    };
+    // Its flutes taller than the wall: the cutter goes by the plate alone.
+    assert!(nearest(80.0, 60.0) < 1.0);
+    // The wall is 5 either side of its middle, the holder 15 round and under the wall's top.
+    let near = nearest(20.0, 15.0);
+    assert!((19.9..24.0).contains(&near), "{near}");
+}
