@@ -17,6 +17,33 @@ pub(super) struct ModelOf {
     pub left_out: Vec<(String, String)>,
 }
 
+impl ModelOf {
+    /// Whether every body of `part` is among those machined.
+    pub(super) fn bodies_hold(&self, part: &[String]) -> bool {
+        part.iter().all(|b| self.bodies.contains(b))
+    }
+}
+
+/// Those of `references` that may be on a body in `model`. One that names another body is left out,
+/// with a red line for that body in `out`: a like-named face of a body in the model isn't what was picked.
+pub(super) fn picks_in(model: &ModelOf, references: &[String], out: &mut Vec<Finding>) -> Vec<String> {
+    let body_of =
+        |r: &String| super::manufacture_toolpath::parse_geometry_ref(r).0.filter(|b| !model.bodies.iter().any(|m| m == b)).map(String::from);
+    let mut kept = Vec::with_capacity(references.len());
+    for reference in references {
+        let Some(body) = body_of(reference) else {
+            kept.push(reference.clone());
+            continue;
+        };
+        let why = format!("a pick is on {body}, which isn't one of its bodies, so that pick is left out");
+        let kind = FindingKind::ModelBodyLeftOut { body, why };
+        if !out.iter().any(|f| f.kind == kind) {
+            out.push(Finding { at: [0.0; 3], kind });
+        }
+    }
+    kept
+}
+
 /// The bodies `op` machines in `setup`. The setup's part where it names none of its own, and for what
 /// measures or marks the real part (a probe, a scribe). With a body in place of the part that can't be
 /// used, the part is machined and kept off as well: nothing missing ever lets the cutter reach further.
@@ -37,6 +64,11 @@ pub(super) fn model_of(st: &ModelState, setup: &Setup, op: &Operation) -> ModelO
     found.retain(|n| !bodies.contains(n));
     bodies.extend(found);
     ModelOf { is_part: bodies == setup.part_bodies, bodies, left_out }
+}
+
+/// The bodies the picks and heights of `op` go by: [`model_of`]'s where it is made from them.
+pub(super) fn machined(st: &ModelState, setup: &Setup, op: &Operation) -> Vec<String> {
+    if read_by(&op.kind) { model_of(st, setup, op).bodies } else { setup.part_bodies.clone() }
 }
 
 /// Whether an operation of this kind can have a model of its own.
@@ -66,8 +98,19 @@ pub(super) fn unusable(st: &ModelState, setup: &Setup, name: &str) -> Option<Str
 
 /// Whether a toolpath of this kind is made from its own model. The ones that aren't yet are made from
 /// the setup's part whatever they name, and say so in red.
-fn read_by(_kind: &OperationKind) -> bool {
-    false
+fn read_by(kind: &OperationKind) -> bool {
+    match kind {
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => matches!(
+            s,
+            Strategy::Adaptive3d { .. }
+                | Strategy::Parallel3d { .. }
+                | Strategy::SteepShallow3d { .. }
+                | Strategy::Contour3d { .. }
+                | Strategy::Flow3d { .. }
+                | Strategy::Blend3d { .. }
+        ),
+        OperationKind::MultiAxis(_) => false,
+    }
 }
 
 /// The red lines on a toolpath that isn't made from the model it names, or not from all of it.

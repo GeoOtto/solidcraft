@@ -8147,6 +8147,8 @@ fn strategy_toolpath(
         if let Some(su) = mfg.setups.get(*k) {
             used.extend(su.part_bodies.iter().cloned());
             used.extend(su.stock.bodies());
+            // And on the bodies the toolpaths in them are made from in place of, or besides, the part.
+            used.extend(su.operations.iter().filter_map(|o| o.model.as_ref()).flat_map(|m| m.bodies.iter().cloned()));
         }
     }
     // A finishing one's feeding asks at every plunge and is as quick to do again as to compare.

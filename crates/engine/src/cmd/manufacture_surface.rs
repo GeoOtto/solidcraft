@@ -251,6 +251,24 @@ fn make_3d(
         Strategy::Pencil3d { .. } => return Err("pencil finishing is not built yet".into()),
         _ => return Ok(None),
     };
+    // What it is made from. A pick on a body that isn't in that is left out, and said.
+    let model = super::manufacture_own_model::model_of(st, setup, op);
+    let mut left_out: Vec<Finding> = Vec::new();
+    let (faces, surfaces) = &if model.is_part {
+        (faces.clone(), surfaces.clone())
+    } else {
+        let mut keep = |references: &[String]| super::manufacture_own_model::picks_in(&model, references, &mut left_out);
+        let kept = keep(faces);
+        if kept.is_empty() && !faces.is_empty() {
+            return Err("none of the picked faces is on a body in this toolpath's model".into());
+        }
+        // A face only ridden on may be on any body.
+        let groups = surfaces.iter().map(|g| match g.role {
+            SurfaceRole::Ride { .. } => g.clone(),
+            _ => SurfaceGroup { faces: keep(&g.faces), ..g.clone() },
+        });
+        (kept, groups.collect())
+    };
     // Flow and Blend run on the picked faces and nowhere else.
     let is_flow = matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. });
     if is_flow && faces.is_empty() {
@@ -310,16 +328,24 @@ fn make_3d(
     let surfaces = &with_caps;
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("3D toolpath");
     let caps = (cap.is_some() || undrilled.is_some()).then_some(Caps { ride: cap, undrilled, group: surfaces.len() });
-    let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance, caps)?;
+    let (part, facets, used) = read_part(st, &model.bodies, surfaces, &frame, FACET_SHARE * tolerance, caps)?;
     // Stopped while meshing there are no facets: the exact faces are not the way on.
     if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string());
     }
+    // The real part, where other bodies stand in for it: what isn't cutting keeps off it too.
+    let real = if model.bodies_hold(&setup.part_bodies) {
+        None
+    } else {
+        let (exact, facets, _) = read_part(st, &setup.part_bodies, &[], &frame, FACET_SHARE * tolerance, None)?;
+        Some((exact, facets.ok().map(|f| f.0)))
+    };
+    let real: Option<&dyn Surface> = real.as_ref().map(|(exact, facets)| facets.as_ref().map_or(exact as &dyn Surface, |f| f));
     clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
     // The faces Flow or Blend follows, whichever surface groups they are in.
-    let follow = if is_flow { flow_faces(st, setup, &used, faces, &exact)? } else { Vec::new() };
+    let follow = if is_flow { flow_faces(st, &model.bodies, &used, faces, &exact)? } else { Vec::new() };
     let followed = |face: usize| follow.iter().any(|f| f.face == face);
     // The picked faces alone: their outline is the boundary, their heights the passes' band.
     let picked: Option<Part3d> = if is_flow {
@@ -405,6 +431,8 @@ fn make_3d(
             &exact
         }
     };
+    let held = real.map(|real| solidcraft_cam_surface::in_place::InPlace { model: part, part: real });
+    let part: &dyn Surface = held.as_ref().map_or(part, |h| h);
     // Finishing picked faces cuts only where the tool touches one of them.
     let alone = picked
         .as_ref()
@@ -444,6 +472,7 @@ fn make_3d(
         // The highest thing there, for whether the spindle comes down to it at all.
         let tops = [
             part.bounds().map(|b| b.max[2]),
+            real.and_then(|p| p.bounds()).map(|b| b.max[2]),
             StockPrism::of(&setup.stock, work_plane.as_ref()).map(|p| p.top),
             stock.and_then(Remaining::top),
             body_stock.and_then(Remaining::top),
@@ -562,6 +591,11 @@ fn make_3d(
         Some(f) => solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, link_z),
         None => link_z,
     };
+    // And over the bodies machined where they aren't the setup's part.
+    let link_z = match part.bounds().filter(|_| !model.is_part) {
+        Some(b) => link_z.max(b.max[2] + stack.below_tip() + tolerance),
+        None => link_z,
+    };
     clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
@@ -611,6 +645,7 @@ fn make_3d(
             // operation ignores included.
             let retract_height =
                 fixtures.map_or(passes.retract_height, |f| solidcraft_cam_toolpath::fixtures::KeepOut::clearance_over(f, passes.retract_height));
+            let retract_height = if model.is_part { retract_height } else { retract_height.max(link_z) };
             let clearance_height = passes.clearance_height.max(retract_height);
             let s = Rough3d {
                 top: passes.top,
@@ -715,8 +750,8 @@ fn make_3d(
             let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
             let between = match curves {
                 Some(c) => Some([
-                    guide_curve(st, setup, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
-                    guide_curve(st, setup, &c.end, "end", &frame_in, FACET_SHARE * tolerance)?,
+                    guide_curve(st, &model, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
+                    guide_curve(st, &model, &c.end, "end", &frame_in, FACET_SHARE * tolerance)?,
                 ]),
                 None => None,
             };
@@ -871,6 +906,16 @@ fn make_3d(
         }
         _ => moves,
     };
+    let moves = match real {
+        Some(real) => {
+            let over =
+                solidcraft_cam_surface::in_place::Over { link_z, from: PLUNGE_FROM, feed: feeds.cutting, plunge_feed: feeds.plunge, tolerance };
+            let bare = Stack::of(tool, 0.0).map_err(|e| e.to_string())?;
+            solidcraft_cam_surface::in_place::ways_off(real, &bare, moves, &over, stop).map_err(|e| e.to_string())?
+        }
+        None => moves,
+    };
+    findings.extend(left_out);
     if let Some(f) = fixtures {
         solidcraft_cam_toolpath::fixtures::call_by_piece(&mut findings, f, tool);
     }
@@ -913,7 +958,7 @@ fn make_3d(
     Ok(Some((toolpath, used)))
 }
 
-/// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`
+/// The faces of the bodies `named` (what is machined, or the real part) in the toolpath's frame, each in its surface group (0 for the part's own, `g`
 /// for `surfaces[g - 1]`), and the names of the bodies read. A helper body named only by a `Ride`
 /// group is read whole, every face of it ridden on.
 ///
@@ -922,14 +967,14 @@ fn make_3d(
 /// exact faces are then used: a face left out of the facets would be cut through).
 fn read_part(
     st: &ModelState,
-    setup: &Setup,
+    named: &[String],
     surfaces: &[SurfaceGroup],
     frame: &Frame,
     bound: f64,
     caps: Option<Caps<'_>>,
 ) -> Result<(Part3d, Result<(Mixed, usize, String, (usize, (usize, f64))), String>, Vec<String>), String> {
     let mut bodies: Vec<(String, Vec<usize>)> = Vec::new();
-    for name in &setup.part_bodies {
+    for name in named {
         let b = st.body(name).ok_or_else(|| format!("the setup's part body {name:?} is not in the design"))?;
         if b.body.is_mesh() {
             return Err(format!("the part body {name:?} is a mesh, which has no exact faces to machine"));
@@ -942,7 +987,7 @@ fn read_part(
     let mut helper_group: Vec<(String, usize)> = Vec::new();
     for (g, group) in surfaces.iter().enumerate() {
         for reference in &group.faces {
-            let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+            let (b, face) = locate(st, named, reference, RefKind::Face)?;
             let at = match bodies.iter().position(|(n, _)| *n == b.name) {
                 Some(i) => i,
                 None => {
@@ -1029,7 +1074,7 @@ fn read_part(
 /// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the
 /// bodies `used` in order, each one's faces in order), with the side the material is not on.
 /// A face `part` could not read is left out.
-fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
+fn flow_faces(st: &ModelState, bodies: &[String], used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
     let mut starts = Vec::with_capacity(used.len());
     let mut records = Vec::with_capacity(used.len());
     let mut count = 0;
@@ -1042,7 +1087,7 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
     let outward = flow::outward_faces(&records);
     let mut out: Vec<FlowFace> = Vec::with_capacity(faces.len());
     for reference in faces {
-        let (b, own) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
+        let (b, own) = locate(st, bodies, reference, RefKind::Face)?;
         let Some(face) = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own) else { continue };
         if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
             out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
@@ -1171,14 +1216,24 @@ fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &S
 
 /// The edges `edges` names, as places along each in the toolpath's frame, no further than `sag`
 /// off it: Blend's `which` curve.
-fn guide_curve(st: &ModelState, setup: &Setup, edges: &[String], which: &str, frame: &SurfaceFrame, sag: f64) -> Result<Vec<Vec<[f64; 3]>>, String> {
+fn guide_curve(
+    st: &ModelState,
+    model: &super::manufacture_own_model::ModelOf,
+    edges: &[String],
+    which: &str,
+    frame: &SurfaceFrame,
+    sag: f64,
+) -> Result<Vec<Vec<[f64; 3]>>, String> {
     if edges.is_empty() {
         return Err(format!("pick the {which} curve for Blend: edges of the picked faces"));
+    }
+    if !model.is_part && super::manufacture_own_model::picks_in(model, edges, &mut Vec::new()).len() < edges.len() {
+        return Err(format!("an edge of Blend's {which} curve is on a body that isn't in this toolpath's model"));
     }
     edges
         .iter()
         .map(|reference| {
-            let (b, i) = locate(st, &setup.part_bodies, reference, RefKind::Edge)?;
+            let (b, i) = locate(st, &model.bodies, reference, RefKind::Edge)?;
             let points = solidcraft_kernel::query::Query::of(&b.body).edge_points(i, sag).filter(|p| p.len() >= 2);
             let points = points.ok_or_else(|| format!("an edge of Blend's {which} curve could not be read"))?;
             Ok(points

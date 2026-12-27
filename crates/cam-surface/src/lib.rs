@@ -27,6 +27,7 @@ mod error;
 pub mod facets;
 pub mod flow;
 pub mod hop;
+pub mod in_place;
 pub mod outline;
 pub mod parallel;
 pub mod part;

@@ -2647,3 +2647,63 @@ fn shallow_passes_that_follow_the_edge_go_round_the_boss() {
     let (rows, loops) = (round(false), round(true));
     assert!(rows < 0.4 && loops > 0.4 && loops < 0.6, "straight {rows}, round {loops}");
 }
+
+/// Made on a body in place of the part: the cutter goes by that body, and every way from cut to cut
+/// goes over the real part too, which stands taller between the two pockets.
+#[test]
+fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
+    let mut s = Session::default();
+    // The same plate twice, two pockets in each 5 deep; between them the real part stands 15 higher.
+    for name in ["Part", "Low"] {
+        run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
+        for x in [5, 50] {
+            let pocket = json!({"length": 25, "width": 30, "height": 10, "corner": [x, 5, 5], "operation": "cut", "targets": [name]});
+            run(&mut s, "solid.box", pocket);
+        }
+    }
+    run(&mut s, "solid.box", json!({"length": 10, "width": 30, "height": 15, "corner": [35, 5, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = |s: &mut Session, number: u32, part: &str| {
+        // No higher than the plate: only the real part itself makes a way between the pockets go high.
+        let stock = json!({"kind": "box", "min": [0, 0, 0], "max": [80, 40, 10]});
+        run(s, "cam.setup.create", json!({"op_number": number, "part_bodies": [part], "stock": stock}))["setup"].as_str().unwrap().to_string()
+    };
+    let floors = |s: &Session, body: &str| {
+        let st = s.world_state().unwrap();
+        let b = st.body(body).unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let floor = |i: usize| matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - 5.0).abs() < 1e-9);
+        (0..names.len()).filter(|i| floor(*i)).map(|i| format_geometry_ref(body, &names[i])).collect::<Vec<_>>()
+    };
+    // The retract height clears the low plate, not the real part.
+    let parallel = |faces: &[String]| {
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": faces, "angle": 0.0, "tolerance": 0.05,
+               "passes": {"top": 26.0, "bottom": 0.0, "stepdown": 2.5, "stepover": 3.0, "radial_stock_to_leave": 0.0,
+                          "axial_stock_to_leave": 0.0, "clearance_height": 50.0, "retract_height": 14.0, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let low = floors(&s, "Low");
+    assert_eq!(low.len(), 2);
+    let (alone, held) = (setup(&mut s, 50, "Low"), setup(&mut s, 60, "Part"));
+    let (alone, held) = (add_op(&mut s, &alone, parallel(&low)), add_op(&mut s, &held, parallel(&low)));
+    run(&mut s, "cam.operation.update", json!({"operation": held, "model": {"set": {"bodies": ["Low"], "in_place": true}}}));
+    let get = |s: &Session, op: &str| made(s, op).unwrap().unwrap().0;
+    // The lowest the tool goes across between the pockets, by anything but a cut.
+    let across = |t: &Toolpath| {
+        let over = |w: &[Move]| w[0].to[0].min(w[1].to[0]) < 32.0 && w[0].to[0].max(w[1].to[0]) > 48.0;
+        t.moves.windows(2).filter(|w| over(w)).map(|w| w[0].to[2].min(w[1].to[2])).fold(f64::INFINITY, f64::min)
+    };
+    let (alone, on_low) = (get(&s, &alone), get(&s, &held));
+    assert!(across(&alone) < 25.0, "with nothing between them it goes over low: {}", across(&alone));
+    assert!(across(&on_low) > 25.0 && across(&on_low).is_finite(), "{}", across(&on_low));
+    let cuts = |t: &Toolpath| t.moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 5.0).abs() < 0.1).count();
+    assert!(cuts(&on_low) > 10 && cuts(&on_low) >= cuts(&alone) * 9 / 10, "{} of {}", cuts(&on_low), cuts(&alone));
+
+    // A pick on a body that isn't in the model is left out, never found on the one that is.
+    let mixed = [low[0].clone(), floors(&s, "Part")[1].clone()];
+    run(&mut s, "cam.operation.update", json!({"operation": held, "kind": parallel(&mixed)}));
+    let one = get(&s, &held);
+    assert!(one.findings.iter().any(|f| matches!(&f.kind, FindingKind::ModelBodyLeftOut { body, .. } if body == "Part")), "{:?}", one.findings);
+    assert!(across(&one).is_infinite() && cuts(&one) > 5, "{} {}", across(&one), cuts(&one));
+    run(&mut s, "cam.operation.update", json!({"operation": held, "kind": parallel(&mixed[1..])}));
+    assert!(made(&s, &held).is_err_and(|why| why.contains("none of the picked faces")));
+}
