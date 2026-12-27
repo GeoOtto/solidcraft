@@ -671,7 +671,7 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
 
     // A toolpath keeps off jaws that don't fit where they are drawn, and says so (Verify Vera).
     for (st, says) in [(&away, "stand away from"), (&floating, "stand away from"), (&half, "sits inside")] {
-        let kept = super::solids_to_keep_off(st, Some(dir.path()), None, &|| false).unwrap();
+        let kept = super::solids_to_keep_off(st, (Some(dir.path()), None), None, &|| false).unwrap();
         assert!(kept.unchecked.is_empty(), "{:?}", kept.unchecked);
         let [doubt] = &kept.as_drawn[..] else { panic!("{:?}", kept.as_drawn) };
         assert!(solidcraft_doc::manufacture::model::kept_off_as_drawn(&doubt.reason) && doubt.reason.contains(says), "{doubt:?}");
@@ -689,7 +689,7 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     assert!(solids.findings.contains(&SetupFinding::ModelChanged { fixture: "vise".into(), path: "jaws.step".into() }), "{:?}", solids.findings);
     assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("Soft jaws' model"));
     // Jaws that can't be read are not drawn, so they are not said to be kept off.
-    let kept = super::solids_to_keep_off(&changed, Some(dir.path()), None, &|| false).unwrap();
+    let kept = super::solids_to_keep_off(&changed, (Some(dir.path()), None), None, &|| false).unwrap();
     assert!(kept.solids.is_empty() && kept.as_drawn.is_empty() && kept.unchecked.len() == 1, "{:?}", kept.unchecked);
 
     // Anything worked out from the workholding is worked out again for another jaw file.

@@ -492,6 +492,46 @@ fn the_room_over_a_stepped_jaws_step_is_free() {
     assert!(k.boxes.iter().all(|b| b.piece != "Vise" || b.max[2] < top - 30.0));
 }
 
+/// A vise's bodies are read on every core: the same boxes in the same order as one after the other.
+#[test]
+fn a_vise_read_on_several_cores_has_the_same_boxes_in_the_same_order() {
+    let dir = folder();
+    let (def, _) = vise_with_housing(dir.path());
+    let st = setup(stock(), def, plain());
+    let read = |threads: usize| {
+        manufacture_fixture_steps::let_go();
+        solidcraft_cam_par::with_threads(threads, || read_keepout(&st, &[], (Some(dir.path()).into(), None), &SAME_FRAME, None, None, &|| false))
+    };
+    let one = read(1);
+    assert!(one.unchecked.is_empty() && one.boxes.len() > 3, "{one:?}");
+    for _ in 0..4 {
+        assert_eq!(read(4), one);
+    }
+}
+
+/// The vises are on the shop's shared folder, and a toolpath has read their files as it started: it
+/// doesn't read one again whose content is the one kept, and does read any other.
+#[test]
+fn a_vise_file_read_as_the_toolpath_started_is_not_read_twice() {
+    let dir = folder();
+    let (def, _) = vise_with_housing(dir.path());
+    let (path, hash) = (def.model.path.clone(), def.model.sha256.clone());
+    let file = dir.path().join(&path);
+    let st = setup(stock(), def, plain());
+    let read = |files: &Stamps| read_keepout(&st, &[], (Library::read(Some(dir.path()), Some(files)), None), &SAME_FRAME, None, None, &|| false);
+    let files = Stamps::read(dir.path(), [path.as_str()]);
+    assert_eq!(files.model(&path), hash);
+    let first = read(&files);
+    assert!(first.unchecked.is_empty(), "{:?}", first.unchecked);
+    // Changed once the toolpath has started: this one still keeps off the vise it started with.
+    std::fs::write(&file, "another").unwrap();
+    assert_eq!(read(&files), first);
+    // The next one read the file as it is now, so it isn't taken for the one kept.
+    let now = Stamps::read(dir.path(), [path.as_str()]);
+    let next = read(&now);
+    assert!(next.boxes.is_empty() && next.unchecked[0].1.contains("changed"), "{next:?}");
+}
+
 /// A through drill between the jaws, stopping over the vise's bed: the bed is open there, though
 /// the housing behind the fixed jaw, one body with it, stands higher than the drill ends.
 #[test]

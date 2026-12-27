@@ -19,6 +19,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
@@ -289,16 +290,15 @@ fn keepout_of(
     stock: Option<&[(String, Body)]>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    let key = match folder.zip(files) {
-        Some(read) => fixture_keepout_key_from(setup, Some(read), stock_box, wcs_to_frame),
-        None => fixture_keepout_key(setup, folder, stock_box, wcs_to_frame),
-    };
+    let now = files.is_none().then(|| files_now(setup, folder)).flatten();
+    let files = files.or(now.as_ref());
+    let key = fixture_keepout_key_from(setup, folder.zip(files), stock_box, wcs_to_frame);
     let design: Vec<_> = design.iter().filter(|(name, _)| setup.fixture_bodies.contains(name)).cloned().collect();
     let asked = Asked { key, design, held: held.cloned(), stock: stock.map(<[_]>::to_vec) };
     if let Some(read) = kept(&asked) {
         return read;
     }
-    let read = read_keepout(setup, &asked.design, (folder, stock_box), wcs_to_frame, held, stock, cancel);
+    let read = read_keepout(setup, &asked.design, (Library { folder, files }, stock_box), wcs_to_frame, held, stock, cancel);
     // One read part way, or with a fixture that couldn't be, is looked at again.
     if read.unchecked.is_empty() && !cancel() {
         keep(asked, &read);
@@ -366,7 +366,7 @@ pub(crate) fn let_go() {
 fn read_keepout(
     setup: &Setup,
     design: &[(String, Body)],
-    (folder, stock_box): (Option<&Path>, Option<StockBox>),
+    (Library { folder, files }, stock_box): (Library<'_>, Option<StockBox>),
     wcs_to_frame: &[[f64; 4]; 4],
     held: Option<&Held>,
     stock: Option<&[(String, Body)]>,
@@ -379,7 +379,7 @@ fn read_keepout(
     let stepped = |moved: &Body, whole: Corners| {
         if upright { manufacture_fixture_steps::body_boxes(moved, whole) } else { vec![whole] }
     };
-    match solids_to_keep_off(setup, folder, stock_box, cancel) {
+    match solids_to_keep_off(setup, (folder, files), stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
             out.doubted.extend(solids.findings.iter().filter_map(|f| match f {
@@ -394,21 +394,35 @@ fn read_keepout(
                 let sure = inside.iter().filter(|(fixture, _)| !guessed.contains(fixture));
                 out.doubted.extend(sure.map(|(fixture, body)| (fixture.clone(), stock_in(body))));
             }
+            let took = format!("fixtures read and placed: {} bodies", solids.solids.len());
+            solidcraft_cam_surface::stage_times::print(&took, began.elapsed().as_secs_f64());
             let mut failed: Vec<String> = Vec::new();
             let pockets = held.filter(|_| upright).map(|h| pockets(&solids, setup, h, cancel)).unwrap_or_default();
-            for s in &solids.solids {
+            // A vise has dozens of bodies, each read by itself, so they are read on every core.
+            // `cancel` answers on this thread alone: it is asked here all the while and handed on.
+            let stopped = AtomicBool::new(cancel());
+            let boxes_of = |i: usize| {
+                let Some(s) = solids.solids.get(i) else { return Ok(Err(String::new())) };
+                let jaw = setup.workholding.iter().any(|u| u.use_id() == s.fixture && jaw_of(u, &s.body).is_some());
+                Ok::<_, std::convert::Infallible>(moved_with_box(&s.solid, wcs_to_frame).map(|(moved, whole)| {
+                    if jaw { manufacture_fixture_steps::boxes(&moved, whole, &|| stopped.load(Ordering::Relaxed)) } else { stepped(&moved, whole) }
+                }))
+            };
+            let Ok(read) = solidcraft_cam_par::try_map_polled(solids.solids.len(), boxes_of, &mut || {
+                stopped.fetch_or(cancel(), Ordering::Relaxed);
+            });
+            for (s, read) in solids.solids.iter().zip(read) {
                 if failed.contains(&s.fixture) {
                     continue;
                 }
-                match moved_with_box(&s.solid, wcs_to_frame) {
-                    Ok((moved, whole)) => {
+                match read {
+                    Ok(boxes) => {
                         let piece = piece_of(setup, &s.fixture, Some(&s.body));
                         let cut = pockets.iter().find(|p| p.fixture == s.fixture && p.jaw == s.body);
                         let cut = cut.and_then(|p| {
                             p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect::<Result<Vec<_>, _>>().ok()
                         });
-                        let jaw = setup.workholding.iter().any(|u| u.use_id() == s.fixture && jaw_of(u, &s.body).is_some());
-                        for (min, max) in if jaw { manufacture_fixture_steps::boxes(&moved, whole, cancel) } else { stepped(&moved, whole) } {
+                        for (min, max) in boxes {
                             let jaw = KeepoutBox { fixture: s.fixture.clone(), piece: piece.clone(), min, max };
                             out.pockets.extend(cut.clone().map(|bodies| JawPocket { jaw: jaw.clone(), bodies }));
                             out.boxes.push(jaw);
@@ -638,9 +652,13 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 /// not): an edited or removed library entry, a model swapped on disk, a folder set or cleared. A
 /// toolpath made under another key is out of date.
 pub fn fixture_keepout_key(setup: &Setup, folder: Option<&Path>, stock_box: Option<StockBox>, wcs_to_frame: &[[f64; 4]; 4]) -> String {
+    fixture_keepout_key_from(setup, folder.zip(files_now(setup, folder).as_ref()), stock_box, wcs_to_frame)
+}
+
+/// What the files of `setup`'s fixtures in `folder` hold, read now; none without a fixture.
+fn files_now(setup: &Setup, folder: Option<&Path>) -> Option<Stamps> {
     let models = setup.workholding.iter().flat_map(model_paths);
-    let files = folder.filter(|_| !setup.workholding.is_empty()).map(|f| (f, Stamps::read(f, models)));
-    fixture_keepout_key_from(setup, files.as_ref().map(|(f, stamps)| (*f, stamps)), stock_box, wcs_to_frame)
+    folder.filter(|_| !setup.workholding.is_empty()).map(|f| Stamps::read(f, models))
 }
 
 /// [`fixture_keepout_key`] with the folder's files as already read.

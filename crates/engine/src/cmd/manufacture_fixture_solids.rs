@@ -24,6 +24,7 @@ use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, 
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
+use super::manufacture_fixture_files::Stamps;
 use super::manufacture_same_part::same_part;
 
 /// Common volume over which a part body counts as reaching into the workholding, mm³.
@@ -115,10 +116,8 @@ pub(crate) fn read_ahead(folder: &Path, models: &[ModelRef]) {
 /// The model at `file` with hash `sha256`, read again only when it isn't kept.
 pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc<solidcraft_kernel::StepImport>, String> {
     let _alone = Importing::begin(file);
-    if let Ok(kept) = MODELS.lock()
-        && let Some((_, _, _, import)) = kept.iter().find(|(f, h, _, _)| f == file && h == sha256)
-    {
-        return Ok(import.clone());
+    if let Some(import) = kept_model(file, sha256) {
+        return Ok(import);
     }
     let import = solidcraft_kernel::step_import_shared(&String::from_utf8_lossy(text)).map_err(|e| e.to_string())?;
     // A poisoned lock only means nothing is kept this time.
@@ -128,6 +127,11 @@ pub(crate) fn import_model(file: &Path, sha256: &str, text: &[u8]) -> Result<Arc
         trim_kept(&mut kept);
     }
     Ok(import)
+}
+
+/// The kept import of `file` as it was with hash `sha256`.
+fn kept_model(file: &Path, sha256: &str) -> Option<Arc<solidcraft_kernel::StepImport>> {
+    MODELS.lock().ok()?.iter().find(|(f, h, _, _)| f == file && h == sha256).map(|k| k.3.clone())
 }
 
 /// A file's size and modified time.
@@ -158,7 +162,7 @@ fn kept_unchanged(file: &Path, stamp: Stamp, sha256: &str) -> Option<Arc<solidcr
     if !same {
         return None;
     }
-    MODELS.lock().ok()?.iter().find(|(f, h, _, _)| f == file && h == sha256).map(|k| k.3.clone())
+    kept_model(file, sha256)
 }
 
 /// What a cancelled check leaves a fixture.
@@ -311,20 +315,21 @@ pub(crate) fn solids_where(
     by_stamp: bool,
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
-    solids_held(workholding, stock, folder, stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
+    solids_held(workholding, stock, (folder, None), stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
 }
 
 /// [`fixture_solids`] for keeping a tool off: what the setup draws is there, also when the library
 /// has newer numbers for it or no longer has it, which [`FixtureSolids::as_drawn`] says. Running
 /// through a vise a person sees there is worse than keeping off old numbers (Verify Vera,
-/// 2026-12-24).
+/// 2026-12-24). `files` is what the folder's files held when this toolpath was started, where that
+/// was read: a model that held then what is kept of it isn't read from the shared folder twice.
 pub(crate) fn solids_to_keep_off(
     setup: &Setup,
-    folder: Option<&Path>,
+    (folder, files): (Option<&Path>, Option<&Stamps>),
     stock_box: Option<StockBox>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<FixtureSolids, String> {
-    solids_held(&setup.workholding, &setup.stock, folder, stock_box, cancel, Held::ToSetup, &|_| true)
+    solids_held(&setup.workholding, &setup.stock, (folder, files), stock_box, cancel, Held::ToSetup, &|_| true)
 }
 
 /// What the fixtures of a setup are held to.
@@ -341,13 +346,19 @@ enum Held {
 fn solids_held(
     workholding: &[FixtureUse],
     stock: &Stock,
-    folder: Option<&Path>,
+    (folder, files): (Option<&Path>, Option<&Stamps>),
     stock_box: Option<StockBox>,
     cancel: &dyn Fn() -> bool,
     held: Held,
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
     let by_stamp = held == Held::Drawn;
+    // A file that held what is kept of it when this was started isn't read again.
+    let held_kept = |file: &Path, m: &ModelRef| files.filter(|f| f.model(&m.path) == m.sha256).and_then(|_| kept_model(file, &m.sha256));
+    let read = |folder: &Path, m: &ModelRef| match held_kept(&folder.join(&m.path), m) {
+        Some(import) => Ok(import),
+        None => read_model(folder, m, by_stamp),
+    };
     let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids {
         solids: Vec::new(),
@@ -433,7 +444,7 @@ fn solids_held(
                 Some(_) => {}
             }
         }
-        let imported = match read_model(folder, &u.def.model, by_stamp) {
+        let imported = match read(folder, &u.def.model) {
             Ok(i) => i,
             Err(miss) => {
                 miss.say(id, &mut out, "its model");
@@ -446,7 +457,7 @@ fn solids_held(
         let set = fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
         let set_import = match set.and_then(|s| s.model.as_ref().map(|m| (s, m))) {
             None => None,
-            Some((s, m)) => match read_model(folder, m, by_stamp) {
+            Some((s, m)) => match read(folder, m) {
                 Ok(i) => Some((s, i)),
                 Err(miss) => {
                     miss.say(id, &mut out, &format!("its {} jaws' model", s.name));

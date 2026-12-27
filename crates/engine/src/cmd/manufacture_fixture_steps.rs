@@ -136,6 +136,12 @@ fn keep(jaw: bool, body: &Body, whole: Corners, boxes: &[Corners]) {
     }
 }
 
+/// Lets go of every split, for a test that reads the same bodies twice.
+#[cfg(test)]
+pub(super) fn let_go() {
+    SPLIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
 /// The boxes found before for the same body in the same place.
 fn kept(jaw: bool, body: &Body, whole: Corners) -> Option<Vec<Corners>> {
     let all = SPLIT.lock().ok()?;
