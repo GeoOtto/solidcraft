@@ -397,3 +397,118 @@ fn the_next_part_of_an_op_says_a_plate_came_without_its_hand_change() {
     run(&mut s, "cam.setup.update", json!({"setup": second, "workholding": left}));
     assert!(s.doc.manufacture.setup(&second).unwrap().findings.is_empty());
 }
+
+/// What `cmd` writes of the whole design with `params`, each file by its name, with the clock's
+/// reading in a STEP or 3MF header left out; and its reply.
+fn written(s: &mut Session, dir: &Path, cmd: &str, params: Value) -> (Vec<(String, Vec<u8>)>, Value) {
+    let out = tempfile::Builder::new().prefix("out-").tempdir_in(dir).unwrap();
+    let name = params["path"].as_str().unwrap().to_string();
+    let mut params = params;
+    params["path"] = json!(out.path().join(name).to_string_lossy());
+    let reply = run(s, cmd, params);
+    let mut files = Vec::new();
+    let mut folders = vec![out.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).unwrap();
+            if path.extension().is_some_and(|e| e == "step") {
+                let text = String::from_utf8(bytes).unwrap();
+                bytes = text.lines().filter(|l| !l.starts_with("FILE_NAME")).collect::<Vec<_>>().join("\n").into_bytes();
+            }
+            files.push((path.strip_prefix(out.path()).unwrap().to_string_lossy().into_owned(), bytes));
+        }
+    }
+    files.sort();
+    (files, reply)
+}
+
+/// Every way to write the whole design, and the name of its file.
+const WHOLE: [(&str, &str); 16] = [
+    ("file.export", "a.step"),
+    ("file.export", "a.stl"),
+    ("file.export", "a.3mf"),
+    ("file.export", "a.obj"),
+    ("file.export", "a.glb"),
+    ("file.export", "a.usda"),
+    ("file.export", "a.urdf"),
+    ("file.export_step", "a.step"),
+    ("file.export_stl", "a.stl"),
+    ("file.export_3mf", "a.3mf"),
+    ("file.export_obj", "a.obj"),
+    ("file.save_mesh", "a.stl"),
+    ("file.export_urdf", "a.urdf"),
+    ("file.export_urdf_options", "a.urdf"),
+    ("file.export_mjcf", "a.xml"),
+    ("file.export_sdf", "a"),
+];
+
+/// A customer's file is of the part: with a plate in a setup it is the file it was without one.
+#[test]
+fn an_export_of_the_whole_design_leaves_the_setups_fixtures_out() {
+    for assembly in [false, true] {
+        let (dir, mut s, def) = job();
+        if assembly {
+            let lid = run(&mut s, "component.create", json!({"name": "Lid"}))["component"].as_u64().unwrap();
+            run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 5, "corner": [0, 0, 30], "body_name": "Cover"}));
+            run(&mut s, "component.activate", json!({"component": 0}));
+            assert_ne!(lid, 0);
+        }
+        let before: Vec<_> = WHOLE.iter().map(|(cmd, name)| written(&mut s, dir.path(), cmd, json!({"path": name}))).collect();
+        let weight = |s: &Session| serde_json::to_value(s.mass_properties_listing(true).unwrap()).unwrap();
+        let own = weight(&s);
+        let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+        let id = component(&s, &setup);
+        // What a person put inside the plate's component is workholding too.
+        run(&mut s, "component.activate", json!({"component": id}));
+        run(&mut s, "component.create", json!({"name": "Clamp"}));
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [300, 0, 50], "body_name": "Strap"}));
+        run(&mut s, "component.activate", json!({"component": 0}));
+        let design = s.doc.clone();
+        for ((cmd, name), (files, _)) in WHOLE.iter().zip(&before) {
+            let (now, reply) = written(&mut s, dir.path(), cmd, json!({"path": name}));
+            assert_eq!(reply["fixtures_left_out"], json!(["Ring plate"]), "{cmd} {name}: {reply}");
+            let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(n, b)| (n.clone(), b.len())).collect::<Vec<_>>();
+            assert_eq!(names(&now), names(files), "{cmd} {name}, assembly {assembly}");
+            assert!(now == *files, "{cmd} {name}, assembly {assembly}: the file isn't the one without the plate");
+        }
+        assert!(std::sync::Arc::ptr_eq(&s.doc, &design), "writing a file changes nothing in the design");
+        // Its weight, and what a drawing shows, are the part's.
+        assert_eq!(weight(&s), own);
+        let drawn: Vec<String> = crate::drawing_view::shown(&s).unwrap().bodies.into_iter().map(|b| b.body).collect();
+        assert_eq!(drawn, if assembly { vec!["Part", "Cover"] } else { vec!["Part"] });
+    }
+}
+
+#[test]
+fn a_fixture_is_exported_when_it_is_named_or_the_design_itself_is_written() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let name = bodies_named(&s, component(&s, &setup)).remove(0);
+    let text = |files: &[(String, Vec<u8>)]| String::from_utf8_lossy(&files[0].1).into_owned();
+    let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "bodies": [name]}));
+    assert!(reply.get("fixtures_left_out").is_none() && text(&files).contains(&name), "{reply}");
+    // Showing it doesn't make it part of the customer's file.
+    run(&mut s, "browser.visibility", json!({"items": [name], "visible": true}));
+    assert!(s.body_visible(&name));
+    let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "visible_only": true}));
+    assert_eq!(reply["fixtures_left_out"], json!(["Ring plate"]));
+    assert!(text(&files).contains("Part") && !text(&files).contains(&name));
+    // Nor does writing its threads modelled, or a stamp, which is the design's own.
+    let (_, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true}));
+    let stamp = reply["stamp"].clone();
+    let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.step", "stamp": true, "model_threads": "all"}));
+    assert_eq!((&reply["fixtures_left_out"], &reply["stamp"]), (&json!(["Ring plate"]), &stamp), "{reply}");
+    assert!(stamp.is_object() && !text(&files).contains(&name));
+    let (files, reply) = written(&mut s, dir.path(), "file.export", json!({"path": "a.json"}));
+    assert!(reply.get("fixtures_left_out").is_none() && text(&files).contains("Ring plate"));
+    // With nothing else in the design there is no file to write, and it says why.
+    run(&mut s, "solid.remove", json!({"bodies": ["Part"]}));
+    let path = dir.path().join("none.step");
+    let why = s.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap_err().to_string();
+    assert!(why.contains("only fixtures") && !path.exists(), "{why}");
+}

@@ -219,7 +219,8 @@ impl Session {
     /// [`Self::mass_properties`]. With `every_placement`, an occurrence inside a subassembly
     /// placed more than once is listed at each of its placements, not at the first one only.
     pub fn mass_properties_listing(&self, every_placement: bool) -> Result<AssemblyMassResult> {
-        let mut doc = self.doc.active_assembly().into_owned();
+        // Workholding weighs nothing here.
+        let mut doc = super::manufacture_fixture_left_out::without_fixtures(&self.doc).0.active_assembly().into_owned();
         for occurrence in &mut doc.occurrences {
             if let Some(transform) = self.pending_moves.get(&occurrence.id) {
                 occurrence.transform = *transform;
