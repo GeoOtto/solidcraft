@@ -497,7 +497,7 @@ pub(crate) fn wider_than_a_sliver(region: &Region2) -> bool {
 
 /// The area a facing toolpath stays inside of for the picked `reference`, and the body it is on:
 /// a flat face's own, or what the loop of a picked edge runs round.
-fn face_outline(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(Vec<Region2>, String), String> {
+pub(super) fn face_outline(st: &ModelState, bodies: &[String], frame: &Frame, reference: &str) -> std::result::Result<(Vec<Region2>, String), String> {
     if names_edge(st, bodies, reference) {
         let found = edge_loops(st, bodies, frame, &[reference.to_string()], true)?;
         let (b, _) = locate(st, bodies, reference, RefKind::Edge)?;

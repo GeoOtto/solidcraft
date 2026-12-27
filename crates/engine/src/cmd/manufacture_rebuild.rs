@@ -945,6 +945,63 @@ fn faced_all_of(
     Ok(())
 }
 
+/// The faces and edges of the part whose outline the original faced inside of, down to `low`: all of
+/// it, and nowhere well away from it. `None` where the job names none, or its moves don't fit them.
+/// `Err` when something stands over `floor` beside it, where the cutter runs past the outline.
+fn faced_inside(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    tool: &Tool,
+    moves: &[Move],
+    (low, floor): (f64, f64),
+    r: &Rebuild,
+) -> Result<Option<Vec<String>>, String> {
+    let bodies = &setup.part_bodies;
+    let (mut picks, _, unmatched) = match_faces(st, bodies, &r.faces);
+    let (edges, missing) = match_edges(st, bodies, &r.edges);
+    picks.extend(edges);
+    if picks.is_empty() || unmatched + missing > 0 {
+        return Ok(None);
+    }
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let mut regions = Vec::new();
+    for pick in &picks {
+        regions.extend(manufacture_toolpath::face_outline(st, bodies, &frame, pick)?.0);
+    }
+    let cuts = CutPlaces::of(moves, tool, Some(low))?;
+    let reach = tool.diameter * (0.5 + REACH_SLACK);
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for region in &regions {
+        let (mut from, mut to) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for seg in &region.outer.segs {
+            for (p, ..) in along(seg, tool_step(seg)).ok_or(AREA_UNREAD)? {
+                from = std::array::from_fn(|i| from[i].min(p[i]));
+                to = std::array::from_fn(|i| to[i].max(p[i]));
+            }
+        }
+        let inside = |q: &[f64; 2]| Solidcore.region_place(region, Vec2::new(q[0], q[1])) == Ok(RegionPlace::Inside);
+        if !cuts.reach_all(grid(from, to, tool.diameter / 4.0)?.filter(inside), reach) {
+            return Ok(None);
+        }
+        lo = std::array::from_fn(|i| lo[i].min(from[i]));
+        hi = std::array::from_fn(|i| hi[i].max(to[i]));
+    }
+    let outlines: Vec<LoopShape> = regions.into_iter().map(|region| LoopShape { region, length: 0.0 }).collect();
+    if outlines.is_empty() || cuts_elsewhere(&outlines, true, tool, &cuts, 2.0 * tool.diameter).is_err() {
+        return Ok(None);
+    }
+    let beside = (lo.map(|v| v - tool.diameter), hi.map(|v| v + tool.diameter));
+    for name in bodies.iter().chain(&setup.fixture_bodies) {
+        if stands_over(st, name, &frame, floor, beside)? {
+            return Err(format!(
+                "{name} stands above what it faces, right beside its picked outline, and Millmold's Face runs past the outline there"
+            ));
+        }
+    }
+    Ok(Some(picks))
+}
+
 /// Which way most of a face's cutting at its bottom `low` runs, in its own frame. `None` for one
 /// that runs neither along X nor along Y, or has no toolpath to look at.
 fn faced_along(moves: &[Move], low: f64) -> Option<FaceDirection> {
@@ -1418,6 +1475,7 @@ fn open_contour(
     edges: &[String],
     cuts: &CutPlaces,
     wall_stock: f64,
+    over: bool,
     stock: Option<([f64; 3], [f64; 3])>,
     gaps: &mut Vec<String>,
 ) -> Result<(Side, Vec<LoopSide>), String> {
@@ -1456,13 +1514,17 @@ fn open_contour(
     if beside.is_empty() {
         return Ok((Side::On, Vec::new()));
     }
-    let read = chains(Side::Outside, &beside)?;
+    let mut side = Side::Outside;
+    let mut read = chains(side, &beside)?;
     if let Some((_, why)) = read.left_out.first() {
         return Err(why.clone());
     }
     let off = tool.diameter / 2.0 + wall_stock;
     // The area is on a run's left.
-    let mut walks: Vec<Walk> = read.chains.iter().map(|c| walk(&c.chain, &c.area, if c.outside_area { -1.0 } else { 1.0 }, off)).collect();
+    let of_runs = |read: &manufacture_toolpath::EdgeChains| -> Vec<Walk> {
+        read.chains.iter().map(|c| walk(&c.chain, &c.area, if c.outside_area { -1.0 } else { 1.0 }, off)).collect()
+    };
+    let mut walks = of_runs(&read);
     for (areas, inside) in [(&read.closed, -1.0), (&read.closed_openings, 1.0)] {
         for area in areas {
             walks.push(walk(&area.outer.segs, area, turns(&area.outer.segs, step)? * inside, off));
@@ -1473,10 +1535,17 @@ fn open_contour(
         for w in &mut walks {
             w.left = -w.left;
         }
-        if well(&ran_beside(&walks, tool, cuts, &everywhere)?) {
-            return Err("it cuts on the metal's side of its picked edges: a 2D Contour set to Inside does that, if it is what you want".into());
+        if !well(&ran_beside(&walks, tool, cuts, &everywhere)?) {
+            return Err(if ran.along_all { FURTHER_OFF } else { ONLY_PART }.into());
         }
-        return Err(if ran.along_all { FURTHER_OFF } else { ONLY_PART }.into());
+        // Over the flat beside them, which a contour set to Inside cuts. Lower it is in the part.
+        let inside = over.then(|| chains(Side::Inside, &beside)).transpose()?.filter(|i| i.left_out.is_empty() && !i.chains.is_empty());
+        let inside = inside.filter(|i| i.closed.is_empty() && i.closed_openings.is_empty());
+        let as_original = |i: &manufacture_toolpath::EdgeChains| ran_beside(&of_runs(i), tool, cuts, &everywhere).is_ok_and(|r| well(&r));
+        let Some(inside) = inside.filter(as_original) else {
+            return Err("it cuts on the metal's side of its picked edges: a 2D Contour set to Inside does that, if it is what you want".into());
+        };
+        (side, read) = (Side::Inside, inside);
     }
     let mut furthest = 0.0_f64;
     for c in &read.chains {
@@ -1489,7 +1558,7 @@ fn open_contour(
         ));
     }
     let sides = on_line.iter().filter_map(|picks| Some(LoopSide { edge: picks.first()?.clone(), side: Side::On })).collect();
-    Ok((Side::Outside, sides))
+    Ok((side, sides))
 }
 
 /// The corners of the setup's stock box `stock` (in its WCS), as the least and the most in the
@@ -1668,6 +1737,8 @@ pub(super) struct Rebuilt {
     /// Its picks alone don't show that it cuts as its original does: it comes in switched off, and
     /// its original stays on until the two are compared.
     pub waits: bool,
+    /// Its passes are cut both ways, as its original's were.
+    pub both_ways: bool,
     /// Lines it follows that are no edge of the part: its strategy names this sketch as number 0.
     pub sketch: Option<NewSketch>,
     /// The lines of what did not carry over, the exporter's first.
@@ -1815,6 +1886,7 @@ pub(super) fn rebuild(
             }
         }
     }
+    let mut both_ways = matches!(r.kind, RebuildKind::Adaptive2d | RebuildKind::Adaptive3d) && r.direction == Some(CutDirection::Both);
     match (r.kind, r.direction) {
         (RebuildKind::Contour2d, said) => {
             let way = match said {
@@ -1822,7 +1894,11 @@ pub(super) fn rebuild(
                 None => cut_way(&manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?, &r.edges, tool, moves),
             };
             match way {
-                Some(CutDirection::Both) => return Err("it cuts both ways along its walls, which Millmold's 2D Contour doesn't do yet".into()),
+                Some(CutDirection::Both) if open_ends(&r.edges) > 0 => {
+                    both_ways = true;
+                    gaps.push("it cut both ways: here the roughing passes along open edges do, and the rest climb".into());
+                }
+                Some(CutDirection::Both) => return Err("it cuts both ways round a closed loop, and Millmold's 2D Contour goes round one way".into()),
                 Some(CutDirection::Conventional) => gaps.push(CLIMBS.into()),
                 Some(CutDirection::Climb) | None => {}
             }
@@ -1836,14 +1912,20 @@ pub(super) fn rebuild(
     let mut sketch = None;
     let strategy = match r.kind {
         RebuildKind::Face => {
+            let mut outline = Vec::new();
             if !moves.is_empty() {
-                faced_all_of(st, setup, original, tool, moves, (low, bottom + passes.axial_stock_to_leave), stock)?;
+                let levels = (low, bottom + passes.axial_stock_to_leave);
+                if let Err(why) = faced_all_of(st, setup, original, tool, moves, levels, stock) {
+                    outline = faced_inside(st, setup, original, tool, moves, levels, r)?.ok_or(why)?;
+                }
+            } else if !(r.faces.is_empty() && r.edges.is_empty()) {
+                return Err("it was held to picked faces or edges, and with no toolpath to look at whether it stayed inside them isn't known".into());
             }
             let direction = faced_along(moves, low).unwrap_or_else(|| {
                 defaults.push("pass direction");
                 FaceDirection::default()
             });
-            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: Vec::new() }
+            Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline }
         }
         RebuildKind::Trace => {
             // It has no passes to the side.
@@ -1870,7 +1952,9 @@ pub(super) fn rebuild(
                 match (moves.is_empty(), r.side) {
                     (false, _) => {
                         let cuts = CutPlaces::of(moves, tool, Some(low))?;
-                        open_contour(st, setup, original, tool, &edges, &cuts, wall_stock, stock, &mut gaps)?
+                        let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+                        let over = r.edges.iter().flat_map(samples).all(|p| frame.point_in(p)[2] <= low + MATCH_TOL);
+                        open_contour(st, setup, original, tool, &edges, &cuts, wall_stock, over, stock, &mut gaps)?
                     }
                     (true, Some(side @ (Side::Outside | Side::On))) => (side, Vec::new()),
                     (true, _) => return Err("its picked edges are open, and with no toolpath to look at the side it cuts them on isn't known".into()),
@@ -1969,15 +2053,7 @@ pub(super) fn rebuild(
                     defaults.push("optimal load");
                     load
                 });
-                Strategy::Adaptive2d {
-                    faces,
-                    passes,
-                    optimal_load,
-                    from_outside,
-                    heavy_bite: Default::default(),
-                    rest: r.rest,
-                    new_passes: false,
-                }
+                Strategy::Adaptive2d { faces, passes, optimal_load, from_outside, heavy_bite: Default::default(), rest: r.rest, new_passes: false }
             } else {
                 defaults.push("leads");
                 Strategy::Pocket2d { faces, passes, rest: false }
@@ -2243,7 +2319,7 @@ pub(super) fn rebuild(
     };
     let waits =
         left_over || (matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty());
-    Ok(Rebuilt { waits, sketch, ..finish(original, strategy, gaps, &defaults)? })
+    Ok(Rebuilt { waits, both_ways, sketch, ..finish(original, strategy, gaps, &defaults)? })
 }
 
 /// The rebuilt operation in `original`'s frame, with the defaults it took named once.
@@ -2258,7 +2334,7 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
         }
         OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
-    Ok(Rebuilt { kind, gaps, waits: false, sketch: None })
+    Ok(Rebuilt { kind, gaps, waits: false, both_ways: false, sketch: None })
 }
 
 /// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip

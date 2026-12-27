@@ -570,6 +570,69 @@ fn a_rebuilt_face_runs_the_way_its_original_did() {
     }
 }
 
+/// An original that faced one pad of the part and not the stock round it keeps the pad's own
+/// outline. With nothing picked, only part of the pad faced or something taller right beside it,
+/// it stays locked.
+#[test]
+fn a_rebuilt_face_keeps_the_outline_its_original_was_held_to() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let pad = |x1: f64| {
+        let mut moves = vec![mv("rapid", [30.0, 11.0, 30.0], 0.0), mv("linear", [30.0, 11.0, 20.6], 200.0)];
+        for (y, from, to) in [(11.0, 30.0, x1), (17.5, x1, 30.0), (24.0, 30.0, x1)] {
+            moves.extend([mv("linear", [from, y, 20.6], 600.0), mv("linear", [to, y, 20.6], 600.0)]);
+        }
+        Value::Array(moves)
+    };
+    let held = json!({"kind": "face", "top": 21, "bottom": 20.6, "stepdown": 1, "stepover": 7,
+        "picks": {"faces": [{"samples": [[42, 17, 20.6], [37, 12, 20.6], [48, 23, 20.6]]}]}});
+    let mut unpicked = held.clone();
+    unpicked.as_object_mut().unwrap().remove("picks");
+    let with_pad = || {
+        let (mut s, _) = plate();
+        run(&mut s, "solid.box", json!({"length": 15, "width": 15, "height": 0.6, "corner": [35, 10, 20], "operation": "join", "targets": ["Part"]}));
+        s
+    };
+    let mut s = with_pad();
+    editable_of(
+        &mut s,
+        vec![
+            ("pad", "em", pad(55.0), held.clone(), None),
+            ("no pick", "em", pad(55.0), unpicked, Some("only part of the stock")),
+            ("half", "em", pad(38.0), held.clone(), Some("only part of the stock")),
+        ],
+    );
+    let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+    let op = ops.iter().find(|o| o.name == "pad name").unwrap();
+    assert!(matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Face { outline, .. }) if outline.len() == 1), "{:?}", op.kind);
+    let id = op.id.clone();
+    run(&mut s, "cam.operation.generate", json!({"operation": id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": id}));
+    let low: Vec<f64> = t["toolpath"]["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["to"][2].as_f64().is_some_and(|z| z < 20.9))
+        .filter_map(|m| m["to"][0].as_f64())
+        .collect();
+    assert!(!low.is_empty() && low.iter().all(|x| (20.0..=65.0).contains(x)), "{low:?}");
+
+    let mut s = with_pad();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 15, "height": 8, "corner": [51, 10, 20], "operation": "join", "targets": ["Part"]}));
+    editable_of(&mut s, vec![("beside a boss", "em", pad(55.0), held, Some("right beside its picked outline"))]);
+}
+
+/// An open contour over the flat beside its picked edge, right up to that edge, is one set to Inside.
+#[test]
+fn an_open_contour_over_the_flat_beside_its_edge_comes_in_set_to_inside() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 5, "corner": [40, 0, 15], "operation": "cut", "targets": ["Part"]}));
+    let along = |x: f64| json!([mv("rapid", [x, -5.0, 30.0], 0.0), mv("linear", [x, -5.0, 15.0], 200.0), mv("linear", [x, 45.0, 15.0], 600.0)]);
+    let block = contour_block(20.0, 15.0, json!([{"kind": "line", "from": [60, 0, 15], "to": [60, 40, 15]}]));
+    editable_of(&mut s, vec![("over it", "em", along(55.0), block.clone(), None), ("too far in", "em", along(54.0), block, Some("stays further"))]);
+    assert!(matches!(contour_of(&s, "over it"), (edges, Side::Inside, sides, true) if edges.len() == 1 && sides.is_empty()));
+}
+
 /// An original that also cut where its picks don't say, as a pattern's copies do, stays locked:
 /// rebuilt it would cut the picked place alone.
 #[test]
@@ -973,8 +1036,8 @@ fn an_original_that_cut_both_ways_is_never_turned_into_a_one_way_one_unsaid() {
         &mut s,
         vec![
             ("one way", "em", side(&[false, false, false, false]), front(json!({})), None),
-            ("back and forth", "em", side(&[false, true, false, true]), front(json!({})), Some("both ways along its walls")),
-            ("told", "em", side(&[false, false, false, false]), front(json!({"direction": "both"})), Some("both ways along its walls")),
+            ("back and forth", "em", side(&[false, true, false, true]), front(json!({})), None),
+            ("told", "em", side(&[false, false, false, false]), front(json!({"direction": "both"})), None),
             ("conventional", "em", side(&[true, true, true, true]), front(json!({})), None),
             ("adaptive", "em", cleared.clone(), floor(json!({"direction": "both"})), None),
             ("adaptive unsaid", "em", cleared, floor(json!({})), None),
@@ -985,7 +1048,15 @@ fn an_original_that_cut_both_ways_is_never_turned_into_a_one_way_one_unsaid() {
         let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
         (op.both_ways, op.imported.as_ref().unwrap().gaps.join(" | "))
     };
-    assert!(!of("one way").1.contains("conventional") && of("conventional").1.contains("every pass climbs"), "{:?}", of("conventional"));
+    for name in ["back and forth", "told"] {
+        let (both, gaps) = of(name);
+        assert!(both && gaps.contains("the roughing passes along open edges do"), "{name}: {gaps}");
+    }
+    assert!(
+        !of("one way").0 && !of("one way").1.contains("conventional") && of("conventional").1.contains("every pass climbs"),
+        "{:?}",
+        of("conventional")
+    );
     let (told, unsaid) = (of("adaptive"), of("adaptive unsaid"));
     assert!(told.0 && !told.1.contains("one way") && !unsaid.0 && unsaid.1.contains("cutting one way"), "{told:?} {unsaid:?}");
 }
@@ -2093,11 +2164,8 @@ fn a_part_inside_a_sub_assembly_is_counted_where_the_file_has_it() {
     let folder = export_of_a_plate(root.path(), "Plate v2");
     let part = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 20.0)).unwrap();
     let at = |x: f64| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, 0.0, 0.0, 1.0]];
-    let plate = || ExportProduct {
-        name: "Plate".into(),
-        bodies: vec![ExportBody { name: "Part".into(), body: &part, color: None }],
-        children: Vec::new(),
-    };
+    let plate =
+        || ExportProduct { name: "Plate".into(), bodies: vec![ExportBody { name: "Part".into(), body: &part, color: None }], children: Vec::new() };
     let holds = |name: &str, children: Vec<(usize, _, String)>| ExportProduct { name: name.into(), bodies: Vec::new(), children };
     let placed = |x: f64, name: &str| (1, at(x), name.to_string());
     let sub = |i: usize, x: f64, name: &str| (i, at(x), name.to_string());
