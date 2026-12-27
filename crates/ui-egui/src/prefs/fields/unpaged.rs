@@ -58,6 +58,9 @@ macro_rules! unpaged_preferences {
             cam_fixture_pictures: bool = true;
             /// The see-through opacity the Solid button goes back to, percent (below 100).
             cam_fixture_see_through: u8 = crate::manufacture_fixture_view::DEFAULT_OPACITY;
+            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
+            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
+            cam_jobs_folder: String = String::new();
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
             /// The person's own starting values for new toolpaths and setups, set by a right-click on a
@@ -68,26 +71,23 @@ macro_rules! unpaged_preferences {
             /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
             /// were put, however small the window. Reset Layout clears it.
             cam_panels_apart: bool = false;
-            /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
-            /// never dragged.
-            cam_print_window: Option<[u32; 2]> = None;
             /// Which toolpath lines the simulation draws, as last picked under its controls: 0 all, 1 the
             /// tail just behind the tool, 2 none ([`crate::manufacture_playback_view::Lines`]).
             cam_play_lines: u8 = 0;
+            /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
+            /// never dragged.
+            cam_print_window: Option<[u32; 2]> = None;
             /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.
             cam_say_operation: bool = false;
-            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
-            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
-            cam_jobs_folder: String = String::new();
-            /// The Manufacture panel's toolpaths take two lines each: the name, and under it the tool,
-            /// the kind of toolpath and its time. Set by the panel's view button.
-            cam_two_lines: bool = false;
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
             cam_tool_library: String = String::new();
+            /// The Manufacture panel's toolpaths take two lines each: the name, and under it the tool,
+            /// the kind of toolpath and its time. Set by the panel's view button.
+            cam_two_lines: bool = false;
             /// The programs the user added to the slicer list, newest first.
             custom_slicers: Vec<String> = Vec::new();
             /// Imported theme files (`theme_files`), kept here so they also work in the browser.
