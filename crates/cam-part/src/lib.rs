@@ -154,8 +154,8 @@ impl std::fmt::Debug for PartSolid {
 /// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all
 /// its edges (a STEP's uncertainty, 0.01 mm in the shop's big plate), far above what clean geometry is
 /// off by. Measured once, here, the same on any number of cores. A corner of a looser tolerance
-/// than the body's (an imported file's, the edges that meet there ending that far apart) stands
-/// beside its measured edges as a point of its own where a whole tool is asked for. `None` when the kernel cannot walk the edges,
+/// than the body's stands beside its measured edges as a point of its own where a whole tool is
+/// asked for ([`open_corners`]). `None` when the kernel cannot walk the edges,
 /// name their faces or place a corner.
 ///
 /// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
@@ -163,17 +163,27 @@ fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<who
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
     let (lines, off) = stated_apart(body, lines, &off, tolerance);
-    let mut corners = Vec::new();
-    for v in 0..body.vertex_count() {
-        if let Some(t) = body.vertex_tolerance(v).filter(|t| *t > tolerance) {
-            corners.push((body.vertex_point(v)?, t));
-        }
-    }
-    let seams = whole::Seams::new(lines, &off)?.with_corners(&corners)?;
+    let seams = whole::Seams::new(lines, &off)?.with_corners(&open_corners(body, tolerance)?)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }
     Some(seams)
+}
+
+/// The corners of `body` looser than `tolerance` (its own), each with how loose, whose edges may
+/// leave a gap there: a curved edge ends within that of the corner's point (an imported file's), and
+/// no walked line runs where the faces go on to it. A straight edge is the line between its corners'
+/// points itself, so at a corner of those alone the lines meet, however loose it is stated.
+/// `None` when the kernel cannot place one.
+fn open_corners(body: &Body, tolerance: f64) -> Option<Vec<(Vec3, f64)>> {
+    let mut curved = std::collections::BTreeSet::new();
+    for e in &body.record().edges {
+        if !matches!(e.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. }) {
+            curved.extend(e.vertices.map(|v| v as usize));
+        }
+    }
+    let loose = |v: usize| body.vertex_tolerance(v).filter(|t| *t > tolerance && curved.contains(&v));
+    (0..body.vertex_count()).filter_map(|v| loose(v).map(|t| (v, t))).map(|(v, t)| Some((body.vertex_point(v)?, t))).collect()
 }
 
 /// For each face on a cylinder or cone, the heights along its axis it lies between: those of its

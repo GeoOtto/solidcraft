@@ -25,7 +25,6 @@
 //!
 //! Any other face (and an axis not along the tool's) is not said here: the facets are asked.
 
-use cad_geom::det::DetMath;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::bound::{Profile, SurfaceBound, box_gap};
@@ -367,7 +366,7 @@ impl Seams {
 
     /// The same edges, and the body's corners of a looser tolerance than its own, each with that
     /// tolerance: the edges that meet at one may end that far apart, however well their own lines
-    /// are measured.
+    /// are measured ([`crate::open_corners`]).
     pub(crate) fn with_corners(mut self, corners: &[(Vec3, f64)]) -> Option<Seams> {
         let (points, off): (Vec<Vec<Vec3>>, Vec<f64>) = corners.iter().map(|&(p, off)| (vec![p], off)).unzip();
         self.corners = Seams::new(points, &off)?.edges;

@@ -2494,26 +2494,30 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     }
 }
 
-/// The edges at a corner of a loose tolerance may end that far apart, so a cylinder within it of
-/// the corner is not said to miss the body, however well its edges' own lines are measured; one
-/// further off still is.
+/// A curved edge at a corner of a loose tolerance may end that far from it, so a cylinder within it
+/// of the corner is not said to miss the body, however well its edges' own lines are measured; one
+/// further off still is. Where only straight edges meet, each is the line to the corner itself.
 #[test]
 fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
     let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
-    let mut corner = None;
-    let body = with_record(&block, |b| {
-        let i = b.vertices.iter().position(|v| v.point.iter().all(|x| (x - 20.0).abs() < 1e-9)).unwrap();
-        b.vertices[i].tolerance = 0.5;
-        corner = Some(i);
-    });
-    assert!(corner.is_some());
-    let part = PartSolid::new(vec![body]).unwrap();
-    let plain = PartSolid::new(vec![block]).unwrap();
-    // Upright, .1 off the corner's edge, over its top.
-    let beside = |gap: f64| crate::whole::Cylinder::new(Vec3::new(20.0 + gap, 20.0 + gap, 0.0), Vec3::new(0.0, 0.0, 1.0), 19.9, 21.0, 0.01);
-    assert!(plain.member_misses_cylinder(0, &beside(0.1)).is_ok());
-    assert!(part.member_misses_cylinder(0, &beside(0.1)).is_err());
-    assert!(part.member_misses_cylinder(0, &beside(0.6)).is_ok());
+    let round = cylinder(Vec3::new(20.0, 20.0, -1.0), Vec3::Z, 5.0, 22.0).unwrap();
+    let notched = solidcraft_kernel::boolean(&block, &round, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let loose = |at: [f64; 3]| {
+        let body = with_record(&notched, |b| {
+            let v = b.vertices.iter_mut().find(|v| v.point.iter().zip(at).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
+            v.tolerance = 0.5;
+        });
+        PartSolid::new(vec![body]).unwrap()
+    };
+    let plain = PartSolid::new(vec![notched.clone()]).unwrap();
+    // Upright, off the corner's edge, over its top.
+    let beside = |x: f64, y: f64| crate::whole::Cylinder::new(Vec3::new(x, y, 0.0), Vec3::new(0.0, 0.0, 1.0), 19.9, 21.0, 0.01);
+    let arc = loose([20.0, 15.0, 20.0]);
+    assert!(plain.member_misses_cylinder(0, &beside(20.1, 14.9)).is_ok());
+    assert!(arc.member_misses_cylinder(0, &beside(20.1, 14.9)).is_err());
+    assert!(arc.member_misses_cylinder(0, &beside(20.6, 14.4)).is_ok());
+    let square = loose([0.0, 0.0, 20.0]);
+    assert!(square.member_misses_cylinder(0, &beside(-0.1, -0.1)).is_ok());
 }
 
 /// A point on a facet allowed to stand further off than the rest is not surely off the part, though
