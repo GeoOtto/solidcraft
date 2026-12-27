@@ -688,12 +688,19 @@ fn holder_name(t: &Value) -> &str {
 
 /// Put `tools` in `order`; `used` counts each tool's operations. Ties, and the start, go by
 /// tool number, then description.
-pub fn sort_tools(tools: &mut [Value], order: ToolOrder, used: &std::collections::BTreeMap<String, Vec<String>>) {
+pub(crate) fn sort_tools(
+    tools: &mut [Value],
+    order: ToolOrder,
+    used: &std::collections::BTreeMap<String, Vec<String>>,
+    stick_outs: &std::collections::BTreeMap<String, crate::manufacture_stick_out::OfTool>,
+) {
     use std::cmp::Ordering;
     let text = |t: &Value| t["description"].as_str().unwrap_or_default().to_string();
     let by_number = |a: &Value, b: &Value| num(&a["number"]).total_cmp(&num(&b["number"])).then_with(|| ui_kit::natural_cmp(&text(a), &text(b)));
     let kind = |t: &Value| kind_label(serde_json::from_value::<ToolKind>(t["kind"].clone()).unwrap_or(ToolKind::Other));
     let count = |t: &Value| t["id"].as_str().and_then(|id| used.get(id)).map_or(0, Vec::len);
+    // One not told yet comes first, as 0.
+    let shortest = |t: &Value| t["id"].as_str().and_then(|id| stick_outs.get(id)?.shortest()).unwrap_or(0.0);
     let by_column = |a: &Value, b: &Value| -> Ordering {
         match order.column {
             ToolColumn::Number => by_number(a, b),
@@ -703,6 +710,7 @@ pub fn sort_tools(tools: &mut [Value], order: ToolOrder, used: &std::collections
             ToolColumn::CornerRadius => num(&a["corner_radius"]).total_cmp(&num(&b["corner_radius"])),
             ToolColumn::FluteLength => num(&a["flute_length"]).total_cmp(&num(&b["flute_length"])),
             ToolColumn::StickOut => num(&a["body_length"]).total_cmp(&num(&b["body_length"])),
+            ToolColumn::Shortest => shortest(a).total_cmp(&shortest(b)),
             ToolColumn::Holder => ui_kit::natural_cmp(holder_name(a), holder_name(b)),
             ToolColumn::Uses => count(a).cmp(&count(b)),
         }
@@ -844,7 +852,8 @@ fn compare(folder: &str, design: Option<String>, tools: Vec<solidcraft_engine::d
     let mut out = DriftRead::default();
     if !folder.is_empty() {
         // Only the files changed since the copy on this PC are opened.
-        let mut files = solidcraft_engine::cmd::manufacture_tool_files::ToolFiles::kept(folder, crate::manufacture_tool_shelf::kept_path().as_deref());
+        let mut files =
+            solidcraft_engine::cmd::manufacture_tool_files::ToolFiles::kept(folder, crate::manufacture_tool_shelf::kept_path().as_deref());
         if files.look().is_ok() {
             out.libraries = files.names();
         }
@@ -923,6 +932,8 @@ struct Pass {
     program: Value,
     tools: Vec<Value>,
     used: std::collections::BTreeMap<String, Vec<String>>,
+    /// The shortest each tool can stick out.
+    stick_outs: std::collections::BTreeMap<String, crate::manufacture_stick_out::OfTool>,
     order: ToolOrder,
     order_before: ToolOrder,
     run: Option<(&'static str, Value)>,
@@ -935,14 +946,16 @@ fn prepare(app: &mut crate::SolveApp, ctx: &egui::Context, w: &mut ToolsWindow) 
     let mut tools = program["tools"].as_array().cloned().unwrap_or_default();
     let order: ToolOrder = ctx.data_mut(|m| m.get_persisted(order_id())).unwrap_or_default();
     let used = uses(&program);
-    sort_tools(&mut tools, order, &used);
+    let of = |t: &Value| t["id"].as_str().map(|id| (id.to_owned(), crate::manufacture_stick_out::of_tool(app, id)));
+    let stick_outs = tools.iter().filter_map(of).collect();
+    sort_tools(&mut tools, order, &used, &stick_outs);
     if let Some(id) = &w.pick
         && !tools.iter().any(|t| t["id"] == id.as_str())
     {
         w.pick = None;
     }
     read_drift(app, ctx, w);
-    Pass { program, tools, used, order, order_before: order, run: None, import: false, open_picker: false }
+    Pass { program, tools, used, stick_outs, order, order_before: order, run: None, import: false, open_picker: false }
 }
 
 /// The list (or the tool form, or the library picker, when one is open) in `ui`.

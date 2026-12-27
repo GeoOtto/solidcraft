@@ -1,0 +1,179 @@
+use super::*;
+use crate::Services;
+use crate::manufacture_operation_form::OperationForm;
+use crate::manufacture_window::Form;
+use crate::scenario::Harness;
+use solidcraft_engine::Session;
+
+/// A block with two facing toolpaths on one tool, that stands 60 mm out of a holder.
+fn job() -> (Harness, String, [String; 2]) {
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    go(
+        "cam.tools.add",
+        json!({"tools": [{
+            "id": "em", "number": 3, "length_offset": 3, "diameter_offset": 3, "description": "EM", "kind": "flat_end_mill", "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null,
+            "taper_angle": null, "vendor": null, "product_id": null, "material": "carbide", "flute_length": 25.4, "shoulder_length": 25.4, "body_length": 60.0, "overall_length": 75.0, "shaft_diameter": 10.0,
+            "flutes": 3, "centre_cutting": true, "thread_pitch": null, "coolant": "flood",
+            "presets": [{
+                "name": "Steel", "material": null, "spindle_rpm": 3000.0, "ramp_spindle_rpm": null, "cutting_feed": 500.0, "entry_feed": 500.0,
+                "exit_feed": 500.0, "ramp_feed": 200.0, "plunge_feed": 200.0, "feed_per_tooth": null, "stepdown": null, "stepover": null, "coolant": "flood"
+            }],
+            "holder": {"description": "ER", "segments": [{"height": 50.0, "lower_diameter": 40.0, "upper_diameter": 40.0}]}
+        }]}),
+    );
+    let setup = go("cam.setup.create", json!({"stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))["setup"].as_str().unwrap().to_owned();
+    let mut app = SolveApp::new(s, Services::default());
+    let program = app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let ops = ["One", "Two"].map(|name| {
+        let mut form = OperationForm::new(&app.session.doc, &program, &setup, crate::manufacture_operation_form::StrategyChoice::Face);
+        form.name = name.into();
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        app.run(id, params).unwrap()["operation"].as_str().unwrap().to_owned()
+    });
+    let mut h = Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    let ctx = h.ctx.clone();
+    crate::manufacture_actions::check_here(&mut h.app, &ctx, &setup);
+    (h, setup, ops)
+}
+
+fn tool(app: &SolveApp) -> &Tool {
+    app.session.doc.manufacture.tool("em").unwrap()
+}
+
+#[test]
+fn hostile_answers_are_left_out_and_never_panic() {
+    assert!(read(&Value::Null).is_empty() && read(&json!({"stick_outs": 3})).is_empty());
+    let v =
+        json!({"stick_outs": [7, {"operation": 1}, {"operation": "a", "shortest": -2.0}, {"operation": "b", "shortest": 12.7, "too_short": true}]});
+    let expected = |operation: &str, shortest, too_short| StickOut { operation: operation.into(), shortest, too_short };
+    assert_eq!(read(&v), [expected("a", None, false), expected("b", Some(12.7), true)]);
+}
+
+/// The tool's shortest is the longest its toolpaths need, and nothing while one of them isn't told.
+#[test]
+fn a_tool_goes_by_the_toolpath_that_needs_the_most() {
+    let (mut h, _, ops) = job();
+    let app = &mut *h.app;
+    let one = crate::manufacture_actions::stick_out(app, &ops[0]).expect("checked").shortest.expect("told");
+    assert!((25.0..60.0).contains(&one), "{one}");
+    let all = of_tool(app, "em");
+    assert_eq!((all.used, all.unknown, all.too_short), (2, 0, false));
+    assert_eq!(all.shortest(), Some(one));
+    let found = &mut app.manufacture_actions.check.done.as_mut().unwrap().stick_outs;
+    found[1].shortest = Some(one + 5.0);
+    let all = of_tool(app, "em");
+    assert_eq!((all.shortest(), all.longest.map(|(_, by)| by)), (Some(one + 5.0), Some("Two".into())));
+    app.manufacture_actions.check.done.as_mut().unwrap().stick_outs.pop();
+    let all = of_tool(app, "em");
+    assert_eq!((all.shortest(), all.unknown), (None, 1));
+    assert_eq!(of_tool(app, "gone"), OfTool::default());
+}
+
+/// Used, the tool sticks out that much in both toolpaths, by one undo, and the old answer is gone.
+#[test]
+fn using_it_changes_the_tool_and_the_old_answer_no_longer_holds() {
+    let (mut h, _, ops) = job();
+    let app = &mut *h.app;
+    let mm = of_tool(app, "em").shortest().unwrap();
+    let params = sticking_out(tool(app), mm).unwrap();
+    app.run("cam.tools.add", params).unwrap();
+    assert_eq!((tool(app).body_length, tool(app).overall_length, tool(app).number), (mm, 75.0, 3));
+    assert_eq!(app.session.doc.manufacture.tools.len(), 1);
+    assert!(ops.iter().all(|op| crate::manufacture_actions::stick_out(app, op).is_none()));
+    // Longer than the whole tool was said to be: that length isn't known any more.
+    let params = sticking_out(tool(app), 80.0).unwrap();
+    assert_eq!(params["tools"][0]["overall_length"], 0.0);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(tool(app).body_length, 60.0);
+}
+
+/// The form of `operation`, open in the window.
+fn open(h: &mut Harness, operation: &str) {
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = OperationForm::edit(&h.app.session.doc, &program, operation).unwrap();
+    h.app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+    h.frames(6);
+}
+
+/// The words of the row for `mm`.
+fn words(h: &Harness, mm: f64) -> String {
+    let doc = &h.app.session.doc;
+    let number = tool_size(doc, mm);
+    tr!("ui.cam_op_stick_out_shortest", value = number.trim_end_matches(crate::length_input::unit(doc)).trim()).to_string()
+}
+
+fn press(h: &mut Harness, [x, y]: [f64; 2]) {
+    let at = egui::pos2(x as f32, y as f32);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    h.frame_with(vec![press(true)]);
+    h.frame_with(vec![press(false)]);
+    h.frames(2);
+}
+
+/// Another toolpath with the tool isn't told: the tool is not made shorter than it is, the row only
+/// says the number. Longer it can be made.
+#[test]
+fn a_press_never_shortens_a_tool_while_another_toolpath_is_not_told() {
+    let (mut h, _, ops) = job();
+    let one = of_tool(&h.app, "em").shortest().unwrap();
+    h.app.manufacture_actions.check.done.as_mut().unwrap().stick_outs.pop();
+    let all = of_tool(&h.app, "em");
+    assert_eq!(offer(tool(&h.app), one, &all), Offer { mm: one, press: false });
+    assert_eq!(offer(tool(&h.app), 70.0, &all), Offer { mm: 70.0, press: true });
+    open(&mut h, &ops[0]);
+    let said = words(&h, one);
+    let at = h.widget(&said).expect("the number is still there");
+    press(&mut h, at);
+    assert_eq!(tool(&h.app).body_length, 60.0, "only words");
+    let mine = StickOut { operation: ops[0].clone(), shortest: Some(one), too_short: false };
+    let said = help(&h.app.session.doc, tool(&h.app), &mine, one, &all, offer(tool(&h.app), one, &all));
+    assert_eq!(said, tr!("ui.cam_op_stick_out_wait", count = "1").to_string());
+}
+
+/// Another toolpath needs more: the button says what a press sets, the hover what this one needs.
+#[test]
+fn the_button_says_what_a_press_sets() {
+    let (mut h, _, ops) = job();
+    let one = of_tool(&h.app, "em").shortest().unwrap();
+    h.app.manufacture_actions.check.done.as_mut().unwrap().stick_outs[1].shortest = Some(one + 5.0);
+    open(&mut h, &ops[0]);
+    assert!(h.widget(&words(&h, one)).is_none());
+    let at = h.widget(&words(&h, one + 5.0)).expect("the longest of the two");
+    let (doc, all) = (&h.app.session.doc, of_tool(&h.app, "em"));
+    let mine = crate::manufacture_actions::stick_out(&h.app, &ops[0]).unwrap();
+    let said = help(doc, tool(&h.app), mine, one, &all, offer(tool(&h.app), one, &all));
+    assert!([tool_size(doc, one), tool_size(doc, one + 5.0), tool_size(doc, CLEARANCE), "Two".into()].iter().all(|w| said.contains(w)), "{said}");
+    press(&mut h, at);
+    assert_eq!(tool(&h.app).body_length, one + 5.0);
+}
+
+/// In the open form: the shortest is there while the form holds the saved toolpath, gone once a
+/// value is changed, and there again when it is typed back. A press gives the tool that stick-out.
+#[test]
+fn the_row_says_the_shortest_only_of_the_toolpath_as_it_is_saved() {
+    let (mut h, _, ops) = job();
+    open(&mut h, &ops[0]);
+    let mm = of_tool(&h.app, "em").shortest().expect("still told");
+    let words = words(&h, mm);
+    let set = |h: &mut Harness, rpm: &str| -> String {
+        let Some(Form::Operation(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the form is open") };
+        std::mem::replace(&mut f.spindle_rpm, rpm.into())
+    };
+    assert!(h.widget(&words).is_some(), "{words}");
+    let was = set(&mut h, "1234");
+    h.frames(3);
+    assert!(h.widget(&words).is_none(), "changed, not saved");
+    set(&mut h, &was);
+    h.frames(3);
+    let at = h.widget(&words).expect("typed back");
+    press(&mut h, at);
+    let there = solidcraft_ui_registry::rect_of("cam:stick-out-shortest");
+    assert_eq!(tool(&h.app).body_length, mm, "pressed at {at:?} on {there:?}");
+    assert!(h.widget(&words).is_none(), "the old answer is gone with the old stick-out");
+}

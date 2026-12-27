@@ -9,7 +9,7 @@ use solidcraft_math::Vec3;
 use crate::schema::manufacture_output::ShortestStickOut;
 
 /// How far the holder is kept off the stock, the part and the fixtures, mm: as Generate keeps it.
-pub(crate) const CLEARANCE: f64 = solidcraft_cam_toolpath::rough3d::HOLDER_CLEARANCE;
+pub const CLEARANCE: f64 = solidcraft_cam_toolpath::rough3d::HOLDER_CLEARANCE;
 
 /// The longest looked at, in [`STEP`]s (20 in), as the stock's.
 const MOST: u32 = 2000;

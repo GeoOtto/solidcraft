@@ -957,6 +957,8 @@ pub struct OperationForm {
     pub as_saved: Option<AsSaved>,
     /// Math saved while the design was in another unit, and what its box shows: the number.
     pub(crate) math_in_other_units: Vec<(solidcraft_engine::doc::manufacture::model::FieldFormula, String)>,
+    /// The toolpath as the form holds it is the saved one: what a check found of that one is of this one.
+    pub(crate) unchanged: bool,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -1499,6 +1501,7 @@ impl OperationForm {
             saved_passes: None,
             as_saved: None,
             math_in_other_units: Vec::new(),
+            unchanged: false,
             drag_grab: None,
             drag_spots: None,
             drag_guides: [None, None],
@@ -5306,6 +5309,13 @@ pub(crate) fn show(
                 form.take_tool(&app.session.doc, tool);
             }
         }
+        Press::StickOut(mm) => {
+            if let Some(params) = app.session.doc.manufacture.tool(&form.tool).and_then(|t| crate::manufacture_stick_out::sticking_out(t, mm))
+                && let Err(e) = app.run("cam.tools.add", params)
+            {
+                *error = Some(crate::manufacture_window::shop_error(&e).to_owned());
+            }
+        }
         Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
         Press::SetupAxis => to_setup_axis(app, form),
         Press::Plane(change) => pick_plane(app, form, change),
@@ -7821,6 +7831,8 @@ enum Press {
     TapSize(Option<usize>),
     PickInto(PickInto),
     Tool(String),
+    /// Give the tool this stick-out, mm, in every toolpath that has it.
+    StickOut(f64),
     /// A tool from one of the shop's libraries, to bring into the job and use.
     LibraryTool(Value),
     Strategy(StrategyChoice),
@@ -8005,6 +8017,11 @@ fn draw_sections(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             None => {}
         }
         if form.kept_kind.is_some() || !form.strategy.is_probe() {
+            if let Some(tool) = doc.manufacture.tool(&form.tool)
+                && let Some(mm) = crate::manufacture_stick_out::row(app, ui, tool, form.editing.as_deref().filter(|_| form.unchanged))
+            {
+                take(Press::StickOut(mm));
+            }
             draw_feeds(app, ui, form);
         }
         if form.kept_kind.is_none() && orientation_on_form(doc, form) {

@@ -290,16 +290,16 @@ fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
     ];
     let none = Default::default();
     let numbers = |tools: &[Value]| tools.iter().map(|t| t["number"].as_u64().unwrap_or(0)).collect::<Vec<_>>();
-    sort_tools(&mut tools, ToolOrder::default(), &none);
+    sort_tools(&mut tools, ToolOrder::default(), &none, &Default::default());
     assert_eq!(numbers(&tools), [1, 2, 10, 12]);
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Number, sort: Sort::Descending }, &none);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Number, sort: Sort::Descending }, &none, &Default::default());
     assert_eq!(numbers(&tools), [12, 10, 2, 1]);
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Ascending }, &none);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Ascending }, &none, &Default::default());
     assert_eq!(numbers(&tools), [10, 12, 1, 2]);
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Description, sort: Sort::Ascending }, &none);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Description, sort: Sort::Ascending }, &none, &Default::default());
     assert_eq!(numbers(&tools), [10, 12, 2, 1]);
     // The same type keeps tool number order inside it, either way.
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Kind, sort: Sort::Descending }, &none);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Kind, sort: Sort::Descending }, &none, &Default::default());
     let kinds: Vec<_> = tools.iter().map(|t| t["kind"].as_str().unwrap_or_default()).collect();
     let mut sorted = kinds.clone();
     sorted.dedup();
@@ -307,7 +307,7 @@ fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
     let em: Vec<_> = tools.iter().filter(|t| t["kind"] == "flat_end_mill").map(|t| t["number"].as_u64().unwrap_or(0)).collect();
     assert_eq!(em, [1, 2]);
     // Clicking a sorted column a third time is back to number order.
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Listed }, &none);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Diameter, sort: Sort::Listed }, &none, &Default::default());
     assert_eq!(numbers(&tools), [1, 2, 10, 12]);
     // Sorting by how many operations use each tool.
     let op = |name: &str, tool: Value| json!({"name": name, "tool": tool});
@@ -317,7 +317,7 @@ fn the_tool_list_starts_in_number_order_and_sorts_by_any_column() {
     ]});
     let used = uses(&program);
     assert_eq!(used.get("t10"), Some(&vec!["BM Parallel".to_string(), "BM Contour".to_string()]), "every setup's operations count");
-    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Uses, sort: Sort::Descending }, &used);
+    sort_tools(&mut tools, ToolOrder { column: ToolColumn::Uses, sort: Sort::Descending }, &used, &Default::default());
     assert_eq!(numbers(&tools), [10, 2, 1, 12]);
 }
 

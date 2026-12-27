@@ -81,6 +81,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_section_size", "measure"),
     ("ui.cam_op_section_touch", "cam_probe"),
     ("ui.cam_op_section_passes", "pattern_rect"),
+    ("ui.cam_tools_column_stick_out", "measure"),
     ("ui.cam_op_row_speed", "spin"),
     ("ui.cam_op_row_feed", "drive"),
     ("ui.cam_op_row_plunge", "presspull"),

@@ -1354,6 +1354,7 @@ fn one_problem(h: &mut Harness, op: &str) {
         toolpaths: h.app.manufacture_actions.check.now.clone(),
         outcome: actions::simulated(&setup, &json!({"issues": [], "checked": true})),
         problems: vec![(op.to_string(), 1)],
+        stick_outs: Vec::new(),
         marks: Vec::new(),
         marked_on: 0,
         left: Default::default(),

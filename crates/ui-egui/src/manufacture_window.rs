@@ -1089,6 +1089,18 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         }
         _ => None,
     };
+    if let Some(Form::Operation(f)) = &mut w.form {
+        let mfg = &app.session.doc.manufacture;
+        let saved = f.editing.as_ref().and_then(|id| mfg.find_operation(id)).and_then(|(si, oi)| mfg.setups.get(si)?.operations.get(oi));
+        f.unchanged = match (saved, &draft) {
+            (Some(saved), Some(now)) => now.as_ref().is_some_and(|(_, op)| op == saved),
+            // Nothing is made while it is open, so it is read here, and only where it says something.
+            (Some(saved), None) if crate::manufacture_actions::stick_out(app, &saved.id).is_some() => {
+                f.draft(&app.session.doc, &program).is_some_and(|(_, op)| op == *saved)
+            }
+            _ => false,
+        };
+    }
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);

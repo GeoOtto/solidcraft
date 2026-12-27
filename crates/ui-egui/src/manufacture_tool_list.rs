@@ -9,6 +9,8 @@ use super::*;
 use crate::manufacture_tool_figure::{ToolSize, end_of};
 use solidcraft_theme::Tokens;
 
+use crate::manufacture_stick_out::OfTool;
+
 /// A column of the job's tool list. Each one sorts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ToolColumn {
@@ -20,6 +22,8 @@ pub enum ToolColumn {
     CornerRadius,
     FluteLength,
     StickOut,
+    /// The shortest it can stick out and still clear in every toolpath that has it.
+    Shortest,
     Holder,
     /// How many of the program's operations use the tool.
     Uses,
@@ -112,6 +116,7 @@ pub fn columns_for(width: f32) -> Vec<ToolColumn> {
     let mut out = vec![ToolColumn::Number, ToolColumn::Description, ToolColumn::Diameter];
     for (from, column) in [
         (320.0, ToolColumn::StickOut),
+        (460.0, ToolColumn::Shortest),
         (560.0, ToolColumn::FluteLength),
         (640.0, ToolColumn::CornerRadius),
         (780.0, ToolColumn::Holder),
@@ -144,6 +149,7 @@ fn column_label(column: ToolColumn) -> &'static str {
         ToolColumn::CornerRadius => tr!("ui.cam_tools_column_corner"),
         ToolColumn::FluteLength => tr!("ui.cam_tools_column_flutes"),
         ToolColumn::StickOut => tr!("ui.cam_tools_column_stick_out"),
+        ToolColumn::Shortest => tr!("ui.cam_tools_column_shortest"),
         ToolColumn::Holder => tr!("ui.cam_tools_column_holder"),
         ToolColumn::Uses => tr!("ui.cam_tools_column_used_by"),
     }
@@ -237,7 +243,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     let shown_columns = columns_for(ui.available_width() - names_past(ui, &pass.tools, side));
     if !shown_columns.contains(&pass.order.column) {
         // Sorted by a column this width leaves out: nothing would say why, so by T number.
-        sort_tools(&mut pass.tools, ToolOrder::default(), &pass.used);
+        sort_tools(&mut pass.tools, ToolOrder::default(), &pass.used, &pass.stick_outs);
     }
     let differs = |id: &str| w.drift.as_ref().and_then(|(_, d)| d.get(id)).and_then(drift_mark);
     // The list's tools with what the filters and the marks need, worked out once.
@@ -302,9 +308,10 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 let doc = &app.session.doc;
                 let apart = crate::manufacture_tool_offsets::apart(t);
                 let short = short_mark(apart.as_deref(), mark.is_some());
+                let shortest = pass.stick_outs.get(*id);
                 let line = table.row(ui, id, open, |cells| {
                     for column in &shown_columns {
-                        cells.cell(|ui| cell(ui, doc, t, *kind, *used, open, short, *column));
+                        cells.cell(|ui| cell(ui, doc, t, *kind, (*used, shortest), open, short, *column));
                     }
                 });
                 solidcraft_ui_registry::publish_handle(&format!("cam:tool:{id}"), line.rect.center());
@@ -317,7 +324,7 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 }
                 // What the names left no room for.
                 for column in [ToolColumn::StickOut, ToolColumn::Uses].into_iter().filter(|c| !shown_columns.contains(c)) {
-                    hover = format!("{hover}\n{}: {}", column_label(column), words(doc, t, *kind, *used, column));
+                    hover = format!("{hover}\n{}: {}", column_label(column), words(doc, t, *kind, (*used, shortest), column));
                 }
                 let line = tip(line, &hover);
                 if line.double_clicked() {
@@ -394,7 +401,7 @@ pub(super) fn strip(app: &crate::SolveApp, ui: &mut egui::Ui, w: &ToolsWindow, p
                 let short = short_mark(apart.as_deref(), differs.is_some());
                 let line = table.row(ui, id, false, |cells| {
                     for column in [ToolColumn::Number, ToolColumn::Description, ToolColumn::Diameter] {
-                        cells.cell(|ui| cell(ui, doc, tool, kind, 1, false, short, column));
+                        cells.cell(|ui| cell(ui, doc, tool, kind, (1, None), false, short, column));
                     }
                 });
                 if tip(line, &format!("{} ({})", name_of(tool), kind_label(kind))).clicked() {
@@ -457,7 +464,7 @@ fn cell(
     doc: &Document,
     t: &Value,
     kind: ToolKind,
-    used: usize,
+    (used, shortest): (usize, Option<&OfTool>),
     open: bool,
     mark: Option<(&str, egui::Color32)>,
     column: ToolColumn,
@@ -466,9 +473,10 @@ fn cell(
         return name_cell(ui, kind, &name_of(t), open, mark, true);
     }
     let tokens = Tokens::get();
-    let words = words(doc, t, kind, used, column);
+    let words = words(doc, t, kind, (used, shortest), column);
     let ink = match column {
-        ToolColumn::Uses if used == 0 => tokens.form_dim,
+        ToolColumn::StickOut | ToolColumn::Shortest if shortest.is_some_and(|s| s.too_short) => tokens.error,
+        ToolColumn::Uses | ToolColumn::Shortest if used == 0 => tokens.form_dim,
         _ if open => tokens.selected_ink,
         _ => tokens.form_ink,
     };
@@ -477,7 +485,7 @@ fn cell(
 }
 
 /// What `column` says of a tool.
-fn words(doc: &Document, t: &Value, kind: ToolKind, used: usize, column: ToolColumn) -> String {
+fn words(doc: &Document, t: &Value, kind: ToolKind, (used, shortest): (usize, Option<&OfTool>), column: ToolColumn) -> String {
     match column {
         ToolColumn::Number => format!("T{}", t["number"]),
         ToolColumn::Description => name_of(t),
@@ -486,6 +494,8 @@ fn words(doc: &Document, t: &Value, kind: ToolKind, used: usize, column: ToolCol
         ToolColumn::CornerRadius => size_text(doc, &t["corner_radius"]),
         ToolColumn::FluteLength => size_text(doc, &t["flute_length"]),
         ToolColumn::StickOut => size_text(doc, &t["body_length"]),
+        ToolColumn::Shortest if used == 0 => tr!("ui.cam_tools_not_used").to_string(),
+        ToolColumn::Shortest => shortest.and_then(OfTool::shortest).map(|mm| size_text(doc, &json!(mm))).unwrap_or_default(),
         ToolColumn::Holder => holder_name(t).to_string(),
         ToolColumn::Uses => uses_text(used),
     }

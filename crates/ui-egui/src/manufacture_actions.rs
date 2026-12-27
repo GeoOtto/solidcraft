@@ -279,6 +279,8 @@ pub(crate) struct Checked {
     pub(crate) outcome: Outcome,
     /// How many problems each operation has (operation id, count), for the tree.
     pub(crate) problems: Vec<(String, usize)>,
+    /// The shortest each toolpath's tool can stick out.
+    pub(crate) stick_outs: Vec<crate::manufacture_stick_out::StickOut>,
     /// Its marks for the playback's timeline.
     pub(crate) marks: Vec<PlayMark>,
     /// The fingerprint of the toolpaths the marks were last handed in on.
@@ -1064,6 +1066,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         }
         Err(_) => (Vec::new(), Vec::new()),
     };
+    let stick_outs = answer.as_ref().map(crate::manufacture_stick_out::read).unwrap_or_default();
     let left = left_unchecked(&answer);
     let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
@@ -1074,6 +1077,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
         toolpaths,
         outcome,
         problems,
+        stick_outs,
         marks: marks.clone(),
         marked_on,
         left,
@@ -1328,6 +1332,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
         toolpaths,
         outcome,
         problems: Vec::new(),
+        stick_outs: Vec::new(),
         marks: Vec::new(),
         marked_on,
         left,
@@ -1336,6 +1341,17 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
         stopped: true,
         so_far: false,
     });
+}
+
+/// The check of `setup` run here and now, its answer taken in as the background's is.
+#[cfg(test)]
+pub(crate) fn check_here(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
+    app.run("cam.operation.generate", json!({ "setup": setup })).expect("the toolpaths are made");
+    let (now, rest) = all_toolpaths(app, Some(setup));
+    (app.manufacture_actions.check.now, app.manufacture_actions.check.rest) = (now.clone(), rest);
+    let answer = app.run("cam.simulate", json!({ "setup": setup }));
+    let at = revision(app, setup);
+    checked(app, ctx, setup, at, (&now, false, false), answer);
 }
 
 /// Where the background check stands on one operation, for its mark in the tree (George,
@@ -1394,6 +1410,15 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
         .find(|d| c.holds_for(d, operation) && d.revision == revision(app, &d.setup))
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
+}
+
+/// What the last background check says of `operation`'s stick-out, while the design and that
+/// operation's toolpath are still the ones it checked. Nothing while it still runs: the fixtures are
+/// looked at last.
+pub(crate) fn stick_out<'a>(app: &'a SolveApp, operation: &str) -> Option<&'a crate::manufacture_stick_out::StickOut> {
+    let c = &app.manufacture_actions.check;
+    let done = c.all_done().find(|d| d.finished && !d.so_far && c.holds_for(d, operation) && d.revision == revision(app, &d.setup))?;
+    done.stick_outs.iter().find(|s| s.operation == operation)
 }
 
 /// How many problems the check before the last change found in `operation`, until a check tells how
