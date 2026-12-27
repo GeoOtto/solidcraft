@@ -3703,6 +3703,64 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
     (own, findings)
 }
 
+/// What stands higher than the picks of a face, `outline`, or than its bottom, on the bodies they are
+/// on: its passes run on past the outline, into a wall beside it. Read at three heights a wall crosses,
+/// just over the face, over the cutter's corner and up its flutes, so that a Face low in a big part costs
+/// no more than one at its top.
+#[allow(clippy::too_many_arguments)]
+fn stands_over_face(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    outline: &[String],
+    passes: &solidcraft_doc::manufacture::model::Passes,
+    part_top: Option<f64>,
+    stop: Stop,
+) -> (Vec<OwnSection>, Vec<Finding>) {
+    let (mut walls, mut unread) = (Vec::new(), Vec::new());
+    let mut on: Vec<(&ModelBody, f64)> = Vec::new();
+    for reference in outline {
+        let face = locate(st, bodies, reference, RefKind::Face).ok();
+        let Some((b, index)) = face.or_else(|| locate(st, bodies, reference, RefKind::Edge).ok()) else { continue };
+        let edges = b.edge_points();
+        let picked = edges.iter().enumerate().filter(|(i, (faces, _))| if face.is_some() { faces.contains(&(index as u32)) } else { *i == index });
+        let top = picked.flat_map(|(_, (_, pts))| pts.iter().map(|p| frame.height(*p))).fold(f64::NEG_INFINITY, f64::max);
+        match on.iter_mut().find(|(had, _)| had.name == b.name) {
+            Some((_, had)) => *had = had.max(top),
+            None => on.push((b, top)),
+        }
+    }
+    for (b, picked) in on {
+        let clear = section_clearance(b).max(1.5 * solidcraft_cam_toolpath::fixtures::PART_TOUCH);
+        let foot = picked.max(passes.bottom) + clear;
+        let top = part_top.unwrap_or(f64::INFINITY).min(foot + tool.flute_length) - 2.0 * clear;
+        if foot >= top {
+            continue;
+        }
+        let mut heights = vec![foot, foot + tool.corner_radius, top];
+        heights.retain(|z| z.is_finite() && *z <= top);
+        heights.dedup_by(|z, below| *z - *below < clear);
+        for z in heights {
+            if stopped(stop) {
+                return (walls, unread);
+            }
+            match section_kept(frame, b, &[z, z + 0.5 * clear, z + clear]) {
+                Ok(regions) => walls.push(OwnSection { name: b.name.clone(), regions, bottom: z, top: z, over: None }),
+                Err(why) if unread.is_empty() => {
+                    let why = format!(
+                        "{} could not be read over the picked face ({why}), so a wall beside it was not looked for: check it in Simulate",
+                        b.name
+                    );
+                    unread.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    (walls, unread)
+}
+
 /// A 2D contour whose loops (open chain: runs) are cut on different sides, as one contour for each
 /// side with that side's picks, in the order picked, and what was found on the way. Empty where its
 /// own `side` serves every loop, and for any other strategy.
@@ -8292,6 +8350,14 @@ fn strategy_toolpath(
                 not_kept.retain(|f| !picks.iter().any(|p| body(p).is_some() && body(p) == body(f)));
                 used.extend(read);
                 geometry.other_parts = parts;
+                if let Strategy::Face { outline, passes, .. } = strategy {
+                    let (walls, unread) = stands_over_face(st, &model.bodies, frame, tool, outline, passes, geometry.part_top, stop);
+                    if stopped(stop) {
+                        return Err(STOPPED.into());
+                    }
+                    geometry.own_part = walls;
+                    not_kept.extend(unread);
+                }
                 if !model.is_part {
                     // The machine holds the part all the same: all but the flutes keep off it.
                     let left: Vec<&String> = setup.part_bodies.iter().filter(|n| !model.bodies.contains(n)).collect();

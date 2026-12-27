@@ -3,12 +3,15 @@
 //! stock before the operation is known, an opening is wherever that holds nothing.
 
 use cad_values::{Loop2, Region2, Vec2};
-use solidcraft_cam_model::{FaceEnds, Finding, FindingKind, Move, Passes};
+use solidcraft_cam_model::{FaceEnds, Finding, FindingKind, Move, MoveKind, Passes, Tool};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Seg2Geom;
 
 use crate::build::Path;
+use crate::fixtures::{OwnSection, PART_TOUCH, widest};
+use crate::grow::seg_gap;
+use crate::open_chain::stands_in;
 use crate::remaining::Remaining;
 use crate::{Cutter, Feeds, Stop, ToolpathError};
 
@@ -19,6 +22,44 @@ const CHORD: f64 = 0.02;
 
 /// Said where a pass comes down over stock beside the picked outline.
 pub(crate) const DOWN_BESIDE: &str = "Stock stands beside the picked outline here, so the tool comes down on it. A face mill can't do that: pick a wider outline, or cut that stock away first";
+
+/// Said in red where a pass running on past the picked outline cuts into the part beside it.
+const INTO_WALL: &str =
+    "stands higher than the picked face here, and the passes run past the outline into it. Use 2D Pocket or 2D Adaptive for a floor beside a wall";
+
+/// Where `moves` cut deepest into `walls`, what of the picked bodies stands over the face.
+pub(crate) fn into_walls(moves: &[Move], walls: &[OwnSection], tool: &Tool, stop: Stop) -> Result<Option<Finding>, ToolpathError> {
+    let mut deepest: Option<(f64, Finding)> = None;
+    for s in walls {
+        stop.check()?;
+        let sides: Vec<_> = s.regions.iter().flat_map(|r| r.loops().flat_map(|l| &l.segs)).map(|g| (g, g.bounds())).collect();
+        for w in moves.windows(2) {
+            let [from, to] = w else { continue };
+            let z = from.to[2].min(to.to[2]);
+            if to.kind == MoveKind::Rapid || s.top <= z + PART_TOUCH {
+                continue;
+            }
+            let Some(reach) = widest(tool, (s.bottom - z).max(0.0), s.top - z) else { continue };
+            let Some(cut) = crate::uncut::from_above(from.to, to) else { continue };
+            let over = cut.bounds();
+            let apart = |b: &solidcraft_math::Aabb2| {
+                b.min.x > over.max.x + reach || b.max.x < over.min.x - reach || b.min.y > over.max.y + reach || b.max.y < over.min.y - reach
+            };
+            let near = sides.iter().filter(|(_, b)| !apart(b)).map(|(g, _)| (seg_gap(&cut, g), *g)).min_by(|a, b| a.0.total_cmp(&b.0));
+            let mid = cut.mid();
+            let (into, at) = match near {
+                _ if s.regions.iter().any(|r| stands_in(r, mid)) => (reach, mid),
+                Some((gap, g)) => (reach - gap, g.point_at(g.closest_param(mid))),
+                None => continue,
+            };
+            if into > PART_TOUCH && deepest.as_ref().is_none_or(|(had, _)| into > *had) {
+                let kind = FindingKind::PartNotKept { body: s.name.clone(), why: format!("{} {INTO_WALL}", s.name) };
+                deepest = Some((into, Finding { at: [at.x, at.y, z], kind }));
+            }
+        }
+    }
+    Ok(deepest.map(|(_, said)| said))
+}
 
 /// Straight sides, however they join.
 #[derive(Clone, Debug, Default)]
@@ -194,16 +235,17 @@ impl Within {
         passes: &Passes,
         ends: FaceEnds,
         feeds: &Feeds,
-    ) -> (Vec<Move>, Vec<Finding>) {
+        stop: Stop,
+    ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
         let mut path = Path::new(*feeds);
         let mut found = None;
         let depths: Vec<&Depth> = self.depths.iter().filter(|d| levels.iter().any(|z| (z - d.z).abs() < crate::geom2::TOL)).collect();
         for (i, depth) in depths.iter().enumerate() {
             path.section(&format!("depth {}", i + 1), i + 1 == depths.len());
             // Every other depth goes back over the rows from where the last one ended.
-            self.level(&mut path, depth, rows, i % 2 == 1, cutter, passes, ends, &mut found);
+            self.level(&mut path, depth, rows, i % 2 == 1, cutter, passes, ends, &mut found, stop)?;
         }
-        (path.finish(passes.clearance_height), found.into_iter().collect())
+        Ok((path.finish(passes.clearance_height), found.into_iter().collect()))
     }
 
     /// The passes along the row at `y`: a gap too short to be worth going over, or with stock
@@ -245,7 +287,8 @@ impl Within {
         passes: &Passes,
         ends: FaceEnds,
         found: &mut Option<Finding>,
-    ) {
+        stop: Stop,
+    ) -> Result<(), ToolpathError> {
         let feeds = path.feeds();
         let z = depth.z;
         let radius = ends.arc_radius.min(passes.retract_height - z).max(0.0);
@@ -254,11 +297,13 @@ impl Within {
         let mut all: Vec<Pass> = order
             .iter()
             .enumerate()
+            .take_while(|_| stop.check().is_ok())
             .flat_map(|(row, y)| self.along(depth, *y, cutter, ends).into_iter().map(move |(a, b)| Pass { row, a, b, done: false }))
             .collect();
         let y_of = |row: usize| order.get(row).copied().unwrap_or_default();
         // Each time round, one patch of rows next to each other: zigzag without lifting.
         while let Some(first) = all.iter().find(|p| !p.done).map(|p| p.row) {
+            stop.check()?;
             // Of the passes on the first row with any left, and their ends, the nearest.
             let y = y_of(first);
             let away = |x: f64| path.pos().map_or(x, |p| (p[0] - x).abs());
@@ -271,8 +316,8 @@ impl Within {
                     }
                 }
             }
-            let Some((mut at, mut ahead, _)) = start else { return };
-            let Some(pass) = all.get(at) else { return };
+            let Some((mut at, mut ahead, _)) = start else { return Ok(()) };
+            let Some(pass) = all.get(at) else { return Ok(()) };
             let (x, out) = if ahead { (pass.a, -1.0) } else { (pass.b, 1.0) };
             let free = self.open(depth, x, out, y, cutter, ends);
             if !free && found.is_none() {
@@ -288,7 +333,7 @@ impl Within {
                 }
             }
             loop {
-                let Some(pass) = all.get_mut(at) else { return };
+                let Some(pass) = all.get_mut(at) else { return Ok(()) };
                 pass.done = true;
                 let (row, a, b) = (pass.row, pass.a, pass.b);
                 let y = y_of(row);
@@ -322,7 +367,9 @@ impl Within {
                 path.seg(&crate::face::end_turn(x, y, y_of(row + 1), ahead), z, z, feeds.cutting);
                 at = next;
                 ahead = !ahead;
+                stop.check()?;
             }
         }
+        Ok(())
     }
 }

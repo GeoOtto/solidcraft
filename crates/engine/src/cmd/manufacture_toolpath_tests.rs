@@ -9763,3 +9763,27 @@ fn a_chamfer_on_a_body_in_place_of_the_part_is_a_gouge_where_the_part_stands() {
     let said = run(&mut s, "cam.simulate", json!({"setup": setup}))["alerts"].to_string().to_lowercase();
     assert!(said.contains("gouge") || said.contains("cuts into"), "{said}");
 }
+
+/// A face picked on a step runs its passes past the step into the wall behind it: said in red, at the
+/// wall and no higher than it stands. With nothing over the picked face there is nothing to say.
+#[test]
+fn a_face_on_a_step_says_where_its_passes_run_into_the_wall_behind_it() {
+    let (mut s, setup) = boxes(&[("Part", [80.0, 40.0, 10.0])]);
+    run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 30, "corner": [60, 0, 10], "operation": "join", "targets": ["Part"]}));
+    let walls = |s: &mut Session, z: f64| -> Vec<[f64; 3]> {
+        let outline = faces_up(s, "Part", z);
+        assert_eq!(outline.len(), 1, "{outline:?}");
+        let op = add_op(s, &setup, json!({"kind": "three_axis", "strategy": "face", "outline": outline, "passes": passes(z + 1.0, z)}));
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        let said: Vec<Finding> = serde_json::from_value(t["toolpath"]["findings"].clone()).unwrap_or_default();
+        said.iter()
+            .filter(|f| matches!(&f.kind, FindingKind::PartNotKept { why, .. } if why.contains("run past the outline into it")))
+            .map(|f| f.at)
+            .collect()
+    };
+    let low = walls(&mut s, 10.0);
+    assert_eq!(low.len(), 1, "{low:?}");
+    assert!(low[0][0] > 59.99 && low[0][2] < 10.01, "{low:?}");
+    assert_eq!(walls(&mut s, 40.0), Vec::<[f64; 3]>::new());
+}

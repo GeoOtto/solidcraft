@@ -291,8 +291,8 @@ pub enum Strategy {
     /// `finish_depth` (mm): a last pass over the whole face this deep, the depths above it as even as
     /// ever. 0 (older files and the default, left out of the file): none.
     /// `direction`: which way the passes run. Older files have none and run along X.
-    /// `outline`: faces or edges of the part to stay inside of; each pass stops at them. Empty (older
-    /// files and the default, left out of the file): the whole stock.
+    /// `outline`: faces or edges of the part that say what is faced: each pass runs on past them until the
+    /// tool is clear of them. Empty (older files and the default, left out of the file): the whole stock.
     Face {
         passes: Passes,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -184,7 +184,8 @@ pub struct Geometry {
     /// modelled on it, index for index, as `region_tops` and `region_chamfers`.
     pub chain_levels: Vec<(f64, f64)>,
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
-    /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
+    /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]). For a face with a
+    /// picked outline, where they stand over it: said in red where a pass runs into them.
     pub own_part: Vec<fixtures::OwnSection>,
     /// For a 2D chamfer with leads: the picked bodies cut across at a few heights from just under each
     /// height the picks are at (`over`) down to the tool's tip, so the way on or off beside one edge
@@ -1166,7 +1167,7 @@ fn made<K: Regions>(
                         None if let Some(within) = within => {
                             check_passes(passes)?;
                             let levels = face::levels(passes, *finish_depth)?;
-                            Ok(within.cut(&face::row_centres(area, cutter, passes.stepover)?, &levels, cutter, passes, ends, &feeds))
+                            within.cut(&face::row_centres(area, cutter, passes.stepover)?, &levels, cutter, passes, ends, &feeds, stop)
                         }
                         None => {
                             let moves = face::face_in(area, metal, cutter, passes, &face::levels(passes, *finish_depth)?, ends, &feeds)?;
@@ -1214,6 +1215,7 @@ fn made<K: Regions>(
                         }
                     };
                     findings.extend(found);
+                    findings.extend(face_within::into_walls(&moves, &geometry.own_part, tool, stop)?);
                     moves
                 }
                 None if unread => Vec::new(),
@@ -2501,7 +2503,7 @@ fn face_around<K: Regions>(
     // The rows at `levels`, inside the picked outline where there is one: never outside the sweep.
     let rows = |levels: &[f64], by: FaceEnds| -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
         match within {
-            Some(within) => Ok(within.cut(&face::row_centres(area, cutter, passes.stepover)?, levels, cutter, &lifted, by, feeds)),
+            Some(within) => within.cut(&face::row_centres(area, cutter, passes.stepover)?, levels, cutter, &lifted, by, feeds, stop),
             None => {
                 let moves = face::face_in(area, metal, cutter, &lifted, levels, by, feeds)?;
                 Ok((moves, over_stock(area, outline, cutter, passes, by).into_iter().collect()))

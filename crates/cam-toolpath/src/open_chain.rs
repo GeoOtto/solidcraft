@@ -574,7 +574,7 @@ fn overhangs(metal: &Region2, floor: &Region2, p: Vec2) -> bool {
 }
 
 /// Whether `p`, off the outline of `region`, is in its material.
-fn stands_in(region: &Region2, p: Vec2) -> bool {
+pub(crate) fn stands_in(region: &Region2, p: Vec2) -> bool {
     winding(&region.outer, p) != 0 && region.holes.iter().all(|h| winding(h, p) == 0)
 }
 
