@@ -1955,6 +1955,9 @@ fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
     out
 }
 
+/// The note where the shallow passes were to follow the steep edges and there are none.
+pub const NO_EDGE_NOTE: &str = "There is no steep edge here to follow, so the shallow passes are straight rows";
+
 #[allow(clippy::too_many_arguments)]
 fn shallow_passes(
     part: &dyn Surface,
@@ -2182,6 +2185,12 @@ fn shallow_passes(
     // another pass too.
     if let Some(b) = &edge {
         lines = without_micro_moves(lines, b, region, sp, s.stepover, s.tolerance);
+    }
+    if s.edge_band.as_ref().is_some_and(|e| e.width.is_infinite())
+        && edge.as_ref().is_some_and(|b| b.runs.is_empty())
+        && let Some(&(a, _)) = lines.first()
+    {
+        out.findings.push(Finding { at: [a[0], a[1], s.floor], kind: FindingKind::note(NO_EDGE_NOTE, &[]) });
     }
     clock.lap("parallel lines laid out");
     // The band's runs, each followed over the part piece by piece on every core at once, cut in

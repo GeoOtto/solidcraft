@@ -1784,3 +1784,20 @@ fn shallow_passes_that_follow_the_edge_run_round_a_curved_floor() {
     }
     assert!(lifts[1] < lifts[0], "{lifts:?}");
 }
+
+/// Where nothing steep stands beside the shallow area there is no edge to follow: the passes are the
+/// straight rows, and one line says so.
+#[test]
+fn a_plain_slope_has_no_edge_to_follow_and_says_so() {
+    use solidcraft_cam_surface::steep::NO_EDGE_NOTE;
+    let c = [[-30.0, -30.0, 0.0], [30.0, -30.0, 6.0], [30.0, 30.0, 6.0], [-30.0, 30.0, 0.0]];
+    let part = solidcraft_cam_surface::facets::Facets::new(vec![([c[0], c[1], c[2]], 0), ([c[0], c[2], c[3]], 0)], 0.125 * TOL).unwrap();
+    let straight = SteepShallow { floor: -5.0, top: 25.0, ..settings() };
+    let follow = SteepShallow { edge_band: Some(EdgeBand { width: f64::INFINITY, tool_diameter: 6.0 }), ..straight.clone() };
+    let [rows, asked] = [&straight, &follow].map(|s| steep_shallow(&part, &ball(6.0), &square(20.0), s, Stop::NEVER).unwrap());
+    let said = |p: &solidcraft_cam_surface::parallel::Planned| {
+        p.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == NO_EDGE_NOTE)).count()
+    };
+    assert_eq!((said(&rows), said(&asked)), (0, 1), "{:?}", asked.findings);
+    assert!(asked.moves.len() > 20 && asked.moves == rows.moves);
+}
