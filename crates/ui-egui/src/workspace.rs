@@ -1167,8 +1167,9 @@ pub const SECTIONS: &[Section] = &[
         ids: &["inspect.measure", "cam.inspect.min_radius", "cam.inspect.accessibility", "print.rows", "inspect.compare_revs"],
     },
     Section { tab: "MANUFACTURE", panel: "MANAGE", promoted: 2, ids: &["cam.tools.library", "cam.fixtures.library", "cam.tools.import", "cam.operation.manual_nc"] },
-    // The shop job the design was opened for: its Work Order page, setups named from its ops.
-    Section { tab: "MANUFACTURE", panel: "JOB", promoted: 2, ids: &["cam.job.work_order", "cam.setups.name"] },
+    // The shop job the design was opened for: its Work Order page, setups made and named from its
+    // ops.
+    Section { tab: "MANUFACTURE", panel: "JOB", promoted: 3, ids: &["cam.job.work_order", "cam.setups.from_job", "cam.setups.name"] },
 ];
 
 const LEGACY_SURFACE_CREATE: Section =
@@ -1249,6 +1250,8 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("cam.operation.steep_shallow", "Steep/Shallow"),
     ("cam.setup.from_template", "From Template"),
     ("cam.inspect.min_radius", "Min Radius"),
+    ("cam.job.work_order", "Work Order"),
+    ("cam.setups.from_job", "Make Setups"),
     ("cam.inspect.accessibility", "Access"),
     ("print.rows", "Print List"),
     ("render.library.appearance.apply", "Materials"),

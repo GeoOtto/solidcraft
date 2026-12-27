@@ -10,6 +10,8 @@
 //! - Name Setups shows each setup's name now and the one it would take, with the ones it leaves
 //!   alone and why; only OK renames.
 //!
+//! - Make Setups from ProShop is in [`crate::manufacture_job_setups`].
+//!
 //! [`job_line`] is the job's line for the head of the setup tree.
 
 use std::sync::mpsc::Receiver;
@@ -33,6 +35,8 @@ pub(crate) struct State {
     pub(crate) open_job: Option<OpenJob>,
     /// The Name Setups card, while it is open: the preview it shows.
     pub(crate) names: Option<Value>,
+    /// The Make Setups list, while it is open.
+    pub(crate) make: Option<crate::manufacture_job_setups::MakeSetups>,
     /// A design being opened for a part, and the job to set once it is in.
     pending: Option<(Receiver<Value>, Value)>,
     /// The part being looked for beside the window, and where its answer comes.
@@ -70,7 +74,7 @@ pub(crate) fn start(app: &mut SolveApp, id: &str) -> bool {
             }
             true
         }
-        _ => false,
+        _ => crate::manufacture_job_setups::start(app, id),
     }
 }
 
@@ -213,6 +217,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     }
     open_job_card(app, ctx);
     names_card(app, ctx);
+    crate::manufacture_job_setups::show(app, ctx);
 }
 
 fn open_job_card(app: &mut SolveApp, ctx: &egui::Context) {

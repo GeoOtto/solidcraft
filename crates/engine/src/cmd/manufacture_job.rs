@@ -8,6 +8,9 @@
 //!   (`solidcraft_cam_sheet::open`); the typed number is never joined into a path.
 //! - `cam.setups.name.preview` and `cam.setups.name` name the setups from the job's ops
 //!   (`<part>_OP<op>-1A`): the preview is shown for OK, and the rename takes only what it showed.
+//! - `cam.setups.from_job.preview` and `cam.setups.from_job` make the setups the job's ops still
+//!   need, by the same names: shown first, then made in one step, each from what the one before
+//!   it leaves.
 //!
 //! The job itself is `Session::cam_job` (`cam.job`, `cam.job.set`); none of this is saved in the
 //! design.
@@ -17,7 +20,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
-use solidcraft_cam_sheet::open::{self as job_open, FolderMatch, PartFolder, SetupNow};
+use solidcraft_cam_sheet::filing::is_fixture_program;
+use solidcraft_cam_sheet::open::{self as job_open, FolderMatch, PartFolder, PlannedHold, SetupNow};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture};
 
 use super::CommandSpec;
@@ -30,6 +34,8 @@ const WORK_ORDER: TypedContract<NoParams> = TypedContract::new();
 const FIND_PART: TypedContract<FindPartParams> = TypedContract::new();
 const NAMES_PREVIEW: TypedContract<NoParams> = TypedContract::new();
 const NAMES: TypedContract<SetupNamesParams> = TypedContract::new();
+const FROM_JOB_PREVIEW: TypedContract<JobSetupsPreviewParams> = TypedContract::new();
+const FROM_JOB: TypedContract<JobSetupsParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.job.work_order", "Open Work Order", crate::checked!("cam.job.work_order", work_order))
@@ -64,6 +70,21 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SetupNamesResult>)
         .enabled(names_possible)
         .params("renames: [{setup, to, op}] as cam.setups.name.preview gave them (refused if the setups or the job changed since) → renames; left_alone"),
+    CommandSpec::new("cam.setups.from_job.preview", "Show Setups to Make", crate::checked!("cam.setups.from_job.preview", from_job_preview))
+        .icon("list")
+        .contract(&FROM_JOB_PREVIEW)
+        .output(output_schema_for::<JobSetupsPreview>)
+        .enabled(from_job_possible)
+        .noundo()
+        .read_only()
+        .doc_only()
+        .params("machine_resources?: {machine id: [work cells]} → rows [{number, op, description, resource, name, machine, same_machines, hold: lettered|before|unnamed, hold_setup, after}] (the job's ops with no setup; nothing changes); setups: ids of the part's setups there now (fixture setups left out)"),
+    CommandSpec::new("cam.setups.from_job", "Make Setups from ProShop", crate::checked!("cam.setups.from_job", from_job))
+        .icon("cam_setup")
+        .contract(&FROM_JOB)
+        .output(output_schema_for::<JobSetupsMade>)
+        .enabled(from_job_possible)
+        .params("setups: [{op, name, machine?}] as cam.setups.from_job.preview gave them (refused if the setups or the job changed since); first?, next?: cam.setup.create parameters for the design's first setup and for the later ones, which start from the setup before → setups: ids"),
 ];
 
 /// The most folders a jobs-folder listing reads (customers and parts together): a share holding
@@ -234,8 +255,7 @@ fn names_possible(s: &Session) -> std::result::Result<(), String> {
     if s.cam_job.part_number.is_none() {
         return Err("Open this part from ProShop to name its setups from the Work Order's ops.".to_string());
     }
-    let job = &s.cam_job;
-    if job.machines.iter().all(|m| m.op.is_none()) && job.op_names.is_empty() && !job.ops.iter().any(|o| o.is_lettered_setup_op()) {
+    if !job_open::has_setup_ops(&s.cam_job) {
         return Err("The Work Order sent no ops to name the setups from.".to_string());
     }
     if s.doc.manufacture.setups.is_empty() {
@@ -276,6 +296,106 @@ fn names_apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let done: Vec<SetupRename> = now.renames.into_iter().filter(|x| r.renames.iter().any(|g| g.setup == x.setup)).collect();
     serde_json::to_value(SetupNamesResult { renames: done, left_alone: now.left_alone }).map_err(|e| bad(CMD, e.to_string()))
+}
+
+fn planned(s: &Session) -> Vec<job_open::PlannedSetup> {
+    job_open::planned_setups(&s.cam_job, &setups_now(&s.doc.manufacture))
+}
+
+/// The ids of the setups that cut the part itself (`None`) or one separate piece of the job, in
+/// the design's order. A setup that cuts soft jaws or another fixture leaves no stock for either.
+fn piece_setups(s: &Session, piece: Option<&str>) -> Vec<String> {
+    let cuts = |x: &SetupNow| !is_fixture_program(&x.name) && job_open::setup_piece(&s.cam_job, x).as_deref() == piece;
+    setups_now(&s.doc.manufacture).into_iter().filter(cuts).map(|x| x.id).collect()
+}
+
+fn from_job_possible(s: &Session) -> std::result::Result<(), String> {
+    if s.cam_job.part_number.is_none() {
+        return Err("Open this part from ProShop to make its setups from the Work Order's ops.".to_string());
+    }
+    if planned(s).is_empty() {
+        return Err("Every machining op the Work Order sent has its setup.".to_string());
+    }
+    Ok(())
+}
+
+fn from_job_preview(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setups.from_job.preview";
+    let r: JobSetupsPreviewParams = crate::schema::read(CMD, p)?;
+    from_job_possible(s).map_err(|e| bad(CMD, e))?;
+    let rows = planned(s)
+        .into_iter()
+        .map(|row| {
+            let found = row.resource.as_deref().map(|cell| super::manufacture_machines::for_resource(s, cell, &r.machine_resources));
+            let (machine, same_machines) = match found.unwrap_or_default().as_slice() {
+                [(id, _)] => (Some(id.clone()), Vec::new()),
+                several => (None, several.iter().map(|(_, name)| name.clone()).collect()),
+            };
+            let (hold, hold_setup) = match row.hold {
+                None => (None, None),
+                Some(PlannedHold::Lettered) => (Some("lettered"), None),
+                Some(PlannedHold::Before(setup)) => (Some("before"), Some(setup)),
+                Some(PlannedHold::Unnamed(setup)) => (Some("unnamed"), Some(setup)),
+            };
+            JobSetupRow {
+                before: piece_setups(s, row.piece.as_deref()).pop(),
+                number: row.number,
+                op: row.op,
+                piece: row.piece,
+                description: row.description,
+                resource: row.resource,
+                name: row.name,
+                machine,
+                same_machines,
+                hold: hold.map(str::to_string),
+                hold_setup,
+            }
+        })
+        .collect();
+    let setups = piece_setups(s, None);
+    serde_json::to_value(JobSetupsPreview { rows, setups }).map_err(|e| bad(CMD, e.to_string()))
+}
+
+fn from_job(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.setups.from_job";
+    let r: JobSetupsParams = crate::schema::read(CMD, p)?;
+    if r.setups.is_empty() {
+        return Err(bad(CMD, "nothing to make: give the setups cam.setups.from_job.preview showed"));
+    }
+    let now = planned(s);
+    let is = |row: &job_open::PlannedSetup, pick: &JobSetupPick| row.op == pick.op && row.hold.is_none() && row.name.as_ref() == Some(&pick.name);
+    for (i, pick) in r.setups.iter().enumerate() {
+        if !now.iter().any(|row| is(row, pick)) || r.setups.iter().take(i).any(|x| x.name == pick.name) {
+            return Err(bad(CMD, "the setups or the job changed since the list was shown: look at it again"));
+        }
+    }
+    let mut made = Vec::with_capacity(r.setups.len());
+    // In the list's order, OP50.a after OP50.
+    for row in &now {
+        let Some(pick) = r.setups.iter().find(|pick| is(row, pick)) else { continue };
+        let before = piece_setups(s, row.piece.as_deref()).pop();
+        let start = match (&before, &row.piece) {
+            (Some(_), _) => &r.next,
+            (None, None) => &r.first,
+            (None, Some(_)) => &r.piece_first,
+        };
+        let mut params = match start {
+            None => serde_json::Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return Err(bad(CMD, "`first`, `piece_first` and `next` are objects, as cam.setup.create takes them")),
+        };
+        params.insert("name".into(), pick.name.as_str().into());
+        params.insert("op_number".into(), pick.op.into());
+        params.insert("machine".into(), pick.machine.as_str().into());
+        if let Some(before) = before {
+            params.remove("stock_around");
+            params.remove("stock_fixed");
+            params.insert("stock".into(), serde_json::json!({ "kind": "from_setup", "setup": before }));
+        }
+        let answer = super::manufacture::setup_create(s, &Value::Object(params))?;
+        made.extend(answer["setup"].as_str().map(str::to_string));
+    }
+    serde_json::to_value(JobSetupsMade { setups: made }).map_err(|e| bad(CMD, e.to_string()))
 }
 
 #[cfg(test)]

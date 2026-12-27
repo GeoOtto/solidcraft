@@ -125,3 +125,20 @@ fn a_record_without_a_newer_field_takes_its_built_in_value() {
     let d: ShopDefaults = serde_json::from_value(serde_json::json!({"clearance_above": 20.0})).unwrap();
     assert_eq!(d, ShopDefaults { clearance_above: 20.0, ..Default::default() });
 }
+
+/// Which work cell each machine is lives in the shop's file, never in the code.
+#[test]
+fn the_shops_work_cells_come_from_the_file_and_a_bad_list_reads_as_none() {
+    assert!(ShopDefaults::default().machine_resources.is_empty());
+    let file = br#"{"format": "solidcraft-shop-defaults/1", "machine_resources": {"mill-1": ["C-01"], "mill-2": ["C-02", "C-03"]}}"#;
+    let r = read(file).unwrap();
+    assert_eq!(r.bad, []);
+    assert_eq!(r.defaults.machine_resources["mill-2"], ["C-02", "C-03"]);
+    assert_eq!(read(write(&r.defaults).unwrap().as_bytes()).unwrap().defaults, r.defaults);
+    for bad in [r#"["C-01"]"#, r#"{"mill-1": "C-01"}"#, r#"{"mill-1": [""]}"#, r#"{"": ["C-01"]}"#] {
+        let text = format!(r#"{{"format": "solidcraft-shop-defaults/1", "first_op": 40, "machine_resources": {bad}}}"#);
+        let r = read(text.as_bytes()).unwrap();
+        assert!(r.defaults.machine_resources.is_empty(), "{bad}");
+        assert_eq!((r.bad.len(), r.bad[0].field, r.defaults.first_op), (1, "machine_resources", 40), "{bad}");
+    }
+}

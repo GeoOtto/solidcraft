@@ -53,6 +53,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.program",
     "cam.setup.create",
     "cam.setup.from_template",
+    "cam.setups.from_job",
     "cam.setups.name",
     "cam.tools.import",
     "cam.tools.library",

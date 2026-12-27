@@ -96,6 +96,28 @@ pub struct ShopDefaults {
     /// The op number a design's first setup starts with; the next ones go on in tens (50, the main
     /// machining op).
     pub first_op: u32,
+    /// The names the shop's own system has for each machine: a machine's id, and the work cells
+    /// (the part of a resource's name before its first `_`) that are that machine. Make Setups
+    /// finds an op's planned machine by them. Empty: none is found.
+    #[serde(default, skip_serializing_if = "MachineResources::is_empty")]
+    pub machine_resources: MachineResources,
+}
+
+/// Each machine's work cells, by the machine's id.
+pub type MachineResources = std::collections::BTreeMap<String, Vec<String>>;
+
+/// The most machines, and work cells for one machine, the file may name.
+const MAX_MACHINE_RESOURCES: usize = 200;
+/// The longest machine id or work cell, in characters.
+const MAX_RESOURCE_CHARS: usize = 100;
+
+fn machine_resources_problem(m: &MachineResources) -> Option<String> {
+    let bad = |s: &String| s.trim().is_empty() || s.chars().count() > MAX_RESOURCE_CHARS || s.chars().any(char::is_control);
+    if m.len() > MAX_MACHINE_RESOURCES || m.values().any(|v| v.len() > MAX_MACHINE_RESOURCES) {
+        return Some(format!("names more than {MAX_MACHINE_RESOURCES}"));
+    }
+    let named = m.iter().flat_map(|(id, cells)| std::iter::once(id).chain(cells)).find(|s| bad(s))?;
+    Some(format!("{named:?} is not a machine's name of at most {MAX_RESOURCE_CHARS} characters"))
 }
 
 impl Default for ShopDefaults {
@@ -131,6 +153,7 @@ impl Default for ShopDefaults {
             finish_tolerance: solidcraft_cam_model::operation::finish_tolerance(),
             thread_radial_passes: 1,
             first_op: 50,
+            machine_resources: MachineResources::new(),
         }
     }
 }
@@ -198,6 +221,9 @@ impl ShopDefaults {
         check("finish_tolerance", self.finish_tolerance, 0.0, true, MAX_TOLERANCE);
         if !(1..=20).contains(&self.thread_radial_passes) {
             bad.push(Bad { field: "thread_radial_passes", why: format!("{} is outside 1 to 20", self.thread_radial_passes) });
+        }
+        if let Some(why) = machine_resources_problem(&self.machine_resources) {
+            bad.push(Bad { field: "machine_resources", why });
         }
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
@@ -270,6 +296,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
     take("first_op", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.first_op = x).is_some());
+    take("machine_resources", &mut |v| serde_json::from_value(v.clone()).map(|x| d.machine_resources = x).is_ok());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
     take("thread_radial_passes", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.thread_radial_passes = x).is_some());
     for b in d.problems() {
@@ -310,6 +337,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         heavy_bite,
         bore_finish_turns,
         first_op,
+        machine_resources,
         spring_pass,
         steep_angle,
         probe_clearance,

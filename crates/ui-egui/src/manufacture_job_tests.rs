@@ -41,6 +41,7 @@ fn name_setups_shows_its_card_only_when_there_is_something_to_name_from() {
 
 #[test]
 fn open_job_opens_the_design_else_the_newest_model_and_says_which() {
+    crate::i18n::install();
     let now = 10 * 86_400;
     let answer = json!({
         "found": "one",
