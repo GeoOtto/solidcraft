@@ -152,6 +152,7 @@ fn convert(session: &mut Session, exporter: &FormatSlot, path: &str, options: &V
             bytes: bytes.len(),
             format: exporter.id.clone(),
             plugin: package.manifest.name.clone(),
+            fixtures_left_out: Vec::new(),
             warnings,
             modelled_threads: None,
             param_warnings: Vec::new(),

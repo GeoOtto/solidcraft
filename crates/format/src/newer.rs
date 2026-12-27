@@ -79,6 +79,8 @@ enum Kept {
 #[derive(Clone, Debug, PartialEq)]
 enum Anchor {
     Id(u64),
+    /// A text `id`, as CAM setups and toolpaths have.
+    Text(String),
     Name(String),
     /// Its place, good only while the list keeps its length.
     Index {
@@ -366,12 +368,22 @@ fn vanished(raw: &Value, known: &Value, path: &Path<'_>, walk: &mut Compare<'_>)
             // Taken when an element looks for its partner by id or name ([`Lists::find`]).
             let mut partners = None;
             let mut items = Vec::new();
+            let repeated = repeated_text_ids(raw);
             for (at, element) in raw.iter().enumerate() {
-                let anchor = anchor_of(element).unwrap_or(Anchor::Index { at, of: raw.len() });
-                let Some(partner) = walk.lists.find(&mut partners, known, &anchor).and_then(|place| known.get(place)) else { continue };
+                let (by_text, otherwise) = (text_anchor(element, &repeated), anchor_of(element).unwrap_or(Anchor::Index { at, of: raw.len() }));
+                let mut found = None;
+                // An element whose text id was read as another one is looked for as if it had none.
+                for anchor in by_text.into_iter().chain([otherwise]) {
+                    if let Some(place) = walk.lists.find(&mut partners, known, &anchor) {
+                        found = known.get(place).map(|partner| (partner, anchor));
+                        break;
+                    }
+                }
+                let Some((partner, anchor)) = found else { continue };
                 let step = match (element.get("name").and_then(Value::as_str), &anchor) {
                     (Some(name), _) => Step::Name(name),
                     (None, Anchor::Id(id)) => Step::Id(*id),
+                    (None, Anchor::Text(id)) => Step::Name(id),
                     _ => Step::At(at),
                 };
                 if let Some(k) = vanished(element, partner, &path.then(step), walk) {
@@ -385,6 +397,24 @@ fn vanished(raw: &Value, known: &Value, path: &Path<'_>, walk: &mut Compare<'_>)
     }
 }
 
+/// The text `id` of an element, when it has one that isn't empty.
+fn text_id(element: &Value) -> Option<&str> {
+    element.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
+}
+
+/// The text ids that more than one element of `list` has: they tell none of them apart.
+fn repeated_text_ids(list: &[Value]) -> HashSet<&str> {
+    let mut seen = HashSet::new();
+    list.iter().filter_map(text_id).filter(|id| !seen.insert(*id)).collect()
+}
+
+/// The anchor of an element that has a text id of its own in its list. It is told by that before
+/// its name, which a person can change and two elements can share.
+fn text_anchor(element: &Value, repeated: &HashSet<&str>) -> Option<Anchor> {
+    text_id(element).filter(|id| !repeated.contains(id)).map(|id| Anchor::Text(id.to_string()))
+}
+
+/// The anchor of an element by its number `id`, else its name.
 fn anchor_of(element: &Value) -> Option<Anchor> {
     if let Some(id) = element.get("id").and_then(Value::as_u64) {
         return Some(Anchor::Id(id));
@@ -397,13 +427,17 @@ fn anchor_of(element: &Value) -> Option<Anchor> {
 /// looked through from the start for each element that looks for its partner there.
 struct Partners {
     ids: HashMap<u64, usize>,
+    texts: HashMap<String, usize>,
     names: HashMap<String, usize>,
 }
 
 impl Partners {
     fn of(list: &[Value]) -> Partners {
-        let mut partners = Partners { ids: HashMap::new(), names: HashMap::new() };
+        let mut partners = Partners { ids: HashMap::new(), texts: HashMap::new(), names: HashMap::new() };
         for (at, element) in list.iter().enumerate() {
+            if let Some(id) = text_id(element) {
+                partners.texts.entry(id.to_string()).or_insert(at);
+            }
             partners.add(at, element.get("id").and_then(Value::as_u64), element.get("name").and_then(Value::as_str));
         }
         partners
@@ -456,10 +490,12 @@ impl Lists {
         match anchor {
             Anchor::Index { at, of } => (list.len() == *of && *at < list.len()).then_some(*at),
             Anchor::Id(id) if list.len() <= SEARCHED_LEN => list.iter().position(|x| x.get("id").and_then(Value::as_u64) == Some(*id)),
+            Anchor::Text(id) if list.len() <= SEARCHED_LEN => list.iter().position(|x| text_id(x) == Some(id)),
             Anchor::Name(name) if list.len() <= SEARCHED_LEN => {
                 list.iter().position(|x| x.get("name").and_then(Value::as_str) == Some(name.as_str()))
             }
             Anchor::Id(id) => partners.get_or_insert_with(|| self.take(list)).ids.get(id).copied(),
+            Anchor::Text(id) => partners.get_or_insert_with(|| self.take(list)).texts.get(id).copied(),
             Anchor::Name(name) => partners.get_or_insert_with(|| self.take(list)).names.get(name).copied(),
         }
     }

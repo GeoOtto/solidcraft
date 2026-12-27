@@ -173,6 +173,7 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         stock_rule: None,
         fixture_bodies: Vec::new(),
         workholding: Vec::new(),
+        fixture_links: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),
         material: None,

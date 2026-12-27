@@ -811,14 +811,20 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
     let mut placed: BTreeMap<String, (Vec<u64>, String)> =
         s.doc.body_frames_with_source(&s.model.state()).into_iter().map(|(name, body, _, path, _)| (name, (path, body))).collect();
     let references = s.doc.reference_occurrences();
+    // A drawing is of the part: the setups' fixtures aren't in it.
+    let fixtures = crate::cmd::manufacture_fixture_left_out::fixture_components(&s.doc);
+    let held = |path: &[u64]| path.iter().any(|occ| s.doc.occurrences.iter().any(|o| o.id == *occ && fixtures.contains(&o.component)));
     let bodies: Vec<Shown> = state
         .bodies
         .iter()
         .enumerate()
-        .map(|(index, b)| {
+        .filter_map(|(index, b)| {
             let (path, body) = placed.remove(&b.name).unwrap_or_else(|| (Vec::new(), b.definition_name().to_string()));
+            if !fixtures.is_empty() && held(&path) {
+                return None;
+            }
             let reference = path.iter().any(|occurrence| references.contains(occurrence));
-            Shown { index, path, body, reference }
+            Some(Shown { index, path, body, reference })
         })
         .collect();
     if bodies.is_empty() {

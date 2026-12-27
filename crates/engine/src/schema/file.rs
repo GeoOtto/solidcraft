@@ -1099,6 +1099,10 @@ impl<'de> Deserialize<'de> for ExportParams {
 pub struct ExportResult {
     /// The file written.
     pub path: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the file
+    /// because the call named no bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// Its size in bytes.
     pub bytes: usize,
     /// The format written: Step, StlBinary, ThreeMf or Obj (and for `file.export` and
@@ -1141,6 +1145,10 @@ pub struct ExportResult {
 pub struct UrdfExportResult {
     /// The `.urdf` file written.
     pub path: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the file
+    /// because the call named no bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// Always Urdf.
     pub format: String,
     /// Every file written, the meshes first and the `.urdf` last.
@@ -1170,6 +1178,10 @@ pub struct UrdfExportResult {
 pub struct MjcfExportResult {
     /// The `.xml` file written.
     pub path: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the file
+    /// because the call named no bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// Always Mjcf.
     pub format: String,
     /// Every file written, the meshes first and the `.xml` last.
@@ -1199,6 +1211,10 @@ pub struct MjcfExportResult {
 pub struct SdfExportResult {
     /// The model folder written.
     pub path: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the file
+    /// because the call named no bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// Always Sdf.
     pub format: String,
     /// The model's name.

@@ -294,6 +294,7 @@ fn the_reply_type_serializes_as_before() {
     use super::{SaveMeshResult, SlicerDelivery};
     let reply = |delivery| SaveMeshResult {
         skipped: Vec::new(),
+        fixtures_left_out: Vec::new(),
         path: "a.stl".into(),
         bytes: 5,
         format: "StlBinary".into(),

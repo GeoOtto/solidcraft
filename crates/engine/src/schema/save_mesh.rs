@@ -357,6 +357,10 @@ pub struct SlicerDelivery {
 pub struct SaveMeshResult {
     /// The file written, as given.
     pub path: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the file
+    /// because the call named no bodies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// Its size in bytes.
     pub bytes: usize,
     /// The format written: StlBinary, StlAscii, ThreeMf or ThreeMfTagged.

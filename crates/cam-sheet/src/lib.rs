@@ -728,6 +728,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PieceEdited { fixture }
         | SetupFinding::PieceElsewhere { fixture }
         | SetupFinding::LibraryDiffers { fixture }
+        | SetupFinding::LinkedChangeNotUsed { fixture }
         | SetupFinding::PieceNotCopied { fixture, .. }
         | SetupFinding::TenonCut { fixture }
         | SetupFinding::PieceFaceGone { fixture, .. }
@@ -922,6 +923,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::LibraryDiffers { fixture } => (
             "library_differs",
             format!("{fixture}: the fixture library was changed since this setup was made, and the setup still has the old numbers. Open the setup and press \"Use the library's copy\" on it"),
+        ),
+        SetupFinding::LinkedChangeNotUsed { fixture } => (
+            "linked_change_not_used",
+            format!("{fixture}: it was changed in this design, but the setup and its toolpaths still use the fixture library's: check the change against them"),
         ),
         SetupFinding::PieceFaceGone { fixture, point } => (
             "piece_face_gone",

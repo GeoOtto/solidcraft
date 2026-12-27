@@ -737,6 +737,7 @@ fn probe_setup() -> Setup {
         stock_rule: None,
         fixture_bodies: vec![],
         workholding: vec![],
+        fixture_links: vec![],
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,

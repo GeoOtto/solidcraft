@@ -18,6 +18,40 @@ fn dropped_fields_are_named_and_put_back() {
     assert_eq!(said.notice(), "Saved by a newer App (format 9, this version reads up to 8). If something's missing, update.");
 }
 
+/// A record with a text id keeps what this build doesn't know through a change of its name, and a
+/// record of the same name doesn't take it. One whose id repeats is told by its name, as before.
+#[test]
+fn what_a_record_with_a_text_id_keeps_follows_its_id() {
+    for others in [0, 40] {
+        let more = |x: bool| {
+            (0..others).map(
+                move |i| if x { json!({"id": format!("o{i}"), "name": "Rough", "x": i}) } else { json!({"id": format!("o{i}"), "name": "Rough"}) },
+            )
+        };
+        let with = |list: Vec<Value>, x: bool| json!({"setups": list.into_iter().chain(more(x)).collect::<Vec<_>>()});
+        let file = with(vec![json!({"id": "a", "name": "OP50", "links": [1]}), json!({"id": "b", "name": "OP50", "links": [2]})], true);
+        let known = with(vec![json!({"id": "a", "name": "OP50"}), json!({"id": "b", "name": "OP50"})], false);
+        let mut said = NewerFile::new("App", &newer());
+        said.compare(&file, &known, "placeholder", &[]);
+        // Renamed, and in another order.
+        let mut saved = with(vec![json!({"id": "b", "name": "OP50"}), json!({"id": "a", "name": "OP60"})], false);
+        assert!(said.restore_into(&mut saved).is_empty());
+        assert_eq!(saved, with(vec![json!({"id": "b", "name": "OP50", "links": [2]}), json!({"id": "a", "name": "OP60", "links": [1]})], true));
+        // Deleted here, its fields go with it: the other OP50 has only its own.
+        let mut saved = with(vec![json!({"id": "b", "name": "OP50"})], false);
+        assert!(said.restore_into(&mut saved).is_empty());
+        assert_eq!(saved, with(vec![json!({"id": "b", "name": "OP50", "links": [2]})], true));
+    }
+    // One fixture used twice in a setup.
+    let file = json!({"uses": [{"id": "vise", "name": "left", "x": 1}, {"id": "vise", "name": "right", "x": 2}, {"id": "", "x": 3}]});
+    let known = json!({"uses": [{"id": "vise", "name": "left"}, {"id": "vise", "name": "right"}, {"id": ""}]});
+    let mut said = NewerFile::new("App", &newer());
+    said.compare(&file, &known, "placeholder", &[]);
+    let mut saved = known;
+    assert!(said.restore_into(&mut saved).is_empty());
+    assert_eq!(saved, file);
+}
+
 /// A section that can't be read is left out, kept, and goes back while it is unchanged here.
 #[test]
 fn unreadable_sections_are_left_out_and_kept() {
@@ -53,35 +87,42 @@ fn unreadable_sections_are_left_out_and_kept() {
 fn first_match(list: &[Value], anchor: &Anchor) -> Option<usize> {
     match anchor {
         Anchor::Id(id) => list.iter().position(|x| x.get("id").and_then(Value::as_u64) == Some(*id)),
+        Anchor::Text(id) => list.iter().position(|x| x.get("id").and_then(Value::as_str) == Some(id.as_str())),
         Anchor::Name(name) => list.iter().position(|x| x.get("name").and_then(Value::as_str) == Some(name.as_str())),
         Anchor::Index { at, of } => (list.len() == *of && *at < list.len()).then_some(*at),
     }
 }
 
 /// `len` elements from `seed` that repeat ids and names, lack them, have both, or have an id or a
-/// name that anchors nothing (a negative or text id, a number for a name), with ids and names
+/// name that anchors nothing (a negative or repeated text id, a number for a name), or a text id
+/// of their own (not in every list), with ids and names
 /// below `spread`. Each has a field `x` that the read lists below leave out.
 fn mixed_list(seed: &mut u64, len: usize, spread: u64) -> Vec<Value> {
     (0..len)
         .map(|at| {
             *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             let small = (*seed >> 40) % spread;
-            match (*seed >> 33) % 10 {
+            match (*seed >> 33) % 11 {
                 0 | 1 => json!({"id": small, "x": at}),
                 2 | 3 => json!({"name": format!("n{small}"), "x": at}),
                 4 | 5 => json!({"id": small, "name": format!("n{}", (small + 1) % spread), "x": at}),
                 6 => json!({"id": -1, "name": format!("n{small}"), "x": at}),
                 7 => json!({"id": "7", "name": 3, "x": at}),
                 8 => json!(at),
+                9 => json!({"id": format!("t{small}"), "name": format!("n{small}"), "x": at}),
                 _ => json!({"x": at}),
             }
         })
         .collect()
 }
 
-/// The anchor comparing gives `element`, at `at` in a list of `of`.
-fn anchor_at(element: &Value, at: usize, of: usize) -> Anchor {
-    anchor_of(element).unwrap_or(Anchor::Index { at, of })
+/// The anchors comparing looks for the element at `at` of `raw` by, in turn.
+fn anchors_at(raw: &[Value], at: usize) -> Vec<Anchor> {
+    let element = &raw[at];
+    let mine = element.get("id").and_then(Value::as_str);
+    let alone = |id: &str| raw.iter().filter(|x| x.get("id").and_then(Value::as_str) == Some(id)).count() == 1;
+    let by_text = mine.filter(|id| !id.is_empty() && alone(id)).map(|id| Anchor::Text(id.to_string()));
+    by_text.into_iter().chain([anchor_of(element).unwrap_or(Anchor::Index { at, of: raw.len() })]).collect()
 }
 
 /// Each element of a list gets the partner a search from the start finds, now that a list is
@@ -92,15 +133,14 @@ fn anchor_at(element: &Value, at: usize, of: usize) -> Anchor {
 #[test]
 fn each_element_gets_the_partner_a_search_from_the_start_finds() {
     let mut seed = 7;
-    // Found by id, by name, by place, and not found.
-    let mut seen = [0usize; 4];
+    // Found by id, by name, by place, not found, and found by text id.
+    let mut seen = [0usize; 5];
     for (raw_len, known_len) in [(0, 5), (5, 0), (1, 1), (8, 8), (12, 9), (40, 40), (64, 23), (300, 300)] {
         for _ in 0..20 {
             let raw = mixed_list(&mut seed, raw_len, 8);
             let known = mixed_list(&mut seed, known_len, 6);
             let (mut lists, mut partners, mut by_id_or_name) = (Lists::default(), None, false);
-            for (at, element) in raw.iter().enumerate() {
-                let anchor = anchor_at(element, at, raw.len());
+            for anchor in (0..raw.len()).flat_map(|at| anchors_at(&raw, at)) {
                 let found = lists.find(&mut partners, &known, &anchor);
                 assert_eq!(found, first_match(&known, &anchor), "{anchor:?} in {known:?}");
                 by_id_or_name |= !matches!(anchor, Anchor::Index { .. });
@@ -112,6 +152,7 @@ fn each_element_gets_the_partner_a_search_from_the_start_finds() {
                     (Anchor::Id(_), _) => 0,
                     (Anchor::Name(_), _) => 1,
                     (Anchor::Index { .. }, _) => 2,
+                    (Anchor::Text(_), _) => 4,
                 };
                 seen[kind] += 1;
             }
@@ -151,11 +192,12 @@ fn vanished_before(raw: &Value, known: &Value, path: &str, paths: &mut Vec<Strin
         (Value::Array(raw), Value::Array(known)) => {
             let mut items = Vec::new();
             for (at, element) in raw.iter().enumerate() {
-                let anchor = anchor_at(element, at, raw.len());
-                let Some(partner) = first_match(known, &anchor).and_then(|place| known.get(place)) else { continue };
+                let by = anchors_at(raw, at).into_iter().find_map(|anchor| Some((known.get(first_match(known, &anchor)?)?, anchor)));
+                let Some((partner, anchor)) = by else { continue };
                 let label = match (element.get("name").and_then(Value::as_str), &anchor) {
                     (Some(name), _) => format!("{path}[{name}]"),
                     (None, Anchor::Id(id)) => format!("{path}[{id}]"),
+                    (None, Anchor::Text(id)) => format!("{path}[{id}]"),
                     _ => format!("{path}[{at}]"),
                 };
                 if let Some(k) = vanished_before(element, partner, &label, paths) {

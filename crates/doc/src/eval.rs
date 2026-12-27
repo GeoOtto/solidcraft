@@ -4435,7 +4435,8 @@ pub struct Model {
 
 /// A failed sketch built for its editor (#12085): `shown` is the final state `base` with that
 /// sketch in it. [`Model::state`] gives it only while the results still end in `base`, so the
-/// next evaluation, or anything else that changes the results, lets it go.
+/// next evaluation, or anything else that changes the results, lets it go. [`Model::show_only`]
+/// holds a state with some bodies left out the same way.
 #[derive(Clone, Debug)]
 struct HeldSketch {
     feature: u64,
@@ -10828,6 +10829,17 @@ impl Model {
             Some(held) if Arc::ptr_eq(&held.base, &last) => held.shown.clone(),
             _ => last,
         }
+    }
+
+    /// Leaves the bodies `keep` refuses, asked in their order, out of the final state: for a copy
+    /// that writes a file without them. No feature result changes, so the next evaluation that
+    /// changes one shows them all again.
+    pub fn show_only(&mut self, keep: impl FnMut(&ModelBody) -> bool) {
+        let mut keep = keep;
+        let now = self.state();
+        let shown = now.with_bodies(now.bodies.iter().filter(|b| keep(b)).cloned().collect());
+        let feature = self.held.as_ref().map_or(0, |held| held.feature);
+        self.held = Some(HeldSketch { feature, base: self.evaluated_state(), shown: Arc::new(shown) });
     }
 
     /// What weld `id`'s builder said of it when its beads were last laid

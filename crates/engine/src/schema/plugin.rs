@@ -288,6 +288,10 @@ pub struct ExportedFile {
     pub format: String,
     /// That exporter plugin's name.
     pub plugin: String,
+    /// The setups' fixtures that are components of the design, by name: left out of the design
+    /// the exporter read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures_left_out: Vec<String>,
     /// The slot asks for the design's plugin data, which no export passes yet: a note saying so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
