@@ -2698,6 +2698,22 @@ fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
     let cuts = |t: &Toolpath| t.moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 5.0).abs() < 0.1).count();
     assert!(cuts(&on_low) > 10 && cuts(&on_low) >= cuts(&alone) * 9 / 10, "{} of {}", cuts(&on_low), cuts(&alone));
 
+    // The part check reads the real part and finds nothing there; a change to either body puts it out of date.
+    let kept = run(&mut s, "cam.operation.generate", json!({"operation": held}))["generated"][0]["findings"].to_string();
+    assert!(!kept.contains("model_body_left_out"), "{kept}");
+    let in_setup = s.doc.manufacture.setups[1].id.clone();
+    let said = run(&mut s, "cam.simulate", json!({"setup": in_setup}))["alerts"].to_string().to_lowercase();
+    assert!(!said.contains("rapid") && !said.contains("holder"), "{said}");
+    let current = |s: &Session| super::super::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == held);
+    assert!(current(&s));
+    for body in ["Low", "Part"] {
+        let nick = json!({"length": 2, "width": 2, "height": 2, "corner": [0, 0, 8], "operation": "cut", "targets": [body]});
+        run(&mut s, "solid.box", nick);
+        assert!(!current(&s), "still current with {body} changed");
+        run(&mut s, "cam.operation.generate", json!({"operation": held}));
+        assert!(current(&s));
+    }
+
     // A pick on a body that isn't in the model is left out, never found on the one that is.
     let mixed = [low[0].clone(), floors(&s, "Part")[1].clone()];
     run(&mut s, "cam.operation.update", json!({"operation": held, "kind": parallel(&mixed)}));
