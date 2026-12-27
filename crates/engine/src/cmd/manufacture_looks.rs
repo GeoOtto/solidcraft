@@ -128,6 +128,8 @@ fn free_form(body: &Body, face: usize, frame: &Frame, min: [f64; 3], max: [f64; 
         }
     }
     match (up, down) {
+        // Nothing of the surface was found inside the face's box, so nothing was told of it.
+        _ if left == MOST_PRODUCTS => Looks::Either,
         (true, true) => Looks::Upright,
         (up, _) if up == same => Looks::Up,
         _ => Looks::Down,
