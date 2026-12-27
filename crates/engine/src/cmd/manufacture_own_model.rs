@@ -71,6 +71,12 @@ pub(super) fn machined(st: &ModelState, setup: &Setup, op: &Operation) -> Vec<St
     if read_by(&op.kind) { model_of(st, setup, op).bodies } else { setup.part_bodies.clone() }
 }
 
+/// [`machined`] for the operation `op` of `setup` as it is saved; the setup's part for one not saved yet.
+pub(super) fn machined_by(st: &ModelState, setup: &Setup, op: Option<&str>) -> Vec<String> {
+    let saved = op.and_then(|id| setup.operations.iter().find(|o| o.id == id));
+    saved.map_or_else(|| setup.part_bodies.clone(), |o| machined(st, setup, o))
+}
+
 /// Whether an operation of this kind can have a model of its own.
 pub(super) fn takes_model(kind: &OperationKind) -> bool {
     match kind {

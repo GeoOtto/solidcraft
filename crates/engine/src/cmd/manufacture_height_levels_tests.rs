@@ -6,7 +6,7 @@ use super::*;
 use crate::cmd::manufacture_toolpath::tests::{add_op, passes, plate, run};
 
 fn now(s: &Session, setup: &str, plane: Option<WorkPlane>) -> HeightLevelsNow {
-    height_levels(s, setup, plane.as_ref(), &|| false).unwrap()
+    height_levels(s, setup, None, plane.as_ref(), &|| false).unwrap()
 }
 
 /// A clamp beside the 60 x 40 x 20 plate, from the table up to `height`.
