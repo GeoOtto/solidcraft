@@ -661,8 +661,20 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         // How wide, beside the load typed, not angles: 136° for 120° says nothing in the shop, and
         // "630% wider" left it open whether that was 6 or 7 times the load (2026-12-23).
-        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean), load: Some(load) } if *limit > 0.0 => {
+        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean), load: Some(load), spots, longest } if *limit > 0.0 => {
             let wide = |a: f64| write(load * (1.0 - a.det_cos()) / (1.0 - limit.det_cos()));
+            if *spots > 1 {
+                return tr!(
+                    "ui.cam.finding.engagement_wide_spots",
+                    wide = &wide(*mean),
+                    spots = &spots.to_string(),
+                    longest = &write(*longest),
+                    length = &write(*length),
+                    worst = &wide(*angle),
+                    load = &write(*load)
+                )
+                .to_string();
+            }
             tr!("ui.cam.finding.engagement_wide_along", wide = &wide(*mean), length = &write(*length), worst = &wide(*angle), load = &write(*load)).to_string()
         }
         FindingKind::EngagementOverLimit { angle, limit, length, .. } => {

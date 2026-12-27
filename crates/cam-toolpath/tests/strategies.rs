@@ -5126,7 +5126,15 @@ fn findings_named_again_on_each_level_are_listed_once() {
     use solidcraft_cam_model::Finding;
     let at = |x: f64, z: f64| [x, 0.0, z];
     let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
-    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, mean: Some(mean), load: Some(1.0) };
+    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit {
+        angle: 2.0,
+        limit: 0.6,
+        length: l,
+        mean: Some(mean),
+        load: Some(1.0),
+        spots: 1,
+        longest: 0.0,
+    };
     let levels = vec![
         Finding { at: at(10.0, -2.0), kind: corner(60.0) },
         Finding { at: at(30.0, -2.0), kind: corner(45.0) },
@@ -5142,6 +5150,17 @@ fn findings_named_again_on_each_level_are_listed_once() {
     assert_eq!(once.len(), 5, "{once:?}");
     assert!(matches!(once[0].kind, FindingKind::CornerEngagement { angle, .. } if (angle - 75f64.to_radians()).abs() < 1e-12));
     assert!(matches!(once[2].kind, FindingKind::EngagementOverLimit { length, mean: Some(m), .. } if (length - 8.0).abs() < 1e-12 && (m - 1.3).abs() < 1e-12));
+    // The two stretches are counted, with the longer one, so short bites read as short.
+    assert!(matches!(once[2].kind, FindingKind::EngagementOverLimit { spots: 2, longest, .. } if (longest - 6.0).abs() < 1e-12), "{:?}", once[2]);
+    let folded = FindingKind::EngagementOverLimit { angle: 2.5, limit: 0.6, length: 9.0, mean: None, load: None, spots: 3, longest: 6.0 };
+    let mixed = adaptive::grouped(vec![
+        Finding { at: at(1.0, -2.0), kind: over(1.5, 1.0) },
+        Finding { at: at(2.0, -2.0), kind: folded },
+        Finding { at: at(3.0, -2.0), kind: over(2.0, 1.0) },
+    ]);
+    assert_eq!((mixed.len(), mixed[0].at), (1, at(2.0, -2.0)), "the worst stretch's place");
+    let FindingKind::EngagementOverLimit { spots, longest, length, .. } = mixed[0].kind else { panic!("{mixed:?}") };
+    assert!(spots == 5 && (longest - 6.0).abs() < 1e-12 && (length - 12.5).abs() < 1e-12, "{mixed:?}");
 }
 
 /// The four parts the rounded fronts were measured on (`Plan - 2D adaptive rounded fronts`):

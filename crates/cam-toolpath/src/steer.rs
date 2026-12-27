@@ -2947,7 +2947,7 @@ fn cleared<K: Regions>(
             }
             findings.extend(overloads(segs, bites, limit).into_iter().map(|(at, angle, length, mean)| Finding {
                 at: v3(at, 0.0),
-                kind: FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean), load: Some(ae) },
+                kind: FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean), load: Some(ae), spots: 1, longest: 0.0 },
             }));
         }
     })?;

@@ -578,7 +578,8 @@ fn leads(segs: &[Seg2], rho: f64) -> Option<(Seg2, Seg2)> {
 }
 
 /// Said where the tool comes down or goes up through a wall that leans out over the pass.
-const UNDER_WALL: &str = "The part leans out over this end of the open contour, with no room beside it: the tool comes down or goes up through it here";
+const UNDER_WALL: &str =
+    "The part leans out over this end of the open contour, with no room beside it: the tool comes down or goes up through it here";
 
 /// The way from an end `p` of a pass (whose direction there is `along`) straight off the wall to where
 /// the tool can come down and go up beside the part: none needed where it already can. An error where

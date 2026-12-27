@@ -5393,7 +5393,15 @@ fn cut_worked<K: Regions>(
     if !over.is_empty() {
         found.extend(over.iter().map(|o| Finding {
             at: [o.at.x, o.at.y, bottom],
-            kind: FindingKind::EngagementOverLimit { angle: o.angle, limit, length: o.length, mean: Some(o.mean), load: Some(ae) },
+            kind: FindingKind::EngagementOverLimit {
+                angle: o.angle,
+                limit,
+                length: o.length,
+                mean: Some(o.mean),
+                load: Some(ae),
+                spots: 1,
+                longest: 0.0,
+            },
         }));
         found = grouped(found);
     }
@@ -6395,6 +6403,8 @@ fn findings_of<K: Regions>(
                         length,
                         mean: Some(sum / count.max(1) as f64),
                         load: Some(ae),
+                        spots: 1,
+                        longest: 0.0,
                     },
                 });
             }
@@ -6460,18 +6470,23 @@ pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
 /// into one: the worst angle, at its place, the stretches' whole length and the average along it. A big open area at
 /// a small width has a stretch on nearly every pass (hundreds a level), which would bury every
 /// other finding; the per-stretch list stays with [`findings`]. The one finding stands where the
-/// first stretch stood.
+/// first stretch stood, and counts the stretches (`spots`) and the longest of them, so that many
+/// short bites where passes meet the walls don't read as one long overload.
 pub fn grouped(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     let mut one: Option<usize> = None;
+    let longest_of = |spots: u32, length: f64, longest: f64| if spots <= 1 { length } else { longest };
     for f in found {
-        let FindingKind::EngagementOverLimit { angle, length, mean, .. } = f.kind else {
+        let FindingKind::EngagementOverLimit { angle, length, mean, spots, longest, .. } = f.kind else {
             out.push(f);
             continue;
         };
         match one.and_then(|i| out.get_mut(i)) {
             Some(kept) => {
-                if let FindingKind::EngagementOverLimit { angle: worst, length: total, mean: along, .. } = &mut kept.kind {
+                if let FindingKind::EngagementOverLimit { angle: worst, length: total, mean: along, spots: count, longest: most, .. } = &mut kept.kind
+                {
+                    *most = longest_of(*count, *total, *most).max(longest_of(spots, length, longest));
+                    *count = count.saturating_add(spots.max(1));
                     if (mean.is_some() || along.is_some()) && *total + length > 0.0 {
                         let (a, b) = (along.unwrap_or(*worst), mean.unwrap_or(angle));
                         *along = Some((a * *total + b * length) / (*total + length));

@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.engagement_wide_spots": "Cuts {wide} wide at {spots} short spots, {worst} at the worst, where {load} is typed. The longest is {longest}, {length} in all. The feed is slowed there."
+  }
+}

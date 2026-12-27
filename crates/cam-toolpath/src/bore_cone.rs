@@ -237,6 +237,8 @@ pub(crate) fn bore_cone(
                     length: 2.0 * PI * rc * (turns + 1.0),
                     mean: None,
                     load: None,
+                    spots: 1,
+                    longest: 0.0,
                 },
             });
         }

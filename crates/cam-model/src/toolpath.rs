@@ -109,6 +109,14 @@ pub enum FindingKind {
         /// The load typed (mm), so the warning can say how wide in inches (none: angles only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         load: Option<f64>,
+        /// One finding may stand for several short stretches folded together (a pass ends where it
+        /// meets a wall, a level after level): how many, `length` being their total (1, left out of
+        /// the file, for one stretch).
+        #[serde(default = "one_spot", skip_serializing_if = "is_one_spot")]
+        spots: u32,
+        /// The longest of several `spots` (mm; 0 for one stretch).
+        #[serde(default, skip_serializing_if = "is_nothing")]
+        longest: f64,
     },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).
@@ -896,4 +904,19 @@ pub enum Coolant {
     /// Air blown through the spindle and out of the tool (Haas Through-Tool Air Blast). Saved as
     /// `air_through_tool`.
     AirThroughTool,
+}
+
+/// The `spots` of a [`FindingKind::EngagementOverLimit`] read from a file without one.
+fn one_spot() -> u32 {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_one_spot(n: &u32) -> bool {
+    *n == 1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_nothing(v: &f64) -> bool {
+    *v == 0.0
 }

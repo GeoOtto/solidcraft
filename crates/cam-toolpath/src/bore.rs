@@ -485,6 +485,8 @@ pub fn bore(
                         length: 2.0 * PI * rc * (over + 1) as f64,
                         mean: None,
                         load: None,
+                        spots: 1,
+                        longest: 0.0,
                     },
                 });
             }
@@ -925,6 +927,8 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                     length: 0.0,
                     mean: None,
                     load: None,
+                    spots: 1,
+                    longest: 0.0,
                 },
             });
         }
