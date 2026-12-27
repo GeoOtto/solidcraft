@@ -342,7 +342,12 @@ fn stock_that_cant_be_measured_is_faced_from_the_part_box_and_held_red() {
         .unwrap()
         .to_string();
     let op = add_op(&mut s, &two, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
-    run(&mut s, "body.rename", json!({"body": "Blank", "name": "Gone"}));
+    // A design saved with a stock body since gone; a body renamed is followed.
+    for setup in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups {
+        if let solidcraft_doc::manufacture::model::Stock::Body { body, .. } = &mut setup.stock {
+            *body = "Gone".to_string();
+        }
+    }
     let g = generated(&mut s, &op);
     let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
     assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{g}");

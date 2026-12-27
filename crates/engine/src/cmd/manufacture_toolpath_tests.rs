@@ -2046,6 +2046,147 @@ fn boss() -> (Session, String) {
     (s, setup)
 }
 
+/// A plate of `size` with a mm-scale block round it, both roughings of its outside as `kind`
+/// makes them, the second resting on the first: the length each cuts and what the second says.
+fn roughed_twice(size: [f64; 3], round: Value, kind: impl Fn(bool) -> Value) -> (Session, [f64; 2], Vec<String>) {
+    let mut s = Session::default();
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": size[0], "width": size[1], "height": size[2], "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": round}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = add_op(&mut s, &setup, kind(false));
+    run(&mut s, "cam.operation.generate", json!({"operation": first}));
+    let once = cut_length(&moves_of(&mut s, &first));
+    let rest = add_op(&mut s, &setup, kind(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let made = run(&mut s, "cam.toolpath", json!({"operation": rest}))["toolpath"].clone();
+    let moves: Vec<Move> = serde_json::from_value(made["moves"].clone()).unwrap();
+    let findings: Vec<Finding> = serde_json::from_value(made["findings"].clone()).unwrap();
+    let said = findings.into_iter().filter_map(|f| if let FindingKind::Note { text, .. } = f.kind { Some(text) } else { None }).collect();
+    (s, [once, cut_length(&moves)], said)
+}
+
+/// The grids of the stocks kept for `s` (`None`: the usual one).
+fn cells_kept(s: &Session) -> Vec<Option<f64>> {
+    stocks().iter().filter(|e| e.session == s.uid).map(|e| e.options.cell).collect()
+}
+
+/// A plate big enough that the usual grid can't tell its finished outside from stock left on it.
+const BIG_PLATE: [f64; 3] = [240.0, 230.0, 10.0];
+
+/// The rest stops over the floor the first one left round the part.
+fn big_plate_rough(rest: bool) -> Value {
+    let mut op = boss_rough(rest);
+    op["passes"]["top"] = json!(10.0);
+    op["passes"]["bottom"] = json!(if rest { 5.0 } else { 4.0 });
+    op
+}
+
+/// Rest roughing after a roughing that finished the outside of a big plate leaves it alone. The
+/// usual grid of so big a stock is too coarse to tell the finished wall from stock left on it: it was
+/// gone round again in the air. What there is to cut is read from a finer stock of its own.
+#[test]
+fn rest_roughing_does_not_go_round_the_finished_outside_of_a_big_plate_again() {
+    let (s, [once, again], said) = roughed_twice(BIG_PLATE, json!({"side": 4.0, "top": 0.0, "bottom": 0.0}), big_plate_rough);
+    assert!(once > 900.0, "{once}");
+    assert!(again < 1.0, "{again} of {once} mm cut again");
+    assert!(!said.iter().any(|t| t == WALLS_AGAIN), "{said:?}");
+    let cells = cells_kept(&s);
+    assert!(matches!(cells[..], [None, Some(c)] if c > 0.3 && c < 0.36), "{cells:?}");
+}
+
+/// Where the finer stock can't be made, the walls are gone round again as the usual one shows
+/// them, and that is said.
+#[test]
+fn a_finer_stock_that_cannot_be_made_goes_round_the_walls_and_says_so() {
+    FINER_REFUSED.with(|f| f.set(true));
+    let (s, [once, again], said) = roughed_twice(BIG_PLATE, json!({"side": 4.0, "top": 0.0, "bottom": 0.0}), big_plate_rough);
+    FINER_REFUSED.with(|f| f.set(false));
+    // Round the outside once at each of its two depths.
+    assert!(again > 1800.0, "{again} after {once}");
+    assert_eq!(said.iter().filter(|t| *t == WALLS_AGAIN).count(), 1, "{said:?}");
+    assert_eq!(cells_kept(&s), vec![None]);
+}
+
+/// In a tilted view a far smaller stock is too coarse.
+#[test]
+fn a_tilted_rest_roughing_leaves_finished_walls_alone_too() {
+    let (sin, cos) = 10.0_f64.to_radians().sin_cos();
+    let kind = |tolerance: f64| {
+        move |rest: bool| {
+            let mut op = boss_rough(rest);
+            op.as_object_mut().unwrap().remove("kind");
+            op["tolerance"] = json!(tolerance);
+            op["passes"]["top"] = json!(10.0);
+            // Not much over the floor before: the walls lean, and .2 mm of them stands 1 mm up.
+            op["passes"]["bottom"] = json!(if rest { 4.5 } else { 4.0 });
+            op["passes"]["clearance_height"] = json!(60.0);
+            op["passes"]["retract_height"] = json!(50.0);
+            json!({"kind": "positional", "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, -sin, cos], "strategy": op})
+        }
+    };
+    let round = || json!({"side": 4.0, "top": 0.0, "bottom": 0.0});
+    let (s, [once, again], said) = roughed_twice([100.0, 90.0, 10.0], round(), kind(0.1));
+    assert!(once > 100.0, "{once}");
+    assert!(again < 0.02 * once, "{again} of {once} mm cut again");
+    assert!(!said.iter().any(|t| t == WALLS_AGAIN), "{said:?}");
+    assert!(matches!(cells_kept(&s)[..], [None, Some(c)] if c > 0.1 && c < 0.16), "{:?}", cells_kept(&s));
+    // At a tolerance this coarse no grid tells: as before, and said.
+    let (s, _, said) = roughed_twice([100.0, 90.0, 10.0], round(), kind(0.4));
+    assert_eq!(said.iter().filter(|t| *t == WALLS_AGAIN).count(), 1, "{said:?}");
+    assert_eq!(cells_kept(&s), vec![None]);
+}
+
+/// A part whose walls the usual stock tells already reads that one alone.
+#[test]
+fn a_small_part_reads_the_usual_stock_alone() {
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    assert_eq!(cells_kept(&s), vec![None]);
+}
+
+/// Stock left on one wall of a big plate is cut, that wall alone, the same on any number of cores.
+#[test]
+fn stock_left_on_one_wall_of_a_big_plate_is_cut_and_the_other_walls_are_not() {
+    let made = |cores: usize| {
+        solidcraft_cam_par::with_threads(cores, || {
+            let mut s = Session::default();
+            for (name, length) in [("Part", 240.0), ("Wide", 240.76)] {
+                run(
+                    &mut s,
+                    "solid.box",
+                    json!({"length": length, "width": 230, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": name}),
+                );
+            }
+            run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+            let about = json!({"side": 4.0, "top": 0.0, "bottom": 0.0});
+            let one = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Wide"], "stock_around": about}));
+            let one = one["setup"].as_str().unwrap().to_string();
+            add_op(&mut s, &one, big_plate_rough(false));
+            let from = json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": one}});
+            let two = run(&mut s, "cam.setup.create", from)["setup"].as_str().unwrap().to_string();
+            let rest = add_op(&mut s, &two, big_plate_rough(true));
+            run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+            (moves_of(&mut s, &rest), s.doc.manufacture.setups[1].wcs.origin)
+        })
+    };
+    let (moves, origin) = made(1);
+    assert!(moves == made(4).0, "other moves on 4 cores");
+    let cuts: Vec<[f64; 3]> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Rapid)).map(|m| m.to).collect();
+    assert!(cut_length(&moves) > 2.0 * 230.0, "the stock left is cut at every level: {}", cut_length(&moves));
+    // The tool, 5 mm in radius, stays at the wall at x = 240.
+    let away = cuts.iter().filter(|p| p[0] + origin[0] < 240.0).count();
+    assert_eq!(away, 0, "{origin:?} {:?}", cuts.iter().find(|p| p[0] + origin[0] < 240.0));
+}
+
 fn cut_length(moves: &[Move]) -> f64 {
     let mut at: Option<[f64; 3]> = None;
     let mut n = 0.0;
@@ -5561,6 +5702,89 @@ fn a_contour_keeps_the_avoid_distance_off_a_clamp_body_unless_the_operation_igno
     let found = blocked(&mut s);
     assert!(!found.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })), "{found:?}");
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("Clamp is ignored"))), "{found:?}");
+}
+
+/// A renamed body stays the setup's part, with the same toolpath and the same pick, and undo brings
+/// the old name back there too.
+#[test]
+fn a_setup_follows_its_part_body_when_it_is_renamed() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let op = add_op(&mut s, &setup, contour);
+    let made = |s: &mut Session| {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        moves_of(s, &op)
+    };
+    let before = made(&mut s);
+    let named = |s: &Session| s.doc.manufacture.setups[0].part_bodies.join(", ");
+    let not_kept = |s: &mut Session| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        found.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Bar")).count()
+    };
+
+    run(&mut s, "body.rename", json!({"body": "Part", "name": "Plate"}));
+    assert_eq!(named(&s), "Plate, Bar");
+    assert_eq!(made(&mut s), before);
+    assert_eq!(not_kept(&mut s), 0);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(named(&s), "Part, Bar");
+    assert_eq!(made(&mut s), before);
+}
+
+/// A part body the setup names that is not in the design is a red line on every toolpath, whatever it
+/// cuts, in Simulate and in Post; and with the body back the toolpath is out of date.
+#[test]
+fn a_part_body_gone_from_the_design_is_said_on_every_toolpath_and_in_simulate_and_post() {
+    let (mut s, setup) = plate();
+    super::super::manufacture_output::tests::with_machine(&mut s, &setup);
+    run(&mut s, "solid.box", json!({"length": 60, "width": 4, "height": 4, "corner": [0, -30, 0], "operation": "new", "body_name": "Bar"}));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "part_bodies": ["Part", "Bar"]}));
+    let edge = format!("Part::{}", front_bottom_edge(&s).rsplit("::").next().unwrap());
+    let contour = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 0.0), "side": "outside"});
+    let ops =
+        [add_op(&mut s, &setup, contour), add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}))];
+    let said = |s: &mut Session, op: &str| {
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let whys =
+            found.into_iter().filter_map(|f| if let FindingKind::PartNotKept { body, why } = f.kind { (body == "Bar").then_some(why) } else { None });
+        whys.collect::<Vec<_>>()
+    };
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
+
+    run(&mut s, "solid.remove", json!({"bodies": ["Bar"]}));
+    assert_eq!(s.doc.manufacture.setups[0].part_bodies.join(", "), "Part, Bar");
+    for op in &ops {
+        let whys = said(&mut s, op);
+        assert!(whys.len() == 1 && whys[0].contains("no longer in the design"), "{whys:?}");
+    }
+    let dir = std::env::temp_dir().join(format!("part-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let simulated = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    for shown in [simulated, posted] {
+        let lines = shown["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_str().unwrap().contains("Bar, a part body of this setup, is no longer in the design"));
+        assert_eq!(lines.count(), ops.len(), "{shown}");
+    }
+
+    // Back, it is kept out of again: none of them is as it would be made now.
+    assert_eq!(shown_toolpaths(&s).len(), ops.len());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shown_toolpaths(&s).len(), 0);
+    for op in &ops {
+        assert_eq!(said(&mut s, op), Vec::<String>::new());
+    }
 }
 
 #[test]

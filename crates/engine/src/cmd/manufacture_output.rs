@@ -1000,7 +1000,9 @@ fn finding_holds_of(
                 }
                 FindingKind::StraightIntoStock { depth, no_ramp: true } => {
                     let depth = length_in(*depth, units);
-                    format!("{op}: comes straight down into stock, {depth} deep: no ramp is set, drill there first or set a ramp angle")
+                    format!(
+                        "{op}: comes straight down into stock, {depth} deep, with no ramp set: drill there first or set a ramp angle"
+                    )
                 }
                 FindingKind::StraightIntoStock { depth, no_ramp: false } => {
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))

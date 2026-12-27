@@ -1750,6 +1750,68 @@ fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_wa
     }
 }
 
+/// A section by the stock's own columns holds just the material: in a view square on the stock,
+/// turned a quarter or turned over, a point is in it when its column has material in the band.
+/// Turned any other way there is none.
+#[test]
+fn a_section_of_columns_is_the_columns_themselves() {
+    use solidcraft_cam_par::with_threads;
+    let stock = run_box(&slot("op", 12.0, 15.0), &flat(10.0), 0.4, StockModel::Conservative);
+    let at = Vec3::new(20.0, 15.0, 10.0);
+    let v = Vec3::new;
+    let mut views = vec![Rigid3::IDENTITY];
+    // Each quarter turn, right side up and flipped.
+    let quarters = [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)];
+    for (k, x) in quarters.iter().enumerate() {
+        for turn in [1, 3] {
+            views.push(Rigid3::frame(at, *x, quarters[(k + turn) % 4]).unwrap());
+        }
+    }
+    // A quarter turn worked out from an angle.
+    views.push(Rigid3::frame(at, v((PI / 2.0).cos(), 1.0, 0.0), v(-1.0, (PI / 2.0).cos(), 0.0)).unwrap());
+    // What the slot, 10 wide with its floor at 15, really leaves of the block.
+    let left = |p: Vec3, z: [f64; 2]| {
+        (0.0..=40.0).contains(&p.x) && (0.0..=30.0).contains(&p.y) && ((p.y - 12.0).abs() >= 5.0 || z[0] <= 15.0) && z[0] <= 20.0
+    };
+    for (k, frame) in views.iter().enumerate() {
+        let view = stock.view(frame);
+        assert!(view.square_on(), "{k}");
+        let up = frame.inverse();
+        for (lo, hi) in [(16.0, 19.0), (12.0, 14.0), (17.0, 17.0)] {
+            let (a, b) = (up.point(v(0.0, 0.0, lo)).z, up.point(v(0.0, 0.0, hi)).z);
+            let section = || view.section_of_columns(a.min(b), a.max(b)).unwrap().unwrap();
+            let one = with_threads(1, section);
+            assert!(one == with_threads(4, section), "{k}: another answer on 4 cores");
+            let sampled = view.section_between(a.min(b), a.max(b), 0.13).unwrap();
+            for i in 0..47 {
+                for j in 0..43 {
+                    let p = v(-3.1 + 0.977 * f64::from(i), -2.03 + 0.813 * f64::from(j), lo);
+                    let q = up.point(p);
+                    let is = in_regions(&one, q.x, q.y);
+                    assert_eq!(is, stock.dexels.contains(p), "view {k}, band {lo}..{hi}, {p:?}");
+                    assert!(is || !left(p, [lo, hi]), "view {k}, band {lo}..{hi}: real stock left out at {p:?}");
+                    assert!(!is || in_regions(&sampled, q.x, q.y), "view {k}: more than the sampled section, {p:?}");
+                }
+            }
+        }
+        assert!(view.section_of_columns(5.0, 4.0).is_err() && view.section_of_columns(f64::NAN, 4.0).is_err());
+    }
+    // Any other view is sampled: turned or tilted, by a tenth of a degree too, and a tool along
+    // the stock's own X or Y.
+    let (sin, cos) = (PI / 1800.0).sin_cos();
+    for (x, y) in [
+        (v(0.8, 0.6, 0.0), v(-0.6, 0.8, 0.0)),
+        (v(cos, sin, 0.0), v(-sin, cos, 0.0)),
+        (v(1.0, 0.0, 0.0), v(0.0, cos, sin)),
+        (v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0)),
+        (v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0)),
+    ] {
+        let view = Rigid3::frame(at, x, y).unwrap();
+        assert!(!stock.view(&view).square_on());
+        assert_eq!(stock.view(&view).section_of_columns(1.0, 2.0), Ok(None));
+    }
+}
+
 /// A flipped setup looks straight up the stock's Z: its columns stand along the view all the
 /// same, so a Conservative stock reads as tight as straight down (half a cell across, nothing
 /// along), not grown as for a tilted view (a cell and a half across, a cell along). With the
@@ -1857,6 +1919,47 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
         assert_eq!(v.section_between(5.0, 5.0, 0.5).unwrap(), v.section_at(5.0, 0.5).unwrap());
         assert!(v.section_between(6.0, 5.0, 0.5).is_err());
         assert!(v.section_between(f64::NAN, 5.0, 0.5).is_err());
+    }
+}
+
+/// A wall a tilted tool cut shows no thicker than the skin the stock says it may, however tall the
+/// band it is read over: the band leans in the stock's frame, and taken whole it showed the wall
+/// thicker by that lean, so rest roughing went round every finished wall again.
+#[test]
+fn a_tall_band_in_a_tilted_view_shows_a_cut_wall_no_thicker_than_its_skin() {
+    // Read from three cells up, so the slot's floor is under it.
+    let (cell, tol, low) = (0.2, 0.05, 0.6);
+    for degrees in [10.0_f64, 35.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        // The view's Z is the tool's, its origin the block's middle.
+        let frame = Rigid3::frame(Vec3::new(20.0, 15.0, 14.0), Vec3::X, Vec3::new(0.0, cos, -sin)).unwrap();
+        // A slot 10 wide along the view's X, its floor at the view's 0.
+        let mut slot = path(
+            [[-30.0, 0.0, 30.0], [-30.0, 0.0, 0.0], [30.0, 0.0, 0.0], [30.0, 0.0, 30.0]]
+                .map(|[x, y, z]| {
+                    let p = frame.point(Vec3::new(x, y, z));
+                    Move { axis: [0.0, sin, cos], ..line([p.x, p.y, p.z]) }
+                })
+                .to_vec(),
+        );
+        slot.moves[0].kind = MoveKind::Rapid;
+        let stock = run_box(&slot, &flat(10.0), cell, StockModel::Conservative);
+        let bound = conservative_skin(cell, false).across + 2.0 * tol;
+        for tall in [0.5, 2.0, 3.5] {
+            let section = stock.view(&frame).section_between(low, low + tall, tol).unwrap();
+            for x in [-8.0, 0.3, 7.1] {
+                for k in 0..200 {
+                    let y = -7.0 + 0.07 * f64::from(k);
+                    let real = (0..=20).any(|n| {
+                        let p = frame.point(Vec3::new(x, y, low + tall * f64::from(n) / 20.0));
+                        y.abs() >= 5.0 && (0.0..=30.0).contains(&p.y) && (0.0..=20.0).contains(&p.z)
+                    });
+                    let shown = in_regions(&section, x, y);
+                    assert!(shown || !real, "{degrees} over, {tall} tall: real stock at y {y} left out");
+                    assert!(!shown || y.abs() > 5.0 - bound, "{degrees} over, {tall} tall: shown at y {y}, over {bound} from the wall");
+                }
+            }
+        }
     }
 }
 

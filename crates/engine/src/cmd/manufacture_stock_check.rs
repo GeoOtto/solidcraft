@@ -398,7 +398,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         made.push((k, ops));
     }
-    let stock = match super::manufacture_toolpath::kept_process(s, last, &made, &skipped, &shapes, &bodies, cancel) {
+    let stock = match super::manufacture_toolpath::kept_process(s, last, &made, &skipped, &shapes, &bodies, None, cancel) {
         Ok(stock) => stock,
         Err(_) if cancel() => return StockCheck::unchecked("the stock check was stopped before every toolpath was checked".into()),
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),

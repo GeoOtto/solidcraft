@@ -295,10 +295,14 @@ fn plan(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: &SteepSh
     let mut out = Planned::default();
     let mut at: Option<[f64; 3]> = None;
     let from = out.moves.len();
-    steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    // Slopes asked for all on one side of the split leave the other kind nothing to cut.
+    let [flattest, steepest] = part.touched_slopes().unwrap_or([0.0, std::f64::consts::FRAC_PI_2]);
+    if steepest > s.slope {
+        steep_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
+    }
     clock.lap("steep contours, all");
     named(&mut out, from, "Steep contours");
-    if shallow {
+    if shallow && flattest < s.slope {
         shallow_passes(part, stack, region, &sp, s, link_z, &mut out, &mut at, stop)?;
         clock.lap("shallow passes, all");
     }
@@ -494,7 +498,7 @@ fn may_stay(region: &[Vec<[f64; 2]>], s: &SteepShallow, at: Option<[f64; 3]>, fi
 
 /// Whether the way straight from `a` to `b` stays in the region, along its edge too: rows that end
 /// on a part's straight side are joined along it.
-fn within(region: &[Vec<[f64; 2]>], a: [f64; 3], b: [f64; 3]) -> bool {
+pub(crate) fn within(region: &[Vec<[f64; 2]>], a: [f64; 3], b: [f64; 3]) -> bool {
     crate::region::holds(region, [a[0], a[1]], [b[0], b[1]], 1e-9 * (1.0 + b[0].abs().max(b[1].abs())))
 }
 
@@ -517,12 +521,28 @@ fn along_part(
     if s.direction != CutDirection::Both || far > reach || far <= s.tolerance || !within(region, end, to) {
         return Ok(None);
     }
-    let over = follow(part, stack, [end[0], end[1]], [to[0], to[1]], s.floor, s.tolerance, stop)?;
-    let (low, high) = (end[2].min(to[2]) - s.stepover, end[2].max(to[2]) + s.stepover);
+    over_part(part, stack, [end, to], s.floor, s.stepover, s.tolerance, stop)
+}
+
+/// The points between the two `ends` with the tool resting on the part, no lower than `floor`.
+/// `None` where they can't be told or go more than `rise` past the ends' heights. The moves from
+/// and to the ends are the caller's to prove.
+pub(crate) fn over_part(
+    part: &dyn Surface,
+    stack: &Stack,
+    ends: [[f64; 3]; 2],
+    floor: f64,
+    rise: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Option<Vec<[f64; 3]>>, SurfaceError> {
+    let [end, to] = ends;
+    let over = follow(part, stack, [end[0], end[1]], [to[0], to[1]], floor, tolerance, stop)?;
+    let (low, high) = (end[2].min(to[2]) - rise, end[2].max(to[2]) + rise);
     if !over.unsettled.is_empty() || over.points.iter().any(|p| p[2] < low || p[2] > high) {
         return Ok(None);
     }
-    let apart = |p: &[f64; 3], q: [f64; 3]| (p[0] - q[0]).det_hypot(p[1] - q[1]) > s.tolerance;
+    let apart = |p: &[f64; 3], q: [f64; 3]| (p[0] - q[0]).det_hypot(p[1] - q[1]) > tolerance;
     Ok(Some(over.points.into_iter().filter(|p| apart(p, end) && apart(p, to)).collect()))
 }
 
@@ -1469,7 +1489,7 @@ fn steep_passes(
         proved_levels.push((found, proved));
     }
     // With faces picked, a place that can't be cut beside another face is not theirs to name.
-    if part.picked().is_some() {
+    if crate::picked::only_some(part) {
         for (found, _) in &mut proved_levels {
             let mut kept = Vec::new();
             for f in std::mem::take(found) {
@@ -1889,9 +1909,9 @@ fn held_off(part: &dyn Surface, flutes: &Stack, piece: &[[f64; 3]], s: &SteepSha
             held = d;
             d *= 2.0;
         }
-        // With faces picked, only what keeps the flutes off one of them is theirs to name.
+        // Finishing only some places, only what keeps the flutes off one of them is theirs to name.
         let named = held > 0.0
-            && (part.picked().is_none() || {
+            && (!crate::picked::only_some(part) || {
                 let mut out = d;
                 while meets && out - held > s.tolerance {
                     let mid = 0.5 * (held + out);

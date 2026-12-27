@@ -3897,8 +3897,8 @@ pub(crate) fn entry(piece: &Region2, r: f64, ways: Ways<'_>, stop: Stop) -> Resu
 /// that comes straight down the stock standing at this height, where it is known.
 #[derive(Clone, Copy)]
 pub(crate) struct Ways<'a> {
-    radii: &'a [f64],
-    standing: Option<&'a [Region2]>,
+    pub(crate) radii: &'a [f64],
+    pub(crate) standing: Option<&'a [Region2]>,
 }
 
 impl<'a> Ways<'a> {
@@ -4072,7 +4072,8 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
         let mut at = 0;
         out.retain(|c| {
             at += 1;
-            at <= first || c.segs.iter().map(|s| s.length()).sum::<f64>() > RING_LEAST
+            at <= first
+                || c.segs.iter().map(|s| s.length()).sum::<f64>() > RING_LEAST && !(lp.closed && left_between(&c.segs, 0.5 * near) <= RING_STANDS)
         });
         // The wall passed over is still linked past, at the link feed.
         let run: f64 = out[first..].iter().flat_map(|c| &c.segs).map(|s| s.length()).sum();
@@ -4095,6 +4096,26 @@ const RING_GAP: f64 = 1e-3;
 /// The longest bit of wall (mm) [`ring_left`] leaves out between two stretches passes ran along:
 /// on a flat wall it stands under a millionth of an inch, in a corner less than a thousandth.
 const RING_LEAST: f64 = 0.02;
+
+/// The most (mm) of the wall that may stand where [`ring_left`] leaves out a longer bit: a ten thousandth
+/// of an inch.
+const RING_STANDS: f64 = 0.0025;
+
+/// The most stock (mm) a tool of radius `r` leaves at the wall when it stands at both ends of the short
+/// `segs` and doesn't run along them: how far they stray from the straight line between their ends, and
+/// how deep the round tool is there half way along it.
+fn left_between(segs: &[Seg2], r: f64) -> f64 {
+    let (Some(a), Some(b)) = (segs.first().map(|s| s.start()), segs.last().map(|s| s.end())) else { return 0.0 };
+    let across = a.distance(b);
+    let long: f64 = segs.iter().map(|s| s.length()).sum();
+    if long > 0.1 * r || segs.len() > 64 {
+        return f64::INFINITY;
+    }
+    let chord = Seg2::Line { a, b };
+    let off = |p: Vec2| if across > TOL { chord.distance_to(p) } else { a.distance(p) };
+    let strays = segs.iter().flat_map(|s| [0.5, 1.0].map(|t| s.point_at(t))).map(off).fold(0.0, f64::max);
+    strays + long * long / (8.0 * r)
+}
 
 /// The share of `s` from `a` to `b` (0 to 1 along it).
 fn share(s: &Seg2, a: f64, b: f64) -> Option<Seg2> {

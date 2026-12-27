@@ -21,9 +21,9 @@
 pub use solidcraft_cam_toolpath::adaptive::{FEED_UP_MAX as LIGHT_CUTS_UP_TO, link_feed};
 pub use solidcraft_cam_toolpath::{FLUTE_SLACK, floor_over, flute_passes};
 use solidcraft_kernel::api::eval::CurveEval as _;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3220,6 +3220,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
             continue;
         }
         seen.push(name);
+        // One gone from the design is said for every strategy ([`parts_gone`]).
         let Some(b) = st.body(name) else { continue };
         let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part) };
         match read {
@@ -3234,6 +3235,22 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
         }
     }
     (parts, findings)
+}
+
+/// One red line for each part body of `setup` that is not in the design (deleted, or back under another
+/// name), whatever `op` is: nothing keeps the tool out of it. None for a Manual NC entry, which cuts
+/// nothing, nor where no toolpath was made, which says why itself.
+fn parts_gone(st: &ModelState, setup: &Setup, op: &Operation, made: &Toolpath) -> Vec<Finding> {
+    if solidcraft_doc::manufacture::is_manual_nc(op) || made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return Vec::new();
+    }
+    let said = |name: &String| made.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == name));
+    let gone: BTreeSet<&String> = setup.part_bodies.iter().filter(|n| st.body(n).is_none() && !said(n)).collect();
+    let line = |name: &String| {
+        let why = format!("{name}, a part body of this setup, is no longer in the design, so the tool was not kept out of it");
+        Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.clone(), why } }
+    };
+    gone.into_iter().map(line).collect()
 }
 
 /// How many heights a sloped or curved stretch of a picked body is read at between two of its
@@ -6259,6 +6276,10 @@ impl KeptStock {
     }
 }
 
+/// Said where rest roughing can't tell the walls an earlier tool finished
+/// ([`super::manufacture_surface::StockLeft::tells_walls`]).
+const WALLS_AGAIN: &str = "Finished walls are gone round again: the stock can't be read finely enough there to tell them from stock left on them";
+
 /// The most stocks kept for one design (each is one in-process stock for every setup of its
 /// chain).
 const MAX_KEPT_STOCKS: usize = 24;
@@ -6276,7 +6297,9 @@ fn trim_stocks(kept: &mut Vec<KeptStock>, session: u64, most: usize, [design, al
         let mine = kept.iter().filter(|e| e.session == session).count();
         let bytes = |own_only: bool| kept.iter().filter(|e| !own_only || e.session == session).map(|e| e.bytes).sum::<usize>();
         let of = |own: bool| kept.iter().position(|e| (e.session == session) == own);
-        let own = || of(true).filter(|_| mine > 1);
+        // A finer one first ([`stock_before_on`]): made again it only takes time.
+        let finer = kept.iter().position(|e| e.session == session && e.options.cell.is_some());
+        let own = || finer.or_else(|| of(true)).filter(|_| mine > 1);
         let oldest = if mine > most || bytes(true) > design { own() } else { None };
         let oldest = oldest.or_else(|| if bytes(false) > all { of(false).or_else(own) } else { None });
         let Some(oldest) = oldest else { return };
@@ -6317,9 +6340,32 @@ fn stock_before(
     oi: usize,
     stop: Stop<'_>,
 ) -> std::result::Result<(Arc<ProcessEnds>, Vec<(String, String)>), String> {
+    stock_before_on(s, st, chain, si, oi, None, stop)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Has every finer stock refused on this thread.
+    static FINER_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`stock_before`] on a grid of `cell` mm (`None`: the usual one).
+fn stock_before_on(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    si: usize,
+    oi: usize,
+    cell: Option<f64>,
+    stop: Stop<'_>,
+) -> std::result::Result<(Arc<ProcessEnds>, Vec<(String, String)>), String> {
+    #[cfg(test)]
+    if cell.is_some() && FINER_REFUSED.with(std::cell::Cell::get) {
+        return Err("refused for a test".into());
+    }
     let asked = s.doc.manufacture.setups.get(si).ok_or("the setup is not in the program")?.id.clone();
     let (made, skipped) = runs_before(s, st, chain, si, oi, stop)?;
-    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
+    stock_of(s, st, chain, &asked, &made, &skipped, cell, stop).map(|ends| (ends, skipped))
 }
 
 /// The toolpaths [`stock_before`] simulates, each made now when it has none, and the operations
@@ -6436,6 +6482,7 @@ pub(super) fn block_before_operation(
 
 /// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
 /// ([`kept_process`]).
+#[allow(clippy::too_many_arguments)]
 fn stock_of(
     s: &Session,
     st: &ModelState,
@@ -6443,6 +6490,7 @@ fn stock_of(
     asked: &str,
     made: &[(usize, Vec<(Arc<Toolpath>, &solidcraft_doc::manufacture::model::Tool, &str)>)],
     skipped: &[(String, String)],
+    cell: Option<f64>,
     stop: Stop<'_>,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
@@ -6459,7 +6507,7 @@ fn stock_of(
     }
     let bodies: Vec<(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))> =
         solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn solidcraft_cam_sim::Obstacle + Sync))).collect();
-    let stock = kept_process(s, asked, made, skipped, &shapes, &bodies, &|| stopped(stop))?;
+    let stock = kept_process(s, asked, made, skipped, &shapes, &bodies, cell, &|| stopped(stop))?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -6488,7 +6536,7 @@ pub(crate) fn stock_left_top(
     let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
     let chain = stock_chain(mfg, si);
     let Some((made, skipped)) = current_runs(s, st, &chain, si, oi) else { return Ok(None) };
-    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop.map_or(Stop::NEVER, Stop::on))?;
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, None, stop.map_or(Stop::NEVER, Stop::on))?;
     let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
     let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
     Ok(Some(Remaining::top(&left).map(|top| (top, left.floor_skin()))))
@@ -6540,6 +6588,7 @@ fn current_runs<'a>(
 /// reads what the other simulated (Sam, 2026-12-19: the check simulated the whole job again,
 /// ~6 of Simulate's 10 s on the sample plate, after Generate had simulated all but its last
 /// operation).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn kept_process(
     s: &Session,
     asked: &str,
@@ -6547,12 +6596,13 @@ pub(crate) fn kept_process(
     skipped: &[(String, String)],
     shapes: &[(String, Body)],
     bodies: &[(&str, &(dyn solidcraft_cam_sim::Obstacle + Sync))],
+    cell: Option<f64>,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
     let setups: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
     let spindles = super::manufacture_stock_check::spindles(mfg, &setups);
-    let options = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
+    let options = ProcessOptions { cell, model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = simulated_from(mfg, made);
@@ -6627,6 +6677,10 @@ pub(crate) fn kept_process(
         && let Some((setups, runs)) = from
     {
         let mut kept = stocks();
+        // A finer one is far bigger than the usual ones: one at a time.
+        if options.cell.is_some() {
+            kept.retain(|e| e.options.cell.is_none());
+        }
         kept.push(KeptStock {
             session: s.uid,
             setup: asked.to_string(),
@@ -6736,7 +6790,7 @@ fn kept_stock_after(s: &Session, id: &str) -> Option<Arc<ProcessEnds>> {
         shapes.extend(super::manufacture_stock_check::stock_shapes(&st, &mfg.setups.get(k)?.stock));
     }
     let kept = stocks();
-    kept.iter().rev().find(|e| e.session == s.uid && e.options.model == StockModel::Conservative && e.ran_all_of(&setups, &shapes, &runs)).map(|e| e.ends.clone())
+    kept.iter().rev().find(|e| e.session == s.uid && e.options.model == StockModel::Conservative && e.options.cell.is_none() && e.ran_all_of(&setups, &shapes, &runs)).map(|e| e.ends.clone())
 }
 
 /// Whether `op` is a Manual NC tool break check.
@@ -7446,13 +7500,15 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let raw = if bodies_read.is_none() {
         used.extend(super::manufacture_heights::bodies_read(op));
         used.extend(setup.stock.bodies());
-        if unresolved.is_empty() {
+        let gone = parts_gone(st, setup, op, &raw);
+        if unresolved.is_empty() && gone.is_empty() {
             raw
         } else {
             let mut raw = (*raw).clone();
             let at = raw.moves.first().map_or([0.0; 3], |m| m.to);
             let said = |u: super::manufacture_heights::Unresolved| FindingKind::HeightUnresolved { height: u.height.to_string(), why: u.why };
             raw.findings.extend(unresolved.into_iter().map(|u| Finding { at, kind: said(u) }));
+            raw.findings.extend(gone);
             Arc::new(raw)
         }
     } else {
@@ -7644,12 +7700,48 @@ fn strategy_toolpath(
         OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
         _ => None,
     };
+    // 3D Adaptive's rest on a stock big enough that the usual grid can't tell a finished wall from
+    // stock left on it reads what there is to cut by its columns, on a finer grid where it must.
+    // Everything that keeps the tool out of stock stays with the usual one.
+    let rests_at = match strategy {
+        Strategy::Adaptive3d { tolerance, rest: true, .. } => Some(*tolerance),
+        _ => None,
+    };
+    let mut finer = None;
+    let closer = match (rests_at, &before, &chain) {
+        (Some(tol), Some((usual, _)), Some(chain)) => {
+            let usual = usual.after_setup(&setup.id).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
+            match usual.as_ref().and_then(|left| Some((left.finer_cell(tol)?, left.cell()))) {
+                Some((cell, was)) if cell < was => {
+                    let clock = std::time::Instant::now();
+                    match stock_before_on(s, st, chain, si, oi, Some(cell), only_flag(stop)) {
+                        Ok((ends, _)) => {
+                            solidcraft_cam_surface::stage_times::print("3D toolpath: finer in-process stock for its walls", clock.elapsed().as_secs_f64());
+                            finer = Some(ends);
+                        }
+                        Err(why) if stopped(stop) => return Err(why),
+                        // As safe without it: it goes round the finished walls again.
+                        Err(_) => {}
+                    }
+                    finer.as_ref()
+                }
+                Some(_) => before.as_ref().map(|(ends, _)| ends),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let closer = closer
+        .and_then(|ends| ends.after_setup(&setup.id))
+        .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok())
+        .map(super::manufacture_surface::StockLeft::by_columns);
     let skipped = before.as_ref().map(|(_, k)| k.clone()).unwrap_or_default();
     let left = match before.as_ref().map(|(p, _)| {
         p.after_setup(&setup.id)
             .ok_or_else(|| "the simulation did not reach this setup".to_string())
             .and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane))
             .map(|left| left.with_blank(chain.as_deref().and_then(|c| blank_setup(mfg, c)), setup, work_plane))
+            .map(|left| left.with_closer(closer))
     }) {
         Some(Ok(left)) => Some(left),
         Some(Err(why)) if goes_on => {
@@ -7707,6 +7799,15 @@ fn strategy_toolpath(
     // did; of a finishing one all but its feeding down stands while the holes it asked about are
     // as they were.
     let stock = before.as_ref().and_then(|(p, skipped)| stock_read(p, &setup.id, skipped)).filter(|_| left.is_some());
+    // The finer one can tell apart cuts the usual one can't.
+    let stock = match &finer {
+        Some(finer) => stock.zip(stock_read(finer, &setup.id, &skipped)).map(|two| {
+            let mut h = DefaultHasher::new();
+            two.hash(&mut h);
+            h.finish()
+        }),
+        None => stock,
+    };
     let own = chain.as_ref().and_then(|_| own_key(s, op_id));
     let cut_before = oi > 0 || matches!(setup.stock, Stock::FromSetup { .. });
     let inputs = inputs_of(op, cut_setup, boxed.as_ref().map(|(_, why, part)| (why.as_slice(), *part)), &skipped, (cut_before, room));
@@ -7779,6 +7880,13 @@ fn strategy_toolpath(
                     let at = made.0.moves.first().map_or([0.0; 3], |m| m.to);
                     let text = format!("The box around the stock body was roughed: its own shape could not be read ({why})");
                     made.0.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                }
+                if let (Some(tol), Some(left)) = (rests_at, &left)
+                    && cut_before
+                    && !left.tells_walls(tol)
+                    && let Some(first) = made.0.moves.first()
+                {
+                    made.0.findings.push(Finding { at: first.to, kind: FindingKind::note(WALLS_AGAIN, &[]) });
                 }
                 if finishing {
                     // Made without the stock it should have read, or asked too much of it: not kept.

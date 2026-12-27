@@ -111,6 +111,10 @@ const RAYS: usize = 36;
 /// How much (radians) a pass may turn into the stock as it starts, from along the stock's edge.
 const TURN_IN: f64 = 1.45;
 
+/// The least stock (tool radii squared) by a place to begin that is worth trying when no other is any good:
+/// less is what a light load leaves along its passes, and is come to anyway.
+const ELSEWHERE: f64 = 0.1;
+
 /// How far (radians) a pass turns into the stock at its tightest without finding the load.
 const MOST_ROUND: f64 = 3.4;
 
@@ -722,6 +726,8 @@ struct Level<'a, K> {
     taken_at: Vec<u32>,
     /// In which [`TILE`]s any was taken since [`Level::off`] was last up to date.
     gone: Vec<bool>,
+    /// As much stock as this (sq mm) by a place is worth going to.
+    crumb: f64,
 }
 
 /// How a pass is held: the bite it aims at, the most it may take, and its tightest bend.
@@ -794,6 +800,7 @@ impl<'a, K: Regions> Level<'a, K> {
             whole: vec![Some(0); sq.nx.div_ceil(TILE) * sq.ny.div_ceil(TILE)],
             steps_off: [r - SLACK * size, r + size, r + gap + size, far].map(|d| ((d.max(0.0) / size) * (d.max(0.0) / size)).ceil() as usize),
             taken: 0,
+            crumb: ae * r,
             standing,
             far,
             been: Been::new(low, low + wide, r / 3.0),
@@ -1540,6 +1547,11 @@ impl<'a, K: Regions> Level<'a, K> {
         looked.filter(|n| self.marks.has(*n, LEFT) && self.sq.at(*n).dist(p) <= d).count()
     }
 
+    /// Whether more than a crumb (or that `share` of one) stands within reach of a tool in square `k`.
+    fn much_by(&self, k: usize, share: f64) -> bool {
+        (self.stock_by(k) * STOCK_APART * STOCK_APART) as f64 * self.sq.size * self.sq.size > share * self.crumb
+    }
+
     /// Which of the squares `run` has most stock by it ([`Level::stock_by`]), the first of those that
     /// have as much. Only the squares that may still have most are looked at again.
     fn most_stock(&mut self, run: &[usize]) -> Option<usize> {
@@ -1570,7 +1582,7 @@ impl<'a, K: Regions> Level<'a, K> {
     /// Where passes can begin: per stretch of the front, its end the stock lies ahead of on the
     /// right, and the way along the stock there. All the way round an island or a hole: where
     /// most stock lies.
-    fn starts(&mut self) -> Vec<(usize, Vec2)> {
+    fn starts(&mut self, elsewhere: Option<&[usize]>) -> Vec<(usize, Vec2)> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         self.asked += 1;
@@ -1588,14 +1600,25 @@ impl<'a, K: Regions> Level<'a, K> {
             if run.len() < 2 {
                 continue;
             }
-            let found = |k: &usize| self.front.get(k).copied().flatten().map(|(way, first)| (*k, way, first));
+            let run: Vec<(usize, Vec2, bool)> =
+                run.iter().filter_map(|k| self.front.get(k).copied().flatten().map(|(way, first)| (*k, way, first))).collect();
             let before = out.len();
-            out.extend(run.iter().filter_map(found).filter(|f| f.2).map(|f| (f.0, f.1)));
+            out.extend(run.iter().filter(|f| f.2).map(|f| (f.0, f.1)));
             if out.len() == before {
                 // Not at a corner of the stock, which a pass would go straight over.
-                let run: Vec<_> = run.iter().filter_map(found).collect();
                 let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>());
                 out.extend(most.map(|i| (run[i].0, run[i].1)));
+            }
+            // Tried in vain: where most stock lies farther along, more than a crumb of it.
+            if let Some(tried) = elsewhere {
+                let far = |k: usize, d: f64| tried.iter().all(|t| self.sq.at(*t).dist(self.sq.at(k)) >= d);
+                if out[before..].iter().all(|s| !far(s.0, 2.5 * self.sq.size)) {
+                    let run: Vec<_> = run.iter().filter(|f| far(f.0, self.r)).collect();
+                    let most = self.most_stock(&run.iter().map(|f| f.0).collect::<Vec<_>>());
+                    out.extend(
+                        most.map(|i| (run[i].0, run[i].1)).filter(|s| self.much_by(s.0, (0.25_f64).max(ELSEWHERE * self.r * self.r / self.crumb))),
+                    );
+                }
             }
         }
         out
@@ -2426,6 +2449,8 @@ pub struct Laid {
     /// At height 0.
     findings: Vec<Finding>,
     uncut: Vec<Region2>,
+    /// How much of the stock (sq mm) is left standing.
+    left: f64,
     told: Told,
 }
 
@@ -2467,6 +2492,9 @@ pub fn laid<K: Regions>(
     air: &[Region2],
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<Laid, ToolpathError> {
+    // With no ramp the tool comes down where it stands clear of the stock, as over an open bore.
+    let open = if air.is_empty() && entry.ramp_angle.is_none() { clear_of(kernel, area, material, cutter.radius, stop)? } else { Vec::new() };
+    let air = if open.is_empty() { air } else { &open };
     // The progress is this one's: the others are only looked at on a small level, so it stands at its
     // end for no longer than they take beside it.
     let straight = || cleared(kernel, area, material, cutter, ae, feeds, entry, stop, air, (&[], false), progress);
@@ -2498,9 +2526,10 @@ pub fn laid<K: Regions>(
     for (way, worth) in ways.zip([WORTH_IT, WORTH_FULL_WIDTH]) {
         match way {
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
-            Ok(Some(w)) if w.uncut.len() <= best.uncut.len() => {
+            // One that leaves more is none, however quick; one that leaves less is worth its time.
+            Ok(Some(w)) if w.left <= best.left + ae * r && (w.uncut.len() <= best.uncut.len() || w.left + ae * r < best.left) => {
                 let t = took_by(&w);
-                if t < (1.0 - worth) * took {
+                if t < (1.0 - worth) * took || w.left + ae * r < best.left {
                     (best, took) = (w, t);
                 }
             }
@@ -2510,10 +2539,28 @@ pub fn laid<K: Regions>(
     Ok(best)
 }
 
+/// Where in `area` the center of a tool of radius `r` stands clear of all of `material`, a little in from
+/// its edge. Nothing where that can't be worked out.
+fn clear_of<K: Regions>(kernel: &K, area: &[Region2], material: &[Region2], r: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    /// How far in, of the radius: no hair along the stock is a way down.
+    const IN: f64 = 0.02;
+    check_regions(area)?;
+    check_regions(material)?;
+    if !(r.is_finite() && r > 0.0) {
+        return Ok(Vec::new());
+    }
+    let open = crate::adaptive::grow(kernel, material, r, stop).and_then(|g| crate::adaptive::cut(kernel, area, &g));
+    match open.and_then(|o| if o.is_empty() { Ok(o) } else { crate::offset::offset_regions(kernel, &o, -IN * r) }) {
+        Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
+        Err(_) => Ok(Vec::new()),
+        Ok(o) => Ok(o),
+    }
+}
+
 /// How long `moves` take against each other, for picking between ways: links, and what is run over
 /// with no bite, always twice as fast as the cut, rapids five times. So the feeds typed on a
 /// toolpath do not change which way is taken.
-fn time(moves: &[Move], feeds: &Feeds) -> f64 {
+pub(crate) fn time(moves: &[Move], feeds: &Feeds) -> f64 {
     let mut from: Option<[f64; 3]> = None;
     let mut out = 0.0;
     let cutting = feeds.cutting;
@@ -2594,8 +2641,13 @@ fn cleared<K: Regions>(
         level.keep_in(first, if one_pass { 3.0 * ONE_PASS * r } else { 0.0 });
     }
     let mut early = !first.is_empty();
+    // Whether places farther along the stock are tried too, where a pass begins nowhere else.
+    let mut elsewhere = false;
     let limit = side_cut_angle(ae, r);
     let holds = [
+        // With more than half the tool in, under what the feed is slowed for and said; a little over it
+        // only where no pass begins else.
+        Hold { aim: limit, most: limit * if ae > r { 1.045 } else { 1.1 }, bend: BEND * r },
         Hold { aim: limit, most: limit * 1.1, bend: BEND * r },
         // Nowhere to begin under the load: a tight slot or a small hole. The feed is slowed there.
         Hold { aim: limit, most: std::f64::consts::PI, bend: 0.4 * BEND * r },
@@ -2625,11 +2677,11 @@ fn cleared<K: Regions>(
         told(level.taken);
         // The same as long as no stock was taken: what was tried in vain is left out below.
         if begin.0 != Some((level.taken, level.looked)) {
-            begin = (Some((level.taken, level.looked)), level.starts());
+            begin = (Some((level.taken, level.looked)), level.starts(None));
         }
-        let mut starts = begin.1.clone();
         let tried = vain.iter().filter(|v| v.1 == hard).map(|v| &v.0);
         let tried: Vec<usize> = tried.chain(&idle_at.0).copied().collect();
+        let mut starts = if elsewhere { level.starts(Some(&tried)) } else { begin.1.clone() };
         starts.retain(|(k, _)| !tried.iter().any(|v| level.sq.at(*v).dist(level.sq.at(*k)) < 2.5 * size));
         if early && one_pass {
             // Not back along the gap for what the pass left at its sides.
@@ -2639,7 +2691,7 @@ fn cleared<K: Regions>(
             if !idle_at.0.is_empty() && (level.taken - idle_at.1) as f64 * size * size > ae * r {
                 idle_at.1 = level.taken;
                 let before = idle_at.0.len();
-                idle_at.0.retain(|k| (level.stock_by(*k) * STOCK_APART * STOCK_APART) as f64 * size * size <= ae * r);
+                idle_at.0.retain(|k| !level.much_by(*k, 1.0));
                 if idle_at.0.len() < before {
                     hard = 0;
                     continue;
@@ -2654,6 +2706,11 @@ fn cleared<K: Regions>(
                 idle_at.0.clear();
                 level.keep_in(area, 0.0);
                 vain.clear();
+                hard = 0;
+                continue;
+            }
+            if !elsewhere && !(vain.is_empty() && idle_at.0.is_empty()) {
+                elsewhere = true;
                 hard = 0;
                 continue;
             }
@@ -2689,12 +2746,38 @@ fn cleared<K: Regions>(
                     continue;
                 }
             };
-            let n = (TAU * h / (STEP * r)).ceil().max(1.0) as usize;
-            let points: Vec<Vec2> = (0..=n).map(|i| c + Vec2::from_angle(TAU * i as f64 / n as f64) * h).collect();
-            for p in &points {
-                level.mark(*p);
+            let round = |level: &mut Level<K>, c: Vec2, h: f64| {
+                let n = (TAU * h / (STEP * r)).ceil().max(1.0) as usize;
+                let points: Vec<Vec2> = (0..=n).map(|i| c + Vec2::from_angle(TAU * i as f64 / n as f64) * h).collect();
+                for p in &points {
+                    level.mark(*p);
+                }
+                level.refresh_along(&points);
+                points
+            };
+            // With no ramp the tool comes down over an open bore it only just fits in, where a pass can go
+            // on from there.
+            let over = crate::adaptive::Ways { radii: &radii, standing: entry.ramp_angle.is_none().then_some(material) };
+            let bore = match over.standing.map(|_| crate::adaptive::entry(&pieces[g], r, over, stop)) {
+                Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled),
+                Some(Ok(e)) if e != (c, h) => Some((e, round(&mut level, e.0, e.1))),
+                _ => None,
+            };
+            // A slot first that comes down into the stock is no way where the whole area has a clear place.
+            if early && bore.is_none() && over.standing.is_some() {
+                for piece in area {
+                    let usual = crate::adaptive::entry(piece, r, crate::adaptive::Ways::of(&radii), stop);
+                    if let (Ok(a), Ok(b)) = (usual, crate::adaptive::entry(piece, r, over, stop))
+                        && a != b
+                    {
+                        return Err(ToolpathError::NoGeometry);
+                    }
+                }
             }
-            level.refresh_along(&points);
+            let ((c, h), points) = match bore {
+                Some(b) if !level.starts(None).is_empty() => b,
+                _ => ((c, h), round(&mut level, c, h)),
+            };
             at = points.last().copied();
             let round = crate::geom2::split_full_circles(vec![Seg2::Arc { center: c, radius: h, start: 0.0, sweep: TAU }]);
             cut.push((Run { link: false, lifted: true, down: Some((c, h)), points: Vec::new(), open: Vec::new() }, round));
@@ -2782,6 +2865,7 @@ fn cleared<K: Regions>(
         let far = |k: usize| points.iter().step_by(4).chain(points.last()).all(|p| p.dist(level.sq.at(k)) > TRIED_AGAIN * r);
         vain.retain(|v| far(v.0));
         hard = 0;
+        elsewhere = false;
         walls_done = false;
         asked_again = false;
     }
@@ -2878,7 +2962,9 @@ fn cleared<K: Regions>(
         uncut.push(boxed(round.0 - Vec2::new(r, r), round.1 + Vec2::new(r, r)));
     }
     let mut told_shut = Vec::new();
+    let mut left = 0.0;
     for group in groups(&level) {
+        left += group.len() as f64 * size * size;
         let (mut lo, mut hi) = (level.sq.at(group[0]), level.sq.at(group[0]));
         for &k in &group {
             let p = level.sq.at(k);
@@ -2912,7 +2998,7 @@ fn cleared<K: Regions>(
         run.points.truncate(1);
         run.points.shrink_to_fit();
     }
-    Ok(Laid { cut, slowed, findings, uncut, told })
+    Ok(Laid { cut, slowed, findings, uncut, left, told })
 }
 
 impl Laid {

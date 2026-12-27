@@ -1515,6 +1515,76 @@ fn a_low_hop_beside_a_deep_step_goes_up_to_reach_a_clear_way_down() {
     assert_eq!(moves.len(), 4, "{moves:?}");
 }
 
+/// A low hop goes over the stock an operation before left, never fed through it however little
+/// stands in the way, and up to the link height where that is quicker or the stock can't be told.
+#[test]
+fn a_low_hop_goes_over_the_stock_left_by_the_tool_before() {
+    let link = |to: [f64; 3]| Move { role: MoveRole::Link, ..rapid(to) };
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+    // From one pass over to the next, 1 up: the height and the feed it goes across at.
+    let across = |tops: StockTops<'_>| {
+        let mut moves = vec![
+            rapid([-9.0, 0.0, 40.0]),
+            line([0.0, 0.0, 0.0]),
+            link([0.0, 0.0, 1.0]),
+            link([4.0, 0.0, 1.0]),
+            line([4.0, 0.0, 0.0]),
+            rapid([4.0, 0.0, 40.0]),
+        ];
+        feed_into_stock(&mut moves, &tops, 1.0, FINISH_FROM, 1000.0, 300.0);
+        let way = moves.windows(2).skip(1).find(|w| w[1].to[0] > w[0].to[0] + 3.0).unwrap_or_else(|| panic!("{moves:?}"));
+        assert_eq!(way[0].to[2], way[1].to[2], "{moves:?}");
+        (way[1].to[2], way[1].kind == MoveKind::Rapid, way[1].feed)
+    };
+    // A strip between the two passes, as tall as said.
+    let strip = |tall: f64| StockTops::Given(Box::new(move |x: f64, _: f64, r: f64| Some(Some(if (x - 2.0).abs() <= r { tall } else { 0.0 }))));
+    assert_eq!(across(strip(0.5)), (1.0, false, hop::link_feed(1000.0)), "clear of it: as low as it was");
+    // Just under the tip, just over it, and well over it.
+    for tall in [0.9, 1.1, 5.0] {
+        let (z, rapid, feed) = across(strip(tall));
+        assert!((z - tall - SIDEWAYS_CLEAR).abs() < 1e-3 && !rapid && feed == hop::link_feed(1000.0), "{tall}: {z} {rapid} {feed}");
+    }
+    assert_eq!(across(strip(39.0)), (40.0, true, 0.0), "too tall to be worth it");
+    let hidden = StockTops::Given(Box::new(|x: f64, _: f64, _: f64| if x > 3.0 { Some(Some(0.0)) } else { None }));
+    assert_eq!(across(hidden).0, 40.0, "not known");
+}
+
+/// After a low hop the tool comes down on the pass's own path only where the pass runs straight
+/// there: on a bend the straight way across cuts the corner, and a clamp may stand inside it.
+#[test]
+fn a_low_hop_cuts_no_corner_of_the_pass_it_comes_down_on() {
+    let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0, role: Default::default() };
+    // A wall's leftover from x 4 on: the pass starts beside it and is clear of it from about x 3 on.
+    let wall = |reach: f64| move |x: f64, _: f64, r: f64| Some(Some(if x + reach * r > 4.0 { 6.0 } else { 0.0 }));
+    // Down at `z` on the way to the pass: where the tool first comes down to it.
+    let down_at = |role: MoveRole, pass: &[Move]| {
+        let tops = StockTops::GivenWhole(Box::new(wall(0.0)), Box::new(wall(1.0)));
+        let mut moves = vec![rapid([-9.0, 0.0, 9.0]), Move { role, ..rapid([3.9, 0.0, 9.0]) }, Move { role, ..rapid([3.9, 0.0, 1.0]) }];
+        moves.extend_from_slice(pass);
+        feed_into_stock(&mut moves, &tops, 1.0, FINISH_FROM, 1000.0, 300.0);
+        moves.iter().find(|m| m.to[2] <= 1.0).unwrap().to
+    };
+    let straight = [line([3.5, 0.0, 1.0]), line([-4.0, 0.0, 1.0])];
+    let bent = [line([3.9, 0.3, 1.0]), line([-4.0, 0.3, 1.0])];
+    let arc = [
+        Move { kind: MoveKind::Arc { center: [2.9, 0.0, 1.0], normal: [0.0, 0.0, 1.0], ccw: true }, ..line([2.9, 1.0, 1.0]) },
+        line([-4.0, 1.0, 1.0]),
+    ];
+    for role in [MoveRole::Link, MoveRole::Auto] {
+        let at = down_at(role, &straight);
+        assert!(at[0] < 3.0 && at[1] == 0.0, "{role:?}: {at:?}");
+    }
+    for pass in [&bent, &arc] {
+        // From the link height the corner is far below.
+        let high = down_at(MoveRole::Auto, pass);
+        assert!(high[1] > 0.2, "{high:?}");
+        // Beside the start at most, never over on the pass past the bend.
+        let low = down_at(MoveRole::Link, pass);
+        assert!(low[1].abs() < 1e-9 || (low[0] - 3.9).hypot(low[1]) <= 0.5 + 1e-9, "{low:?}");
+        assert!(low != high, "{low:?}");
+    }
+}
+
 /// Bill (2026-12-18): a pass start beside a wall's leftover, clear of it as read inside
 /// the leftover band but not over the whole disc, is not rapided down beside it: the tool comes
 /// down in a column on the pass's own path a little way on, clear of the whole disc, and feeds
@@ -1703,7 +1773,9 @@ fn a_low_hop_crosses_at_a_feed_beside_a_boss() {
     assert_eq!(high[1].kind, MoveKind::Rapid);
     // Over stock in the way: up, across at a feed, down.
     let wall = StockTops::Given(Box::new(|x: f64, _, r: f64| Some(Some(if (x - 25.0).abs() <= r { 10.0 } else { 0.0 }))));
+    // The link height here too far up to be the quicker way.
     let mut moves = hop;
+    moves[0].to[2] = 400.0;
     feed_into_stock(&mut moves, &wall, 0.125 * inch, FINISH_FROM, 1143.0, 300.0);
     let mut at = moves[0].to;
     for m in &moves[1..] {
@@ -1809,6 +1881,51 @@ fn a_finishs_rapids_see_stock_only_the_shank_or_the_holder_would_meet() {
     assert_eq!(across(12.26), (0, 12.26));
 }
 
+/// A finish beside stock taller than its stick-out, held against the stock check: read for the
+/// cutter alone the way down stays a rapid and takes the holder through the stock; read for the
+/// whole tool it is fed there, and the check still says that the holder rubs.
+#[test]
+fn a_finishs_rapid_down_beside_tall_stock_never_takes_the_holder_through_it() {
+    use solidcraft_cam_sim::{EventKind, ToolPart};
+    let (s, setup_id) = boss();
+    let setup = s.doc.manufacture.setup(&setup_id).unwrap();
+    let mut tool: solidcraft_doc::manufacture::model::Tool = serde_json::from_value(end_mill()).unwrap();
+    tool.kind = solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
+    (tool.diameter, tool.shaft_diameter, tool.corner_radius) = (6.0, 6.0, 3.0);
+    (tool.flute_length, tool.shoulder_length, tool.body_length) = (10.0, 10.0, 10.0);
+    let nose = json!({"height": 50.0, "lower_diameter": 28.0, "upper_diameter": 28.0});
+    tool.holder = Some(serde_json::from_value(json!({"description": "Holder", "product_id": null, "segments": [nose]})).unwrap());
+    let blank = || solidcraft_cam_sim::DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.25).unwrap();
+    // The wall is at X 0, the tool a millimetre off it, its tip at 2: the holder is 8 under the top.
+    let hits = |whole: bool| {
+        let stock = solidcraft_cam_sim::process::InProcessStock { dexels: blank(), frame: solidcraft_math::Rigid3::IDENTITY };
+        let left = StockLeft::new(&stock, setup, None).unwrap();
+        let cutter = StockTops::Left(&left);
+        let line = |to: [f64; 3]| Move { kind: MoveKind::Linear, feed: 1000.0, ..rapid(to) };
+        let mut moves = vec![rapid([-4.0, 10.0, 60.0]), rapid([-4.0, 10.0, 2.0]), line([-4.0, 30.0, 2.0]), rapid([-4.0, 30.0, 60.0])];
+        let wider = if whole { wider_parts(&tool) } else { Vec::new() };
+        let tops = StockTops::WholeTool { cutter: &cutter, wider, highest: None };
+        feed_into_stock(&mut moves, &tops, 3.0, FINISH_FROM, 1000.0, 300.0);
+        let toolpath = Toolpath {
+            operation: "finish".into(),
+            tool: "T1".into(),
+            spindle_rpm: 10000.0,
+            coolant: solidcraft_doc::manufacture::model::Coolant::Flood,
+            work_plane: None,
+            moves,
+            findings: Vec::new(),
+            control_profile: None,
+        };
+        let report = solidcraft_cam_sim::simulate(&toolpath, &tool, &mut blank(), &solidcraft_cam_sim::SimOptions::default()).unwrap();
+        let count = |kind: EventKind| report.events.iter().filter(|e| e.kind == kind).count();
+        (count(EventKind::RapidIntoStock { part: ToolPart::Holder }), count(EventKind::StockCollision { part: ToolPart::Holder }))
+    };
+    let (rapids, _) = hits(false);
+    assert!(rapids > 0, "the holder goes through the stock at a rapid, or this shows nothing");
+    let (rapids, rubs) = hits(true);
+    assert!(rapids == 0 && rubs > 0, "{rapids} rapids and {rubs} feeds through the stock");
+}
+
 /// The end's rise of a ball lowers what stands under the ball, never what the shank or holder would
 /// meet; no part is looked under that starts over all the stock; stock that can't be told there is
 /// never taken for clear.
@@ -1838,7 +1955,12 @@ fn the_wider_parts_of_a_tool_are_its_shank_and_the_holders_steps() {
     let mut tool: solidcraft_doc::manufacture::model::Tool = serde_json::from_value(end_mill()).unwrap();
     (tool.diameter, tool.shaft_diameter, tool.flute_length, tool.shoulder_length, tool.body_length) = (6.0, 10.0, 12.0, 12.0, 40.0);
     let step = |height: f64, lower: f64, upper: f64| json!({"height": height, "lower_diameter": lower, "upper_diameter": upper});
-    tool.holder = Some(serde_json::from_value(json!({"description": "Holder", "product_id": null, "segments": [step(5.0, 20.0, 20.0), step(30.0, 16.0, 16.0), step(9.0, 50.0, 50.0)]})).unwrap());
+    tool.holder = Some(
+        serde_json::from_value(
+            json!({"description": "Holder", "product_id": null, "segments": [step(5.0, 20.0, 20.0), step(30.0, 16.0, 16.0), step(9.0, 50.0, 50.0)]}),
+        )
+        .unwrap(),
+    );
     // The shank, the holder's nose and its flange; not the slimmer body between them.
     assert_eq!(wider_parts(&tool), [(12.0, 2.0), (40.0, 7.0), (75.0, 22.0)]);
     (tool.shaft_diameter, tool.holder) = (6.0, None);
@@ -2338,4 +2460,190 @@ fn how_long_a_stop_takes() {
         }
         at += v("STEP", 0.5);
     }
+}
+
+/// The grid rest roughing asks for goes by the size of the stock and the tolerance alone: none on
+/// a small one, a third of a mm on a big one, and none past the most columns.
+#[test]
+fn a_finer_stock_is_asked_for_where_it_tells_a_finished_wall_and_none_past_the_most_columns() {
+    let of = |x: f64, y: f64| {
+        let cell = (x * y / 250_000.0).sqrt();
+        let dexels = solidcraft_cam_sim::DexelStock::boxed([0.0; 3], [x, y, 10.0], cell).unwrap();
+        solidcraft_cam_sim::InProcessStock { dexels, frame: Rigid3::IDENTITY }
+    };
+    let setup = |x_axis: [f64; 3]| {
+        let mut setup = boss().0.doc.manufacture.setups[0].clone();
+        (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis) = ([0.0; 3], x_axis, [0.0, 0.0, 1.0]);
+        setup
+    };
+    let square = setup([1.0, 0.0, 0.0]);
+    let asked = |s: &solidcraft_cam_sim::InProcessStock, setup: &Setup| StockLeft::new(s, setup, None).unwrap().finer_cell(0.1);
+    assert_eq!(asked(&of(100.0, 100.0), &square), None, "a small one is told as it is");
+    let big = of(600.0, 500.0);
+    let cell = asked(&big, &square).expect("a finer grid");
+    assert!(cell > 0.3 && cell < 0.36, "{cell}");
+    let by = StockLeft::new(&big, &square, None).unwrap();
+    assert!(!by.tells_walls(0.1));
+    assert_eq!(asked(&of(1000.0, 900.0), &square), None, "past the most columns");
+    // Turned a tenth of a degree the section is sampled, in more squares than it takes.
+    let (sin, cos) = 0.1_f64.to_radians().sin_cos();
+    assert_eq!(asked(&big, &setup([cos, sin, 0.0])), None);
+}
+
+/// Two picked loops that share an edge: every 3D toolpath cuts the space between them.
+#[test]
+fn a_boundary_of_loops_that_share_an_edge_is_cut_between_them() {
+    let (mut s, setup) = boss();
+    let sq = |x0: f64, y0: f64, x1: f64, y1: f64| json!([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    let region = json!({"boundary": "region", "loops": [sq(2.0, 2.0, 38.0, 38.0), sq(2.0, 2.0, 12.0, 38.0)]});
+    let mut kind = steep_shallow();
+    kind["boundary"] = region;
+    for by in ["center", "contact"] {
+        kind["boundary_by"] = json!(by);
+        let op = add_op(&mut s, &setup, kind.clone());
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let xs: Vec<f64> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[0]).collect();
+        let (lo, hi) = (xs.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        assert!(!xs.is_empty() && hi > 30.0, "{by}: nothing was cut");
+        assert!(by == "contact" || lo > 12.0 - 0.01, "{by}: the island was cut into, at {lo}");
+    }
+}
+
+/// 3D Adaptive stays out of a loop drawn inside its boundary, whichever way round that loop runs.
+#[test]
+fn a_3d_adaptive_stays_out_of_a_loop_inside_its_boundary() {
+    let (mut s, setup) = boss();
+    let mut lengths = Vec::new();
+    for turned in [None, Some(false), Some(true)] {
+        let mut loops = vec![vec![[-3.0, -3.0], [43.0, -3.0], [43.0, 43.0], [-3.0, 43.0]]];
+        let mut inner = vec![[1.0, 12.0], [8.0, 12.0], [8.0, 28.0], [1.0, 28.0]];
+        if turned == Some(true) {
+            inner.reverse();
+        }
+        if turned.is_some() {
+            loops.push(inner);
+        }
+        let mut kind = adaptive(json!([]));
+        kind["boundary"] = json!({"boundary": "region", "loops": loops});
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        let low = t.moves.iter().map(|m| m.to[2]).fold(f64::MAX, f64::min);
+        let cut = |m: &&solidcraft_doc::manufacture::model::Move| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < low + 0.01;
+        let within = t.moves.iter().filter(cut).filter(|m| m.to[0] > 1.1 && m.to[0] < 7.9 && m.to[1] > 12.1 && m.to[1] < 27.9).count();
+        lengths.push(within);
+    }
+    assert!(lengths[0] > 0 && lengths[1..] == [0, 0], "{lengths:?}");
+}
+
+/// A drawn boundary by the contact point: the boss's sides are cut where the tool touches them
+/// inside the line, its center a radius past it; the same boundary for the center cuts none of
+/// them. A file says which only where it isn't the center.
+#[test]
+fn a_boundary_by_the_contact_point_cuts_the_walls_that_stand_inside_it() {
+    let (mut s, setup) = boss();
+    let region = json!({"boundary": "region", "loops": [[[14.0, 14.0], [26.0, 14.0], [26.0, 20.0], [14.0, 20.0]]]});
+    let mut kind = steep_shallow();
+    kind["boundary"] = region;
+    for strategy in ["contour3d", "steep_shallow3d"] {
+        kind["strategy"] = json!(strategy);
+        let mut sides = |by: Option<&str>| -> Vec<[f64; 3]> {
+            let mut kind = kind.clone();
+            if let Some(by) = by {
+                kind["boundary_by"] = json!(by);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+            let saved = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi]).unwrap().to_string();
+            assert_eq!(saved.contains("boundary_by"), by == Some("contact"), "{saved}");
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            t.moves
+                .iter()
+                .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }))
+                .map(|m| m.to)
+                .filter(|p| off_boss(*p) > 4.9)
+                .collect()
+        };
+        assert!(sides(None).is_empty() && sides(Some("center")).is_empty(), "{strategy}: the center stays inside the line");
+        let cut = sides(Some("contact"));
+        let far = |k: usize| cut.iter().fold([f64::MAX, f64::MIN], |b, p| [b[0].min(p[k]), b[1].max(p[k])]);
+        let ([x0, x1], [y0, y1]) = (far(0), far(1));
+        assert!(
+            (x0 - 10.0).abs() < 0.1 && (x1 - 30.0).abs() < 0.1 && (y0 - 10.0).abs() < 0.1 && (y1 - 20.0).abs() < 0.2,
+            "{strategy}: {x0} {x1} {y0} {y1}"
+        );
+    }
+}
+
+/// Slopes from 85 to 90 degrees finish the boss's sides alone, from 0 to 30 only what is flat, with
+/// every strategy that has them; a file says the slopes only where not all of them are asked for.
+#[test]
+fn a_finish_held_to_steep_or_to_flat_slopes_leaves_the_rest_alone() {
+    let (mut s, setup) = boss();
+    for strategy in ["steep_shallow3d", "parallel3d"] {
+        for (from, to) in [(0.0f64, 90.0f64), (85.0, 90.0), (0.0, 30.0)] {
+            let mut kind = steep_shallow();
+            kind["strategy"] = json!(strategy);
+            if strategy == "parallel3d" {
+                kind.as_object_mut().unwrap().remove("slope");
+                kind["angle"] = json!(0.0);
+            }
+            if from > 0.0 {
+                kind["slope_from"] = json!(from.to_radians());
+            }
+            if to < 90.0 {
+                kind["slope_to"] = json!(to.to_radians());
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+            let saved = serde_json::to_value(&s.doc.manufacture.setups[si].operations[oi]).unwrap().to_string();
+            assert_eq!([saved.contains("slope_from"), saved.contains("slope_to")], [from > 0.0, to < 90.0], "{saved}");
+            let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+            let cut: Vec<[f64; 3]> = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to).collect();
+            // Beside a side, between the plate and the boss's top; on the plate well off the boss; on its top.
+            let side = cut.iter().filter(|p| (off_boss(**p) - 5.0).abs() < 0.3 && p[2] > 11.0 && p[2] < 19.0).count();
+            let plate = cut.iter().filter(|p| off_boss(**p) > 7.0 && p[2] < 10.2).count();
+            // A row over the top may be one straight cut with both its ends past the edge.
+            let over_top = |w: &&[Move]| {
+                let (a, b) = (w[0].to, w[1].to);
+                let level = [a, b].iter().all(|p| (p[2] - 20.0).abs() < 0.2);
+                w[1].kind == MoveKind::Linear && level && off_boss([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 20.0]) < 4.0
+            };
+            let top = t.moves.windows(2).filter(over_top).count();
+            let what = format!("{strategy} from {from} to {to}: {side} beside, {plate} on the plate, {top} on top");
+            assert_eq!([plate > 0, top > 0], [from == 0.0; 2], "{what}");
+            // Parallel climbs a side only where its rows cross it.
+            assert!(if to < 90.0 { side == 0 } else { side > 0 || strategy == "parallel3d" }, "{what}");
+        }
+    }
+    // A range the wrong way round is refused.
+    let mut kind = steep_shallow();
+    kind["slope_from"] = json!(1.0);
+    kind["slope_to"] = json!(0.5);
+    let op = json!({"setup": setup, "tool": "T1", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    assert!(s.execute("cam.operation.create", &op).is_err());
+}
+
+/// Shallow passes that follow the edge go round the boss in loops, not in straight rows across.
+#[test]
+fn shallow_passes_that_follow_the_edge_go_round_the_boss() {
+    let (mut s, setup) = boss();
+    let mut round = |follow: bool| {
+        let mut kind = steep_shallow();
+        if follow {
+            kind["shallow_passes"] = json!("follow_edge");
+        }
+        let op = add_op(&mut s, &setup, kind);
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        // Of the feed on the plate: how much runs along Y beside the boss's two sides in X.
+        let (mut along, mut all) = (0.0, 0.0);
+        for w in t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[1].to[2] < 10.2 && w[0].to[2] < 10.2) {
+            let (dx, dy) = ((w[1].to[0] - w[0].to[0]).abs(), (w[1].to[1] - w[0].to[1]).abs());
+            all += dx.hypot(dy);
+            along += dy;
+        }
+        assert!(all > 100.0, "{follow}: {all} mm on the plate");
+        along / all
+    };
+    let (rows, loops) = (round(false), round(true));
+    assert!(rows < 0.4 && loops > 0.4 && loops < 0.6, "straight {rows}, round {loops}");
 }

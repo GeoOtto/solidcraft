@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{Move, MoveKind, Setup, Stock, Tool, Toolpath, Wcs};
+use solidcraft_math::prelude::*;
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
@@ -1826,6 +1827,64 @@ impl StockView<'_> {
         Ok(regions_of(&marked, nx, ny, lo, tol))
     }
 
+    /// Whether the view stands square on the stock: straight down its Z or straight up it, with X
+    /// and Y along the stock's, either way round. A turn worked out from a setup's own axes may be
+    /// off by its last digits.
+    #[must_use]
+    pub fn square_on(&self) -> bool {
+        let t = &self.to_stock;
+        [t.x, t.y, t.z].iter().all(|a| [a.x, a.y, a.z].iter().filter(|c| c.abs() > 1e-12).count() == 1) && t.z.z.abs() > 0.5
+    }
+
+    /// As [`StockView::section_between`] with no sample squares: the squares of the stock's own
+    /// columns that have material anywhere in the band, so a Conservative stock's section shows at
+    /// most [`conservative_skin`] more than its real material across, and nothing on top. `None` in
+    /// a view that isn't [`StockView::square_on`].
+    ///
+    /// # Errors
+    /// [`SimError::Option`] for a height that isn't a finite number, or `low` above `high`.
+    pub fn section_of_columns(&self, low: f64, high: f64) -> Result<Option<Vec<Region2>>, SimError> {
+        let low = crate::finite("low", low)?;
+        let high = crate::finite("high", high)?;
+        if low > high {
+            return Err(SimError::Option { name: "low", why: format!("{low} is above high {high}") });
+        }
+        let s = self.stock;
+        let (cnx, cny) = s.dims();
+        if !self.square_on() {
+            return Ok(None);
+        }
+        if cnx == 0 || cny == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let t = &self.to_stock;
+        let (za, zb) = (t.point(Vec3::new(0.0, 0.0, low)).z, t.point(Vec3::new(0.0, 0.0, high)).z);
+        let (band_lo, band_hi) = (za.min(zb), za.max(zb));
+        let along = t.x.x.abs() > 0.5;
+        // Which column stands at a place along a view axis, counted from the view's low side.
+        let place = |k: usize, n: usize, up: bool| if up { k } else { n - 1 - k };
+        let (nx, ny) = if along { (cnx, cny) } else { (cny, cnx) };
+        let marked = solidcraft_cam_par::map(ny, |b| {
+            (0..nx)
+                .map(|a| {
+                    let (i, j) = if along {
+                        (place(a, cnx, t.x.x > 0.0), place(b, cny, t.y.y > 0.0))
+                    } else {
+                        (place(b, cnx, t.y.x > 0.0), place(a, cny, t.x.y > 0.0))
+                    };
+                    s.column(i, j).iter().any(|&(lo, hi)| lo <= band_hi && hi >= band_lo)
+                })
+                .collect::<Vec<bool>>()
+        })
+        .concat();
+        // The grid's corners in the view.
+        let up = self.to_stock.inverse();
+        let half = 0.5 * s.cell();
+        let ((x0, y0), (x1, y1)) = (s.center(0, 0), s.center(cnx - 1, cny - 1));
+        let (p, q) = (up.point(Vec3::new(x0 - half, y0 - half, 0.0)), up.point(Vec3::new(x1 + half, y1 + half, 0.0)));
+        Ok(Some(regions_of(&marked, nx, ny, Vec2::new(p.x.min(q.x), p.y.min(q.y)), s.cell())))
+    }
+
     /// Whether the view looks straight down the stock's own Z, or straight up it (a flipped
     /// setup), exactly (turned about it at most): then a point's height in the stock is its
     /// height in the view moved by the shift (turned over when flipped), and its XY in one does
@@ -1948,48 +2007,71 @@ impl StockView<'_> {
             }
             return marked;
         }
-        let row = |b: usize| -> Vec<bool> {
-            (0..nx)
-                .map(|a| {
-                    let (u0, v0) = (lo.x + a as f64 * tol, lo.y + b as f64 * tol);
-                    // The square's box in the stock's frame.
-                    let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-                    let mut qhi = -qlo;
-                    for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
-                        for z in [low, high] {
-                            let p = t.point(Vec3::new(u0 + du, v0 + dv, z));
-                            qlo = qlo.min(p);
-                            qhi = qhi.max(p);
-                            if straight {
-                                // The other height moves the corner along the stock's Z only.
-                                break;
-                            }
-                        }
+        // Whether the sample square at `(u0, v0)` touches material between these two heights.
+        let touches = |[u0, v0]: [f64; 2], [low, high]: [f64; 2]| -> bool {
+            // The square's box in the stock's frame.
+            let mut qlo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut qhi = -qlo;
+            for (du, dv) in [(0.0, 0.0), (tol, 0.0), (0.0, tol), (tol, tol)] {
+                for z in [low, high] {
+                    let p = t.point(Vec3::new(u0 + du, v0 + dv, z));
+                    qlo = qlo.min(p);
+                    qhi = qhi.max(p);
+                    if straight {
+                        // The other height moves the corner along the stock's Z only.
+                        break;
+                    }
+                }
+            }
+            if straight {
+                qlo.z = band_lo;
+                qhi.z = band_hi;
+            }
+            // Columns whose grown box can overlap it: centres within the growth of it.
+            if qhi.x + g < c0 - 1e-9 || qhi.y + g < d0 - 1e-9 {
+                return false;
+            }
+            let (i0, i1) = (ri(qlo.x - g, c0, cnx, false), ri(qhi.x + g, c0, cnx, true));
+            let (j0, j1) = (ri(qlo.y - g, d0, cny, false), ri(qhi.y + g, d0, cny, true));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let (x, y) = s.center(i, j);
+                    if x + g < qlo.x || x - g > qhi.x || y + g < qlo.y || y - g > qhi.y {
+                        continue;
                     }
                     if straight {
-                        qlo.z = band_lo;
-                        qhi.z = band_hi;
-                    }
-                    // Columns whose grown box can overlap it: centres within the growth of it.
-                    if qhi.x + g < c0 - 1e-9 || qhi.y + g < d0 - 1e-9 {
-                        return false;
-                    }
-                    let (i0, i1) = (ri(qlo.x - g, c0, cnx, false), ri(qhi.x + g, c0, cnx, true));
-                    let (j0, j1) = (ri(qlo.y - g, d0, cny, false), ri(qhi.y + g, d0, cny, true));
-                    for j in j0..=j1 {
-                        for i in i0..=i1 {
-                            let (x, y) = s.center(i, j);
-                            if x + g < qlo.x || x - g > qhi.x || y + g < qlo.y || y - g > qhi.y {
-                                continue;
-                            }
-                            if straight {
-                                if in_band.get(j * cnx + i).copied().unwrap_or(false) {
-                                    return true;
-                                }
-                            } else if s.column(i, j).iter().any(|&(za, zb)| za - gz <= qhi.z && zb + gz >= qlo.z) {
-                                return true;
-                            }
+                        if in_band.get(j * cnx + i).copied().unwrap_or(false) {
+                            return true;
                         }
+                    } else if s.column(i, j).iter().any(|&(za, zb)| za - gz <= qhi.z && zb + gz >= qlo.z) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        // In a tilted view a square's box leans over in the stock's frame, so its box there is
+        // wider the taller the band: a wall an earlier tool cut 3 mm deep showed half a millimetre
+        // too thick from 10 degrees over. So a band that touches is halved until each part leans
+        // by half a square at most, and one of them has to touch.
+        let lean = if straight { 0.0 } else { t.vector(Vec3::Z).x.det_hypot(t.vector(Vec3::Z).y) };
+        let row = |b: usize| -> Vec<bool> {
+            let mut parts = Vec::new();
+            (0..nx)
+                .map(|a| {
+                    let corner = [lo.x + a as f64 * tol, lo.y + b as f64 * tol];
+                    parts.clear();
+                    parts.push([low, high]);
+                    while let Some([l, h]) = parts.pop() {
+                        if !touches(corner, [l, h]) {
+                            continue;
+                        }
+                        let mid = 0.5 * (l + h);
+                        if lean * (h - l) <= 0.5 * tol || mid <= l || mid >= h {
+                            return true;
+                        }
+                        parts.push([l, mid]);
+                        parts.push([mid, h]);
                     }
                     false
                 })

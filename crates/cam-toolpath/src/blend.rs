@@ -230,7 +230,8 @@ pub(crate) fn blend_band(piece: &Region2, ends: &Ends, r: f64, s: f64, round: f6
 
 /// [`passes_between`] as round as it can be had: toward circles and with its corners rounded to
 /// `round` first, plain last. Mostly the first way does. Where it doesn't, the rest are worked out
-/// side by side, and the first of them in that order is taken.
+/// side by side (one by one where there is a single core), and the first of them in that order is
+/// taken.
 fn roundest_between(grid: &Grid<'_>, ends: &Ends, r: f64, s: f64, round: f64, stop: Stop) -> Result<Option<Vec<Pass>>, ToolpathError> {
     let sm = SMOOTH_ROUNDS * round;
     let made = |(circle, round, smooth): (f64, f64, f64)| passes_between(grid, ends, r, s, round, smooth, circle, stop);
@@ -238,6 +239,9 @@ fn roundest_between(grid: &Grid<'_>, ends: &Ends, r: f64, s: f64, round: f64, st
         return Ok(Some(made));
     }
     let rest = [(CIRCLE_SHARE, 0.0, sm), (CIRCLE_SHARE, 0.0, 0.0), (0.0, round, sm), (0.0, 0.0, sm), (0.0, 0.0, 0.0)];
+    if solidcraft_cam_par::threads() < 2 {
+        return rest.into_iter().find_map(|way| made(way).transpose()).transpose();
+    }
     let tried = solidcraft_cam_par::map(rest.len(), |i| rest.get(i).map_or(Ok(None), |way| made(*way)));
     tried.into_iter().find_map(Result::transpose).transpose()
 }

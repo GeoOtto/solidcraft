@@ -68,6 +68,42 @@ fn model_version() -> u32 {
     solidcraft_cam_model::MODEL_VERSION
 }
 
+/// The keys a design body's bare name is saved under in a setup. (`bodies` is a fixture model's own.)
+const BODY_KEYS: [&str; 4] = ["part_bodies", "fixture_bodies", "body", "also"];
+
+/// Puts the new names of `renames` in `saved`, a part of a saved setup kept under `key`: a body's bare
+/// name, and a pick, `<body>::<face or edge>`. A library fixture names the bodies of its own model, so
+/// those stay. Whether any changed.
+fn follow_bodies(saved: &mut serde_json::Value, key: &str, renames: &std::collections::HashMap<&str, &str>) -> bool {
+    use serde_json::Value;
+    match saved {
+        Value::String(text) => {
+            let renamed = match text.rsplit_once("::") {
+                Some((body, name)) => renames.get(body).map(|new| format!("{new}::{name}")),
+                None => None,
+            };
+            let bare = || BODY_KEYS.contains(&key).then(|| renames.get(text.as_str()).map(|new| new.to_string())).flatten();
+            match renamed.or_else(bare) {
+                Some(new) => {
+                    *text = new;
+                    true
+                }
+                None => false,
+            }
+        }
+        // Every one is followed, so no short cut at the first.
+        Value::Array(items) => items.iter_mut().fold(false, |any, v| follow_bodies(v, key, renames) | any),
+        Value::Object(fields) => {
+            let on_library = fields.contains_key("fixture");
+            fields
+                .iter_mut()
+                .filter(|(k, _)| k.as_str() != "workholding" && !(on_library && k.as_str() == "body"))
+                .fold(false, |any, (k, v)| follow_bodies(v, k, renames) | any)
+        }
+        _ => false,
+    }
+}
+
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
@@ -84,6 +120,26 @@ impl Manufacture {
 
     pub fn setup_mut(&mut self, id: &str) -> Option<&mut Setup> {
         self.setups.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Follows design bodies renamed (`renames`: old name to new) in every setup: its part, stock and
+    /// fixture bodies, its zero, and the picks of its toolpaths. Whether anything named one of them.
+    pub fn rename_bodies(&mut self, renames: &std::collections::HashMap<&str, &str>) -> bool {
+        let mut any = false;
+        for setup in &mut self.setups {
+            let Ok(mut saved) = serde_json::to_value(&*setup) else { continue };
+            if !follow_bodies(&mut saved, "", renames) {
+                continue;
+            }
+            match serde_json::from_value(saved) {
+                Ok(renamed) => {
+                    *setup = renamed;
+                    any = true;
+                }
+                Err(e) => log::warn!("setup {} doesn't follow a renamed body: {e}", setup.id),
+            }
+        }
+        any
     }
 
     /// Calls setup `id` `name`, and what the setup made after it says of it by its old name too.
@@ -711,6 +767,15 @@ fn refs(name: &str, items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The slopes a 3D finish is held to, radians from flat: from the flattest to the steepest.
+fn check_slopes(from: f64, to: f64) -> Result<(), String> {
+    if from.is_finite() && to.is_finite() && from >= 0.0 && from < to && to <= std::f64::consts::FRAC_PI_2 {
+        Ok(())
+    } else {
+        Err("`slope_from` must be flatter than `slope_to`, both from 0 to 90 degrees, in radians".into())
+    }
+}
+
 /// A contour's tabs: a width and height above 0, 1 to `MAX_TABS` evenly spaced, or picked
 /// A widest opening to ride over, when one is given: a width above 0.
 fn check_cap(cap: Option<f64>) -> Result<(), String> {
@@ -795,7 +860,7 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             non_negative_length("optimal_load", *optimal_load)?;
             check_passes(passes)
         }
-        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _ } => {
+        Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest: _, fine_stepdown, flats: _, new_passes: _, between_passes: _ } => {
             non_negative_length("optimal_load", *optimal_load)?;
             if let Some(f) = fine_stepdown {
                 positive_length("fine_stepdown", *f)?;
@@ -865,8 +930,9 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, cap_openings, .. } => {
+        Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, cap_openings, slope_from, slope_to, .. } => {
             finite("angle", *angle)?;
+            check_slopes(*slope_from, *slope_to)?;
             check_cap(*cap_openings)?;
             check_3d(faces, passes, *tolerance, boundary, surfaces)
         }
@@ -898,9 +964,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
         }
         Strategy::Scallop3d { faces, passes, tolerance, boundary, surfaces, .. }
         | Strategy::Pencil3d { faces, passes, tolerance, boundary, surfaces } => check_3d(faces, passes, *tolerance, boundary, surfaces),
-        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, cusp, .. } => {
+        Strategy::Contour3d { faces, passes, tolerance, boundary, surfaces, slope, slope_to, cusp, .. } => {
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
+            }
+            if !(slope_to.is_finite() && slope_to > slope && *slope_to <= std::f64::consts::FRAC_PI_2) {
+                return Err("`slope_to` must be steeper than `slope` and at most 90 degrees, in radians".into());
             }
             if let Some(c) = cusp
                 && !(c.is_finite() && *c > 0.0)
@@ -921,9 +990,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             shallow_angle,
             edge_band,
             cap_openings,
+            slope_from,
+            slope_to,
             ..
         } => {
             check_cap(*cap_openings)?;
+            check_slopes(*slope_from, *slope_to)?;
             if !(slope.is_finite() && *slope > 0.0 && *slope < std::f64::consts::FRAC_PI_2) {
                 return Err("`slope` must be an angle between 0 and 90 degrees, in radians".into());
             }
@@ -1650,6 +1722,37 @@ mod tests {
         }
     }
 
+    /// A renamed body keeps its place in every setup, and two bodies that swap names swap places. The
+    /// bodies of a library fixture's model aren't the design's.
+    #[test]
+    fn setups_follow_a_renamed_body() {
+        let zero = |on: &str| json!({"on": on, "fixture": "F1", "body": "A", "geometry": "x"});
+        let mut saved = json!({
+            "part_bodies": ["A", "B"],
+            "stock": {"kind": "body", "body": "B", "also": ["A"]},
+            "fixture_bodies": ["C"],
+            "name": "A",
+            "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
+            "wcs": [zero("fixture"), {"on": "part", "body": "A"}],
+            "operations": [{"faces": ["A::F1:top", "F2:side", "B::A|B"]}],
+        });
+        let renames = std::collections::HashMap::from([("A", "B"), ("B", "A")]);
+        assert!(follow_bodies(&mut saved, "", &renames));
+        assert_eq!(
+            saved,
+            json!({
+                "part_bodies": ["B", "A"],
+                "stock": {"kind": "body", "body": "A", "also": ["B"]},
+                "fixture_bodies": ["C"],
+                "name": "A",
+                "workholding": [{"swap": {"bodies": ["A"]}, "body": "A"}],
+                "wcs": [zero("fixture"), {"on": "part", "body": "B"}],
+                "operations": [{"faces": ["B::F1:top", "F2:side", "A::A|B"]}],
+            })
+        );
+        assert!(!follow_bodies(&mut saved, "", &std::collections::HashMap::from([("D", "E")])));
+    }
+
     fn locked() -> solidcraft_cam_model::LockedToolpath {
         solidcraft_cam_model::LockedToolpath {
             moves: "locked/op1".into(),
@@ -2363,6 +2466,7 @@ mod tests {
             slope,
             tolerance,
             boundary,
+            boundary_by: Default::default(),
             surfaces: vec![],
             direction: solidcraft_cam_model::CutDirection::Both,
             cusp: None,
@@ -2372,6 +2476,9 @@ mod tests {
             cap_openings: None,
             cover_undrilled: false,
             spiral: false,
+            slope_from: 0.0,
+            slope_to: std::f64::consts::FRAC_PI_2,
+            shallow_passes: Default::default(),
         };
         let square = Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]] };
         assert!(check_strategy(&steep(0.7, 0.01016, square.clone())).is_ok());
@@ -2385,54 +2492,41 @@ mod tests {
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![] })).is_err(), "no loops");
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Region { loops: vec![vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]] })).is_err());
         assert!(check_strategy(&steep(0.7, 0.01, Boundary3d::Faces { faces: vec![] })).is_err(), "no faces");
-        let with = |cusp: Option<f64>, overlap: Option<f64>, shallow_angle: Option<f64>| match steep(0.7, 0.01016, Boundary3d::Stock) {
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
-                faces,
-                passes,
-                slope,
-                tolerance,
-                boundary,
-                surfaces,
-                direction,
-                cusp,
-                overlap,
-                shallow_angle,
-                edge_band: 0.0,
-                cap_openings: None,
-                cover_undrilled: false,
-                spiral: false,
-            },
-            other => other,
+        let with = |height: Option<f64>, over: Option<f64>, turn: Option<f64>| {
+            let mut made = steep(0.7, 0.01016, Boundary3d::Stock);
+            if let Strategy::SteepShallow3d { cusp, overlap, shallow_angle, .. } = &mut made {
+                (*cusp, *overlap, *shallow_angle) = (height, over, turn);
+            }
+            made
         };
         assert!(check_strategy(&with(Some(0.005), Some(0.0), Some(-0.5))).is_ok());
         assert!(check_strategy(&with(Some(0.0), None, None)).is_err(), "no cusp height");
         assert!(check_strategy(&with(Some(f64::NAN), None, None)).is_err());
         assert!(check_strategy(&with(None, Some(-0.1), None)).is_err(), "negative overlap");
         assert!(check_strategy(&with(None, None, Some(f64::INFINITY))).is_err());
-        let edges = |band: f64| match with(None, None, None) {
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, .. } => Strategy::SteepShallow3d {
-                faces,
-                passes,
-                slope,
-                tolerance,
-                boundary,
-                surfaces,
-                direction,
-                cusp: None,
-                overlap: None,
-                shallow_angle: None,
-                edge_band: band,
-                cap_openings: None,
-                cover_undrilled: false,
-                spiral: false,
-            },
-            other => other,
+        let edges = |band: f64| {
+            let mut made = steep(0.7, 0.01016, Boundary3d::Stock);
+            if let Strategy::SteepShallow3d { edge_band, .. } = &mut made {
+                *edge_band = band;
+            }
+            made
         };
         assert!(check_strategy(&edges(0.3)).is_ok());
         assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND)).is_ok());
         assert!(check_strategy(&edges(-0.1)).is_err(), "negative band");
         assert!(check_strategy(&edges(solidcraft_cam_model::MAX_EDGE_BAND + 0.1)).is_err(), "band too wide");
         assert!(check_strategy(&edges(f64::NAN)).is_err());
+        let between = |from: f64, to: f64| {
+            let mut made = steep(0.7, 0.01016, Boundary3d::Stock);
+            if let Strategy::SteepShallow3d { slope_from, slope_to, .. } = &mut made {
+                (*slope_from, *slope_to) = (from.to_radians(), to.to_radians());
+            }
+            made
+        };
+        assert!(check_strategy(&between(85.0, 90.0)).is_ok());
+        for (from, to) in [(30.0, 30.0), (60.0, 30.0), (-1.0, 30.0), (0.0, 91.0), (f64::NAN, 90.0)] {
+            assert!(check_strategy(&between(from, to)).is_err(), "from {from} to {to}");
+        }
         let rough = Strategy::Adaptive3d {
             faces: vec![],
             passes: Passes { bottom: 5.0, ..passes() },
@@ -2444,6 +2538,7 @@ mod tests {
             fine_stepdown: None,
             flats: false,
             new_passes: false,
+            between_passes: Default::default(),
         };
         assert!(check_strategy(&rough).is_err(), "bottom above top");
         let stepped = |f: f64| Strategy::Adaptive3d {
@@ -2457,6 +2552,7 @@ mod tests {
             fine_stepdown: Some(f),
             flats: true,
             new_passes: false,
+            between_passes: Default::default(),
         };
         assert!(check_strategy(&stepped(0.5)).is_ok());
         assert!(check_strategy(&stepped(0.0)).is_err(), "no fine stepdown");

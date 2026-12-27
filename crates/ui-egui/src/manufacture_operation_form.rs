@@ -1829,7 +1829,7 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest, new_passes } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest, new_passes, between_passes: _ } => {
                 self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
@@ -1840,7 +1840,7 @@ impl OperationForm {
                 self.new_passes = *new_passes;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
-            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled } => {
+            Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled, .. } => {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_cap(doc, *cap_openings);
                 self.cover_undrilled = *cover_undrilled;
@@ -2710,10 +2710,13 @@ impl OperationForm {
             ours[3] = true;
         } else if ours[3]
             && (choice == StrategyChoice::Adaptive3d) != (was == StrategyChoice::Adaptive3d)
-            && let Some((t, s)) = tool.and_then(|t| Some((t, t.presets.first()?.stepdown?)))
+            && choice != StrategyChoice::Contour
+            && let Some(t) = tool.filter(|t| t.diameter > 0.0)
         {
-            // The tool's own depth, which the table's never replaces, held for the new type.
-            self.stepdown = length_input::shown(doc, self.within_tool(t, s));
+            // The tool's own depth, which the table's never replaces, or the starting one where neither
+            // has one, held for the new type.
+            let own = t.presets.first().and_then(|p| p.stepdown).unwrap_or_else(|| start_depth(t));
+            self.stepdown = length_input::shown(doc, self.within_tool(t, own));
         }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
@@ -3288,6 +3291,7 @@ impl OperationForm {
                     fine_stepdown,
                     flats: self.flats,
                     new_passes: self.new_passes,
+                    between_passes: Default::default(),
                 }
             }
             StrategyChoice::Parallel => {
@@ -3303,6 +3307,9 @@ impl OperationForm {
                     angle,
                     tolerance,
                     boundary,
+                    boundary_by: Default::default(),
+                    slope_from: 0.0,
+                    slope_to: std::f64::consts::FRAC_PI_2,
                     surfaces,
                     direction,
                     cap_openings,
@@ -3368,6 +3375,10 @@ impl OperationForm {
                     slope,
                     tolerance,
                     boundary,
+                    boundary_by: Default::default(),
+                    slope_from: 0.0,
+                    slope_to: std::f64::consts::FRAC_PI_2,
+                    shallow_passes: Default::default(),
                     surfaces,
                     direction,
                     cusp: None,
@@ -3393,6 +3404,8 @@ impl OperationForm {
                     passes: passes()?,
                     tolerance,
                     boundary,
+                    boundary_by: Default::default(),
+                    slope_to: std::f64::consts::FRAC_PI_2,
                     surfaces,
                     direction,
                     slope,

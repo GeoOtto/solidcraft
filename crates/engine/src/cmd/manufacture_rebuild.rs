@@ -1762,6 +1762,7 @@ pub(super) fn rebuild(
                 fine_stepdown: r.fine_stepdown,
                 flats: r.flats,
                 new_passes: false,
+                between_passes: Default::default(),
             }
         }
         RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, moves, r, gaps),

@@ -37,7 +37,8 @@ use crate::{Stop, SurfaceError};
 /// times the tool's diameter), finished before the parallel passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeBand {
-    /// The band's width, mm (flat, from the edge of the steep part).
+    /// The band's width, mm (flat, from the edge of the steep part); infinite, the passes follow the
+    /// edge all the way in, and parallel ones only fill what those leave.
     pub width: f64,
     /// The tool's diameter, mm: parallel pieces shorter than `max(D/2, 2w)` are left out where
     /// other passes cover their ground (George: no micro moves).
@@ -269,7 +270,7 @@ pub(crate) fn plan(
     stop: Stop,
 ) -> Result<Planned, SurfaceError> {
     for (name, v) in [("edge band width", band.width), ("tool diameter", band.tool_diameter)] {
-        if !(v.is_finite() && v >= 0.0) {
+        if !(v >= 0.0) || v.is_infinite() && name != "edge band width" {
             return Err(SurfaceError::Parameter { name, value: v });
         }
     }
@@ -283,15 +284,18 @@ pub(crate) fn plan(
         cb *= 1.25;
     }
     let delta = 0.5 * cb * (1.0 + std::f64::consts::SQRT_2) + 0.5 * tol;
-    let step = w - 2.0 * delta;
+    // All the way in, the passes are as many as straight rows would be: what a loop strays from its
+    // level is far under that bound but where two sides meet, and the parallel passes see to that.
+    let step = if band.width.is_finite() { w - 2.0 * delta } else { w - 0.2 * cb - tol };
     if !(step >= 0.25 * w) {
         return Ok(Planned::TooCoarse);
     }
     let e = 0.5 * sp.cell;
     let count = ((band.width / step).ceil() as usize).max(1);
-    let levels: Vec<f64> = (0..count).map(|k| e + k as f64 * step).collect();
-    let mut levels = levels;
-    let last = levels.last().copied().unwrap_or(e);
+    // (None farther in than the area is wide.)
+    let count = count.min((span[0].det_hypot(span[1]) / step).ceil() as usize + 1);
+    let mut levels: Vec<f64> = (0..count).map(|k| e + k as f64 * step).collect();
+    let mut last = levels.last().copied().unwrap_or(e);
     // Parallel pieces narrower than this get loops instead (George, 2026-12-07: "steep and
     // shallow needs 3 splits"; short parallel passes in a strip should be Blend loops).
     let min_run = (0.5 * band.tool_diameter).max(2.0 * w);
@@ -324,6 +328,13 @@ pub(crate) fn plan(
                 None => f64::INFINITY,
             };
         }
+    }
+
+    // Levels past the place farthest in have no loops.
+    let farthest = d.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);
+    if let Some(past) = levels.iter().position(|&l| l > farthest) {
+        levels.truncate((past + 1).max(1));
+        last = levels.last().copied().unwrap_or(e);
     }
 
     // Each level's loops, fitted, clipped to the shallow side and the boundary, oriented. The

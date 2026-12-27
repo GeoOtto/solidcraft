@@ -456,6 +456,27 @@ fn over_and_cut(case: &Case, degrees: f64) -> (f64, f64) {
     )
 }
 
+/// A block all round at 70 to 90% of the tool: a pass straight at a long side turned back before it
+/// had the load, and where it could not begin it looked nowhere else, so the whole block was left.
+#[test]
+fn a_heavy_load_clears_a_block_all_round() {
+    for (load, skin, [w, h]) in
+        [(0.35, 0.4, [2.0, 1.5]), (0.35, 0.5, [3.0, 1.0]), (0.4, 0.6, [3.0, 1.0]), (0.4, 0.8, [2.0, 1.5]), (0.45, 0.5, [2.0, 1.5])]
+    {
+        let case = Case {
+            name: "block all round",
+            floor: vec![region(rect(-2.0, -2.0, w + 2.0, h + 2.0), vec![rect(0.0, 0.0, w, h)])],
+            stock: vec![region(rect(-skin, -skin, w + skin, h + skin), vec![])],
+            radius: 0.25,
+            load,
+        };
+        let (_, _, made) = steered_with_findings(&case, 0.0);
+        let j = judge(&case, &made.moves, -0.25 * IN);
+        assert!(j.missed < 1e-3, "{load} on {skin}: {j:.3?}");
+        assert!(j.worst < 1.3 && over_and_cut(&case, 0.0).0 < 0.03, "{load} on {skin}: {j:.3?}, {:?}", made.findings);
+    }
+}
+
 /// Every small shape, straight and turned: the load holds, no more is left than the tool can't
 /// reach, it stays down, and next to no move is under .010 in.
 #[test]

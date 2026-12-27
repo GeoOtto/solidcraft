@@ -55,6 +55,13 @@ pub trait Remaining: Sync {
         let _ = tol;
         0.0
     }
+    /// The same material read closer, where this reading shows a cut wall thicker than rest
+    /// roughing may leave ([`crate::rough3d::wall_skin_allowed`]). It only says what there is to
+    /// cut: rapids, links, the holder and the engagement go by this one. `None`, the default:
+    /// this one says that too.
+    fn closer(&self) -> Option<&dyn Remaining> {
+        None
+    }
 }
 
 /// No material left: every section is empty.
@@ -121,6 +128,73 @@ pub fn combine<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2], op: BoolOp)
         return Ok(quick);
     }
     kernel.region_boolean(a, b, op, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+}
+
+/// Whether two of the closed `loops` of straight lines come within `by` of each other at a corner of one
+/// of them: two picked loops along the same edge do, all along it.
+#[must_use]
+pub fn loops_share_an_edge(loops: &[Vec<[f64; 2]>], by: f64) -> bool {
+    use solidcraft_math::prelude::*;
+    let near = |a: &[[f64; 2]], b: &Loop2| a.iter().any(|p| b.segs.iter().any(|s| s.distance_to(solidcraft_math::Vec2::new(p[0], p[1])) <= by));
+    let made: Vec<Loop2> = loops.iter().map(|l| straight(l)).collect();
+    (0..loops.len()).any(|i| (0..loops.len()).any(|j| i != j && near(&loops[i], &made[j])))
+}
+
+/// A closed loop of straight lines through `points`, counter-clockwise, with no line of no length.
+fn straight(points: &[[f64; 2]]) -> Loop2 {
+    let mut p: Vec<solidcraft_math::Vec2> = points.iter().map(|p| solidcraft_math::Vec2::new(p[0], p[1])).collect();
+    p.dedup();
+    while p.len() > 1 && p.first() == p.last() {
+        p.pop();
+    }
+    let area: f64 = (0..p.len()).map(|k| (p[k], p[(k + 1) % p.len()])).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    if area < 0.0 {
+        p.reverse();
+    }
+    Loop2 { segs: (0..p.len()).map(|k| Seg2::Line { a: p[k], b: p[(k + 1) % p.len()] }).collect() }
+}
+
+/// The space in closed `loops` of straight lines that don't touch or cross, whichever way round each
+/// runs: a loop inside another is kept out of, and one inside that is an area again.
+#[must_use]
+pub fn nested_loops(loops: &[Vec<[f64; 2]>]) -> Vec<Region2> {
+    use solidcraft_math::prelude::*;
+    let made: Vec<Loop2> = loops.iter().map(|l| straight(l)).filter(|l| l.segs.len() > 2).collect();
+    let inside = |i: usize| -> Vec<usize> {
+        let Some(at) = made[i].segs.first().map(|s| s.start()) else { return Vec::new() };
+        (0..made.len()).filter(|&j| j != i && made[j].contains(at)).collect()
+    };
+    let around: Vec<Vec<usize>> = (0..made.len()).map(inside).collect();
+    let mut out: Vec<Region2> = Vec::new();
+    for i in (0..made.len()).filter(|&i| around[i].len().is_multiple_of(2)) {
+        let holes = (0..made.len()).filter(|&j| around[j].len() == around[i].len() + 1 && around[j].contains(&i));
+        out.push(Region2 { outer: made[i].clone(), holes: holes.map(|j| made[j].reversed()).collect() });
+    }
+    out
+}
+
+/// The space between closed `loops` of straight lines that may share edges: what lies in an odd number of
+/// them, whichever way round each runs. A loop inside another along one of its edges leaves the space
+/// between the two; two side by side are one.
+///
+/// # Errors
+/// The kernel refused the region operation.
+pub fn between_loops<K: Regions>(kernel: &K, loops: &[Vec<[f64; 2]>]) -> Result<Vec<Region2>, ToolpathError> {
+    let mut space: Vec<Region2> = Vec::new();
+    for l in loops {
+        let one = [Region2 { outer: straight(l), holes: Vec::new() }];
+        if space.is_empty() {
+            space = one.to_vec();
+            continue;
+        }
+        let (kept, added) = (combine(kernel, &space, &one, BoolOp::Cut)?, combine(kernel, &one, &space, BoolOp::Cut)?);
+        space = match (kept.is_empty(), added.is_empty()) {
+            (_, true) => kept,
+            (true, _) => added,
+            _ => combine(kernel, &kept, &added, BoolOp::Union)?,
+        };
+    }
+    Ok(space)
 }
 
 /// `a` ∩ `b` where every boundary of `a` stays more than [`MEET_CLEAR`] from every boundary of

@@ -63,6 +63,9 @@ pub(super) struct Picks {
     /// probe's pick, which on the stock has no body beside it).
     texts: Vec<String>,
     on: Vec<On>,
+    /// Bodies the setups named that weren't in the design: one of them back changes what the
+    /// toolpath keeps out of.
+    gone: Vec<String>,
 }
 
 /// What [`Picks::texts`] named on one body.
@@ -134,13 +137,18 @@ impl Picks {
             On { body: b.name.clone(), faces: face_names(b), named }
         });
         let on = on.collect();
-        Picks { texts: found.into_iter().collect(), on }
+        let named = setups.iter().flat_map(|su| su.part_bodies.iter().chain(&su.fixture_bodies));
+        let gone = named.filter(|n| st.body(n).is_none()).cloned().collect();
+        Picks { texts: found.into_iter().collect(), on, gone }
     }
 
     /// Whether each of them names what it did, on bodies that are the same part as then. Where a
     /// body's names moved, a pick meant for it that names nothing there counts as moved: nothing
     /// tells where it would be found.
     pub(super) fn hold(&self, st: &ModelState) -> bool {
+        if self.gone.iter().any(|n| st.body(n).is_some()) {
+            return false;
+        }
         self.on.iter().all(|on| {
             let Some(b) = st.body(&on.body) else { return on.named.iter().all(|was| *was == [None; 3]) };
             let faces = face_names(b);

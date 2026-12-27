@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod between;
 mod bite;
 mod blend;
 pub mod bore;

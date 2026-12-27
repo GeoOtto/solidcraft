@@ -33,8 +33,8 @@ use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
-    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Machine, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock,
-    Strategy, SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
+    BlendOrder, Boundary3d, BoundaryBy, Finding, FindingKind, FlowLines, Machine, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup,
+    Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::{Rigid3, Vec3};
@@ -414,6 +414,31 @@ fn make_3d(
         Some(p) => p,
         None => part,
     };
+    let drawn = shared_edges(boundary);
+    let boundary = drawn.as_ref().unwrap_or(boundary);
+    // A drawn boundary by the contact point: cut only where the tool touches inside its loops.
+    let within = match (strategy, boundary) {
+        (
+            Strategy::Parallel3d { boundary_by: BoundaryBy::Contact, .. }
+            | Strategy::SteepShallow3d { boundary_by: BoundaryBy::Contact, .. }
+            | Strategy::Contour3d { boundary_by: BoundaryBy::Contact, .. },
+            Boundary3d::Region { loops },
+        ) if !loops.is_empty() => Some(loops.as_slice()),
+        _ => None,
+    };
+    // Only some slopes: cut only where the tool touches a face that steep.
+    let slopes = match strategy {
+        Strategy::Parallel3d { slope_from, slope_to, .. } | Strategy::SteepShallow3d { slope_from, slope_to, .. } => [*slope_from, *slope_to],
+        Strategy::Contour3d { slope_to, .. } => [0.0, *slope_to],
+        _ => [0.0, std::f64::consts::FRAC_PI_2],
+    };
+    let slopes = (slopes[0] > 0.0 || slopes[1] < std::f64::consts::FRAC_PI_2).then_some(slopes);
+    let touched =
+        (within.is_some() || slopes.is_some()).then(|| solidcraft_cam_surface::picked::TouchedWithin { whole: part, region: within, slopes });
+    let part: &dyn Surface = match &touched {
+        Some(t) => t,
+        None => part,
+    };
     let mut stack = tool_stack(tool, passes, surfaces)?;
     if let Some(machine) = machine {
         // The highest thing there, for whether the spindle comes down to it at all.
@@ -508,7 +533,18 @@ fn make_3d(
             asked.push("A boundary from the silhouette of faces is not built yet: the stock was used as the boundary".to_string());
             boundary_loops(setup, &Boundary3d::Stock, work_plane.as_ref())?
         }
-        _ => boundary_loops(setup, boundary, work_plane.as_ref())?,
+        _ => {
+            let loops = boundary_loops(setup, boundary, work_plane.as_ref())?;
+            match within {
+                // The center goes as far past the line as the tool reaches to touch inside it.
+                Some(_) => {
+                    solidcraft_cam_surface::region::check_region(&loops).map_err(|e| e.to_string())?;
+                    let reach = 0.5 * tool.diameter + passes.radial_stock_to_leave.max(0.0) + 2.0 * tolerance;
+                    solidcraft_cam_surface::silhouette::grown(&loops, reach, stop).map_err(|e| e.to_string())?
+                }
+                None => loops,
+            }
+        }
     };
     clock.lap("boundary (part outline)");
     let feeds = Feeds::of(op, tool).map_err(|e| e.to_string())?;
@@ -529,7 +565,7 @@ fn make_3d(
     clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, new_passes, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, new_passes, between_passes, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             // Picked faces and those of a surface group too, each with its own group's stock.
@@ -558,7 +594,11 @@ fn make_3d(
                 (Boundary3d::Stock, Some(p)) => p.grown(cutter.radius + tolerance),
                 _ => None,
             };
-            let regions: Vec<Region2> = past.unwrap_or_else(|| region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect());
+            let regions: Vec<Region2> = past.unwrap_or_else(|| match boundary {
+                // A loop drawn inside another is kept out of.
+                Boundary3d::Region { .. } => solidcraft_cam_toolpath::remaining::nested_loops(&region),
+                _ => region.iter().map(|lp| Region2 { outer: lines(lp), holes: Vec::new() }).collect(),
+            });
             // The most side load the passes take without leaving stock standing: a larger optimal load
             // is cut at that and said, never refused (George, 2026-12-08: Generate never refuses).
             let style = solidcraft_cam_toolpath::adaptive::FrontStyle::Sharp;
@@ -592,6 +632,7 @@ fn make_3d(
                 body_over: tool.stepdown_over_foot(),
                 foot_cut: tool.stepdown_cutting_foot(),
                 steered: *new_passes,
+                between: *between_passes,
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -639,7 +680,7 @@ fn make_3d(
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
-            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
+            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels_cut(&s)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
             let corner = tool.round_end();
@@ -745,8 +786,10 @@ fn make_3d(
         Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. } => {
             // 3D Contour is Steep and shallow's steep side alone: no shallow passes, no Blend.
             let (slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, shallow) = match strategy {
-                Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, .. } => {
-                    (slope, direction, cusp, *overlap, *shallow_angle, *edge_band, spiral, true)
+                Strategy::SteepShallow3d { slope, direction, cusp, overlap, shallow_angle, edge_band, spiral, shallow_passes, .. } => {
+                    // Passes that follow the edge are a band that goes all the way in.
+                    let band = if shallow_passes.is_straight() { *edge_band * tool.diameter } else { f64::INFINITY };
+                    (slope, direction, cusp, *overlap, *shallow_angle, band, spiral, true)
                 }
                 Strategy::Contour3d { slope, direction, cusp, spiral, .. } => (slope, direction, cusp, None, None, 0.0, spiral, false),
                 _ => return Ok(None),
@@ -780,8 +823,7 @@ fn make_3d(
                 smoothing: Some(smoothing),
                 // George's "Blend": a band this share of the tool's diameter wide along the
                 // fillets, chamfers and walls, finished first by passes that follow them.
-                edge_band: (edge_band > 0.0)
-                    .then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band * tool.diameter, tool_diameter: tool.diameter }),
+                edge_band: (edge_band > 0.0).then_some(solidcraft_cam_surface::band::EdgeBand { width: edge_band, tool_diameter: tool.diameter }),
                 spiral: *spiral,
                 wall_left: setup
                     .operations
@@ -1280,6 +1322,41 @@ fn tool_stack(tool: &Tool, passes: &Passes, surfaces: &[SurfaceGroup]) -> Result
     Stack::grouped(tool, base, &groups).map_err(|e| e.to_string())
 }
 
+/// A drawn boundary whose loops share an edge, as the loops round the space between them (a pocket's
+/// outline and an island's that stands against its wall). `None` where they stand apart, and where
+/// what is between them can't be told: the loops are then read as they are.
+fn shared_edges(boundary: &Boundary3d) -> Option<Boundary3d> {
+    use solidcraft_cam_surface::region::check_region;
+    use solidcraft_cam_toolpath::remaining::{between_loops, loops_share_an_edge};
+    /// Two loops nearer than this run along the same edge (mm).
+    const SAME_EDGE: f64 = 1e-4;
+    let Boundary3d::Region { loops } = boundary else { return None };
+    let lines: usize = loops.iter().map(Vec::len).sum();
+    if loops.len() < 2
+        || lines > solidcraft_cam_surface::region::MAX_REGION_LINES
+        || loops.iter().any(|l| check_region(std::slice::from_ref(l)).is_err() && signed_area(l) >= 0.0)
+    {
+        return None;
+    }
+    // (Two that only cross are still refused: which side of the crossing is meant isn't known.)
+    if !loops_share_an_edge(loops, SAME_EDGE) {
+        return None;
+    }
+    let between = between_loops(&Solidcore, loops).ok()?;
+    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
+    for piece in &between {
+        for (k, l) in piece.loops().enumerate() {
+            let mut p: Vec<[f64; 2]> = l.segs.iter().map(solidcraft_math::Seg2Geom::start).map(|p| [p.x, p.y]).collect();
+            if (signed_area(&p) > 0.0) != (k == 0) {
+                p.reverse();
+            }
+            out.push(p);
+        }
+    }
+    check_region(&out).ok()?;
+    Some(Boundary3d::Region { loops: out })
+}
+
 /// The boundary the tool's centre stays in, as closed loops of straight lines in the toolpath
 /// frame's XY (outer loops counter-clockwise, holes clockwise).
 fn boundary_loops(setup: &Setup, boundary: &Boundary3d, work_plane: Option<&([f64; 3], [f64; 3], [f64; 3])>) -> Result<Vec<Vec<[f64; 2]>>, String> {
@@ -1456,18 +1533,29 @@ fn signed_area(lp: &[[f64; 2]]) -> f64 {
         * 0.5
 }
 
+/// The most columns a finer stock for rest roughing may have ([`StockLeft::finer_cell`]): about 750
+/// square inches of stock square on. A little under what the simulation takes, for the columns its
+/// grid adds at the edges.
+const MOST_COLUMNS: f64 = 0.98 * solidcraft_cam_sim::stock::MAX_COLUMNS as f64;
+
 /// The material an earlier operation left, from the simulation's in-process stock read in the
 /// toolpath's frame, as `cam-toolpath`'s [`Remaining`]. Give it the stock of a run with
 /// `StockModel::Conservative` (the copy for decisions: each tool shrunk before it removes
 /// anything), never the centre copy: a strategy trusts it to say where material may be.
 pub(crate) struct StockLeft<'a> {
     view: StockView<'a>,
+    stock: &'a InProcessStock,
     /// The stock's grid, mm.
     cell: f64,
     /// How far the conservative copy's material can reach past the real material in this view.
     skin: ConservativeSkin,
     /// Whether the view's X and Y lie along the stock's (either way round).
     square: bool,
+    /// Whether its sections are its own columns' squares ([`StockView::section_of_columns`]), with
+    /// no sample squares on top.
+    by_columns: bool,
+    /// The same stock read closer, for what rest roughing cuts ([`Remaining::closer`]).
+    closer: Option<Box<StockLeft<'a>>>,
     /// The stock's top in this view, once asked.
     top: std::sync::OnceLock<Option<f64>>,
     /// What it was asked and answered ([`StockLeft::asked`]); `None` past [`MOST_ASKED`].
@@ -1578,12 +1666,14 @@ pub(crate) struct Asked {
     /// The view's grid, skins and blank, which the strategies read without asking about a place.
     view: Digest,
     questions: Vec<(Question, Digest)>,
+    /// What the closer reading was asked, where there was one.
+    closer: Option<Box<Asked>>,
 }
 
 impl Asked {
     /// How many questions it holds.
     pub(crate) fn count(&self) -> usize {
-        self.questions.len()
+        self.questions.len() + self.closer.as_ref().map_or(0, |c| c.count())
     }
 }
 
@@ -1602,9 +1692,12 @@ impl<'a> StockLeft<'a> {
         let square = straight_down && (along(frame.x, stock.frame.x) || along(frame.x, stock.frame.y));
         Ok(StockLeft {
             view: stock.view(&frame),
+            stock,
             cell,
             skin: conservative_skin(cell, straight_down),
             square,
+            by_columns: false,
+            closer: None,
             top: std::sync::OnceLock::new(),
             asked: std::sync::Mutex::new(Some(Default::default())),
             sections: Default::default(),
@@ -1614,7 +1707,54 @@ impl<'a> StockLeft<'a> {
 
     /// The grid, the skins and the blank's faces, as one number.
     fn view_digest(&self) -> Digest {
-        digest(&(self.cell, self.skin.across, self.skin.along, self.square, &self.blank))
+        digest(&(self.cell, self.skin.across, self.skin.along, self.square, self.by_columns, &self.blank))
+    }
+
+    /// Its grid, mm.
+    pub(crate) fn cell(&self) -> f64 {
+        self.cell
+    }
+
+    /// Reads its sections by its own columns where the view is square on them.
+    pub(crate) fn by_columns(mut self) -> StockLeft<'a> {
+        self.by_columns = self.view.square_on();
+        self
+    }
+
+    /// With `closer`, the same stock, to say what rest roughing cuts.
+    pub(crate) fn with_closer(mut self, closer: Option<StockLeft<'a>>) -> StockLeft<'a> {
+        self.closer = closer.map(Box::new);
+        self
+    }
+
+    /// Whether rest roughing at `tol` can tell a wall an earlier tool finished by it, or by the
+    /// closer reading it has.
+    pub(crate) fn tells_walls(&self, tol: f64) -> bool {
+        let by = self.closer.as_deref().unwrap_or(self);
+        rough3d::wall_skin_allowed(by.wall_skin(), by.section_spread(tol)) > 0.0
+    }
+
+    /// The grid (mm) rest roughing at `tol` needs this stock on to tell a wall an earlier tool
+    /// finished from stock left on it, its sections read [`StockLeft::by_columns`]: past the skin
+    /// that may be left on a wall ([`rough3d::wall_skin_allowed`]) every finished wall is gone round
+    /// again in the air, and the usual grid is coarser the bigger the stock. `None` where this one
+    /// will do, or none within [`MOST_COLUMNS`] would; its own where reading it by its columns is
+    /// enough.
+    pub(crate) fn finer_cell(&self, tol: f64) -> Option<f64> {
+        if self.tells_walls(tol) {
+            return None;
+        }
+        let (nx, ny) = self.stock.dexels.dims();
+        let area = nx as f64 * ny as f64 * self.cell * self.cell;
+        let by_columns = self.view.square_on();
+        let spread = if by_columns { 0.0 } else { self.section_spread(tol) };
+        // A section sampled in squares wider than asked shows more than its spread says.
+        if !by_columns && area / (tol * tol) > MOST_COLUMNS {
+            return None;
+        }
+        let own = rough3d::MAX_WALL_SKIN.min(rough3d::MAX_WALL_SKIN_WITH_SECTION - spread);
+        let cell = (0.995 * own * self.cell / self.wall_skin()).min(self.cell);
+        (cell > 0.0 && area / (cell * cell) <= MOST_COLUMNS).then_some(cell)
     }
 
     /// Writes down that `question` was answered `answer`.
@@ -1632,7 +1772,11 @@ impl<'a> StockLeft<'a> {
     pub(crate) fn asked(&self) -> Option<Asked> {
         let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
         let questions = asked.as_ref()?.iter().map(|(q, a)| (*q, *a)).collect();
-        Some(Asked { view: self.view_digest(), questions })
+        let closer = match &self.closer {
+            Some(c) => Some(Box::new(c.asked()?)),
+            None => None,
+        };
+        Some(Asked { view: self.view_digest(), questions, closer })
     }
 
     /// Whether this stock answers every question of `was` as the stock it was asked of did, bit
@@ -1641,6 +1785,14 @@ impl<'a> StockLeft<'a> {
     /// strategy when the answer is no.
     pub(crate) fn answers_the_same(&self, was: &Asked, stopped: &dyn Fn() -> bool) -> bool {
         if was.view != self.view_digest() {
+            return false;
+        }
+        let closer = match (&self.closer, &was.closer) {
+            (Some(c), Some(was)) => c.answers_the_same(was, stopped),
+            (None, None) => true,
+            _ => false,
+        };
+        if !closer {
             return false;
         }
         let slow = |q: &Question| matches!(q, Question::Section(_));
@@ -1764,7 +1916,11 @@ impl<'a> StockLeft<'a> {
         // material is still taken whole, so the answer stays a superset of the material, only
         // up to a square wider; the heights are read exactly as before.
         let mut sample = tol;
+        let columns = if self.by_columns { self.view.section_of_columns(low, high).map_err(|e| e.to_string())? } else { None };
         let regions = loop {
+            if let Some(columns) = columns {
+                break columns;
+            }
             match self.view.section_between(low, high, sample) {
                 Err(solidcraft_cam_sim::SimError::TooMuchWork(_)) if sample < MAX_SAMPLE => sample = (sample * 1.5).min(MAX_SAMPLE),
                 other => break other.map_err(|e| e.to_string())?,
@@ -2135,6 +2291,8 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
     let src = over_low_stock(std::mem::take(moves), tops, radius, clearance, feed, plunge_feed, &mut fed);
     let mut out = Vec::with_capacity(src.len());
     let mut at: Option<[f64; 3]> = None;
+    // Whether the last way sideways was a low hop.
+    let mut low = false;
     let still = coming_down(radius, clearance);
     let stop = solidcraft_kernel::stop_token();
     for (i, m) in src.iter().cloned().enumerate() {
@@ -2148,6 +2306,9 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
         }
         let from = at;
         at = Some(m.to);
+        if from.is_none_or(|p| (m.to[0] - p[0]).hypot(m.to[1] - p[1]) > 1e-9) {
+            low = m.role == MoveRole::Link;
+        }
         if !matches!(m.kind, MoveKind::Rapid) {
             out.push(m);
             continue;
@@ -2180,8 +2341,13 @@ pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radiu
             // the feed never starts over the boss's top (Bill's run, 2026-12-23).
             let over = start_over(to, floor);
             let ahead = src.get(i + 1..).unwrap_or(&[]);
+            // After a low hop the pass must run straight to it: a straight way there cuts the
+            // corner a bend goes round, low enough to meet a clamp inside it.
             let column = |p: [f64; 3]| {
-                clear_column(tops, p, over, ahead, radius, clearance).or_else(|| column_beside(tops, p, over, radius, clearance)).map(|c| (p, c))
+                clear_column(tops, p, over, ahead, radius, clearance)
+                    .filter(|(q, back)| !low || runs_straight(*q, back))
+                    .or_else(|| column_beside(tops, p, over, radius, clearance))
+                    .map(|c| (p, c))
             };
             // A low hop can end too low over a face beside the step to go across to the column:
             // it goes up over that face first, where that is quicker than feeding all the way
@@ -2371,15 +2537,31 @@ fn under(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64) -> Under 
     Under::Stock { deep, top, raw }
 }
 
+/// Whether the way `back` from `q` along a pass is one straight line to its start.
+fn runs_straight(q: [f64; 2], back: &[(MoveKind, [f64; 3])]) -> bool {
+    let Some((_, start)) = back.last() else { return false };
+    let (ux, uy) = (start[0] - q[0], start[1] - q[1]);
+    let long = ux.hypot(uy);
+    let on = |p: &[f64; 3]| {
+        let (x, y) = (p[0] - q[0], p[1] - q[1]);
+        (x * uy - y * ux).abs() <= 1e-3 * long && (-1e-3..=long + 1e-3).contains(&((x * ux + y * uy) / long))
+    };
+    long > 1e-9 && back.iter().all(|(kind, end)| *kind == MoveKind::Linear && on(end))
+}
+
 /// `src` with each sideways or slanted rapid that would meet the stock taken up, across over the
 /// stock and down (three rapids: [`feed_into_stock`] then stops the last over the stock at its
 /// end). Always where the tip would go more than [`SIDEWAYS_CLEAR`] deep, a finishing tool
 /// ploughing a slot through stock no roughing took; where it only skims, when that is quicker than
 /// feeding across it. Straight up is out of the tool's own cut, and higher over the same line and
 /// straight down onto its end are clear of the part wherever the rapid itself was.
+///
+/// A low hop is never fed through what it meets: it goes over it, or up to the link height where
+/// that is quicker or the stock can't be told.
 fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64, fed: &mut Fed) -> Vec<Move> {
     let mut out = Vec::with_capacity(src.len());
     let mut at: Option<[f64; 3]> = None;
+    let link_z = src.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to[2]).fold(f64::NEG_INFINITY, f64::max);
     let stop = solidcraft_kernel::stop_token();
     for (i, m) in src.iter().enumerate() {
         if stop.as_ref().is_some_and(|s| s.is_cancelled()) {
@@ -2395,19 +2577,29 @@ fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: 
             out.push(m.clone());
             continue;
         };
-        let Under::Stock { deep, top, raw } = under(tops, p, to, radius) else {
-            out.push(m.clone());
-            continue;
+        let hop = m.role == MoveRole::Link;
+        let (deep, top, raw) = match under(tops, p, to, radius) {
+            Under::Stock { deep, top, raw } => (deep, top, raw),
+            Under::Unknown if hop && link_z > p[2].max(to[2]) => (f64::NEG_INFINITY, f64::INFINITY, false),
+            _ => {
+                out.push(m.clone());
+                continue;
+            }
         };
-        let high = (top + SIDEWAYS_CLEAR + 1e-6).max(p[2]).max(to[2]);
+        let mut high = (top + SIDEWAYS_CLEAR + 1e-6).max(p[2]).max(to[2]);
+        let mut role = m.role;
+        if hop && !(high < link_z && hop::low_is_quicker(p, to, high, link_z, feed)) {
+            // Up where every link went before there were low hops: plain rapids.
+            (high, role) = (if high.is_finite() { high.max(link_z) } else { link_z }, MoveRole::Auto);
+        }
         let over = [to[0], to[1], high];
         if deep > SIDEWAYS_CLEAR {
             // A link just over the part goes low on purpose: the stock beside it is no sign that
             // the roughing is missing, unless it stands as high as the blank itself.
-            if m.role != MoveRole::Link || raw {
+            if !hop || raw {
                 fed.through.get_or_insert(p);
             }
-        } else {
+        } else if !hop {
             let down = coming_down(radius, clearance);
             let floor = floor_over(tops.near(to[0], to[1], down), clearance);
             let whole = floor_over(tops.near_whole(to[0], to[1], down), clearance);
@@ -2418,9 +2610,8 @@ fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: 
                         || column_beside(tops, over, start, radius, clearance).is_some()));
             let plunge = (if column { start[2] } else { floor.max(whole).min(high) } - to[2]).max(0.0);
             let flat = (to[0] - p[0]).hypot(to[1] - p[1]);
-            let across = if m.role == MoveRole::Link { hop::link_feed(feed) } else { hop::LIFT_RAPID };
             let lift = hop::move_time(high - p[2], hop::LIFT_RAPID)
-                + hop::move_time(flat, across)
+                + hop::move_time(flat, hop::LIFT_RAPID)
                 + hop::move_time(high - to[2], hop::LIFT_RAPID)
                 + plunge / plunge_feed;
             if hop::move_time(flat.hypot(to[2] - p[2]), feed) <= lift {
@@ -2431,7 +2622,7 @@ fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: 
         fed.changed += 1;
         for to in [[p[0], p[1], high], over, to] {
             if out.last().is_none_or(|l: &Move| l.kind.is_marker() || l.to != to) {
-                out.push(Move { to, ..m.clone() });
+                out.push(Move { to, role, ..m.clone() });
             }
         }
     }
@@ -2589,7 +2780,13 @@ impl Remaining for StockLeft<'_> {
     /// their diagonal when they lie square to the stock's columns, twice their side when the
     /// view is turned about Z.
     fn section_spread(&self, tol: f64) -> f64 {
-        if self.square { std::f64::consts::SQRT_2 * tol.max(0.0) } else { 2.0 * tol.max(0.0) }
+        if self.by_columns {
+            0.0
+        } else if self.square {
+            std::f64::consts::SQRT_2 * tol.max(0.0)
+        } else {
+            2.0 * tol.max(0.0)
+        }
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
@@ -2606,6 +2803,10 @@ impl Remaining for StockLeft<'_> {
         let top = self.read_top();
         self.note(Question::Top, &top);
         top
+    }
+
+    fn closer(&self) -> Option<&dyn Remaining> {
+        self.closer.as_deref().map(|c| c as &dyn Remaining)
     }
 }
 

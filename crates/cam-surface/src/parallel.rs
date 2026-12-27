@@ -199,7 +199,7 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let lift = s.smoothing.map_or(0.0, |t| (LIFT_SAGS * crate::smooth::SAG_SHARE * s.tolerance).min(0.5 * t));
     // Only where the tool touches a face picked, if some were.
     let mut followed: Vec<_> = followed.into_iter().flatten().collect();
-    if part.picked().is_some() {
+    if crate::picked::only_some(part) {
         let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
         let (runs, held_up) = crate::picked::only_picked_over(part, stack, passes, back([0.0, spacing]), s.floor, s.tolerance, stop)?;
         if let Some(h) = held_up {
@@ -297,8 +297,8 @@ pub(crate) fn inside(region: &[Vec<[f64; 2]>], a: [f64; 2], b: [f64; 2]) -> bool
     odd
 }
 
-/// From the last pass's end to the next pass's start: down along a proved-clear feed move when the
-/// two are close (both ways), else up, across above the part and down.
+/// From the last pass's end to the next pass's start: down along a proved-clear feed, straight or
+/// over the part, when the two are close (both ways), else up, across above the part and down.
 #[allow(clippy::too_many_arguments)]
 fn link(
     part: &dyn Surface,
@@ -311,15 +311,36 @@ fn link(
     s: &Parallel,
     stop: Stop,
 ) -> Result<(), SurfaceError> {
-    if let Some(end) = last {
-        let near = (to[0] - end[0]).hypot(to[1] - end[1]) <= 2.0 * s.stepover;
-        if near
-            && s.direction == CutDirection::Both
-            && inside(region, [end[0], end[1]], [to[0], to[1]])
-            && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear
+    if let Some(end) = last
+        && s.direction == CutDirection::Both
+    {
+        let far = (to[0] - end[0]).hypot(to[1] - end[1]);
+        let near = far <= 2.0 * s.stepover;
+        if near && inside(region, [end[0], end[1]], [to[0], to[1]]) && part.check_move(stack, end, to, 0.25 * s.tolerance, stop)? == MoveCheck::Clear
         {
             out.moves.push(mv(MoveKind::Linear, to, s.feed));
             return Ok(());
+        }
+        // Straight across cuts the corner of a hollow, and a row ends far from the next beside an
+        // edge at a slant to them: over the part instead, every move proved.
+        let reach = stack.pieces.first().map_or(0.0, |p| p.radius);
+        if (near || far <= reach)
+            && crate::steep::within(region, end, to)
+            && let Some(mut over) = crate::steep::over_part(part, stack, [end, to], s.floor, s.stepover, s.tolerance, stop)?
+        {
+            over.push(to);
+            let (mut at, mut clear) = (end, true);
+            for &p in &over {
+                if part.check_move(stack, at, p, 0.25 * s.tolerance, stop)? != MoveCheck::Clear {
+                    clear = false;
+                    break;
+                }
+                at = p;
+            }
+            if clear {
+                out.moves.extend(over.into_iter().map(|p| mv(MoveKind::Linear, p, s.feed)));
+                return Ok(());
+            }
         }
     }
     // Just over what lies between where that is clear, else over everything.

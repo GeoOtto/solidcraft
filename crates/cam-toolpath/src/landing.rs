@@ -22,12 +22,138 @@ const LEVEL: f64 = 1e-6;
 /// Longest piece (mm) of an arc read as a straight line, in tool radii.
 pub(crate) const CHORD: f64 = 0.1;
 
-/// Every feed straight down at `plunge` that ends on floor the moves before it cut goes at `fast`
-/// to [`LANDING`] above its end, the rest at `plunge`. `radius` is the tool's, `corner` its corner
-/// radius: only the flat of its end leaves a floor, so a ball's way down is left as it is, and so
-/// is that of a corner taller than the landing. It must run last: a step that takes moves out
-/// afterwards (a fixture's keep-out) takes out the cuts the way down is proved from.
-pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge: f64, fast: f64, stop: Stop) -> Result<(), ToolpathError> {
+/// Room (mm) kept beside stock nothing has cut yet where the tool comes down at a rapid.
+const ROOM_BESIDE: f64 = 2.54;
+
+/// Room (mm) kept beside what was cut for the parts of the tool wider than its cutter: the cutter
+/// itself goes where it, or one like it, has been.
+const ROOM_WIDE: f64 = 0.25;
+
+/// The top of a foot (mm) a lower move's flutes may miss: that high up it has no width to speak of.
+const SLIVER: f64 = 0.05;
+
+/// The tool coming straight down, and what may stand in its way.
+pub(crate) struct Column<'a> {
+    /// The cutter's radius and its corner's: only the flat of its end leaves a floor.
+    pub radius: f64,
+    pub corner: f64,
+    /// How far up its flutes cut, from the tip: over that, a move leaves the foot of stock a rounded corner
+    /// left on a wall further up. Infinite, not known.
+    pub flutes: f64,
+    /// The parts wider than the cutter (shank, holder, spindle): how high over the tip each begins, and
+    /// its radius.
+    pub wide: Vec<(f64, f64)>,
+    /// The highest the stock stands.
+    pub top: f64,
+    /// The stock standing from a height up before these moves, no less of it than there is; `None`, not
+    /// known: all of it stands.
+    pub stock: &'a dyn Fn(f64) -> Option<Vec<Region2>>,
+    /// What `stock` said, by height.
+    pub asked: std::cell::RefCell<std::collections::BTreeMap<u64, Option<Vec<Region2>>>>,
+}
+
+impl<'a> Column<'a> {
+    pub fn new(radius: f64, corner: f64, wide: Vec<(f64, f64)>, top: f64, stock: &'a dyn Fn(f64) -> Option<Vec<Region2>>) -> Self {
+        Column { radius, corner, flutes: f64::INFINITY, wide, top, stock, asked: Default::default() }
+    }
+
+    /// The column of a tool whose flutes end `flutes` over its tip.
+    pub fn with_flutes(self, flutes: f64) -> Self {
+        Column { flutes, ..self }
+    }
+
+    /// Whether the whole tool may rapid straight down over `at` to [`LANDING`] above it: under every
+    /// part of it, down to where that part ends, all is cut by the moves `cut` or never was stock. With
+    /// `swept`, the floor under the cutter is known to be cut all the way out (a link runs there): the
+    /// squares at its very rim, which can't tell, are left out.
+    pub fn clear(&self, cut: &[Fed], at: [f64; 3], swept: bool) -> bool {
+        let flat = self.radius - self.corner.max(0.0);
+        let side = 2.0 * self.radius / ACROSS;
+        if !(flat > side && self.radius.is_finite()) || self.corner > LANDING {
+            return false;
+        }
+        self.disc_clear(cut, at, at[2] + LANDING, if swept { self.radius - 1.5 * side } else { self.radius }, flat, side)
+            && self.wide.iter().all(|&(lift, r)| {
+                let z = at[2] + lift.max(LANDING);
+                // Squares as fine as the cutter's: what tells is how near its floors come to the edge.
+                let r = r + ROOM_WIDE;
+                self.disc_clear(cut, at, z, r, flat, side.max(2.0 * r / 64.0))
+            })
+    }
+
+    /// Whether nothing stands over the height `z` under a disc of radius `r` over `at`, read in squares of
+    /// `side`: cut all the way up by the moves, whose flat is `flat`, or no stock there to begin with.
+    fn disc_clear(&self, cut: &[Fed], at: [f64; 3], z: f64, r: f64, flat: f64, side: f64) -> bool {
+        if z >= self.top {
+            return true;
+        }
+        let half = side * std::f64::consts::FRAC_1_SQRT_2;
+        let c = [at[0], at[1]];
+        // The flat of a move has nothing left over it. Out to its full radius it cuts from over its corner to
+        // the end of its flutes: higher up, only the moves up there took the stock away.
+        let near: Vec<&Fed> = cut.iter().filter(|(a, b, high)| *high < self.top && apart(c, *a, *b) <= r + self.radius).collect();
+        let under: Vec<&Fed> = near.iter().copied().filter(|(_, _, high)| *high <= z + LEVEL).collect();
+        // How high it is cut over `q` without a break, from `z` up.
+        let cut_to = |q: [f64; 2]| -> f64 {
+            if under.iter().any(|&&(a, b, _)| apart(q, a, b) <= flat - half) {
+                return f64::INFINITY;
+            }
+            let mut to = z;
+            while to < self.top {
+                let on = near
+                    .iter()
+                    .filter(|&&&(a, b, high)| high <= to + LEVEL && apart(q, a, b) <= self.radius - half)
+                    .map(|&&(a, b, high)| match apart(q, a, b) <= flat - half {
+                        true => f64::INFINITY,
+                        false if high + self.corner <= to + SLIVER => high + self.flutes,
+                        false => to,
+                    })
+                    .fold(to, f64::max);
+                if on <= to + LEVEL {
+                    break;
+                }
+                to = on;
+            }
+            to
+        };
+        let n = (2.0 * r / side).ceil() as usize;
+        // The squares not cut all the way, and how high each is.
+        let mut left: Vec<(Vec2, f64)> = Vec::new();
+        for k in 0..n * n {
+            let middle = |i: usize| (i as f64 + 0.5) * side - 0.5 * n as f64 * side;
+            let (x, y) = (middle(k % n), middle(k / n));
+            let nearest = |v: f64| (v.abs() - 0.5 * side).max(0.0);
+            let q = [c[0] + x, c[1] + y];
+            if nearest(x).det_hypot(nearest(y)) < r {
+                let to = cut_to(q);
+                if to < self.top {
+                    left.push((Vec2::new(q[0], q[1]), to));
+                }
+            }
+        }
+        let middle = Vec2::new(c[0], c[1]);
+        // By height: the stock there is asked for once.
+        left.sort_by(|a, b| a.1.total_cmp(&b.1));
+        left.chunk_by(|a, b| a.1 == b.1).all(|squares| {
+            let mut asked = self.asked.borrow_mut();
+            let Some(stock) = asked.entry(squares[0].1.to_bits()).or_insert_with(|| (self.stock)(squares[0].1)) else { return false };
+            let mut edges: Vec<solidcraft_math::Seg2> = stock.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect();
+            edges.retain(|s| s.distance_to(middle) <= r + 2.0 * half + ROOM_BESIDE);
+            squares.iter().all(|&(q, _)| {
+                !stock.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q)))
+                    && edges.iter().all(|s| s.distance_to(q) > half + ROOM_BESIDE)
+            })
+        })
+    }
+}
+
+/// Every feed straight down that ends on floor the moves before it cut goes fast to [`LANDING`] above
+/// its end, the rest at `plunge`: at a rapid where `column` proves the whole tool clear, at `fast`
+/// where only the cutter is. One already split that way is made a rapid by the same proof. A ball leaves no floor, so its way down is left as it is, and so is that
+/// of a corner taller than the landing. It must run last: a step that takes moves out afterwards (a
+/// fixture's keep-out) takes out the cuts the way down is proved from.
+pub(crate) fn land_fast(moves: &mut Vec<Move>, column: &Column<'_>, plunge: f64, fast: f64, stop: Stop) -> Result<(), ToolpathError> {
+    let (radius, corner) = (column.radius, column.corner);
     let flat = radius - corner.max(0.0);
     // A square's half diagonal: a square whose middle is this far inside a floor is all on it.
     let side = 2.0 * radius / ACROSS;
@@ -51,9 +177,17 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
         };
         let above = to[2] + LANDING;
         let down = matches!(m.kind, MoveKind::Linear) && p[0] == to[0] && p[1] == to[1] && p[2] > above + LEVEL && m.feed <= plunge;
-        if down {
+        let mut m = m;
+        if matches!(m.kind, MoveKind::Linear) && p[0] == to[0] && p[1] == to[1] && p[2] > to[2] + LEVEL && m.feed == fast {
             stop.check()?;
-            if covered(&cut, to, radius, side, reach) {
+            if column.clear(&cut, [to[0], to[1], to[2] - LANDING], false) {
+                (m.kind, m.feed, m.role) = (MoveKind::Rapid, 0.0, MoveRole::Auto);
+            }
+        } else if down {
+            stop.check()?;
+            if column.clear(&cut, to, false) {
+                out.push(Move { kind: MoveKind::Rapid, to: [to[0], to[1], above], feed: 0.0, role: MoveRole::Auto, ..m.clone() });
+            } else if covered(&cut, to, radius, side, reach) {
                 out.push(Move { to: [to[0], to[1], above], feed: fast, ..m.clone() });
             }
         }
@@ -417,7 +551,7 @@ mod tests {
     fn landed(x: f64, y: f64, corner: f64) -> Vec<Move> {
         let mut moves = landed_all(x, y);
         let n = moves.len();
-        land_fast(&mut moves, 5.0, corner, 100.0, 1500.0, Stop::NEVER).unwrap();
+        land_fast(&mut moves, &Column::new(5.0, corner, vec![(10.0, 200.0)], 10.0, &|_| None), 100.0, 1500.0, Stop::NEVER).unwrap();
         moves.split_off(n - 1)
     }
 
@@ -447,6 +581,57 @@ mod tests {
         }
         // A ball leaves ridges between its passes, not a floor.
         assert_eq!(landed(20.0, 4.0, 5.0).len(), 1);
+    }
+
+    /// At a rapid only where the whole tool is clear: the holder over what is still standing holds it to
+    /// the feed, as does stock near the cutter that nothing has cut.
+    #[test]
+    fn a_way_down_is_a_rapid_only_where_the_whole_tool_is_clear() {
+        let down = |x: f64, y: f64, wide: Vec<(f64, f64)>, high: f64, known: bool| {
+            let mut moves = landed_all(x, y);
+            let n = moves.len();
+            let stock = |z: f64| if known { block(high)(z) } else { None };
+            land_fast(&mut moves, &Column::new(5.0, 0.0, wide, high, &stock), 100.0, 1500.0, Stop::NEVER).unwrap();
+            let last = moves.split_off(n - 1);
+            assert!(last.last().unwrap().to[2] == -5.0 && last.last().unwrap().feed == 100.0, "{last:?}");
+            last.first().map(|m| (m.kind.clone(), m.feed)).filter(|_| last.len() == 2)
+        };
+        let (rapid, fed) = (Some((MoveKind::Rapid, 0.0)), Some((MoveKind::Linear, 1500.0)));
+        // The cutter alone, over the floor cut and over stock left beside it.
+        assert_eq!(down(20.0, 4.0, vec![], 0.0, true), rapid);
+        assert_eq!(down(20.0, 4.5, vec![], 0.0, true), rapid);
+        assert_eq!(down(20.0, 8.5, vec![], 0.0, true), None);
+        // A holder that ends over the stock's top, one that reaches into it, one whose stock isn't known.
+        assert_eq!(down(20.0, 4.0, vec![(5.0, 30.0)], 0.0, true), rapid);
+        assert_eq!(down(20.0, 4.0, vec![(4.0, 30.0)], 0.0, true), fed);
+        assert_eq!(down(20.0, 4.0, vec![(4.0, 30.0)], 0.0, false), fed);
+        // Beside the block, .100 off it and nearer.
+        assert_eq!(down(-18.0, 40.0, vec![(4.0, 5.2)], 0.0, true), rapid);
+        assert_eq!(down(-16.0, 40.0, vec![], 0.0, true), None);
+    }
+
+    /// By a wall, the lower of two levels takes off the foot the upper one's rounded corner left there only
+    /// where its flutes reach that high: with shorter ones the foot stands, and the way down isn't a rapid.
+    #[test]
+    fn a_way_down_is_no_rapid_through_the_foot_a_corner_left_on_a_wall() {
+        let first = |flutes: f64, y: f64| {
+            let upper = landed_all(20.0, y);
+            let n = upper.len();
+            let mut moves = upper[..n - 2].to_vec();
+            moves.extend(upper[1..].iter().map(|m| Move { to: [m.to[0], m.to[1], if m.to[2] < 0.0 { -10.0 } else { m.to[2] }], ..m.clone() }));
+            let stock = block(0.0);
+            let column = Column::new(5.0, 2.0, vec![], 0.0, &stock).with_flutes(flutes);
+            let n = moves.len();
+            land_fast(&mut moves, &column, 100.0, 1500.0, Stop::NEVER).unwrap();
+            let last = moves.split_off(n - 1);
+            assert_eq!(last.last().unwrap().to, [20.0, y, -10.0]);
+            last.len() == 2 && last[0].kind == MoveKind::Rapid
+        };
+        // The wall is 5 off the first pass, at Y -5, and the feet are 2 wide and high on it.
+        assert!(first(12.0, 1.0) && first(7.0, 1.0), "flutes over the foot");
+        assert!(!first(6.0, 1.0), "flutes under its top");
+        // Clear of the feet, the length of the flutes makes no difference.
+        assert!(first(6.0, 4.0));
     }
 
     /// Stepped off the wall for a lift and down again where it was: back over that place at the
@@ -485,7 +670,7 @@ mod tests {
             mv(MoveKind::Linear, [0.0, 0.0, -5.0], 100.0),
         ];
         let before = moves.clone();
-        land_fast(&mut moves, 5.0, 0.0, 100.0, 1500.0, Stop::NEVER).unwrap();
+        land_fast(&mut moves, &Column::new(5.0, 0.0, vec![(10.0, 200.0)], 10.0, &|_| None), 100.0, 1500.0, Stop::NEVER).unwrap();
         assert_eq!(moves, before);
     }
 

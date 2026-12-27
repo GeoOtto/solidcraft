@@ -72,6 +72,23 @@ pub fn outline_with_holes(part: &dyn Surface, grow: f64, stop: Stop) -> Result<V
     Ok(loops)
 }
 
+/// The region inside `loops` (even-odd, straight sides), grown by `grow` (mm, at least 0) or up to
+/// four cells more all round: outer loops counter-clockwise, holes clockwise. Where a tool's center
+/// may have to go to touch the part inside a drawn boundary.
+pub fn grown(loops: &[Vec<[f64; 2]>], grow: f64, stop: Stop) -> Result<Vec<Vec<[f64; 2]>>, SurfaceError> {
+    // Walls stood on the loops, read as a part: what is within `grow` of them is a band along each.
+    let walls = loops.iter().flat_map(|lp| lp.iter().zip(lp.iter().cycle().skip(1))).flat_map(|(a, b)| {
+        let [p, q, r, s] = [[a[0], a[1], 0.0], [b[0], b[1], 0.0], [b[0], b[1], 1.0], [a[0], a[1], 1.0]];
+        [([p, q, r], 0), ([p, r, s], 0)]
+    });
+    let part = crate::facets::Facets::new(walls, 0.0)?;
+    let mut bands = outline_with_holes(&part, grow, stop)?;
+    // A band's edge on the region's own side bounds nothing: no point of it is near a loop, so any
+    // one of them tells the side.
+    bands.retain(|lp| lp.first().is_some_and(|&q| loops.iter().filter(|l| crate::outline::inside(l, q)).count() % 2 == 0));
+    Ok(bands)
+}
+
 /// Twice the signed area (counter-clockwise positive).
 fn area(lp: &[[f64; 2]]) -> f64 {
     (0..lp.len())

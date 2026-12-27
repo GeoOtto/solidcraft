@@ -1656,3 +1656,131 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
         }
     }
 }
+
+/// A boundary by the contact point holds for 3D Contour and Steep and Shallow too: passes down an
+/// upright wall and down a leaning one run where the side of the tool touches inside the line, with
+/// the tool's center outside it, and stop where the touch leaves it.
+#[test]
+fn contours_are_kept_where_the_tool_touches_inside_the_boundary() {
+    use solidcraft_cam_surface::picked::TouchedWithin;
+    // Holds the wall alone: the tool's center, a radius off it, is never inside.
+    let drawn = vec![vec![[-30.0, -20.0], [1.0, -20.0], [1.0, 20.0], [-30.0, 20.0]]];
+    let grown = vec![vec![[-35.1, -25.1], [6.1, -25.1], [6.1, 25.1], [-35.1, 25.1]]];
+    for (name, side) in [("upright", [[0.0, 20.0], [0.0, 0.0]]), ("leaning", [[-8.0, 20.0], [0.0, 0.0]])] {
+        let part = long_wall(&side);
+        for (tool, stack) in [("ball", ball(10.0)), ("flat", Stack::of(&tool(ToolKind::FlatEndMill, 10.0, 0.0), 0.0).unwrap())] {
+            let s = SteepShallow { stepdown: 4.0, floor: 0.5, top: 20.0, ..settings() };
+            let long = |moves: &[Move]| {
+                let mut b = [f64::MAX, f64::MIN];
+                for m in moves.iter().filter(|m| m.kind == MoveKind::Linear && m.to[2] < 17.0) {
+                    b = [b[0].min(m.to[1]), b[1].max(m.to[1])];
+                }
+                b
+            };
+            let touched = TouchedWithin { whole: &part, region: Some(&drawn), slopes: None };
+            for planned in [contours(&touched, &stack, &grown, &s, Stop::NEVER).unwrap(), steep_shallow(&touched, &stack, &grown, &s, Stop::NEVER).unwrap()] {
+                let b = long(&planned.moves);
+                assert!((b[0] + 20.0).abs() < 0.1 && (b[1] - 20.0).abs() < 0.1, "{name} {tool}: {b:?}");
+            }
+        }
+    }
+}
+
+/// Slopes from and to: an upright wall over a leaning one between two flats, finished on some
+/// slopes only. From 85 to 90 degrees the wall alone is cut, down its whole height; the flats from 0
+/// to 30, with no more than that much of the ball rolled over the top edge; the leaning wall from 50
+/// to 70. With no slopes given, all of it.
+#[test]
+fn only_the_slopes_asked_for_are_finished() {
+    use solidcraft_cam_surface::picked::TouchedWithin;
+    let part = long_wall(&[[0.0, 20.0], [0.0, 8.0], [4.6188, 0.0], [40.0, 0.0]]);
+    let region = vec![vec![[-15.0, -20.0], [25.0, -20.0], [25.0, 20.0], [-15.0, 20.0]]];
+    let stack = ball(10.0);
+    let s = SteepShallow { floor: -5.0, top: 25.0, ..settings() };
+    // How far the feed moves go in x and z, and what length they have.
+    let cut = |slopes: Option<[f64; 2]>| {
+        let touched = TouchedWithin { whole: &part, region: None, slopes: slopes.map(|s| s.map(f64::to_radians)) };
+        let made = steep_shallow(&touched, &stack, &region, &s, Stop::NEVER).unwrap().moves;
+        let (mut b, mut long) = ([f64::MAX, f64::MIN, f64::MAX, f64::MIN], 0.0);
+        for w in made.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[1].feed == s.feed) {
+            let p = w[1].to;
+            b = [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[2]), b[3].max(p[2])];
+            long += (p[1] - w[0].to[1]).abs().max((p[0] - w[0].to[0]).abs());
+        }
+        (b, long)
+    };
+    let (all, whole) = cut(None);
+    assert!(all[0] < -14.0 && all[1] > 24.0 && all[2] < 0.1 && all[3] > 19.9, "{all:?}");
+    let (wall, long) = cut(Some([85.0, 90.0]));
+    assert!(wall[0] > 4.8 && wall[1] < 5.2, "only beside the upright wall: {wall:?}");
+    assert!(wall[2] < 5.5 && wall[3] > 13.5, "down all of it: {wall:?}");
+    assert!(long > 9.0 * 39.0 && long < 0.5 * whole, "{long} of {whole}");
+    let (lean, _) = cut(Some([50.0, 70.0]));
+    assert!(lean[0] > 5.0 && lean[1] < 10.0 && lean[2] < 1.0 && lean[3] < 6.5, "only the leaning wall: {lean:?}");
+    let (flat, _) = cut(Some([0.0, 30.0]));
+    assert!(flat[0] < -14.0 && flat[1] > 24.0 && flat[2] < 0.1 && flat[3] > 19.9, "both flats: {flat:?}");
+    let touched = TouchedWithin { whole: &part, region: None, slopes: Some([0.0, 30f64.to_radians()]) };
+    let made = steep_shallow(&touched, &stack, &region, &s, Stop::NEVER).unwrap().moves;
+    for m in made.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == s.feed) {
+        assert!(m.to[2] < 0.7 || m.to[2] > 19.2, "nothing on the walls: {:?}", m.to);
+    }
+}
+
+/// Shallow passes that follow the edge: a gently sloping floor between a round wall and an open
+/// side is finished by passes a step in from the wall and from each other, not by straight rows. All
+/// of the floor is still cut, within a stepover, and with fewer passes than straight rows take.
+#[test]
+fn shallow_passes_that_follow_the_edge_run_round_a_curved_floor() {
+    use solidcraft_cam_surface::band::EdgeBand;
+    // Half a round pocket, 60 across, open at x = 0; its floor climbs 6 degrees toward the wall.
+    let floor = |r: f64| 0.1 * r;
+    let (n, rings) = (90, 12);
+    let at = |k: usize, r: f64, z: f64| {
+        let a = std::f64::consts::PI * (0.5 + k as f64 / n as f64);
+        [r * a.cos(), r * a.sin(), z]
+    };
+    let mut faces = Vec::new();
+    for k in 0..n {
+        let mut quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| faces.extend([([a, b, c], 0usize), ([a, c, d], 0)]);
+        for i in 0..rings {
+            let (r, q) = (10.0 + 20.0 * i as f64 / rings as f64, 10.0 + 20.0 * (i + 1) as f64 / rings as f64);
+            quad(at(k, r, floor(r)), at(k, q, floor(q)), at(k + 1, q, floor(q)), at(k + 1, r, floor(r)));
+        }
+        quad(at(k, 30.0, 3.0), at(k, 30.0, 20.0), at(k + 1, 30.0, 20.0), at(k + 1, 30.0, 3.0));
+        quad(at(k, 30.0, 20.0), at(k, 40.0, 20.0), at(k + 1, 40.0, 20.0), at(k + 1, 30.0, 20.0));
+    }
+    let part = solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap();
+    let arc = |r: f64| (0..=n).map(move |k| at(k, r, 0.0)).map(|p| [p[0], p[1]]);
+    let region = vec![arc(29.0).chain(arc(10.5).collect::<Vec<_>>().into_iter().rev()).collect::<Vec<_>>()];
+    let stack = ball(6.0);
+    let straight = SteepShallow { floor: -5.0, top: 25.0, shallow_angle: 0.0, direction: CutDirection::Both, ..settings() };
+    let follow = SteepShallow { edge_band: Some(EdgeBand { width: f64::INFINITY, tool_diameter: 6.0 }), ..straight.clone() };
+    let mut lifts = Vec::new();
+    for (name, s) in [("straight", &straight), ("follow", &follow)] {
+        let made = steep_shallow(&part, &stack, &region, s, Stop::NEVER).unwrap().moves;
+        let on = |m: &Move| m.kind != MoveKind::Rapid && m.feed == s.feed && m.to[2] < 4.0;
+        // How much of the feed over the floor runs round the pocket's middle.
+        let (mut round, mut all) = (0.0, 0.0);
+        for w in made.windows(2).filter(|w| on(&w[0]) && on(&w[1])) {
+            let (a, b) = (w[0].to, w[1].to);
+            let (dx, dy, r) = (b[0] - a[0], b[1] - a[1], a[0].hypot(a[1]).max(1.0));
+            all += dx.hypot(dy);
+            round += ((dx * -a[1] + dy * a[0]) / r).abs();
+        }
+        eprintln!("{name}: {} moves, {all:.0} mm over the floor, {round:.0} round, rapids {}", made.len(), made.iter().filter(|m| m.kind == MoveKind::Rapid).count());
+        if name == "follow" {
+            assert!(round > 0.95 * all, "{round} of {all} runs round");
+        }
+        lifts.push(made.iter().filter(|m| m.kind == MoveKind::Rapid).count());
+        // Every spot of the floor the tool can reach has a pass within a stepover.
+        let points: Vec<[f64; 3]> = densely(&made).into_iter().filter(|p| p[2] < 4.0).collect();
+        for r in [12.0, 16.0, 20.0, 24.0, 26.0] {
+            for k in (3..n - 2).step_by(6) {
+                let p = at(k, r, 0.0);
+                let near = points.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1])).fold(f64::MAX, f64::min);
+                assert!(near <= 0.55 * s.stepover, "{name}: {p:?} is {near} from a pass");
+            }
+        }
+    }
+    assert!(lifts[1] < lifts[0], "{lifts:?}");
+}

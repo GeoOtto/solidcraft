@@ -1818,3 +1818,112 @@ fn faces_picked_one_inside_another_give_a_boundary_that_can_be_used() {
         assert_eq!(at(x), inside, "at {x}: {open:?}");
     }
 }
+
+/// Rows both ways along a round-bottomed groove, by a ball smaller than it: the straight way from one
+/// row's end to the next cuts the corner of the hollow, by a few ten-thousandths. The tool goes over the
+/// groove's surface instead of lifting at every row, also where the rows end along a slanted edge,
+/// farther apart than two stepovers.
+#[test]
+fn rows_along_a_groove_are_joined_over_its_surface_without_lifting() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    let (radius, n) = (8.0, 80);
+    let at = |k: usize| {
+        let (s, c) = (-1.0 + 2.0 * k as f64 / n as f64).det_sin_cos();
+        [radius * s, radius * (1.0 - c)]
+    };
+    let mut tris = Vec::new();
+    for k in 0..n {
+        let ([y0, z0], [y1, z1]) = (at(k), at(k + 1));
+        let q = [[-40.0, y0, z0], [40.0, y0, z0], [40.0, y1, z1], [-40.0, y1, z1]];
+        tris.extend([([q[0], q[1], q[2]], 0usize), ([q[0], q[2], q[3]], 0usize)]);
+    }
+    let part = solidcraft_cam_surface::facets::Facets::new(tris, 0.002).unwrap();
+    let stack = ball(10.0);
+    let set = Parallel {
+        stepover: 0.3,
+        angle: 0.0,
+        floor: 0.0,
+        tolerance: TOL,
+        link_z: 30.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    for slant in [0.0, 5.0] {
+        let region = vec![vec![[-20.0, -2.0], [20.0, -2.0], [20.0 + 4.0 * slant, 2.0], [-20.0, 2.0]]];
+        let moves = parallel(&part, &stack, &region, &set, Stop::NEVER).unwrap().moves;
+        let first = moves.iter().position(|m| m.kind == MoveKind::Linear && m.feed == set.feed).unwrap();
+        let rapids = moves[first..].iter().filter(|m| m.kind == MoveKind::Rapid).count();
+        let crossed = moves[first..].windows(2).filter(|w| w[0].to[1] != w[1].to[1]).count();
+        assert!(crossed >= 13, "{crossed}");
+        // The last lift, if it has one.
+        assert!(rapids <= 1, "slant {slant}: {rapids} rapids between the rows");
+        for w in moves[first..].windows(2).filter(|w| w[1].kind == MoveKind::Linear) {
+            let clear = solidcraft_cam_surface::search::Surface::check_move(&part, &stack, w[0].to, w[1].to, 1e-4, Stop::NEVER).unwrap();
+            assert!(clear != MoveCheck::Hit, "{:?} to {:?}: {clear:?}", w[0].to, w[1].to);
+        }
+    }
+}
+
+/// A boundary by the contact point: a ball finishing a 45 degree slope touches it all over the drawn
+/// square and nowhere outside, though its center goes past the square's low side; the same boundary
+/// for its center leaves a strip there and cuts one past the other side. An upright wall is judged by
+/// the side of the tool that runs along it.
+#[test]
+fn a_contact_boundary_is_judged_where_the_tool_touches() {
+    use solidcraft_cam_model::{CutDirection, MoveKind};
+    use solidcraft_cam_surface::parallel::{Parallel, parallel};
+    use solidcraft_cam_surface::picked::TouchedWithin;
+    let slope = |x: f64, y: f64| [x, y, x];
+    let q = [slope(-60.0, -60.0), slope(60.0, -60.0), slope(60.0, 60.0), slope(-60.0, 60.0)];
+    let part = solidcraft_cam_surface::facets::Facets::new(vec![([q[0], q[1], q[2]], 0usize), ([q[0], q[2], q[3]], 0)], 0.001).unwrap();
+    let stack = ball(10.0);
+    let set = Parallel {
+        stepover: 0.5,
+        angle: 0.0,
+        floor: -80.0,
+        tolerance: TOL,
+        link_z: 80.0,
+        plunge_from: 2.0,
+        direction: CutDirection::Both,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        smoothing: None,
+    };
+    let drawn = vec![vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]];
+    let grown = vec![vec![[-15.1, -15.1], [15.1, -15.1], [15.1, 15.1], [-15.1, 15.1]]];
+    // The ball's center stands off the slope along its normal: where it touches is that far up the slope in x.
+    let off = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let touched = |moves: &[solidcraft_cam_model::Move]| {
+        let cut = moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == set.feed).map(|m| [m.to[0] + off, m.to[1]]);
+        cut.fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])])
+    };
+    let by_touch = touched(&parallel(&TouchedWithin { whole: &part, region: Some(&drawn), slopes: None }, &stack, &grown, &set, Stop::NEVER).unwrap().moves);
+    for (got, want, slack) in [(by_touch[0], -10.0, 0.03), (by_touch[1], 10.0, 0.03), (by_touch[2], -10.0, 0.5), (by_touch[3], 10.0, 0.5)] {
+        assert!((got - want).abs() < slack && got.abs() < 10.03, "{by_touch:?}");
+    }
+    let by_center = touched(&parallel(&part, &stack, &drawn, &set, Stop::NEVER).unwrap().moves);
+    assert!((by_center[0] + 10.0 - off).abs() < 0.03 && (by_center[1] - 10.0 - off).abs() < 0.03, "{by_center:?}");
+}
+
+/// A square with a big hole and a small one, grown by 5: outside it reaches 5 past the square, the
+/// big hole is 5 smaller all round, and the small one is gone.
+#[test]
+fn a_drawn_region_is_grown_outward_and_into_its_holes() {
+    use solidcraft_cam_surface::region::{area2, check_region};
+    let square = |c: [f64; 2], h: f64| vec![[c[0] - h, c[1] - h], [c[0] + h, c[1] - h], [c[0] + h, c[1] + h], [c[0] - h, c[1] + h]];
+    let mut hole = square([-15.0, 0.0], 12.0);
+    hole.reverse();
+    let loops = vec![square([0.0, 0.0], 40.0), hole, square([25.0, 0.0], 3.0)];
+    let grown = solidcraft_cam_surface::silhouette::grown(&loops, 5.0, Stop::NEVER).unwrap();
+    assert_eq!(grown.len(), 2, "{grown:?}");
+    check_region(&grown).unwrap();
+    for (lp, half) in grown.iter().zip([45.0, 7.0]) {
+        let wide = lp.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+        assert!((wide - half).abs() < 1.0, "{wide} against {half}");
+    }
+    assert!(area2(&grown[0]) > 0.0 && area2(&grown[1]) < 0.0);
+}
