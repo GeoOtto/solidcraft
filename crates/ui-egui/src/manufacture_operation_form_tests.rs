@@ -2943,6 +2943,53 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
 }
 
+/// Every toolpath with passes shows a box for each spacing it cuts by, and none for one it doesn't:
+/// one without its box would go on cutting by a saved value nobody sees.
+#[test]
+fn every_spacing_a_toolpath_cuts_by_has_its_box() {
+    use StrategyChoice as S;
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    // Tall enough for the whole form without scrolling.
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let end = h.app.session.doc.manufacture.tools[0].clone();
+    let (down, over, load) = (tr!("ui.cam_op_stepdown"), tr!("ui.cam_op_stepover"), tr!("ui.cam_op_optimal_load"));
+    let (walls, floors) = (tr!("ui.cam_op_cusp_walls"), tr!("ui.cam_op_cusp"));
+    for &strategy in S::ALL.iter().filter(|s| s.has_passes()) {
+        for kind in [ToolKind::EndMill, ToolKind::BallEndMill] {
+            let ball = kind == ToolKind::BallEndMill;
+            let mut wanted = match strategy {
+                S::Face | S::Contour | S::Pocket | S::Trace | S::SteepShallow => vec![down, over],
+                S::Adaptive | S::Adaptive3d => vec![down, load],
+                S::Slot | S::Contour3d => vec![down],
+                _ => vec![over],
+            };
+            if ball && matches!(strategy, S::SteepShallow | S::Contour3d) {
+                wanted.push(walls);
+            }
+            if ball && matches!(strategy, S::SteepShallow | S::Parallel | S::Flow | S::Blend) {
+                wanted.push(floors);
+            }
+            let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+            let tool = Tool { id: format!("{kind:?}"), kind, ..end.clone() };
+            let tools = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).tools;
+            tools.retain(|t| t.id != tool.id);
+            tools.push(tool.clone());
+            form.take_tool(&h.app.session.doc, &tool);
+            h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+            h.settle();
+            let shown: Vec<_> = [down, over, load, walls, floors].into_iter().filter(|row| drawn(row)).collect();
+            let mut missing = wanted.clone();
+            missing.retain(|row| !shown.contains(row));
+            assert!(missing.is_empty() && shown.len() == wanted.len(), "{strategy:?} with {kind:?}: {shown:?} for {wanted:?}");
+        }
+    }
+}
+
 /// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
 /// Closed, the form still says a choice other than Computer.
 #[test]

@@ -8218,7 +8218,10 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         contour_count_row(doc, ui, form);
     }
     match form.strategy {
-        S::Bore => {}
+        // Its rings are this far apart; how deep each goes is its drop per turn.
+        S::Bore => {
+            stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover"));
+        }
         // One of the two alone, with the ridge it leaves beside it.
         S::Contour3d => with_cusp(doc, p, ui, form, hot, Cusp::Walls, tr!("ui.cam_op_tip_stepdown")),
         S::Flow | S::Blend => with_cusp(doc, p, ui, form, hot, Cusp::Floors, tr!("ui.cam_op_tip_flow_stepover")),
