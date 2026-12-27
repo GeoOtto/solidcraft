@@ -482,7 +482,7 @@ fn make_3d(
     };
     let slopes = (slopes[0] > 0.0 || slopes[1] < std::f64::consts::FRAC_PI_2).then_some(slopes);
     let touched =
-        (within.is_some() || slopes.is_some()).then(|| solidcraft_cam_surface::picked::TouchedWithin { whole: part, region: within, slopes });
+        (within.is_some() || slopes.is_some()).then_some(solidcraft_cam_surface::picked::TouchedWithin { whole: part, region: within, slopes });
     let part: &dyn Surface = match &touched {
         Some(t) => t,
         None => part,
