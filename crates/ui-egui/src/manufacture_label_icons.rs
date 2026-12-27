@@ -144,6 +144,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_cap_width", "hole"),
     ("ui.cam_op_rough_passes", "pattern_rect"),
     ("ui.cam_op_finish_passes", "pattern_rect"),
+    ("ui.cam_op_trim_to_stock", "trim"),
     ("ui.cam_op_tab_count", "pattern_rect"),
     ("ui.cam_op_tab_width", "measure"),
     ("ui.cam_op_tab_height", "offset_face"),

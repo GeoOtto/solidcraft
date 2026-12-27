@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam_op_tip_trim_to_stock": "Roughing passes are cut only where stock stands, so the tool cuts less air. The pass that makes the wall always runs its whole length. Untick it to run every pass whole.",
+    "ui.cam_op_trim_one_pass": "One rough pass is not trimmed",
+    "ui.cam_op_trim_to_stock": "Trim passes to the stock"
+  },
+  "ar": {
+    "ui.cam_op_tip_trim_to_stock": "تُقطع مسارات التخشين حيث يوجد خام فقط، فيقل القطع في الهواء. المسار الذي يصنع الجدار يُقطع دائمًا بطوله الكامل. أزل العلامة لقطع كل مسار كاملًا.",
+    "ui.cam_op_trim_one_pass": "مسار التخشين الواحد لا يُقص",
+    "ui.cam_op_trim_to_stock": "قص المسارات حسب الخام"
+  },
+  "de": {
+    "ui.cam_op_tip_trim_to_stock": "Schruppbahnen laufen nur dort, wo Rohteil steht, also weniger durch die Luft. Die Bahn, die die Wand macht, läuft immer ganz. Ohne Haken läuft jede Bahn ganz.",
+    "ui.cam_op_trim_one_pass": "Eine einzelne Schruppbahn wird nicht gekürzt",
+    "ui.cam_op_trim_to_stock": "Bahnen auf das Rohteil kürzen"
+  },
+  "he": {
+    "ui.cam_op_tip_trim_to_stock": "מעברי החספוס נחתכים רק במקום שיש בו חומר, כך שהכלי חותך פחות אוויר. המעבר שיוצר את הדופן רץ תמיד לכל אורכו. בטל את הסימון כדי להריץ כל מעבר בשלמותו.",
+    "ui.cam_op_trim_one_pass": "מעבר חספוס יחיד אינו מקוצר",
+    "ui.cam_op_trim_to_stock": "קיצור המעברים לחומר הגלם"
+  },
+  "ja": {
+    "ui.cam_op_tip_trim_to_stock": "荒加工パスは素材がある所だけを削るので、空削りが減ります。壁を仕上げるパスは常に全長を走ります。チェックを外すと、すべてのパスが全長を走ります。",
+    "ui.cam_op_trim_one_pass": "荒加工パスが1回のときはトリムしません",
+    "ui.cam_op_trim_to_stock": "パスを素材に合わせてトリム"
+  },
+  "ko": {
+    "ui.cam_op_tip_trim_to_stock": "황삭 패스는 소재가 있는 곳만 가공하므로 허공 가공이 줄어듭니다. 벽을 만드는 패스는 항상 전체 길이를 지나갑니다. 선택을 해제하면 모든 패스가 전체 길이를 지나갑니다.",
+    "ui.cam_op_trim_one_pass": "황삭 패스가 1회이면 자르지 않습니다",
+    "ui.cam_op_trim_to_stock": "패스를 소재에 맞게 자르기"
+  },
+  "vi": {
+    "ui.cam_op_tip_trim_to_stock": "Các đường phay thô chỉ chạy ở chỗ còn phôi, nên dao ít chạy không. Đường tạo ra thành luôn chạy hết chiều dài. Bỏ chọn để mọi đường chạy hết chiều dài.",
+    "ui.cam_op_trim_one_pass": "Một đường phay thô thì không được cắt ngắn",
+    "ui.cam_op_trim_to_stock": "Cắt đường chạy theo phôi"
+  },
+  "zh": {
+    "ui.cam_op_tip_trim_to_stock": "粗加工刀路只在有毛坯的地方切削，减少空切。形成侧壁的那一刀始终走完全长。取消勾选则每条刀路都走完全长。",
+    "ui.cam_op_trim_one_pass": "只有一次粗加工时不裁剪",
+    "ui.cam_op_trim_to_stock": "按毛坯裁剪刀路"
+  }
+}

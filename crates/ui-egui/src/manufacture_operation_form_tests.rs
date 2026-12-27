@@ -2464,6 +2464,50 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// A new contour's roughing passes are trimmed to the stock (George, 2026-12-26: "so it cuts less
+/// air"). The box is gray at one pass, unticks for whole passes, and is saved and read back.
+#[test]
+fn a_contours_passes_are_trimmed_to_the_stock_until_unticked() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let edge = level_edges(&h.app, &setup).remove(0);
+    let st = h.app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = refs_from_selection(&wcs(&h.app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    fn open(h: &mut crate::scenario::Harness) -> &mut OperationForm {
+        match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f,
+            _ => panic!("the form is open"),
+        }
+    }
+    let row = tr!("ui.cam_op_trim_to_stock");
+    // One pass: the box is there, gray and still ticked.
+    // With a finish pass after it the one rough pass is trimmed, so the box is live.
+    for (passes, finish, whole) in [("1", "0", false), ("3", "0", true), ("3", "0", false), ("1", "1", true), ("1", "1", false)] {
+        (open(&mut h).rough_passes, open(&mut h).finish_passes) = (passes.into(), finish.into());
+        h.settle();
+        assert!(h.widget(row).is_some(), "{passes} + {finish}: the box is on the page");
+        let _ = h.step(&json!({"widget": row}));
+        h.settle();
+        assert_eq!(open(&mut h).contour_full_passes, whole, "{passes} + {finish} passes");
+    }
+    for whole in [false, true] {
+        let mut form = open(&mut h).clone();
+        form.contour_full_passes = whole;
+        let (id, params) = form.command(&h.app.session.doc).unwrap();
+        assert_eq!(params["kind"]["full_passes"].as_bool().unwrap_or_default(), whole);
+        let op = run(&mut h.app, id, params)["operation"].as_str().unwrap().to_string();
+        let p = program(&mut h.app);
+        assert_eq!(OperationForm::edit(&h.app.session.doc, &p, &op).unwrap().contour_full_passes, whole);
+    }
+}
+
 /// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
 /// box saved and read back; tabs saved at picked places stay there; unticked, they are gone.
 #[test]

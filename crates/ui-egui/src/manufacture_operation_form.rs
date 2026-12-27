@@ -8016,7 +8016,10 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     match form.strategy {
         // Contour levels are spaced by the stepdown alone.
         S::Slot | S::Contour3d => {}
-        S::Contour => contour_stepover_row(doc, ui, form, hot),
+        S::Contour => {
+            contour_stepover_row(doc, ui, form, hot);
+            contour_trim_row(ui, form);
+        }
         S::Adaptive | S::Adaptive3d => {
             stepover_row(doc, ui, form, hot, tr!("ui.cam_op_optimal_load"), tr!("ui.cam_op_tip_optimal_load"));
         }
@@ -8167,6 +8170,18 @@ fn contour_stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationF
                 });
             }
         })
+    });
+}
+
+/// Whether a contour's roughing passes are cut only where stock stands (George, 2026-12-26: Fusion
+/// "takes into account stock when you tell it to on 2d contours, so it cuts less air").
+fn contour_trim_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    // The pass that makes the wall is never trimmed: a lone rough pass with no finish pass after it.
+    let steps = form.rough_passes.trim() != "1" || form.finish_passes.trim() != "0";
+    gray_unless(ui, steps, tr!("ui.cam_op_trim_one_pass"), |ui| {
+        let mut on = !form.contour_full_passes;
+        tip(ui, tr!("ui.cam_op_tip_trim_to_stock"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_trim_to_stock"), &mut on));
+        form.contour_full_passes = !on;
     });
 }
 
