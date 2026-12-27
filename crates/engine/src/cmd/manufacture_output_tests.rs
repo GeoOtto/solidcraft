@@ -2115,7 +2115,7 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
 
 #[test]
 fn an_issue_at_a_move_carries_the_move_for_the_playback() {
-    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
     assert!(issue.message.contains("move 7"), "{}", issue.message);
@@ -2223,7 +2223,7 @@ fn time_a_post_with_and_without_pictures() {
 #[test]
 fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
-    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in deep");
     assert!(gouge.at_least);
@@ -2236,6 +2236,14 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in [0.254 mm] deep");
     let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
     assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
+    // Up past stock beside the neck: in by a step of .009, however tall the stock stands.
+    let beside =
+        |by, at_least| SimEvent { aside: Some(cam_sim::Aside { by, at_least }), ..ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 7.62) };
+    let rapid = issue_of("op", "F", &beside(0.2286, false), DisplayUnits::Inches);
+    assert_eq!(rapid.message, "RAPID through stock: F, move 5, the flutes coming up through the side of stock 0.3000 in tall, 0.0090 in deep");
+    assert!(rapid.depth == Some(0.2286) && !rapid.at_least && rapid.rapid, "{rapid:?}");
+    let sure = issue_of("op", "F", &beside(0.2286, true), DisplayUnits::Inches);
+    assert!(sure.message.ends_with("0.3000 in tall, at least 0.0090 in deep") && sure.at_least, "{}", sure.message);
     let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
     assert!(b.message.contains("(120.321°)") && b.message.ends_with(", 2.000° over"), "{}", b.message);
     let x = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'X', value: 508.0 }, 2.54), DisplayUnits::Inches);
@@ -2260,7 +2268,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, depth, may_touch| {
-        let e = SimEvent { move_index, kind: EventKind::RapidIntoStock { part: ToolPart::Flutes }, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+        let e = SimEvent { move_index, kind: EventKind::RapidIntoStock { part: ToolPart::Flutes }, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
         SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
     };
     // The edge pass first in the program and its "may touch" the deeper figure; then the drill.
@@ -2275,7 +2283,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
     let unknown = SimulationIssue { depth: None, ..hit("Tap", 9, 1.0, false) };
     assert_eq!(super::worst_first([stock.clone(), vec![unknown]].concat())[0].operation, "Tap");
 
-    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
     let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
     let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
     assert_eq!(
@@ -2299,7 +2307,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -2337,6 +2345,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
@@ -2367,6 +2376,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         in_cut_skin: false,
         in_earlier_cut_skin: false,
         went_in: false,
+        aside: None,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
     let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, false, 0.21, DisplayUnits::Inches).unwrap();
@@ -2380,7 +2390,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let lines: Vec<_> = (0..1200)
         .map(|k| {
-            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
@@ -2397,7 +2407,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     assert!(one.message.contains(&super::length_words(0.01 + 1199.0 * 1e-5, DisplayUnits::Inches)), "{}", one.message);
     assert_eq!(one.kind, "holder_hits_stock");
     // A lone one stays as it was.
-    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], false, 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
@@ -2407,7 +2417,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Within the cells' margin only: said as the margin, with a real depth.
     let margin: Vec<_> = (0..3)
         .map(|k| {
-            let e = SimEvent { move_index: k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.1, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+            let e = SimEvent { move_index: k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.1, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false, aside: None };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();

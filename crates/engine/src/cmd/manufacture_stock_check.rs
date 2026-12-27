@@ -528,6 +528,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 out.issues.push(super::manufacture_output::issue_of(op, &name, hit, units));
                 continue;
             }
+            // One in doubt is said by how much of the stock's height it goes through, as its margin is.
+            let e = &cam_sim::SimEvent { aside: e.aside.filter(|_| !in_doubt(e, edge)), ..*e };
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier_known && e.in_earlier_cut_skin)) {
                 thin.push((e.move_index, issue.rapid));

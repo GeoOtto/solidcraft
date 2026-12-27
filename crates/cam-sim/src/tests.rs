@@ -2363,6 +2363,8 @@ fn a_cutter_wider_than_its_shank_pulled_up_into_the_lip_over_it_is_a_hit() {
             if let Some(lip) = lip {
                 // The lip is from the flutes' top, 10, up to 25, and the layer kept under it.
                 assert!(hit.iter().all(|e| near(e.depth, lip, skin + 0.51)), "{skin}: {hit:?}");
+                // And 5 in from the side: a slot 10 wide over flutes 20 across.
+                assert!(hit.iter().all(|e| e.aside.is_some_and(|a| near(a.by, 5.0, skin + 0.51))), "{skin}: {hit:?}");
             }
             // Fed out of the open end first, it is clear of the block.
             let out = in_and(t, skin, vec![line([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, 60.0])]);
@@ -5640,6 +5642,37 @@ fn a_rapid_into_a_plates_edge_less_than_the_skin_deep_is_a_sure_hit() {
     let e = &sure[0].1[0];
     // Through the plate's whole height, less what the tool is drawn in by at its tip.
     assert!(e.move_index == 1 && matches!(e.kind, EventKind::RapidIntoStock { part: ToolPart::Flutes }) && near(e.depth, 9.975, 1e-6), "{e:?}");
+}
+
+#[test]
+fn a_lift_up_past_stock_beside_the_neck_says_how_far_in_it_is_not_only_how_tall() {
+    // A slot 8 wide right through the plate, then a 10 cutter on a 7 neck along its bottom: over
+    // the 3 long flutes the slot's walls still stand, 1 in from their side and 5 tall.
+    let mut necked = tool(ToolKind::FlatEndMill, 10.0, 0.0, 3.0, 40.0, 7.0);
+    necked.shoulder_length = 40.0;
+    necked.neck_diameter = Some(7.0);
+    let open = named("open", vec![rapid([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, -10.0]), line([120.0, 20.0, -10.0]), rapid([120.0, 20.0, 5.0])]);
+    let lift =
+        |depth: f64| named("lift", vec![rapid([-20.0, 20.0, 5.0]), rapid([-20.0, 20.0, depth]), line([50.0, 20.0, depth]), rapid([50.0, 20.0, 5.0])]);
+    let up = |ops: &[(Toolpath, Tool)]| {
+        let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+        let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+        let options = ProcessOptions { cell: Some(0.2), model: StockModel::Centre, ..ProcessOptions::default() };
+        let p = process::run(&[run], &[], &options, &|| false).unwrap();
+        let events = p.operation("op1", "lift").unwrap().report.as_ref().unwrap().events.clone();
+        let sure = sure_in_a_plate(plate(), 0.2, ops).into_iter().filter(|(op, _)| op == "lift").flat_map(|(_, e)| e).collect::<Vec<_>>();
+        [events, sure].map(|e| e.into_iter().filter(|e| e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }).collect::<Vec<_>>())
+    };
+    let [seen, sure] = up(&[(open, tool(ToolKind::FlatEndMill, 8.0, 0.0, 30.0, 40.0, 8.0)), (lift(-8.0), necked.clone())]);
+    let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{seen:?} {sure:?}") };
+    assert!(seen.move_index == 3 && near(seen.depth, 5.0, 0.1) && near(sure.depth, 5.0, 0.1), "{seen:?} {sure:?}");
+    assert!(seen.aside.is_some_and(|a| near(a.by, 1.0, 0.2) && !a.at_least), "{seen:?}");
+    // What is sure is never more than there is.
+    assert!(sure.aside.is_some_and(|a| a.by > 0.8 && a.by <= 1.0 + 1e-9 && a.at_least), "{sure:?}");
+    // Up into solid stock there is no side to be in from.
+    let [seen, sure] = up(&[(lift(-8.0), necked)]);
+    let ([seen], [sure]) = (&seen[..], &sure[..]) else { panic!("{seen:?} {sure:?}") };
+    assert!(seen.aside.is_none() && sure.aside.is_none() && near(seen.depth, 5.0, 0.1), "{seen:?} {sure:?}");
 }
 
 #[test]

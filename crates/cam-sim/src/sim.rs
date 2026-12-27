@@ -97,6 +97,23 @@ pub struct SimEvent {
     /// it is from the nearest face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went_in: bool,
+    /// Of a part of the tool that came up into stock on a rapid lift straight out of its cut: how
+    /// far in from that part's side the stock reaches. There `depth` is how much of the stock's
+    /// height the part goes through, which says nothing of how far it is into it: a ball wider than
+    /// its neck by a hair goes up past the whole height of what the neck stood beside. `None` where
+    /// it isn't known, and where the stock reaches the tool's center.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<Aside>,
+}
+
+/// See [`SimEvent::aside`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Aside {
+    /// How far in, mm.
+    pub by: f64,
+    /// It is certainly that far or further ([`crate::sure_hits`]). Else it is what the check's own
+    /// stock says, with the skin that keeps and to a cell.
+    pub at_least: bool,
 }
 
 /// Events, one per move and kind, the deepest kept. All of them are held until the run is over
@@ -109,10 +126,10 @@ struct Events {
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
-        self.add_within(pose, kind, depth, false, Skin::default());
+        self.add_within(pose, kind, depth, false, Skin::default(), None);
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
-    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: Skin) {
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: Skin, aside: Option<Aside>) {
         let at = [pose.tip.x, pose.tip.y, pose.tip.z];
         self.put(SimEvent {
             move_index: pose.move_index,
@@ -123,6 +140,7 @@ impl Events {
             in_cut_skin: within && skin.own,
             in_earlier_cut_skin: within && skin.earlier,
             went_in: false,
+            aside,
         });
     }
     /// A move and kind already found keeps its first place and the deepest depth.
@@ -134,6 +152,7 @@ impl Events {
                 mine.within_erosion &= e.within_erosion;
                 mine.in_cut_skin &= e.in_cut_skin;
                 mine.in_earlier_cut_skin &= e.in_earlier_cut_skin;
+                mine.aside = mine.aside.zip(e.aside).map(|(a, b)| Aside { by: a.by.max(b.by), at_least: a.at_least || b.at_least });
             })
             .or_insert(e);
     }
@@ -176,6 +195,29 @@ impl Events {
         events.sort_by_key(SimEvent::order);
         (events, true)
     }
+}
+
+/// How far in from the side of `column`, which meets the stock standing on `foot` along `axis`, the
+/// stock reaches: the most it can be narrowed all round and still meet some, to a quarter of a
+/// cell. Infinite where the stock reaches its center.
+fn aside(strip: &mut Strip<'_>, column: &Cutter, foot: Vec3, axis: Vec3) -> f64 {
+    let fine = strip.cell() / 4.0;
+    // A column this wide has a line of the stock in it wherever it stands.
+    let least = strip.cell() * std::f64::consts::FRAC_1_SQRT_2 + 1e-6;
+    let mut meets = |by: f64| column.narrowed(by).is_some_and(|c| strip.overlap(&c, foot, axis, |_| true, None, None).is_some());
+    let (mut met, mut clear) = (0.0, column.max_radius(|_| true) - least);
+    if !(fine > 0.0 && clear > 0.0) || meets(clear) {
+        return f64::INFINITY;
+    }
+    while clear - met > fine {
+        let mid = 0.5 * (met + clear);
+        if meets(mid) {
+            met = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    met
 }
 
 /// Whether move `m` of `toolpath` is a rapid.
@@ -459,7 +501,14 @@ pub(crate) fn simulate_asked(
                     None => spindle_in(strip, &head.round, span, n).map(|(i, depth)| (depth, i as f64 / n.max(1) as f64)),
                 };
                 if let Some((depth, t)) = hit {
-                    let hit = Hit { first: (k, (t * n as f64).round() as usize), depth, within: false, own: false, skin: Skin::default() };
+                    let hit = Hit {
+                        first: (k, (t * n as f64).round() as usize),
+                        depth,
+                        within: false,
+                        own: false,
+                        skin: Skin::default(),
+                        aside: f64::INFINITY,
+                    };
                     found.entry(key).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
                 }
             }
@@ -491,14 +540,17 @@ pub(crate) fn simulate_asked(
                         _ => Skin::default(),
                     };
                     let p = PARTS.iter().position(|q| q == part).unwrap_or(PARTS.len() - 1);
+                    // A hit within the erosion says no length sideways, so it isn't looked for.
+                    let aside = if within { 0.0 } else { aside(strip, column, foot, span.axis_from) };
                     found
                         .entry((span.move_index, true, p))
                         .and_modify(|h| {
                             h.depth = h.depth.max(depth);
                             h.within &= within;
                             h.skin.and(skin);
+                            h.aside = h.aside.max(aside);
                         })
-                        .or_insert(Hit { first: (k, 0), depth, within, own: false, skin });
+                        .or_insert(Hit { first: (k, 0), depth, within, own: false, skin, aside });
                 }
                 continue;
             }
@@ -559,7 +611,7 @@ pub(crate) fn simulate_asked(
                                     h.own |= own;
                                     h.skin.and(skin);
                                 })
-                                .or_insert(Hit { first: (k, i), depth, within, own, skin });
+                                .or_insert(Hit { first: (k, i), depth, within, own, skin, aside: f64::INFINITY });
                         }
                     }
                 }
@@ -586,6 +638,7 @@ pub(crate) fn simulate_asked(
                     h.within &= hit.within;
                     h.own |= hit.own;
                     h.skin.and(hit.skin);
+                    h.aside = h.aside.max(hit.aside);
                 })
                 .or_insert(hit);
         }
@@ -610,10 +663,13 @@ pub(crate) fn simulate_asked(
                 in_cut_skin: hit.skin.own,
                 in_earlier_cut_skin: hit.skin.earlier,
                 went_in: false,
+                aside: None,
             });
             continue;
         }
-        events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
+        let aside = Some(hit.aside).filter(|a| a.is_finite() && !hit.within);
+        let aside = aside.map(|by| Aside { by: by + asked.map_or(0.0, |a| a.inside), at_least: asked.is_some() });
+        events.add_within(&pose, kind, hit.depth, hit.within, hit.skin, aside);
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     // A skin kept all round lies over an earlier cut's floor too.
@@ -838,6 +894,9 @@ struct Hit {
     /// At every pose, every column the part met lay within the skin band of a column a cut had
     /// lowered (see [`SimEvent::in_cut_skin`]).
     skin: Skin,
+    /// How far in from its side the stock reaches into a part that came straight up
+    /// ([`SimEvent::aside`]); infinite where that isn't known.
+    aside: f64,
 }
 
 /// How [`check_part`] samples and what it allows.

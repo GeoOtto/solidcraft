@@ -248,16 +248,25 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     };
     // Measured to the nearest face of the part, which in a thin floor or beside a wall is not the
     // one the tool came in by.
-    let at_least = !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. });
+    let at_least =
+        !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. }) || e.aside.is_some_and(|a| a.at_least);
+    // Up out of its cut past stock standing beside it: how far in from its side is how deep the
+    // tool is. How tall the stock stands is said as that: "the flutes, 0.3 in deep" was a ball a
+    // few thousandths wider than its neck going up past stock .3 tall.
+    let depth = e.aside.map_or(e.depth, |a| a.by);
+    let what = match e.aside {
+        Some(_) => format!("{what} coming up through the side of stock {} tall", length_words(e.depth, units)),
+        None => what,
+    };
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
         K::Unreachable => format!("{} deep", length_words(e.depth, units)),
-        _ if e.depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
-        _ if e.depth < ONLY_TOUCHES => "only touching".to_string(),
-        _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
-        _ => format!("{} deep", length_words(e.depth, units)),
+        _ if depth < ONLY_TOUCHES && at_least => "touching, maybe deeper".to_string(),
+        _ if depth < ONLY_TOUCHES => "only touching".to_string(),
+        _ if at_least => format!("at least {} deep", length_words(depth, units)),
+        _ => format!("{} deep", length_words(depth, units)),
     };
     let into = match kind {
         "rapid_into_stock" | SPINDLE_HITS => "through stock",
@@ -274,7 +283,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         kind: kind.into(),
         message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
-        depth: e.depth.is_finite().then_some(e.depth),
+        depth: depth.is_finite().then_some(depth),
         at_least,
         design_at: None,
         move_index: Some(e.move_index),
@@ -430,6 +439,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 in_cut_skin: false,
                 in_earlier_cut_skin: false,
                 went_in: h.went_in,
+                aside: None,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
             if let Some(corners) = h.corners {
