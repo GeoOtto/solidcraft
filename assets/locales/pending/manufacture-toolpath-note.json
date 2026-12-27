@@ -1,0 +1,50 @@
+{
+  "en": {
+    "ui.cam_op_line_note": "Note",
+    "ui.cam_op_note_hint": "For the person at the machine",
+    "ui.cam_op_note_none": "none",
+    "ui.cam_op_tip_note": "Printed in the program ahead of this toolpath, and on the setup sheet. Shift+Enter starts a new line. Up to 300 characters."
+  },
+  "ar": {
+    "ui.cam_op_line_note": "ملاحظة",
+    "ui.cam_op_note_hint": "لمن يعمل على الماكينة",
+    "ui.cam_op_note_none": "لا يوجد",
+    "ui.cam_op_tip_note": "تُطبع في البرنامج قبل هذا المسار وفي ورقة الإعداد. Shift+Enter لسطر جديد. حتى 300 حرف."
+  },
+  "de": {
+    "ui.cam_op_line_note": "Notiz",
+    "ui.cam_op_note_hint": "Für die Person an der Maschine",
+    "ui.cam_op_note_none": "keine",
+    "ui.cam_op_tip_note": "Steht im Programm vor diesem Werkzeugweg und auf dem Einrichteblatt. Umschalt+Eingabe beginnt eine neue Zeile. Höchstens 300 Zeichen."
+  },
+  "he": {
+    "ui.cam_op_line_note": "הערה",
+    "ui.cam_op_note_hint": "למי שעומד ליד המכונה",
+    "ui.cam_op_note_none": "אין",
+    "ui.cam_op_tip_note": "מודפסת בתוכנית לפני המסלול הזה ובדף ההכנה. Shift+Enter מתחיל שורה חדשה. עד 300 תווים."
+  },
+  "ja": {
+    "ui.cam_op_line_note": "メモ",
+    "ui.cam_op_note_hint": "機械の担当者へ",
+    "ui.cam_op_note_none": "なし",
+    "ui.cam_op_tip_note": "プログラムのこのツールパスの前と段取りシートに印字されます。Shift+Enter で改行します。300 文字まで。"
+  },
+  "ko": {
+    "ui.cam_op_line_note": "메모",
+    "ui.cam_op_note_hint": "기계 작업자에게",
+    "ui.cam_op_note_none": "없음",
+    "ui.cam_op_tip_note": "프로그램에서 이 툴패스 앞과 셋업 시트에 인쇄됩니다. Shift+Enter로 줄을 바꿉니다. 최대 300자."
+  },
+  "vi": {
+    "ui.cam_op_line_note": "Ghi chú",
+    "ui.cam_op_note_hint": "Cho người đứng máy",
+    "ui.cam_op_note_none": "không có",
+    "ui.cam_op_tip_note": "In trong chương trình trước đường chạy dao này và trên phiếu gá đặt. Shift+Enter để xuống dòng. Tối đa 300 ký tự."
+  },
+  "zh": {
+    "ui.cam_op_line_note": "备注",
+    "ui.cam_op_note_hint": "给机床操作员",
+    "ui.cam_op_note_none": "无",
+    "ui.cam_op_tip_note": "打印在程序中此刀路之前，以及装夹单上。Shift+Enter 换行。最多 300 个字符。"
+  }
+}

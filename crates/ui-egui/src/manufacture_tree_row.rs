@@ -26,6 +26,8 @@ pub(crate) struct Row<'a> {
     pub kind: &'a str,
     /// How long it cuts for; empty while that is not known.
     pub time: &'a str,
+    /// Has a note to the operator: a small sheet stands after its name.
+    pub note: bool,
     pub picked: bool,
     /// The simulation is cutting it now: lit, with a play mark before its picture.
     pub cutting: bool,
@@ -112,7 +114,11 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     } else if eye_shows {
         right -= side;
     }
+    // The sheet gives way to a name it would cut short: the note is still said on hover.
+    let sheet = side * 0.6;
+    let sheet_shows = row.note && font_width(row.name) + t.space_4 + sheet <= right - t.space_4 - start;
     let name = rows::words(ui, row.name, font, ink, right - t.space_4 - start);
+    let after_name = start + name.size().x + t.space_4;
     let cut_short = name.elided;
     let taken = Rect::from_min_max(pos2(left, rect.top()), pos2(start + name.size().x, rect.bottom()));
     if row.two_lines {
@@ -132,9 +138,12 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
         let detail = ui.painter().layout_job(detail);
         let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
         ui.painter().galley(pos2(start, top + name.size().y), detail, soft);
+        let middle = top + name.size().y / 2.0;
         ui.painter().galley(pos2(start, top), name, ink);
+        note_sheet(ui, sheet_shows, pos2(after_name, middle), sheet);
     } else {
         ui.painter().galley(pos2(start, rect.center().y - name.size().y / 2.0), name, ink);
+        note_sheet(ui, sheet_shows, pos2(after_name, rect.center().y), sheet);
     }
     let said = [row.name, row.tool, row.time].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.picked, &said));
@@ -147,6 +156,13 @@ pub(crate) fn toolpath(ui: &mut egui::Ui, row: &Row<'_>, shown: &mut bool) -> (R
     solidcraft_ui_registry::publish_handle(&format!("cam:{key}:eye"), slot.center());
     let whole = if tool_shows { row.name } else { said.as_str() };
     (if cut_short || !tool_shows { response.on_hover_text(whole) } else { response }, taken)
+}
+
+/// The small sheet after the name of a toolpath with a note, from the middle of its left side.
+fn note_sheet(ui: &egui::Ui, shows: bool, at: egui::Pos2, side: f32) {
+    if shows {
+        crate::icons::paint_icon(ui.painter(), Rect::from_min_size(pos2(at.x, at.y - side / 2.0), vec2(side, side)), "drawing_note", 1.0);
+    }
 }
 
 /// `words`, or as much of their start as `fits` with an ellipsis after it; empty when none does.

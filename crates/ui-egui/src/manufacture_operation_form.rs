@@ -801,6 +801,8 @@ pub struct OperationForm {
     pub speed_up_light_cuts: bool,
     /// Adaptive: the open passes cut climb and conventional in turn.
     pub both_ways: bool,
+    /// What the person at the machine is told ahead of this toolpath.
+    pub note_to_operator: String,
     /// An Adaptive's feed when not cutting, in the design's unit per minute.
     pub free_feed: String,
     /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
@@ -1375,6 +1377,7 @@ impl OperationForm {
             heavy_bite: 0,
             speed_up_light_cuts: true,
             both_ways: false,
+            note_to_operator: String::new(),
             free_feed: String::new(),
             free_feed_typed: false,
             from_outside: false,
@@ -1621,6 +1624,7 @@ impl OperationForm {
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.both_ways = o.both_ways;
+        form.note_to_operator = o.note.clone();
         form.stands_off(doc, FixtureAvoid::of(setup.fixture_avoid, o.fixture_avoid));
         form.put_speed(doc, SpeedBox::Rpm, o.spindle_rpm);
         form.put_speed(doc, SpeedBox::CuttingFeed, o.cutting_feed);
@@ -4184,6 +4188,12 @@ impl OperationForm {
             && let Some(o) = p.as_object_mut()
         {
             o.insert("compensation".into(), serde_json::to_value(self.compensation()).map_err(|e| e.to_string())?);
+        }
+        // An empty one takes a saved toolpath's note off; a new toolpath has none to take off.
+        if let Some(o) = p.as_object_mut()
+            && (self.editing.is_some() || !self.note_to_operator.trim().is_empty())
+        {
+            o.insert("note".into(), json!(self.note_to_operator.trim()));
         }
         let name = self.name.trim();
         if !name.is_empty()
@@ -7720,7 +7730,7 @@ fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, war
 /// Every line of the form opened, for the tests.
 #[cfg(test)]
 pub(crate) fn open_lines(ctx: &egui::Context) {
-    for key in ["tabs", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance"] {
+    for key in ["tabs", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance", "note"] {
         crate::manufacture_rows::unfold(ctx, &format!("cam_op_{key}"));
     }
 }
@@ -7788,7 +7798,27 @@ fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, axis_
             press = clearance;
         }
     }
+    note_line(ui, form);
     press
+}
+
+/// What the person at the machine reads ahead of this toolpath, in the program and on the setup
+/// sheet.
+fn note_line(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let first = form.note_to_operator.trim().lines().next().unwrap_or_default().to_string();
+    if !fold_line(ui, "note", tr!("ui.cam_op_line_note"), if first.is_empty() { tr!("ui.cam_op_note_none") } else { &first }) {
+        return;
+    }
+    tip(ui, tr!("ui.cam_op_tip_note"), |ui| {
+        let width = ui.available_width();
+        let id = egui::Id::unique("cam_op_note");
+        // Enter alone saves the form, as in its other boxes.
+        ui_kit::note_field(ui, id, &mut form.note_to_operator, tr!("ui.cam_op_note_hint"), width, ui_kit::row_height() * 4.0);
+        solidcraft_ui_registry::publish_handle("dialog:control:cam_op_note", ui.min_rect().center());
+    });
+    if let Some((end, _)) = form.note_to_operator.char_indices().nth(Operation::MAX_NOTE_CHARS) {
+        form.note_to_operator.truncate(end);
+    }
 }
 
 /// How the tool goes into and out of the cut.

@@ -93,6 +93,7 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_row_fixtures", "plane"),
     ("ui.cam_op_line_lead", "arc_tangent"),
     ("ui.cam_op_line_clearance", "plane"),
+    ("ui.cam_op_line_note", "drawing_note"),
     ("ui.cam_op_line_groups", "shield"),
     ("ui.cam_op_line_holes", "hole"),
     ("ui.cam_op_line_direction", "turn_around"),

@@ -7316,3 +7316,34 @@ fn beside_a_corner_a_form_takes_the_edge() {
     app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
     assert!(matches!(picked(&app), Some(Sel::Edge { index: 0, .. })), "{:?}", picked(&app));
 }
+
+/// A note is saved with its lines and comes back, is taken off when cleared, and while it is typed
+/// nothing the live toolpath is made from changes.
+#[test]
+fn a_note_to_the_operator_is_kept_and_changes_no_toolpath() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    let (_, plain) = form.command(&app.session.doc).unwrap();
+    assert!(plain.get("note").is_none());
+    let before = form.draft(&app.session.doc, &p);
+    assert!(before.is_some());
+    form.note_to_operator = " Check the bore\nthen turn the clamp ".into();
+    assert_eq!(form.draft(&app.session.doc, &p), before);
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let made = app.run(id, params).unwrap();
+    let op = made["operation"].as_str().unwrap().to_string();
+    let saved = |app: &SolveApp| app.session.doc.manufacture.setups[0].operations.iter().find(|o| o.id == op).unwrap().note.clone();
+    assert_eq!(saved(&app), "Check the bore\nthen turn the clamp");
+
+    let p = program(&mut app);
+    let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(form.note_to_operator, "Check the bore\nthen turn the clamp");
+    let before = form.draft(&app.session.doc, &p);
+    form.note_to_operator = "Something else".into();
+    assert_eq!(form.draft(&app.session.doc, &p), before);
+    form.note_to_operator.clear();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    app.run(id, params).unwrap();
+    assert_eq!(saved(&app), "");
+}

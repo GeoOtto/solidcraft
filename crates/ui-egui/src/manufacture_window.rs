@@ -2424,6 +2424,7 @@ fn program_view(
                 let seconds = crate::manufacture_making::seconds(app, &oid);
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
+            let note = text(&op["note"]);
             let marks = Marks::of(app, &made, &oid, suppressed);
             // Gone while it is made again: the time of moves on their way out is no use.
             let cut_time = if suppressed || state.is_some() { None } else { made.cut_time(&[oid.as_str()]) };
@@ -2438,6 +2439,7 @@ fn program_view(
                     tool_wrong: wrong.is_some(),
                     kind: kind_words(op),
                     time: cut_time.as_ref().map_or("", |time| time.short.as_str()),
+                    note: !note.is_empty(),
                     picked,
                     cutting: cutting.as_deref() == Some(oid.as_str()),
                     dim: suppressed,
@@ -2457,6 +2459,7 @@ fn program_view(
             }
             let row = hover_times(row, cut_time.as_ref(), made.generated_in(&[oid.as_str()]).filter(|_| state.is_none()));
             let row = if let Some(wrong) = &wrong { row.on_hover_text(wrong) } else { row };
+            let row = if note.is_empty() { row } else { row.on_hover_text(note) };
             let row = match state {
                 Some(Some(done)) => {
                     row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string())
