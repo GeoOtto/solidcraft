@@ -7188,7 +7188,26 @@ fn toolpath_with(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
 /// with it: a moved zero, a casting stock's change that no longer works, an original that is
 /// also on.
 fn with_findings_now(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
-    with_original_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath)))
+    with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_stock_findings(s, op_id, with_zero_finding(s, op_id, toolpath))))
+}
+
+/// `toolpath` with a [`FindingKind::AngleProbeNotFirst`](solidcraft_doc::manufacture::model::FindingKind)
+/// added when it is an angle probe that is not the first operation its setup runs
+/// (`cam_model::angle_probe_not_first`). Asked afresh every time a toolpath is handed out, kept
+/// toolpaths too: moving or suppressing another operation changes no toolpath's key.
+fn with_angle_order_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
+    let mfg = &s.doc.manufacture;
+    let Some(before) = mfg
+        .find_operation(op_id)
+        .and_then(|(si, _)| mfg.setups.get(si))
+        .and_then(|setup| solidcraft_doc::manufacture::model::angle_probe_not_first(setup, op_id))
+    else {
+        return toolpath;
+    };
+    let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+    let mut held = (*toolpath).clone();
+    held.findings.push(Finding { at, kind: FindingKind::AngleProbeNotFirst { before } });
+    Arc::new(held)
 }
 
 /// `toolpath` with a [`FindingKind::StockChangeBroken`] for each change of its setup's casting

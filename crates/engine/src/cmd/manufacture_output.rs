@@ -1010,6 +1010,9 @@ fn finding_holds_of(
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
+                FindingKind::AngleProbeNotFirst { before } => {
+                    format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
+                }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
             if !line.is_empty() && !out.iter().any(|(w, l)| *w == whose && *l == line) {

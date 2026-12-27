@@ -751,6 +751,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.import_leaves_more_at_least", by = &write(*by), cell = &write(*cell)).to_string()
         }
         FindingKind::ImportCompareCoarse { cell } => tr!("ui.cam.finding.import_compare_coarse", cell = &write(*cell)).to_string(),
+        FindingKind::AngleProbeNotFirst { before } => tr!("ui.cam.finding.angle_probe_not_first", before = before).to_string(),
         FindingKind::Other => tr!("ui.cam.finding.other").to_string(),
     }
 }
