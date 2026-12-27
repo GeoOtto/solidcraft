@@ -169,6 +169,11 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
     let Some(this) = at.and_then(|at| job.get(at)) else { return Ok(out) };
     // Two programs typed the same name take turns in the archive, whatever their setups are called.
     if let Some(typed) = this.program.and_then(|p| p.name.as_ref()) {
+        let in_use = |folder: &std::path::Path| {
+            let is =
+                |x: &NcProgram| super::manufacture_nc_program::posted_folder(x).or(x.folder.as_deref().map(std::path::Path::new)) == Some(folder);
+            m.nc_programs.iter().any(is)
+        };
         // Each goes to its own folder, or its op's.
         let goes = |x: &NcProgram| {
             let own = x.folder.as_deref().map(std::path::PathBuf::from);
@@ -177,8 +182,8 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
                 let op = op_number(of, &s.cam_job);
                 // With no job's folder it is asked for at the post, once for each op.
                 let asked = || op.map(|op| naming::op_folder_names(&s.cam_job, op, &of.name)[0].clone().into());
-                // Two setups of one op get the same answer, so the disk isn't read for it.
-                super::manufacture_output::op_folder(&s.cam_job, op, &of.name, |_| false).or_else(asked)
+                // The disk isn't read for it: a folder that a program of the job is in is there.
+                super::manufacture_output::op_folder(&s.cam_job, op, &of.name, in_use).or_else(asked)
             })
         };
         let twin = |x: &&NcProgram| {

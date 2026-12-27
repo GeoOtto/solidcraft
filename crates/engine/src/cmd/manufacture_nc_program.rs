@@ -345,6 +345,11 @@ pub fn number_taken(s: &Session, setup: &str, program: Option<&str>, number: u32
     super::manufacture_program_names::program_names(s, setup, program, Some(number)).ok()?.taken
 }
 
+/// The folder a program's last post went into.
+pub(super) fn posted_folder(p: &NcProgram) -> Option<&Path> {
+    Path::new(p.last_post.as_ref()?.files.first()?).parent()
+}
+
 /// The toolpaths made as the design is now, by their operation.
 type Made<'a> = HashMap<&'a str, &'a Toolpath>;
 
@@ -359,8 +364,7 @@ fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
         let op = super::manufacture_output::op_number(setup, &s.cam_job);
         // Drawn often, and the folder can be on a slow network drive: a program that was posted
         // says itself which folder is there, and one that wasn't is looked for once by its form.
-        let posted = p.last_post.as_ref().and_then(|l| l.files.first()).and_then(|f| Path::new(f).parent());
-        let there = |folder: &Path| if p.id.is_empty() { folder.is_dir() } else { posted == Some(folder) };
+        let there = |folder: &Path| if p.id.is_empty() { folder.is_dir() } else { posted_folder(p) == Some(folder) };
         super::manufacture_output::op_folder(&s.cam_job, op, &setup.name, there).map(|f| f.to_string_lossy().into_owned())
     });
     row

@@ -197,6 +197,14 @@ fn a_program_goes_into_the_op_folder_that_is_there_whichever_name_it_has() {
     assert_eq!(r["folder"].as_str(), folder.as_deref(), "{r}");
     assert!(own.join("700001_OP50-1A.nc").is_file() && !gcode.join("OP50").exists());
     assert_eq!(shown(program_rows(&s)[0].clone()), folder);
+    // One with that folder typed goes to the same place, so the same name there is said.
+    let first = json!(program_rows(&s)[0].id);
+    let typed = run(&mut s, "cam.program.copy", json!({"program": first}))["program"].clone();
+    run(&mut s, "cam.program.update", json!({"program": typed, "name": "rough", "folder": folder}));
+    run(&mut s, "cam.program.update", json!({"program": first, "name": "Rough"}));
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "program": first, "skip_checks": true, "found": []}));
+    assert!(r["alerts"].to_string().contains("another NC program is named Rough too"), "{r}");
+    run(&mut s, "cam.program.update", json!({"program": first, "name": ""}));
     // With both there, the one a new folder is made as.
     std::fs::create_dir(gcode.join("OP50")).unwrap();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
