@@ -2558,14 +2558,28 @@ fn a_sketched_boundary_holds_the_tool_and_follows_the_sketch() {
     let mut kind = steep_shallow();
     kind["boundary"] = json!({"boundary": "sketch", "sketch_curves": [{"sketch": sketch, "curves": []}], "offset": 1.0});
     let op = add_op(&mut s, &setup, kind);
-    let cut = |s: &crate::Session| {
-        let (t, _) = made(s, &op).unwrap().expect("a 3D strategy");
+    let cut = |s: &crate::Session, op: &str| {
+        let (t, _) = made(s, op).unwrap().expect("a 3D strategy");
         let away = |m: &Move| ((m.to[0] - 20.0).powi(2) + (m.to[1] - 20.0).powi(2)).sqrt();
         let far = t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(away);
         far.fold([f64::MAX, f64::MIN], |a, d| [a[0].min(d), a[1].max(d)])
     };
-    let [near, far] = cut(&s);
+    let [near, far] = cut(&s, &op);
     assert!(near > 3.99 && far < 16.01 && far > 14.0, "{near} to {far}");
+    // By where the tool touches, its center may go past the loop: 5 past the boss' corners, which
+    // are 7.07 from its middle.
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Close"}));
+    run(&mut s, "sketch.circle.center", json!({"center": [20, 20], "radius": 8}));
+    run(&mut s, "sketch.finish", json!({}));
+    let close = s.world_state().unwrap().sketches.last().unwrap().feature;
+    let [by_center, by_contact] = ["center", "contact"].map(|by| {
+        let mut kind = steep_shallow();
+        kind["boundary"] = json!({"boundary": "sketch", "sketch_curves": [{"sketch": close, "curves": []}], "offset": 0.0});
+        kind["boundary_by"] = json!(by);
+        let op = add_op(&mut s, &setup, kind);
+        cut(&s, &op)[1]
+    });
+    assert!(by_center < 8.01 && by_contact > 11.5 && by_contact < 13.0, "{by_center}, {by_contact}");
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let current = |s: &crate::Session| super::super::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
     assert!(current(&s));
