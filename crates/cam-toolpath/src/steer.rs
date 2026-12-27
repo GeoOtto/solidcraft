@@ -2446,6 +2446,8 @@ pub struct Laid {
     cut: Vec<(Run, Vec<Seg2>)>,
     /// Per stretch of `cut`, where its feed differs.
     slowed: Vec<Vec<(f64, f64, f64)>>,
+    /// The same with the links' feed worked out, where one is typed: what the ways are timed on.
+    untyped: Option<Vec<Vec<(f64, f64, f64)>>>,
     /// At height 0.
     findings: Vec<Finding>,
     uncut: Vec<Region2>,
@@ -2521,7 +2523,9 @@ pub fn laid<K: Regions>(
     let Some(mut best) = ways.next().transpose()?.flatten() else { return Err(ToolpathError::NoGeometry) };
     // The same whatever height asks: a lift goes up and down by twice the tool's diameter.
     let lift = Entry { from: ae, retract_height: 4.0 * cutter.radius, clearance_height: 4.0 * cutter.radius, ..*entry };
-    let took_by = |l: &Laid| time(&l.at(0.0, feeds, &lift).0.moves, feeds);
+    // Timed as if no feed were typed for what doesn't cut: a typed one can look like a light cut's.
+    let untyped = Feeds { link: None, ..*feeds };
+    let took_by = |l: &Laid| time(&l.moves_at(0.0, &untyped, &lift, l.untyped.as_ref().unwrap_or(&l.slowed)), &untyped);
     let mut took = took_by(&best);
     for (way, worth) in ways.zip([WORTH_IT, WORTH_FULL_WIDTH]) {
         match way {
@@ -2905,8 +2909,9 @@ fn cleared<K: Regions>(
     for (_, segs) in &mut cut {
         segs.retain(|s| s.length() > SHORTEST);
     }
-    let link = feeds.link_feed();
-    let idle = link / feeds.cutting;
+    let idle = feeds.link_feed() / feeds.cutting;
+    let worked_out = feeds.link.map(|_| Feeds { link: None, ..*feeds }.link_feed() / feeds.cutting);
+    let mut untyped = worked_out.map(|_| Vec::with_capacity(cut.len()));
     let mut told = Told::default();
     let mut slowed: Vec<Vec<(f64, f64, f64)>> = Vec::with_capacity(cut.len());
     let mut findings = Vec::new();
@@ -2917,8 +2922,12 @@ fn cleared<K: Regions>(
         progress(PASSES_SHARE + (1.0 - PASSES_SHARE) * (i + 1) as f64 / cut.len() as f64);
         let (run, segs) = &cut[i];
         // What takes a ridge off the floor cuts, though nothing stands to its sides.
-        let idle = if i >= on_floor && !run.link { 1.0 } else { idle };
-        slowed.push(off_ends(paced(bites, limit, idle, feeds.light_cuts), segs));
+        let on_ridge = i >= on_floor && !run.link;
+        let pace = |idle: f64| off_ends(paced(bites, limit, if on_ridge { 1.0 } else { idle }, feeds.light_cuts), segs);
+        slowed.push(pace(idle));
+        if let (Some(untyped), Some(idle)) = (&mut untyped, worked_out) {
+            untyped.push(pace(idle));
+        }
         if run.link {
             told.link_bite = bites.iter().fold(told.link_bite, |m, b| m.max(b.1));
         }
@@ -2998,15 +3007,21 @@ fn cleared<K: Regions>(
         run.points.truncate(1);
         run.points.shrink_to_fit();
     }
-    Ok(Laid { cut, slowed, findings, uncut, left, told })
+    Ok(Laid { cut, slowed, untyped, findings, uncut, left, told })
 }
 
 impl Laid {
     /// The moves at the height `z`, coming down into it as `entry` says.
     pub fn at(&self, z: f64, feeds: &Feeds, entry: &Entry) -> (Cleared, Told) {
+        let findings = self.findings.iter().map(|f| Finding { at: [f.at[0], f.at[1], z], kind: f.kind.clone() }).collect();
+        let moves = self.moves_at(z, feeds, entry, &self.slowed);
+        (Cleared { moves, findings, unreached: self.uncut.clone(), uncut: self.uncut.clone() }, self.told.clone())
+    }
+
+    fn moves_at(&self, z: f64, feeds: &Feeds, entry: &Entry, slowed: &[Vec<(f64, f64, f64)>]) -> Vec<Move> {
         let link = feeds.link_feed();
         let mut path = Path::new(*feeds);
-        for ((run, segs), slowed) in self.cut.iter().zip(&self.slowed) {
+        for ((run, segs), slowed) in self.cut.iter().zip(slowed) {
             if run.link {
                 let Some(&from) = run.points.first() else { continue };
                 if run.lifted {
@@ -3027,9 +3042,7 @@ impl Laid {
                 path.segs_at_slowed(segs, z, slowed);
             }
         }
-        let findings = self.findings.iter().map(|f| Finding { at: [f.at[0], f.at[1], z], kind: f.kind.clone() }).collect();
-        let moves = path.finish(entry.clearance_height);
-        (Cleared { moves, findings, unreached: self.uncut.clone(), uncut: self.uncut.clone() }, self.told.clone())
+        path.finish(entry.clearance_height)
     }
 }
 

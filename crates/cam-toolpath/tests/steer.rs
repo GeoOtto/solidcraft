@@ -606,8 +606,7 @@ fn the_feeds_do_not_change_which_way_a_level_is_cut() {
             radial_stock: 0.0,
         };
         let cutter = Cutter { radius: case.radius * IN, centre_cutting: None, corner: 0.0 };
-        let made = |cutting: f64, plunge: f64| {
-            let feeds = Feeds { cutting: cutting * IN, plunge: plunge * IN, ..feeds() };
+        let made_with = |feeds: Feeds| {
             let (made, told) =
                 steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds, &entry, Stop::NEVER, &air).expect(case.name);
             let long: f64 = made.moves.windows(2).map(|w| along(w[0].to, &w[1], 0.05).0).sum();
@@ -621,11 +620,20 @@ fn the_feeds_do_not_change_which_way_a_level_is_cut() {
                 .collect();
             (told, long, notes)
         };
+        let made = |cutting: f64, plunge: f64| made_with(Feeds { cutting: cutting * IN, plunge: plunge * IN, ..feeds() });
         let (told, long, notes) = made(100.0, 20.0);
         for (cutting, plunge) in [(20.0, 2.0), (200.0, 50.0), (300.0, 300.0)] {
             let other = made(cutting, plunge);
             assert!(other.0.passes == told.passes && other.0.lifts == told.lifts, "{} at {cutting}: {:?} for {told:?}", case.name, other.0);
             assert!((other.1 - long).abs() < 1e-3 * long && other.2 == notes, "{} at {cutting}: {} mm for {long}", case.name, other.1);
+        }
+        // Nor on a feed typed for what doesn't cut, one that is a light cut's to the last digit too.
+        let sped_up = |link: Option<f64>| made_with(Feeds { light_cuts: adaptive::FEED_UP_MAX, link: link.map(|l| l * cut()), ..feeds() });
+        let (told, long, _) = sped_up(None);
+        for typed in [0.5, 1.0, 1.2, 1.5, 5.0] {
+            let other = sped_up(Some(typed));
+            assert!(other.0.passes == told.passes && other.0.lifts == told.lifts, "{} at {typed} times: {:?} for {told:?}", case.name, other.0);
+            assert!((other.1 - long).abs() < 1e-3 * long, "{} at {typed} times: {} mm for {long}", case.name, other.1);
         }
         // Said where the tool runs full width, and nowhere else.
         assert!(notes.len() == usize::from(case.name.starts_with("slot")), "{}: {notes:?}", case.name);

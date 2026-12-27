@@ -2400,6 +2400,33 @@ fn the_feed_when_not_cutting_is_worked_out_or_typed() {
     assert!(Feeds::of(&Operation { free_feed: Some(0.0), ..op(s.clone()) }, &tool()).is_err());
 }
 
+/// A typed feed a little over the cut's is the one run where a pass touches nothing: not a light
+/// cut's, which would be faster than typed. Up a slot, the back of each loop touches nothing.
+#[test]
+fn a_typed_feed_near_the_cut_s_is_used_where_nothing_is_cut() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 80.0, 16.0), vec![])], ..Default::default() };
+    let s = Strategy::Adaptive2d {
+        faces: vec![],
+        passes: passes(0.0, -6.0, 6.0, 1.0),
+        optimal_load: 1.0,
+        from_outside: false,
+        heavy_bite: Default::default(),
+        rest: false,
+    };
+    // How far the passes, not their links, run at the feed typed.
+    let at_it = |typed: f64| {
+        let op = Operation { free_feed: Some(typed), speed_up_light_cuts: true, ..op(s.clone()) };
+        let moves = generate(&K, &setup(), &op, &tool(), &geo).unwrap().moves;
+        let passes = moves.windows(2).filter(|m| m[1].role != solidcraft_cam_model::MoveRole::Link && m[1].kind != MoveKind::Rapid);
+        let far = |m: &[Move]| v(m[0].to[0], m[0].to[1]).dist(v(m[1].to[0], m[1].to[1]));
+        passes.filter(|m| (m[1].feed - typed).abs() < 1e-9).map(far).sum::<f64>()
+    };
+    let fast = at_it(3010.0);
+    assert!(fast > 20.0, "{fast} mm of the passes touch nothing");
+    let near = at_it(1230.0);
+    assert!((near - fast).abs() < 0.01 * fast, "{near} mm at the typed feed, {fast} touch nothing");
+}
+
 /// Cut both ways, a pass turned round starts a step inside standing stock: the tool only gets there
 /// down, on an arc, never straight down on that stock nor by a step into it wider than its cut.
 /// A guard: the fault was only seen by reading, and the code before this rule passes it too.

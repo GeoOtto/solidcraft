@@ -4991,8 +4991,11 @@ fn cut_worked<K: Regions>(
     let pieces = &plan.pieces;
     let t = slow_start();
     let limit = side_cut_angle(ae, cutter.radius);
+    // A typed feed is run where nothing is cut whatever it is; one worked out hardly faster than the
+    // cut leaves that to the light cuts.
+    let clear = Some(feeds.link_feed() / feeds.cutting).filter(|clear| feeds.link.is_some() || *clear > FEED_UP_MAX);
     let slow: Vec<Vec<Vec<Vec<(f64, f64, f64)>>>> =
-        pieces.iter().zip(measured).map(|(p, m)| slow_stretches(p, m, limit, feeds.link_feed() / feeds.cutting, feeds.light_cuts)).collect();
+        pieces.iter().zip(measured).map(|(p, m)| slow_stretches(p, m, limit, clear, feeds.light_cuts)).collect();
     let none: Vec<(f64, f64, f64)> = Vec::new();
     let slow_of = |pi: usize, k: usize, c: usize| slow.get(pi).and_then(|p| p.get(k)).and_then(|f| f.get(c)).unwrap_or(&none);
     let mut path = Path::new(*feeds);
@@ -5943,10 +5946,11 @@ pub const FEED_UP_MAX: f64 = 1.5;
 /// its ends), so the rise between samples is inside it. Where a closed loop is entered by a
 /// ramp, the ramp's share runs at the ramp feed, unslowed, at partial depth. A stretch that
 /// touches nothing at either sample (the back half of a loop up a slot, over floor the one
-/// before it cut) runs `clear` times the cutting feed, as a link over that floor does; the
+/// before it cut) runs `clear` times the cutting feed, as a link over that floor does, or is a light
+/// cut where that is `None`; the
 /// stretch that meets the stock again is a light cut's. A light cut runs up to `up_to` times the
 /// cutting feed (at most [`FEED_UP_MAX`]).
-pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: f64, up_to: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
+pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: Option<f64>, up_to: f64) -> Vec<Vec<Vec<(f64, f64, f64)>>> {
     let mut out: Vec<Vec<Vec<(f64, f64, f64)>>> = passes_of(piece).map(|(chains, _)| vec![Vec::new(); chains.len()]).collect();
     let mut i = 0;
     while i < samples.len() {
@@ -5962,7 +5966,10 @@ pub fn slow_stretches(piece: &Piece, samples: &[Sample], limit: f64, clear: f64,
             let worst = run[m.saturating_sub(1)..=m].iter().map(|s| s.angle).fold(0.0, f64::max);
             let factor = if worst > limit + slow_tolerance(limit) {
                 slow_factor(limit, worst)
-            } else if m > 0 && worst <= 1e-9 && (clear > FEED_UP_MAX || clear < 1.0) {
+            } else if let Some(clear) = clear.filter(|_| m > 0 && worst <= 1e-9) {
+                if clear == 1.0 {
+                    continue;
+                }
                 clear
             } else if worst < limit && worst < std::f64::consts::FRAC_PI_2 {
                 // A light cut goes faster, so the chip stays as thick as at the
