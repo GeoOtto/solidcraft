@@ -28,6 +28,10 @@ use super::manufacture_heights;
 use super::manufacture_toolpath::{self, format_geometry_ref};
 use super::manufacture_true_shape as true_shape;
 
+#[path = "manufacture_rebuild_trace.rs"]
+mod trace;
+pub(super) use trace::NewSketch;
+
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
 pub(super) const MATCH_TOL: f64 = 0.0127;
 /// A top or a bottom this near a flat face of the part is that face's own height, mm (.0001 in):
@@ -780,22 +784,29 @@ impl CutPlaces {
     /// The feed moves of `moves`; with `floor`, only those running at that height, so that a way
     /// down or a higher pass never stands for the bottom's.
     fn of(moves: &[Move], tool: &Tool, floor: Option<f64>) -> Result<CutPlaces, String> {
-        let mut kept = Vec::with_capacity(moves.len());
+        let mut kept: Vec<Move> = Vec::with_capacity(moves.len());
         let mut last: Option<P> = None;
+        // Where a run at `floor` starts: `cutting_points` gives only where moves go to.
+        let mut starts = Vec::new();
         for m in moves {
             let at_floor = floor.is_none_or(|z| m.to[2] <= z + MATCH_TOL && last.is_some_and(|l| l[2] <= z + MATCH_TOL));
             let mut m = m.clone();
             if !at_floor {
                 m.kind = MoveKind::Rapid;
             }
+            let runs = |m: &Move| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. });
+            if floor.is_some() && runs(&m) && !kept.last().is_some_and(runs) {
+                starts.extend(last);
+            }
             last = Some(m.to);
             kept.push(m);
         }
         let step = (tool.diameter / 8.0).max(MATCH_TOL);
-        let points = cutting_points(&kept, step, CUT_POINTS);
+        let mut points = cutting_points(&kept, step, CUT_POINTS);
         if points.len() > CUT_POINTS {
             return Err(TOO_BIG.into());
         }
+        points.extend(starts);
         let mut out = CutPlaces { points, half_step: step / 2.0, squares: HashMap::new(), cell: tool.diameter.max(step) };
         for (i, p) in out.points.iter().enumerate() {
             out.squares.entry(out.square([p[0], p[1]])).or_default().push(i);
@@ -1608,6 +1619,8 @@ pub(super) struct Rebuilt {
     /// Its picks alone don't show that it cuts as its original does: it comes in switched off, and
     /// its original stays on until the two are compared.
     pub waits: bool,
+    /// Lines it follows that are no edge of the part: its strategy names this sketch as number 0.
+    pub sketch: Option<NewSketch>,
     /// The lines of what did not carry over, the exporter's first.
     pub gaps: Vec<String>,
 }
@@ -1707,7 +1720,7 @@ pub(super) fn rebuild(
         RebuildKind::Contour2d => preset.and_then(|p| p.stepdown).unwrap_or(0.0),
         // One layer.
         RebuildKind::Flow3d => full_depth,
-        RebuildKind::Face => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
+        RebuildKind::Face | RebuildKind::Trace => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
     let share = if r.kind == RebuildKind::Face { 0.7 } else { 0.4 };
@@ -1754,6 +1767,7 @@ pub(super) fn rebuild(
         }
     }
     let mut left_over = false;
+    let mut sketch = None;
     let strategy = match r.kind {
         RebuildKind::Face => {
             if !moves.is_empty() {
@@ -1764,6 +1778,13 @@ pub(super) fn rebuild(
                 FaceDirection::default()
             });
             Strategy::Face { passes, ends: None, finish_depth: 0.0, direction, outline: Vec::new() }
+        }
+        RebuildKind::Trace => {
+            // It has no passes to the side.
+            defaults.retain(|d| !["step-over", "wall stock to leave"].contains(d));
+            let (strategy, drawn) = trace::trace(st, setup, original, tool, moves, &r.edges, passes, low)?;
+            sketch = drawn;
+            strategy
         }
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
@@ -1826,11 +1847,11 @@ pub(super) fn rebuild(
                 stepovers,
                 finish_passes: r.finish_passes.unwrap_or(0),
                 finish_stepover: r.finish_stepover.unwrap_or(0.0),
+                spring_pass: r.repeat_finish,
                 tabs: None,
                 entry: None,
                 open_chain,
                 sides,
-                spring_pass: false,
                 full_passes,
             }
         }
@@ -2079,7 +2100,7 @@ pub(super) fn rebuild(
         }
     };
     let waits = left_over || (matches!(strategy, Strategy::Flow3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty());
-    Ok(Rebuilt { waits, ..finish(original, strategy, gaps, &defaults)? })
+    Ok(Rebuilt { waits, sketch, ..finish(original, strategy, gaps, &defaults)? })
 }
 
 /// The rebuilt operation in `original`'s frame, with the defaults it took named once.
@@ -2094,7 +2115,7 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
         }
         OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
-    Ok(Rebuilt { kind, gaps, waits: false })
+    Ok(Rebuilt { kind, gaps, waits: false, sketch: None })
 }
 
 /// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip

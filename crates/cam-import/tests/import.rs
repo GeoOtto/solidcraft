@@ -439,8 +439,9 @@ fn a_contour_block_reads_its_passes_and_curves_given_as_points() {
     assert!((r.roughing_passes, r.finish_passes) == (Some(3), Some(2)) && (r.finish_stepover.unwrap() - 0.254).abs() < 1e-9);
     assert!(matches!(&r.edges[0], PickCurve::Points(p) if p.len() == 3 && (p[2][1] - 25.4).abs() < 1e-9));
     assert!(r.take_stock.is_none());
-    let run_on = |by: f64| json!({ "kind": "contour2d", "take_stock": false, "extensions": [{ "at": [0, 0, 0], "by": by }] });
-    assert_eq!(read(run_on(0.25)).unwrap().take_stock, Some(false));
+    let run_on = |by: f64| json!({ "kind": "contour2d", "take_stock": false, "repeat_finish": true, "extensions": [{ "at": [0, 0, 0], "by": by }] });
+    let told = read(run_on(0.25)).unwrap();
+    assert!(told.take_stock == Some(false) && told.repeat_finish && !r.repeat_finish);
     assert!(read(run_on(1e9)).is_none());
     let holes = |samples: Value| json!({ "kind": "drill", "same_diameter": true, "picks": { "hole_faces": [{ "samples": samples }] } });
     assert!(read(holes(json!([[1, 0, 0]]))).unwrap().same_diameter);

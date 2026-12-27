@@ -961,6 +961,7 @@ fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {
     let told = |take_stock: bool| {
         let mut b = block(0.0);
         b["take_stock"] = json!(take_stock);
+        b["repeat_finish"] = json!(take_stock);
         b
     };
     editable_of(
@@ -979,8 +980,80 @@ fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {
     let gaps = |name: &str| of(name).imported.as_ref().unwrap().gaps.join(" | ");
     let full = |name: &str| matches!(of(name).kind, OperationKind::ThreeAxis(Strategy::Contour2d { full_passes: true, .. }));
     assert_eq!(["passes", "full", "stock"].map(full), [true, true, false]);
+    let again = |name: &str| matches!(of(name).kind, OperationKind::ThreeAxis(Strategy::Contour2d { spring_pass: true, .. }));
+    assert_eq!(["passes", "full", "stock"].map(again), [false, false, true]);
     assert_eq!(["passes", "full", "stock"].map(|n| gaps(n).contains("take the stock into account")), [true, false, false], "{}", gaps("passes"));
     assert!(!gaps("passes").contains("not on this model") && gaps("bowed").contains("1 of 4 picked curves"), "{} {}", gaps("passes"), gaps("bowed"));
+}
+
+/// A trace follows the part's own edges, and a sketch made of the lines that are none.
+#[test]
+fn an_imported_trace_follows_its_edges_and_a_sketch_of_its_other_lines() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    let line = |a: [f64; 2], b: [f64; 2], z: f64| json!({"kind": "line", "from": [a[0], a[1], z], "to": [b[0], b[1], z]});
+    // Two lines that meet, and a half circle after them that is drawn clockwise.
+    let mark = |z: f64| {
+        json!([line([10.0, 32.0], [30.0, 32.0], 20.0), line([30.0, 32.0], [30.0, 36.0], z),
+            {"kind": "arc", "from": [34, 36, 20], "to": [30, 36, 20], "center": [32, 36, 20], "normal": [0, 0, 1]}])
+    };
+    let block = |edges: Value| json!({"kind": "trace", "top": 20, "bottom": 19.8, "picks": {"edges": edges}});
+    let run_along = |off: f64, end: f64| {
+        let mut m = vec![
+            mv("rapid", [10.0, 32.0 + off, 30.0], 0.0),
+            mv("linear", [10.0, 32.0 + off, 19.8], 200.0),
+            mv("linear", [30.0, 32.0 + off, 19.8], 600.0),
+        ];
+        m.push(mv("linear", [30.0, 36.0 + off, 19.8], 600.0));
+        for i in 1..=32 {
+            let a = std::f64::consts::PI * (1.0 - end * f64::from(i) / 32.0);
+            m.push(mv("linear", [32.0 + 2.0 * a.cos(), 36.0 + off + 2.0 * a.sin(), 19.8], 600.0));
+        }
+        Value::Array(m)
+    };
+    let two = json!([front_edge(), line([0.0, 5.0], [60.0, 5.0], 20.0)]);
+    let along = |y: f64| json!([mv("rapid", [0.0, y, 30.0], 0.0), mv("linear", [0.0, y, 19.8], 200.0), mv("linear", [60.0, y, 19.8], 600.0)]);
+    editable_of(
+        &mut s,
+        vec![
+            ("mark", "em", run_along(0.0, 1.0), block(mark(20.0)), None),
+            ("both", "em", joined(&[along(0.0), along(5.0)]), block(two), None),
+            ("beside", "em", run_along(-1.0, 1.0), block(mark(20.0)), Some("beside its lines")),
+            ("part", "em", along(5.0), block(json!([front_edge(), line([0.0, 5.0], [60.0, 5.0], 20.0)])), Some("only part of its picked edges")),
+            ("copies", "em", joined(&[along(0.0), along(35.0)]), block(json!([front_edge()])), Some("copies in a pattern")),
+            ("stepped", "em", run_along(0.0, 1.0), block(mark(18.0)), Some("aren't all at one height")),
+        ],
+    );
+    let of = |s: &Session, name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
+        let OperationKind::ThreeAxis(Strategy::Trace { curves, sketch_curves, .. }) = &op.kind else { panic!("{:?}", op.kind) };
+        (op.id.clone(), curves.len(), sketch_curves.clone(), op.suppressed)
+    };
+    let (mark, edges, drawn, off) = of(&s, "mark");
+    assert!(edges == 0 && !off && drawn.len() == 1 && drawn[0].curves.is_empty());
+    let made = s.doc.feature(drawn[0].sketch).unwrap();
+    assert_eq!(made.name, "mark name lines");
+    let solidcraft_doc::FeatureKind::Sketch { sketch, .. } = &made.kind else { panic!() };
+    // The lines meet at one point each, the arc has its center, and every sketch has its origin.
+    assert_eq!((sketch.curves.len(), sketch.points.len()), (3, 6));
+    let (_, edges, drawn, _) = of(&s, "both");
+    assert!(edges == 1 && drawn.len() == 1);
+    run(&mut s, "cam.operation.generate", json!({"operation": mark}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": mark}));
+    let low: Vec<[f64; 2]> = t["toolpath"]["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| (m["to"][2].as_f64().unwrap() - 19.8).abs() < 1e-6)
+        .map(|m| [0, 1].map(|k| m["to"][k].as_f64().unwrap()))
+        .collect();
+    let on = |p: &[f64; 2]| {
+        let first = (p[1] - 32.0).abs() < 0.01 && (10.0..=30.0).contains(&p[0]);
+        let second = (p[0] - 30.0).abs() < 0.01 && (32.0..=36.01).contains(&p[1]);
+        first || second || (((p[0] - 32.0).powi(2) + (p[1] - 36.0).powi(2)).sqrt() - 2.0).abs() < 0.01 && p[1] > 35.99
+    };
+    assert!(low.len() >= 4 && low.iter().all(on), "{low:?} {}", t["toolpath"]["findings"]);
 }
 
 /// A roughing keeps the boundary, the faces to cut and the faces to keep off that it was picked

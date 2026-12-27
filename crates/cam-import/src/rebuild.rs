@@ -62,6 +62,8 @@ pub enum RebuildKind {
     Flow3d,
     /// Roughing down in levels, each cleared as `Adaptive2d` is.
     Adaptive3d,
+    /// The tool's tip along the picked lines, edges of the part or not.
+    Trace,
 }
 
 /// Which way the tool stands to its boundary's curves.
@@ -224,6 +226,8 @@ pub struct Rebuild {
     pub roughing_passes: Option<u32>,
     pub finish_passes: Option<u32>,
     pub finish_stepover: Option<f64>,
+    /// Its last finishing pass is run a second time at the same size.
+    pub repeat_finish: bool,
     /// A contour's roughing passes ran only where stock stood (true) or their whole length.
     pub take_stock: Option<bool>,
     /// Which side of the picked edges a contour cuts.
@@ -288,6 +292,8 @@ struct RebuildIn {
     roughing_passes: Option<u32>,
     finish_passes: Option<u32>,
     finish_stepover: Option<f64>,
+    #[serde(default)]
+    repeat_finish: bool,
     take_stock: Option<bool>,
     #[serde(default)]
     extensions: Vec<ExtensionIn>,
@@ -687,6 +693,7 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         finish_passes: r.finish_passes,
         finish_stepover: length("finishing step-over", r.finish_stepover, k, Sign::Positive)?,
         take_stock: r.take_stock,
+        repeat_finish: r.repeat_finish,
         same_diameter: r.same_diameter,
         side: r.side,
         cycle: r.cycle.map(|c| cycle(c, k)).transpose()?,

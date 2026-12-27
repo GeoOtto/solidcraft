@@ -23,6 +23,7 @@ use serde_json::Value;
 use solidcraft_cam_import as import;
 use solidcraft_doc::manufacture::{self as mfg, model};
 use solidcraft_doc::manufacture_locked as locked;
+use solidcraft_doc::{FeatureKind, PlaneRef};
 
 use super::CommandSpec;
 use super::manufacture::{body_names, box_in, check_name, new_id, stock_around, stock_box};
@@ -380,6 +381,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     let st = s.world_state()?;
     let mut made_operations = Vec::new();
     let mut rebuilt_operations = Vec::new();
+    let mut sketches = Vec::new();
     let mut cleared = Vec::new();
     for theirs in job.operations {
         if theirs.optional || theirs.protected {
@@ -398,7 +400,8 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
         if theirs.out_of_date {
             let name = theirs.operation.name.clone();
             match out_of_date_op(new_id(s, "op")?, &st, &program, &setup_ids, &tool_ids, theirs, &job.source) {
-                Ok((at, live)) => {
+                Ok((at, live, drawn)) => {
+                    sketches.extend(drawn.map(|d| (at, program.setups[at].operations.len(), d)));
                     made_operations.push(live.id.clone());
                     rebuilt_operations.push(live.id.clone());
                     model_unsaid += usize::from(model_not_said);
@@ -457,7 +460,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                     }
                 };
                 let mut rebuilt = false;
-                if let Some(live) = live {
+                if let Some((live, drawn)) = live {
                     if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
                         notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
                         if let Some(l) = locked::locked_of_mut(&mut op.kind) {
@@ -466,6 +469,7 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
                     } else {
                         let mut live = live;
                         let waits = live.imported.as_ref().is_some_and(|i| i.waits);
+                        sketches.extend(drawn.map(|d| (at, program.setups[at].operations.len(), d)));
                         live.suppressed = op.suppressed || waits;
                         op.name = original_name(&op.name);
                         if let Some(l) = locked::locked_of_mut(&mut op.kind) {
@@ -511,6 +515,21 @@ fn bring_in(s: &mut Session, cmd: &'static str, job: import::ImportedJob) -> Res
     }
 
     let doc = s.doc_mut();
+    // The lines a trace follows that are no edge of the part, as a sketch named after it.
+    for (at, op, drawn) in sketches {
+        let Some(live) = program.setups.get_mut(at).and_then(|setup| setup.operations.get_mut(op)) else { continue };
+        let kind = FeatureKind::Sketch { plane: PlaneRef::Custom { plane: drawn.plane }, sketch: drawn.sketch };
+        // A name already in the design is no reason to lose the sketch.
+        let made = match doc.add_feature(kind.clone(), Some(&format!("{} lines", live.name))) {
+            Ok(made) => made,
+            Err(_) => doc.add_feature(kind, None)?,
+        };
+        if let model::OperationKind::ThreeAxis(strategy) | model::OperationKind::Positional { strategy, .. } = &mut live.kind
+            && let model::Strategy::Trace { sketch_curves, .. } = strategy
+        {
+            sketch_curves.iter_mut().for_each(|picked| picked.sketch = made);
+        }
+    }
     doc.manufacture = Arc::new(program);
     doc.plugin_data = stored;
     Ok(JobImported {
@@ -534,7 +553,7 @@ fn leave_out(notes: &mut Vec<String>, left_out: &mut Vec<String>, name: &str, wh
 }
 
 /// The live operation an out-of-date imported operation becomes from its rebuild block alone, and
-/// the index of its setup. It keeps no original: a gap line says there is nothing to compare it
+/// the index of its setup, with the sketch its lines are still to be drawn as, if any. It keeps no original: a gap line says there is nothing to compare it
 /// with, and it stays "not compared".
 fn out_of_date_op(
     id: String,
@@ -544,7 +563,7 @@ fn out_of_date_op(
     tool_ids: &BTreeMap<String, String>,
     theirs: import::ImportedOperation,
     source: &str,
-) -> std::result::Result<(usize, model::Operation), String> {
+) -> std::result::Result<(usize, model::Operation, Option<super::manufacture_rebuild::NewSketch>), String> {
     let at = *setup_ids.get(&theirs.setup).ok_or("its setup was not imported")?;
     let r = theirs.rebuild.as_ref().ok_or("its toolpath was out of date and the job says nothing else about it")?;
     if program.setups[at].operations.len() >= mfg::MAX_OPERATIONS {
@@ -552,7 +571,7 @@ fn out_of_date_op(
     }
     let mut template = theirs.operation;
     template.tool = tool_ids.get(&template.tool).cloned().ok_or("its tool was left out")?;
-    let mut live = rebuilt_op(id, st, program, at, None, &template, &[], r, source)?;
+    let (mut live, drawn) = rebuilt_op(id, st, program, at, None, &template, &[], r, source)?;
     live.suppressed = template.suppressed;
     if let Some(imported) = &mut live.imported {
         imported.original = None;
@@ -561,7 +580,7 @@ fn out_of_date_op(
         imported.gaps.truncate(model::ImportedFrom::MAX_GAPS);
     }
     mfg::check_operation(&mut live)?;
-    Ok((at, live))
+    Ok((at, live, drawn))
 }
 
 /// The name the kept original takes beside its rebuilt operation, within the name length.
@@ -598,7 +617,7 @@ fn rebuilt_op(
     moves: &[model::Move],
     r: &import::Rebuild,
     source: &str,
-) -> std::result::Result<model::Operation, String> {
+) -> std::result::Result<(model::Operation, Option<super::manufacture_rebuild::NewSketch>), String> {
     let setup = &program.setups[at];
     let tool = program.tool(&locked.tool).ok_or("its tool was left out")?;
     let made = super::manufacture_rebuild::rebuild(st, setup, stock, locked, tool, moves, r)?;
@@ -633,7 +652,7 @@ fn rebuilt_op(
     };
     mfg::check_operation(&mut live)?;
     mfg::check_operation_tool(&live, tool)?;
-    Ok(live)
+    Ok((live, made.sketch))
 }
 
 #[cfg(test)]
