@@ -163,7 +163,7 @@ pub(crate) struct Carry {
     /// this program takes it back off at the setup's end (unless the setup goes on).
     pub turned_c: Vec<usize>,
     /// Setups that can't run here at all: some of their toolpaths turn by an angle measured in
-    /// another program and some ran before it was measured, so no one angle is right for both.
+    /// another program, and some ran before it was measured or turn by another such angle.
     pub no_angle: Vec<usize>,
     /// In a split job, the probe this program's last tool stages for the next run: only the
     /// job's last program, and only when the job's first program starts with that probe. Unused
@@ -483,8 +483,8 @@ fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Pro
                 let c_turns = c_square_to_z(job.machine) && work_offset(s.setup.wcs.offset).is_ok_and(|w| offset_register_words(&w).is_some());
                 let before = s.toolpaths.get(..*from).unwrap_or_default();
                 // The same goes for one left out of a part file.
-                let (left_out, straight) = job.part_file.map(|p| angles_left_out(s, *from..*to, p.left_out)).unwrap_or_default();
-                if straight {
+                let (left_out, mixed) = job.part_file.map(|p| angles_left_out(s, *from..*to, p.left_out)).unwrap_or_default();
+                if mixed {
                     carry.no_angle.push(setups.len());
                 }
                 if let Some(tol) = still_rotated(left_out.iter().copied().chain(before), c_turns) {
@@ -3181,14 +3181,23 @@ fn runs_before(setup: &solidcraft_cam_model::Setup, a: &Toolpath, b: &Toolpath) 
 
 /// The angle probes among `left_out` that turn a toolpath of `s` in `run` (some of `s.toolpaths`,
 /// which a part file holds): those above it in the whole setup, up to the first angle the file
-/// measures itself. And whether others in `run` run before any of them, so straight.
+/// measures itself. And whether no one angle is right for `run`: some of it runs straight or by
+/// another angle, or an other program of the part file turns by another.
 fn angles_left_out<'t>(s: &crate::PostSetup<'_>, run: std::ops::Range<usize>, left_out: &'t [Toolpath]) -> (Vec<&'t Toolpath>, bool) {
     let own = s.toolpaths.iter().position(turns_by_angle).unwrap_or(s.toolpaths.len());
-    let early = |tp: &Toolpath| left_out.iter().filter(|l| turns_by_angle(l)).any(|l| runs_before(s.setup, l, tp));
-    let moving = s.toolpaths.get(run.start..run.end.min(own)).unwrap_or_default().iter().filter(|tp| !is_manual(tp));
-    let (turned, straight): (Vec<&Toolpath>, Vec<&Toolpath>) = moving.partition(|tp| early(tp));
-    let Some(last) = turned.last() else { return (Vec::new(), false) };
-    (left_out.iter().filter(|l| turns_by_angle(l) && runs_before(s.setup, l, last)).collect(), !straight.is_empty())
+    let above = |tp: &Toolpath| left_out.iter().filter(|l| turns_by_angle(l) && runs_before(s.setup, l, tp)).count();
+    // How many of them stand above each toolpath: the last of those is the one it turns by.
+    let angles = |r: std::ops::Range<usize>| -> Vec<usize> {
+        s.toolpaths.get(r.start..r.end.min(own)).unwrap_or_default().iter().filter(|tp| !is_manual(tp)).map(above).collect()
+    };
+    let here = angles(run);
+    let Some(last) = here.iter().copied().max().filter(|n| *n > 0) else { return (Vec::new(), false) };
+    // Only one is kept at the control, for all the programs of the file.
+    let mixed = here.iter().chain(angles(0..own).iter().filter(|n| **n > 0)).any(|n| *n != last);
+    let mut turning: Vec<&Toolpath> = left_out.iter().filter(|l| turns_by_angle(l)).collect();
+    turning.sort_by_key(|l| place_in(s.setup, l));
+    turning.truncate(last);
+    (turning, mixed)
 }
 
 /// Whether `left_out` measures the angle again, after one `s` measures itself and before a toolpath

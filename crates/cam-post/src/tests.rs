@@ -4576,6 +4576,16 @@ fn a_part_file_turns_each_cut_by_the_angle_the_whole_setup_does() {
         let p = post(&whole, &[face("Face B"), face("Face C")], &[angle("Probe angle")]);
         let at = p.text.lines().position(|l| l == "#3000=1(PROBE THE ANGLE FIRST)").unwrap_or_else(|| panic!("no stop: {}", p.text));
         assert!(at < first_cut(&p.text) && has(&p, "tick it"), "{}", p.text);
+        // Two left out, and cuts that turn by each: the control keeps one angle, so it stops too.
+        let whole = ["Probe angle", "Face B", "Again", "Face C"];
+        let both = [angle("Probe angle"), angle("Again")];
+        let p = post(&whole, &[face("Face B"), face("Face C")], &both);
+        let at = p.text.lines().position(|l| l == "#3000=1(PROBE THE ANGLE FIRST)").unwrap_or_else(|| panic!("no stop: {}", p.text));
+        assert!(at < first_cut(&p.text) && has(&p, "tick it"), "{}", p.text);
+        // Cuts that all turn by the second wait for an angle, whatever the first was.
+        let left = [angle("Probe angle"), face("Face B"), angle("Again")];
+        let p = post(&whole, &[face("Face C")], &left);
+        assert!(p.text.lines().any(|l| l == stop) && !p.text.lines().any(|l| l.starts_with("#3000=1")), "{}", p.text);
         // One left out after its own: said, since the cut turns by the angle before it.
         let whole = ["Probe angle", "Face B", "Again", "Face C"];
         let p = post(&whole, &[angle("Probe angle"), face("Face B"), face("Face C")], &[angle("Again")]);
@@ -4618,6 +4628,28 @@ fn a_part_files_second_program_says_why_it_stops() {
     let p = part_of(&s, &vf2(), &t, &[by_hand, face("Face B")], &[], &left);
     let tells = |p: &crate::Program| (p.text.contains("PROBE THE ANGLE FIRST"), p.warnings.iter().any(|w| w.text.contains("tick it")));
     assert_eq!(p.iter().map(tells).collect::<Vec<_>>(), [(false, false), (true, true)], "{p:?}");
+}
+
+/// A tool loaded by hand puts two cuts in two programs: they can't turn by two angles that were
+/// both left out, since the control keeps one.
+#[test]
+fn a_part_files_two_programs_never_turn_by_two_left_out_angles() {
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let mut s = setup(54);
+    s.operations = ["Probe angle", "Big face", "Again", "Face B"].map(|id| operation(id, Compensation::Wear)).into();
+    let by_hand = path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let angle = |name: &str| angle_probe(name, 2.0, solidcraft_cam_model::AngleUse::Rotate);
+    let always = |left: &[Toolpath]| {
+        let p = part_of(&s, &vf2(), &t, &[by_hand.clone(), face("Face B")], &[], left);
+        p.iter().map(|p| p.text.lines().any(|l| l == "#3000=1(PROBE THE ANGLE FIRST)")).collect::<Vec<_>>()
+    };
+    assert_eq!(always(&[angle("Probe angle"), angle("Again")]), [true, true]);
+    assert_eq!(always(&[angle("Probe angle")]), [false, false]);
+    // The first runs straight, and the second by the only angle there is.
+    assert_eq!(always(&[angle("Again")]), [false, false]);
 }
 
 /// The size a probe measures off a cut in another program may be corrected already.
