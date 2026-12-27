@@ -825,8 +825,14 @@ fn a_rebuilt_flow_waits_for_a_compare_before_it_takes_over() {
     }
     editable_of(&mut low, vec![("low", "em", moves, block(json!({})), None)]);
     let (live, original) = pair(&low, "low");
+    let stock_before = |s: &mut Session| {
+        let c = run(s, "cam.operation.compare_import", json!({"operation": live.id}));
+        (c, pair(s, "low").0.imported.unwrap().compared.unwrap().stock_key.unwrap())
+    };
+    let (_, after_it) = stock_before(&mut low);
     run(&mut low, "cam.operation.move", json!({"operation": original.id, "before": live.id}));
-    let c = run(&mut low, "cam.operation.compare_import", json!({"operation": live.id}));
+    let (c, first) = stock_before(&mut low);
+    assert_eq!(first, after_it, "the stock before it is the same wherever its original is in the list");
     assert!(c["within_tolerance"] == false && c["leaves"].as_f64().unwrap() > 0.5, "{c}");
 }
 
