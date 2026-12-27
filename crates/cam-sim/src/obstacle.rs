@@ -53,6 +53,31 @@ pub trait Obstacle {
         self.signed_distance(p)
     }
 
+    /// A lower bound on how far `p` is from the solid's surface (on either side), for each of
+    /// `points`, cheaper than the signed distance: a solid that can bound it without classifying
+    /// the point (a kernel body, from its faces' boxes and surfaces) lets a walk up a column step
+    /// past a wall without asking the kernel at every step. Never above the true distance; 0
+    /// says nothing. The default asks [`Obstacle::signed_distances`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn distance_bounds(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
+        Ok(self.signed_distances(points)?.into_iter().map(f64::abs).collect())
+    }
+
+    /// For each of `points`, a length `L ≥ 0` along the unit vector `dir` over which the
+    /// segment from the point keeps its distance from the solid's surface more than `margin`
+    /// from `level` (0 says nothing; it may be infinite). With `level` 0 the point's side cannot
+    /// change along it: a walk up a column jumps with it, and a wall the column runs beside,
+    /// never crossing it, stops a sphere's step but not this one. The default is the sphere of
+    /// [`Obstacle::distance_bounds`].
+    ///
+    /// # Errors
+    /// As [`Obstacle::signed_distance`].
+    fn clear_along(&self, points: &[Vec3], _dir: Vec3, level: f64, margin: f64) -> Result<Vec<f64>, ObstacleError> {
+        Ok(self.distance_bounds(points)?.into_iter().map(|b| (b - level - margin).max(0.0)).collect())
+    }
+
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 

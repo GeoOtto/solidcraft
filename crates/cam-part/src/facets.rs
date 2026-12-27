@@ -2933,8 +2933,8 @@ mod facet_tests {
             let mut f = Facets::closed(&pts, &tris, 0.0).unwrap();
             f.stray(&off);
             f.tell_the_tree();
-            let at = f.read(Vec3::new(1.5, 2.0, -20.0));
-            assert!(at.low <= 20.0 - extra + 1e-9 && at.mesh == 20.0 && at.high >= 20.0, "{far:?}: {at:?}");
+            let at = f.nearest(Vec3::new(1.5, 2.0, -20.0));
+            assert!(at.least <= 20.0 - extra + 1e-9 && at.far == 20.0 && at.most >= 20.0, "{far:?}: {at:?}");
         }
     }
 

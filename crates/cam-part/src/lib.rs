@@ -153,15 +153,23 @@ impl std::fmt::Debug for PartSolid {
 /// face on a torus or a spline) keeps the most the body states of it (its own tolerance, the
 /// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all
 /// its edges (a STEP's uncertainty, 0.01 mm in the shop's big plate), far above what clean geometry is
-/// off by. Measured once, here, the same on any number of cores. `None` when the kernel cannot
-/// walk the edges or name their faces.
+/// off by. Measured once, here, the same on any number of cores. A corner of a looser tolerance
+/// than the body's (an imported file's, the edges that meet there ending that far apart) stands
+/// beside its measured edges as a point of its own where a whole tool is asked for. `None` when the kernel cannot walk the edges,
+/// name their faces or place a corner.
 ///
 /// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
     let (lines, off) = stated_apart(body, lines, &off, tolerance);
-    let seams = whole::Seams::new(lines, &off)?;
+    let mut corners = Vec::new();
+    for v in 0..body.vertex_count() {
+        if let Some(t) = body.vertex_tolerance(v).filter(|t| *t > tolerance) {
+            corners.push((body.vertex_point(v)?, t));
+        }
+    }
+    let seams = whole::Seams::new(lines, &off)?.with_corners(&corners)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }

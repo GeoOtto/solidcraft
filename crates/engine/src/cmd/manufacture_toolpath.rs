@@ -4123,7 +4123,8 @@ fn cone_reaches(
     let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
     let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
     // What a touching wall may read over its true distance.
-    let over_by = part.over() + CLEAR_WITHIN;
+    let Some(over_by) = part.over() else { return };
+    let over_by = over_by + CLEAR_WITHIN;
     let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
     let flat = (r - corner).max(0.0);
     let turn = 2.0 * std::f64::consts::PI;
@@ -7495,15 +7496,14 @@ pub(crate) fn asked_chamfer(
     })())
 }
 
-/// The least share of a full 60° thread's height a tap drill may leave, as the hole's diameter
-/// under the tap's in pitches: a full sharp thread is 1.299 pitches across, so a hole smaller
-/// than that under the tap is no tap drill for it, and the tap in it is a gouge.
-const DEEPEST_TAP_DRILL: f64 = 1.3;
-
 /// How far above the hole's wall a thread goes on being the thread's own cut, in thread depths
 /// (major less modelled radius): a hole's modelled countersink narrows onto its wall inside the
 /// major diameter, for one depth up at 90° and under two down to a 60° one.
 const THREAD_LEAD: f64 = 2.0;
+
+/// The least (mm) a cut asked for goes past an open end of its hole, for a tool hardly wider than
+/// the hole.
+const LEAST_REACH: f64 = 0.2;
 
 /// The heights a tool of `radius` is asked to cut `h` between: past the hole's top by the lead a
 /// countersink there needs ([`THREAD_LEAD`]), and past its end by as much where it is open below,
@@ -7657,9 +7657,6 @@ fn tap_drilled(
     }
     (!cuts.is_empty() || !why.is_empty()).then_some((cuts, why))
 }
-
-/// How near two holes' axes stand to be the same hole, mm.
-const SAME_HOLE: f64 = 0.01;
 
 /// A hole an operation threads, in design coordinates.
 struct ThreadedHole {

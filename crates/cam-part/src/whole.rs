@@ -316,6 +316,8 @@ const RUN: usize = 16;
 /// A body's edges, walked: where its faces meet.
 pub(crate) struct Seams {
     edges: Vec<Seam>,
+    /// Its corners of a looser tolerance than its own ([`Seams::with_corners`]).
+    corners: Vec<Seam>,
 }
 
 struct Seam {
@@ -360,7 +362,16 @@ impl Seams {
                 (0..points.len().saturating_sub(1)).step_by(RUN).filter_map(|i| box_of(points.get(i..(i + RUN + 1).min(points.len()))?)).collect();
             edges.push(Seam { lo, hi, points, runs, allow: allowance(off) });
         }
-        Some(Seams { edges })
+        Some(Seams { edges, corners: Vec::new() })
+    }
+
+    /// The same edges, and the body's corners of a looser tolerance than its own, each with that
+    /// tolerance: the edges that meet at one may end that far apart, however well their own lines
+    /// are measured.
+    pub(crate) fn with_corners(mut self, corners: &[(Vec3, f64)]) -> Option<Seams> {
+        let (points, off): (Vec<Vec<Vec3>>, Vec<f64>) = corners.iter().map(|&(p, off)| (vec![p], off)).unzip();
+        self.corners = Seams::new(points, &off)?.edges;
+        Some(self)
     }
 
     /// The same edges, each standing `off` from its faces.
@@ -405,11 +416,11 @@ impl Seams {
 
     /// The most any edge's line may be from a boundary of a face on it.
     pub(crate) fn most(&self) -> f64 {
-        self.edges.iter().map(|e| e.allow).fold(0.0, f64::max)
+        self.edges.iter().chain(&self.corners).map(|e| e.allow).fold(0.0, f64::max)
     }
 
-    /// The first edge a boundary of a face on which may be in the cylinder; `None` where every edge
-    /// stays further from it than that.
+    /// The first edge a boundary of a face on which may be in the cylinder, a loose corner counted
+    /// after the last edge; `None` where all of them stay further from it than that.
     pub(crate) fn beside(&self, c: &Cylinder) -> Option<usize> {
         let clear = |e: &Seam| {
             let by = Vec3::new(e.allow, e.allow, e.allow);
@@ -431,7 +442,7 @@ impl Seams {
                 }
             }
         };
-        self.edges.iter().position(|e| !clear(e))
+        self.edges.iter().chain(&self.corners).position(|e| !clear(e))
     }
 
     /// The length of edge `e` and how far it may stand off its faces, for the log.
