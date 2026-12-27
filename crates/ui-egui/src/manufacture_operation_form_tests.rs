@@ -2990,10 +2990,10 @@ fn every_spacing_a_toolpath_cuts_by_has_its_box() {
     }
 }
 
-/// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
-/// Closed, the form still says a choice other than Computer.
+/// Cutter comp is one list, so it stands on the form itself and says its choice, on every toolpath
+/// that has one, with no line to open first.
 #[test]
-fn cutter_comp_waits_in_the_more_fold() {
+fn cutter_comp_says_its_choice_on_its_row() {
     let (app, setup) = job();
     let mut h = crate::scenario::Harness::new();
     *h.app = app;
@@ -3002,33 +3002,21 @@ fn cutter_comp_waits_in_the_more_fold() {
     h.call("ui.resize", json!({"width": 1400, "height": 2400}));
     crate::manufacture_window::open(&mut h.app);
     let p = program(&mut h.app);
-    let row = tr!("ui.cam_op_compensation");
-    let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
-        let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
-        form.compensation = compensation;
-        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
-        h.settle();
-        // Read once it is drawn: the open form fills its heights and leads first.
-        let Some(crate::manufacture_window::Form::Operation(form)) = &h.app.manufacture.as_ref().expect("window open").form else {
-            panic!("{strategy:?}: the form is open");
-        };
-        assert_eq!(form.compensation, compensation, "{strategy:?}");
-    };
     let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
     assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
-    // The closed line says which it is; its box is on it once it is open.
-    let line = |h: &mut crate::scenario::Harness, word: &str| h.widget(&format!("{row} {word}")).is_some();
     for &strategy in &offered {
-        put(&mut h, strategy, 0);
-        assert!(line(&mut h, tr!("ui.cam_op_compensation_computer")), "{strategy:?}: Computer is said on the line");
-        put(&mut h, strategy, 1);
-        assert!(line(&mut h, tr!("ui.cam_op_compensation_wear")), "{strategy:?}: Wear is said on the line");
-        assert!(!drawn(row), "{strategy:?}: the box waits on the closed line");
-    }
-    super::open_lines(&h.ctx);
-    for &strategy in &offered {
-        put(&mut h, strategy, 1);
-        assert!(drawn(row), "{strategy:?}: the open line has the box");
+        for (compensation, word) in [tr!("ui.cam_op_compensation_computer"), tr!("ui.cam_op_compensation_wear")].into_iter().enumerate() {
+            let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+            form.compensation = compensation;
+            h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+            h.settle();
+            let Some(crate::manufacture_window::Form::Operation(form)) = &h.app.manufacture.as_ref().expect("window open").form else {
+                panic!("{strategy:?}: the form is open");
+            };
+            assert_eq!(form.compensation, compensation, "{strategy:?}");
+            assert!(drawn(tr!("ui.cam_op_compensation")), "{strategy:?}: its list is on the form");
+            assert!(h.widget(word).is_some(), "{strategy:?}: {word} is said");
+        }
     }
 }
 

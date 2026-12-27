@@ -1055,13 +1055,15 @@ fn sizes(ui: &mut egui::Ui, f: &mut StockFields) {
         if t.relative() {
             page::watch(ui, hot, StockDim::Side, |ui| ui_kit::expr_row(ui, tr!("ui.cam.stock_side"), &mut f.side));
             // Along the setup's Z, so on a flipped setup "top" is the part's other face: said in
-            // the label and the hover (Iggy, from a flipped setup read backwards).
-            page::watch(ui, hot, StockDim::Top, |ui| {
-                ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_top_help"), |ui| ui_kit::expr_row(ui, tr!("ui.cam.stock_top"), &mut f.top))
-            });
-            page::watch(ui, hot, StockDim::Bottom, |ui| {
-                ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_bottom_help"), |ui| {
-                    ui_kit::expr_row(ui, tr!("ui.cam.stock_bottom"), &mut f.bottom)
+            // the words and the hovers (from a flipped setup read backwards).
+            let boxes = [tr!("ui.cam.stock_unit_above"), tr!("ui.cam.stock_unit_below")];
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.stock_height_help"), |ui| {
+                ui_kit::boxes_row(ui, tr!("ui.cam.stock_height"), &boxes, |ui, i| {
+                    let (dim, help, label, text) = match i {
+                        0 => (StockDim::Top, tr!("ui.cam.stock_top_help"), tr!("ui.cam.stock_top"), &mut f.top),
+                        _ => (StockDim::Bottom, tr!("ui.cam.stock_bottom_help"), tr!("ui.cam.stock_bottom"), &mut f.bottom),
+                    };
+                    page::watch(ui, hot, dim, |ui| ui_kit::with_row_label_tooltip(ui, help, |ui| ui_kit::expr_row(ui, label, text)));
                 })
             });
         } else if t.boxed() {

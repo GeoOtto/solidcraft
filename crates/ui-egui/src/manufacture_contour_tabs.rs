@@ -172,8 +172,16 @@ pub(crate) fn draw(ui: &mut egui::Ui, form: &mut OperationForm) {
             ui_kit::text_row(ui, tr!("ui.cam_op_tab_count"), &mut rows.count, "");
         }),
     }
-    tip(ui, tr!("ui.cam_op_tip_tab_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_width"), &mut rows.width));
-    tip(ui, tr!("ui.cam_op_tip_tab_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_height"), &mut rows.height));
+    tip(ui, tr!("ui.cam_op_tip_tab_size"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_tab_size"), &[tr!("ui.cam_op_unit_wide"), tr!("ui.cam_op_unit_high")], |ui, i| match i {
+            0 => {
+                tip(ui, tr!("ui.cam_op_tip_tab_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_width"), &mut rows.width));
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_tab_height"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tab_height"), &mut rows.height));
+            }
+        })
+    });
     tip(ui, tr!("ui.cam_op_tip_tab_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tab_ramp"), &mut rows.ramp));
     if picking {
         ui_kit::status_line(ui, tr!("ui.cam_op_tabs_picking"), ui_kit::StatusTone::Dim);

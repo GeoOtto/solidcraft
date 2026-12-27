@@ -7591,7 +7591,7 @@ fn fold_line_warned(ui: &mut egui::Ui, key: &str, name: &str, summary: &str, war
 /// Every line of the form opened, for the tests.
 #[cfg(test)]
 pub(crate) fn open_lines(ctx: &egui::Context) {
-    for key in ["tabs", "comp", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance"] {
+    for key in ["tabs", "thread", "boundary", "groups", "holes", "tolerance", "lead", "axis", "probe", "clearance"] {
         crate::manufacture_rows::unfold(ctx, &format!("cam_op_{key}"));
     }
 }
@@ -7642,15 +7642,8 @@ fn draw_lines(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, axis_
     if s.has_passes() {
         lead_line(doc, ui, form);
     }
-    // Folded away until it is needed (George, 2026-12-23).
-    let comps = compensation_names(s);
-    if comps.len() > 1 {
-        form.compensation = form.compensation.min(comps.len() - 1);
-        let now = comps.get(form.compensation).copied().unwrap_or_default();
-        if fold_line(ui, "comp", tr!("ui.cam_op_compensation"), now) {
-            compensation_row(ui, form);
-        }
-    }
+    // One list, so it stands on the line itself: a fold would only hide it.
+    compensation_row(ui, form);
     if !axis_here
         && fold_line_warned(ui, "axis", tr!("ui.cam_op_orientation"), tr!("ui.cam_op_orientation_wcs"), || warns(doc, form, "axis"))
         && let Some(new) = orientation_rows(ui, form)
@@ -7681,9 +7674,14 @@ fn lead_line(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     if !fold_line(ui, "lead", tr!("ui.cam_op_line_lead"), &summary) {
         return;
     }
-    lead_radius_row(doc, ui, form);
-    my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
-        tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp))
+    let halves = [ui_kit::Half::typed(ui, tr!("ui.cam_op_lead_radius"), 8, ""), ui_kit::Half::check(ui, tr!("ui.cam_op_row_ramp"))];
+    ui_kit::pair_row(ui, &halves, |ui, i| match i {
+        0 => lead_radius_row(doc, ui, form),
+        _ => {
+            my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_row_ramp"), &mut form.ramp))
+            });
+        }
     });
     if form.ramp {
         my_defaults::row(doc, ui, form, Own::RampAngle, |ui, form| {
@@ -8098,6 +8096,29 @@ fn face_direction_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     form.face_direction = FACE_DIRECTIONS.get(at).copied().unwrap_or(form.face_direction);
 }
 
+fn both_ways_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    my_defaults::row(doc, ui, form, Own::BothWays, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways))
+    });
+}
+
+/// The slope steep begins at.
+fn slope_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    my_defaults::row(doc, ui, form, Own::Slope, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")))
+    });
+}
+
+fn blend_band_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    my_defaults::row(doc, ui, form, Own::BlendBand, |ui, form| {
+        tip(ui, tr!("ui.cam_op_tip_blend_band"), |ui| {
+            ui_kit::boxes_row(ui, tr!("ui.cam_op_blend_band"), &["%"], |ui, _| {
+                ui_kit::text_row(ui, tr!("ui.cam_op_blend_band"), &mut form.blend_band, tr!("ui.cam_op_blend_band_hint"));
+            })
+        })
+    });
+}
+
 /// The rows under the stepover: how far the passes carry on, and where steep begins.
 fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     match form.strategy {
@@ -8112,19 +8133,13 @@ fn draw_pass_ends(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
                 });
             }
         }
-        StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
-            my_defaults::row(doc, ui, form, Own::Slope, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_slope"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_slope"), &mut form.slope, tr!("ui.cam_op_slope_hint")))
+        StrategyChoice::Contour3d => slope_row(doc, ui, form),
+        StrategyChoice::SteepShallow => {
+            let halves = [ui_kit::Half::typed(ui, tr!("ui.cam_op_slope"), 6, ""), ui_kit::Half::typed(ui, tr!("ui.cam_op_blend_band"), 3, "%")];
+            ui_kit::pair_row(ui, &halves, |ui, i| match i {
+                0 => slope_row(doc, ui, form),
+                _ => blend_band_row(doc, ui, form),
             });
-            if form.strategy == StrategyChoice::SteepShallow {
-                my_defaults::row(doc, ui, form, Own::BlendBand, |ui, form| {
-                    tip(ui, tr!("ui.cam_op_tip_blend_band"), |ui| {
-                        ui_kit::boxes_row(ui, tr!("ui.cam_op_blend_band"), &["%"], |ui, _| {
-                            ui_kit::text_row(ui, tr!("ui.cam_op_blend_band"), &mut form.blend_band, tr!("ui.cam_op_blend_band_hint"));
-                        })
-                    })
-                });
-            }
         }
         _ => {}
     }
@@ -8341,15 +8356,18 @@ fn draw_passes(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         }
         _ => {}
     }
-    if form.strategy.speeds_up_light_cuts() {
-        my_defaults::row(doc, ui, form, Own::BothWays, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways))
-        });
-    }
     if form.strategy == S::Adaptive3d {
-        my_defaults::row(doc, ui, form, Own::Flats, |ui, form| {
-            tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats))
+        let halves = [ui_kit::Half::check(ui, tr!("ui.cam_op_both_ways")), ui_kit::Half::check(ui, tr!("ui.cam_op_flats"))];
+        ui_kit::pair_row(ui, &halves, |ui, i| match i {
+            0 => both_ways_row(doc, ui, form),
+            _ => {
+                my_defaults::row(doc, ui, form, Own::Flats, |ui, form| {
+                    tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats))
+                });
+            }
         });
+    } else if form.strategy.speeds_up_light_cuts() {
+        both_ways_row(doc, ui, form);
     }
     tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| {
         ui_kit::boxes_row(ui, tr!("ui.cam_op_row_leave"), &[tr!("ui.cam_op_unit_wall"), tr!("ui.cam_op_unit_floor")], |ui, i| {
@@ -8980,23 +8998,42 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     if let Some(why) = form.tap_feed_note(doc) {
         ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
     }
-    if form.feed_field() == ShopField::CuttingFeed {
-        tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
-            ui_kit::boxes_row(ui, tr!("ui.cam_op_row_plunge"), &[minute], |ui, _| {
-                tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
-                    shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), layout::empty_word(doc, form))
-                });
-            })
+    let plunges = form.feed_field() == ShopField::CuttingFeed;
+    let light_cuts = form.strategy.speeds_up_light_cuts();
+    let plunge = ui_kit::Half::typed(ui, tr!("ui.cam_op_row_plunge"), 5, minute);
+    if plunges && light_cuts {
+        let air = ui_kit::Half::typed(ui, tr!("ui.cam_op_row_free_feed"), 5, minute);
+        ui_kit::pair_row(ui, &[plunge, air], |ui, i| match i {
+            0 => plunge_row(doc, ui, form, minute),
+            _ => free_feed_row(doc, ui, form, minute),
         });
-    }
-    if form.strategy.speeds_up_light_cuts() {
+    } else if plunges {
+        let coolant = ui_kit::Half::list(ui, tr!("ui.cam_op_coolant"), coolants().get(form.coolant).copied().unwrap_or_default());
+        ui_kit::pair_row(ui, &[plunge, coolant], |ui, i| match i {
+            0 => plunge_row(doc, ui, form, minute),
+            _ => coolant_row(ui, form),
+        });
+    } else if light_cuts {
         free_feed_row(doc, ui, form, minute);
+    }
+    if light_cuts {
         let text = form.light_cuts_text(doc);
         my_defaults::row(doc, ui, form, Own::LightCuts, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts))
         });
     }
-    coolant_row(ui, form);
+    if light_cuts || !plunges {
+        coolant_row(ui, form);
+    }
+}
+
+fn plunge_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, minute: &str) {
+    let label = tr!("ui.cam_op_plunge_feed_unit", unit = length_input::unit(doc));
+    tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_plunge"), &[minute], |ui, _| {
+            tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| shop_row(doc, ui, form, ShopField::PlungeFeed, &label, layout::empty_word(doc, form)));
+        })
+    });
 }
 
 /// The feed when not cutting: always a number, worked out from the cutting feed until one is typed.
@@ -9026,16 +9063,19 @@ fn dwells(form: &OperationForm) -> bool {
     form.strategy == StrategyChoice::Drill && !matches!(CYCLES.get(form.cycle).copied(), Some("peck" | "chip_break" | "tap"))
 }
 
-fn coolant_row(ui: &mut egui::Ui, form: &mut OperationForm) {
-    let coolants = [
+fn coolants() -> [&'static str; 6] {
+    [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),
         tr!("ui.cam_op_coolant_mist"),
         tr!("ui.cam_op_coolant_through"),
         tr!("ui.cam_op_coolant_air"),
         tr!("ui.cam_op_coolant_air_through"),
-    ];
-    tip(ui, tr!("ui.cam_op_tip_coolant"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &coolants));
+    ]
+}
+
+fn coolant_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    tip(ui, tr!("ui.cam_op_tip_coolant"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_coolant"), "cam_op_coolant", &mut form.coolant, &coolants()));
 }
 
 #[cfg(test)]
@@ -9062,25 +9102,19 @@ fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         });
         if let Some((item, _)) = series.get(form.thread_series) {
             let sizes = thread_sizes(*item, form.internal);
-            let mut labels: Vec<&str> = vec![tr!("ui.cam_op_thread_size_pick")];
-            labels.extend(sizes.iter().map(String::as_str));
-            let mut index = sizes.iter().position(|s| s == form.thread.trim()).map_or(0, |i| i + 1);
-            let before = index;
-            tip(ui, tr!("ui.cam_op_tip_thread_size"), |ui| {
-                ui_kit::choice_row(ui, tr!("ui.cam_op_thread_size"), "cam_op_thread_size", &mut index, &labels)
+            let picked = sizes.iter().find(|s| *s == form.thread.trim()).map_or(tr!("ui.cam_op_thread_size_pick"), String::as_str);
+            let halves = [ui_kit::Half::list(ui, tr!("ui.cam_op_thread_size"), picked), ui_kit::Half::typed(ui, tr!("ui.cam_op_pitch"), 9, "")];
+            ui_kit::pair_row(ui, &halves, |ui, i| match i {
+                0 => thread_size_row(ui, form, &sizes),
+                _ => pitch_row(doc, ui, form),
             });
-            if index != before
-                && let Some(size) = index.checked_sub(1).and_then(|i| sizes.get(i))
-            {
-                form.thread = size.clone();
-            }
         }
+    } else {
+        pitch_row(doc, ui, form);
     }
     tip(ui, tr!("ui.cam_op_tip_thread"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread"), &mut form.thread, tr!("ui.cam_op_thread_hint")));
     match named_thread(&form.thread) {
         Some(t) => {
-            let pitch = length_input::shown(doc, t.pitch);
-            tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_pitch"), &tr!("ui.cam_op_from_thread", value = &pitch)));
             if !on_side(&t, form.internal) {
                 let why = if form.internal {
                     tr!("ui.cam_op_thread_not_hole", thread = form.thread.trim())
@@ -9094,6 +9128,33 @@ fn draw_thread(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
             if !form.thread.trim().is_empty() {
                 ui_kit::status_line(ui, &tr!("ui.cam_op_thread_unread", thread = form.thread.trim()), ui_kit::StatusTone::Warning);
             }
+        }
+    }
+}
+
+/// The sizes of the series picked. Picking one names the thread.
+fn thread_size_row(ui: &mut egui::Ui, form: &mut OperationForm, sizes: &[String]) {
+    let mut labels: Vec<&str> = vec![tr!("ui.cam_op_thread_size_pick")];
+    labels.extend(sizes.iter().map(String::as_str));
+    let mut index = sizes.iter().position(|s| s == form.thread.trim()).map_or(0, |i| i + 1);
+    let before = index;
+    tip(ui, tr!("ui.cam_op_tip_thread_size"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_thread_size"), "cam_op_thread_size", &mut index, &labels));
+    if index != before
+        && let Some(size) = index.checked_sub(1).and_then(|i| sizes.get(i))
+    {
+        form.thread = size.clone();
+    }
+}
+
+/// The pitch: a named thread's own to read, else a box.
+fn pitch_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    match named_thread(&form.thread) {
+        Some(t) => {
+            let pitch = length_input::shown(doc, t.pitch);
+            let help = format!("{} {}", tr!("ui.cam_op_tip_pitch"), tr!("ui.cam_op_from_thread", value = &pitch));
+            tip(ui, &help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_pitch"), &pitch));
+        }
+        None => {
             tip(ui, tr!("ui.cam_op_tip_pitch"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_pitch"), &mut form.pitch));
         }
     }
@@ -9445,19 +9506,26 @@ fn draw_thread_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm,
     let named = named_thread(&form.thread);
     // A box is blank only while what it follows is not known: its hint says what is missing.
     let holes = if form.geometry.is_empty() { tr!("ui.cam_op_hint_pick_holes") } else { tr!("ui.cam_op_hint_each_hole") };
-    match &named {
-        Some(t) => {
-            let hand = if t.left_hand { tr!("ui.cam_op_hand_left") } else { tr!("ui.cam_op_hand_right") };
-            tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_hand"), &tr!("ui.cam_op_from_thread", value = hand)));
-            let starts = t.starts.to_string();
-            tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_starts"), &tr!("ui.cam_op_from_thread", value = &starts)));
+    let hands = [tr!("ui.cam_op_hand_right"), tr!("ui.cam_op_hand_left")];
+    let hand = hands.get(named.as_ref().map_or(form.hand, |t| usize::from(t.left_hand))).copied().unwrap_or_default();
+    let halves = [ui_kit::Half::list(ui, tr!("ui.cam_op_hand"), hand), ui_kit::Half::typed(ui, tr!("ui.cam_op_starts"), 3, "")];
+    ui_kit::pair_row(ui, &halves, |ui, i| match (i, &named) {
+        (0, Some(_)) => {
+            let help = format!("{} {}", tr!("ui.cam_op_tip_hand"), tr!("ui.cam_op_from_thread", value = hand));
+            tip(ui, &help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_hand"), hand));
         }
-        None => {
-            let hands = [tr!("ui.cam_op_hand_right"), tr!("ui.cam_op_hand_left")];
+        (_, Some(t)) => {
+            let starts = t.starts.to_string();
+            let help = format!("{} {}", tr!("ui.cam_op_tip_starts"), tr!("ui.cam_op_from_thread", value = &starts));
+            tip(ui, &help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_starts"), &starts));
+        }
+        (0, None) => {
             tip(ui, tr!("ui.cam_op_tip_hand"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_hand"), "cam_op_hand", &mut form.hand, &hands));
+        }
+        (_, None) => {
             tip(ui, tr!("ui.cam_op_tip_starts"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_starts"), &mut form.starts, ""));
         }
-    }
+    });
     let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional")];
     my_defaults::row(doc, ui, form, Own::ThreadDirection, |ui, form| {
         tip(ui, tr!("ui.cam_op_tip_direction"), |ui| {
@@ -9481,8 +9549,18 @@ fn draw_thread_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm,
     tip(ui, tr!("ui.cam_op_tip_thread_depth"), |ui| {
         ui_kit::text_row(ui, tr!("ui.cam_op_thread_depth"), &mut form.thread_depth, tr!("ui.cam_op_hint_set_depth"))
     });
-    tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, holes));
-    tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, holes));
+    tip(ui, tr!("ui.cam_op_tip_thread_z"), |ui| {
+        ui_kit::boxes_row(ui, tr!("ui.cam_op_row_thread_z"), &[tr!("ui.cam_op_unit_top"), tr!("ui.cam_op_unit_bottom")], |ui, i| match i {
+            0 => {
+                tip(ui, tr!("ui.cam_op_tip_thread_top"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_thread_top"), &mut form.thread_top, holes));
+            }
+            _ => {
+                tip(ui, tr!("ui.cam_op_tip_thread_bottom"), |ui| {
+                    ui_kit::text_row(ui, tr!("ui.cam_op_thread_bottom"), &mut form.thread_bottom, holes)
+                });
+            }
+        })
+    });
 }
 
 /// The characters in `text` the engraving cycle has no letter for, spaced, or `None`.

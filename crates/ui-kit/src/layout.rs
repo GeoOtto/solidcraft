@@ -123,6 +123,103 @@ pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
 }
 
+/// Marks the rows of a [`pair_row`].
+const HALF_ROW: &str = "sc_half_row";
+
+/// Whether a row here is one of a [`pair_row`]'s two.
+pub(super) fn half_row(ui: &Ui) -> bool {
+    ui.stack().iter().any(|node| node.tags().contains(HALF_ROW))
+}
+
+/// One of the two rows of a [`pair_row`]: its label (empty for a check box, which has its own) and
+/// the least width its control reads at.
+pub struct Half<'a> {
+    pub label: &'a str,
+    pub needs: f32,
+}
+
+impl<'a> Half<'a> {
+    /// A box for a value of `characters` with `unit` in its end. Tokens: `font_label, font_small, space_2/4`.
+    pub fn typed(ui: &Ui, label: &'a str, characters: usize, unit: &str) -> Self {
+        let t = Tokens::get();
+        let value = wide(ui, &"0".repeat(characters), egui::FontId::monospace(t.font_label));
+        let unit = if unit.is_empty() { 0.0 } else { wide(ui, unit, egui::FontId::proportional(t.font_small)) + t.space_2 };
+        Self { label, needs: value + unit + 2.0 * t.space_4 + 1.0 }
+    }
+
+    /// A list that reads `picked`. Tokens: `font_label, form_icon_size, space_4/8/16`.
+    pub fn list(ui: &Ui, label: &'a str, picked: &str) -> Self {
+        let t = Tokens::get();
+        let picture = if has_label_icons(ui) { label_icon_room() } else { 0.0 };
+        Self { label, needs: wide(ui, picked, egui::FontId::proportional(t.font_label)) + picture + 2.0 * t.space_8 + t.space_16 }
+    }
+
+    /// A check box named `text`. Tokens: `font_label, form_icon_size, space_4/8/14`.
+    pub fn check(ui: &Ui, text: &str) -> Self {
+        let t = Tokens::get();
+        let picture = if has_label_icons(ui) { label_icon_room() } else { 0.0 };
+        Self { label: "", needs: wide(ui, text, egui::FontId::proportional(t.font_label)) + picture + t.space_14 + t.space_8 + t.space_4 }
+    }
+}
+
+fn wide(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font, Tokens::get().form_dim).size().x.ceil()
+}
+
+/// Two short rows on one line, each with its own label and picture ("Plunge" and "Coolant"). `add`
+/// draws each with an ordinary row function. Where the line is too narrow for both to read, they
+/// stand under each other as two rows, and a box keeps the cursor either way. Tokens: `row,
+/// space_4/6/8, form_icon_size, font_label`.
+pub fn pair_row(ui: &mut Ui, halves: &[Half<'_>; 2], mut add: impl FnMut(&mut Ui, usize)) {
+    let t = Tokens::get();
+    let picture = if has_label_icons(ui) { label_icon_room() } else { 0.0 };
+    let labels = [0, 1].map(|i| {
+        halves.get(i).map_or(0.0, |half| if half.label.is_empty() { 0.0 } else { super::metrics::label_width(ui, half.label) + picture + 1.0 })
+    });
+    let needs = [0, 1].map(|i| halves.get(i).map_or(0.0, |half| half.needs));
+    let all = ui.available_rect_before_wrap();
+    let gaps = labels.map(|label| if label > 0.0 { t.space_6 } else { 0.0 });
+    let taken: f32 = labels.iter().chain(&gaps).chain(&needs).sum::<f32>() + t.space_8;
+    let spare = dimension(all.width()) - taken;
+    let half = |ui: &mut Ui, i: usize, at: Option<egui::Rect>, add: &mut dyn FnMut(&mut Ui, usize)| {
+        let mut info = egui::UiStackInfo::default();
+        let mut new = egui::UiBuilder::new().id_salt((HALF_ROW, i));
+        if let Some(at) = at {
+            info = info.with_tag(HALF_ROW).with_tag(TIGHT_BOXES);
+            if let Some(label) = labels.get(i).filter(|label| **label > 0.0) {
+                info = info.with_tag_value(FIXED_LABEL, *label);
+            }
+            new = new.max_rect(at);
+        }
+        ui.scope_builder(new.ui_stack_info(info), |ui| add(ui, i)).response.rect
+    };
+    // One scope whichever way they stand, so a box stays the same box.
+    ui.scope(|ui| {
+        if spare < 0.0 {
+            half(ui, 0, None, &mut add);
+            half(ui, 1, None, &mut add);
+            return;
+        }
+        // What is over goes to both alike.
+        let first = labels[0] + gaps[0] + needs[0] + (spare / 2.0).floor();
+        let mut rects = [
+            egui::Rect::from_min_size(all.min, vec2(first, all.height())),
+            egui::Rect::from_min_max(egui::pos2(all.left() + first + t.space_8, all.top()), all.max),
+        ];
+        // A check box alone on its line is lower than a row: beside one it stands at its middle.
+        if labels.iter().any(|label| *label > 0.0) {
+            for (rect, label) in rects.iter_mut().zip(&labels) {
+                if *label == 0.0 {
+                    rect.min.y += t.space_4;
+                }
+            }
+        }
+        let [left, right] = rects;
+        half(ui, 0, Some(left), &mut add);
+        half(ui, 1, Some(right), &mut add);
+    });
+}
+
 /// One row of the form with a box for each of `units`, side by side and as wide as each other:
 /// "Speed" with an rpm box and an SFM box. `add` draws each box with an ordinary row function,
 /// whose label is then not drawn but stays the box's name for the reader, the handles and the
@@ -154,7 +251,7 @@ fn boxes_with_marks(ui: &mut Ui, text: &str, units: &[&str], marks: usize, add: 
     let (side, icon, row_width) = (label_icon_room(), label_icon(ui, text), dimension(ui.available_width()));
     let beside = side * marks as f32;
     let label = super::metrics::label_width(ui, text) + icon.map_or(0.0, |_| label_icon_room()) + t.space_4;
-    let tight = units.len() > 1 && label + beside + super::metrics::label_gap(ui, row_width) + control > row_width;
+    let tight = half_row(ui) || units.len() > 1 && label + beside + super::metrics::label_gap(ui, row_width) + control > row_width;
     let (control, beside_label) = match tight {
         true => (all(2.0 * t.space_4 + value + t.space_2 + unit + 1.0), if icon.is_some() { beside - side } else { beside }),
         false => (control, beside),
