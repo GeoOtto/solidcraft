@@ -2405,8 +2405,12 @@ impl<'a> Haas<'a> {
                                         // taken back off after the setup's last operation, so the
                                         // offset starts every run at the shop's value and #521
                                         // (and its tolerance check) is this part's own angle.
-                                        self.w.block(&[format!("{C_VAR}=[#189-{}]", num(*nominal_deg, 3))]);
-                                        self.w.block(&[format!("IF[ABS[{C_VAR}]GT{}]#3000=2(ANGLE OUT OF TOLERANCE)", num(angle.tolerance_deg, 3))]);
+                                        // The tolerance comes first: #521 is only ever set when
+                                        // the offset is turned too, which a later program and the
+                                        // next run both take it to mean.
+                                        let measured = format!("[#189-{}]", num(*nominal_deg, 3));
+                                        self.w.block(&[format!("IF[ABS{measured}GT{}]#3000=2(ANGLE OUT OF TOLERANCE)", num(angle.tolerance_deg, 3))]);
+                                        self.w.block(&[format!("{C_VAR}={measured}")]);
                                         let mut g10 = vec!["G10".to_string()];
                                         g10.extend(register.iter().cloned());
                                         g10.extend(["G91".to_string(), format!("C{C_VAR}")]);

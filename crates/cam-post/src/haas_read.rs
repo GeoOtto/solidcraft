@@ -173,6 +173,9 @@ struct Reader {
     /// The largest angle (degrees) each variable may hold, from the checks read so far
     /// (`IF[ABS[#520]GT<B>]#3000=...` gives `(520, B)`), for a `G68 R#520` after them.
     guards: Vec<(u32, f64)>,
+    /// The value the line just before checked the same way, as written (`IF[ABS[#189-90.]GT0.5]`
+    /// gives `[#189-90.]`), and the most it may be: the variable this line sets to it holds that.
+    just_checked: Option<(String, f64)>,
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
@@ -280,6 +283,7 @@ impl Reader {
             units_stated: false,
             units_named: false,
             guards: Vec::new(),
+            just_checked: None,
             turned_unknown: false,
             shifts: Vec::new(),
             shifted: Vec::new(),
@@ -453,6 +457,7 @@ impl Reader {
         if raw.starts_with('O') && raw[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
+        let just_checked = self.just_checked.take();
         // A check the control makes at the machine, `IF[...]#3000=n(MESSAGE)`: the post writes
         // these before a turn by a probed angle. No motion; read as passing.
         if without_sequence(raw).starts_with("IF[") {
@@ -461,6 +466,8 @@ impl Reader {
         // A variable set (`#520=45.`): a check read before it no longer holds for that variable.
         if let Some(v) = assigned_variable(without_sequence(raw)) {
             self.guards.retain(|(g, _)| *g != v);
+            let value = without_sequence(raw).split_once('=').map(|(_, value)| value.trim());
+            self.guards.extend(just_checked.filter(|(checked, _)| value == Some(checked.as_str())).map(|(_, most)| (v, most)));
         }
         let ws = match words(raw) {
             Ok(w) => w,
@@ -930,6 +937,7 @@ impl Reader {
             self.guards.retain(|(v, _)| *v != guard.0);
             self.guards.push(guard);
         }
+        self.just_checked = checked_value(condition);
         self.out.findings.push(NcFinding::NotFollowed {
             line: self.line,
             what: "a check the control makes at the machine (IF ... #3000 alarm or #3006 stop): read as passing".into(),
@@ -1118,6 +1126,13 @@ fn guard(condition: &str) -> Option<(u32, f64)> {
     let b = rest.trim().strip_prefix("GT")?.trim().parse::<f64>().ok()?;
     let v = v.trim().parse().ok()?;
     (b.is_finite() && b >= 0.0).then_some((v, b))
+}
+
+/// `ABS[<value>]GT<b>`: the value as an assignment writes it, brackets and all, and its most.
+fn checked_value(condition: &str) -> Option<(String, f64)> {
+    let (value, most) = condition.trim().strip_prefix("ABS")?.rsplit_once("]GT")?;
+    let most = most.trim().parse::<f64>().ok()?;
+    (most.is_finite() && most >= 0.0).then(|| (format!("{value}]"), most))
 }
 
 /// The variable a line sets, `#v=...`.

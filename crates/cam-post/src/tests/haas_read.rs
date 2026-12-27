@@ -743,7 +743,11 @@ fn an_angle_added_to_the_work_offsets_c_is_named_and_the_moves_after_it_read_bac
     assert!(r.findings.iter().any(|f| matches!(f, NcFinding::NotFollowed { what, .. } if what.contains("back off"))), "{:?}", r.findings);
     round_trip(&r, &paths[1]);
     // No check before it, or an X in it: unread.
-    for (from, to) in [("IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "(NO CHECK)"), ("G10 L2 P1 G91 C#521", "G10 L2 P1 G91 X1. C#521")] {
+    for (from, to) in [
+        ("IF[ABS[#189-90.]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "(NO CHECK)"),
+        ("#521=[#189-90.]", "#521=[#189-91.]"),
+        ("G10 L2 P1 G91 C#521", "G10 L2 P1 G91 X1. C#521"),
+    ] {
         let changed = text.replacen(from, to, 1);
         let r = read(&umc(), &changed, &paths);
         assert!(
