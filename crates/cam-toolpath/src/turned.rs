@@ -58,15 +58,17 @@ pub(crate) fn turned_back(moves: &mut [Move], findings: &mut [Finding]) {
 pub(crate) struct Turned<'a> {
     fixtures: &'a dyn Fixtures,
     parts: Vec<Obstacle>,
+    real: Vec<Obstacle>,
     ignored: Option<Box<Turned<'a>>>,
 }
 
 impl<'a> Turned<'a> {
     pub(crate) fn new(fixtures: &'a dyn Fixtures) -> Self {
-        let parts = fixtures.parts().iter().map(|o| Obstacle { regions: o.regions.iter().map(region).collect(), ..o.clone() }).collect();
+        let turned = |list: &[Obstacle]| list.iter().map(|o| Obstacle { regions: o.regions.iter().map(region).collect(), ..o.clone() }).collect();
+        let (parts, real) = (turned(fixtures.parts()), turned(fixtures.real_part()));
         // The ignored ones hold no ignored ones of their own.
-        let ignored = fixtures.ignored().map(|f| Box::new(Turned { fixtures: f, parts: Vec::new(), ignored: None }));
-        Turned { fixtures, parts, ignored }
+        let ignored = fixtures.ignored().map(|f| Box::new(Turned { fixtures: f, parts: Vec::new(), real: Vec::new(), ignored: None }));
+        Turned { fixtures, parts, real, ignored }
     }
 }
 
@@ -102,6 +104,9 @@ impl Fixtures for Turned<'_> {
     }
     fn parts(&self) -> &[Obstacle] {
         &self.parts
+    }
+    fn real_part(&self) -> &[Obstacle] {
+        &self.real
     }
     fn past_own_part(&self) -> f64 {
         self.fixtures.past_own_part()

@@ -97,6 +97,11 @@ pub trait Fixtures {
     fn parts(&self) -> &[Obstacle] {
         &[]
     }
+    /// The setup's part where the operation is made from other bodies in its place: the flutes may
+    /// cut into it, a wider shank, the holder and every link keep off it.
+    fn real_part(&self) -> &[Obstacle] {
+        &[]
+    }
     /// The part body a 2D contour's or chamfer's own picks are on, where it stands over the picked edges
     /// ([`OwnSection`]).
     fn own_part(&self) -> &[OwnSection] {
@@ -183,7 +188,7 @@ fn cutter_radius_at(tool: &Tool, h: f64) -> Option<f64> {
 
 /// The widest the tool is anywhere from `low` to `high` over its tip: its cutter as far up as the
 /// flutes go, then its body ([`body_radius`]). None where neither is known.
-fn widest(tool: &Tool, low: f64, high: f64) -> Option<f64> {
+pub(crate) fn widest(tool: &Tool, low: f64, high: f64) -> Option<f64> {
     let flutes = if tool.flute_length.is_finite() && tool.flute_length > 0.0 { tool.flute_length } else { f64::INFINITY };
     let cutter = || {
         // Every outline here is widest at one end of the stretch, but a lollipop's at its middle.
@@ -232,6 +237,7 @@ pub const PART_CLEAR_OVER: f64 = 1.0;
 pub(crate) struct Surroundings<'a> {
     pub fixtures: Option<&'a dyn Fixtures>,
     pub parts: &'a [Obstacle],
+    pub real: &'a [Obstacle],
     pub own: &'a [OwnSection],
     pub stock: f64,
     pub stop: crate::Stop<'a>,
@@ -255,7 +261,7 @@ impl Surroundings<'_> {
     /// A red finding for each body and fixture the cut was not kept off.
     pub fn not_kept_findings(&self, at: [f64; 3]) -> Vec<Finding> {
         let lost = self.not_kept.lock().map(|l| l.clone()).unwrap_or_default();
-        let part = |n: &str| self.parts.iter().any(|o| o.name == n) || self.own.iter().any(|o| o.name == n);
+        let part = |n: &str| self.parts.iter().chain(self.real).any(|o| o.name == n) || self.own.iter().any(|o| o.name == n);
         let said = |name: String| {
             let kind = if part(&name) {
                 let why =
@@ -298,6 +304,9 @@ impl Fixtures for Surroundings<'_> {
     }
     fn parts(&self) -> &[Obstacle] {
         self.parts
+    }
+    fn real_part(&self) -> &[Obstacle] {
+        self.real
     }
     fn own_part(&self) -> &[OwnSection] {
         self.own
@@ -407,10 +416,11 @@ pub(crate) fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f
 
 /// The height every link and rapid must stay at or above: over the tallest fixture by the axial
 /// avoid distance, the ones the operation ignores included, and over the highest other part body,
-/// or the picked one where it stands over its edges, by [`PART_CLEAR_OVER`].
+/// the setup's own part where another body is cut in its place, or the picked one where it stands
+/// over its edges, by [`PART_CLEAR_OVER`].
 fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     let over = fixtures.top().filter(|t| t.is_finite()).map(|t| t + avoid_of(fixtures).axial);
-    let tops = fixtures.parts().iter().map(|o| o.top).chain(fixtures.own_part().iter().map(|s| s.top));
+    let tops = fixtures.parts().iter().chain(fixtures.real_part()).map(|o| o.top).chain(fixtures.own_part().iter().map(|s| s.top));
     let parts = tops.map(|t| t + PART_CLEAR_OVER).filter(|t| t.is_finite());
     // Those the operation ignores too: its cuts are not kept off them, its links go over them.
     let ignored = fixtures.ignored().and_then(clear_height);
@@ -617,12 +627,14 @@ pub struct KeepOut<'a> {
     joined: Arc<Mutex<Joined>>,
 }
 
-/// Whose outline: a section of the picked part or one of another body, by its place in the list
-/// ([`Fixtures::own_part`], [`Fixtures::parts`]) and, for a body, which of its regions.
+/// Whose outline: a section of the picked part, one of another body, or one of the part another
+/// body is cut in place of, by its place in the list ([`Fixtures::own_part`], [`Fixtures::parts`],
+/// [`Fixtures::real_part`]) and, for a body, which of its regions.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Outline {
     Own(usize),
     Part(usize, usize),
+    Real(usize, usize),
 }
 
 /// Outlines grown, by whose and how far (its bits), each with whether some of it could not be:
@@ -885,11 +897,17 @@ impl<'a> KeepOut<'a> {
                 self.add_grown(kernel, &name, vec![vec![region]], band.radius + self.margin, &mut out)?;
             }
         }
+        let flutes = self.column.bands.first().map_or(0.0, |b| b.radius);
+        let wider: Vec<Band> = self.column.bands.iter().skip(1).filter(|b| b.radius > flutes + PART_TOUCH).copied().collect();
+        let (parts, real) = (self.fixtures.parts(), self.fixtures.real_part());
         let beside = (&self.part_column.bands[..], self.fixtures.part_stock());
+        // Nothing is left on the part by the shank or the holder: the stock to leave is the flutes'.
         if together {
-            self.parts_together(kernel, z, self.fixtures.parts(), beside, Outline::Part, &mut out)?;
+            self.parts_together(kernel, z, parts, beside, Outline::Part, &mut out)?;
+            self.parts_together(kernel, z, real, (&wider, 0.0), Outline::Real, &mut out)?;
         } else {
-            self.parts_at(kernel, z, self.fixtures.parts(), beside, Outline::Part, &mut out)?;
+            self.parts_at(kernel, z, parts, beside, Outline::Part, &mut out)?;
+            self.parts_at(kernel, z, real, (&wider, 0.0), Outline::Real, &mut out)?;
         }
         self.own_at(kernel, z, edges, &mut out)?;
         if let Some(took) = began.map(|t| t.elapsed().as_secs_f64()).filter(|s| *s >= crate::rough3d::SLOW_STAGE) {

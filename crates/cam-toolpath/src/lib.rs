@@ -174,6 +174,9 @@ pub struct Geometry {
     /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
     /// left cutting out for ([`FindingKind::PartBlocked`]).
     pub other_parts: Vec<probe::Obstacle>,
+    /// The setup's part, as prisms, where the operation is made from other bodies in its place: the
+    /// flutes may cut into it, and the rest of the tool, the links and the rapids keep off it.
+    pub real_part: Vec<probe::Obstacle>,
     /// For a 2D contour with `open_chain` set: the picked edges as open chains, each with the
     /// face area it runs along and which side of it the tool goes (the engine reads the side).
     pub open_chains: Vec<open_chain::OpenChain>,
@@ -867,8 +870,8 @@ fn made_by_side<K: Regions>(
         if group.side == Side::On {
             one.compensation = solidcraft_cam_model::Compensation::Computer;
         }
-        // The setup's other part bodies are read once, for all of them.
-        let of_group = Geometry { other_parts: geometry.other_parts.clone(), ..group.geometry.clone() };
+        // The setup's other part bodies, and its part, are read once, for all of them.
+        let of_group = Geometry { other_parts: geometry.other_parts.clone(), real_part: geometry.real_part.clone(), ..group.geometry.clone() };
         let next = match made(kernel, setup, &one, tool, &of_group, remaining, fixtures, stop) {
             Ok(t) => t,
             Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
@@ -1073,6 +1076,7 @@ fn made<K: Regions>(
         && !all_floors
         && face::stock_outline(&setup.stock, work_plane.as_ref()).is_ok();
     let other_parts: &[probe::Obstacle] = if keeps_out && !clears_round_the_part { &geometry.other_parts } else { &[] };
+    let real: &[probe::Obstacle] = if keeps_out { &geometry.real_part } else { &[] };
     let stock = match strategy {
         Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
@@ -1087,8 +1091,8 @@ fn made<K: Regions>(
         Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
         _ => &[],
     };
-    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, stop, not_kept: Default::default() };
-    let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, real, own, stock, stop, not_kept: Default::default() };
+    let alone = workholding.is_none() && other_parts.is_empty() && real.is_empty() && own.is_empty();
     let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
     // Whether the tool may come down at rapid over a place outside the metal: by the setup's own
     // fixtures, as none at all is not known.
@@ -1097,7 +1101,7 @@ fn made<K: Regions>(
         (Some(metal), Some(fx)) if keeps_out => open_air::open_beside(at, z, &bands, metal, fx),
         _ => Ok(false),
     };
-    let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
+    let parts: Vec<&str> = other_parts.iter().chain(real).map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes, ends, finish_depth, direction, outline: picked } => {
             let ends = ends.unwrap_or_else(|| FaceEnds::for_tool(tool.diameter));

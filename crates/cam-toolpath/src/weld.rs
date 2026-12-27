@@ -63,12 +63,13 @@ pub(crate) fn geometry(g: &Geometry) -> Option<Geometry> {
     if let Some(w) = welded(&g.wall_loops) {
         closed.get_or_insert_with(|| g.clone()).wall_loops = w;
     }
-    for (list, of) in [(&g.obstacles, false), (&g.other_parts, true)] {
+    type Of = fn(&mut Geometry) -> &mut Vec<crate::probe::Obstacle>;
+    let lists: [(&[_], Of); 3] =
+        [(&g.obstacles, |g| &mut g.obstacles), (&g.other_parts, |g| &mut g.other_parts), (&g.real_part, |g| &mut g.real_part)];
+    for (list, of) in lists {
         for (i, o) in list.iter().enumerate() {
             if let Some(w) = welded(&o.regions) {
-                let g = closed.get_or_insert_with(|| g.clone());
-                let list = if of { &mut g.other_parts } else { &mut g.obstacles };
-                if let Some(o) = list.get_mut(i) {
+                if let Some(o) = of(closed.get_or_insert_with(|| g.clone())).get_mut(i) {
                     o.regions = w;
                 }
             }

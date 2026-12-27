@@ -9,6 +9,17 @@ use solidcraft_kernel::FaceSurface;
 use super::*;
 use crate::Session;
 
+/// What `strategy` cuts on the setup's own part.
+fn geometry(
+    st: &ModelState,
+    setup: &Setup,
+    frame: &Frame,
+    strategy: &Strategy,
+    tool: &Tool,
+) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
+    super::geometry_of(st, setup, &setup.part_bodies, frame, strategy, tool)
+}
+
 /// A toolpath's stats without the time it took to generate, which differs on every run.
 fn stats(v: &Value) -> Value {
     let mut s = v["stats"].clone();
@@ -5956,14 +5967,20 @@ fn a_toolpath_s_own_model_is_saved_and_a_body_of_it_that_is_gone_is_a_red_line()
         found.into_iter().filter_map(|f| if let FindingKind::ModelBodyLeftOut { body, why } = f.kind { Some((body, why)) } else { None }).collect::<Vec<_>>()
     };
     assert!(said(&mut s).is_empty(), "none named, nothing said");
-    let before = moves_of(&mut s, &op);
+    // Whether the 10 mm tool cuts under the foot's top closer to it than its radius.
+    let into_foot = |s: &mut Session| {
+        let m = moves_of(s, &op);
+        m.iter()
+            .any(|m| m.kind != MoveKind::Rapid && m.to[2] < 4.0 - 1e-6 && (0.0..=60.0).contains(&m.to[0]) && m.to[1] < 0.0 && m.to[1] > -9.0 + 1e-3)
+    };
+    assert!(into_foot(&mut s), "the part alone is machined");
 
-    // Named, it is kept with the operation, and one line says the part is still what is machined.
+    // Named, it is kept with the operation and machined with the part: the contour goes round it.
     run(&mut s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": ["Foot"]}}}));
     let kept = |s: &Session| s.doc.manufacture.setups[0].operations[0].model.clone();
     assert_eq!(kept(&s).map(|m| (m.bodies, m.in_place)), Some((vec!["Foot".to_string()], false)));
-    assert_eq!(said(&mut s).iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(), [""]);
-    assert_eq!(moves_of(&mut s, &op), before);
+    assert_eq!(said(&mut s), []);
+    assert!(!into_foot(&mut s));
     // Any other edit keeps it.
     run(&mut s, "cam.operation.update", json!({"operation": op, "name": "Front"}));
     assert!(kept(&s).is_some());
@@ -9522,7 +9539,7 @@ fn a_face_reads_only_what_other_bodies_have_above_its_bottom() {
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
     let setup = &s.doc.manufacture.setups[0];
     let OperationKind::ThreeAxis(strategy) = &setup.operations[0].kind else { panic!("{op}") };
-    let OtherParts { parts, findings, read } = other_parts(&st, setup, &frame, strategy, &[], Stop::NEVER);
+    let OtherParts { parts, findings, read } = other_parts(&st, setup, &setup.part_bodies, &frame, strategy, &[], Stop::NEVER);
     assert!(findings.is_empty(), "{findings:?}");
     // The top step and the lug, as a whole reading has them; the two steps under the bottom are left out.
     let whole = |name: &str| prisms(&frame, st.body(name).unwrap(), ObstacleKind::Part).unwrap();
@@ -9531,7 +9548,7 @@ fn a_face_reads_only_what_other_bodies_have_above_its_bottom() {
     assert_eq!(read, ["Part", "Lug"]);
     // A stop is heard before the first reading.
     let stop = AtomicBool::new(true);
-    assert!(other_parts(&st, setup, &frame, strategy, &[], Stop::on(&stop)).parts.is_empty());
+    assert!(other_parts(&st, setup, &setup.part_bodies, &frame, strategy, &[], Stop::on(&stop)).parts.is_empty());
 }
 
 #[test]
@@ -9559,4 +9576,190 @@ fn kept_sections_make_room_for_the_bodies_asked_for_last() {
     kept.keep(body("C"), vec![3], square());
     assert_eq!(kept.had(body("B"), &[1]), None);
     assert_eq!((kept.had(body("C"), &[1]), kept.had(body("C"), &[3])), (Some(square()), None));
+}
+
+/// A session with boxes on Z 0, each a name and its size, the first the setup's part, in stock 2 mm past it.
+fn boxes(sizes: &[(&str, [f64; 3])]) -> (Session, String) {
+    let mut s = Session::default();
+    for (name, [x, y, z]) in sizes {
+        run(&mut s, "solid.box", json!({"length": x, "width": y, "height": z, "corner": [0, 0, 0], "operation": "new", "body_name": name}));
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [sizes[0].0], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    (s, setup)
+}
+
+/// The names of `body`'s faces that look up at `z`, without the body.
+fn faces_up(s: &Session, body: &str, z: f64) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body(body).unwrap();
+    let up = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - z).abs() < 1e-6);
+    let names = solidcraft_doc::naming::face_names(b);
+    (0..names.len()).filter(up).map(|i| names[i].clone()).collect()
+}
+
+/// The names of `body`'s edges that lie at `z`, without the body.
+fn edges_at(s: &Session, body: &str, z: f64) -> Vec<String> {
+    let st = s.world_state().unwrap();
+    let b = st.body(body).unwrap();
+    let names = solidcraft_doc::naming::edge_names(b);
+    let level = |p: &[solidcraft_kernel_api::Vec3]| p.iter().all(|q| (q.z - z).abs() < 1e-6);
+    b.body.edge_faces_and_points().iter().enumerate().filter(|(_, (_, p))| level(&p[..])).map(|(i, _)| names[i].clone()).collect()
+}
+
+fn on_body(body: &str, names: &[String]) -> Vec<String> {
+    names.iter().map(|n| format_geometry_ref(body, n)).collect()
+}
+
+fn in_place(s: &mut Session, op: &str, bodies: &[&str]) {
+    run(s, "cam.operation.update", json!({"operation": op, "model": {"set": {"bodies": bodies, "in_place": true}}}));
+}
+
+/// A pocket toolpath machines a lower body in the part's place: between its two pockets the part itself
+/// still stands, and the tool goes over it, whatever heights were typed.
+#[test]
+fn a_pocket_on_a_body_in_place_of_the_part_never_rapids_through_the_part() {
+    let (mut s, setup) = boxes(&[("Part", [100.0, 40.0, 20.0]), ("Low", [100.0, 40.0, 12.0])]);
+    for x in [10, 60] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 30, "width": 20, "height": 20, "corner": [x, 10, 10], "operation": "cut", "targets": ["Part", "Low"]}),
+        );
+    }
+    let floors = on_body("Low", &faces_up(&s, "Low", 10.0));
+    assert_eq!(floors.len(), 2);
+    let mut low = passes(12.0, 10.0);
+    low["retract_height"] = json!(13.0);
+    low["clearance_height"] = json!(14.0);
+    for strategy in ["pocket2d", "adaptive2d"] {
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": strategy, "faces": floors, "optimal_load": 2.0, "passes": low}));
+        in_place(&mut s, &op, &["Low"]);
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let m = moves_of(&mut s, &op);
+        let cut = |x0: f64| m.iter().any(|m| m.kind != MoveKind::Rapid && (m.to[2] - 10.0).abs() < 1e-6 && m.to[0] > x0 && m.to[0] < x0 + 30.0);
+        assert!(cut(10.0) && cut(60.0), "{strategy}: both pockets are cut");
+        // From one to the other the tool crosses X 50, where the part is 20 high under it.
+        let over: Vec<f64> = m.windows(2).filter(|w| (w[0].to[0] - 50.0) * (w[1].to[0] - 50.0) <= 0.0).map(|w| w[0].to[2].min(w[1].to[2])).collect();
+        assert!(!over.is_empty() && over.iter().all(|z| *z > 20.0), "{strategy}: {over:?}");
+        let said = run(&mut s, "cam.simulate", json!({"setup": setup}))["alerts"].to_string().to_lowercase();
+        assert!(!said.contains("rapid"), "{strategy}: {said}");
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+}
+
+/// Bodies with edges of the same names: a contour goes round the one its pick is on, or, by a name alone,
+/// the one it machines. With one body of the two in the part's place gone, the part is kept off again.
+#[test]
+fn a_contour_goes_round_the_body_it_machines() {
+    let (mut s, setup) = boxes(&[("Part", [60.0, 40.0, 20.0]), ("Short", [40.0, 40.0, 20.0]), ("Extra", [10.0, 10.0, 20.0])]);
+    let foot = |body| edges_at(&s, body, 0.0);
+    let (part, short) = (foot("Part"), foot("Short"));
+    let round =
+        |edges: &[String]| json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": "outside", "passes": passes(21.0, 0.0)});
+    let ops = [&part, &short, &short].map(|edges| add_op(&mut s, &setup, round(edges)));
+    in_place(&mut s, &ops[1], &["Short"]);
+    run(&mut s, "cam.operation.update", json!({"operation": ops[2], "kind": round(&on_body("Short", &short))}));
+    in_place(&mut s, &ops[2], &["Short", "Extra"]);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    // Cuts along the far end at X `x`, in the middle of the part's width.
+    let along = |s: &mut Session, op: &str, x: f64| {
+        let m = moves_of(s, op);
+        m.windows(2).any(|w| {
+            let side = w.iter().all(|m| (m.to[0] - x).abs() < 1e-6 && m.to[2] < 1e-6);
+            w[1].kind != MoveKind::Rapid && side && (w[0].to[1] - 20.0) * (w[1].to[1] - 20.0) <= 0.0
+        })
+    };
+    let ends = [0, 1, 2].map(|k| [along(&mut s, &ops[k], 65.0), along(&mut s, &ops[k], 45.0)]);
+    assert_eq!(ends, [[true, false], [false, true], [false, true]]);
+
+    // Out of date with either body changed.
+    let current = |s: &Session, op: &str| shown_toolpaths(s).iter().any(|t| t.operation == *op);
+    assert!(current(&s, &ops[1]));
+    for body in ["Short", "Part"] {
+        let nick = json!({"length": 2, "width": 2, "height": 2, "corner": [0, 0, 18], "operation": "cut", "targets": [body]});
+        run(&mut s, "solid.box", nick);
+        assert!(!current(&s, &ops[1]), "still current with {body} changed");
+        run(&mut s, "cam.operation.generate", json!({"operation": ops[1]}));
+        assert!(current(&s, &ops[1]));
+    }
+
+    // One of two gone: said in red, and the part isn't cut into.
+    run(&mut s, "solid.remove", json!({"bodies": ["Extra"]}));
+    let found = findings_of(&mut s, &ops[2]);
+    assert!(found.iter().any(|(kind, _)| kind == "model_body_left_out"), "{found:?}");
+    let inside = moves_of(&mut s, &ops[2]).iter().any(|m| m.to[2] < 19.9 && m.to[0] > 0.0 && m.to[0] < 60.0 && m.to[1] > 0.0 && m.to[1] < 40.0);
+    assert!(!inside, "cut into the part");
+}
+
+/// Two halves of one block have like-named edges: a pick on the one that isn't machined is left out, not
+/// read as the other's.
+#[test]
+fn a_pick_on_a_body_out_of_the_model_is_never_a_like_named_edge_of_one_in_it() {
+    let (mut s, setup) = boxes(&[("Part", [100.0, 40.0, 20.0])]);
+    let half = json!({"body": "Part", "plane": {"origin": [60, 0, 0], "normal": [1, 0, 0]}});
+    let halves = run(&mut s, "solid.split_body", half)["bodies"].clone();
+    let halves: Vec<String> = serde_json::from_value(halves).unwrap();
+    let edge = edges_at(&s, &halves[0], 0.0).into_iter().find(|e| edges_at(&s, &halves[1], 0.0).contains(e)).expect("a like-named edge");
+    let on = |body: &str| json!({"kind": "three_axis", "strategy": "contour2d", "edges": on_body(body, &[edge.clone()]), "side": "outside", "passes": passes(21.0, 0.0)});
+    let op = add_op(&mut s, &setup, on(&halves[1]));
+    in_place(&mut s, &op, &[&halves[1]]);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+    assert!(!g.contains("none of its picks"), "{g}");
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": on(&halves[0])}));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op})).to_string();
+    assert!(g.contains("none of its picks is on a body in this toolpath's model"), "{g}");
+}
+
+/// The part stands 30 over the body faced in its place: the cutter runs beside it as if it weren't
+/// there, a holder wide enough to hit it stays off.
+#[test]
+fn a_face_on_a_body_in_place_of_the_part_keeps_its_holder_off_the_part() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup) = boxes(&[("Part", [80.0, 40.0, 10.0]), ("Low", [80.0, 40.0, 10.0])]);
+    run(&mut s, "solid.box", json!({"length": 10, "width": 40, "height": 40, "corner": [35, 0, 10], "operation": "join", "targets": ["Part"]}));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(11.0, 10.0)}));
+    in_place(&mut s, &op, &["Low"]);
+    // How far the straight cuts stay from the wall, 10 thick and as wide as the plate.
+    let mut nearest = |stick_out: f64, flutes: f64| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        let tool = m.tools.iter_mut().find(|t| t.id == "T1").unwrap();
+        (tool.body_length, tool.shoulder_length, tool.flute_length) = (stick_out, flutes, flutes);
+        let nose = HolderSegment { height: 30.0, lower_diameter: 30.0, upper_diameter: 30.0 };
+        tool.holder = Some(Holder { description: "nose".into(), product_id: None, segments: vec![nose] });
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let m = moves_of(&mut s, &op);
+        let cuts = m.windows(2).filter(|w| w[1].kind == MoveKind::Linear && w[0].to[2].max(w[1].to[2]) < 10.5);
+        let off = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
+        let near = |w: &[Move]| {
+            let at = |k: usize, i: i32| w[0].to[k] + (w[1].to[k] - w[0].to[k]) * f64::from(i) / 100.0;
+            (0..=100).map(|i| off(at(0, i), 35.0, 45.0).hypot(off(at(1, i), 0.0, 40.0))).fold(f64::INFINITY, f64::min)
+        };
+        cuts.map(near).fold(f64::INFINITY, f64::min)
+    };
+    // Its flutes taller than the wall: the cutter goes by the plate alone.
+    assert_eq!(nearest(80.0, 60.0), 0.0);
+    // The holder is 15 round, and under the wall's top.
+    let near = nearest(20.0, 15.0);
+    assert!((14.989..19.0).contains(&near), "{near}");
+}
+
+/// A chamfer on an edge only the body in the part's place has, with the part's metal there: made as
+/// asked, and the check of the real part says so in red.
+#[test]
+fn a_chamfer_on_a_body_in_place_of_the_part_is_a_gouge_where_the_part_stands() {
+    let (mut s, setup) = boxes(&[("Part", [60.0, 40.0, 20.0]), ("Low", [60.0, 40.0, 10.0])]);
+    let mut pointed = tool_of("C1", 2, "chamfer_mill", 10.0);
+    pointed["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [pointed]}));
+    let edge = on_body("Low", &edges_at(&s, "Low", 10.0));
+    let op =
+        add_op_with(&mut s, &setup, "C1", json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": edge, "width": 1.0, "tip_offset": 0.5}));
+    in_place(&mut s, &op, &["Low"]);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(moves_of(&mut s, &op).iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < 10.0));
+    let said = run(&mut s, "cam.simulate", json!({"setup": setup}))["alerts"].to_string().to_lowercase();
+    assert!(said.contains("gouge") || said.contains("cuts into"), "{said}");
 }

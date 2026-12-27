@@ -68,7 +68,51 @@ pub(super) fn model_of(st: &ModelState, setup: &Setup, op: &Operation) -> ModelO
 
 /// The bodies the picks and heights of `op` go by: [`model_of`]'s where it is made from them.
 pub(super) fn machined(st: &ModelState, setup: &Setup, op: &Operation) -> Vec<String> {
-    if read_by(&op.kind) { model_of(st, setup, op).bodies } else { setup.part_bodies.clone() }
+    made_from(st, setup, op).bodies
+}
+
+/// [`machined`] by a form's `kind`, not saved yet, of the operation `editing`.
+pub(super) fn machined_in_form(st: &ModelState, setup: &Setup, editing: Option<&str>, kind: &OperationKind) -> Vec<String> {
+    match setup.operations.iter().find(|o| Some(o.id.as_str()) == editing) {
+        Some(o) if o.model.is_some() => machined(st, setup, &Operation { kind: kind.clone(), ..o.clone() }),
+        _ => setup.part_bodies.clone(),
+    }
+}
+
+/// The bodies `op` is made from: [`model_of`]'s where a toolpath of its kind reads them, else the part.
+pub(super) fn made_from(st: &ModelState, setup: &Setup, op: &Operation) -> ModelOf {
+    if read_by(&op.kind) { model_of(st, setup, op) } else { ModelOf { bodies: setup.part_bodies.clone(), is_part: true, left_out: Vec::new() } }
+}
+
+/// `strategy`, a 2.5D one, with only the picks that may be on a body in `model`, and a red line for
+/// the others ([`picks_in`]).
+///
+/// # Errors
+/// None of its picks is left: with nothing picked some strategies cut the whole stock.
+pub(super) fn picked_on(st: &ModelState, model: &ModelOf, strategy: &Strategy) -> Result<(Strategy, Vec<Finding>), String> {
+    let mut on = strategy.clone();
+    let mut out = Vec::new();
+    let picks = match &mut on {
+        Strategy::Pocket2d { faces: p, .. }
+        | Strategy::Adaptive2d { faces: p, .. }
+        | Strategy::Contour2d { edges: p, .. }
+        | Strategy::Slot { edges: p, .. }
+        | Strategy::Chamfer2d { edges: p, .. }
+        | Strategy::Drill { holes: p, .. }
+        | Strategy::ThreadMill { holes: p, .. }
+        | Strategy::Bore { holes: p, .. }
+        | Strategy::Trace { curves: p, .. }
+        | Strategy::Face { outline: p, .. } => p,
+        _ => return Ok((on, out)),
+    };
+    let had = picks.len();
+    // A curve that came in beside the part (a trace's) is on no body, so it goes with every model.
+    let on_a_body = |r: &String| super::manufacture_toolpath::parse_geometry_ref(r).0.is_none_or(|b| st.body(b).is_some());
+    picks.retain(|r| !on_a_body(r) || !picks_in(model, std::slice::from_ref(r), &mut out).is_empty());
+    if picks.is_empty() && had > 0 && !matches!(&on, Strategy::Trace { sketch_curves, .. } if !sketch_curves.is_empty()) {
+        return Err("none of its picks is on a body in this toolpath's model".into());
+    }
+    Ok((on, out))
 }
 
 /// [`machined`] for the operation `op` of `setup` as it is saved; the setup's part for one not saved yet.
@@ -114,6 +158,16 @@ fn read_by(kind: &OperationKind) -> bool {
                 | Strategy::Contour3d { .. }
                 | Strategy::Flow3d { .. }
                 | Strategy::Blend3d { .. }
+                | Strategy::Face { .. }
+                | Strategy::Contour2d { .. }
+                | Strategy::Slot { .. }
+                | Strategy::Chamfer2d { .. }
+                | Strategy::Pocket2d { .. }
+                | Strategy::Adaptive2d { .. }
+                | Strategy::Drill { .. }
+                | Strategy::ThreadMill { .. }
+                | Strategy::Bore { .. }
+                | Strategy::Trace { .. }
         ),
         OperationKind::MultiAxis(_) => false,
     }
