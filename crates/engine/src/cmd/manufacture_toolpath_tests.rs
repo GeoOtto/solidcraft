@@ -1447,10 +1447,30 @@ fn an_open_chain_contour_cuts_only_the_picked_edge_on_its_air_side() {
     run(&mut s, "cam.operation.generate", json!({"operation": on}));
     let c = cuts_at(&mut s, &on, 0.0);
     assert!(!c.is_empty() && c.iter().all(|p| p[1].abs() < 1e-6), "{c:?}");
-    // Inside: the metal side of a part edge is the part, so the pick is left out red.
+    // Inside of the bottom edge is the plate itself, standing over it: kept off, and said in red.
     let inside = add_op(&mut s, &setup, contour(Some(true), "inside"));
     let notes = findings_of(&mut s, &inside);
-    assert!(notes.iter().any(|(k, t)| k == "pick_left_out" && t.contains("Inside puts the tool in the part")), "{notes:?}");
+    assert!(!notes.is_empty() && notes.iter().all(|(k, _)| k != "pick_left_out"), "{notes:?}");
+    assert!(cuts_at(&mut s, &inside, 0.0).iter().all(|p| p[1] < 5.0 || p[1] > 40.0 || p[0] < 0.0 || p[0] > 60.0), "into the plate");
+}
+
+/// Inside along the top edge of a wall runs the tool on the flat behind the edge, and only a bottom
+/// under that edge cuts into the part: then it says so in red, and is cut all the same.
+#[test]
+fn an_open_chain_inside_runs_over_the_flat_beside_the_edge() {
+    let (mut s, setup) = plate();
+    let edge = edge_where(&s, |p| p.y.abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    for (bottom, into) in [(20.0, false), (20.5, false), (19.0, true)] {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge.clone()], "passes": passes(22.0, bottom),
+                          "side": "inside", "open_chain": true});
+        let op = add_op(&mut s, &setup, kind);
+        let notes = findings_of(&mut s, &op);
+        let c = cuts_at(&mut s, &op, bottom);
+        assert!(c.iter().any(|p| (p[1] - 5.0).abs() < 1e-6) && c.iter().all(|p| p[1] > 5.0 - 1e-6), "a radius behind the edge at {bottom}: {c:?}");
+        let red: Vec<_> = notes.iter().filter(|(k, _)| k == "part_not_kept").collect();
+        assert_eq!(!red.is_empty(), into, "at {bottom}: {notes:?}");
+        assert!(red.iter().all(|(_, why)| why.contains("0.0394 in below that edge")), "{red:?}");
+    }
 }
 
 #[test]
@@ -1708,7 +1728,8 @@ fn whole_loops_picked_with_open_chain_on_are_each_cut_on_their_own_air_side() {
     let mut cut = |edges: &[&String], side: &str| {
         let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(h, 0.0), "side": side, "open_chain": true});
         let op = add_op(&mut s, &setup, kind);
-        let left_out = findings_of(&mut s, &op).iter().filter(|(k, _)| k == "pick_left_out").count();
+        let found = findings_of(&mut s, &op);
+        let left_out = found.iter().filter(|(k, _)| k == "pick_left_out" || k == "part_blocked").count();
         let cuts = cuts_at(&mut s, &op, 0.0);
         for p in &cuts {
             let outside = p[0] < -5.0 + 1e-6 || p[0] > l + 5.0 - 1e-6 || p[1] < -5.0 + 1e-6 || p[1] > w + 5.0 - 1e-6;
@@ -1720,7 +1741,7 @@ fn whole_loops_picked_with_open_chain_on_are_each_cut_on_their_own_air_side() {
     assert_eq!(cut(&[&hole, &sides[0]], "outside"), (true, true, false, 0), "the hole and one side");
     assert_eq!(cut(&[&hole], "outside"), (true, false, false, 0), "the hole alone");
     assert_eq!(cut(&all, "outside"), (true, true, true, 0), "the hole and the whole outline");
-    assert_eq!(cut(&all, "inside"), (true, false, false, 4), "inside: the outline is left out");
+    assert_eq!(cut(&all, "inside"), (true, false, false, 1), "inside: the part stands in the outline's way, in red");
 }
 
 /// An angle probe that is not the first operation its setup runs carries a red finding naming

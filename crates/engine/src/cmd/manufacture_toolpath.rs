@@ -1447,6 +1447,9 @@ pub(crate) struct EdgeChains {
     /// Each run of picked edges and each whole loop: a point on it, and the picks along it. Those
     /// left out are not in it.
     pub runs: Vec<([f64; 3], Vec<String>)>,
+    /// Each contour that runs over the part on purpose, on the metal's side of its edge: a point on
+    /// it, and the body.
+    over_part: Vec<([f64; 3], String)>,
 }
 
 /// How far either side of an open chain [`edge_chains`] reads the material, and how far above and
@@ -1566,6 +1569,7 @@ fn edge_chains_read(
         left_out: Vec::new(),
         notes: Vec::new(),
         runs: Vec::new(),
+        over_part: Vec::new(),
     };
     // Per loop: where it was read (its body, the face or which section, and its height), the area
     // it encloses (on the left of its segments), its height, and the edges picked on it.
@@ -1753,12 +1757,6 @@ fn edge_chains_read(
             leave(&mut out, "this pick meets two other picked edges at one corner, so the open contour cannot tell which way to run");
             continue;
         }
-        // Metal is read from the part, so the metal side of a part edge is the part itself: an
-        // offset there would cut into it (Verify Vera on #577: Inside is left out red).
-        if side == Side::Inside && !whole {
-            leave(&mut out, "Inside puts the tool in the part on an open chain: pick Outside or On");
-            continue;
-        }
         let on = side == Side::On;
         let mut outside_area = true;
         if !on {
@@ -1906,14 +1904,16 @@ fn edge_chains_read(
                 continue;
             }
             let air_outside = right < left;
-            outside_area = air_outside;
+            // Inside: over the metal beside the edge, at the edge's own height. What stands higher
+            // there is kept off as anywhere.
+            outside_area = air_outside != (side == Side::Inside && !whole);
         }
         out.runs.push(([s.x, s.y, z], names.clone()));
         if whole {
-            // Inside asks for the inside of the loop: right for a hole, in the part for an outline.
+            // Inside asks for the inside of the loop: right for a hole, over the part for an outline.
             if side == Side::Inside && outside_area {
-                leave(&mut out, "Inside puts the tool in the part here, as the air is outside this loop: pick Outside or On");
-                continue;
+                outside_area = false;
+                out.over_part.push(([s.x, s.y, z], body.clone()));
             }
             let text = if outside_area || on {
                 "The picked edges close a whole loop, so it is cut all the way round as a closed contour"
@@ -1924,6 +1924,9 @@ fn edge_chains_read(
             out.closed_picks.extend(names);
             if outside_area { out.closed.push(area) } else { out.closed_openings.push(area) }
             continue;
+        }
+        if side == Side::Inside {
+            out.over_part.push(([s.x, s.y, z], body.clone()));
         }
         out.at.push((z, names.first().cloned().unwrap_or_default()));
         out.chains.push(OpenChain { area, chain: segs, outside_area, on });
@@ -3795,10 +3798,19 @@ fn geometry(
                 }
             }
         }
-        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+        Strategy::Contour2d { edges, side, open_chain: true, passes, .. } if !edges.is_empty() => {
             let mut clock = solidcraft_cam_surface::stage_times::Clock::new("open contour's picks");
             let read = edge_chains(st, bodies, frame, edges, *side, None)?;
             clock.lap("the edges and their air side");
+            // Over the part it only cuts into it where the bottom is under the edge.
+            let lowest = solidcraft_cam_toolpath::lowest_cut(passes);
+            for (at, body) in read.over_part.iter().filter(|(at, _)| solidcraft_cam_toolpath::floor_over(at[2], lowest)) {
+                let why = format!(
+                    "The tool runs on the part's side of the picked edge, and the bottom is {:.4} in below that edge, so it cuts into the part",
+                    (at[2] - lowest) / MM_PER_INCH
+                );
+                read_notes.push(Finding { at: *at, kind: FindingKind::PartNotKept { body: body.clone(), why } });
+            }
             for (reference, why) in &read.left_out {
                 leave_out(reference, why.clone());
             }

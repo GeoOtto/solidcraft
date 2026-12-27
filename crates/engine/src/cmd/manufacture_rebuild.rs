@@ -1233,7 +1233,7 @@ fn open_contour(
             w.left = -w.left;
         }
         if well(&ran_beside(&walks, tool, cuts, &everywhere)?) {
-            return Err("it cuts on the metal's side of its picked edges, and Millmold cuts an open contour from the air".into());
+            return Err("it cuts on the metal's side of its picked edges: a 2D Contour set to Inside does that, if it is what you want".into());
         }
         return Err(if ran.along_all { FURTHER_OFF } else { ONLY_PART }.into());
     }
