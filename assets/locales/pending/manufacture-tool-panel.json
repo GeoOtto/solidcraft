@@ -86,5 +86,26 @@
     "ui.cam_tools_strip_open": "Job tools",
     "ui.cam_tools_strip_open_help": "Show this job's tools in full, to change or remove one or type in a new one.",
     "ui.cam_tools_tip_diameter": "Tip diameter"
+  },
+  "ar": {
+    "help.cam.tools.library": "يفتح أدوات العمل: مقاساتها وسرعاتها وتغذيتها، ومسارات الأداة التي تستخدمها. استخدمه لإضافة أدوات من المكتبة أو لتغيير أداة أو إزالتها."
+  },
+  "de": {
+    "help.cam.tools.library": "Öffnet die Werkzeuge des Auftrags: ihre Maße, Drehzahlen und Vorschübe und welche Werkzeugwege sie nutzen. Damit fügen Sie Werkzeuge aus der Bibliothek hinzu oder ändern oder entfernen eines."
+  },
+  "he": {
+    "help.cam.tools.library": "פותח את כלי העבודה: המידות, המהירויות וההזנות שלהם, ואילו מסלולי כלי משתמשים בהם. השתמשו בו כדי להוסיף כלים מהספרייה, או לשנות או להסיר כלי."
+  },
+  "ja": {
+    "help.cam.tools.library": "ジョブの工具を開きます。寸法、回転数と送り、どのツールパスで使われているかが分かります。ライブラリから工具を追加するとき、または工具を変更・削除するときに使います。"
+  },
+  "ko": {
+    "help.cam.tools.library": "작업의 공구를 엽니다. 치수, 회전수와 이송, 어떤 공구 경로가 쓰는지 보여 줍니다. 라이브러리에서 공구를 추가하거나 공구를 바꾸거나 제거할 때 사용합니다."
+  },
+  "vi": {
+    "help.cam.tools.library": "Mở các dao của công việc: kích thước, tốc độ và bước tiến, và đường chạy dao nào dùng chúng. Dùng để thêm dao từ thư viện, hoặc đổi hay bỏ một dao."
+  },
+  "zh": {
+    "help.cam.tools.library": "打开作业的刀具：尺寸、转速和进给，以及哪些刀路在使用。用于从刀具库添加刀具，或更改、移除刀具。"
   }
 }
