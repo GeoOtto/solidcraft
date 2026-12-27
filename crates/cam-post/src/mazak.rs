@@ -434,6 +434,9 @@ impl<'a> Mazak<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        for line in crate::part_file_lines(job) {
+            self.w.long_comment(&line);
+        }
         // Before the tool list, where the operator reads first: a tool on another tool's length
         // offset. This post writes no D word, so the diameter offset is not judged.
         for w in tools.iter().filter_map(|t| crate::offset_warning(t, false)) {
@@ -926,9 +929,7 @@ impl<'a> Mazak<'a> {
         match &m.kind {
             // Refused for the whole toolpath before any move is written (`toolpath`).
             MoveKind::Compensation { .. } => {
-                return Err(err(
-                    "cutter compensation (G41/G42) is not written for this machine yet; set its compensation to Computer".into()
-                ));
+                return Err(err("cutter compensation (G41/G42) is not written for this machine yet; set its compensation to Computer".into()));
             }
             // Refused by `validate` before any line is written: the Mazak post does not write probing.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {

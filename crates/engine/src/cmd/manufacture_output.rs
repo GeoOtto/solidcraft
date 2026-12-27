@@ -564,6 +564,7 @@ fn post_program(
         kinematics: kinematics.as_ref().map(|k| k as &dyn cam_post::RotaryKinematics),
         options: machine.post_defaults.clone(),
         program_names: Vec::new(),
+        part_file: None,
     };
     let pieces = cam_post::plan_programs(&job).map_err(|e| e.to_string())?;
     if pieces.len() > 1 {
