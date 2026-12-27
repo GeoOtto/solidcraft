@@ -2091,7 +2091,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
-        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program)) {
+        RowAction::PostProgram { program, post_as } => match crate::manufacture_nc_program::first_asked(app, "", Some(&program), Some(&program)) {
             Some((form, why)) => {
                 w.open_form(Form::Program(Box::new(form)));
                 w.error = why;

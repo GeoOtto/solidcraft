@@ -1493,7 +1493,10 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     let leaving = left_for(cmd, s, si, at, &r.leave_on)?;
     op.id = new_id(s, "op")?;
     let id = op.id.clone();
-    let setup = &mut manufacture(s).setups[si];
+    let m = manufacture(s);
+    let into = m.setups[si].id.clone();
+    m.keep_posted_toolpaths(&into);
+    let setup = &mut m.setups[si];
     leaving.into_iter().for_each(|(i, o)| setup.operations[i] = o);
     setup.operations.insert(at, op);
     Ok(json!({ "operation": id }))
@@ -1733,7 +1736,10 @@ fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     copy.id = new_id(s, "op")?;
     correct_no_tool_twice(&mut copy.kind);
     let id = copy.id.clone();
-    manufacture(s).setups[si].operations.insert(oi + 1, copy);
+    let m = manufacture(s);
+    let into = m.setups[si].id.clone();
+    m.keep_posted_toolpaths(&into);
+    m.setups[si].operations.insert(oi + 1, copy);
     Ok(json!({ "operation": id }))
 }
 
@@ -1805,6 +1811,10 @@ fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let moving: Vec<String> = moving.into_iter().map(str::to_owned).collect();
     let m = manufacture(s);
+    if arriving > 0 {
+        let into = m.setups[to].id.clone();
+        m.keep_posted_toolpaths(&into);
+    }
     for setup in m.setups.iter_mut() {
         setup.operations.retain(|o| !moving.contains(&o.id));
     }

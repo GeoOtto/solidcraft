@@ -42,7 +42,7 @@ fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
     assert!(states(&s).is_empty());
     let r = post(&mut s, &setup, None);
     let saved = s.doc.manufacture.nc_programs.clone();
-    assert_eq!((saved.len(), saved[0].setup.as_str(), saved[0].operations.clone()), (1, setup.as_str(), None));
+    assert_eq!((saved.len(), saved[0].setup.as_str(), saved[0].operations.clone()), (1, setup.as_str(), Some(vec![op.clone()])));
     let last = saved[0].last_post.clone().unwrap();
     assert_eq!((last.name.as_str(), last.number), ("700001_OP50-1A", 5001));
     assert_eq!(last.files[0], r["program"].as_str().unwrap());
@@ -87,6 +87,57 @@ fn the_first_post_of_a_setup_keeps_its_program_and_a_change_after_it_is_told() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// The file may be running while the rest is programmed: a toolpath made later never joins it by
+/// itself, whichever way it comes into the setup.
+#[test]
+fn a_posted_program_keeps_the_toolpaths_it_was_posted_with() {
+    let (mut s, setup, op) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-keeps");
+    let made = |s: &mut Session, setup: &str| {
+        let p = json!({"setup": setup, "tool": "em10", "name": "Later", "kind": face(),
+            "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+        run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string()
+    };
+    let its = |s: &Session| s.doc.manufacture.nc_programs[0].operations.clone();
+    // Until it is posted it takes all of them, also those made later.
+    let id = run(&mut s, "cam.program.create", json!({"setup": setup}))["program"].as_str().unwrap().to_string();
+    let second = made(&mut s, &setup);
+    assert_eq!(its(&s), None);
+    // One made while the program was being written is not in the file.
+    let mut p = json!({"setup": setup, "program": id});
+    let r = run(&mut s, "cam.post", p.clone());
+    let third = made(&mut s, &setup);
+    (p["posted"], p["toolpaths"]) = (r["posted"].clone(), r["toolpaths"].clone());
+    run(&mut s, "cam.program.posted", p);
+    let posted = Some(vec![op.clone(), second.clone()]);
+    assert_eq!((its(&s), state(&s)), (posted.clone(), ProgramState::Posted));
+    // One posted by an older version was saved as taking all of them.
+    for add in ["create", "duplicate", "move"] {
+        let now: Vec<String> = s.doc.manufacture.setup(&setup).unwrap().operations.iter().map(|o| o.id.clone()).collect();
+        manufacture(&mut s).nc_programs[0].operations = None;
+        match add {
+            "create" => drop(made(&mut s, &setup)),
+            "duplicate" => drop(run(&mut s, "cam.operation.duplicate", json!({"operation": third}))),
+            _ => {
+                let other = second_setup(&mut s, &setup, "OP60");
+                let there = s.doc.manufacture.setup(&other).unwrap().operations.first().map(|o| o.id.clone());
+                let there = there.unwrap_or_else(|| made(&mut s, &other));
+                run(&mut s, "cam.operation.move", json!({"operation": there, "setup": setup}));
+            }
+        }
+        assert_eq!(its(&s), Some(now.clone()), "{add}");
+        assert_eq!(s.doc.manufacture.setup(&setup).unwrap().operations.len(), now.len() + 1, "{add}");
+    }
+    // Ticked, it goes in; moved about inside the setup, nothing changes.
+    run(&mut s, "cam.program.update", json!({"program": id, "operations": [op, second, third]}));
+    assert_eq!((its(&s), state(&s)), (Some(vec![op.clone(), second, third]), ProgramState::Changed));
+    manufacture(&mut s).nc_programs[0].operations = None;
+    run(&mut s, "cam.operation.move", json!({"operation": op}));
+    assert_eq!(its(&s), None);
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 #[test]
 fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
     let (mut s, setup, op) = session_with_setup("OP50");
@@ -122,9 +173,9 @@ fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
         super::super::manufacture_program_names::program_names(s, &x, p, None).unwrap().numbers
     };
     assert_eq!((of(&s, &other, None), of(&s, &setup, Some(&third)), of(&s, &setup, Some(&copy))), (vec![5003], vec![5004], vec![5002]));
-    // All ticked again, those added later go in too; the other program is as it was posted.
+    // All ticked again it has them by name, since it was posted; the other program is as it was posted.
     run(&mut s, "cam.program.update", json!({"program": first, "operations": [op, second]}));
-    assert_eq!(s.doc.manufacture.nc_programs[0].operations, None);
+    assert_eq!(s.doc.manufacture.nc_programs[0].operations, Some(vec![op.clone(), second.clone()]));
     assert_eq!(states(&s)[..2], [ProgramState::Changed, ProgramState::Posted]);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }

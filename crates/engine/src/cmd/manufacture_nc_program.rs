@@ -32,7 +32,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_program")
         .contract(&CREATE)
         .output(output_schema_for::<ProgramId>)
-        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added later) → program: id. The setup's first posts under its own name; a later one takes the next stage (OP50-2) and its number"),
+        .params("setup: id; name?, number?, machine?, folder? (as in cam.program.update; default the setup's and the shop's standard); operations?: [ids] (default all of the setup's, also those added until it is first posted) → program: id. The setup's first posts under its own name; a later one takes the next stage (OP50-2) and its number"),
     CommandSpec::new("cam.program.update", "Edit NC Program", crate::checked!("cam.program.update", update))
         .icon("cam_program")
         .contract(&UPDATE)
@@ -53,7 +53,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&POSTED)
         .output(output_schema_for::<ProgramId>)
         .doc_only()
-        .params("setup: id; program?: id (default the setup's first, made when it has none); posted: cam.post's `posted` → program: id"),
+        .params("setup: id; program?: id (default the setup's first, made when it has none); posted: cam.post's `posted`; toolpaths?: [ids] the setup had when it was posted (default those it has now) → program: id. A program that took all of them keeps those: one made later goes in it when it is ticked"),
 ];
 
 fn find(cmd: &str, s: &Session, id: &str) -> Result<usize> {
@@ -157,7 +157,9 @@ fn fill(cmd: &str, s: &Session, next: &mut NcProgram, r: ProgramUpdateParams) ->
     }
     if let Some(ids) = &r.operations {
         let setup = m.setup(&next.setup).ok_or_else(|| bad(cmd, "its setup is gone"))?;
-        next.operations = ticked(cmd, setup, ids)?;
+        let all = ticked(cmd, setup, ids)?;
+        // Posted before, it names them also when that is all of them ([`posted`]).
+        next.operations = if next.last_post.is_some() { all.or_else(|| Some(setup.operations.iter().map(|o| o.id.clone()).collect())) } else { all };
     }
     next.check().map_err(|e| bad(cmd, e))
 }
@@ -199,7 +201,17 @@ fn posted(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     let i = find(CMD, s, &id)?;
-    manufacture(s).nc_programs[i].last_post = Some(r.posted);
+    let posted = r.toolpaths.or_else(|| {
+        let of = s.doc.manufacture.setup(&s.doc.manufacture.nc_programs[i].setup)?;
+        Some(of.operations.iter().map(|o| o.id.clone()).collect())
+    });
+    let program = &mut manufacture(s).nc_programs[i];
+    program.last_post = Some(r.posted);
+    // From here on it is a file that may be running: a toolpath made later goes in it only when it
+    // is ticked.
+    if program.operations.is_none() {
+        program.operations = posted.filter(|ids| !ids.is_empty());
+    }
     Ok(json!({ "program": id }))
 }
 

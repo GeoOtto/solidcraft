@@ -18,19 +18,37 @@ pub(crate) fn find<'a>(app: &'a SolveApp, id: &str) -> Option<&'a NcProgram> {
     app.session.doc.manufacture.nc_programs.iter().find(|p| p.id == id)
 }
 
-/// The program Post writes for `setup`: the `picked` one when it is the setup's, else its first.
-/// `None` when the setup was never posted.
+/// The program Post writes for `setup`: the `picked` one when it is the setup's, else the first not
+/// posted yet, else the first that was changed, else its first. `None` when the setup was never posted.
 pub(crate) fn to_post(app: &SolveApp, setup: &str, picked: Option<&str>) -> Option<String> {
     let its = || app.session.doc.manufacture.nc_programs.iter().filter(|p| p.setup == setup);
-    its().find(|p| Some(p.id.as_str()) == picked).or_else(|| its().next()).map(|p| p.id.clone())
+    if let Some(p) = its().find(|p| Some(p.id.as_str()) == picked) {
+        return Some(p.id.clone());
+    }
+    let rows = program_rows(&app.session);
+    let is = |id: &str, state: ProgramState| rows.iter().any(|r| r.id == id && r.state == state);
+    [ProgramState::NotPosted, ProgramState::Changed]
+        .into_iter()
+        .find_map(|state| its().find(|p| is(&p.id, state)))
+        .or_else(|| its().next())
+        .map(|p| p.id.clone())
 }
 
 /// The form Post opens in place of posting, and what it says: `setup`'s first post asks how, and a
-/// program with no machine to post for asks for one, where it is picked.
-pub(crate) fn first_asked(app: &SolveApp, setup: &str, program: Option<&str>) -> Option<(ProgramForm, Option<String>)> {
+/// program with no machine to post for asks for one, where it is picked. With no program `picked`,
+/// one that is as it was posted, or has no toolpath left, is not written while toolpaths of the
+/// setup are in none: its form says which, to tick them there.
+pub(crate) fn first_asked(app: &SolveApp, setup: &str, program: Option<&str>, picked: Option<&str>) -> Option<(ProgramForm, Option<String>)> {
     let Some(program) = program else { return Some((ProgramForm::first(app, setup), None)) };
     let form = ProgramForm::edit(app, program)?;
-    let why = form.no_machine(app)?;
+    let left = || {
+        let asked_for = picked == Some(program);
+        let as_posted = || program_rows(&app.session).iter().any(|r| r.id == program && r.state == ProgramState::Posted);
+        let left = if asked_for { Vec::new() } else { in_no_program(app, setup) };
+        let empty = || !app.session.doc.manufacture.setup(&form.setup).is_some_and(|s| s.operations.iter().any(|o| !form.left.contains(&o.id)));
+        (!left.is_empty() && (empty() || as_posted())).then(|| tr!("ui.cam.nc.in_none", names = &left.join(", ")).to_string())
+    };
+    let why = form.no_machine(app).or_else(left)?;
     Some((form, Some(why)))
 }
 
@@ -68,7 +86,7 @@ pub(crate) fn show_rows(app: &mut SolveApp, ui: &mut egui::Ui, programs: &[Progr
     if !left.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(crate::manufacture_tree_row::indent());
-            ui_kit::text(ui, &tr!("ui.cam.nc.in_none", names = &left.join(", ")), ui_kit::Text::Note(&format!("cam_nc_in_none_{setup}")));
+            ui_kit::status_line(ui, &tr!("ui.cam.nc.in_none", names = &left.join(", ")), ui_kit::StatusTone::Warning);
         });
     }
     asked

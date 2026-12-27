@@ -149,6 +149,15 @@ impl Manufacture {
         any
     }
 
+    /// Before a toolpath comes into setup `id`: its programs that were posted keep the toolpaths
+    /// they have, also one that was saved as taking all of the setup's.
+    pub fn keep_posted_toolpaths(&mut self, id: &str) {
+        let Some(setup) = self.setups.iter().find(|s| s.id == id) else { return };
+        for p in self.nc_programs.iter_mut().filter(|p| p.setup == id && p.last_post.is_some() && p.operations.is_none()) {
+            p.operations = Some(setup.operations.iter().map(|o| o.id.clone()).collect());
+        }
+    }
+
     /// Calls setup `id` `name`, and what the setup made after it says of it by its old name too.
     pub fn rename_setup(&mut self, id: &str, name: &str) {
         let Some(setup) = self.setup_mut(id) else { return };

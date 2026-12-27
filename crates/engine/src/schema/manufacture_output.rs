@@ -271,6 +271,9 @@ pub struct PostResult {
     /// was written.
     #[schemars(with = "Option<Value>")]
     pub posted: Option<solidcraft_doc::manufacture_program::LastPost>,
+    /// The setup's toolpaths when it was posted, by id (`cam.program.posted`'s `toolpaths`): one
+    /// made while the program was being written is not in it.
+    pub toolpaths: Vec<String>,
 }
 
 /// Set the job the design is being programmed for. Every field left out is cleared.

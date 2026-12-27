@@ -59,7 +59,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<PostResult>)
         .noundo()
         .read_only()
-        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted (for cam.program.posted)"),
+        .params("setup: id; path?: program file (default <sheet folder>/OP<n>/<part>_OP<n>-1A.nc, sheet and pictures in its Setup sheet folder); machine?: machine id; program_number?: 1-99999 (default op x 100 + stage); program?: a saved NC program of the setup, by id (its toolpaths, name, number, machine and folder); post_as?: program|try_rough|try_semi_finish|try_finish|try_drill|try_other|proven|next_revision; try_number? (default the next one) → folder, program, sheet, lines, warnings, posted, toolpaths (both for cam.program.posted)"),
     CommandSpec::new("cam.job", "Job", crate::checked!("cam.job", job))
         .icon("cam_program")
         .contract(&JOB)
@@ -1529,6 +1529,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
     let r: PostParams = crate::schema::read(CMD, p)?;
     let mut setup = the_setup(CMD, s, &r.setup)?;
+    let it_had: Vec<String> = setup.operations.iter().map(|o| o.id.clone()).collect();
     let saved = r.program.as_deref().map(|id| super::manufacture_nc_program::as_posted(CMD, s, &mut setup, id)).transpose()?;
     if let Some(machine) = &r.machine {
         if !s.doc.manufacture.machines.iter().any(|m| m.id == *machine) {
@@ -1830,6 +1831,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked,
         alerts,
         posted,
+        toolpaths: it_had,
     };
     on_screen(CMD, out, units)
 }

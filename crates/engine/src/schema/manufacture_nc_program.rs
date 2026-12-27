@@ -45,7 +45,7 @@ pub struct ProgramUpdateParams {
     /// The folder it goes in; empty for the op's folder of the job.
     #[serde(default)]
     pub folder: Option<String>,
-    /// The toolpaths in it, by id. All of the setup's: those added later go in too.
+    /// The toolpaths in it, by id. All of the setup's: until it is posted, those added later go in too.
     #[serde(default)]
     pub operations: Option<Vec<String>>,
 }
@@ -70,6 +70,10 @@ pub struct ProgramPostedParams {
     /// `cam.post`'s `posted`.
     #[schemars(with = "Value")]
     pub posted: solidcraft_doc::manufacture_program::LastPost,
+    /// The toolpaths the setup had when it was posted, by id; without it those it has now. A
+    /// program that took all of them keeps these.
+    #[serde(default)]
+    pub toolpaths: Option<Vec<String>>,
 }
 
 /// The result of `cam.program.create`, `.copy`, `.update` and `.posted`.

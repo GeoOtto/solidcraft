@@ -68,14 +68,17 @@ struct ToKeep {
     setup: String,
     program: String,
     posted: Value,
+    /// The setup's toolpaths when it was posted.
+    toolpaths: Value,
 }
 
 impl ToKeep {
     /// Of `answer` to a post of `program` (its id, and the design's); `None` when it wrote none.
     fn of(setup: &str, program: Option<&(String, String)>, answer: &Result<Value, String>) -> Option<Self> {
         let (document, program) = program.cloned()?;
-        let posted = answer.as_ref().ok()?.get("posted").filter(|p| !p.is_null())?.clone();
-        Some(Self { document, setup: setup.to_string(), program, posted })
+        let answer = answer.as_ref().ok()?;
+        let posted = answer.get("posted").filter(|p| !p.is_null())?.clone();
+        Some(Self { document, setup: setup.to_string(), program, posted, toolpaths: answer["toolpaths"].clone() })
     }
 }
 
@@ -1458,7 +1461,7 @@ fn keep_posted(app: &mut SolveApp) {
         if crate::manufacture_nc_program::find(app, &p.program).is_none() {
             continue;
         }
-        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted })) {
+        match app.run("cam.program.posted", json!({ "setup": p.setup, "program": p.program, "posted": p.posted, "toolpaths": p.toolpaths })) {
             Ok(_) => app.manufacture_actions.posted = Some(p.program),
             Err(e) => log::warn!("what was posted is not kept with its program: {e}"),
         }
@@ -1501,8 +1504,8 @@ fn since_id() -> egui::Id {
 
 /// Draws the two buttons for `setup`; [`show`] draws the lines that go with them. With no setup
 /// picked (several setups, none chosen) the buttons are greyed and say to pick one. Post posts the
-/// setup's saved program again: the `picked` one when it is the setup's, else its first. Given back
-/// is the form Post opens in place of that, and what it says
+/// setup's saved program again: the `picked` one when it is the setup's, else the first that has
+/// something to post. Given back is the form Post opens in place of that, and what it says
 /// ([`first_asked`](crate::manufacture_nc_program::first_asked)).
 pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>, picked: Option<&str>) -> Option<(crate::manufacture_nc_program::ProgramForm, Option<String>)> {
     let has_operations = setup.is_some_and(|id| has_operations(app, id));
@@ -1547,7 +1550,7 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
         crate::scenario::publish_target("cam:post", post_button.rect);
         let id = setup.filter(|_| post_button.clicked())?;
         let program = crate::manufacture_nc_program::to_post(app, id, picked);
-        let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref());
+        let asked = crate::manufacture_nc_program::first_asked(app, id, program.as_deref(), picked);
         if let Some(program) = program.filter(|_| asked.is_none()) {
             post_program(app, &program, None);
         }

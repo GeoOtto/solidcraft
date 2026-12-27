@@ -268,6 +268,50 @@ fn a_toolpath_in_no_program_is_named() {
     assert!(in_no_program(&h.app, &setup).is_empty());
 }
 
+/// The rough is posted and may be running, then the rest is made: Post never writes the rough's
+/// file again as if that were all, and a program not posted yet comes first.
+#[test]
+fn post_with_new_toolpaths_asks_and_never_writes_the_posted_file_again() {
+    let (mut h, setup) = in_a_jobs_folder();
+    let made = h.app.run("cam.program.create", json!({ "setup": setup })).unwrap();
+    let first = made["program"].as_str().unwrap().to_string();
+    click(&mut h, "cam:post");
+    wait_for_post(&mut h, &first, None);
+    let last = programs(&h)[0].last_post.clone().unwrap();
+    let ops: Vec<(String, String)> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| (o.id.clone(), o.name.clone())).collect();
+    assert_eq!(programs(&h)[0].operations.as_ref().map(Vec::len), Some(2));
+    let new = h.app.run("cam.operation.duplicate", json!({"operation": ops[0].0})).unwrap()["operation"].as_str().unwrap().to_string();
+    wait_for(&mut h, "the new toolpath", &|h| {
+        !crate::manufacture_making::busy(&h.app)
+            && solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty()
+    });
+    if let Some(w) = h.app.manufacture.as_mut() {
+        (w.pick, w.nc) = (Some(crate::manufacture_window::Pick::Setup(setup.clone())), None);
+    }
+    let left = in_no_program(&h.app, &setup);
+    assert_eq!(left.len(), 1);
+    assert_eq!(program_rows(&h.app.session)[0].state, ProgramState::Posted);
+    click(&mut h, "cam:post");
+    let f = form(&h).expect("it asks");
+    assert_eq!((f.editing.as_deref(), f.left.as_slice()), (Some(first.as_str()), [new.clone()].as_slice()));
+    let said = h.app.manufacture.as_ref().and_then(|w| w.error.clone()).unwrap();
+    assert!(said.contains(&left[0]), "{said}");
+    assert!(h.app.manufacture_actions.running.is_none() && programs(&h)[0].last_post.as_ref() == Some(&last));
+    // Picked by itself, or from its menu, it is posted as asked.
+    assert!(first_asked(&h.app, &setup, Some(&first), Some(&first)).is_none());
+    // With the rest in a program of its own, that is what Post writes, then the changed one.
+    let rest = h.app.run("cam.program.create", json!({"setup": setup, "operations": [new]})).unwrap()["program"].as_str().unwrap().to_string();
+    assert_eq!(to_post(&h.app, &setup, None), Some(rest.clone()));
+    assert!(first_asked(&h.app, &setup, Some(&rest), None).is_none());
+    assert_eq!(to_post(&h.app, &setup, Some(&first)), Some(first.clone()));
+    // None of its toolpaths left, it asks too.
+    h.app.run("cam.program.delete", json!({"program": rest})).unwrap();
+    for (id, _) in &ops {
+        h.app.run("cam.operation.delete", json!({"operation": id})).unwrap();
+    }
+    assert!(first_asked(&h.app, &setup, Some(&first), None).is_some_and(|(_, why)| why.is_some()));
+}
+
 /// When a program was posted, on this computer's clock.
 #[test]
 fn the_time_of_a_post_is_said_as_the_shop_writes_it() {
