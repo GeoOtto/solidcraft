@@ -1170,6 +1170,9 @@ impl<'a> Haas<'a> {
             self.check_vacant = carried.is_some();
             self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
             self.offset_probed = false;
+            if index > 0 {
+                self.w.gap();
+            }
             self.w.comment(&op);
             // Empty only for a setup whose operations are all left out (see above).
             let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
@@ -1333,6 +1336,7 @@ impl<'a> Haas<'a> {
     fn leave_out(&mut self, tp: &Toolpath, why: String) {
         let w = crate::PostWarning::left_out(&tp.operation, why);
         let shown = crate::PostWarning { operation: Some(self.name(tp).to_string()), ..w.clone() };
+        self.w.gap();
         self.w.long_comment(&shown.comment());
         self.warnings.push(w);
     }
@@ -1367,6 +1371,7 @@ impl<'a> Haas<'a> {
     }
 
     fn end(&mut self) {
+        self.w.gap();
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
@@ -1406,6 +1411,7 @@ impl<'a> Haas<'a> {
         }
         self.flat_plane();
         self.w.block(&["M30"]);
+        self.w.gap();
         self.w.raw("%");
     }
 
@@ -1476,15 +1482,9 @@ impl<'a> Haas<'a> {
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, tp);
         } else {
-            self.w.comment(self.name(tp));
-        }
-        if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
-            self.w.long_comment(&text);
-        }
-        for line in crate::note_lines(&self.job.setups, &tp.operation) {
-            self.w.comment(&line);
+            self.w.header(&crate::header_of(&self.job.setups, tp));
         }
         if plan.helix {
             self.w.comment(COMP_HELIX_FIRST_RUN);
@@ -1613,7 +1613,7 @@ impl<'a> Haas<'a> {
 
     /// The tool change before operation `operation`: its name goes before the optional stop
     /// and `M06` (the shop's programs), so the operator stopped there reads what comes next.
-    fn tool_change(&mut self, tool: &Tool, next: Option<u32>, operation: &str) {
+    fn tool_change(&mut self, tool: &Tool, next: Option<u32>, tp: &Toolpath) {
         self.cancel_cycle();
         self.coolant_off();
         // The spindle stops before Z goes home, as the shop's programs write it (M09, M05,
@@ -1633,7 +1633,7 @@ impl<'a> Haas<'a> {
         if !fast {
             self.retract_z();
         }
-        self.w.comment(operation);
+        self.w.header(&crate::header_of(&self.job.setups, tp));
         if self.job.options.optional_stop && self.tools_seen && !self.stopped {
             // Haas M01: stops like M00 (spindle and coolant off) only while Optional Stop is on.
             self.w.block(&["M01"]);
@@ -1681,6 +1681,7 @@ impl<'a> Haas<'a> {
     /// have changed it), so the next operation always writes `T M06`.
     fn manual(&mut self, operation: &str, action: &ManualAction) {
         if let ManualAction::Comment { text } = action {
+            self.w.gap();
             self.w.comment(text);
             return;
         }
@@ -1696,6 +1697,7 @@ impl<'a> Haas<'a> {
         if matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. }) {
             self.flat_plane();
         }
+        self.w.gap();
         match action {
             ManualAction::Comment { .. } => {}
             ManualAction::Stop { text } => {
@@ -2195,7 +2197,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, tp);
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -2204,13 +2206,7 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
-            self.w.comment(self.name(tp));
-        }
-        if let Some(text) = crate::made_here_comment(tp, self.name(tp)) {
-            self.w.long_comment(&text);
-        }
-        for line in crate::note_lines(&self.job.setups, &tp.operation) {
-            self.w.comment(&line);
+            self.w.header(&crate::header_of(&self.job.setups, tp));
         }
         // A second angle that turns C measures from the shop's own C: the first comes off before
         // the approach states C0., so the table is back where the shop's C puts it.

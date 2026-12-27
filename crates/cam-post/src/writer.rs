@@ -31,6 +31,24 @@ impl Writer {
         }
     }
 
+    /// An empty line, so what follows stands apart for the person reading the program. The control
+    /// passes over it. Never two together, and none at the top.
+    pub(crate) fn gap(&mut self) {
+        if self.lines.last().is_some_and(|l| !l.is_empty()) {
+            self.lines.push(String::new());
+        }
+    }
+
+    /// What stands over a toolpath's moves, apart from the one before it: its name, and what else
+    /// the person at the machine should read first (see [`crate::header_of`]).
+    pub(crate) fn header(&mut self, lines: &[String]) {
+        self.gap();
+        for line in lines {
+            // A line that fits stays as it is: the reader knows the toolpath by its name.
+            if line.chars().count() <= crate::format::COMMENT_WIDTH { self.comment(line) } else { self.long_comment(line) }
+        }
+    }
+
     /// A line typed by hand (a Manual NC entry), written as typed. With block numbers on it gets
     /// one, unless it already starts with an `N` word (Verify Vera: no second `N`).
     pub(crate) fn typed(&mut self, line: &str) {

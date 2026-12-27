@@ -57,6 +57,7 @@ pub(super) fn file_programs(op: Option<u32>, op_folder: &Path, programs: &[(Stri
     for step in plan.steps {
         let (FileStep::New { file } | FileStep::Replace { file, .. }) = &step;
         let Some((_, text)) = programs.iter().find(|(n, _)| n.eq_ignore_ascii_case(file)) else { continue };
+        let text = super::manufacture_output::program_file(text);
         let path = op_folder.join(file);
         match &step {
             FileStep::New { .. } => super::manufacture_output::write_file(&path, text.as_bytes())?,
@@ -66,7 +67,7 @@ pub(super) fn file_programs(op: Option<u32>, op_folder: &Path, programs: &[(Stri
                 // Named from the archive as it is now: another PC may have archived this same
                 // program since the plan was made, and a rename would write over it.
                 let to = archive_folder.join(archive_name(&op, file, when, &listing(&archive_folder)?));
-                replace(&path, &op_folder.join(staged), &to, text)?;
+                replace(&path, &op_folder.join(staged), &to, &text)?;
                 notes.push(format!("the {file} that was there is now {}", to.display()));
                 notes.extend(archive_sheet(op_folder, file, &to));
             }

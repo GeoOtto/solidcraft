@@ -38,6 +38,12 @@ fn a_different_program_of_the_same_name_goes_to_the_archive_and_the_same_one_cha
     // Again within the minute: both old ones are kept.
     file_programs(Some(50), &op, &[(name, "THIRD")]).unwrap();
     assert_eq!(names(&archive).len(), 2);
+    // More than a line has Windows line ends, as the shop's other programs, and is known again.
+    let two = [("P2_OP50-1A.nc".to_string(), "FIRST\nSECOND\n")];
+    for _ in 0..2 {
+        assert!(file_programs(Some(50), &op, &two).unwrap().is_empty());
+        assert_eq!(std::fs::read(op.join(&two[0].0)).unwrap(), b"FIRST\r\nSECOND\r\n");
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 

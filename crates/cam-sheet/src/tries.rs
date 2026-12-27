@@ -256,11 +256,11 @@ pub fn control_stem(stem: &str, max: usize) -> String {
 }
 
 /// Whether two programs are the same but for their own names in the comments: `a` is named
-/// `a_name`, `b` is `b_name`.
+/// `a_name`, `b` is `b_name`. Empty lines say nothing.
 pub fn same_but_name(a: (&str, &str), b: (&str, &str)) -> bool {
     let plain = |(text, name): (&str, &str)| {
         let name = name.to_ascii_uppercase();
-        text.lines().map(|l| l.trim_end().to_ascii_uppercase().replace(&name, "")).collect::<Vec<_>>()
+        text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim_end().to_ascii_uppercase().replace(&name, "")).collect::<Vec<_>>()
     };
     plain(a) == plain(b)
 }

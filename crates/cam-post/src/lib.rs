@@ -176,6 +176,17 @@ pub(crate) fn note_lines(setups: &[PostSetup<'_>], id: &str) -> Vec<String> {
     out
 }
 
+/// The lines over a toolpath's moves in a program, the shop's way: its name, that it was made here
+/// for one that was out of date, and the programmer's note.
+pub(crate) fn header_of(setups: &[PostSetup<'_>], tp: &Toolpath) -> Vec<String> {
+    let name = op_name(setups, &tp.operation);
+    // The name is one comment line, cut as the reader knows it by.
+    let mut out = vec![format::comment_text(name)];
+    out.extend(made_here_comment(tp, name));
+    out.extend(note_lines(setups, &tp.operation));
+    out
+}
+
 /// The comment over an operation brought from another program whose own toolpath was out of date
 /// there, so what follows was made here and nobody has seen it run.
 /// `None` for any other. Post's own list says it already, so it is no [`PostWarning`].

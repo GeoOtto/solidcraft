@@ -474,6 +474,9 @@ impl<'a> Mazak<'a> {
                 Some(n) => format!("OP{n} - {}", s.setup.name),
                 None => s.setup.name.clone(),
             };
+            if index > 0 {
+                self.w.gap();
+            }
             self.w.comment(&op);
             let offset = work_offset(s.setup.wcs.offset);
             for tp in s.toolpaths {
@@ -502,6 +505,7 @@ impl<'a> Mazak<'a> {
                 if let Err(why) = posted {
                     let w = PostWarning::left_out(&tp.operation, why);
                     let shown = PostWarning { operation: Some(crate::op_name(&job.setups, &tp.operation).to_string()), ..w.clone() };
+                    self.w.gap();
                     self.w.long_comment(&shown.comment());
                     self.warnings.push(w);
                 }
@@ -559,6 +563,7 @@ impl<'a> Mazak<'a> {
         solidcraft_cam_model::ManualNc { action: action.clone() }.check()?;
         let dwell_ms = match action {
             ManualAction::Comment { text } => {
+                self.w.gap();
                 self.w.comment(text);
                 return Ok(());
             }
@@ -577,6 +582,7 @@ impl<'a> Mazak<'a> {
         self.w.block(&["M05"]);
         self.shape_mode(false);
         self.retract_z();
+        self.w.gap();
         let typed = matches!(action, ManualAction::PassThrough { .. });
         match action {
             ManualAction::Stop { text } => {
@@ -636,6 +642,7 @@ impl<'a> Mazak<'a> {
     }
 
     fn end(&mut self) {
+        self.w.gap();
         self.cancel_cycle();
         self.coolant_off();
         self.w.block(&["M05"]);
@@ -693,15 +700,9 @@ impl<'a> Mazak<'a> {
         self.clamp_noted = false;
 
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next);
-        }
-        let name = crate::op_name(&self.job.setups, &tp.operation);
-        self.w.comment(name);
-        if let Some(text) = crate::made_here_comment(tp, name) {
-            self.w.long_comment(&text);
-        }
-        for line in crate::note_lines(&self.job.setups, &tp.operation) {
-            self.w.comment(&line);
+            self.tool_change(tool, next, tp);
+        } else {
+            self.w.header(&crate::header_of(&self.job.setups, tp));
         }
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
         self.flat_plane();
@@ -803,12 +804,13 @@ impl<'a> Mazak<'a> {
         self.coolant = Coolant::Off;
     }
 
-    fn tool_change(&mut self, tool: &Tool, next: Option<u32>) {
+    fn tool_change(&mut self, tool: &Tool, next: Option<u32>, tp: &Toolpath) {
         self.cancel_cycle();
         self.coolant_off();
         self.retract_z();
         self.park();
         self.square_table();
+        self.w.header(&crate::header_of(&self.job.setups, tp));
         if self.job.options.optional_stop && self.tools_seen {
             self.w.block(&["M01"]);
         }

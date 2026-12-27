@@ -102,9 +102,10 @@ G20
 G00 G17 G40 G49 G64 G69 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+
+(CONTOUR)
 T1 T0 M06
 (1/2 FLAT EM)
-(CONTOUR)
 G00 G90 G54 X1. Y2. S6000 M03
 G43 H1 Z0.6 M08
 Z0.1
@@ -112,6 +113,7 @@ G01 Z-0.25 F10.
 X3. F30.
 G03 X4. Y3. I0. J1.
 G00 Z0.6
+
 M09
 M05
 G00 G53 Z0.
@@ -125,7 +127,7 @@ fn the_tool_change_names_the_next_tool_to_make_ready() {
     // Mazak's form is T<tool> T<next> M06; T0 when nothing follows or staging is off.
     let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
     let text = run(&mill(), &[contour(), drill.clone()]);
-    assert_block(&text, &["M09", "G00 G53 Z0.", "T2 T0 M06", "(#7 DRILL)"]);
+    assert_block(&text, &["M09", "G00 G53 Z0.", "(DRILL)", "T2 T0 M06", "(#7 DRILL)"]);
     assert!(text.contains("\nT1 T2 M06\n"), "{text}");
     let options = PostOptions { prestage_next_tool: false, optional_stop: true, ..PostOptions::default() };
     let text = match run_with(&mill(), 54, &[contour(), drill], options, None) {
@@ -133,7 +135,7 @@ fn the_tool_change_names_the_next_tool_to_make_ready() {
         Err(e) => panic!("post failed: {e}"),
     };
     assert!(text.contains("\nT1 T0 M06\n"), "{text}");
-    assert_block(&text, &["G00 G53 Z0.", "M01", "T2 T0 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "(DRILL)", "M01", "T2 T0 M06"]);
 }
 
 #[test]
@@ -217,6 +219,8 @@ fn three_plus_two_names_the_plane_and_posts_the_toolpaths_own_coordinates() {
         &text,
         &[
             "(SIDE)",
+            "T1 T0 M06",
+            "(1/2 FLAT EM)",
             "G00 G90 G54",
             "G49",
             "G68.2 X1. Y0. Z2. I90. J90. K0.",
@@ -355,7 +359,7 @@ fn what_the_control_has_no_code_for_is_left_out_and_the_rest_is_posted() {
             "G00 G53 Z0.",
         ],
     );
-    assert_block(&text, &["T1 T0 M06", "(1/2 FLAT EM)", "(CONTOUR)"]);
+    assert_block(&text, &["(CONTOUR)", "T1 T0 M06", "(1/2 FLAT EM)"]);
     assert_eq!(text.matches("M06").count(), 1, "{text}");
     // Boring with a dwell (G89 is not confirmed).
     let bore = cycle(p(1.0, 1.0, 0.0), DrillCycle::Bore { dwell_s: 0.5 }, 0.1, 0.1, 8.0);
@@ -461,7 +465,7 @@ fn a_hand_loaded_tool_gets_its_own_mazak_program_without_a_tool_change() {
         Err(e) => panic!("post failed: {e}"),
     };
     let by_hand = programs.get(1).map(|p| p.text.as_str()).unwrap_or_default();
-    assert_block(by_hand, &["G00 G53 Z0.", "(PUT T1 AWAY, LOAD T9 BY HAND)", "(T9 IN THE SPINDLE - 4IN FACE MILL)", "(FACE)"]);
+    assert_block(by_hand, &["G00 G53 Z0.", "(FACE)", "(PUT T1 AWAY, LOAD T9 BY HAND)", "(T9 IN THE SPINDLE - 4IN FACE MILL)"]);
     assert_block(by_hand, &["G00 G53 Z0.", "(REMOVE T9 FROM THE SPINDLE)", "(PUT T1 BACK BEFORE THE NEXT PROGRAM)", "M30"]);
     assert!(by_hand.starts_with("O01002 (PLATE - T9 BY HAND)\n") && !by_hand.contains("M06"), "{by_hand}");
 }
@@ -574,7 +578,7 @@ fn through_spindle_coolant_is_m51_and_the_table_is_square_before_a_tool_change()
     through.coolant = Coolant::ThroughTool;
     // After a side face with T1, the change to T2: coolant off, Z home, plane off, table to zero, then the change.
     let text = run(&vcez(), &[side_face(), through]);
-    assert_block(&text, &["G00 Z0.5", "M09", "G00 G53 Z0.", "G69", "G00 G90 B0. C0.", "T2 T0 M06"]);
+    assert_block(&text, &["G00 Z0.5", "M09", "G00 G53 Z0.", "G69", "G00 G90 B0. C0.", "(DRILL)", "T2 T0 M06"]);
     assert_block(&text, &["G43 H2 Z0.1 M51", "G98 G81 X1. Y1. Z-0.5 R0.1 F8.", "G80", "M09", "M05"]);
     // No % line anywhere: the O line opens the program and M30 ends it.
     assert!(text.starts_with("O01001 (TEST [PART])\n") && text.ends_with("\nM30\n") && !text.contains('%'), "{text}");
@@ -597,10 +601,10 @@ fn the_clearance_move_comes_before_a_tool_change_and_before_the_table_turns() {
     let drill = path("Drill", "drill", 3000.0, vec![cycle(p(1.0, 1.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.5, 0.1, 8.0)]);
     let paths = [top.clone(), side_face(), drill];
     let text = run(&vcez_with_park(), &paths);
-    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 B0. C0.", "T1 T2 M06"]);
-    assert_block(&text, &["(TOP)", "G00 G90 G54 B0. C0.", "G00 X0. Y0. S6000 M03"]);
+    assert_block(&text, &["G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 B0. C0.", "(TOP)", "T1 T2 M06"]);
+    assert_block(&text, &["(TOP)", "T1 T2 M06", "(1/2 FLAT EM)", "G00 G90 G54 B0. C0.", "G00 X0. Y0. S6000 M03"]);
     assert_block(&text, &["(SIDE)", "G00 G53 Z0.", "G00 G53 X-27.", "G00 G90 G54", "G49", "G68.2 X1. Y0. Z2. I90. J90. K0."]);
-    assert_block(&text, &["G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "T2 T0 M06"]);
+    assert_block(&text, &["G00 G53 Z0.", "G69", "G00 G53 X-27.", "G00 G90 B0. C0.", "(DRILL)", "T2 T0 M06"]);
     assert_eq!(text.matches("G53 X").count(), 3, "{text}");
 
     // Coming back from a tilted plane with the same tool, the table turns: the move comes first.
@@ -803,8 +807,8 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
     ];
     let (text, warnings) = posted(&mill(), &paths, PostOptions::default(), None);
     assert!(warnings.iter().all(|w| !w.left_out), "{warnings:?}");
-    assert_order(&text, &["(ROUND A)", "G18 G03", "T2 ", "(DRILL)", "G17", "G43", "G98 G81"]);
-    assert_order(&text, &["(ROUND B)", "G18 G03", "T3 ", "(TAP)", "G17", "G43", "G98 G84"]);
+    assert_order(&text, &["(ROUND A)", "G18 G03", "(DRILL)", "T2 ", "G17", "G43", "G98 G81"]);
+    assert_order(&text, &["(ROUND B)", "G18 G03", "(TAP)", "T3 ", "G17", "G43", "G98 G84"]);
     assert_eq!(g17s(&text), 2, "{text}");
     // Inside one operation.
     let mut moves = upright("x").moves;

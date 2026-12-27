@@ -1477,6 +1477,12 @@ fn folder_can_be_had(cmd: &str, folder: &Path, make: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// A program as its file holds it: Windows line ends, as the shop's other programs have. An editor
+/// that knows no other shows the whole program as one line.
+pub(super) fn program_file(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let text = path.to_string_lossy();
     solidcraft_io::vfs::check_new(&text).map_err(|e| io_error(path, e))?;
@@ -1750,7 +1756,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         warnings.extend(super::manufacture_filing::file_programs(op, &folder, &named)?);
     } else {
         for (path, program) in files.iter().zip(&programs) {
-            write_file(path, program.text.as_bytes())?;
+            write_file(path, program_file(&program.text).as_bytes())?;
         }
     }
     let lines = programs.iter().map(|p| p.text.lines().count()).sum();

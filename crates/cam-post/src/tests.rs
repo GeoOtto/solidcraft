@@ -264,8 +264,9 @@ fn run(machine: &Machine, paths: &[Toolpath]) -> String {
 
 /// `expected` appears in `text` as consecutive lines.
 #[track_caller]
+/// `expected` stands in `text` as it is, but for the empty lines that only set it apart.
 fn assert_block(text: &str, expected: &[&str]) {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     let found = lines.windows(expected.len()).any(|w| w == expected);
     assert!(found, "expected these lines together:\n{}\n\nin:\n{text}", expected.join("\n"));
 }
@@ -302,6 +303,7 @@ G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+
 (CONTOUR)
 T1 M06
 (1/2 FLAT EM)
@@ -312,10 +314,12 @@ G01 Z-0.1 F10.
 X1. F20.
 G03 X2. Y1. I0. J1.
 G00 Z1.
+
 M09
 M05
 G00 G53 Z0.
 M30
+
 %
 ";
     assert_eq!(text, expected);
@@ -2033,7 +2037,7 @@ fn every_haas_starts_from_the_shops_own_program_habits() {
     let text = run_with(&m, 54, &[cut("Face", "em"), holes], m.post_defaults.clone(), None).unwrap_or_else(|e| panic!("{e}"));
     let after = text.split("T2 M06").nth(1).unwrap_or_default();
     assert!(after.contains(" G187\n") && !after.contains("G187 P"), "{text}");
-    assert!(text.contains("G53 Y0.\nN") && text.trim_end().ends_with("M30\n%"), "{text}");
+    assert!(text.contains("G53 Y0.\nN") && text.trim_end().ends_with("M30\n\n%"), "{text}");
 }
 
 fn operation(id: &str, compensation: Compensation) -> Operation {
@@ -2207,18 +2211,21 @@ G20
 G00 G17 G40 G49 G80 G90 G94 G98
 (OP10 - TOP)
 G00 G53 Z0.
+
 (FACE)
 (PUT T2 AWAY, LOAD T9 BY HAND)
 (T9 IN THE SPINDLE - 4IN FACE MILL)
 G00 G90 G54 X0. Y0. S1000 M03
 G43 H9 Z1. M08
 G01 X1. F10.
+
 M09
 M05
 G00 G53 Z0.
 (REMOVE T9 FROM THE SPINDLE)
 (PUT T2 BACK BEFORE THE NEXT PROGRAM)
 M30
+
 %
 ";
     assert_eq!(hand, expected);
@@ -3723,7 +3730,7 @@ fn the_mazak_post_writes_stops_dwells_comments_and_typed_lines() {
     );
     // After typed lines: the safe line again, Z home, and the tool called again.
     let after: Vec<&str> = nc.lines().skip_while(|l| *l != "M50").collect();
-    assert_block(&after.join("\n"), &["G00 G17 G40 G49 G64 G69 G80 G90 G94 G98", "G00 G53 Z0.", "T1 T0 M06", "(1/2 FLAT EM)", "(CONTOUR)"]);
+    assert_block(&after.join("\n"), &["G00 G17 G40 G49 G64 G69 G80 G90 G94 G98", "G00 G53 Z0.", "(CONTOUR)", "T1 T0 M06", "(1/2 FLAT EM)"]);
     assert!(after.iter().any(|l| l.contains("S5000 M03")), "{nc}");
     assert!(after.iter().any(|l| l.starts_with("G43 H1")), "{nc}");
 }
@@ -3945,7 +3952,7 @@ fn an_operation_the_control_cannot_run_is_left_out_and_the_rest_posts() {
         t.lines()
             .filter(|l| {
                 in_reason = l.starts_with("(MIST LEFT OUT") || (in_reason && l.starts_with('(') && !l.starts_with("(FACE") && !l.starts_with("(TAP"));
-                !in_reason && !l.contains("#7 DRILL")
+                !in_reason && !l.is_empty() && !l.contains("#7 DRILL")
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -4382,4 +4389,50 @@ fn a_note_to_the_operator_is_over_its_toolpath_and_changes_nothing_else() {
     let names = |r: &solidcraft_cam_model::NcReadBack| r.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&a), names(&b));
     assert_eq!(a.motions.len(), b.motions.len());
+}
+
+/// What the control acts on: the program without its comments, block numbers, spaces and empty lines.
+fn code_only(text: &str) -> Vec<String> {
+    let bare = |l: &str| {
+        let l = if l.starts_with('(') { "" } else { l };
+        l.split(' ').enumerate().filter(|(i, w)| *i > 0 || !w.starts_with('N')).map(|(_, w)| w).collect::<String>()
+    };
+    text.lines().map(bare).filter(|l| !l.is_empty()).collect()
+}
+
+/// The shop reads a program by its headers: an empty line, then the toolpath's name and its note,
+/// then the stop and the tool. None of it changes a code, on either control.
+#[test]
+fn each_toolpath_stands_apart_under_its_own_header_and_no_code_changes() {
+    let mut s = setup(54);
+    s.operations = vec![Operation { name: "Contour".into(), note: "Check the clamp".into(), ..operation("Contour", Compensation::Computer) }];
+    let drill = path("Drill", "drill", 3000.0, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Drill { dwell_s: 0.0 }, 0.25, 0.1, 5.0)]);
+    let paths = [cut("Face", "em"), cut("Contour", "em"), drill];
+    let mut mazak = vf2();
+    mazak.post = "mazak-smooth".into();
+    for m in [vf2(), mazak] {
+        let post = |options: PostOptions| run_warned(&m, &s, &tools(), &paths, options, None).unwrap().0;
+        let shop = PostOptions { sequence_numbers: Some(5), sequence_start: Some(10), optional_stop: true, ..PostOptions::default() };
+        let text = post(shop.clone());
+        // One toolpath after another on the same tool, and one that changes it.
+        assert!(text.contains("\n\n(CONTOUR)\n(NOTE: CHECK THE CLAMP)\nN"), "{text}");
+        assert!(text.lines().skip_while(|l| *l != "(DRILL)").nth(1).is_some_and(|l| l.ends_with(" M01")), "{text}");
+        assert!(text.contains("\n\n(FACE)\n") && text.contains("\n\n(DRILL)\n"), "{text}");
+        assert!(!text.contains("\n\n\n") && !text.starts_with('\n'), "{text}");
+        // The numbers and spaces are looks too.
+        let code = code_only(&text);
+        assert_eq!(code, code_only(&post(PostOptions { sequence_numbers: None, sequence_start: None, ..shop })));
+        // As it is, with Windows line ends, and with no empty line at all: one and the same program.
+        if m.post != "mazak-smooth" {
+            let motions = |t: &str| crate::haas_read::read_back(t, &m, &["Face", "Contour", "Drill"]);
+            let tight = text.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+            let (read, windows, tight) = (motions(&text), motions(&text.replace('\n', "\r\n")), motions(&tight));
+            assert!(!read.motions.is_empty());
+            assert_eq!(read, windows);
+            let moves =
+                |r: &solidcraft_cam_model::NcReadBack| r.motions.iter().map(|m| (m.section.clone(), format!("{:?}", m.kind))).collect::<Vec<_>>();
+            assert_eq!(moves(&read), moves(&tight));
+            assert_eq!(read.sections.iter().map(|s| &s.name).collect::<Vec<_>>(), tight.sections.iter().map(|s| &s.name).collect::<Vec<_>>());
+        }
+    }
 }
