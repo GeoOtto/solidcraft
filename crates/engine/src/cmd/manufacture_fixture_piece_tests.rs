@@ -479,7 +479,8 @@ fn an_export_of_the_whole_design_leaves_the_setups_fixtures_out() {
         assert!(std::sync::Arc::ptr_eq(&s.doc, &design), "writing a file changes nothing in the design");
         // Its weight, and what a drawing shows, are the part's.
         assert_eq!(weight(&s), own);
-        let drawn: Vec<String> = crate::drawing_view::shown(&s).unwrap().bodies.into_iter().map(|b| b.body).collect();
+        let whole = crate::drawing_view::shown(&s).unwrap().keep(&crate::drawing_view::Filter::default());
+        let drawn: Vec<String> = whole.bodies.into_iter().map(|b| b.body).collect();
         assert_eq!(drawn, if assembly { vec!["Part", "Cover"] } else { vec!["Part"] });
     }
 }
@@ -544,4 +545,35 @@ fn a_linked_fixture_changed_in_the_design_is_said_not_used() {
     run(&mut s, "doc.open", json!({"path": job}));
     assert_eq!(s.doc.manufacture.setup(&setup).unwrap().fixture_links, [link]);
     assert_eq!(said(&s), [line]);
+}
+
+/// A drawing of the part leaves the plate out; one of the plate itself still draws it, whether its
+/// view names the plate or only hides the part.
+#[test]
+fn a_drawing_of_the_plate_itself_draws_it() {
+    let (_dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let place = s.doc.occurrences.iter().find(|o| o.component == id).unwrap().id;
+    let own: Vec<Vec<u64>> = crate::drawing_view::shown(&s).unwrap().bodies.into_iter().filter(|b| b.fixture.is_none()).map(|b| b.path).collect();
+    let part = json!([{"path": own[0], "body": "Part"}]);
+    // The design hides the plate, so a view that draws it is asked for whatever the design hides.
+    let of = |s: &mut Session, mut p: Value| {
+        p["shows"] = json!("all");
+        s.execute("drawing.view.snapshot", &p).map(|r| r["source"]["bodies"].as_u64().unwrap())
+    };
+    assert_eq!(of(&mut s, json!({})).unwrap(), 1);
+    assert_eq!(of(&mut s, json!({"source": {"occurrences": [[place]]}})).unwrap(), 1);
+    assert_eq!(of(&mut s, json!({"source": {"occurrences": [[], [place]]}})).unwrap(), 2);
+    assert_eq!(of(&mut s, json!({"hide_bodies": part})).unwrap(), 1);
+    run(&mut s, "drawing.create", json!({}));
+    let mut listed = |mut p: Value| {
+        (p["sheet"], p["shows"]) = (json!("Sheet 1"), json!("all"));
+        let view = run(&mut s, "drawing.view.base", p)["view"].clone();
+        let read = run(&mut s, "drawing.view.inspect", json!({"view": view}));
+        read["bodies"].as_array().unwrap().iter().map(|b| (b["path"] == json!([place]), b["drawn"].as_bool().unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(json!({})), [(false, true)]);
+    assert_eq!(listed(json!({"source": {"occurrences": [[place]]}})), [(false, false), (true, true)]);
+    assert_eq!(listed(json!({"hide_bodies": part})), [(false, false), (true, true)]);
 }

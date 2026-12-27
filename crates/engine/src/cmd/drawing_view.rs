@@ -770,13 +770,16 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let pose = pose_result(s, &mut sessions, &resolved, view.settings.pose.clone());
     let overlays = overlays_result(s, &mut sessions, &resolved, view.settings.overlays.clone());
     let configuration = configuration_result(&mut sessions, &resolved, view.settings.configuration);
-    // Every body its session places, before what it leaves out: one pass, one filter look-up a body.
+    // Every body its session places, before what it leaves out: one pass over them.
     let all = crate::drawing_view::shown_by(&mut sessions, &resolved);
-    let filter = Filter::of_view(&drawn);
     let bodies: Vec<ViewBodyResult> = all
         .as_ref()
         .map(|set| {
-            set.bodies.iter().map(|b| ViewBodyResult { path: b.path.clone(), body: b.body.clone(), drawn: filter.keeps(&b.path, &b.body) }).collect()
+            let draws = set.of_view(&drawn);
+            let draws: BTreeSet<usize> = draws.bodies.iter().map(|b| b.index).collect();
+            // A setup's fixture is listed only for a view of it.
+            let listed = set.bodies.iter().filter(|b| b.fixture.is_none() || draws.contains(&b.index));
+            listed.map(|b| ViewBodyResult { path: b.path.clone(), body: b.body.clone(), drawn: draws.contains(&b.index) }).collect()
         })
         .unwrap_or_default();
     let hidden = resolved.hide_bodies.value.as_deref().unwrap_or_default();
