@@ -162,6 +162,9 @@ pub(crate) struct Carry {
     /// Setups whose work offset's C was turned by an angle measured in an earlier program, so
     /// this program takes it back off at the setup's end (unless the setup goes on).
     pub turned_c: Vec<usize>,
+    /// Setups that can't run here at all: some of their toolpaths turn by an angle measured in
+    /// another program and some ran before it was measured, so no one angle is right for both.
+    pub no_angle: Vec<usize>,
     /// In a split job, the probe this program's last tool stages for the next run: only the
     /// job's last program, and only when the job's first program starts with that probe. Unused
     /// (`split` false) in a job that is one program, which finds its own.
@@ -221,7 +224,19 @@ fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<(String,
         let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
         let (t, d) = (format!("T{}", tool.number), tool.diameter_offset);
         let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
-        if job.part_file.is_some() && !all.iter().take(i).any(|(_, b)| b.tool == id) {
+        // The cut that made the size, in a part file's whole setup: the last wall the tool cut
+        // before the probe, or its last cut of any kind.
+        let made_elsewhere = job.part_file.is_some_and(|part| {
+            let here = all.iter().take(i).map(|(s, b)| (*s, *b, false));
+            let gone = part.left_out.iter().filter(|b| !has_no_moves(b) && runs_before(probe_setup.setup, b, tp)).map(|b| (*probe_setup, b, true));
+            let cuts: Vec<_> = here.chain(gone).filter(|(_, b, _)| b.tool == id).collect();
+            let last = |walls: bool| {
+                let of = cuts.iter().filter(|(s, b, _)| !walls || cuts_walls(s, b));
+                of.max_by_key(|(s, b, _)| place_in(s.setup, b)).map(|(_, _, gone)| *gone)
+            };
+            last(true).or_else(|| last(false)).unwrap_or(true)
+        });
+        if made_elsewhere {
             warn(format!(
                 "doesn't correct {t}: the cut it measures isn't in this program, and a correction made since would be made twice. The size is only checked"
             ));
@@ -438,6 +453,7 @@ fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Pro
         return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
     }
     let mut out = Vec::with_capacity(runs.len());
+    let mut angle_told = false;
     // The probe the job's first program starts with, if it does.
     let first_probe = runs.first().and_then(|r| first_tool(job, r)).filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change).map(|t| t.number);
     // The changer tool the control believes is in the spindle.
@@ -466,13 +482,16 @@ fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Pro
                 // still in the variable, and this program's operations turn by it too.
                 let c_turns = c_square_to_z(job.machine) && work_offset(s.setup.wcs.offset).is_ok_and(|w| offset_register_words(&w).is_some());
                 let before = s.toolpaths.get(..*from).unwrap_or_default();
-                // The same goes for one left out of a part file, unless it measures the angle itself.
-                let left_out = job.part_file.filter(|_| !s.toolpaths.iter().any(turns_by_angle)).map_or(&[][..], |p| p.left_out);
-                if let Some(tol) = still_rotated(left_out.iter().chain(before), c_turns) {
+                // The same goes for one left out of a part file.
+                let (left_out, straight) = job.part_file.map(|p| angles_left_out(s, *from..*to, p.left_out)).unwrap_or_default();
+                if straight {
+                    carry.no_angle.push(setups.len());
+                }
+                if let Some(tol) = still_rotated(left_out.iter().copied().chain(before), c_turns) {
                     carry.turned.push((setups.len(), tol));
                 }
                 // An angle probe that turned the offset's C in an earlier program: still turned.
-                if c_square_to_z(job.machine) && left_out.iter().chain(before).any(turns_c) {
+                if c_square_to_z(job.machine) && left_out.iter().copied().chain(before).any(turns_c) {
                     carry.turned_c.push(setups.len());
                 }
                 // The setup goes on in a later program: its angle is kept for it.
@@ -499,13 +518,17 @@ fn split_programs(job: &PostJob<'_>, post_one: PostOne) -> Result<Vec<crate::Pro
             part_file: job.part_file.filter(|_| i == 0),
         };
         let (text, mut warnings) = post_one(&sub, if run.hand_loaded.is_some() { Some(in_spindle) } else { None }, &carry)?;
-        // Only the first program's stop is told: the others wait for the same angle.
-        if i == 0
-            && let Some(part) = job.part_file
-            && text.contains(ANGLE_FIRST)
-        {
-            for tp in part.left_out.iter().filter(|tp| turns_by_angle(tp)) {
-                warnings.push(crate::PostWarning::about(&tp.operation, ANGLE_LEFT_OUT));
+        if let Some(part) = job.part_file {
+            // Told once: every program that stops waits for the same angle.
+            if !angle_told && text.contains(ANGLE_FIRST) {
+                angle_told = true;
+                for tp in part.left_out.iter().filter(|tp| turns_by_angle(tp)) {
+                    warnings.push(crate::PostWarning::about(&tp.operation, ANGLE_LEFT_OUT));
+                }
+            }
+            if i == 0 {
+                let again = job.setups.iter().flat_map(|s| part.left_out.iter().filter(|tp| measured_again(s, tp)));
+                warnings.extend(again.map(|tp| crate::PostWarning::about(&tp.operation, ANGLE_AGAIN_LEFT_OUT)));
             }
         }
         if run.hand_loaded.is_none() {
@@ -1217,6 +1240,9 @@ impl<'a> Haas<'a> {
             {
                 self.w.block(&[format!("IF[{C_VAR}EQ#0]#3000=1{ANGLE_FIRST}")]);
                 self.c_register = Some(register);
+            }
+            if self.carry.no_angle.contains(&si) {
+                self.w.block(&[format!("#3000=1{ANGLE_FIRST}")]);
             }
             for tp in s.toolpaths {
                 let tool = match order.get(index) {
@@ -3139,6 +3165,38 @@ fn turns_by_angle(tp: &Toolpath) -> bool {
     tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply != AngleUse::CheckOnly))
 }
 
+/// Where `tp` stands in its setup's order; `None` for one the setup doesn't list.
+fn place_in(setup: &solidcraft_cam_model::Setup, tp: &Toolpath) -> Option<usize> {
+    setup.operations.iter().position(|o| o.id == tp.operation)
+}
+
+/// Whether `a` runs before `b` in the whole setup; one the setup doesn't list counts as before.
+fn runs_before(setup: &solidcraft_cam_model::Setup, a: &Toolpath, b: &Toolpath) -> bool {
+    place_in(setup, a) <= place_in(setup, b)
+}
+
+/// The angle probes among `left_out` that turn a toolpath of `s` in `run` (some of `s.toolpaths`,
+/// which a part file holds): those above it in the whole setup, up to the first angle the file
+/// measures itself. And whether others in `run` run before any of them, so straight.
+fn angles_left_out<'t>(s: &crate::PostSetup<'_>, run: std::ops::Range<usize>, left_out: &'t [Toolpath]) -> (Vec<&'t Toolpath>, bool) {
+    let own = s.toolpaths.iter().position(turns_by_angle).unwrap_or(s.toolpaths.len());
+    let early = |tp: &Toolpath| left_out.iter().filter(|l| turns_by_angle(l)).any(|l| runs_before(s.setup, l, tp));
+    let moving = s.toolpaths.get(run.start..run.end.min(own)).unwrap_or_default().iter().filter(|tp| !is_manual(tp));
+    let (turned, straight): (Vec<&Toolpath>, Vec<&Toolpath>) = moving.partition(|tp| early(tp));
+    let Some(last) = turned.last() else { return (Vec::new(), false) };
+    (left_out.iter().filter(|l| turns_by_angle(l) && runs_before(s.setup, l, last)).collect(), !straight.is_empty())
+}
+
+/// Whether `left_out` measures the angle again, after one `s` measures itself and before a toolpath
+/// of `s` that turns by it in the whole setup.
+fn measured_again(s: &crate::PostSetup<'_>, left_out: &Toolpath) -> bool {
+    if !turns_by_angle(left_out) || place_in(s.setup, left_out).is_none() {
+        return false;
+    }
+    let (before, after): (Vec<&Toolpath>, Vec<&Toolpath>) = s.toolpaths.iter().partition(|tp| runs_before(s.setup, tp, left_out));
+    before.iter().any(|tp| turns_by_angle(tp)) && after.iter().take_while(|tp| !turns_by_angle(tp)).any(|tp| !is_manual(tp))
+}
+
 /// Which of X and Y a probe cycle that sets the work offset sets.
 fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
     match cycle {
@@ -3155,6 +3213,10 @@ const ANGLE_FIRST: &str = "(PROBE THE ANGLE FIRST)";
 
 /// An angle probe that a part file goes without: a run that finished has cleared its angle.
 pub(crate) const ANGLE_LEFT_OUT: &str = "measures the part's angle and isn't in this program, so the program stops before it cuts with PROBE THE ANGLE FIRST: tick it, if the edge it touches is still there";
+
+/// An angle probe that a part file goes without, though it measures an angle of its own before it.
+pub(crate) const ANGLE_AGAIN_LEFT_OUT: &str =
+    "measures the part's angle again and isn't in this program: the toolpaths after it turn by the angle measured before it";
 
 /// A probe that sets the work offset after the angle in the same probing operation: it measures
 /// before the table turns.

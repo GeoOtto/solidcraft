@@ -4459,14 +4459,24 @@ fn each_toolpath_stands_apart_under_its_own_header_and_no_code_changes() {
 
 /// Posts `paths`, some of a setup's toolpaths, on `machine`: `left_out` are the setup's others.
 fn part_file(machine: &Machine, t: &[Tool], paths: &[Toolpath], run_first: &[&str], left_out: &[Toolpath]) -> Vec<crate::Program> {
-    let s = setup(54);
+    part_of(&setup(54), machine, t, paths, run_first, left_out)
+}
+
+/// As [`part_file`], of a setup that lists its toolpaths in `order`.
+fn part_in_order(machine: &Machine, order: &[&str], paths: &[Toolpath], left_out: &[Toolpath]) -> Vec<crate::Program> {
+    let mut s = setup(54);
+    s.operations = order.iter().map(|id| operation(id, Compensation::Wear)).collect();
+    part_of(&s, machine, &probe_tools(), paths, &[], left_out)
+}
+
+fn part_of(s: &Setup, machine: &Machine, t: &[Tool], paths: &[Toolpath], run_first: &[&str], left_out: &[Toolpath]) -> Vec<crate::Program> {
     let run_first: Vec<String> = run_first.iter().map(|n| n.to_string()).collect();
     let job = PostJob {
         program_number: 5001,
         comment: "SAMPLE_OP50T1".into(),
         machine,
         tools: t,
-        setups: vec![PostSetup { setup: &s, toolpaths: paths }],
+        setups: vec![PostSetup { setup: s, toolpaths: paths }],
         kinematics: None,
         options: PostOptions::default(),
         program_names: Vec::new(),
@@ -4490,6 +4500,20 @@ fn a_part_file_names_what_runs_first_and_changes_no_code() {
     let without: Vec<&str> = part[0].text.lines().filter(|l| !said.contains(l)).collect();
     assert_eq!(without, whole[0].text.lines().collect::<Vec<_>>());
     assert!(part[0].warnings.is_empty(), "{:?}", part[0].warnings);
+    // And with nothing to say of the rest, the same as a program that is no part file.
+    let s = setup(54);
+    let job = PostJob {
+        program_number: 5001,
+        comment: "SAMPLE_OP50T1".into(),
+        machine: &vf2(),
+        tools: &probe_tools(),
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+        part_file: None,
+    };
+    assert_eq!(post(&job).unwrap(), whole[0].text);
 }
 
 /// Cuts that turn by the part's measured angle never run in a part file without one: it stops
@@ -4525,6 +4549,42 @@ fn a_part_file_without_the_angle_probe_stops_until_the_angle_is_there() {
     assert!(!own[0].warnings.iter().any(|w| w.text.contains("tick it")), "{:?}", own[0].warnings);
 }
 
+/// What stands where in the whole setup decides which angle turns a cut: one above the file's own
+/// angle probe still turns by the one left out above it, one above every angle probe by none.
+#[test]
+fn a_part_file_turns_each_cut_by_the_angle_the_whole_setup_does() {
+    use solidcraft_cam_model::AngleUse;
+    for (m, apply, var) in [(vf2(), AngleUse::Rotate, 520), (umc(), AngleUse::TurnC, 521)] {
+        let angle = |name: &str| angle_probe(name, 2.0, apply);
+        let post = |order: &[&str], paths: &[Toolpath], left: &[Toolpath]| part_in_order(&m, order, paths, left).remove(0);
+        let stop = format!("IF[#{var}EQ#0]#3000=1(PROBE THE ANGLE FIRST)");
+        let first_cut = |text: &str| text.lines().position(|l| l.contains("G43")).unwrap();
+        let has = |p: &crate::Program, says: &str| p.warnings.iter().any(|w| w.text.contains(says));
+        // Its own angle probe comes after a cut that turned by the first.
+        let whole = ["Probe angle", "Face B", "Again", "Face C"];
+        let p = post(&whole, &[face("Face B"), angle("Again"), face("Face C")], &[angle("Probe angle")]);
+        let at = p.text.lines().position(|l| l == stop).unwrap_or_else(|| panic!("no stop: {}", p.text));
+        assert!(at < first_cut(&p.text) && has(&p, "tick it"), "{}", p.text);
+        // Its own comes first: nothing to wait for.
+        let p = post(&whole, &[angle("Again"), face("Face C")], &[angle("Probe angle"), face("Face B")]);
+        assert!(!p.text.contains("PROBE THE ANGLE FIRST") && !has(&p, "tick it"), "{}", p.text);
+        // A cut above the only angle probe was never turned.
+        let whole = ["Face B", "Probe angle", "Face C"];
+        let p = post(&whole, &[face("Face B")], &[angle("Probe angle"), face("Face C")]);
+        assert!(!p.text.contains(&format!("#{var}")) && !p.text.contains("G68") && !has(&p, "angle"), "{}", p.text);
+        // One cut above it and one below: no angle is right for both, so it stops whatever is there.
+        let p = post(&whole, &[face("Face B"), face("Face C")], &[angle("Probe angle")]);
+        let at = p.text.lines().position(|l| l == "#3000=1(PROBE THE ANGLE FIRST)").unwrap_or_else(|| panic!("no stop: {}", p.text));
+        assert!(at < first_cut(&p.text) && has(&p, "tick it"), "{}", p.text);
+        // One left out after its own: said, since the cut turns by the angle before it.
+        let whole = ["Probe angle", "Face B", "Again", "Face C"];
+        let p = post(&whole, &[angle("Probe angle"), face("Face B"), face("Face C")], &[angle("Again")]);
+        assert!(!p.text.contains("PROBE THE ANGLE FIRST") && has(&p, "measures the part's angle again"), "{:?}", p.warnings);
+        let p = post(&whole, &[angle("Probe angle"), face("Face B")], &[angle("Again")]);
+        assert!(!has(&p, "angle again"), "{:?}", p.warnings);
+    }
+}
+
 /// A tool loaded by hand cuts a part file in two like any other: what runs first is said at the
 /// top of the first, and both know of the angle.
 #[test]
@@ -4544,6 +4604,22 @@ fn a_part_file_with_a_hand_loaded_tool_is_two_programs() {
     }
 }
 
+/// The program that stops is the one that says why, also when it is not the first.
+#[test]
+fn a_part_files_second_program_says_why_it_stops() {
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let mut s = setup(54);
+    s.operations = ["Big face", "Probe angle", "Face B"].map(|id| operation(id, Compensation::Wear)).into();
+    let by_hand = path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]);
+    let left = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::Rotate)];
+    let p = part_of(&s, &vf2(), &t, &[by_hand, face("Face B")], &[], &left);
+    let tells = |p: &crate::Program| (p.text.contains("PROBE THE ANGLE FIRST"), p.warnings.iter().any(|w| w.text.contains("tick it")));
+    assert_eq!(p.iter().map(tells).collect::<Vec<_>>(), [(false, false), (true, true)], "{p:?}");
+}
+
 /// The size a probe measures off a cut in another program may be corrected already.
 #[test]
 fn a_part_file_that_starts_at_a_tool_correction_only_checks_the_size() {
@@ -4558,4 +4634,14 @@ fn a_part_file_that_starts_at_a_tool_correction_only_checks_the_size() {
     };
     let (line, said, stops) = cycle(&[check.clone(), face("Finish")], &[face("Rough")]);
     assert!(!line.contains(" T1.") && line.contains(" H0.005") && said && stops, "{line}");
+    // The tool cuts in this file too, but the wall it measures was cut by the one left out.
+    let on = |order: &[&str], paths: &[Toolpath], left: &[Toolpath]| {
+        let p = part_in_order(&vf2(), order, paths, left).remove(0);
+        p.warnings.iter().any(|w| w.text.contains("isn't in this program"))
+    };
+    let whole = ["Pocket", "Wall", "Check", "Finish"];
+    assert!(on(&whole, &[face("Pocket"), check.clone(), face("Finish")], &[face("Wall")]));
+    assert!(!on(&whole, &[face("Wall"), check.clone(), face("Finish")], &[face("Pocket")]));
+    let after = ["Pocket", "Check", "Wall", "Finish"];
+    assert!(!on(&after, &[face("Pocket"), check, face("Finish")], &[face("Wall")]), "cut after the probe");
 }
