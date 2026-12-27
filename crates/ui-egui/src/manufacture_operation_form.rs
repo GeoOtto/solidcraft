@@ -8357,12 +8357,9 @@ fn contour_trim_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     });
 }
 
-/// Whether a contour's last finish pass runs a second time.
+/// Whether a contour's last pass along the wall runs a second time, with or without finish passes.
 fn contour_repeat_row(ui: &mut egui::Ui, form: &mut OperationForm) {
-    let finishes = form.finish_passes.trim() != "0";
-    gray_unless(ui, finishes, tr!("ui.cam_op_repeat_no_finish"), |ui| {
-        tip(ui, tr!("ui.cam_op_tip_repeat_finish"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_repeat_finish"), &mut form.contour_spring_pass));
-    });
+    tip(ui, tr!("ui.cam_op_tip_repeat_finish"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_repeat_finish"), &mut form.contour_spring_pass));
 }
 
 /// The stepdown row; whether its value was changed.
