@@ -3,8 +3,8 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, OperationKind, PartRole,
-    QuarterTurn, Strategy, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, OperationKind,
+    PartRole, QuarterTurn, Strategy, Toolpath,
 };
 
 use solidcraft_cam_sim::PartCheckOptions;
@@ -1008,11 +1008,7 @@ fn a_chamfer_low_in_a_pocket_whose_tool_meets_the_walls_is_found() {
         spindle_rpm: 8000.0,
         coolant: Coolant::Off,
         work_plane: None,
-        moves: vec![
-            mv(MoveKind::Rapid, [20.0, 20.0, 40.0]),
-            mv(MoveKind::Linear, [20.0, 20.0, 15.1]),
-            mv(MoveKind::Linear, [20.0, 13.0, 15.1]),
-        ],
+        moves: vec![mv(MoveKind::Rapid, [20.0, 20.0, 40.0]), mv(MoveKind::Linear, [20.0, 20.0, 15.1]), mv(MoveKind::Linear, [20.0, 13.0, 15.1])],
         findings: Vec::new(),
         control_profile: None,
     });
@@ -1308,8 +1304,8 @@ fn a_thread_given_only_by_its_name_is_cut_and_checked_at_its_own_size() {
 }
 
 /// A block read from a STEP file that states `off` mm for its corners and edges, with two facing
-/// operations over it, as Simulate answers.
-fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>) {
+/// operations over it: what Simulate answers, the operations, and those marked for its corners.
+fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>, Vec<String>) {
     let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(60.0, 40.0, 20.0)).unwrap();
     let text = solidcraft_kernel::step_export(&[&block], "block").unwrap();
     let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
@@ -1325,11 +1321,15 @@ fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>) {
     let _ = std::fs::remove_dir_all(&dir);
     let name = s.world_state().unwrap().bodies[0].name.clone();
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
-    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let made =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
     let setup = made["setup"].as_str().unwrap().to_string();
     let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)});
     let ops = vec![add_op(&mut s, &setup, face.clone()), add_op(&mut s, &setup, face)];
-    (run(&mut s, "cam.simulate", json!({"setup": setup})), ops)
+    let v = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
+    let check = part_gouges(&s, &setup, &paths, &|| false).unwrap();
+    (v, ops, check.loose.into_iter().flat_map(|l| l.operations).collect())
 }
 
 #[test]
@@ -1340,20 +1340,19 @@ fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two
         all.iter().map(words).filter(|l| l.contains("corners or edges of")).collect()
     };
     // .0016 in, looser than the check but not by enough to hold an operation: a plain note.
-    let (v, _) = simulate_a_block_loose_by(0.04);
+    let (v, _, marked) = simulate_a_block_loose_by(0.04);
     let said = lines(&v, "warnings");
     assert!(said.len() == 1 && said[0].contains("0.0016 in"), "{said:?} {v}");
-    assert!(lines(&v, "unchecked").is_empty() && lines(&v, "unchecked_operations").is_empty(), "{v}");
+    assert!(lines(&v, "unchecked").is_empty() && marked.is_empty(), "{marked:?} {v}");
     // .0024 in: one line, and both operations marked.
-    let (v, ops) = simulate_a_block_loose_by(0.06);
+    let (v, ops, marked) = simulate_a_block_loose_by(0.06);
     let said = lines(&v, "unchecked");
     assert!(said.len() == 1 && said[0].contains("0.0024 in"), "{said:?} {v}");
     assert!(lines(&v, "warnings").is_empty(), "{v}");
-    let marked: Vec<String> = v["unchecked_operations"].as_array().unwrap().iter().map(|u| u["operation"].as_str().unwrap().to_string()).collect();
-    assert!(ops.iter().all(|o| marked.contains(o)) && lines(&v, "unchecked_operations").len() == 2, "{v}");
+    assert_eq!(marked, ops, "{v}");
     // No looser than the check: nothing said.
-    let (v, _) = simulate_a_block_loose_by(0.005);
-    assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
+    let (v, _, marked) = simulate_a_block_loose_by(0.005);
+    assert!(marked.is_empty() && ["warnings", "unchecked"].iter().all(|k| lines(&v, k).is_empty()), "{marked:?} {v}");
 }
 
 /// The places the part can't tell the side of are one line, with how many and how deep at most.

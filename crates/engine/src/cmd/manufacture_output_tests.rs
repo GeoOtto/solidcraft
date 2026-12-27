@@ -1614,12 +1614,15 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     with_machine(&mut s, &setup);
     let gcode = scratch("stopped-inside");
     run(&mut s, "cam.job.set", json!({"work_order": "99-0001", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
-    // The first ask (before the operation) says go on; every ask after it, inside the operation's
-    // check, says stop.
+    // The first asks (before the operation, and while the bodies are read) say go on; every one
+    // inside the operation's check says stop.
     let asks = Cell::new(0u32);
+    let reading = || crate::cmd::manufacture_part_check::READING.get();
     let cancel = || {
-        asks.set(asks.get() + 1);
-        asks.get() > 1
+        if !reading() {
+            asks.set(asks.get() + 1);
+        }
+        !reading() && asks.get() > 2
     };
     let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
     let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
@@ -1630,10 +1633,10 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let started = Cell::new(false);
     asks.set(0);
     let cancel_in_check = || {
-        if started.get() {
+        if started.get() && !reading() {
             asks.set(asks.get() + 1);
         }
-        asks.get() > 1
+        !reading() && asks.get() > 2
     };
     let progress = |step: OutputStep| {
         if matches!(step, OutputStep::Part { .. }) {
@@ -1981,13 +1984,23 @@ fn time_a_post_with_and_without_pictures() {
 #[test]
 fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
-    let ev =
-        |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+    let ev = |kind, depth| SimEvent {
+        move_index: 4,
+        kind,
+        depth,
+        at: [0.0; 3],
+        within_erosion: false,
+        in_cut_skin: false,
+        in_earlier_cut_skin: false,
+        went_in: false,
+    };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
-    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in deep");
+    let down = issue_of("op", "EM .25 Contour", &SimEvent { went_in: true, ..ev(EventKind::Gouge, 19.05) }, DisplayUnits::Inches);
+    assert_eq!(down.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.7500 in deep");
     let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), both);
-    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in [0.254 mm] deep");
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in [0.254 mm] deep");
     let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
     assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
     let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
@@ -2044,7 +2057,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
         [
             "RAPID through stock: Drill, move 26, the flutes, 0.2560 in deep (the deepest of 10 rapids like it in this toolpath); other moves of it may touch",
             "RAPID through stock: Bore, move 3, the flutes, 0.0500 in deep",
-            "Drill, move 1: the tool cuts into the part, 0.0004 in deep",
+            "Drill, move 1: the tool cuts into the part, at least 0.0004 in deep",
             "left out",
             "travel",
             "not checked",
@@ -2060,7 +2073,8 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
+        let e =
+            SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -2074,8 +2088,8 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         [
             "RAPID through stock: Thread1, move 81, the flutes, 0.0937 in deep (the deepest of at least 2 rapids like it in this toolpath)",
             "Thread1, move 101: the shank rubs material on a feed move, 0.2223 in deep (the worst of at least 104 rubs in this toolpath)",
-            "Thread1, move 8: the holder hits a fixture, 0.0500 in deep",
-            "Thread1, move 9: the tool cuts into the part, 0.0100 in deep",
+            "Thread1, move 8: the holder hits a fixture, at least 0.0500 in deep",
+            "Thread1, move 9: the tool cuts into the part, at least 0.0100 in deep",
         ]
     );
     // Sixty operations that rub and the rapid in the last: still the first line, and all said.

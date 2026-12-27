@@ -2548,36 +2548,42 @@ fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
 
 #[test]
 fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
-    // The corners at both ends of the block's upright edge .1 loose and .05 in each way: its
-    // facets stand .07 short of the true edge seen from above, across the corner of the
+    // The corners at both ends of the block's upright edge stated loose and moved `by` in each way:
+    // its facets stand short of the true edge seen from above, across the corner of the
     // cylinder's own box.
     let (lo, hi) = (Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0));
-    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
-        for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
-            v.point = [39.95, 29.95, v.point[2]];
-            v.tolerance = 0.1;
-        }
-    });
-    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
-    assert!(part.loose_facets() > 0);
-    let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
-    for degrees in 0..=90 {
-        let (sn, c) = f64::from(degrees).to_radians().det_sin_cos();
-        for out in [0.5, 3.0, 25.0] {
-            // The axis `out` from the true corner: a hair further round reaches it, whether it
-            // stands beside the whole edge, its middle or only its top.
-            let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
-            for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
-                assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{degrees} degrees, {out} out, from Z{z}");
-                assert!(missed(at + Vec3::Z * z, tall, out - 0.3), "{degrees} degrees, {out} out, from Z{z}: not cleared");
+    for (by, stated) in [(0.05, 0.1), (0.28, 0.5), (0.5, 0.87)] {
+        let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+            for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
+                v.point = [40.0 - by, 30.0 - by, v.point[2]];
+                v.tolerance = stated;
+            }
+        });
+        let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+        assert!(part.loose_facets() > 0);
+        let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
+        for degrees in 0..=90 {
+            let (sn, c) = f64::from(degrees).to_radians().det_sin_cos();
+            for out in [0.5, 3.0, 25.0] {
+                // The axis `out` from the true corner: a hair further round reaches it, whether it
+                // stands beside the whole edge, its middle or only its top.
+                let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
+                for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
+                    assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{stated} loose, {degrees} degrees, {out} out, from Z{z}");
+                    let clear = out - 3.0 * stated;
+                    assert!(
+                        clear <= 0.0 || missed(at + Vec3::Z * z, tall, clear),
+                        "{stated} loose, {degrees} degrees, {out} out, from Z{z}: not cleared"
+                    );
+                }
             }
         }
-    }
-    // One thinner than the corner is loose, all of it in the true corner but out of the facets.
-    for i in 0..1000 {
-        let at = |n: i32| 0.003 + 0.01 * f64::from(i / n % 10);
-        let base = hi - Vec3::new(at(1), at(10), at(100));
-        assert!(!missed(base, 0.001, 0.001), "in the corner at {base:?}");
+        // One thinner than the corner is loose, all of it in the true corner but out of the facets.
+        for i in 0..1000 {
+            let at = |n: i32| (0.06 + 0.2 * f64::from(i / n % 10)) * by;
+            let base = hi - Vec3::new(at(1), at(10), at(100));
+            assert!(!missed(base, 0.001, 0.001), "{stated} loose, in the corner at {base:?}");
+        }
     }
 }
 
