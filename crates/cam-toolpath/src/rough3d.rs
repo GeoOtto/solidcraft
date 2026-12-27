@@ -322,6 +322,14 @@ pub const FLOOR_HIGH_NOTE: &str = "Up to {} of stock is left on the flat floor a
 pub const FLOOR_LEFT_NOTE: &str =
     "Find flats is off: up to {} of stock stays on the flat face at height {}, between two levels. Turn Find flats on, or set a level there";
 
+/// The note where a pocket's floor stands between two levels, the lower one has no room there, and no
+/// fine stepdown goes on down to it.
+pub const POCKET_FLOOR_LEFT_NOTE: &str =
+    "Up to {} of stock is left on a pocket's floor under height {}: another full stepdown has no room there. A fine stepdown cuts it";
+
+/// Less than this left on such a floor (mm, .010 in) isn't said.
+const POCKET_FLOOR_LEAST: f64 = 0.254;
+
 /// The flat face the levels `zs` (top down) leave the most stock on, over what was asked and
 /// what a level just off it leaves, and how much: the lowest level above it is the last that can
 /// cut over it. `None` where no floor under the top is left with any.
@@ -1057,6 +1065,8 @@ fn rough_with<K: Regions + Sync>(
     let mut areas: Vec<(f64, Vec<Region2>)> = Vec::new();
     // The levels cut, from the top down, and the stock each left standing.
     let mut floors: Vec<Floor> = Vec::new();
+    // The levels the tool has no room at where stock stands: what stands over the part there is left.
+    let mut no_room: Vec<f64> = Vec::new();
     // Why levels cut nothing, for the note when none cut anything.
     let mut quiet: Vec<Quiet> = Vec::new();
     // With step-up levels, the levels take the first half of the bar.
@@ -1071,7 +1081,11 @@ fn rough_with<K: Regions + Sync>(
                 done_at: &mut Option<f64>,
                 areas: &mut Vec<(f64, Vec<Region2>)>,
                 floors: &mut Vec<Floor>,
+                no_room: &mut Vec<f64>,
                 quiet: &mut Vec<Quiet>| {
+        if matches!(o.quiet, Some(Quiet::NoRoom | Quiet::OutsideBoundary)) {
+            no_room.push(z);
+        }
         quiet.extend(o.quiet);
         // What it really cut: a step above counts the stock it kept off beside a fixture as standing.
         if o.cut
@@ -1110,7 +1124,7 @@ fn rough_with<K: Regions + Sync>(
             if job.lumps_after(&o, z, high)? {
                 lumps_left(&mut out, &o, z);
             }
-            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut quiet);
+            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut quiet);
             k += 1;
             continue;
         };
@@ -1238,7 +1252,7 @@ fn rough_with<K: Regions + Sync>(
             } else {
                 Went::Left
             };
-            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut quiet);
+            keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut no_room, &mut quiet);
             k = j + 1;
             shown = shown.max(k as f64 / count as f64);
             surface_stop.report(shown);
@@ -1251,7 +1265,14 @@ fn rough_with<K: Regions + Sync>(
     }
     let mut t = Sums::start();
     if fine.is_some() || !flats.is_empty() {
-        job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
+        job.step_up(&zs, &areas, (&floors, &no_room), fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
+    }
+    // (Between two levels on a flat face it was said above.)
+    if fine.is_none()
+        && !out.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == FLOOR_LEFT_NOTE))
+        && let Some((at, left)) = job.left_on_pocket_floors(&zs, &areas, &no_room, &flats, surface_stop)?
+    {
+        out.findings.push(Finding { at, kind: FindingKind::note(POCKET_FLOOR_LEFT_NOTE, &[left, at[2]]) });
     }
     let (in_the_way, nothing_at) = job.part_in_the_way(&zs, surface_stop)?;
     use solidcraft_cam_surface::Part;
@@ -2715,9 +2736,68 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(o)
     }
 
+    /// The most stock the levels leave on the floor of a piece of one that the level under it has no room
+    /// in at all, and where: from that level's height, or the flat's between the two, down to where the
+    /// tool would come to rest.
+    fn left_on_pocket_floors(
+        &self,
+        zs: &[f64],
+        areas: &[(f64, Vec<Region2>)],
+        no_room: &[f64],
+        flats: &[f64],
+        stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<Option<([f64; 3], f64)>, Rough3dError> {
+        let area_at = |z: f64| areas.iter().find(|(a, _)| *a == z).map(|(_, r)| r.as_slice());
+        let mut worst: Option<([f64; 3], f64)> = None;
+        for w in zs.windows(2) {
+            let &[high, low] = w else { continue };
+            let Some(above) = area_at(high) else { continue };
+            let under = match area_at(low) {
+                Some(a) => a,
+                None if no_room.contains(&low) => &[],
+                None => continue,
+            };
+            let from = flats.iter().copied().filter(|f| *f > low && *f < high).fold(high, f64::min);
+            // What stands just under it, read once it is asked for: an earlier tool may have been deeper
+            // there, and its floor shows up to the skin over where it is.
+            let mut stands: Option<Vec<Region2>> = None;
+            for piece in above {
+                if !under.is_empty() && !crate::remaining::meet(self.kernel, std::slice::from_ref(piece), under).is_ok_and(|m| m.is_empty()) {
+                    continue;
+                }
+                let (lo, hi) = extent_of(std::slice::from_ref(piece)).ok_or(ToolpathError::NoGeometry)?;
+                let apart = (0.5 * self.cutter.radius).max((hi[0] - lo[0]).max(hi[1] - lo[1]) / 16.0);
+                let count = |a: f64, b: f64| ((b - a) / apart).ceil().clamp(1.0, 64.0) as usize;
+                let (nx, ny) = (count(lo[0], hi[0]), count(lo[1], hi[1]));
+                for k in 0..nx * ny {
+                    let on = |a: f64, b: f64, i: usize, n: usize| a + (b - a) * (i as f64 + 0.5) / n as f64;
+                    let p = solidcraft_math::Vec2::new(on(lo[0], hi[0], k % nx, nx), on(lo[1], hi[1], k / nx, ny));
+                    let inside = |g: &Region2| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p));
+                    if !inside(piece) {
+                        continue;
+                    }
+                    let Some(rests) = self.part.drop(self.stack, p.x, p.y, 0.25 * self.s.tolerance, stop)?.z else { continue };
+                    let left = from - rests.max(low);
+                    if left <= POCKET_FLOOR_LEAST || worst.is_some_and(|w| left <= w.1) {
+                        continue;
+                    }
+                    if let (Some(r), None) = (self.remaining, &stands) {
+                        let read = (from - POCKET_FLOOR_LEAST + skin_allowed(r.floor_skin())).min(from);
+                        stands = Some(section_of(r, read, from, self.s.tolerance)?);
+                    }
+                    if stands.as_ref().is_none_or(|s| s.iter().any(inside)) {
+                        worst = Some(([p.x, p.y, from], left));
+                    }
+                }
+            }
+        }
+        Ok(worst)
+    }
+
     /// The step-up levels in `space`, from the bottom up, each coming down into the area the one
-    /// below it cleared. Where the level at the bottom cleared nothing, a flat in the space is cut
-    /// as a level is, and the ones above it go on from there. `start` as for [`Job::level`].
+    /// below it cleared. Where the level at the bottom cleared nothing, the lowest one the tool has
+    /// room at is cut as a level is, and the ones above it go on from there: a pocket's sloping floor
+    /// stood up to a stepdown high under the last level with room. `start` as for [`Job::level`].
     fn gap(
         &self,
         space: &Space<'_>,
@@ -2731,9 +2811,6 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut at = start;
         let mut out = LevelOut { done: true, ..LevelOut::default() };
         for (j, &(z, flat)) in space.heights.iter().enumerate() {
-            if seed.is_none() && !flat {
-                continue;
-            }
             let mut o = self.level(
                 z,
                 high,
@@ -2775,7 +2852,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         &self,
         zs: &[f64],
         areas: &[(f64, Vec<Region2>)],
-        floors: &[Floor],
+        (floors, no_room): (&[Floor], &[f64]),
         fine: f64,
         flats: &[f64],
         out: &mut Roughed,
@@ -2790,8 +2867,10 @@ impl<K: Regions + Sync> Job<'_, K> {
             // The space above: up to the level above, or the stock's top above the first.
             let above = k.checked_sub(1).and_then(|j| zs.get(j)).copied();
             let mut heights: Vec<(f64, bool)> = flats.iter().filter(|&&f| f > z && f < above.unwrap_or(self.s.top)).map(|&f| (f, true)).collect();
-            // The fine steps where the level above was cleared (the tool comes down to it in air).
-            if seed.is_some() && above.is_none_or(|a| area_at(a).is_some()) {
+            // The fine steps where the level above was cleared (the tool comes down to it in air); over
+            // one with no room for the tool too, where the lowest with room is cut as a level is.
+            let bare = |h: f64| no_room.contains(&h);
+            if seed.is_some() && above.is_none_or(|a| area_at(a).is_some()) || bare(z) && above.is_none_or(|a| area_at(a).is_some() || bare(a)) {
                 heights.extend(
                     step_heights(z, above.unwrap_or(self.s.top), fine)
                         .into_iter()

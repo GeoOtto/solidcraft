@@ -3856,3 +3856,67 @@ fn with_no_ramp_the_tool_comes_down_over_a_bore_or_says_it_goes_into_stock() {
         }
     }
 }
+
+/// A block 60 by 40 by 20 with a pocket 36 by 16 in it, its floor sloping up from 6 at one end to 8 at the
+/// other.
+fn sloping_pocket() -> solidcraft_cam_surface::facets::Facets {
+    let (out, top) = ([[-30.0, -20.0], [30.0, -20.0], [30.0, 20.0], [-30.0, 20.0]], 20.0);
+    let inner = [[-18.0, -8.0, 6.0], [18.0, -8.0, 8.0], [18.0, 8.0, 8.0], [-18.0, 8.0, 6.0]];
+    let mut tris = vec![[inner[0], inner[1], inner[2]], [inner[0], inner[2], inner[3]]];
+    for k in 0..4 {
+        let (a, b, p, q) = (out[k], out[(k + 1) % 4], inner[k], inner[(k + 1) % 4]);
+        let at = |p: [f64; 2], z: f64| [p[0], p[1], z];
+        let up = |p: [f64; 3]| [p[0], p[1], top];
+        tris.extend([[at(a, 0.0), at(b, 0.0), at(b, top)], [at(a, 0.0), at(b, top), at(a, top)]]);
+        tris.extend([[at(a, top), at(b, top), up(q)], [at(a, top), up(q), up(p)], [up(p), up(q), q], [up(p), q, p]]);
+    }
+    tris.extend([[0, 2, 1], [0, 3, 2]].map(|t| t.map(|k: usize| [out[k][0], out[k][1], 0.0])));
+    solidcraft_cam_surface::facets::Facets::new(tris.into_iter().map(|t| (t, 0usize)).collect::<Vec<_>>(), 0.01).unwrap()
+}
+
+/// The lowest full level has no room over a pocket's sloping floor: the finer steps are cut all the
+/// same, down to where the tool still has room, with rest roughing and without, and where the levels
+/// go on beside the part and where they don't.
+#[test]
+fn finer_steps_go_on_down_to_a_floor_the_next_level_has_no_room_at() {
+    let part = sloping_pocket();
+    let tool = flat_tool(6.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let s = Rough3d { top: 20.0, bottom: 5.0, stepdown: 5.0, fine_stepdown: Some(0.5), retract_height: 24.0, clearance_height: 28.0, ..settings() };
+    for wide in [0.0, 6.0] {
+        let stock = RoundCornered { half: [30.0 + wide, 20.0 + wide], corner: 0.1, top: 20.0, cell: 0.2 };
+        for rest in [false, true] {
+            let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+            let area = [if wide > 0.0 { sides(41.0, 31.0) } else { sides(30.0, 20.0) }];
+            let left = rest.then_some(&stock as &dyn Remaining);
+            let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), left, Stop::NEVER, None, None, Some(outside)).unwrap();
+            let low =
+                level_cuts(&got.moves).iter().filter(|(p, _)| p[0].abs() < 18.0 && p[1].abs() < 8.0).map(|(_, q)| q[2]).fold(f64::INFINITY, f64::min);
+            // The floor under the tool at the low end is 6 to 6.33 high.
+            assert!(low < 7.1, "{wide} beside the part, rest {rest}: the pocket is cut down to {low}");
+        }
+    }
+}
+
+/// With no fine stepdown that floor is left, and it is said by how much; with one it isn't said.
+#[test]
+fn a_pocket_floor_left_under_the_last_level_with_room_is_said() {
+    let part = sloping_pocket();
+    let tool = flat_tool(6.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let said = |fine_stepdown: Option<f64>, bottom: f64, area: Region2| {
+        let s = Rough3d { top: 20.0, bottom, stepdown: 5.0, fine_stepdown, retract_height: 24.0, clearance_height: 28.0, ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[area], &s, &feeds(), None, Stop::NEVER).unwrap();
+        got.findings.into_iter().find_map(|f| match f.kind {
+            FindingKind::Note { text, lengths, .. } if text == solidcraft_cam_toolpath::rough3d::POCKET_FLOOR_LEFT_NOTE => Some(lengths),
+            _ => None,
+        })
+    };
+    for area in [sides(30.0, 20.0), sides(41.0, 31.0)] {
+        let left = said(None, 5.0, area.clone()).expect("nothing is said");
+        assert!(left[0] > 3.2 && left[0] < 3.7 && left[1] == 10.0, "{left:?}");
+        assert_eq!(said(Some(0.5), 5.0, area.clone()), None);
+        // A bottom height over the floor asks for no more.
+        assert_eq!(said(None, 10.0, area), None);
+    }
+}
