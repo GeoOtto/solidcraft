@@ -1061,6 +1061,78 @@ fn an_original_that_cut_both_ways_is_never_turned_into_a_one_way_one_unsaid() {
     assert!(told.0 && !told.1.contains("one way") && !unsaid.0 && unsaid.1.contains("cutting one way"), "{told:?} {unsaid:?}");
 }
 
+/// Parallel, 3D Contour and Steep and Shallow keep their faces, their slopes and a boundary that
+/// holds where the tool touches; the way the rows run is read from the moves where the job doesn't say.
+#[test]
+fn imported_3d_finishes_keep_their_faces_slopes_and_boundary() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{Boundary3d, BoundaryBy, CutDirection};
+    let (mut s, _) = plate();
+    // Rows 30 degrees round from X, with short ways between their ends.
+    let way = 30f64.to_radians();
+    let mut moves = vec![mv("rapid", [20.0, 5.0, 30.0], 0.0)];
+    for i in 0..5 {
+        let start = [20.0 - f64::from(i) * way.sin(), 5.0 + f64::from(i) * way.cos()];
+        let ends = if i % 2 == 0 { [0.0, 20.0] } else { [20.0, 0.0] };
+        moves.extend(ends.map(|run| mv("linear", [start[0] + run * way.cos(), start[1] + run * way.sin(), 20.0], 600.0)));
+    }
+    let moves = json!(moves);
+    let block = |kind: &str, more: Value| {
+        let mut b = json!({"kind": kind, "top": 20, "bottom": 10, "stepover": 1, "stepdown": 1, "tolerance": 0.01});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        b
+    };
+    let held = |contact: bool, tool: &str| json!({"chains": [rectangle(10.0, 10.0, 50.0, 30.0, 20.0)], "contact": contact, "tool": tool});
+    let top = json!([{"mode": "avoid", "whole_model": true}, {"mode": "machine", "faces": [{"samples": [[50, 35, 20], [5, 5, 20]]}]}]);
+    editable_of(
+        &mut s,
+        vec![
+            (
+                "rows",
+                "em",
+                moves.clone(),
+                block("parallel3d", json!({"slope_to": 40, "picks": {"boundary": held(true, "center"), "surfaces": top}})),
+                None,
+            ),
+            (
+                "typed",
+                "em",
+                moves.clone(),
+                block("parallel3d", json!({"angle": 90, "direction": "both", "picks": {"boundary": held(false, "inside")}})),
+                None,
+            ),
+            ("walls", "em", moves.clone(), block("contour3d", json!({"slope_from": 50, "spiral": true})), None),
+            ("both", "em", moves.clone(), block("steep_shallow3d", json!({"steep_angle": 45, "cusp": 0.01, "slope_from": 5})), None),
+            ("layers", "em", moves, block("parallel3d", json!({"layers": true})), Some("several layers")),
+        ],
+    );
+    let of = |name: &str| {
+        let ops = &s.doc.manufacture.setups.last().unwrap().operations;
+        let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+        let imported = op.imported.unwrap();
+        assert!(op.suppressed && imported.waits, "{name}");
+        let OperationKind::ThreeAxis(strategy) = op.kind else { panic!("{:?}", op.kind) };
+        (strategy, imported.gaps.join(" | "))
+    };
+    let degrees = |a: f64| (a.to_degrees() * 100.0).round() / 100.0;
+    let width = |b: &Boundary3d| {
+        let Boundary3d::Region { loops } = b else { panic!("{b:?}") };
+        let x = || loops[0].iter().map(|p| p[0]);
+        x().fold(f64::MIN, f64::max) - x().fold(f64::MAX, f64::min)
+    };
+    let (Strategy::Parallel3d { faces, angle, boundary, boundary_by, slope_from, slope_to, .. }, gaps) = of("rows") else { panic!() };
+    assert_eq!((faces.len(), degrees(angle), degrees(slope_from), degrees(slope_to), boundary_by), (1, 30.0, 0.0, 40.0, BoundaryBy::Contact));
+    assert!((width(&boundary) - 40.0).abs() < 1e-6 && !gaps.contains("pass angle") && gaps.contains("cut direction"), "{gaps}");
+    let (Strategy::Parallel3d { faces, angle, boundary, boundary_by, direction, .. }, gaps) = of("typed") else { panic!() };
+    assert_eq!((faces.len(), degrees(angle), boundary_by, direction), (0, 90.0, BoundaryBy::Center, CutDirection::Both));
+    assert!((width(&boundary) - 30.0).abs() < 1e-6 && !gaps.contains("cut direction"), "{gaps}");
+    let (Strategy::Contour3d { slope, slope_to, spiral, boundary, .. }, gaps) = of("walls") else { panic!() };
+    assert_eq!((degrees(slope), degrees(slope_to), spiral, boundary), (50.0, 90.0, true, Boundary3d::Stock));
+    assert!(gaps.contains("boundary") && !gaps.contains("step-over"), "{gaps}");
+    let (Strategy::SteepShallow3d { slope, slope_from, cusp, shallow_angle, .. }, _) = of("both") else { panic!() };
+    assert_eq!((degrees(slope), degrees(slope_from), cusp, shallow_angle), (45.0, 5.0, Some(0.01), None));
+}
+
 /// A blend comes in with its faces and the curves it ran between, switched off as a flow is. A
 /// step-over measured at the tool's tip is the one on the faces that takes as many passes.
 #[test]

@@ -428,6 +428,29 @@ fn a_flow_block_reads_its_spacing_and_the_limits_millmold_lacks() {
 }
 
 #[test]
+fn a_3d_finish_block_reads_its_slopes_angle_and_direction() {
+    use solidcraft_cam_import::RebuildKind;
+    use solidcraft_cam_model::CutDirection;
+    let read = |block: Value| {
+        let mut o = op("o1", "em", "moves/o1.json");
+        o["rebuild"] = block;
+        only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild
+    };
+    let r = read(json!({ "kind": "parallel3d", "angle": 45, "slope_from": 30, "direction": "both" })).unwrap();
+    let degrees = [r.angle.unwrap(), r.slopes[0], r.slopes[1]].map(|a| a.to_degrees().round());
+    assert!(degrees == [45.0, 30.0, 90.0] && r.slope_limits && r.direction == Some(CutDirection::Both), "{degrees:?}");
+    let r = read(json!({ "kind": "steep_shallow3d", "steep_angle": 40, "spiral": true })).unwrap();
+    assert!((r.steep_angle.unwrap().to_degrees() - 40.0).abs() < 1e-9 && r.spiral && !r.slope_limits && r.angle.is_none());
+    let r = read(json!({ "kind": "contour3d" })).unwrap();
+    assert!(r.kind == RebuildKind::Contour3d && r.kind.is_3d() && !RebuildKind::Drill.is_3d());
+    for bad in [json!({ "slope_from": 50, "slope_to": 50 }), json!({ "angle": 400 }), json!({ "steep_angle": 95 }), json!({ "direction": "up" })] {
+        let mut b = json!({ "kind": "parallel3d" });
+        b.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        assert!(read(b).is_none(), "{bad}");
+    }
+}
+
+#[test]
 fn a_blend_block_reads_its_curves_and_where_its_spacing_is_measured() {
     use solidcraft_cam_import::StepoverAt;
     let read = |block: Value| {

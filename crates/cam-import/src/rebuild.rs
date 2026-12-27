@@ -62,10 +62,24 @@ pub enum RebuildKind {
     Flow3d,
     /// Passes over the picked faces, from one curve along their edges to another.
     Blend3d,
+    /// Straight rows followed over the faces.
+    Parallel3d,
+    /// Levels down the steep places and rows over the rest.
+    SteepShallow3d,
+    /// Levels down the walls.
+    Contour3d,
     /// Roughing down in levels, each cleared as `Adaptive2d` is.
     Adaptive3d,
     /// The tool's tip along the picked lines, edges of the part or not.
     Trace,
+}
+
+impl RebuildKind {
+    /// Whether it follows or clears down to the faces themselves, whatever its heights.
+    pub fn is_3d(self) -> bool {
+        use RebuildKind::{Adaptive3d, Blend3d, Contour3d, Flow3d, Parallel3d, SteepShallow3d};
+        matches!(self, Flow3d | Blend3d | Parallel3d | SteepShallow3d | Contour3d | Adaptive3d)
+    }
 }
 
 /// Where a step-over is measured.
@@ -259,7 +273,15 @@ pub struct Rebuild {
     pub tolerance: Option<f64>,
     /// The source held the cut to a range of slopes.
     pub slope_limits: bool,
+    /// The slopes it kept to, radians from flat: all of them where the job gives none.
+    pub slopes: [f64; 2],
+    /// Where a steep and shallow changes from levels to rows, radians from flat.
+    pub steep_angle: Option<f64>,
+    /// The way a finish's rows run, radians anticlockwise from X in the operation's frame.
+    pub angle: Option<f64>,
     pub direction: Option<CutDirection>,
+    /// Levels are joined into one spiral down where they close round.
+    pub spiral: bool,
     /// The source cut in several layers down to the faces.
     pub layers: bool,
     /// The finer steps an adaptive goes back up in between its levels.
@@ -327,7 +349,12 @@ struct RebuildIn {
     /// Degrees from flat.
     slope_from: Option<f64>,
     slope_to: Option<f64>,
+    steep_angle: Option<f64>,
+    /// Degrees from X.
+    angle: Option<f64>,
     direction: Option<CutDirection>,
+    #[serde(default)]
+    spiral: bool,
     #[serde(default)]
     layers: bool,
     fine_stepdown: Option<f64>,
@@ -660,10 +687,17 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
     if r.kind == RebuildKind::Chamfer2d && chamfer_width.is_none() {
         return Err("its chamfer gives no chamfer_width".into());
     }
-    if [r.slope_from, r.slope_to].iter().flatten().any(|d| !(0.0..=90.0).contains(d)) {
+    if [r.slope_from, r.slope_to, r.steep_angle].iter().flatten().any(|d| !(0.0..=90.0).contains(d)) {
         return Err("its slope limits must be 0 to 90 degrees".into());
     }
     let slope_limits = r.slope_from.is_some_and(|d| d > 0.0) || r.slope_to.is_some_and(|d| d < 90.0);
+    let slopes = [r.slope_from.unwrap_or(0.0).to_radians(), r.slope_to.unwrap_or(90.0).to_radians()];
+    if slopes[0] >= slopes[1] {
+        return Err("its slopes end no steeper than they start".into());
+    }
+    if r.angle.is_some_and(|a| !(-360.0..=360.0).contains(&a)) {
+        return Err("its pass angle must be -360 to 360 degrees".into());
+    }
     let picks = r.picks;
     if picks.edges.len() > MAX_PICKS || picks.faces.len() > MAX_PICKS || picks.holes.len() > MAX_PICKS || picks.surfaces.len() > MAX_GAPS {
         return Err(format!("its picks hold more than {MAX_PICKS} curves, faces or holes"));
@@ -730,7 +764,11 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         extension: length("extension", r.extension, k, Sign::NotNegative)?,
         tolerance: length("tolerance", r.tolerance, k, Sign::Positive)?,
         slope_limits,
+        slopes,
+        steep_angle: r.steep_angle.map(f64::to_radians),
+        angle: r.angle.map(f64::to_radians),
         direction: r.direction,
+        spiral: r.spiral,
         layers: r.layers,
         fine_stepdown: length("fine step-down", r.fine_stepdown, k, Sign::Positive)?,
         flats: r.flats,

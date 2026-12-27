@@ -16,9 +16,9 @@ use solidcraft_cam_surface::region::{MAX_REGION_LINES, area2, check_region, insi
 use solidcraft_cam_toolpath::{chamfer, offset, resolve};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    BlendCurves, Boundary3d, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom, HeightRefs,
-    HoleChamfer, Leads, LoopSide, Move, MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy, SurfaceGroup,
-    SurfaceRole, Tool, ToolKind, Wcs, WorkOffset, operation,
+    BlendCurves, Boundary3d, BoundaryBy, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FaceDirection, FlowLines, HeightFrom,
+    HeightRefs, HoleChamfer, Leads, LoopSide, Move, MoveKind, Operation, OperationKind, Passes, ResolvedHeights, Setup, Side, Stock, Strategy,
+    SurfaceGroup, SurfaceRole, Tool, ToolKind, Wcs, WorkOffset, operation,
 };
 use solidcraft_kernel::{BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -1825,7 +1825,7 @@ pub(super) fn rebuild(
     // The rebuilt cut must not go deeper than the original did (Verify Vera, #338): it stays the
     // imported toolpath then. One that stops short leaves metal, and says how much.
     // A 3D one stays on the part's faces, whatever its bottom, and a compare holds it to its original.
-    if !matches!(r.kind, RebuildKind::Drill | RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
+    if r.kind != RebuildKind::Drill && !r.kind.is_3d() {
         let floor = bottom + r.floor_stock.unwrap_or(0.0);
         if floor < low - MATCH_TOL {
             return Err(format!("it would cut {} below the original's deepest cut", mm(low - floor)));
@@ -1835,7 +1835,7 @@ pub(super) fn rebuild(
         }
     }
     // One of those may be switched on without a compare, so a bottom under the original's is said.
-    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
+    if r.kind.is_3d() {
         let floor = bottom + r.floor_stock.unwrap_or(0.0);
         if floor < low - MATCH_TOL {
             gaps.push(format!("its bottom is {} below the original's deepest cut", mm(low - floor)));
@@ -1855,7 +1855,7 @@ pub(super) fn rebuild(
         // A contour's is left alone (0), so it is held to the flutes and never read as typed.
         RebuildKind::Contour2d => preset.and_then(|p| p.stepdown).unwrap_or(0.0),
         // One layer.
-        RebuildKind::Flow3d | RebuildKind::Blend3d => full_depth,
+        RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Parallel3d => full_depth,
         RebuildKind::Face | RebuildKind::Trace => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
@@ -1865,14 +1865,17 @@ pub(super) fn rebuild(
         top,
         bottom,
         stepdown: match r.kind {
-            RebuildKind::Flow3d | RebuildKind::Blend3d => stepdown_default,
+            RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Parallel3d => stepdown_default,
+            RebuildKind::SteepShallow3d | RebuildKind::Contour3d if r.cusp.is_some() => r.stepdown.unwrap_or(stepdown_default),
             _ => take(r.stepdown, "step-down", stepdown_default),
         },
         stepover: match r.kind {
             // An adaptive's width of cut is its optimal load.
             RebuildKind::Adaptive2d | RebuildKind::Adaptive3d => load,
             // Spaced by its scallop height.
-            RebuildKind::Flow3d | RebuildKind::Blend3d if r.cusp.is_some() => r.stepover.unwrap_or(load),
+            RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::SteepShallow3d if r.cusp.is_some() => r.stepover.unwrap_or(load),
+            // It steps down, not over.
+            RebuildKind::Contour3d => r.stepover.unwrap_or(load),
             _ => take(r.stepover, "step-over", load),
         },
         radial_stock_to_leave: take(r.wall_stock, "wall stock to leave", 0.0),
@@ -1895,8 +1898,9 @@ pub(super) fn rebuild(
     if let Some(f) = r.heights.feed_height {
         gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
     }
-    if matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d) {
-        for (held, by) in [(r.slope_limits, "a range of slopes"), (r.layers, "several layers")] {
+    if r.kind.is_3d() {
+        let slopes = r.slope_limits && matches!(r.kind, RebuildKind::Flow3d | RebuildKind::Blend3d | RebuildKind::Adaptive3d);
+        for (held, by) in [(slopes, "a range of slopes"), (r.layers, "several layers")] {
             if held {
                 return Err(format!("it is held to {by} in the other program, which Millmold doesn't have for it yet"));
             }
@@ -2205,31 +2209,7 @@ pub(super) fn rebuild(
                     Boundary3d::Stock
                 }
             };
-            let (mut faces, mut surfaces) = (Vec::new(), Vec::new());
-            for group in &r.surfaces {
-                let off = group.wall_clearance.max(group.floor_clearance);
-                let (mut found, _, unmatched) = match_faces(st, bodies, &group.faces);
-                if unmatched > 0 {
-                    gaps.push(format!("{unmatched} of {} faces picked to cut or keep off are not all on this model", group.faces.len()));
-                }
-                // A face in two groups stays in the first.
-                found.retain(|f| !faces.contains(f) && !surfaces.iter().any(|g: &SurfaceGroup| g.faces.contains(f)));
-                match group.mode {
-                    SurfaceMode::Machine if !group.whole_model && found.is_empty() => {
-                        return Err("none of the faces it was picked to cut are on this model".into());
-                    }
-                    SurfaceMode::Machine => faces.extend(found),
-                    SurfaceMode::Avoid if !found.is_empty() => {
-                        surfaces.push(SurfaceGroup { faces: found, role: SurfaceRole::Avoid { clearance: off } });
-                        continue;
-                    }
-                    SurfaceMode::Avoid | SurfaceMode::Fixtures => {}
-                }
-                if off > 0.0 {
-                    let what = if group.mode == SurfaceMode::Fixtures { "the fixtures" } else { "the part" };
-                    gaps.push(format!("the {} it keeps clear of {what} was left out", mm(off)));
-                }
-            }
+            let (faces, surfaces) = surface_groups(st, bodies, r, &mut gaps)?;
             Strategy::Adaptive3d {
                 faces,
                 passes,
@@ -2245,6 +2225,90 @@ pub(super) fn rebuild(
                 flats: r.flats,
                 new_passes: false,
                 between_passes: Default::default(),
+            }
+        }
+        RebuildKind::Parallel3d | RebuildKind::SteepShallow3d | RebuildKind::Contour3d => {
+            let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+            let tolerance = r.tolerance.unwrap_or_else(|| {
+                defaults.push("tolerance");
+                operation::finish_tolerance()
+            });
+            let (boundary, boundary_by) = match &r.boundary {
+                Some(b) if b.contact => {
+                    if b.tool != BoundaryTool::Center {
+                        gaps.push(
+                            "its boundary holds where the tool touches the part: that it also kept the tool to one side of it was left out".into(),
+                        );
+                    }
+                    let touched = Boundary { contact: false, tool: BoundaryTool::Center, ..b.clone() };
+                    (boundary_of(&frame, &touched, d / 2.0, tolerance)?, BoundaryBy::Contact)
+                }
+                Some(b) => (boundary_of(&frame, b, d / 2.0, tolerance)?, BoundaryBy::Center),
+                None => {
+                    defaults.push("boundary");
+                    (Boundary3d::Stock, BoundaryBy::Center)
+                }
+            };
+            let (faces, surfaces) = surface_groups(st, bodies, r, &mut gaps)?;
+            let direction = r.direction.unwrap_or_else(|| {
+                defaults.push("cut direction");
+                Default::default()
+            });
+            let [slope_from, slope_to] = r.slopes;
+            match r.kind {
+                RebuildKind::Parallel3d => Strategy::Parallel3d {
+                    faces,
+                    passes,
+                    angle: r.angle.or_else(|| rows_along(moves)).unwrap_or_else(|| {
+                        defaults.push("pass angle");
+                        0.0
+                    }),
+                    tolerance,
+                    boundary,
+                    boundary_by,
+                    slope_from,
+                    slope_to,
+                    surfaces,
+                    direction,
+                    cap_openings: None,
+                    cover_undrilled: false,
+                },
+                RebuildKind::Contour3d => Strategy::Contour3d {
+                    faces,
+                    passes,
+                    tolerance,
+                    boundary,
+                    boundary_by,
+                    slope_to,
+                    surfaces,
+                    direction,
+                    slope: slope_from,
+                    cusp: r.cusp,
+                    spiral: r.spiral,
+                },
+                _ => Strategy::SteepShallow3d {
+                    faces,
+                    passes,
+                    slope: r.steep_angle.unwrap_or_else(|| {
+                        defaults.push("steep angle");
+                        operation::steep_slope()
+                    }),
+                    tolerance,
+                    boundary,
+                    boundary_by,
+                    slope_from,
+                    slope_to,
+                    shallow_passes: Default::default(),
+                    surfaces,
+                    direction,
+                    cusp: r.cusp,
+                    overlap: None,
+                    shallow_angle: r.angle,
+                    edge_band: 0.0,
+                    cap_openings: None,
+                    cover_undrilled: false,
+                    spiral: r.spiral,
+                },
             }
         }
         RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, moves, r, gaps),
@@ -2333,9 +2397,71 @@ pub(super) fn rebuild(
             Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom: false, bottom_face: None, feed_height: None }
         }
     };
-    let waits =
-        left_over || (matches!(strategy, Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::Adaptive3d { .. }) && !moves.is_empty());
+    let waits = left_over || (r.kind.is_3d() && !moves.is_empty());
     Ok(Rebuilt { waits, both_ways, sketch, ..finish(original, strategy, gaps, &defaults)? })
+}
+
+/// The faces a 3D operation was picked to cut, and those it treats their own way.
+fn surface_groups(st: &ModelState, bodies: &[String], r: &Rebuild, gaps: &mut Vec<String>) -> Result<(Vec<String>, Vec<SurfaceGroup>), String> {
+    let (mut faces, mut surfaces) = (Vec::new(), Vec::new());
+    for group in &r.surfaces {
+        let off = group.wall_clearance.max(group.floor_clearance);
+        let (mut found, _, unmatched) = match_faces(st, bodies, &group.faces);
+        if unmatched > 0 {
+            gaps.push(format!("{unmatched} of {} faces picked to cut or keep off are not all on this model", group.faces.len()));
+        }
+        // A face in two groups stays in the first.
+        found.retain(|f| !faces.contains(f) && !surfaces.iter().any(|g: &SurfaceGroup| g.faces.contains(f)));
+        match group.mode {
+            SurfaceMode::Machine if !group.whole_model && found.is_empty() => {
+                return Err("none of the faces it was picked to cut are on this model".into());
+            }
+            SurfaceMode::Machine => faces.extend(found),
+            SurfaceMode::Avoid if !found.is_empty() => {
+                surfaces.push(SurfaceGroup { faces: found, role: SurfaceRole::Avoid { clearance: off } });
+                continue;
+            }
+            SurfaceMode::Avoid | SurfaceMode::Fixtures => {}
+        }
+        if off > 0.0 {
+            let what = if group.mode == SurfaceMode::Fixtures { "the fixtures" } else { "the part" };
+            gaps.push(format!("the {} it keeps clear of {what} was left out", mm(off)));
+        }
+    }
+    Ok((faces, surfaces))
+}
+
+/// The way most of the feed moves run seen along the tool, radians from +X in [0, pi); `None` when
+/// no one way has more than half of them.
+fn rows_along(moves: &[Move]) -> Option<f64> {
+    use std::f64::consts::PI;
+    /// One slot a degree, and this many beside it count as the same way.
+    const SLOTS: usize = 180;
+    const NEAR: usize = 2;
+    let mut slots = vec![[0.0f64; 2]; SLOTS];
+    let mut whole = 0.0;
+    for w in moves.windows(2).filter(|w| !matches!(w[1].kind, MoveKind::Rapid)) {
+        let (dx, dy) = (w[1].to[0] - w[0].to[0], w[1].to[1] - w[0].to[1]);
+        let run = dx.hypot(dy);
+        if !run.is_finite() || run < MATCH_TOL {
+            continue;
+        }
+        whole += run;
+        let way = dy.det_atan2(dx).rem_euclid(PI);
+        if let Some(slot) = slots.get_mut((way / PI * SLOTS as f64) as usize % SLOTS) {
+            // The way doubled, so one that wraps past half a turn is still beside its neighbours.
+            *slot = [slot[0] + run * (2.0 * way).det_cos(), slot[1] + run * (2.0 * way).det_sin()];
+        }
+    }
+    let about = |i: usize| {
+        (0..=2 * NEAR).fold([0.0; 2], |sum, k| {
+            let s = slots[(i + SLOTS + k - NEAR) % SLOTS];
+            [sum[0] + s[0], sum[1] + s[1]]
+        })
+    };
+    let size = |v: &[f64; 2]| v[0].hypot(v[1]);
+    let best = (0..SLOTS).map(about).max_by(|a, b| size(a).total_cmp(&size(b)))?;
+    (size(&best) > 0.5 * whole).then(|| (0.5 * best[1].det_atan2(best[0])).rem_euclid(PI))
 }
 
 /// The rebuilt operation in `original`'s frame, with the defaults it took named once.
