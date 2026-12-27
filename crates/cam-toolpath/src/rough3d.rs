@@ -2919,17 +2919,26 @@ impl<K: Regions + Sync> Job<'_, K> {
                 _ => continue,
             };
             for piece in above {
-                if !under.is_empty() && !crate::remaining::meet(self.kernel, std::slice::from_ref(piece), under).is_ok_and(|m| m.is_empty()) {
+                // Refused, the piece is told by its places below.
+                let over = if under.is_empty() { Ok(Vec::new()) } else { crate::remaining::meet(self.kernel, std::slice::from_ref(piece), under) };
+                if over.as_ref().is_ok_and(|m| !m.is_empty()) {
                     continue;
                 }
                 let (lo, hi) = extent_of(std::slice::from_ref(piece)).ok_or(ToolpathError::NoGeometry)?;
                 let apart = (0.5 * self.cutter.radius).max((hi[0] - lo[0]).max(hi[1] - lo[1]) / 16.0);
                 let count = |a: f64, b: f64| ((b - a) / apart).ceil().clamp(1.0, 64.0) as usize;
                 let (nx, ny) = (count(lo[0], hi[0]), count(lo[1], hi[1]));
-                for k in 0..nx * ny {
+                let place = |k: usize| {
                     let on = |a: f64, b: f64, i: usize, n: usize| a + (b - a) * (i as f64 + 0.5) / n as f64;
-                    let p = solidcraft_math::Vec2::new(on(lo[0], hi[0], k % nx, nx), on(lo[1], hi[1], k / nx, ny));
-                    let inside = |g: &Region2| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p));
+                    solidcraft_math::Vec2::new(on(lo[0], hi[0], k % nx, nx), on(lo[1], hi[1], k / nx, ny))
+                };
+                let within = |g: &Region2, p: solidcraft_math::Vec2| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p));
+                if over.is_err() && (0..nx * ny).map(place).any(|p| within(piece, p) && under.iter().any(|g| within(g, p))) {
+                    continue;
+                }
+                for k in 0..nx * ny {
+                    let p = place(k);
+                    let inside = |g: &Region2| within(g, p);
                     if !inside(piece) || !self.boundary.iter().any(inside) {
                         continue;
                     }
