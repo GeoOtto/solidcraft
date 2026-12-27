@@ -180,6 +180,31 @@ fn a_copy_posts_its_own_toolpaths_under_the_next_stage_and_number() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// An op's folder can be named with the part first, and the one there already is used: a try there
+/// is seen, and the op's programs aren't split over two folders.
+#[test]
+fn a_program_goes_into_the_op_folder_that_is_there_whichever_name_it_has() {
+    let (mut s, setup, _) = session_with_setup("OP50");
+    with_machine(&mut s, &setup);
+    let gcode = job_folder(&mut s, "nc-op-folder");
+    let own = gcode.join("700001_OP50");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("700001_OP50-1AR1.nc"), "%\nO05001 (700001_OP50-1AR1)\n%\n").unwrap();
+    let shown = |p: ProgramRow| p.folder;
+    let folder = Some(own.to_string_lossy().into_owned());
+    assert_eq!(shown(first_program(&s, &setup)), folder);
+    let r = post(&mut s, &setup, None);
+    assert_eq!(r["folder"].as_str(), folder.as_deref(), "{r}");
+    assert!(own.join("700001_OP50-1A.nc").is_file() && !gcode.join("OP50").exists());
+    assert_eq!(shown(program_rows(&s)[0].clone()), folder);
+    // With both there, the one a new folder is made as.
+    std::fs::create_dir(gcode.join("OP50")).unwrap();
+    let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "try_rough"}));
+    let new = gcode.join(&solidcraft_cam_sheet::naming::op_folder_names(&s.cam_job, 50, "OP50")[0]);
+    assert_eq!(r["folder"].as_str(), new.to_str(), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 #[test]
 fn what_is_typed_for_a_program_is_what_it_posts_with() {
     let (mut s, setup, _) = session_with_setup("OP50");

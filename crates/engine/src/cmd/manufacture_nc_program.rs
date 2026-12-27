@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{Value, json};
@@ -356,8 +357,11 @@ fn row(s: &Session, p: &NcProgram, now: &Made<'_>) -> ProgramRow {
     }
     row.folder = row.folder.or_else(|| {
         let op = super::manufacture_output::op_number(setup, &s.cam_job);
-        let lettered = naming::lettered_op(&s.cam_job, &setup.name, op);
-        super::manufacture_output::op_folder(&s.cam_job, op, lettered).map(|f| f.to_string_lossy().into_owned())
+        // Drawn often, and the folder can be on a slow network drive: a program that was posted
+        // says itself which folder is there, and one that wasn't is looked for once by its form.
+        let posted = p.last_post.as_ref().and_then(|l| l.files.first()).and_then(|f| Path::new(f).parent());
+        let there = |folder: &Path| if p.id.is_empty() { folder.is_dir() } else { posted == Some(folder) };
+        super::manufacture_output::op_folder(&s.cam_job, op, &setup.name, there).map(|f| f.to_string_lossy().into_owned())
     });
     row
 }

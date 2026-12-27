@@ -175,10 +175,10 @@ pub(super) fn program_names(s: &Session, setup: &Setup, program: Option<&str>, a
             own.or_else(|| {
                 let of = m.setups.iter().find(|y| y.id == x.setup)?;
                 let op = op_number(of, &s.cam_job);
-                let lettered = naming::lettered_op(&s.cam_job, &of.name, op);
                 // With no job's folder it is asked for at the post, once for each op.
-                let asked = || op.map(|op| naming::op_folder_name(op, lettered).into());
-                super::manufacture_output::op_folder(&s.cam_job, op, lettered).or_else(asked)
+                let asked = || op.map(|op| naming::op_folder_names(&s.cam_job, op, &of.name)[0].clone().into());
+                // Two setups of one op get the same answer, so the disk isn't read for it.
+                super::manufacture_output::op_folder(&s.cam_job, op, &of.name, |_| false).or_else(asked)
             })
         };
         let twin = |x: &&NcProgram| {

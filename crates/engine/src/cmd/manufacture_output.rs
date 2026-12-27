@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use solidcraft_cam_fixture::StockBox;
 pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
-use solidcraft_cam_sheet::job_file::JobOp;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
@@ -1416,11 +1415,14 @@ pub fn next_op_number(s: &Session, first: u32) -> u32 {
 /// `OP<n>` ones.
 pub(super) const NO_OP_FOLDER: &str = "No op number";
 
-/// The op's folder in the job's sheet folder (`OP50`, `OP50.a` for a `lettered` op, or
-/// [`NO_OP_FOLDER`] with no op number); `None` when the job has no sheet folder.
-pub(super) fn op_folder(job: &JobContext, op: Option<u32>, lettered: Option<&JobOp>) -> Option<PathBuf> {
-    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| naming::op_folder_name(op, lettered));
-    job.sheet_folder.as_deref().map(|base| Path::new(base).join(name))
+/// The op's folder in the job's sheet folder ([`naming::op_folder_names`], or [`NO_OP_FOLDER`]
+/// with no op number); `None` when the job has no sheet folder. The one that is `there` already is
+/// used whichever name it has, so an op's programs are never split over two folders.
+pub(super) fn op_folder(job: &JobContext, op: Option<u32>, setup_name: &str, there: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let base = Path::new(job.sheet_folder.as_deref()?);
+    let Some(op) = op else { return Some(base.join(NO_OP_FOLDER)) };
+    let [new, other] = naming::op_folder_names(job, op, setup_name).map(|name| base.join(name));
+    Some(if new != other && !there(&new) && there(&other) { other } else { new })
 }
 
 /// Where a post writes: the program file and the folder it is in. `path` wins; else `folder`, the
@@ -1543,7 +1545,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let op = op_number(&setup, &s.cam_job);
     let units = sheet_units(s, r.dual_units);
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
-    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| op_folder(&s.cam_job, op, lettered.as_ref()));
+    let ops_folder = saved.as_ref().and_then(|p| p.folder.as_ref().map(PathBuf::from)).or_else(|| op_folder(&s.cam_job, op, &setup.name, Path::is_dir));
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let asked = r.program_number.or_else(|| saved.as_ref().and_then(|p| p.number));

@@ -76,9 +76,32 @@ fn a_lettered_op_is_read_from_the_setups_name_and_has_its_own_folder() {
         let found = read(name, op);
         assert_eq!(found, None, "{name} {op:?}");
     }
-    assert_eq!(op_folder_name(50, lettered_op(&job, "OP50.a", None)), "OP50.A");
-    assert_eq!(op_folder_name(50, None), "OP50");
+    assert_eq!(op_folder_names(&job, 50, "OP50.a"), ["OP50.A", "7501-201.a_OP50"]);
+    assert_eq!(op_folder_names(&job, 50, "OP50"), ["OP50", "7501-201_OP50"]);
     assert_eq!(part_with_letter("7501-201", "B").as_deref(), Some("7501-201.b"));
     assert_eq!(part_with_letter("7501-201.50", "b").as_deref(), Some("7501-201.50.b"), "a number is not a piece's letter");
     assert_eq!(part_with_letter("7501-201.a", "b"), None);
+}
+
+#[test]
+fn an_op_folder_can_carry_the_part_like_its_program() {
+    let job = |part: &str, folder: Option<&str>, letter: Option<&str>| JobContext {
+        part_number: Some(part.into()),
+        sheet_folder: folder.map(str::to_string),
+        ops: letter.map(|l| JobOp { op: 50, letter: Some(l.into()), ..JobOp::default() }).into_iter().collect(),
+        ..JobContext::default()
+    };
+    let part = |j: &JobContext, setup: &str| folder_names(j, 50, setup, true);
+    // The part as the program has it; its revision, stage and try stay out.
+    let k = job("FAL1-7501-201", Some(r"K:\Current Projects\Falcon\7501-201\G-Code"), None);
+    assert_eq!(part(&k, "7501-201_OP50-2BR3"), ["7501-201_OP50", "OP50"]);
+    assert_eq!(part(&k, "Setup 1"), ["7501-201_OP50", "OP50"]);
+    // A fixture's own program has its own folder.
+    assert_eq!(part(&k, "7501-201-FX50_OP50-1A"), ["7501-201-FX50_OP50", "OP50"]);
+    // Two pieces of a part never share one, also when the part's number ends in a letter already.
+    assert_eq!(part(&job("7501-201", None, Some("B")), "OP50.b"), ["7501-201.b_OP50", "OP50.B"]);
+    assert_eq!(part(&job("7501-201.a", None, Some("B")), "OP50.b"), ["7501-201.a_OP50.B", "OP50.B"]);
+    // Characters Windows refuses, and no part at all.
+    assert_eq!(part(&job("7501/201", None, None), "OP50"), ["7501-201_OP50", "OP50"]);
+    assert_eq!(part(&job(" ", None, None), "OP50"), ["OP50", "OP50"]);
 }

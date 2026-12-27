@@ -2,7 +2,7 @@
 //! opened for a ProShop job. The names themselves are the shop's program-name standard, read and
 //! numbered in [`crate::filing`]; this picks the part, op and ending for one setup.
 
-use crate::filing::{ProgramName, is_fixture_program, parse_program_name};
+use crate::filing::{ProgramName, file_stem, is_fixture_program, parse_program_name};
 use crate::job::JobContext;
 use crate::job_file::JobOp;
 
@@ -72,10 +72,34 @@ pub fn lettered_op<'a>(job: &'a JobContext, setup_name: &str, op: Option<u32>) -
     })
 }
 
-/// The name of the folder a setup's programs go in, inside the job's `G-Code` folder: `OP50`, or
-/// `OP50.a` for a lettered op, spelled as the shop's system has it.
-pub fn op_folder_name(op: u32, lettered: Option<&JobOp>) -> String {
-    lettered.map_or_else(|| format!("OP{op}"), |o| format!("OP{}", o.number()))
+/// Whether a new op folder is named with the part first, like the program in it. Off while the
+/// shop's system lists only folders that start with `OP`.
+const PART_ON_NEW_FOLDERS: bool = false;
+
+/// The two names the folder of a setup's programs can have inside the job's `G-Code` folder: first
+/// the one a new folder gets, then the one it may have already. They are `OP50` (`OP50.a` for a
+/// lettered op, spelled as the shop's system has it) and the program's own part and op,
+/// `7501-201_OP50` (`7501-201.a_OP50`), without its revision or try, which change while the folder
+/// stays. Both are the plain one when the job has no part.
+pub fn op_folder_names(job: &JobContext, op: u32, setup_name: &str) -> [String; 2] {
+    folder_names(job, op, setup_name, PART_ON_NEW_FOLDERS)
+}
+
+fn folder_names(job: &JobContext, op: u32, setup_name: &str, part_first: bool) -> [String; 2] {
+    let lettered = lettered_op(job, setup_name, Some(op));
+    let number = lettered.map_or_else(|| op.to_string(), JobOp::number);
+    let plain = format!("OP{number}");
+    let part = part_for_name(job.sheet_folder.as_deref(), job.part_number.as_deref());
+    let with_part = part.and_then(|part| {
+        // A part that already ends in a piece's letter keeps the op's letter on the op.
+        let own = match lettered.and_then(|o| o.letter.as_deref()) {
+            Some(letter) => part_with_letter(&part, letter).map_or_else(|| format!("{part}_{plain}"), |p| format!("{p}_OP{op}")),
+            None => format!("{}_{plain}", setup_program(&part, op, setup_name, false).0.part),
+        };
+        file_stem(&own)
+    });
+    let with_part = with_part.unwrap_or_else(|| plain.clone());
+    if part_first { [with_part, plain] } else { [plain, with_part] }
 }
 
 /// The part's design folder, `<part>\CAM_Data`, beside the job's `G-Code` sheet folder, written
