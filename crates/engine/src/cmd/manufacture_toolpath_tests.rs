@@ -8017,6 +8017,11 @@ fn a_height_that_does_not_read_is_closed_in_on() {
     let (good, gaps) = super::read_close(&at, from(0.03, 1.0)).expect("reads");
     assert!((0.0298..=0.03).contains(&(good[good.len() - 1].0 / IN)), "{good:?}");
     assert_eq!(gaps.len(), 1);
+    // Refused at two heights a little apart: what lies between them is read, not left out.
+    let two = |z: f64| if [0.01, 0.0125].iter().any(|h| (z / IN - h).abs() < 1e-4) { Err("refused".to_string()) } else { Ok(()) };
+    let (good, gaps) = super::read_close(&at, two).expect("reads");
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(good.iter().any(|(z, ())| (0.0105..=0.012).contains(&(z / IN))), "{good:?}");
     // None reads: the refusal itself.
     assert_eq!(super::read_close(&at, from(-1.0, 1.0)).map(|_| ()), Err("refused".to_string()));
 }

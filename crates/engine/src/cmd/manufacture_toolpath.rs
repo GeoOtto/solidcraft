@@ -3513,6 +3513,9 @@ const READ_CLOSE: f64 = 0.005;
 /// The tallest stretch (mm, .001 in) left unread without a word: two reads that close on either
 /// side leave nothing a cutter would show.
 const UNREAD_SAID: f64 = 0.0254;
+/// Most heights tried inside one stretch that is still unread, each half [`UNREAD_SAID`] from the next
+/// where they reach.
+const GAP_READS: f64 = 16.0;
 /// Heights in a red line are read by the shop, in inches.
 const MM_PER_INCH: f64 = 25.4;
 
@@ -3571,9 +3574,24 @@ fn read_close<T: Send>(
         (_, None, Some(e)) => return Err(e),
         _ => {}
     }
-    gaps.retain(|(lo, hi)| hi - lo > UNREAD_SAID);
+    // Coming closer stops at the first height refused from either side: what lies between may read.
+    let mut unread = Vec::new();
+    for (lo, hi) in gaps {
+        let steps = ((hi - lo) / (0.5 * UNREAD_SAID)).ceil().clamp(1.0, GAP_READS) as usize;
+        let inside = |i: usize| lo + (hi - lo) * (i + 1) as f64 / steps as f64;
+        let tried = if hi - lo > UNREAD_SAID { steps - 1 } else { 0 };
+        let between = solidcraft_cam_par::try_map(tried, |i| -> std::result::Result<_, String> { Ok(read(inside(i)).ok().map(|t| (inside(i), t))) })?;
+        let mut under = lo;
+        for (z, t) in between.into_iter().flatten() {
+            unread.push((under, z));
+            under = z;
+            good.push((z, t));
+        }
+        unread.push((under, hi));
+    }
+    unread.retain(|(lo, hi)| hi - lo > UNREAD_SAID);
     good.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok((good, gaps))
+    Ok((good, unread))
 }
 
 /// The lowest of the picked edges' `heights`, when they are not all at one height.

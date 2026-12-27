@@ -375,9 +375,9 @@ fn apart<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<bool, T
 /// How many refused joins are met before the rest is kept apart without trying: a refusal is slow.
 const JOINS_REFUSED: usize = 4;
 
-/// `regions` (overlapping or not) grown by `by`: together, else one at a time. The second is whether
-/// one could not be grown at all, and is missing.
-fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Result<(Vec<Vec<Region2>>, bool), ToolpathError> {
+/// `regions` (overlapping or not) grown by `by`: together, else one at a time, else with
+/// its crumbs apart. The second is whether one could not be grown at all, and is missing.
+pub(crate) fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Result<(Vec<Vec<Region2>>, bool), ToolpathError> {
     let (mut out, mut lost) = (Vec::new(), false);
     for set in sets {
         match offset_regions(kernel, &set, by) {
@@ -387,8 +387,12 @@ fn grown_apart<K: Regions>(kernel: &K, sets: Vec<Vec<Region2>>, by: f64) -> Resu
                     match offset_regions(kernel, std::slice::from_ref(r), by) {
                         Ok(grown) => out.push(grown),
                         Err(ToolpathError::Kernel(why)) => {
-                            log::warn!("an outline to keep off could not be grown by {by:.6} mm: {why}");
-                            lost = true;
+                            let apart = crate::crumbs::grown_without(kernel, r, by);
+                            if apart.is_none() {
+                                log::warn!("an outline to keep off could not be grown by {by:.6} mm: {why}");
+                            }
+                            lost |= apart.is_none();
+                            out.extend(apart.into_iter().flatten());
                         }
                         Err(e) => return Err(e),
                     }

@@ -36,6 +36,7 @@ mod clip;
 mod close;
 pub mod comp;
 pub mod contour;
+mod crumbs;
 mod dilate;
 pub mod drill;
 pub mod engagement;

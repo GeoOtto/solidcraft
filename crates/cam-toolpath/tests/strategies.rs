@@ -9692,14 +9692,57 @@ fn bodies_whose_outlines_the_kernel_cannot_join_are_kept_off_all_the_same() {
 
 #[test]
 fn a_body_whose_outline_cannot_be_grown_is_named_in_red_and_the_contour_is_cut() {
-    // An outline that crosses itself, and no booleans: nothing says where the tool must not go.
-    let tie = poly(&[(80.0, 40.0), (115.0, 65.0), (115.0, 40.0), (80.0, 65.0)]);
-    let other = Obstacle { regions: vec![region(tie, vec![])], ..other_part("Tie", [80.0, 40.0, -20.0], [115.0, 65.0, 0.0]) };
-    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], other_parts: vec![other], ..Default::default() };
-    let tp = generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap();
+    let with = |outline: &[(f64, f64)]| {
+        let other = Obstacle { regions: vec![region(poly(outline), vec![])], ..other_part("Tie", [80.0, 40.0, -20.0], [115.0, 65.0, 0.0]) };
+        let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], other_parts: vec![other], ..Default::default() };
+        generate(&no_booleans(), &setup(), &op(contour_outside(passes(0.0, -5.0, 5.0, 4.0))), &tool(), &geo).unwrap()
+    };
+    // One that crosses itself, of more sides than are looked through: nothing says where the tool must not go.
+    let tie = [(80.0, 40.0), (115.0, 65.0), (115.0, 40.0), (80.0, 65.0)];
+    let short = |i: usize| {
+        let (a, b, t) = (tie[i / 260], tie[(i / 260 + 1) % 4], (i % 260) as f64 / 260.0);
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+    };
+    let tp = with(&(0..1040).map(short).collect::<Vec<_>>());
     assert!(tp.moves.iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9), "nothing cut");
     let named: Vec<&Finding> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::PartNotKept { body, .. } if body == "Tie")).collect();
     assert!(named.len() == 1 && named[0].kind.holds_post(), "{:?}", tp.findings);
+    // With its four sides it is kept off all the same, both its halves.
+    let tp = with(&tie);
+    assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { .. })), "{:?}", tp.findings);
+    let r = tool().diameter / 2.0;
+    let sides = [((80.0, 40.0), (115.0, 65.0)), ((115.0, 65.0), (115.0, 40.0)), ((115.0, 40.0), (80.0, 65.0)), ((80.0, 65.0), (80.0, 40.0))]
+        .map(|(a, b)| Seg2::Line { a: v(a.0, a.1), b: v(b.0, b.1) });
+    let deep: Vec<Vec2> = tp.moves.iter().filter(|m| m.to[2] < -4.9).map(|m| v(m.to[0], m.to[1])).collect();
+    let near = |p: &Vec2| sides.iter().map(|s| (s.point_at(s.closest_param(*p)) - *p).len()).fold(f64::MAX, f64::min);
+    assert!(!deep.is_empty() && deep.iter().all(|p| near(p) > r - 0.02), "{:?}", deep.iter().map(near).fold(f64::MAX, f64::min));
+}
+
+#[test]
+fn an_outline_shaped_like_a_figure_eight_is_kept_off_in_the_middle_of_both_its_halves() {
+    // Gone round one way and then the other, the halves' areas come to nothing. The big ones have room for
+    // the whole tool in the middle.
+    for size in [1.0, 3.0] {
+        let (x0, x1, y0, y1) = (80.0, 80.0 + 35.0 * size, 25.0 - 12.5 * size, 25.0 + 12.5 * size);
+        let tie = [(x0, y0), (x1, y1), (x1, y0), (x0, y1)];
+        let other = Obstacle { regions: vec![region(poly(&tie), vec![])], ..other_part("Tie", [x0, y0, -20.0], [x1, y1, 0.0]) };
+        let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 88.0, 50.0), vec![])], other_parts: vec![other], ..Default::default() };
+        let o = op(contour_outside(passes(0.0, -5.0, 5.0, 4.0)));
+        for tp in [generate(&K, &setup(), &o, &tool(), &geo), generate(&no_booleans(), &setup(), &o, &tool(), &geo)] {
+            let tp = tp.unwrap();
+            assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::PartNotKept { .. })), "{size}: {:?}", tp.findings);
+            let (half, middle, r) = (17.5 * size, x0 + 17.5 * size, tool().diameter / 2.0);
+            let inside = |p: Vec2| p.x > x0 && p.x < x1 && (p.y - 25.0).abs() < 12.5 * size * (p.x - middle).abs() / half;
+            let sides = [((x0, y0), (x1, y1)), ((x1, y1), (x1, y0)), ((x1, y0), (x0, y1)), ((x0, y1), (x0, y0))]
+                .map(|(a, b)| Seg2::Line { a: v(a.0, a.1), b: v(b.0, b.1) });
+            let deep: Vec<Vec2> = tp.moves.iter().filter(|m| m.to[2] < -4.9).map(|m| v(m.to[0], m.to[1])).collect();
+            assert!(!deep.is_empty(), "{size}: nothing cut");
+            for p in deep {
+                let near = sides.iter().map(|s| (s.point_at(s.closest_param(p)) - p).len()).fold(f64::MAX, f64::min);
+                assert!(!inside(p) && near > r - 0.02, "{size}: {p:?} is {near} from the sides");
+            }
+        }
+    }
 }
 
 #[test]
