@@ -971,15 +971,14 @@ mod tests {
     }
 
     /// A posted inch arc's ends sit on its circle only to the program's last place: this one
-    /// (`G02 X1.2496 Y-0.9472 I-0.1094 J-0.2249` from X1.1151 Y-0.777, radius 0.25 in) is
-    /// 0.0035 mm off, past the 0.003 mm allowed on its size
-    /// alone. With the program's 4-place inch step it is followed; with no step known, and with
+    /// (`G02 X0.8161 Y-0.9895 I0.012 J0.1093` from X0.8992 Y-1.1544, radius 0.11 in) is 0.0052 mm
+    /// off, past the 0.0028 mm allowed on its size alone. With the program's 4-place inch step it is followed; with no step known, and with
     /// its end half a thousandth out along the radius, it is named, not guessed.
     #[test]
     fn a_posted_inch_arc_is_followed_within_the_programs_own_rounding() {
         let inch = |v: f64| v * 25.4;
-        let (sx, sy) = (1.1151, -0.777);
-        let center = [inch(sx - 0.1094), inch(sy - 0.2249), 0.0];
+        let (sx, sy) = (0.8992, -1.1544);
+        let center = [inch(sx + 0.012), inch(sy + 0.1093), 0.0];
         let posted = |end: [f64; 2], resolution: f64| {
             let mut p = program(vec![
                 mv(1, NcMotionKind::Linear, work(G54), xyz(inch(sx), inch(sy), 0.0), None),
@@ -989,11 +988,11 @@ mod tests {
             run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -300.0])], 0.0))
         };
         let step = inch(0.0001);
-        let r = posted([1.2496, -0.9472], step);
+        let r = posted([0.8161, -0.9895], step);
         assert!(r.not_checked.is_empty() && r.samples.len() > 2, "{:?}", r.not_checked);
-        let r = posted([1.2496, -0.9472], 0.0);
+        let r = posted([0.8161, -0.9895], 0.0);
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
-        let r = posted([1.2496 + 0.00049, -0.9472 + 0.00011], step);
+        let r = posted([0.8161 - 0.00043, -0.9895 + 0.00025], step);
         assert_eq!(r.not_checked.first().map(|n| n.why.as_str()), Some("an arc whose ends are not on one circle"));
     }
 

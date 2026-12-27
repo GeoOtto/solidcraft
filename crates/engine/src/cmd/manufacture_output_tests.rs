@@ -2114,7 +2114,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         went_in: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
-    assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, 0.1000 in deep", true));
+    assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
 }
 
 #[test]
