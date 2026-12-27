@@ -92,6 +92,14 @@ fn made(s: &Session, op_id: &str) -> Result<Option<(Toolpath, Vec<String>)>, Str
     generate_3d(&st, &mfg.setups, setup, op, tool, None, Stop::NEVER)
 }
 
+/// Why the operation cut nothing: it has a toolpath with no moves and one red line.
+fn refused(s: &Session, op_id: &str) -> String {
+    let (t, _) = made(s, op_id).unwrap().unwrap();
+    assert!(t.moves.is_empty() && t.findings.len() == 1, "{:?}", t.findings);
+    let FindingKind::NotMade { why, .. } = &t.findings[0].kind else { panic!("{:?}", t.findings) };
+    why.clone()
+}
+
 /// Fixtures read once the passes are made, with a stop asked for at that read when `ask` is set.
 struct StopAtFixtures {
     ask: bool,
@@ -2527,7 +2535,7 @@ fn a_box_round_a_picked_body_holds_the_tool_and_follows_the_body() {
         assert!(b[0] > 2.99 && b[1] < 16.01 && b[2] > 2.99 && b[3] < 18.01, "outside its box: {b:?}");
         assert!(b[1] - b[0] > 10.0 && b[3] - b[2] > 10.0, "only part of its box: {b:?}");
         let gone = add_op(&mut s, &setup, held(kind, [0.0, 0.0, -4.0, -4.0]));
-        assert!(made(&s, &gone).unwrap_err().contains("nothing is left"));
+        assert!(refused(&s, &gone).contains("nothing is left"));
     }
     let op = s.doc.manufacture.setups[0].operations[0].id.clone();
     let on_screen = |s: &crate::Session| super::super::manufacture_toolpath::shown_toolpaths(s).iter().any(|t| t.operation == op);
@@ -2587,7 +2595,7 @@ fn a_sketched_boundary_holds_the_tool_and_follows_the_sketch() {
     run(&mut s, "sketch.line", json!({"points": [[0, 0], [3, 0]]}));
     run(&mut s, "sketch.finish", json!({}));
     assert!(!current(&s), "still current with its sketch changed");
-    assert!(made(&s, &op).unwrap_err().contains("doesn't close"));
+    assert!(refused(&s, &op).contains("doesn't close"));
 }
 
 /// The outline of a picked face holds the tool as the part's own outline does: its center goes past the
@@ -2831,7 +2839,7 @@ fn a_finish_on_a_body_in_place_of_the_part_rapids_over_the_real_part() {
     assert!(one.findings.iter().any(|f| matches!(&f.kind, FindingKind::ModelBodyLeftOut { body, .. } if body == "Part")), "{:?}", one.findings);
     assert!(across(&one).is_infinite() && cuts(&one) > 5, "{} {}", across(&one), cuts(&one));
     run(&mut s, "cam.operation.update", json!({"operation": held, "kind": parallel(&mixed[1..])}));
-    assert!(made(&s, &held).is_err_and(|why| why.contains("none of the picked faces")));
+    assert!(refused(&s, &held).contains("none of the picked faces"));
 }
 
 /// A holder that clears the body machined but not the part it stands in for stays off the part: beside a

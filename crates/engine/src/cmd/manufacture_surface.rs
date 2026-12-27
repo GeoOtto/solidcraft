@@ -148,7 +148,7 @@ pub(crate) fn generate_3d_with(
     }
 }
 
-/// The toolpath of an operation that could not be made: no moves, and one finding saying why.
+/// The toolpath of an operation that could not be made: no moves, and one finding saying why, red.
 fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
     let (spindle_rpm, coolant) = Feeds::of(op, tool).map_or((op.spindle_rpm, op.coolant), |f| (f.spindle_rpm, f.coolant));
     let work_plane = match &op.kind {
@@ -163,7 +163,7 @@ fn nothing_made(op: &Operation, tool: &Tool, why: &str) -> Toolpath {
         coolant,
         work_plane,
         moves: Vec::new(),
-        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) }],
+        findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why: text, lengths: Vec::new() } }],
         control_profile: None,
     }
 }
