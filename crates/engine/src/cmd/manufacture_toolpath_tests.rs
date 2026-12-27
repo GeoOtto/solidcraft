@@ -206,6 +206,21 @@ fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
     }
     // Nor does a top the stock is cleared round.
     assert_eq!(left(&mut s, "adaptive2d", &top, 2.0, true), Vec::<String>::new());
+    // Set .010 in into that floor on purpose, in red: its open ends are still run off.
+    let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
+    let mut p = passes(20.0, 14.746);
+    p["height_refs"] = json!({"top": absolute(20.0), "bottom": into, "clearance": absolute(35.0), "retract": absolute(25.0)});
+    for kind in [json!({"strategy": "pocket2d"}), json!({"strategy": "adaptive2d", "optimal_load": 1.0, "from_outside": false})] {
+        let mut kind = kind;
+        (kind["kind"], kind["faces"], kind["passes"]) = (json!("three_axis"), json!([floor]), p.clone());
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        assert_eq!(found.iter().filter(|(kind, _)| kind == "part_not_kept").count(), 1, "{found:?}");
+        let ys: Vec<f64> = moves_of(&mut s, &op).iter().filter(|m| (m.to[2] - 14.746).abs() < 1e-6).map(|m| m.to[1]).collect();
+        let (y0, y1) = ys.iter().fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
+        assert!(y1 - y0 > 40.0, "{y0} {y1}");
+    }
 }
 
 #[test]
@@ -422,6 +437,36 @@ fn from_outside_clears_an_inside_corner_radius_of_the_picked_top() {
     // The tool's 5 mm radius in the 10 mm corner: its center runs 5 round (40, 40).
     let at = 40.0 - 5.0 * std::f64::consts::FRAC_1_SQRT_2;
     assert!(deep_near(&moves_of(&mut s, &op), at, at, 0.5), "stock stands in the inside corner: {g}");
+}
+
+/// A slot across the part cut .010 in into its floor on purpose: where an open end slopes out below
+/// the floor, the part stands past it and the end is cut as a wall, and one line says so with its
+/// place. An upright end says nothing.
+#[test]
+fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
+    for sloped in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        if sloped {
+            let up = json!({"origin": [0, 0, 20], "normal": [0, 0, 1]});
+            run(&mut s, "solid.draft", json!({"faces": [[30, 0, 10]], "angle": "10 deg", "neutral": up}));
+        }
+        run(&mut s, "solid.box", json!({"length": 20, "width": 70, "height": 5, "corner": [20, -15, 15], "operation": "cut", "targets": ["Part"]}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9));
+        let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+        let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
+        let mut p = passes(20.0, 14.746);
+        p["height_refs"] = json!({"top": absolute(20.0), "bottom": into, "clearance": absolute(35.0), "retract": absolute(25.0)});
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let said = found.iter().filter(|f| format!("{:?}", f.kind).contains("stands out past this open side")).count();
+        assert_eq!(said, usize::from(sloped), "{found:?}");
+    }
 }
 
 #[test]
@@ -1036,6 +1081,15 @@ fn a_blind_pockets_edges_clear_its_floor() {
             assert_eq!(reach, None, "{strategy:?} {pick}");
         }
     }
+    // Nor under a slot open at both ends, by an edge of its floor.
+    run(&mut s, "solid.box", json!({"length": 10, "width": 50, "height": 5, "corner": [31, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    let foot = edge_where(&s, |p| (p.x - 31.0).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6);
+    for strategy in EDGE_STRATEGIES {
+        let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&foot], (20.0, 13.0));
+        let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } | FindingKind::NotMade { why, .. } if why.contains("bottom is below the floor"));
+        assert!(found.iter().any(said), "{strategy:?}: {found:?}");
+        assert_eq!(reach, None, "{strategy:?}");
+    }
 }
 
 /// An opening the tool is too big for, picked beside one it cuts, is said in red (Verify Vera,
@@ -1441,6 +1495,31 @@ fn an_open_chain_with_metal_on_both_sides_is_left_out_red() {
     );
     let notes = findings_of(&mut s, &op);
     assert!(notes.iter().any(|(k, t)| k == "pick_left_out" && t.contains("metal on both sides")), "{notes:?}");
+}
+
+/// From outside, with the bottom set below the floor inside a picked edge: an edge names no floor to
+/// cut into, so nothing is cut there and it says to raise the bottom, for a floor closed in by walls
+/// and for one open on three sides. At its floor each is cleared.
+#[test]
+fn from_outside_an_edge_whose_floor_is_over_the_bottom_is_left_out_and_said() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 15, "width": 50, "height": 15, "corner": [50, -5, 5], "operation": "cut", "targets": ["Part"]}));
+    for (y, floor) in [(10.0, 15.0), (0.0, 5.0)] {
+        let edge = level_edge_at(&s, y, floor);
+        for (bottom, cut) in [(floor, true), (floor - 2.0, false)] {
+            let mut kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [edge], "passes": passes(20.0, bottom)});
+            kind["optimal_load"] = json!(1.0);
+            kind["from_outside"] = json!(true);
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found = g["generated"][0]["findings"].to_string();
+            assert_eq!(found.contains("raise the bottom to that floor"), !cut, "edge at Y {y}, bottom {bottom}: {found}");
+            let low = moves_of(&mut s, &op).iter().any(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }));
+            assert_eq!(low, cut, "edge at Y {y}, bottom {bottom}: {found}");
+            // Else the next one says that this one was not made.
+            run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        }
+    }
 }
 
 /// Millimetres in an inch: the look-alike parts below are sized in inches.

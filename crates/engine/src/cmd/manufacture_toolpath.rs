@@ -606,6 +606,40 @@ fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, 
     (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
 }
 
+/// A note for each picked floor of `cut_into` (its body, height and outline) that the part spreads
+/// out from below, past a side no wall stands on: a sloped open end, or a step under the floor. The
+/// toolpath stops there as at a wall, which nothing else says. `part` is what the tool is kept off at
+/// the depth `bottom`.
+fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Region2)], part: &[Obstacle], bottom: f64) -> Vec<Finding> {
+    use solidcraft_cam_toolpath::offset::offset_regions;
+    use solidcraft_kernel_api::BoolOp;
+    // Past a side by this much (mm) is past the part's own reading, which is never cut as a wall.
+    const PAST: f64 = 0.05;
+    // Less of it than this (square mm) is a corner, not a side.
+    const CORNER: f64 = 0.1;
+    let boolean = |a: &[Region2], b: &[Region2], op| Solidcore.region_boolean(a, b, op, 1e-6).ok();
+    let kept = |(body, floor, region): &(String, f64, Region2)| -> Option<Finding> {
+        let b = st.body(body)?;
+        let below: Vec<Region2> = part.iter().filter(|o| o.name == *body && o.top > bottom + 1e-6).flat_map(|o| o.regions.iter().cloned()).collect();
+        let outline = [Region2 { outer: region.outer.clone(), holes: Vec::new() }];
+        let round = |by: f64| offset_regions(&Solidcore, &outline, by).ok();
+        let band = boolean(&boolean(&round(3.0 * PAST)?, &round(PAST)?, BoolOp::Cut)?, &below, BoolOp::Intersect)?;
+        if band.is_empty() {
+            return None;
+        }
+        let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+        let walls = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]).ok()?;
+        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, 4.0 * PAST).ok()? };
+        let past = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
+        let side = past.iter().find(|r| region_area(r) > CORNER)?;
+        let at = side.outer.segs.first().map(solidcraft_math::Seg2Geom::start)?;
+        let text =
+            "Below the floor you picked, the part stands out past this open side, so the side was cut as a wall. Check the stock left along it";
+        Some(Finding { at: [at.x, at.y, bottom], kind: FindingKind::note(text, &[]) })
+    };
+    cut_into.iter().filter_map(kept).collect()
+}
+
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
 /// part that stays.
@@ -635,8 +669,13 @@ pub(crate) struct FloorPicks {
     pub(crate) left_out: Vec<(String, String)>,
     /// Openings wider below than the tool reaches from above, each at a point of it.
     narrower_above: Vec<[f64; 3]>,
-    /// The red lines for the heights over an opening where the part could not be read.
+    /// The red lines for the heights over an opening where the part could not be read, and for the
+    /// floors cut into on purpose.
     unread: Vec<Finding>,
+    /// How many of `unread` are floors cut into.
+    cut_into: usize,
+    /// Their open areas: the body, the floor's height and its outline.
+    cut_floors: Vec<(String, f64, Region2)>,
 }
 
 /// Reads the picked `faces` (floors, or edges of an opening) to clear down to the bottom of `passes`.
@@ -672,6 +711,8 @@ fn floor_picks_read(
         left_out: Vec::new(),
         narrower_above: Vec::new(),
         unread: Vec::new(),
+        cut_into: 0,
+        cut_floors: Vec::new(),
     };
     for reference in faces {
         if names_edge(st, bodies, reference) {
@@ -714,8 +755,13 @@ fn floor_picks_read(
             let into = cut_into(st, bodies, passes, b, i).filter(|_| over && !from_outside);
             Ok((regions, found, b, z, stays, into))
         }) {
-            Ok((regions, sides, b, z, stays, into)) => {
+            Ok((regions, mut sides, b, z, stays, into)) => {
                 if let Some(under) = into {
+                    out.cut_into += 1;
+                    for (side, r) in sides.iter_mut().zip(&regions).filter(|(side, _)| **side == FloorSides::Open) {
+                        *side = FloorSides::CutInto;
+                        out.cut_floors.extend(z.map(|z| (b.name.clone(), z, r.clone())));
+                    }
                     let why = format!("The bottom is set {:.4} in below the floor you picked, so the cut goes into that floor", under / MM_PER_INCH);
                     out.unread.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
                 }
@@ -866,7 +912,7 @@ fn fit_of(
             let read = floor_picks(st, bodies, frame, tool, faces, from_outside, passes);
             areas.extend(read.regions.into_iter().zip(read.floors).map(|(r, sides)| match sides {
                 FloorSides::Outline if from_outside => (r, Side::Outside, None),
-                FloorSides::Open => (r, Side::Inside, Some(passes.bottom)),
+                FloorSides::Open | FloorSides::CutInto => (r, Side::Inside, Some(passes.bottom)),
                 _ => (r, Side::Inside, None),
             }));
         }
@@ -3697,6 +3743,7 @@ fn geometry(
             g.regions = read.regions;
             g.floors = read.floors;
             g.floor_heights = read.heights;
+            let (floors_cut_into, cut_floors) = (read.cut_into, read.cut_floors);
             if read.stays {
                 let text = "The bottom is below the floor you picked, so From outside clears the stock around the part and leaves that floor. To cut the floor, set the bottom to it";
                 read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
@@ -3717,7 +3764,7 @@ fn geometry(
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
             // A floor with open sides is run off them up to the same prisms.
-            let open = g.floors.contains(&FloorSides::Open);
+            let open = g.floors.iter().any(|f| f.run_off());
             if (from_outside || open) && !faces.is_empty() {
                 let instead = match open {
                     true => "so its open sides were cut as walls",
@@ -3737,11 +3784,14 @@ fn geometry(
                         Err(e) => read_notes.push(not_kept(name, format!("{name}'s shape could not be read ({e}), {instead}"))),
                     }
                 }
-                // Nothing to say where the part stands: no floor is run off its open sides.
-                if read_notes.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })) {
-                    for f in g.floors.iter_mut().filter(|f| **f == FloorSides::Open) {
+                // Nothing to say where the part stands: no floor is run off its open sides. A floor
+                // cut into on purpose is said the same way, but the part was read.
+                if read_notes.iter().filter(|f| matches!(f.kind, FindingKind::PartNotKept { .. })).count() > floors_cut_into {
+                    for f in g.floors.iter_mut().filter(|f| f.run_off()) {
                         *f = FloorSides::Closed;
                     }
+                } else {
+                    read_notes.extend(open_ends_kept(st, frame, &cut_floors, &g.obstacles, passes.bottom));
                 }
             }
         }

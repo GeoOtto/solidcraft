@@ -9530,6 +9530,135 @@ fn open_floor(floor: Region2, walls: Vec<Region2>) -> (Setup, Geometry) {
     (setup, Geometry { regions: vec![floor], floors: vec![solidcraft_cam_toolpath::FloorSides::Open], obstacles, ..Default::default() })
 }
 
+/// A floor whose bottom is set .25 below it on purpose is still cleared off its open ends:
+/// the metal under it is what is cut, not a wall. What stands beside it is kept,
+/// also a shelf lower than the floor and higher than the cut.
+#[test]
+fn a_floor_cut_into_on_purpose_is_cleared_off_its_open_ends_but_not_into_a_shelf() {
+    use solidcraft_cam_toolpath::FloorSides;
+    let r = tool().diameter / 2.0;
+    // A slot X 30 to 60 right across, or up to Y 40 with a shelf from there .1 below the floor.
+    let run = |to: f64| {
+        let slot = region(rect(30.0, 0.0, 60.0, to), vec![]);
+        let sides = vec![region(rect(0.0, 0.0, 30.0, 50.0), vec![]), region(rect(60.0, 0.0, 100.0, 50.0), vec![])];
+        let (setup, mut geo) = open_floor(slot, sides);
+        geo.floors = vec![FloorSides::CutInto];
+        if to < 50.0 {
+            // The part up to -5 is the floor and all but the shelf; the shelf's own slab ends at -5.1.
+            let (low, mut up) = (geo.obstacles[0].clone(), geo.obstacles[0].clone());
+            let u = Loop2::polygon(
+                &[(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (60.0, 50.0), (60.0, to), (30.0, to), (30.0, 50.0), (0.0, 50.0)]
+                    .map(|(x, y)| Vec2::new(x, y)),
+            );
+            (up.regions, up.bottom) = (vec![region(u, vec![])], -5.1);
+            geo.obstacles[0].top = -5.1;
+            assert_eq!(low.top, up.top);
+            geo.obstacles.push(up);
+        }
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.25, 5.25, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let deep: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 5.25).abs() < 1e-9).map(|m| m.to).collect();
+        assert!(!deep.is_empty(), "{:?}", tp.findings);
+        assert!(deep.iter().filter(|p| p[1] > 0.0 && p[1] < 50.0).all(|p| p[0] > 30.0 + r - 0.01 && p[0] < 60.0 - r + 0.01), "off the walls");
+        deep.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])))
+    };
+    let (y0, y1) = run(50.0);
+    assert!(y0 < 0.0 && y1 > 50.0, "{y0} {y1}");
+    let (y0, y1) = run(40.0);
+    assert!(y0 < 0.0 && y1 < 40.0 - r + 0.01, "{y0} {y1}");
+}
+
+/// The same where the open ends are round: the part, read a hair larger than it is, stands past the
+/// pick's own arcs in a thin strip, which is no wall. A real step
+/// there still is one.
+#[test]
+fn a_floor_cut_into_on_purpose_is_cleared_off_round_open_ends() {
+    use solidcraft_cam_toolpath::FloorSides;
+    let r = tool().diameter / 2.0;
+    // A slot X 35 to 65 through a round part of radius 25, read `past` larger than it is.
+    let (c, big, half) = (Vec2::new(50.0, 25.0), 25.0_f64, 15.0_f64);
+    let run = |past: f64| {
+        let (y, angle) = ((big * big - half * half).sqrt(), (half / big).det_asin());
+        let up = std::f64::consts::FRAC_PI_2;
+        let slot = Loop2 {
+            segs: vec![
+                Seg2::Arc { center: c, radius: big, start: -up - angle, sweep: 2.0 * angle },
+                Seg2::Line { a: Vec2::new(c.x + half, c.y - y), b: Vec2::new(c.x + half, c.y + y) },
+                Seg2::Arc { center: c, radius: big, start: up - angle, sweep: 2.0 * angle },
+                Seg2::Line { a: Vec2::new(c.x - half, c.y + y), b: Vec2::new(c.x - half, c.y - y) },
+            ],
+        };
+        // Beside the slot, up to the top: what the slot leaves of the part.
+        let (beyond, turn) = (big + past, (half / (big + past)).det_asin());
+        let h = (beyond * beyond - half * half).sqrt();
+        let beside = |side: f64| {
+            let start = if side > 0.0 { turn - up } else { up + turn };
+            let sweep = std::f64::consts::PI - 2.0 * turn;
+            let x = c.x + side * half;
+            let flat = Seg2::Line { a: Vec2::new(x, c.y + side * h), b: Vec2::new(x, c.y - side * h) };
+            region(Loop2 { segs: vec![Seg2::Arc { center: c, radius: beyond, start, sweep }, flat] }, vec![])
+        };
+        let (mut setup, mut geo) = open_floor(region(slot, vec![]), vec![beside(1.0), beside(-1.0)]);
+        setup.stock = Stock::Box { min: [23.0, -3.0, -20.0], max: [77.0, 53.0, 0.0], tenon: None };
+        geo.obstacles[0].regions = vec![region(circle(c, beyond), vec![])];
+        geo.floors = vec![FloorSides::CutInto];
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.25, 5.25, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let deep: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 5.25).abs() < 1e-9).map(|m| m.to).collect();
+        assert!(!deep.is_empty(), "{:?}", tp.findings);
+        // Every place of the tool stays off the slot's walls, their ends too.
+        let off = |p: &[f64; 3]| {
+            let out = ((p[1] - c.y).abs() - y).max(0.0);
+            (half - (p[0] - c.x).abs()).det_hypot(out)
+        };
+        let least = deep.iter().map(off).fold(f64::MAX, f64::min);
+        assert!(least > r - 0.01, "read {past} larger: {least} off the walls");
+        deep.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])))
+    };
+    for past in [0.0, 0.002, 0.03] {
+        let (y0, y1) = run(past);
+        assert!(y0 < 0.0 && y1 > 50.0, "read {past} larger: {y0} {y1}");
+    }
+    let (y0, y1) = run(1.0);
+    assert!(y0 > 0.0 && y1 < 50.0, "a real step: {y0} {y1}");
+}
+
+/// Open all the way round, a hub standing in the middle (a turned flange's floor): the outside is
+/// one whole circle, and its thin ring is no wall either.
+#[test]
+fn a_floor_cut_into_on_purpose_is_cleared_off_all_round_a_hub() {
+    use solidcraft_cam_toolpath::FloorSides;
+    let r = tool().diameter / 2.0;
+    let (c, big, hub) = (Vec2::new(50.0, 25.0), 25.0_f64, 8.0_f64);
+    let run = |past: f64| {
+        let step = if past > 0.5 { vec![region(circle(c, big + past), vec![circle(c, big)])] } else { vec![] };
+        let walls = [vec![region(circle(c, hub), vec![])], step].concat();
+        let (mut setup, mut geo) = open_floor(region(circle(c, big), vec![circle(c, hub)]), walls);
+        setup.stock = Stock::Box { min: [23.0, -3.0, -20.0], max: [77.0, 53.0, 0.0], tenon: None };
+        geo.obstacles[0].regions = vec![region(circle(c, big + past), vec![])];
+        geo.floors = vec![FloorSides::CutInto];
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.25, 5.25, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let deep: Vec<Vec2> = tp.moves.iter().filter(|m| (m.to[2] + 5.25).abs() < 1e-9).map(|m| Vec2::new(m.to[0], m.to[1])).collect();
+        assert!(!deep.is_empty(), "{:?}", tp.findings);
+        let near = deep.iter().map(|p| p.dist(c)).fold(f64::MAX, f64::min);
+        assert!(near > hub + r - 0.01, "read {past} larger: {near} from the hub's middle");
+        // The farthest out the tool gets in each eighth of the way round.
+        let mut out = [0.0_f64; 8];
+        for p in &deep {
+            let eighth = ((p.y - c.y).det_atan2(p.x - c.x) / std::f64::consts::FRAC_PI_4 + 8.0) as usize % 8;
+            out[eighth] = out[eighth].max(p.dist(c));
+        }
+        out
+    };
+    for past in [0.0, 0.002, 0.03] {
+        let out = run(past);
+        assert!(out.iter().all(|&d| d > big), "read {past} larger: {out:?}");
+    }
+    let out = run(1.0);
+    assert!(out.iter().all(|&d| d < big - r + 0.01), "a real step: {out:?}");
+}
+
 #[test]
 fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
     // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a

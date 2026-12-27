@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_toolpath::fit::{ToolFit, tool_fit};
-use solidcraft_cam_toolpath::{FloorSides, Region2, Seg2, Stop, Vec2};
+use solidcraft_cam_toolpath::{Region2, Seg2, Stop, Vec2};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Operation, OperationKind, Setup, Side, Strategy, Tool, ToolKind, rough_leaves};
 use solidcraft_geom::{Loop2Geom as _, Seg2Geom as _, Vec2Geom as _};
@@ -179,7 +179,7 @@ impl FinishAfterJob {
                 }
                 for (r, sides) in read.regions.iter().zip(&read.floors) {
                     let one = std::slice::from_ref(r);
-                    let open = if *sides == FloorSides::Open { open_sides(&self.st, bodies, &frame, one, passes.bottom).ok()? } else { Vec::new() };
+                    let open = if sides.run_off() { open_sides(&self.st, bodies, &frame, one, passes.bottom).ok()? } else { Vec::new() };
                     walls.extend(walls_of(r, true, &open)?);
                     areas.push((r.clone(), Side::Inside, open));
                 }
