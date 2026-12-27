@@ -131,6 +131,9 @@ pub enum Rough3dError {
     Toolpath(#[from] ToolpathError),
 }
 
+/// How much (mm) the last level may be deeper than its stepdown rather than have a pass of its own.
+const LEVEL_SLACK: f64 = 1e-3;
+
 /// The level heights from the top down: a stepdown apart, the last at `bottom`.
 pub fn levels(top: f64, bottom: f64, stepdown: f64) -> Result<Vec<f64>, Rough3dError> {
     for (name, v) in [("top", top), ("bottom", bottom), ("stepdown", stepdown)] {
@@ -144,12 +147,12 @@ pub fn levels(top: f64, bottom: f64, stepdown: f64) -> Result<Vec<f64>, Rough3dE
     if !(bottom < top) {
         return Err(ToolpathError::Parameter { name: "bottom (below the top)", value: bottom }.into());
     }
-    let n = ((top - bottom) / stepdown).ceil();
+    // A depth that divides evenly comes out a hair over in inches: no second pass at the bottom for it.
+    let n = ((top - bottom - LEVEL_SLACK) / stepdown).ceil();
     if !(n <= MAX_LEVELS as f64) {
         return Err(ToolpathError::TooManyPasses.into());
     }
     let n = (n as usize).max(1);
-    // Within a micron of the bottom, the last level is the bottom itself.
     Ok((1..=n).map(|k| if k == n { bottom } else { top - stepdown * k as f64 }).filter(|z| *z >= bottom).collect())
 }
 

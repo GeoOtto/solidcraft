@@ -124,6 +124,8 @@ fn settings() -> Rough3d {
 fn levels_step_down_from_the_top_and_end_on_the_bottom() {
     assert_eq!(levels(16.0, 4.0, 4.0).unwrap(), vec![12.0, 8.0, 4.0]);
     assert_eq!(levels(10.0, 3.0, 4.0).unwrap(), vec![6.0, 3.0]);
+    // 1.0 in down to .7 in by .1: three levels, though the millimeters come out a hair over them.
+    assert_eq!(levels(25.4, 0.7 * 25.4, 0.1 * 25.4).unwrap().len(), 3);
     for (t, b, s) in [(1.0, 2.0, 1.0), (2.0, 1.0, 0.0), (f64::NAN, 1.0, 1.0), (1e12, 0.0, 1e-6)] {
         assert!(levels(t, b, s).is_err(), "{t} {b} {s} should be refused");
     }
