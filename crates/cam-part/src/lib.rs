@@ -156,8 +156,8 @@ impl std::fmt::Debug for PartSolid {
 /// its edges (a STEP's uncertainty, 0.01 mm in the shop's big plate), far above what clean geometry is
 /// off by. Measured once, here, the same on any number of cores. A corner of a looser tolerance
 /// than the body's stands beside its measured edges as a point of its own where a whole tool is
-/// asked for ([`open_corners`]). `None` when the kernel cannot walk the edges,
-/// name their faces or place a corner.
+/// asked for ([`open_corners`]). `None` when the kernel cannot walk the edges, name their faces or
+/// place a corner.
 ///
 /// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
@@ -443,9 +443,10 @@ impl PartSolid {
     pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Result<Vec<(usize, Vec3)>, Unsaid> {
         let m = self.members.get(member).ok_or(Unsaid::NoEdges)?;
         let seams = m.seams.as_ref().ok_or(Unsaid::NoEdges)?;
-        // Clear of the body's box by more than any edge of it may be off.
+        // Clear of the body's box by more than any edge of it may be off, and of its loose corners by
+        // as much as each of those.
         let by = seams.most();
-        if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) {
+        if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) && !seams.beside_a_corner(c) {
             return Ok(Vec::new());
         }
         if let Some(edge) = seams.beside(c) {

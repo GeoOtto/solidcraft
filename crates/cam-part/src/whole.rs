@@ -330,6 +330,30 @@ struct Seam {
     allow: f64,
 }
 
+impl Seam {
+    /// Whether no boundary of a face on it can be in the cylinder.
+    fn clear_of(&self, c: &Cylinder) -> bool {
+        let by = Vec3::new(self.allow, self.allow, self.allow);
+        if c.box_clear_of(self.lo - by, self.hi + by) {
+            return true;
+        }
+        match self.points.as_slice() {
+            [only] => c.clear_of_line(*only, *only, self.allow),
+            points => {
+                // Twice the allowance: a box that far clear holds no line `clear_of_line`
+                // refuses, whichever way the tool leans, so this answers as every line would.
+                let by = by * 2.0;
+                self.runs.iter().enumerate().all(|(k, &(lo, hi))| {
+                    c.box_clear_of(lo - by, hi + by)
+                        || points
+                            .get(k * RUN..(k * RUN + RUN + 1).min(points.len()))
+                            .is_some_and(|run| run.windows(2).all(|w| matches!(w, [a, b] if c.clear_of_line(*a, *b, self.allow))))
+                })
+            }
+        }
+    }
+}
+
 /// How far `p` is from the line from `a` to `b`.
 fn off_line(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let (d, w) = (b - a, p - a);
@@ -413,35 +437,20 @@ impl Seams {
         })
     }
 
-    /// The most any edge's line may be from a boundary of a face on it.
+    /// The most any edge's line may be from a boundary of a face on it, but at a loose corner.
     pub(crate) fn most(&self) -> f64 {
-        self.edges.iter().chain(&self.corners).map(|e| e.allow).fold(0.0, f64::max)
+        self.edges.iter().map(|e| e.allow).fold(0.0, f64::max)
     }
 
     /// The first edge a boundary of a face on which may be in the cylinder, a loose corner counted
     /// after the last edge; `None` where all of them stay further from it than that.
     pub(crate) fn beside(&self, c: &Cylinder) -> Option<usize> {
-        let clear = |e: &Seam| {
-            let by = Vec3::new(e.allow, e.allow, e.allow);
-            if c.box_clear_of(e.lo - by, e.hi + by) {
-                return true;
-            }
-            match e.points.as_slice() {
-                [only] => c.clear_of_line(*only, *only, e.allow),
-                points => {
-                    // Twice the allowance: a box that far clear holds no line `clear_of_line`
-                    // refuses, whichever way the tool leans, so this answers as every line would.
-                    let by = by * 2.0;
-                    e.runs.iter().enumerate().all(|(k, &(lo, hi))| {
-                        c.box_clear_of(lo - by, hi + by)
-                            || points
-                                .get(k * RUN..(k * RUN + RUN + 1).min(points.len()))
-                                .is_some_and(|run| run.windows(2).all(|w| matches!(w, [a, b] if c.clear_of_line(*a, *b, e.allow))))
-                    })
-                }
-            }
-        };
-        self.edges.iter().chain(&self.corners).position(|e| !clear(e))
+        self.edges.iter().chain(&self.corners).position(|e| !e.clear_of(c))
+    }
+
+    /// Whether a loose corner may be in the cylinder.
+    pub(crate) fn beside_a_corner(&self, c: &Cylinder) -> bool {
+        self.corners.iter().any(|e| !e.clear_of(c))
     }
 
     /// The length of edge `e` and how far it may stand off its faces, for the log.
@@ -502,6 +511,7 @@ impl SurfaceBound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath;
 
     #[test]
     fn an_edge_in_runs_answers_as_every_line_of_it_would() {

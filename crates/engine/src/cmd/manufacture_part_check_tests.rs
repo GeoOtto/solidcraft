@@ -1215,7 +1215,7 @@ fn a_tap_going_out_through_the_bottom_of_its_hole_is_clear_of_the_part() {
         let st = s.world_state().unwrap();
         let (cuts, why) = crate::cmd::manufacture_toolpath::asked_hole_cuts(&st, m, su, o, m.tool(&o.tool).unwrap()).unwrap();
         assert!(why.is_empty(), "{why:?}");
-        let (low, high) = cuts.bounds();
+        let (low, high) = solidcraft_cam_sim::Obstacle::bounds(&cuts);
         high.z - low.z
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;

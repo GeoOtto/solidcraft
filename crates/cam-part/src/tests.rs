@@ -2494,14 +2494,20 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     }
 }
 
+/// A block with a round cut out of its upright edge at X20 Y20: an arc ends at (20, 15), top and
+/// bottom.
+fn block_with_a_round_notch() -> solidcraft_kernel::Body {
+    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let round = cylinder(Vec3::new(20.0, 20.0, -1.0), Vec3::Z, 5.0, 22.0).unwrap();
+    solidcraft_kernel::boolean(&block, &round, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()
+}
+
 /// A curved edge at a corner of a loose tolerance may end that far from it, so a cylinder within it
 /// of the corner is not said to miss the body, however well its edges' own lines are measured; one
 /// further off still is. Where only straight edges meet, each is the line to the corner itself.
 #[test]
 fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
-    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
-    let round = cylinder(Vec3::new(20.0, 20.0, -1.0), Vec3::Z, 5.0, 22.0).unwrap();
-    let notched = solidcraft_kernel::boolean(&block, &round, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let notched = block_with_a_round_notch();
     let loose = |at: [f64; 3]| {
         let body = with_record(&notched, |b| {
             let v = b.vertices.iter_mut().find(|v| v.point.iter().zip(at).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
@@ -2524,7 +2530,7 @@ fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
 /// it is further from the mesh than the body's own slack.
 #[test]
 fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
-    let block = box_solid(Vec3::ZERO, Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let block = block_with_a_round_notch();
     let loose = with_record(&block, |b| {
         for v in &mut b.vertices {
             v.tolerance = 0.5;
@@ -2534,7 +2540,7 @@ fn a_tool_beside_a_loose_corner_is_not_cleared_whole_off_the_facets() {
         |b: &solidcraft_kernel::Body| crate::FacetSolid::from_part(PartSolid::new(vec![b.clone()]).unwrap(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
     let up = Vec3::new(0.0, 0.0, 1.0);
     let missed =
-        |f: &crate::FacetSolid, gap: f64| f.misses_cylinder(Vec3::new(20.0 + gap, 20.0 + gap, 0.0), up, 19.0, 25.0, 0.05).and_then(Result::ok);
+        |f: &crate::FacetSolid, gap: f64| f.misses_cylinder(Vec3::new(20.0 + gap, 15.0 - gap, 0.0), up, 19.0, 25.0, 0.05).and_then(Result::ok);
     assert_eq!(missed(&read(&block), 0.2), Some(true));
     assert_ne!(missed(&read(&loose), 0.2), Some(true));
     assert_eq!(missed(&read(&loose), 2.0), Some(true));
