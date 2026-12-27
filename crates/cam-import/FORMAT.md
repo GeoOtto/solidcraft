@@ -144,6 +144,9 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 | `wall_stock`, `floor_stock` | number | May be negative. |
 | `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
 | `roughing_passes`, `finish_passes`, `finish_stepover` | whole numbers, 1 to 50 and 0 to 50; number | `contour2d` only: passes toward the wall, `stepover` apart, then finishing passes `finish_stepover` apart (above 0; needed for more than one) at the last depth. Left out: one pass and none. |
+| `take_stock` | true or false | `contour2d` with more than one roughing pass: true when they were cut only where stock stood, false when every pass ran its whole length. Left out: false, named. |
+| `extensions` | list, ≤ 10,000 | `contour2d` and `chamfer2d`: `{"at": [x, y, z], "by": number}` for each end of an open chain that was made longer (minus: shorter). Checked and no more: Millmold runs an open contour on until it is out of the stock, and says where that is further than the moves went. |
+| `same_diameter` | true or false | `drill` only: true when the source took every hole of a picked one's diameter. Millmold picks each hole by itself and says so. |
 | `side` | `"outside"`, `"inside"` or `"on"` | Contour side. Millmold reads each loop's own side from the moves, and uses this one where they don't show it. For an open chain `outside` is the air's side; the metal's side can't be cut, so such an op stays locked. With no moves and no side, the op is left out, never guessed. |
 | `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
 | `chamfer_width` | number | `chamfer2d` only, and **required** there: the chamfer's width on the top face, above 0. |
@@ -158,6 +161,7 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 | `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`), or, for any other curve, `{"kind":"points","points":[[x,y,z], ...]}`: 2 to 1,000 points along it, no two in a row the same, so close that a straight line from each to the next is within 0.0001 in of the curve. |
 | `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
 | `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`, to the point of the tool. Model coordinates. |
+| `picks.hole_faces` | list, ≤ 10,000 | `drill` only: the hole walls picked, as `picks.faces`. Checked and no more: `picks.holes` says which holes are drilled, and how deep. |
 | `picks.boundary` | object | What the source held the op within: `chains`, each the curves of one closed loop in order, as in `picks.edges`, a loop inside another being a hole in it (loops may share an edge: the space between them is meant); `tool`: `"inside"` (the whole tool stays within them), `"center"` (left out: this one) or `"outside"` (it goes just past them); `offset`: how far **out** the boundary was moved before that, minus for in (left out: 0); `contact`: true when it limits where the tool touches the part, not where the tool is. Model coordinates. |
 | `picks.surfaces` | list, ≤ 200 | Faces the source treats their own way: `mode` (`"avoid"`, `"machine"` or `"fixtures"`), and either `whole_model: true` (every face in no other group) or `faces` (as `picks.faces`); `wall_clearance` and `floor_clearance`, 0 or more. |
 
@@ -166,7 +170,7 @@ Each kind reads these fields and picks:
 | Kind | Picks | Fields it reads |
 |---|---|---|
 | `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
-| `contour2d` | `edges`, the chains cut, closed or open. One open chain makes an open contour of the op: each run of edges is cut from the side that is air, or down the line where the moves run on it | as `face`, plus `side`, `wall_stock`, `ramp_angle`, `roughing_passes`, `finish_passes`, `finish_stepover` |
+| `contour2d` | `edges`, the chains cut, closed or open. One open chain makes an open contour of the op: each run of edges is cut from the side that is air, or down the line where the moves run on it | as `face`, plus `side`, `wall_stock`, `ramp_angle`, `roughing_passes`, `finish_passes`, `finish_stepover`, `take_stock` |
 | `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
 | `adaptive2d` | `faces`, the floors | as `pocket2d`, with `optimal_load` in place of `stepover`, plus `rest` |
 | `flow3d` | `faces`, the faces followed, curved ones too: give each at least one sample inside it | `top`, `bottom`, heights, `stepover` or `cusp`, `wall_stock`, `floor_stock`, `extension`, `tolerance`. Which way the passes run is read from the moves. It comes in switched off with its original on: a compare of the two that matches switches them round, and a person can at any time. |

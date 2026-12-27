@@ -1622,11 +1622,17 @@ pub(super) fn rebuild(
                 (side, sides)
             };
             defaults.push("leads");
+            let stepovers = r.roughing_passes.unwrap_or(1);
+            // One pass is cut its whole length either way.
+            let full_passes = !r.take_stock.unwrap_or(stepovers == 1);
+            if stepovers > 1 && r.take_stock.is_none() {
+                gaps.push("the job doesn't say if its passes take the stock into account: each is cut its whole length".into());
+            }
             Strategy::Contour2d {
                 edges,
                 passes,
                 side,
-                stepovers: r.roughing_passes.unwrap_or(1),
+                stepovers,
                 finish_passes: r.finish_passes.unwrap_or(0),
                 finish_stepover: r.finish_stepover.unwrap_or(0.0),
                 tabs: None,
@@ -1634,7 +1640,7 @@ pub(super) fn rebuild(
                 open_chain,
                 sides,
                 spring_pass: false,
-                full_passes: false,
+                full_passes,
             }
         }
         RebuildKind::Pocket2d | RebuildKind::Adaptive2d => {
@@ -1823,6 +1829,11 @@ pub(super) fn rebuild(
                     )),
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
+            }
+            if r.same_diameter {
+                gaps.push(
+                    "its holes were picked by their diameter: here each is picked by itself, so a hole added to the part later is not drilled".into(),
+                );
             }
             let chamfer = chamfered(st, setup, original, tool, cycle, &drilled, &mut gaps)?;
             let (tip_through, break_through) = match chamfer {

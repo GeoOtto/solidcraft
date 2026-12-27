@@ -224,6 +224,8 @@ pub struct Rebuild {
     pub roughing_passes: Option<u32>,
     pub finish_passes: Option<u32>,
     pub finish_stepover: Option<f64>,
+    /// A contour's roughing passes ran only where stock stood (true) or their whole length.
+    pub take_stock: Option<bool>,
     /// Which side of the picked edges a contour cuts.
     pub side: Option<Side>,
     pub cycle: Option<DrillCycle>,
@@ -253,6 +255,8 @@ pub struct Rebuild {
     /// Each face picked, as the points sampled on it.
     pub faces: Vec<Vec<Vec3>>,
     pub holes: Vec<PickHole>,
+    /// The source took every hole of a picked one's diameter.
+    pub same_diameter: bool,
     pub boundary: Option<Boundary>,
     pub surfaces: Vec<SurfacePick>,
     /// The job says the source made it on the setup's part alone. False when it doesn't say.
@@ -284,8 +288,13 @@ struct RebuildIn {
     roughing_passes: Option<u32>,
     finish_passes: Option<u32>,
     finish_stepover: Option<f64>,
+    take_stock: Option<bool>,
+    #[serde(default)]
+    extensions: Vec<ExtensionIn>,
     side: Option<Side>,
     cycle: Option<DrillCycle>,
+    #[serde(default)]
+    same_diameter: bool,
     chamfer_width: Option<f64>,
     tip_offset: Option<f64>,
     cusp: Option<f64>,
@@ -354,6 +363,8 @@ struct PicksIn {
     faces: Vec<FaceIn>,
     #[serde(default)]
     holes: Vec<HoleIn>,
+    #[serde(default)]
+    hole_faces: Vec<FaceIn>,
     boundary: Option<BoundaryIn>,
     #[serde(default)]
     surfaces: Vec<SurfaceIn>,
@@ -397,6 +408,14 @@ enum CurveIn {
 #[serde(deny_unknown_fields)]
 struct FaceIn {
     samples: Vec<Vec3>,
+}
+
+/// How far an open chain was made longer past one of its ends.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtensionIn {
+    at: Vec3,
+    by: f64,
 }
 
 #[derive(Deserialize)]
@@ -622,6 +641,17 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
     if picks.edges.len() > MAX_PICKS || picks.faces.len() > MAX_PICKS || picks.holes.len() > MAX_PICKS || picks.surfaces.len() > MAX_GAPS {
         return Err(format!("its picks hold more than {MAX_PICKS} curves, faces or holes"));
     }
+    if picks.hole_faces.len() > MAX_PICKS || r.extensions.len() > MAX_PICKS {
+        return Err(format!("it holds more than {MAX_PICKS} hole faces or extensions"));
+    }
+    // Both are only checked: `holes` and the moves say the same.
+    for f in picks.hole_faces {
+        samples(f, k)?;
+    }
+    for e in r.extensions {
+        point("a lengthened end", e.at, k)?;
+        length("extension", Some(e.by), k, Sign::Any)?;
+    }
     let edges = picks.edges.into_iter().map(|c| curve(c, k)).collect::<Result<Vec<_>, _>>()?;
     let mut faces = Vec::with_capacity(picks.faces.len());
     for f in picks.faces {
@@ -656,6 +686,8 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         roughing_passes: r.roughing_passes,
         finish_passes: r.finish_passes,
         finish_stepover: length("finishing step-over", r.finish_stepover, k, Sign::Positive)?,
+        take_stock: r.take_stock,
+        same_diameter: r.same_diameter,
         side: r.side,
         cycle: r.cycle.map(|c| cycle(c, k)).transpose()?,
         chamfer_width,

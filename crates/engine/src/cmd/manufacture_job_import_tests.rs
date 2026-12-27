@@ -852,12 +852,28 @@ fn an_imported_contour_keeps_its_passes_and_finds_an_edge_given_as_points() {
         b
     };
     let cut = round(-5.0, -5.0, 65.0, 45.0, 10.0);
-    editable_of(&mut s, vec![("passes", "em", cut.clone(), block(0.0), None), ("bowed", "em", cut, block(1.0), None)]);
+    let told = |take_stock: bool| {
+        let mut b = block(0.0);
+        b["take_stock"] = json!(take_stock);
+        b
+    };
+    editable_of(
+        &mut s,
+        vec![
+            ("passes", "em", cut.clone(), block(0.0), None),
+            ("bowed", "em", cut.clone(), block(1.0), None),
+            ("full", "em", cut.clone(), told(false), None),
+            ("stock", "em", cut, told(true), None),
+        ],
+    );
     let ops = &s.doc.manufacture.setups.last().unwrap().operations;
     let of = |name: &str| ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
     let OperationKind::ThreeAxis(Strategy::Contour2d { edges, stepovers, finish_passes, .. }) = &of("passes").kind else { panic!() };
     assert_eq!((edges.len(), *stepovers, *finish_passes), (4, 3, 1));
     let gaps = |name: &str| of(name).imported.as_ref().unwrap().gaps.join(" | ");
+    let full = |name: &str| matches!(of(name).kind, OperationKind::ThreeAxis(Strategy::Contour2d { full_passes: true, .. }));
+    assert_eq!(["passes", "full", "stock"].map(full), [true, true, false]);
+    assert_eq!(["passes", "full", "stock"].map(|n| gaps(n).contains("take the stock into account")), [true, false, false], "{}", gaps("passes"));
     assert!(!gaps("passes").contains("not on this model") && gaps("bowed").contains("1 of 4 picked curves"), "{} {}", gaps("passes"), gaps("bowed"));
 }
 
@@ -1790,23 +1806,27 @@ fn a_rebuilt_drill_leaves_out_a_hole_its_original_never_drilled() {
     let cycle = |y: f64, depth: f64| json!({"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": depth, "retract": 22.0}, "to": [45.0, y, 20.0], "axis": [0, 0, 1], "feed": 150.0});
     let (first, second) = (([45.0, 20.0, 20.0], 10.0), ([45.0, 32.0, 20.0], 10.0));
     let from = || mv("rapid", [45.0, 20.0, 30.0], 0.0);
+    let mut by_size = drill_job(&[first, second]);
+    by_size["same_diameter"] = json!(true);
     editable_of(
         &mut s,
         vec![
             ("both", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 10.0)]), drill_job(&[first, second]), None),
             ("one", "dr", json!([from(), cycle(20.0, 10.0)]), drill_job(&[first, second]), None),
             ("one shallow", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 9.9)]), drill_job(&[first, second]), None),
+            ("by size", "dr", json!([from(), cycle(20.0, 10.0), cycle(32.0, 10.0)]), by_size, None),
             ("none", "dr", json!([from(), cycle(20.0, 9.9)]), drill_job(&[first]), Some("none of its picked holes")),
             // Straight down as a feed move, not a cycle.
             ("fed", "dr", json!([mv("rapid", [45.0, 20.0, 22.0], 0.0), mv("linear", [45.0, 20.0, 10.0], 150.0)]), drill_job(&[first]), None),
         ],
     );
     let ops = &s.doc.manufacture.setups.last().unwrap().operations;
-    for (name, count) in [("both", 2), ("one", 1), ("one shallow", 1)] {
+    for (name, count) in [("both", 2), ("one", 1), ("one shallow", 1), ("by size", 2)] {
         let op = ops.iter().find(|o| o.name == format!("{name} name")).unwrap();
         let OperationKind::ThreeAxis(Strategy::Drill { holes, .. }) = &op.kind else { panic!("{name}: {:?}", op.kind) };
         let gaps = op.imported.as_ref().unwrap().gaps.join(" | ");
         assert_eq!((holes.len(), gaps.contains("was left out: the original doesn't drill it that deep")), (count, count == 1), "{name}: {gaps}");
+        assert_eq!(gaps.contains("picked by their diameter"), name == "by size", "{name}: {gaps}");
     }
 }
 
