@@ -263,9 +263,8 @@ fn run(machine: &Machine, paths: &[Toolpath]) -> String {
     }
 }
 
-/// `expected` appears in `text` as consecutive lines.
+/// `expected` stands in `text` as consecutive lines, but for the empty ones that only set it apart.
 #[track_caller]
-/// `expected` stands in `text` as it is, but for the empty lines that only set it apart.
 fn assert_block(text: &str, expected: &[&str]) {
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     let found = lines.windows(expected.len()).any(|w| w == expected);

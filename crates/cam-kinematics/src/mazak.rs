@@ -81,7 +81,13 @@ pub fn mazak_vc_ez_16x() -> Machine {
         // Smoothing (G61.1 around finishing sections) stays the programmer's choice per program;
         // the Mazak post makes none of the Haas table moves.
         // Block numbers as in the shop's other programs.
-        post_defaults: PostOptions { sequence_numbers: Some(5), sequence_start: Some(10), smoothing: None, park_at_end: solidcraft_cam_model::ParkAtEnd::Stay, ..PostOptions::default() },
+        post_defaults: PostOptions {
+            sequence_numbers: Some(5),
+            sequence_start: Some(10),
+            smoothing: None,
+            park_at_end: solidcraft_cam_model::ParkAtEnd::Stay,
+            ..PostOptions::default()
+        },
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,

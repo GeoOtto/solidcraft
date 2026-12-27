@@ -181,4 +181,5 @@ fn a_proven_program_is_compared_with_its_try_but_for_the_name() {
     let tried = "O05001 (P1_OP50-1AR2)\r\nG1 X1.\r\n";
     assert!(same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X1.\n", "P1_OP50-1A")));
     assert!(!same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\nG1 X2.\n", "P1_OP50-1A")));
+    assert!(same_but_name((tried, "P1_OP50-1AR2"), ("O05001 (P1_OP50-1A)\n\n(NOTE: CHECK THE JAW)\nG1 X1.\n", "P1_OP50-1A")));
 }
