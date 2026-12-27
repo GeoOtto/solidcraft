@@ -12587,3 +12587,77 @@ fn a_face_runs_along_x_along_y_or_the_quicker_way() {
     let north = |tp: &Toolpath, k: usize| tp.moves.iter().map(|m| m.to[k]).fold(f64::NEG_INFINITY, f64::max);
     assert!((north(&y, 1) - north(&x, 0)).abs() < 1e-9 && north(&y, 1) < north(&run(3.0, 11.0, AlongY, &none, None), 1) + 1e-9);
 }
+
+/// An open edge in two steps over and two depths, run both ways: every other roughing pass comes back
+/// the way the one before went, the tool stays down between them out past the stock, and the wall and
+/// the finishing pass stay where they are. Where the part stands past an end, the passes
+/// stop in the stock there and it lifts.
+#[test]
+fn an_open_contour_cut_both_ways_comes_back_along_every_other_pass_and_stays_down() {
+    let front = vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(60.0, 0.0) }];
+    let cut = |both_ways: bool, past_the_end: bool| {
+        let s = Strategy::Contour2d {
+            edges: vec![],
+            passes: Passes { lead_radius: 2.0, ..passes(0.0, -10.0, 5.0, 1.0) },
+            side: Side::Outside,
+            stepovers: 2,
+            finish_passes: 1,
+            finish_stepover: 0.25,
+            tabs: None,
+            entry: None,
+            open_chain: true,
+            sides: vec![],
+            spring_pass: false,
+            full_passes: true,
+        };
+        let block = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+        let open = solidcraft_cam_toolpath::open_chain::OpenChain { area: block, chain: front.clone(), outside_area: true, on: false };
+        let post = solidcraft_cam_toolpath::probe::Obstacle {
+            kind: solidcraft_cam_toolpath::probe::ObstacleKind::Part,
+            name: "Part".into(),
+            regions: vec![region(rect(60.0, -40.0, 90.0, 40.0), vec![])],
+            bottom: -20.0,
+            top: 0.0,
+        };
+        let obstacles = if past_the_end { vec![post] } else { Vec::new() };
+        let geo = Geometry { open_chains: vec![open], obstacles, ..Default::default() };
+        let o = Operation { both_ways, ..op(s) };
+        let mut setup = setup();
+        setup.stock = Stock::Box { min: [-10.0, -20.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None };
+        generate(&K, &setup, &o, &tool(), &geo).unwrap().moves
+    };
+    // The cuts along the wall, where they cross its middle, as (y, z, toward +x).
+    let along = |moves: &[Move]| -> Vec<(i64, i64, bool)> {
+        let mut out = Vec::new();
+        for w in moves.windows(2) {
+            let (a, b) = (w[0].to, w[1].to);
+            if w[1].kind == MoveKind::Linear && (a[0] < 30.0) != (b[0] < 30.0) {
+                out.push(((b[1] * 100.0).round() as i64, (b[2] * 100.0).round() as i64, b[0] > a[0]));
+            }
+        }
+        out
+    };
+    let lifts = |moves: &[Move]| moves.windows(2).filter(|w| w[0].to[2] < 0.0 && w[1].to[2] > 0.0).count();
+    let (one, both) = (cut(false, false), cut(true, false));
+    let places = |v: Vec<(i64, i64, bool)>| v.into_iter().map(|(y, z, _)| (y, z)).collect::<Vec<_>>();
+    assert_eq!(places(along(&one)), places(along(&both)), "the passes are the same ones");
+    let ways: Vec<bool> = along(&one).iter().map(|p| p.2).collect();
+    assert_eq!(ways, [ways[0]; 5], "one way: all alike");
+    let climb = ways[0];
+    let ways: Vec<bool> = along(&both).iter().map(|p| p.2).collect();
+    assert_eq!(ways, [climb, !climb, climb, !climb, climb], "there and back, and the finishing pass climbs");
+    assert_eq!((lifts(&one), lifts(&both)), (5, 1), "down from the first pass to the last");
+    // Every move over to the next pass is out past the stock by the tool's radius.
+    let r = tool().diameter / 2.0;
+    let over: Vec<&Move> = both.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Link && m.to[2] < 0.0).collect();
+    assert!(!over.is_empty());
+    for m in over {
+        assert!(m.kind == MoveKind::Linear && (m.to[0] <= -10.0 - r + 1e-6 || m.to[0] >= 100.0 + r - 1e-6), "{:?}", m.to);
+    }
+    // The passes stop at the post, in stock: from there it lifts, and from the open end it doesn't.
+    let (one, both) = (cut(false, true), cut(true, true));
+    assert_eq!(places(along(&one)), places(along(&both)));
+    assert_eq!((lifts(&one), lifts(&both)), (5, 3), "{both:?}");
+    let blocked = |m: &&Move| m.role == solidcraft_cam_model::MoveRole::Link && m.to[2] < 0.0 && m.to[0] > 0.0;
+    assert!(!both.iter().any(|m| blocked(&m)));
+}

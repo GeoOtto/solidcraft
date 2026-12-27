@@ -40,6 +40,9 @@ pub struct Operation {
     /// 2D and 3D Adaptive: open passes are cut climb and conventional in turn instead of going
     /// back to climb every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass
     /// along a wall still climbs. The load and feed are the climb ones.
+    /// 2D Contour along an open edge: every other roughing pass comes back along the edge, over the
+    /// steps in and the depths alike, and the finishing passes all climb. A closed loop ends where it
+    /// starts, so it is cut one way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub both_ways: bool,
     /// 2D and 3D Adaptive: the feed while the tool cuts nothing, mm/min, as typed: slower than the
