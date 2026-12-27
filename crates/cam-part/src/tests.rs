@@ -2524,6 +2524,22 @@ fn a_cylinder_beside_a_loose_corner_is_not_said_to_miss_the_body() {
     assert!(arc.member_misses_cylinder(0, &beside(20.6, 14.4)).is_ok());
     let square = loose([0.0, 0.0, 20.0]);
     assert!(square.member_misses_cylinder(0, &beside(-0.1, -0.1)).is_ok());
+    // One of its straight edges ends .3 mm short of the other two: the same gap an arc's end leaves.
+    let apart = with_record(&notched, |b| {
+        let v = b.vertices.iter().position(|v| v.point.iter().zip([0.0, 0.0, 20.0]).all(|(x, a)| (x - a).abs() < 1e-9)).unwrap();
+        b.vertices[v].tolerance = 0.5;
+        let e = b.edges.iter_mut().find(|e| e.vertices.contains(&(v as u32))).unwrap();
+        let first = e.vertices[0] as usize == v;
+        let solidcraft_kernel::api::record::brep::Curve::Line { start, end } = &mut e.curve else { panic!("a straight edge") };
+        let (at, from) = if first { (start, *end) } else { (end, *start) };
+        let long = (0..3).map(|i| (at[i] - from[i]) * (at[i] - from[i])).sum::<f64>().sqrt();
+        for i in 0..3 {
+            at[i] += (from[i] - at[i]) * 0.3 / long;
+        }
+    });
+    let apart = PartSolid::new(vec![apart]).unwrap();
+    assert!(apart.member_misses_cylinder(0, &beside(-0.1, -0.1)).is_err());
+    assert!(apart.member_misses_cylinder(0, &beside(-0.6, -0.6)).is_ok());
 }
 
 /// A point on a facet allowed to stand further off than the rest is not surely off the part, though

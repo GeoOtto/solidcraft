@@ -35,7 +35,7 @@ use solidcraft_cam_sim::work;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -163,8 +163,9 @@ impl std::fmt::Debug for PartSolid {
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
+    let corners = open_corners(body, &lines, tolerance)?;
     let (lines, off) = stated_apart(body, lines, &off, tolerance);
-    let seams = whole::Seams::new(lines, &off)?.with_corners(&open_corners(body, tolerance)?)?;
+    let seams = whole::Seams::new(lines, &off)?.with_corners(&corners)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }
@@ -173,18 +174,34 @@ fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<who
 
 /// The corners of `body` looser than `tolerance` (its own), each with how loose, whose edges may
 /// leave a gap there: a curved edge ends within that of the corner's point (an imported file's), and
-/// no walked line runs where the faces go on to it. A straight edge is the line between its corners'
-/// points itself, so at a corner of those alone the lines meet, however loose it is stated.
-/// `None` when the kernel cannot place one.
-fn open_corners(body: &Body, tolerance: f64) -> Option<Vec<(Vec3, f64)>> {
-    let mut curved = std::collections::BTreeSet::new();
-    for e in &body.record().edges {
-        if !matches!(e.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. }) {
-            curved.extend(e.vertices.map(|v| v as usize));
+/// no walked line runs where the faces go on to it. Where only straight edges meet, their walked
+/// `lines` end in one point however loose the corner is stated, and leave no gap; ends further from
+/// each other than the tolerance do. `None` when the kernel cannot place one.
+fn open_corners(body: &Body, lines: &[Vec<Vec3>], tolerance: f64) -> Option<Vec<(Vec3, f64)>> {
+    let loose: BTreeMap<usize, f64> =
+        (0..body.vertex_count()).filter_map(|v| Some((v, body.vertex_tolerance(v).filter(|t| *t > tolerance)?))).collect();
+    let mut open = BTreeSet::new();
+    let mut ends: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
+    for (e, line) in body.record().edges.iter().zip(lines) {
+        let straight = matches!(e.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. });
+        for (v, end) in e.vertices.into_iter().zip([line.first(), line.last()]) {
+            let v = v as usize;
+            match end.filter(|_| straight) {
+                Some(p) if loose.contains_key(&v) => {
+                    let others = ends.entry(v).or_default();
+                    if others.iter().any(|q| (*p - *q).length() > tolerance) {
+                        open.insert(v);
+                    }
+                    others.push(*p);
+                }
+                Some(_) => {}
+                None => {
+                    open.insert(v);
+                }
+            }
         }
     }
-    let loose = |v: usize| body.vertex_tolerance(v).filter(|t| *t > tolerance && curved.contains(&v));
-    (0..body.vertex_count()).filter_map(|v| loose(v).map(|t| (v, t))).map(|(v, t)| Some((body.vertex_point(v)?, t))).collect()
+    loose.into_iter().filter(|(v, _)| open.contains(v)).map(|(v, t)| Some((body.vertex_point(v)?, t))).collect()
 }
 
 /// For each face on a cylinder or cone, the heights along its axis it lies between: those of its
