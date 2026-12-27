@@ -147,9 +147,10 @@ impl Squares {
 
     /// The square holding `p`, or the nearest at the edge.
     fn of(&self, p: Vec2) -> usize {
-        let i = ((p.x - self.low.x) / self.size).round().clamp(0.0, (self.nx - 1) as f64) as usize;
-        let j = ((p.y - self.low.y) / self.size).round().clamp(0.0, (self.ny - 1) as f64) as usize;
-        j * self.nx + i
+        // Cut off a half over: rounding is a call on most computers, and this is asked by the million.
+        let i = ((p.x - self.low.x) / self.size + 0.5) as usize;
+        let j = ((p.y - self.low.y) / self.size + 0.5) as usize;
+        j.min(self.ny - 1) * self.nx + i.min(self.nx - 1)
     }
 
     const ROUND: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
@@ -171,7 +172,8 @@ impl Squares {
     fn window(&self, lo: Vec2, hi: Vec2, d: f64) -> [usize; 4] {
         let c = |v: f64, l: f64, n: usize, up: bool| {
             let t = (v - l) / self.size;
-            (if up { t.ceil() } else { t.floor() }).clamp(0.0, (n - 1) as f64) as usize
+            let down = t as usize;
+            (down + usize::from(up && t > down as f64)).min(n - 1)
         };
         [
             c(lo.x - d, self.low.x, self.nx, false),
@@ -615,7 +617,7 @@ impl Been {
     /// A place nearer to `p` than `r`, if there is any.
     fn within(&self, p: Vec2, r: f64) -> Option<Vec2> {
         let (q, r2) = (p - self.low, r * r);
-        let at = |v: f64, n: usize| (v / self.size).floor().clamp(0.0, (n - 1) as f64) as usize;
+        let at = |v: f64, n: usize| ((v / self.size) as usize).min(n - 1);
         for y in at(q.y - r, self.ny)..=at(q.y + r, self.ny) {
             // From the row's near side to `p`, and to its far side.
             let (low, high) = (y as f64 * self.size - q.y, (y + 1) as f64 * self.size - q.y);
@@ -700,6 +702,8 @@ struct Level<'a, K> {
     /// The squares a side of the least distance, squared, that counts as each of [`CLEAR`],
     /// [`WELL_CLEAR`], [`IN_THE_OPEN`] and [`FAR_OFF`].
     steps_off: [usize; 4],
+    /// The sine and cosine of the angle between two of the [`RAYS`].
+    ray: (f64, f64),
     /// How many squares have been cut.
     taken: usize,
     /// How many squares of each [`BLOCK`] by [`BLOCK`] of them hold stock that is not wholly cut.
@@ -799,6 +803,7 @@ impl<'a, K: Regions> Level<'a, K> {
             off: vec![0; n],
             whole: vec![Some(0); sq.nx.div_ceil(TILE) * sq.ny.div_ceil(TILE)],
             steps_off: [r - SLACK * size, r + size, r + gap + size, far].map(|d| ((d.max(0.0) / size) * (d.max(0.0) / size)).ceil() as usize),
+            ray: (std::f64::consts::PI / RAYS as f64).det_sin_cos(),
             taken: 0,
             crumb: ae * r,
             standing,
@@ -926,7 +931,7 @@ impl<'a, K: Regions> Level<'a, K> {
     /// How much of the front half of the tool's edge is in stock at `at`, going along `way`.
     fn bite(&self, at: Vec2, way: Vec2) -> Result<f64, ToolpathError> {
         let step = std::f64::consts::PI / RAYS as f64;
-        let (sin, cos) = step.det_sin_cos();
+        let (sin, cos) = self.ray;
         // A hair inside, so that an edge the tool runs along is not counted.
         let r = self.r * 0.9999;
         let mut rays = [Vec2::new(way.y, -way.x); RAYS + 1];
@@ -1290,7 +1295,10 @@ impl<'a, K: Regions> Level<'a, K> {
         // At a light load, where it curves into the stock, the bite is along the curve and not along
         // the step: half a step's turn farther round, which is a tenth of that load.
         let lean = if hold.aim < LIGHT { 0.5 * (guess - heading).min(0.0) } else { 0.0 };
-        let bite = |h: f64| self.bite(to(h), Vec2::from_angle(h + lean));
+        let bite = |h: f64| {
+            let way = Vec2::from_angle(h);
+            self.bite(at + way * s, if lean == 0.0 { way } else { Vec2::from_angle(h + lean) })
+        };
         // Mostly the turn goes on as it was.
         let tried = if guess > a && guess < b { Some(bite(guess)?) } else { None };
         if let Some(t) = tried.filter(|t| *t <= hold.aim && hold.aim - t <= AIM_WITHIN * hold.aim) {
@@ -3129,6 +3137,10 @@ fn middle_strip<K: Regions>(
             break;
         }
         (low, high) = (high, 2.0 * high);
+        // Wider than is asked for already, and it only gets wider.
+        if low > room {
+            return Ok(Vec::new());
+        }
     }
     while high - low > 0.02 * half {
         let m = 0.5 * (low + high);
