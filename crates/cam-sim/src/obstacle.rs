@@ -937,8 +937,9 @@ impl TurnedCut {
 /// The material a tap, a thread mill or a hole chamfer is asked to take off the part at each hole
 /// (or boss) it was given: a thread out to its major diameter (down to its minor on a boss)
 /// between its own top and bottom, a countersink down its own cone. The part is modelled at the
-/// tap drill size, so a tap in its own hole read as a gouge along the whole thread. The part check runs those operations against the part [`Less`]
-/// this: past the floor, wider than the thread, or in another hole is still a gouge.
+/// tap drill size, so a tap in its own hole read as a gouge along the whole thread. The part check runs
+/// those operations against the part [`Less`] this: past the floor, wider than the thread, or in
+/// another hole is still a gouge.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HoleCuts {
     cuts: Vec<TurnedCut>,

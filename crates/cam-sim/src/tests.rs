@@ -6035,8 +6035,8 @@ fn a_hole_chamfer_and_a_boss_thread_are_measured_on_their_own_faces() {
     assert!(ring.countersink(at, 2.0, 0.0, 0.0, 10.0).is_err());
 }
 
-/// A part whose side it cannot surely tell in the middle of its length near `z`: there its two ways to it disagree, and
-/// `in_solid` says whether one of them has a place that is clear of it in the solid.
+/// A part whose side it cannot surely tell in the middle of its length near `z`: there its two ways to
+/// it disagree, and `in_solid` says whether one of them has a place that is clear of it in the solid.
 struct InDoubt {
     inner: Prism,
     z: (f64, f64),

@@ -2291,10 +2291,10 @@ impl PartPlan {
     /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
     /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
     /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
-    /// missed is halved up to [`WHOLE_POSE_BANDS`] times, and further where the tool is a cone in it. False when the solid cannot say, or
-    /// the part is too slim or short for the argument (a point near the axis). `allowed` says how
-    /// deep, in the tolerance's place. With `travel` not nought, every pose within that of `frame`
-    /// at once, as [`PartPlan::cleared_whole`] does it.
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times, and further where the tool is a cone in it.
+    /// False when the solid cannot say, or the part is too slim or short for the argument (a point near
+    /// the axis). `allowed` says how deep, in the tolerance's place. With `travel` not nought, every
+    /// pose within that of `frame` at once, as [`PartPlan::cleared_whole`] does it.
     fn part_misses_shrunk(
         &self,
         obstacle: &dyn Obstacle,

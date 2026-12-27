@@ -48,6 +48,7 @@ mod facets;
 mod fill;
 mod flat;
 mod loose;
+#[cfg(test)]
 mod side_counts;
 mod sides;
 #[cfg(test)]
@@ -682,7 +683,8 @@ impl PartSolid {
 
     /// Each of `points` told inside right beside a face, where the second and third ask can still be
     /// on the wrong line ([`sides::cramped`]), told by two points further off that face on the same
-    /// side ([`sides::further`]): outside only where both say so. Those told outside stand: most of a check's points are beside a wall.
+    /// side ([`sides::further`]): outside only where both say so. Those told outside stand: most of a
+    /// check's points are beside a wall.
     fn held_further(
         &self,
         m: &Member,
@@ -962,17 +964,16 @@ impl PartSolid {
 }
 
 impl PartSolid {
-    /// Which way a side was told by, for the log, with the part's wrong sides counted once where `count` asks for it.
-    pub(crate) fn words(&self, count: bool) -> String {
-        let said = "the exact part, which has no triangles to ask".to_string();
-        let counted = count.then(|| self.sides_counted(&|_| Vec::new(), &|q| self.signed_distance(q).ok())).flatten();
-        counted.map_or_else(|| said.clone(), |c| format!("{said}; {c}"))
+    /// The part's wrong sides, counted once.
+    #[cfg(test)]
+    pub(crate) fn wrong_sides(&self) -> Option<String> {
+        self.sides_counted(&|_| Vec::new(), &|q| self.signed_distance(q).ok())
     }
 }
 
 impl Obstacle for PartSolid {
     fn words_at(&self, _p: Vec3) -> Option<String> {
-        Some(self.words(side_counts::wanted()))
+        Some("the exact part, which has no triangles to ask".into())
     }
 
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
@@ -1360,7 +1361,8 @@ impl Member {
     }
 
     /// Places of each of `faces` that holds `foot` (stated to `loosely`), [`HAIR`] and more from
-    /// there: toward the face's middle, and up and down the directions `known` of the faces there, one of which goes into it.
+    /// there: toward the face's middle, and up and down the directions `known` of the faces there, one
+    /// of which goes into it.
     fn a_hair_in(&self, body: &Body, foot: Vec3, loosely: f64, faces: &[usize], known: &[Vec3]) -> Vec<(Vec3, Vec<usize>)> {
         // A corner off its faces is on each of them only as its end: past how loose it is.
         let hair = HAIR + 4.0 * if loosely.is_finite() { loosely } else { 0.0 };

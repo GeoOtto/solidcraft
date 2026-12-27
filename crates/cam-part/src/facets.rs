@@ -11,11 +11,11 @@
 //!   once each way, no triangle without area, enclosing a positive volume); else
 //!   [`FacetSolid::from_part`] gives the exact part back to be used as it was;
 //! - a face the mesher could not mesh leaves a gap in it, allowed only where the gap's edges run
-//!   along that face (a face whose facets do not hold together is left bare too): a point nearer the facets than the bare face is measured as ever, one
-//!   nearer the bare face by that face's own surface bound, its side told by a ray that keeps
-//!   clear of every bare face; where neither says, the exact part is asked at that point. One such
-//!   face, or one flat facet, used to send the whole part to the exact faces (an imported die
-//!   block: a Post not done in sixteen minutes);
+//!   along that face (a face whose facets do not hold together is left bare too): a point nearer
+//!   the facets than the bare face is measured as ever, one nearer the bare face by that face's own
+//!   surface bound, its side told by a ray that keeps clear of every bare face; where neither says, the
+//!   exact part is asked at that point. One such face, or one flat facet, used to send the whole part
+//!   to the exact faces (an imported die block: a Post not done in sixteen minutes);
 //! - the distance to the mesh is signed by the angle-weighted pseudo-normal at its nearest
 //!   point (vertex, edge or face), which is exact for a closed mesh;
 //! - the mesh stands off the true surface by at most `chord` (the mesher's promise) and the
@@ -45,7 +45,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
 use crate::flat::{Flat, Near};
 use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
-use crate::{Member, PartSolid, side_counts};
+use crate::{Member, PartSolid};
 
 /// The most triangles a part is measured on; a finer mesh than this is not made, and the exact
 /// part is used.
@@ -827,18 +827,17 @@ impl FacetSolid {
         said
     }
 
-    /// [`FacetSolid::told_by`], with the part's wrong sides counted once where `count` asks for it.
-    pub(crate) fn words(&self, p: Vec3, count: bool) -> String {
-        let mut said = self.told_by(p);
+    /// The part's wrong sides, counted once, and how its triangles stand to its faces.
+    #[cfg(test)]
+    pub(crate) fn wrong_sides(&self) -> Option<String> {
         let bare = |i: usize| self.bodies.get(i).map(|b| b.bare.clone()).unwrap_or_default();
-        if count && let Some(counted) = self.exact.sides_counted(&bare, &|q| self.signed_distance(q).ok()) {
-            said += &format!("; {counted}; {}", self.drawn_words());
-        }
-        said
+        let counted = self.exact.sides_counted(&bare, &|q| self.signed_distance(q).ok())?;
+        Some(format!("{counted}; {}", self.drawn_words()))
     }
 
     /// On how many faces a triangle the check reads stands further off its face than is allowed for,
-    /// by kind, for the log.
+    /// by kind.
+    #[cfg(test)]
     fn drawn_words(&self) -> String {
         let looked = self.drawn_off(4, 250);
         let mut over: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
@@ -855,8 +854,8 @@ impl FacetSolid {
     }
 
     /// How far each triangle's own points stand off the face it is on, as the kernel solves it, over
-    /// what is allowed for there: the worst place of each face, `(face, off, allowed)`. For the log and
-    /// for tests.
+    /// what is allowed for there: the worst place of each face, `(face, off, allowed)`.
+    #[cfg(test)]
     pub(crate) fn drawn_off(&self, most_a_face: usize, most_faces: usize) -> Vec<(usize, f64, f64)> {
         let (Some(b), Some(m)) = (self.bodies.first(), self.exact.members.first()) else { return Vec::new() };
         let mut out = Vec::new();
@@ -1279,8 +1278,8 @@ impl Facets {
 
     /// The mesh of `points` and `triangles` (counter-clockwise seen from outside), welded, if it
     /// is closed and encloses a positive volume; or but for gaps whose edges run along a bare face
-    /// where `beside_bare` is given (whether a point is on one). The volume is then not asked for: it has none. `on` is
-    /// the face each triangle is on, for naming those at fault.
+    /// where `beside_bare` is given (whether a point is on one). The volume is then not asked for: it
+    /// has none. `on` is the face each triangle is on, for naming those at fault.
     fn closed_but(
         points: &[Vec3],
         triangles: &[[u32; 3]],
@@ -2665,8 +2664,9 @@ impl Obstacle for FacetSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        // The facets put the true distance between two values: when `want` falls between them (a tool running at the tolerance beside the part, on a body whose own
-        // tolerance makes the slack wider than the check's), only the exact part can say.
+        // The facets put the true distance between two values: when `want` falls between them (a tool
+        // running at the tolerance beside the part, on a body whose own tolerance makes the slack
+        // wider than the check's), only the exact part can say.
         let at = self.on_facets(p);
         if at.low <= want && at.high > want && at.low >= -self.gate {
             return match self.settled_by_near_faces(&[p]).first() {
@@ -2715,7 +2715,7 @@ impl Obstacle for FacetSolid {
     }
 
     fn words_at(&self, p: Vec3) -> Option<String> {
-        Some(self.words(p, side_counts::wanted()))
+        Some(self.told_by(p))
     }
 
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {

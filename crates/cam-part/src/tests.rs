@@ -3335,26 +3335,25 @@ fn no_triangle_stands_further_off_its_face_than_is_allowed_for() {
     }
 }
 
-/// The count is in the log once for a part, with no size of it, and only where it is asked for.
+/// The count is made once for a part, says no size of it, and is not in the check's own words.
 #[test]
 fn wrong_sides_are_counted_in_words_once_for_a_part() {
     let block = || PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.75)).unwrap()]).unwrap();
     let facets = crate::FacetSolid::from_part(block(), 0.00125, 0.01).map_err(|e| e.1).unwrap();
     let at = Vec3::new(3.0, 3.0, 9.0);
-    assert!(!facets.words_at(at).unwrap().contains("wrong sides"), "not asked for");
-    let first = facets.words(at, true);
-    let counted = &first[first.find("wrong sides").unwrap()..];
+    assert!(!facets.words_at(at).unwrap().contains("wrong sides"));
+    let counted = facets.wrong_sides().unwrap();
     println!("{counted}");
-    assert!(counted.contains("6 of its 6 faces; a plane away from its edges, 72 asked: the kernel metal in air 0/0/0, air in metal 0/0/0, nothing 0; the check"));
+    let flat = "6 of its 6 faces; a plane away from its edges, 72 asked: the kernel metal in air 0/0/0, air in metal 0/0/0, nothing 0; the check";
+    assert!(counted.contains(flat));
     assert!(counted.ends_with("the check's triangles stand further off than allowed on 0 of 6 faces"));
-    assert!(!facets.words(at, true).contains("wrong sides"), "once");
-    // A part with no triangles at all says which way it was told by too.
+    assert!(facets.wrong_sides().is_none(), "once");
     let exact = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(31.25, 17.5, 9.875)).unwrap()]).unwrap();
     assert_eq!(exact.words_at(at).unwrap(), "the exact part, which has no triangles to ask");
-    assert!(exact.words(true).starts_with("the exact part, which has no triangles to ask; wrong sides"));
+    assert!(exact.wrong_sides().unwrap().starts_with("wrong sides"));
 }
 
-/// The points the log's count takes are on the side it says they are: on sound parts neither the
+/// The points the count takes are on the side it says they are: on sound parts neither the
 /// kernel nor the check is wrong on one, on every kind of face, away from its edges and beside them.
 #[test]
 fn points_taken_off_each_face_are_on_their_known_side() {

@@ -1,11 +1,7 @@
-//! For the log only: how often the ways the check has of telling a point's side are wrong on the
-//! part itself. A few points are taken a known depth into and out of each face, along the face's
-//! own direction, and asked of the kernel and of the check. It says counts by kind of face and
-//! never a size or a place (a run on a part with a false red must also
-//! look for metal read as air, which hides a gouge).
-//!
-//! On a part of some hundred spline faces it takes minutes (220 s on one), so it is made only in
-//! an app started with [`ASKED_FOR`] set.
+//! How often the ways the check has of telling a point's side are wrong on a part. A few points are
+//! taken a known depth into and out of each face, along the face's own direction, and asked of the
+//! kernel and of the check. It says counts by kind of face, never a size or a place. Metal read as
+//! air counts too: that hides a gouge.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -14,14 +10,6 @@ use solidcraft_kernel::PointClass;
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::{Member, PartSolid, box_gap, facets, stopped};
-
-/// The environment variable that has the wrong sides of a part with a gouge counted into the log.
-const ASKED_FOR: &str = "SOLIDCRAFT_COUNT_SIDES";
-
-/// Whether the count was asked for.
-pub(crate) fn wanted() -> bool {
-    std::env::var_os(ASKED_FOR).is_some()
-}
 
 /// How deep the points are taken, mm: .002, .010 and .040 in.
 const DEPTHS: [f64; 3] = [0.0508, 0.254, 1.016];
@@ -33,7 +21,7 @@ const PLACES: usize = 2;
 /// one at that edge is then further off than the depth.
 const BESIDE: f64 = 1.5;
 
-/// The parts already counted in this run of the app, by their marks.
+/// The parts already counted in this run, by their marks.
 static DONE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// What was said of the points of one kind of face.
@@ -81,7 +69,7 @@ struct Known {
 }
 
 impl PartSolid {
-    /// The counts of this part in words, the first time it is asked for in this run of the app;
+    /// The counts of this part in words, the first time it is asked for in this run;
     /// `check` is how the check tells a point's signed distance and `bare` the faces of each body
     /// that have no triangles.
     pub(crate) fn sides_counted(&self, bare: &dyn Fn(usize) -> Vec<usize>, check: &dyn Fn(Vec3) -> Option<f64>) -> Option<String> {
