@@ -529,6 +529,13 @@ pub fn comp_left_off(findings: &[Finding]) -> bool {
     findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if comp_notes::ALL.contains(&text.as_str())))
 }
 
+/// Whether this toolpath was made here because the other program's own was out of date and did not
+/// come over ([`crate::ImportedFrom::OUT_OF_DATE`]): nobody has seen these moves in that program.
+#[must_use]
+pub fn made_without_original(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| matches!(&f.kind, FindingKind::ImportGap { text } if text == crate::ImportedFrom::OUT_OF_DATE))
+}
+
 /// How the note begins that says why an imported toolpath can't be edited ([`says_why_locked`]).
 pub const LOCKED_WHY: &str = "Can't be edited here, it came in as moves only: ";
 

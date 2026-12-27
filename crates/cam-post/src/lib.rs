@@ -143,6 +143,14 @@ impl PostWarning {
     }
 }
 
+/// The comment over an operation brought from another program whose own toolpath was out of date
+/// there, so what follows was made here and nobody has seen it run.
+/// `None` for any other. Post's own list says it already, so it is no [`PostWarning`].
+pub(crate) fn made_here_comment(toolpath: &Toolpath, name: &str) -> Option<String> {
+    let text = "its toolpath was out of date, this one was made new. Check it before it cuts";
+    solidcraft_cam_model::made_without_original(&toolpath.findings).then(|| PostWarning::about(name, text).comment())
+}
+
 /// The red line for a tool that runs with an offset number that is not its own tool number, or
 /// `None` when they match: T6 with H5 is cut with whatever length is stored for T5, which can
 /// crash (Integrator Iggy, 2026-12-23: a library tool added at another number kept its old H and
